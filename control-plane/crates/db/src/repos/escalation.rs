@@ -7,6 +7,105 @@ use domain::escalation::{
 };
 use domain::ids::RunId;
 
+macro_rules! select_ledger {
+    ($tail:literal) => {
+        concat!(
+            "SELECT id, run_id, stage_id, stage_execution_id, agent_id, policy_id, policy_hash, ",
+            "status_raw, current_tier_id, current_tier_kind_raw, chain_attempt_index, trigger_raw, ",
+            "pause_reason_raw, operator_action_hint, runbook_anchor, created_at, updated_at ",
+            "FROM escalation_ledger ",
+            $tail
+        )
+    };
+}
+
+macro_rules! select_deadline_window {
+    ($tail:literal) => {
+        concat!(
+            "SELECT id, escalation_ledger_id, previous_window_id, tier_id, tier_kind_raw, ",
+            "policy_hash, source_pause_reason_raw, source_deadline_at, ",
+            "opened_by_principal_id, command_journal_id, resume_idempotency_key, ",
+            "resume_request_hash, source_stage_execution_id, source_agent_execution_id, ",
+            "retry_stage_execution_id, work_item_id, target_backend_profile_id, ",
+            "target_provider, starts_at, expires_at, created_at ",
+            "FROM escalation_deadline_windows ",
+            $tail
+        )
+    };
+}
+
+macro_rules! select_execution_metadata {
+    ($tail:literal) => {
+        concat!(
+            "SELECT em.agent_execution_id, em.escalation_ledger_id, em.tier_id, em.tier_kind_raw, ",
+            "em.tier_attempt_index, em.trigger_raw, em.digest_version, ",
+            "em.capacity_probe_counter, em.created_at, em.updated_at, ",
+            "rf.would_select_tier_id, rf.would_select_trigger_raw, rf.would_select_decision_json ",
+            "FROM escalation_execution_metadata em ",
+            "LEFT JOIN agent_execution_runtime_facts rf ON rf.agent_execution_id = em.agent_execution_id ",
+            $tail
+        )
+    };
+}
+
+fn parse_ledger_row(row: sqlx::postgres::PgRow) -> Result<EscalationLedger> {
+    let run_id: String = row.try_get("run_id")?;
+    let created_at: String = row.try_get("created_at")?;
+    let updated_at: String = row.try_get("updated_at")?;
+    Ok(EscalationLedger {
+        id: row.try_get("id")?,
+        run_id: run_id.parse().map_err(|e| anyhow!("bad run_id: {e}"))?,
+        stage_id: row.try_get("stage_id")?,
+        stage_execution_id: row.try_get("stage_execution_id")?,
+        agent_id: row.try_get("agent_id")?,
+        policy_id: row.try_get("policy_id")?,
+        policy_hash: row.try_get("policy_hash")?,
+        status_raw: row.try_get("status_raw")?,
+        current_tier_id: row.try_get("current_tier_id")?,
+        current_tier_kind_raw: row.try_get("current_tier_kind_raw")?,
+        chain_attempt_index: row.try_get("chain_attempt_index")?,
+        trigger_raw: row.try_get("trigger_raw")?,
+        pause_reason_raw: row.try_get("pause_reason_raw")?,
+        operator_action_hint: row.try_get("operator_action_hint")?,
+        runbook_anchor: row.try_get("runbook_anchor")?,
+        created_at: created_at
+            .parse()
+            .map_err(|e| anyhow!("bad created_at: {e}"))?,
+        updated_at: updated_at
+            .parse()
+            .map_err(|e| anyhow!("bad updated_at: {e}"))?,
+    })
+}
+
+fn parse_execution_metadata_row(
+    row: sqlx::postgres::PgRow,
+) -> Result<EscalationExecutionMetadata> {
+    let agent_execution_id: String = row.try_get("agent_execution_id")?;
+    let created_at: String = row.try_get("created_at")?;
+    let updated_at: String = row.try_get("updated_at")?;
+    Ok(EscalationExecutionMetadata {
+        agent_execution_id: agent_execution_id
+            .parse::<domain::ids::AgentExecutionId>()
+            .map_err(|e| anyhow!("bad agent_execution_id: {e}"))?,
+        escalation_ledger_id: row.try_get("escalation_ledger_id")?,
+        tier_id: row.try_get("tier_id")?,
+        tier_kind_raw: row.try_get("tier_kind_raw")?,
+        tier_attempt_index: row.try_get("tier_attempt_index")?,
+        trigger_raw: row.try_get("trigger_raw")?,
+        digest_version: row.try_get("digest_version")?,
+        capacity_probe_counter: row.try_get("capacity_probe_counter")?,
+        created_at: created_at
+            .parse()
+            .map_err(|e| anyhow!("bad created_at: {e}"))?,
+        updated_at: updated_at
+            .parse()
+            .map_err(|e| anyhow!("bad updated_at: {e}"))?,
+        would_select_tier_id: row.try_get("would_select_tier_id")?,
+        would_select_trigger_raw: row.try_get("would_select_trigger_raw")?,
+        would_select_decision_json: row.try_get("would_select_decision_json")?,
+    })
+}
+
 /// SEC-004: Detect duplicate object keys at any depth using a custom serde Visitor.
 /// serde_json's `Value` parser silently keeps the last occurrence; this pass runs
 /// first on the raw string so duplicate-key payloads are rejected before canonicalization.
@@ -679,6 +778,90 @@ fn json_type_name(v: &serde_json::Value) -> &'static str {
     }
 }
 
+/// MEDIUM-002: identifier fields exposed through readback get identifier +
+/// credential-pattern checks. `policy_hash` may contain hex digits and a prefix,
+/// so it only gets a length cap and the credential-pattern check.
+fn validate_new_ledger(ledger: &EscalationLedger) -> Result<()> {
+    check_identifier_field("id", &ledger.id)?;
+    check_identifier_field("stage_id", &ledger.stage_id)?;
+    check_opt_identifier_field("stage_execution_id", &ledger.stage_execution_id)?;
+    check_identifier_field("agent_id", &ledger.agent_id)?;
+    check_identifier_field("policy_id", &ledger.policy_id)?;
+    check_field_len("policy_hash", &ledger.policy_hash, FIELD_ID_MAX)?;
+    if has_credential_pattern(&ledger.policy_hash) {
+        bail!("field 'policy_hash' contains a credential-shaped value (P058-SEC-MEDIUM-002)");
+    }
+    check_ledger_mutable_field_lengths(ledger)
+}
+
+/// Binds the 17 `escalation_ledger` columns in table order.
+fn bind_ledger_columns<'q>(
+    query: sqlx::query::Query<'q, Postgres, sqlx::postgres::PgArguments>,
+    ledger: &'q EscalationLedger,
+) -> sqlx::query::Query<'q, Postgres, sqlx::postgres::PgArguments> {
+    query
+        .bind(&ledger.id)
+        .bind(ledger.run_id.to_string())
+        .bind(&ledger.stage_id)
+        .bind(&ledger.stage_execution_id)
+        .bind(&ledger.agent_id)
+        .bind(&ledger.policy_id)
+        .bind(&ledger.policy_hash)
+        .bind(&ledger.status_raw)
+        .bind(&ledger.current_tier_id)
+        .bind(&ledger.current_tier_kind_raw)
+        .bind(ledger.chain_attempt_index)
+        .bind(&ledger.trigger_raw)
+        .bind(&ledger.pause_reason_raw)
+        .bind(&ledger.operator_action_hint)
+        .bind(&ledger.runbook_anchor)
+        .bind(ledger.created_at.to_rfc3339())
+        .bind(ledger.updated_at.to_rfc3339())
+}
+
+/// Inserts the ledger unless its id or chain key already exists, then reads back the
+/// canonical `(id, policy_hash)` for the chain key on the same connection so the insert
+/// and the readback are atomic within the caller's transaction.
+async fn insert_ledger_if_absent(
+    conn: &mut sqlx::PgConnection,
+    ledger: &EscalationLedger,
+) -> Result<(String, String)> {
+    let insert_result = bind_ledger_columns(
+        sqlx::query(
+            r#"WITH proposed AS MATERIALIZED (
+    SELECT ($1)::text AS id, ($2)::text AS run_id, ($3)::text AS stage_id, ($4)::text AS stage_execution_id, ($5)::text AS agent_id, ($6)::text AS policy_id, ($7)::text AS policy_hash, ($8)::text AS status_raw, ($9)::text AS current_tier_id, ($10)::text AS current_tier_kind_raw, ($11)::bigint AS chain_attempt_index, ($12)::text AS trigger_raw, ($13)::text AS pause_reason_raw, ($14)::text AS operator_action_hint, ($15)::text AS runbook_anchor, ($16)::text AS created_at, ($17)::text AS updated_at
+)
+INSERT INTO escalation_ledger (id,run_id,stage_id,stage_execution_id,agent_id,policy_id,policy_hash,status_raw,current_tier_id,current_tier_kind_raw,chain_attempt_index,trigger_raw,pause_reason_raw,operator_action_hint,runbook_anchor,created_at,updated_at)
+    SELECT excluded.id,excluded.run_id,excluded.stage_id,excluded.stage_execution_id,excluded.agent_id,excluded.policy_id,excluded.policy_hash,excluded.status_raw,excluded.current_tier_id,excluded.current_tier_kind_raw,excluded.chain_attempt_index,excluded.trigger_raw,excluded.pause_reason_raw,excluded.operator_action_hint,excluded.runbook_anchor,excluded.created_at,excluded.updated_at FROM proposed excluded
+    WHERE NOT EXISTS (SELECT 1 FROM escalation_ledger WHERE (escalation_ledger.id=excluded.id) OR (escalation_ledger.run_id=excluded.run_id AND escalation_ledger.stage_id=excluded.stage_id AND escalation_ledger.stage_execution_id=excluded.stage_execution_id AND escalation_ledger.agent_id=excluded.agent_id AND escalation_ledger.policy_id=excluded.policy_id))"#,
+        ),
+        ledger,
+    )
+    .execute(&mut *conn)
+    .await?;
+    if insert_result.rows_affected() > 0 {
+        crate::metrics::record_escalation_chain_started(
+            &ledger.policy_id,
+            ledger.current_tier_kind_raw.as_deref(),
+        );
+    }
+
+    // Compare policy_hash to detect silent reuse of a stale chain (MEDIUM-002): if the
+    // existing row's frozen policy_hash differs from the candidate, the run plan has drifted.
+    Ok(sqlx::query_as(
+        r#"SELECT id, policy_hash FROM escalation_ledger
+           WHERE run_id = $1 AND stage_id = $2 AND stage_execution_id = $3 AND agent_id = $4 AND policy_id = $5
+           LIMIT 1"#,
+    )
+    .bind(ledger.run_id.to_string())
+    .bind(&ledger.stage_id)
+    .bind(&ledger.stage_execution_id)
+    .bind(&ledger.agent_id)
+    .bind(&ledger.policy_id)
+    .fetch_one(conn)
+    .await?)
+}
+
 pub async fn insert_ledger(pool: &PgPool, ledger: &EscalationLedger) -> Result<()> {
     let mut tx = crate::writer::begin_repository_transaction(pool, "escalation.insert_ledger").await?;
     insert_ledger_tx(&mut tx, ledger).await?;
@@ -690,43 +873,18 @@ pub async fn insert_ledger_tx(
     tx: &mut Transaction<'_, Postgres>,
     ledger: &EscalationLedger,
 ) -> Result<()> {
-    // MEDIUM-002: ID fields exposed through readback get identifier + credential-pattern check.
-    check_identifier_field("id", &ledger.id)?;
-    check_identifier_field("stage_id", &ledger.stage_id)?;
-    check_opt_identifier_field("stage_execution_id", &ledger.stage_execution_id)?;
-    check_identifier_field("agent_id", &ledger.agent_id)?;
-    check_identifier_field("policy_id", &ledger.policy_id)?;
-    // policy_hash may contain hex digits and prefix; length cap only (not identifier format check).
-    check_field_len("policy_hash", &ledger.policy_hash, FIELD_ID_MAX)?;
-    if has_credential_pattern(&ledger.policy_hash) {
-        bail!("field 'policy_hash' contains a credential-shaped value (P058-SEC-MEDIUM-002)");
-    }
-    check_ledger_mutable_field_lengths(ledger)?;
-    sqlx::query(
-        r#"INSERT INTO escalation_ledger
+    validate_new_ledger(ledger)?;
+    bind_ledger_columns(
+        sqlx::query(
+            r#"INSERT INTO escalation_ledger
            (id, run_id, stage_id, stage_execution_id, agent_id, policy_id, policy_hash,
             status_raw, current_tier_id, current_tier_kind_raw,
             chain_attempt_index, trigger_raw, pause_reason_raw,
             operator_action_hint, runbook_anchor, created_at, updated_at)
            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)"#,
+        ),
+        ledger,
     )
-    .bind(&ledger.id)
-    .bind(ledger.run_id.to_string())
-    .bind(&ledger.stage_id)
-    .bind(&ledger.stage_execution_id)
-    .bind(&ledger.agent_id)
-    .bind(&ledger.policy_id)
-    .bind(&ledger.policy_hash)
-    .bind(&ledger.status_raw)
-    .bind(&ledger.current_tier_id)
-    .bind(&ledger.current_tier_kind_raw)
-    .bind(ledger.chain_attempt_index)
-    .bind(&ledger.trigger_raw)
-    .bind(&ledger.pause_reason_raw)
-    .bind(&ledger.operator_action_hint)
-    .bind(&ledger.runbook_anchor)
-    .bind(ledger.created_at.to_rfc3339())
-    .bind(ledger.updated_at.to_rfc3339())
     .execute(&mut **tx)
     .await?;
     crate::metrics::record_escalation_chain_started(
@@ -773,56 +931,62 @@ pub async fn insert_deadline_window_tx(
     tx: &mut Transaction<'_, Postgres>,
     window: &EscalationDeadlineWindow,
 ) -> Result<()> {
-    check_identifier_field("deadline_window.id", &window.id)?;
-    check_identifier_field(
-        "deadline_window.escalation_ledger_id",
-        &window.escalation_ledger_id,
-    )?;
+    for (field, value) in [
+        ("deadline_window.id", &window.id),
+        ("deadline_window.escalation_ledger_id", &window.escalation_ledger_id),
+    ] {
+        check_identifier_field(field, value)?;
+    }
     check_opt_identifier_field(
         "deadline_window.previous_window_id",
         &window.previous_window_id,
     )?;
-    check_identifier_field("deadline_window.tier_id", &window.tier_id)?;
-    check_identifier_field("deadline_window.tier_kind_raw", &window.tier_kind_raw)?;
-    check_identifier_field(
-        "deadline_window.source_pause_reason_raw",
-        &window.source_pause_reason_raw,
-    )?;
-    check_identifier_field(
-        "deadline_window.opened_by_principal_id",
-        &window.opened_by_principal_id,
-    )?;
-    check_identifier_field(
-        "deadline_window.command_journal_id",
-        &window.command_journal_id,
-    )?;
-    check_identifier_field(
-        "deadline_window.resume_idempotency_key",
-        &window.resume_idempotency_key,
-    )?;
+    for (field, value) in [
+        ("deadline_window.tier_id", &window.tier_id),
+        ("deadline_window.tier_kind_raw", &window.tier_kind_raw),
+        (
+            "deadline_window.source_pause_reason_raw",
+            &window.source_pause_reason_raw,
+        ),
+        (
+            "deadline_window.opened_by_principal_id",
+            &window.opened_by_principal_id,
+        ),
+        ("deadline_window.command_journal_id", &window.command_journal_id),
+        (
+            "deadline_window.resume_idempotency_key",
+            &window.resume_idempotency_key,
+        ),
+    ] {
+        check_identifier_field(field, value)?;
+    }
     check_field_len(
         "deadline_window.resume_request_hash",
         &window.resume_request_hash,
         FIELD_ID_MAX,
     )?;
-    check_identifier_field(
-        "deadline_window.source_stage_execution_id",
-        &window.source_stage_execution_id,
-    )?;
-    check_identifier_field(
-        "deadline_window.source_agent_execution_id",
-        &window.source_agent_execution_id,
-    )?;
-    check_identifier_field(
-        "deadline_window.retry_stage_execution_id",
-        &window.retry_stage_execution_id,
-    )?;
-    check_identifier_field("deadline_window.work_item_id", &window.work_item_id)?;
-    check_identifier_field(
-        "deadline_window.target_backend_profile_id",
-        &window.target_backend_profile_id,
-    )?;
-    check_identifier_field("deadline_window.target_provider", &window.target_provider)?;
+    for (field, value) in [
+        (
+            "deadline_window.source_stage_execution_id",
+            &window.source_stage_execution_id,
+        ),
+        (
+            "deadline_window.source_agent_execution_id",
+            &window.source_agent_execution_id,
+        ),
+        (
+            "deadline_window.retry_stage_execution_id",
+            &window.retry_stage_execution_id,
+        ),
+        ("deadline_window.work_item_id", &window.work_item_id),
+        (
+            "deadline_window.target_backend_profile_id",
+            &window.target_backend_profile_id,
+        ),
+        ("deadline_window.target_provider", &window.target_provider),
+    ] {
+        check_identifier_field(field, value)?;
+    }
     check_field_len(
         "deadline_window.policy_hash",
         &window.policy_hash,
@@ -881,17 +1045,7 @@ pub async fn find_deadline_window_by_idempotency_key_tx(
     tx: &mut Transaction<'_, Postgres>,
     idempotency_key: &str,
 ) -> Result<Option<EscalationDeadlineWindow>> {
-    let row = sqlx::query(
-        r#"SELECT id, escalation_ledger_id, previous_window_id, tier_id, tier_kind_raw,
-                  policy_hash, source_pause_reason_raw, source_deadline_at,
-                  opened_by_principal_id, command_journal_id, resume_idempotency_key,
-                  resume_request_hash,
-                  source_stage_execution_id, source_agent_execution_id,
-                  retry_stage_execution_id, work_item_id, target_backend_profile_id,
-                  target_provider, starts_at, expires_at, created_at
-           FROM escalation_deadline_windows
-           WHERE resume_idempotency_key = $1"#,
-    )
+    let row = sqlx::query(select_deadline_window!("WHERE resume_idempotency_key = $1"))
     .bind(idempotency_key)
     .fetch_optional(&mut **tx)
     .await?;
@@ -902,19 +1056,11 @@ pub async fn find_latest_deadline_window_by_ledger(
     pool: &PgPool,
     escalation_ledger_id: &str,
 ) -> Result<Option<EscalationDeadlineWindow>> {
-    let row = sqlx::query(
-        r#"SELECT id, escalation_ledger_id, previous_window_id, tier_id, tier_kind_raw,
-                  policy_hash, source_pause_reason_raw, source_deadline_at,
-                  opened_by_principal_id, command_journal_id, resume_idempotency_key,
-                  resume_request_hash,
-                  source_stage_execution_id, source_agent_execution_id,
-                  retry_stage_execution_id, work_item_id, target_backend_profile_id,
-                  target_provider, starts_at, expires_at, created_at
-           FROM escalation_deadline_windows
-           WHERE escalation_ledger_id = $1
-           ORDER BY created_at DESC, id DESC
-           LIMIT 1"#,
-    )
+    let row = sqlx::query(select_deadline_window!(
+        "WHERE escalation_ledger_id = $1 \
+         ORDER BY created_at DESC, id DESC \
+         LIMIT 1"
+    ))
     .bind(escalation_ledger_id)
     .fetch_optional(pool)
     .await?;
@@ -925,19 +1071,11 @@ pub async fn find_latest_deadline_window_by_ledger_tx(
     tx: &mut Transaction<'_, Postgres>,
     escalation_ledger_id: &str,
 ) -> Result<Option<EscalationDeadlineWindow>> {
-    let row = sqlx::query(
-        r#"SELECT id, escalation_ledger_id, previous_window_id, tier_id, tier_kind_raw,
-                  policy_hash, source_pause_reason_raw, source_deadline_at,
-                  opened_by_principal_id, command_journal_id, resume_idempotency_key,
-                  resume_request_hash,
-                  source_stage_execution_id, source_agent_execution_id,
-                  retry_stage_execution_id, work_item_id, target_backend_profile_id,
-                  target_provider, starts_at, expires_at, created_at
-           FROM escalation_deadline_windows
-           WHERE escalation_ledger_id = $1
-           ORDER BY created_at DESC, id DESC
-           LIMIT 1"#,
-    )
+    let row = sqlx::query(select_deadline_window!(
+        "WHERE escalation_ledger_id = $1 \
+         ORDER BY created_at DESC, id DESC \
+         LIMIT 1"
+    ))
     .bind(escalation_ledger_id)
     .fetch_optional(&mut **tx)
     .await?;
@@ -948,19 +1086,11 @@ pub async fn find_deadline_windows_by_ledger(
     pool: &PgPool,
     escalation_ledger_id: &str,
 ) -> Result<Vec<EscalationDeadlineWindow>> {
-    let rows = sqlx::query(
-        r#"SELECT id, escalation_ledger_id, previous_window_id, tier_id, tier_kind_raw,
-                  policy_hash, source_pause_reason_raw, source_deadline_at,
-                  opened_by_principal_id, command_journal_id, resume_idempotency_key,
-                  resume_request_hash,
-                  source_stage_execution_id, source_agent_execution_id,
-                  retry_stage_execution_id, work_item_id, target_backend_profile_id,
-                  target_provider, starts_at, expires_at, created_at
-           FROM escalation_deadline_windows
-           WHERE escalation_ledger_id = $1
-           ORDER BY created_at ASC, id ASC
-           LIMIT 101"#,
-    )
+    let rows = sqlx::query(select_deadline_window!(
+        "WHERE escalation_ledger_id = $1 \
+         ORDER BY created_at ASC, id ASC \
+         LIMIT 101"
+    ))
     .bind(escalation_ledger_id)
     .fetch_all(pool)
     .await?;
@@ -1011,60 +1141,28 @@ pub async fn find_ledgers_by_run(
 ) -> Result<Vec<EscalationLedger>> {
     // P058-SEC-02: SQL-level row cap (cap+1) prevents unbounded fetch_all.
     // Application-layer cap is 50; fetching 51 lets callers detect truncation (len > 50).
-    let rows = sqlx::query(
-        r#"SELECT id, run_id, stage_id, stage_execution_id, agent_id, policy_id, policy_hash,
-                  status_raw, current_tier_id, current_tier_kind_raw,
-                  chain_attempt_index, trigger_raw, pause_reason_raw,
-                  operator_action_hint, runbook_anchor, created_at, updated_at
-           FROM escalation_ledger
-           WHERE run_id = $1
-           ORDER BY created_at ASC, id ASC
-           LIMIT 51"#,
-    )
+    let rows = sqlx::query(select_ledger!("WHERE run_id = $1 ORDER BY created_at ASC, id ASC LIMIT 51"))
     .bind(run_id.to_string())
     .fetch_all(pool)
     .await?;
 
-    rows.into_iter()
-        .map(|row| {
-            let run_id_str: String = row.try_get("run_id")?;
-            let created_at_str: String = row.try_get("created_at")?;
-            let updated_at_str: String = row.try_get("updated_at")?;
-            Ok(EscalationLedger {
-                id: row.try_get("id")?,
-                run_id: run_id_str.parse().map_err(|e| anyhow!("bad run_id: {e}"))?,
-                stage_id: row.try_get("stage_id")?,
-                stage_execution_id: row.try_get("stage_execution_id")?,
-                agent_id: row.try_get("agent_id")?,
-                policy_id: row.try_get("policy_id")?,
-                policy_hash: row.try_get("policy_hash")?,
-                status_raw: row.try_get("status_raw")?,
-                current_tier_id: row.try_get("current_tier_id")?,
-                current_tier_kind_raw: row.try_get("current_tier_kind_raw")?,
-                chain_attempt_index: row.try_get("chain_attempt_index")?,
-                trigger_raw: row.try_get("trigger_raw")?,
-                pause_reason_raw: row.try_get("pause_reason_raw")?,
-                operator_action_hint: row.try_get("operator_action_hint")?,
-                runbook_anchor: row.try_get("runbook_anchor")?,
-                created_at: created_at_str
-                    .parse()
-                    .map_err(|e| anyhow!("bad created_at: {e}"))?,
-                updated_at: updated_at_str
-                    .parse()
-                    .map_err(|e| anyhow!("bad updated_at: {e}"))?,
-            })
-        })
-        .collect()
+    rows.into_iter().map(parse_ledger_row).collect()
+}
+
+async fn count_where(pool: &PgPool, sql: &'static str, key: &str) -> Result<i64> {
+    let row = sqlx::query(sql).bind(key).fetch_one(pool).await?;
+    Ok(row.try_get::<i64, _>("c")?)
 }
 
 /// Return the exact count of escalation_ledger rows for a run.
 /// Used by readback to report chains_total accurately when the fetch is capped.
 pub async fn count_ledgers_by_run(pool: &PgPool, run_id: RunId) -> Result<i64> {
-    let row = sqlx::query("SELECT COUNT(*) as c FROM escalation_ledger WHERE run_id = $1")
-        .bind(run_id.to_string())
-        .fetch_one(pool)
-        .await?;
-    Ok(row.try_get::<i64, _>("c")?)
+    count_where(
+        pool,
+        "SELECT COUNT(*) as c FROM escalation_ledger WHERE run_id = $1",
+        &run_id.to_string(),
+    )
+    .await
 }
 
 /// Return the count of triggered or non-idle escalation chains for a run.
@@ -1075,25 +1173,23 @@ pub async fn count_ledgers_by_run(pool: &PgPool, run_id: RunId) -> Result<i64> {
 /// a configured policy. BLOCK-2: prevents has_active_escalation from flipping true on every
 /// claim start just because a policy is configured.
 pub async fn count_triggered_ledgers_by_run(pool: &PgPool, run_id: RunId) -> Result<i64> {
-    let row = sqlx::query(
+    count_where(
+        pool,
         "SELECT COUNT(*) as c FROM escalation_ledger WHERE run_id = $1 AND (trigger_raw IS NOT NULL OR status_raw != 'active')",
+        &run_id.to_string(),
     )
-    .bind(run_id.to_string())
-    .fetch_one(pool)
-    .await?;
-    Ok(row.try_get::<i64, _>("c")?)
+    .await
 }
 
 /// Return the count of paused or exhausted chains for a run (unbounded aggregate).
 /// Used by readback for paused_chain_count when there may be more than ESCALATION_MAX_LEDGERS rows.
 pub async fn count_paused_ledgers_by_run(pool: &PgPool, run_id: RunId) -> Result<i64> {
-    let row = sqlx::query(
+    count_where(
+        pool,
         "SELECT COUNT(*) as c FROM escalation_ledger WHERE run_id = $1 AND (status_raw = 'paused' OR status_raw = 'exhausted')",
+        &run_id.to_string(),
     )
-    .bind(run_id.to_string())
-    .fetch_one(pool)
-    .await?;
-    Ok(row.try_get::<i64, _>("c")?)
+    .await
 }
 
 /// Return the pause_reason_raw of the highest-severity paused/exhausted chain for a run.
@@ -1152,24 +1248,23 @@ pub async fn dominant_pause_reason_for_run(
 /// Return the exact count of events for a ledger.
 /// Used by readback to report events_total accurately when the fetch is capped.
 pub async fn count_events_by_ledger(pool: &PgPool, escalation_ledger_id: &str) -> Result<i64> {
-    let row =
-        sqlx::query("SELECT COUNT(*) as c FROM escalation_events WHERE escalation_ledger_id = $1")
-            .bind(escalation_ledger_id)
-            .fetch_one(pool)
-            .await?;
-    Ok(row.try_get::<i64, _>("c")?)
+    count_where(
+        pool,
+        "SELECT COUNT(*) as c FROM escalation_events WHERE escalation_ledger_id = $1",
+        escalation_ledger_id,
+    )
+    .await
 }
 
 /// Return the exact count of execution_metadata rows for a ledger.
 /// Used by readback to report execution_metas_total accurately when the fetch is capped.
 pub async fn count_metas_by_ledger(pool: &PgPool, escalation_ledger_id: &str) -> Result<i64> {
-    let row = sqlx::query(
+    count_where(
+        pool,
         "SELECT COUNT(*) as c FROM escalation_execution_metadata WHERE escalation_ledger_id = $1",
+        escalation_ledger_id,
     )
-    .bind(escalation_ledger_id)
-    .fetch_one(pool)
-    .await?;
-    Ok(row.try_get::<i64, _>("c")?)
+    .await
 }
 
 /// Count execution metadata rows for a ledger in a recent time window.
@@ -1197,94 +1292,24 @@ pub async fn find_ledger_by_id(
     pool: &PgPool,
     ledger_id: &str,
 ) -> Result<Option<EscalationLedger>> {
-    let row = sqlx::query(
-        r#"SELECT id, run_id, stage_id, stage_execution_id, agent_id, policy_id, policy_hash,
-                  status_raw, current_tier_id, current_tier_kind_raw,
-                  chain_attempt_index, trigger_raw, pause_reason_raw,
-                  operator_action_hint, runbook_anchor, created_at, updated_at
-           FROM escalation_ledger
-           WHERE id = $1"#,
-    )
+    let row = sqlx::query(select_ledger!("WHERE id = $1"))
     .bind(ledger_id)
     .fetch_optional(pool)
     .await?;
 
-    row.map(|row| {
-        let run_id_str: String = row.try_get("run_id")?;
-        let created_at_str: String = row.try_get("created_at")?;
-        let updated_at_str: String = row.try_get("updated_at")?;
-        Ok(EscalationLedger {
-            id: row.try_get("id")?,
-            run_id: run_id_str.parse().map_err(|e| anyhow!("bad run_id: {e}"))?,
-            stage_id: row.try_get("stage_id")?,
-            stage_execution_id: row.try_get("stage_execution_id")?,
-            agent_id: row.try_get("agent_id")?,
-            policy_id: row.try_get("policy_id")?,
-            policy_hash: row.try_get("policy_hash")?,
-            status_raw: row.try_get("status_raw")?,
-            current_tier_id: row.try_get("current_tier_id")?,
-            current_tier_kind_raw: row.try_get("current_tier_kind_raw")?,
-            chain_attempt_index: row.try_get("chain_attempt_index")?,
-            trigger_raw: row.try_get("trigger_raw")?,
-            pause_reason_raw: row.try_get("pause_reason_raw")?,
-            operator_action_hint: row.try_get("operator_action_hint")?,
-            runbook_anchor: row.try_get("runbook_anchor")?,
-            created_at: created_at_str
-                .parse()
-                .map_err(|e| anyhow!("bad created_at: {e}"))?,
-            updated_at: updated_at_str
-                .parse()
-                .map_err(|e| anyhow!("bad updated_at: {e}"))?,
-        })
-    })
-    .transpose()
+    row.map(parse_ledger_row).transpose()
 }
 
 pub async fn find_ledger_by_id_tx(
     tx: &mut Transaction<'_, Postgres>,
     ledger_id: &str,
 ) -> Result<Option<EscalationLedger>> {
-    let row = sqlx::query(
-        r#"SELECT id, run_id, stage_id, stage_execution_id, agent_id, policy_id, policy_hash,
-                  status_raw, current_tier_id, current_tier_kind_raw,
-                  chain_attempt_index, trigger_raw, pause_reason_raw,
-                  operator_action_hint, runbook_anchor, created_at, updated_at
-           FROM escalation_ledger
-           WHERE id = $1"#,
-    )
+    let row = sqlx::query(select_ledger!("WHERE id = $1"))
     .bind(ledger_id)
     .fetch_optional(&mut **tx)
     .await?;
 
-    row.map(|row| {
-        let run_id: String = row.try_get("run_id")?;
-        let created_at: String = row.try_get("created_at")?;
-        let updated_at: String = row.try_get("updated_at")?;
-        Ok(EscalationLedger {
-            id: row.try_get("id")?,
-            run_id: run_id.parse().map_err(|e| anyhow!("bad run_id: {e}"))?,
-            stage_id: row.try_get("stage_id")?,
-            stage_execution_id: row.try_get("stage_execution_id")?,
-            agent_id: row.try_get("agent_id")?,
-            policy_id: row.try_get("policy_id")?,
-            policy_hash: row.try_get("policy_hash")?,
-            status_raw: row.try_get("status_raw")?,
-            current_tier_id: row.try_get("current_tier_id")?,
-            current_tier_kind_raw: row.try_get("current_tier_kind_raw")?,
-            chain_attempt_index: row.try_get("chain_attempt_index")?,
-            trigger_raw: row.try_get("trigger_raw")?,
-            pause_reason_raw: row.try_get("pause_reason_raw")?,
-            operator_action_hint: row.try_get("operator_action_hint")?,
-            runbook_anchor: row.try_get("runbook_anchor")?,
-            created_at: created_at
-                .parse()
-                .map_err(|e| anyhow!("bad created_at: {e}"))?,
-            updated_at: updated_at
-                .parse()
-                .map_err(|e| anyhow!("bad updated_at: {e}"))?,
-        })
-    })
-    .transpose()
+    row.map(parse_ledger_row).transpose()
 }
 
 /// Look up an escalation ledger by its chain key:
@@ -1298,16 +1323,11 @@ pub async fn find_ledger_by_chain_key(
     agent_id: &str,
     policy_id: &str,
 ) -> Result<Option<EscalationLedger>> {
-    let row = sqlx::query(
-        r#"SELECT id, run_id, stage_id, stage_execution_id, agent_id, policy_id, policy_hash,
-                  status_raw, current_tier_id, current_tier_kind_raw,
-                  chain_attempt_index, trigger_raw, pause_reason_raw,
-                  operator_action_hint, runbook_anchor, created_at, updated_at
-           FROM escalation_ledger
-           WHERE run_id = $1 AND stage_id = $2 AND stage_execution_id = $3 AND agent_id = $4 AND policy_id = $5
-           ORDER BY created_at ASC, id ASC
-           LIMIT 1"#,
-    )
+    let row = sqlx::query(select_ledger!(
+        "WHERE run_id = $1 AND stage_id = $2 AND stage_execution_id = $3 AND agent_id = $4 AND policy_id = $5 \
+         ORDER BY created_at ASC, id ASC \
+         LIMIT 1"
+    ))
     .bind(run_id.to_string())
     .bind(stage_id)
     .bind(stage_execution_id)
@@ -1316,35 +1336,7 @@ pub async fn find_ledger_by_chain_key(
     .fetch_optional(pool)
     .await?;
 
-    row.map(|row| {
-        let run_id_str: String = row.try_get("run_id")?;
-        let created_at_str: String = row.try_get("created_at")?;
-        let updated_at_str: String = row.try_get("updated_at")?;
-        Ok(EscalationLedger {
-            id: row.try_get("id")?,
-            run_id: run_id_str.parse().map_err(|e| anyhow!("bad run_id: {e}"))?,
-            stage_id: row.try_get("stage_id")?,
-            stage_execution_id: row.try_get("stage_execution_id")?,
-            agent_id: row.try_get("agent_id")?,
-            policy_id: row.try_get("policy_id")?,
-            policy_hash: row.try_get("policy_hash")?,
-            status_raw: row.try_get("status_raw")?,
-            current_tier_id: row.try_get("current_tier_id")?,
-            current_tier_kind_raw: row.try_get("current_tier_kind_raw")?,
-            chain_attempt_index: row.try_get("chain_attempt_index")?,
-            trigger_raw: row.try_get("trigger_raw")?,
-            pause_reason_raw: row.try_get("pause_reason_raw")?,
-            operator_action_hint: row.try_get("operator_action_hint")?,
-            runbook_anchor: row.try_get("runbook_anchor")?,
-            created_at: created_at_str
-                .parse()
-                .map_err(|e| anyhow!("bad created_at: {e}"))?,
-            updated_at: updated_at_str
-                .parse()
-                .map_err(|e| anyhow!("bad updated_at: {e}"))?,
-        })
-    })
-    .transpose()
+    row.map(parse_ledger_row).transpose()
 }
 
 /// Insert a new escalation ledger row if none exists for this chain key, or return the existing
@@ -1356,72 +1348,11 @@ pub async fn insert_or_ignore_ledger(
     pool: &PgPool,
     ledger: &EscalationLedger,
 ) -> Result<String> {
-    check_identifier_field("id", &ledger.id)?;
-    check_identifier_field("stage_id", &ledger.stage_id)?;
-    check_opt_identifier_field("stage_execution_id", &ledger.stage_execution_id)?;
-    check_identifier_field("agent_id", &ledger.agent_id)?;
-    check_identifier_field("policy_id", &ledger.policy_id)?;
-    check_field_len("policy_hash", &ledger.policy_hash, FIELD_ID_MAX)?;
-    if has_credential_pattern(&ledger.policy_hash) {
-        bail!("field 'policy_hash' contains a credential-shaped value (P058-SEC-MEDIUM-002)");
-    }
-    check_ledger_mutable_field_lengths(ledger)?;
+    validate_new_ledger(ledger)?;
 
     let mut tx = crate::writer::begin_repository_transaction(pool, "escalation.insert_or_ignore_ledger").await?;
 
-    let insert_result = sqlx::query(
-        r#"WITH proposed AS MATERIALIZED (
-    SELECT ($1)::text AS id, ($2)::text AS run_id, ($3)::text AS stage_id, ($4)::text AS stage_execution_id, ($5)::text AS agent_id, ($6)::text AS policy_id, ($7)::text AS policy_hash, ($8)::text AS status_raw, ($9)::text AS current_tier_id, ($10)::text AS current_tier_kind_raw, ($11)::bigint AS chain_attempt_index, ($12)::text AS trigger_raw, ($13)::text AS pause_reason_raw, ($14)::text AS operator_action_hint, ($15)::text AS runbook_anchor, ($16)::text AS created_at, ($17)::text AS updated_at
-)
-INSERT INTO escalation_ledger (id,run_id,stage_id,stage_execution_id,agent_id,policy_id,policy_hash,status_raw,current_tier_id,current_tier_kind_raw,chain_attempt_index,trigger_raw,pause_reason_raw,operator_action_hint,runbook_anchor,created_at,updated_at)
-    SELECT excluded.id,excluded.run_id,excluded.stage_id,excluded.stage_execution_id,excluded.agent_id,excluded.policy_id,excluded.policy_hash,excluded.status_raw,excluded.current_tier_id,excluded.current_tier_kind_raw,excluded.chain_attempt_index,excluded.trigger_raw,excluded.pause_reason_raw,excluded.operator_action_hint,excluded.runbook_anchor,excluded.created_at,excluded.updated_at FROM proposed excluded
-    WHERE NOT EXISTS (SELECT 1 FROM escalation_ledger WHERE (escalation_ledger.id=excluded.id) OR (escalation_ledger.run_id=excluded.run_id AND escalation_ledger.stage_id=excluded.stage_id AND escalation_ledger.stage_execution_id=excluded.stage_execution_id AND escalation_ledger.agent_id=excluded.agent_id AND escalation_ledger.policy_id=excluded.policy_id))"#,
-    )
-    .bind(&ledger.id)
-    .bind(ledger.run_id.to_string())
-    .bind(&ledger.stage_id)
-    .bind(&ledger.stage_execution_id)
-    .bind(&ledger.agent_id)
-    .bind(&ledger.policy_id)
-    .bind(&ledger.policy_hash)
-    .bind(&ledger.status_raw)
-    .bind(&ledger.current_tier_id)
-    .bind(&ledger.current_tier_kind_raw)
-    .bind(ledger.chain_attempt_index)
-    .bind(&ledger.trigger_raw)
-    .bind(&ledger.pause_reason_raw)
-    .bind(&ledger.operator_action_hint)
-    .bind(&ledger.runbook_anchor)
-    .bind(ledger.created_at.to_rfc3339())
-    .bind(ledger.updated_at.to_rfc3339())
-    .execute(&mut **tx)
-    .await?;
-    if insert_result.rows_affected() > 0 {
-        crate::metrics::record_escalation_chain_started(
-            &ledger.policy_id,
-            ledger.current_tier_kind_raw.as_deref(),
-        );
-    }
-
-    // Fetch the canonical ledger row inside the same transaction so the INSERT and the
-    // readback are atomic. Compare policy_hash to detect silent reuse of a stale chain
-    // (MEDIUM-002): if the existing row's frozen policy_hash differs from the candidate,
-    // the run plan has drifted and we must refuse silent reuse rather than silently
-    // attaching new executions to a chain whose frozen hash no longer matches.
-    let existing: (String, String) = sqlx::query_as(
-        r#"SELECT id, policy_hash FROM escalation_ledger
-           WHERE run_id = $1 AND stage_id = $2 AND stage_execution_id = $3 AND agent_id = $4 AND policy_id = $5
-           LIMIT 1"#,
-    )
-    .bind(ledger.run_id.to_string())
-    .bind(&ledger.stage_id)
-    .bind(&ledger.stage_execution_id)
-    .bind(&ledger.agent_id)
-    .bind(&ledger.policy_id)
-    .fetch_one(&mut **tx)
-    .await?;
-
-    let (existing_id, existing_policy_hash) = existing;
+    let (existing_id, existing_policy_hash) = insert_ledger_if_absent(&mut tx, ledger).await?;
     if existing_policy_hash != ledger.policy_hash {
         // Roll back the INSERT OR IGNORE (which was a no-op anyway since the existing row
         // was already present). Then open a durable drift pause on the existing ledger row
@@ -1439,7 +1370,7 @@ INSERT INTO escalation_ledger (id,run_id,stage_id,stage_execution_id,agent_id,po
              external MCP/operator workflow before new executions can be attributed to this \
              chain (P058 MEDIUM-002)",
             ledger.run_id, ledger.stage_id, ledger.agent_id, ledger.policy_hash,
-        )));
+    )));
     }
 
     tx.commit().await?;
@@ -1455,63 +1386,9 @@ pub async fn insert_or_ignore_ledger_tx(
     tx: &mut Transaction<'_, Postgres>,
     ledger: &EscalationLedger,
 ) -> Result<String> {
-    check_identifier_field("id", &ledger.id)?;
-    check_identifier_field("stage_id", &ledger.stage_id)?;
-    check_opt_identifier_field("stage_execution_id", &ledger.stage_execution_id)?;
-    check_identifier_field("agent_id", &ledger.agent_id)?;
-    check_identifier_field("policy_id", &ledger.policy_id)?;
-    check_field_len("policy_hash", &ledger.policy_hash, FIELD_ID_MAX)?;
-    if has_credential_pattern(&ledger.policy_hash) {
-        bail!("field 'policy_hash' contains a credential-shaped value (P058-SEC-MEDIUM-002)");
-    }
-    check_ledger_mutable_field_lengths(ledger)?;
+    validate_new_ledger(ledger)?;
 
-    let insert_result = sqlx::query(
-        r#"WITH proposed AS MATERIALIZED (
-    SELECT ($1)::text AS id, ($2)::text AS run_id, ($3)::text AS stage_id, ($4)::text AS stage_execution_id, ($5)::text AS agent_id, ($6)::text AS policy_id, ($7)::text AS policy_hash, ($8)::text AS status_raw, ($9)::text AS current_tier_id, ($10)::text AS current_tier_kind_raw, ($11)::bigint AS chain_attempt_index, ($12)::text AS trigger_raw, ($13)::text AS pause_reason_raw, ($14)::text AS operator_action_hint, ($15)::text AS runbook_anchor, ($16)::text AS created_at, ($17)::text AS updated_at
-)
-INSERT INTO escalation_ledger (id,run_id,stage_id,stage_execution_id,agent_id,policy_id,policy_hash,status_raw,current_tier_id,current_tier_kind_raw,chain_attempt_index,trigger_raw,pause_reason_raw,operator_action_hint,runbook_anchor,created_at,updated_at)
-    SELECT excluded.id,excluded.run_id,excluded.stage_id,excluded.stage_execution_id,excluded.agent_id,excluded.policy_id,excluded.policy_hash,excluded.status_raw,excluded.current_tier_id,excluded.current_tier_kind_raw,excluded.chain_attempt_index,excluded.trigger_raw,excluded.pause_reason_raw,excluded.operator_action_hint,excluded.runbook_anchor,excluded.created_at,excluded.updated_at FROM proposed excluded
-    WHERE NOT EXISTS (SELECT 1 FROM escalation_ledger WHERE (escalation_ledger.id=excluded.id) OR (escalation_ledger.run_id=excluded.run_id AND escalation_ledger.stage_id=excluded.stage_id AND escalation_ledger.stage_execution_id=excluded.stage_execution_id AND escalation_ledger.agent_id=excluded.agent_id AND escalation_ledger.policy_id=excluded.policy_id))"#,
-    )
-    .bind(&ledger.id)
-    .bind(ledger.run_id.to_string())
-    .bind(&ledger.stage_id)
-    .bind(&ledger.stage_execution_id)
-    .bind(&ledger.agent_id)
-    .bind(&ledger.policy_id)
-    .bind(&ledger.policy_hash)
-    .bind(&ledger.status_raw)
-    .bind(&ledger.current_tier_id)
-    .bind(&ledger.current_tier_kind_raw)
-    .bind(ledger.chain_attempt_index)
-    .bind(&ledger.trigger_raw)
-    .bind(&ledger.pause_reason_raw)
-    .bind(&ledger.operator_action_hint)
-    .bind(&ledger.runbook_anchor)
-    .bind(ledger.created_at.to_rfc3339())
-    .bind(ledger.updated_at.to_rfc3339())
-    .execute(&mut **tx)
-    .await?;
-    if insert_result.rows_affected() > 0 {
-        crate::metrics::record_escalation_chain_started(
-            &ledger.policy_id,
-            ledger.current_tier_kind_raw.as_deref(),
-        );
-    }
-
-    let (existing_id, existing_policy_hash): (String, String) = sqlx::query_as(
-        r#"SELECT id, policy_hash FROM escalation_ledger
-           WHERE run_id = $1 AND stage_id = $2 AND stage_execution_id = $3 AND agent_id = $4 AND policy_id = $5
-           LIMIT 1"#,
-    )
-    .bind(ledger.run_id.to_string())
-    .bind(&ledger.stage_id)
-    .bind(&ledger.stage_execution_id)
-    .bind(&ledger.agent_id)
-    .bind(&ledger.policy_id)
-    .fetch_one(&mut **tx)
-    .await?;
+    let (existing_id, existing_policy_hash) = insert_ledger_if_absent(&mut *tx, ledger).await?;
 
     if existing_policy_hash != ledger.policy_hash {
         // Return a typed EscalationPolicyDrift error containing the existing ledger_id.
@@ -1527,7 +1404,7 @@ INSERT INTO escalation_ledger (id,run_id,stage_id,stage_execution_id,agent_id,po
              candidate policy_hash={}; caller must call open_drift_pause before proceeding \
              (P058 MEDIUM-002)",
             ledger.run_id, ledger.stage_id, ledger.agent_id, ledger.policy_hash,
-        )));
+    )));
     }
 
     Ok(existing_id)
@@ -1607,155 +1484,43 @@ pub async fn find_execution_metadata_for_agent(
     pool: &PgPool,
     agent_execution_id_str: &str,
 ) -> Result<Option<EscalationExecutionMetadata>> {
-    use domain::ids::AgentExecutionId;
-    let row = sqlx::query(
-        r#"SELECT em.agent_execution_id, em.escalation_ledger_id, em.tier_id, em.tier_kind_raw,
-                  em.tier_attempt_index, em.trigger_raw, em.digest_version,
-                  em.capacity_probe_counter, em.created_at, em.updated_at,
-                  rf.would_select_tier_id, rf.would_select_trigger_raw,
-                  rf.would_select_decision_json
-           FROM escalation_execution_metadata em
-           LEFT JOIN agent_execution_runtime_facts rf
-                  ON rf.agent_execution_id = em.agent_execution_id
-           WHERE em.agent_execution_id = $1
-           LIMIT 1"#,
-    )
+    let row = sqlx::query(select_execution_metadata!("WHERE em.agent_execution_id = $1 LIMIT 1"))
     .bind(agent_execution_id_str)
     .fetch_optional(pool)
     .await?;
 
-    row.map(|row| {
-        let exec_id_str: String = row.try_get("agent_execution_id")?;
-        let created_at_str: String = row.try_get("created_at")?;
-        let updated_at_str: String = row.try_get("updated_at")?;
-        Ok(EscalationExecutionMetadata {
-            agent_execution_id: exec_id_str
-                .parse::<AgentExecutionId>()
-                .map_err(|e| anyhow!("bad agent_execution_id: {e}"))?,
-            escalation_ledger_id: row.try_get("escalation_ledger_id")?,
-            tier_id: row.try_get("tier_id")?,
-            tier_kind_raw: row.try_get("tier_kind_raw")?,
-            tier_attempt_index: row.try_get("tier_attempt_index")?,
-            trigger_raw: row.try_get("trigger_raw")?,
-            digest_version: row.try_get("digest_version")?,
-            capacity_probe_counter: row.try_get("capacity_probe_counter")?,
-            created_at: created_at_str
-                .parse()
-                .map_err(|e| anyhow!("bad created_at: {e}"))?,
-            updated_at: updated_at_str
-                .parse()
-                .map_err(|e| anyhow!("bad updated_at: {e}"))?,
-            would_select_tier_id: row.try_get("would_select_tier_id")?,
-            would_select_trigger_raw: row.try_get("would_select_trigger_raw")?,
-            would_select_decision_json: row.try_get("would_select_decision_json")?,
-        })
-    })
-    .transpose()
+    row.map(parse_execution_metadata_row).transpose()
 }
 
 pub async fn find_execution_metadata_for_agent_tx(
     tx: &mut Transaction<'_, Postgres>,
     agent_execution_id_str: &str,
 ) -> Result<Option<EscalationExecutionMetadata>> {
-    use domain::ids::AgentExecutionId;
-    let row = sqlx::query(
-        r#"SELECT em.agent_execution_id, em.escalation_ledger_id, em.tier_id, em.tier_kind_raw,
-                  em.tier_attempt_index, em.trigger_raw, em.digest_version,
-                  em.capacity_probe_counter, em.created_at, em.updated_at,
-                  rf.would_select_tier_id, rf.would_select_trigger_raw,
-                  rf.would_select_decision_json
-           FROM escalation_execution_metadata em
-           LEFT JOIN agent_execution_runtime_facts rf
-                  ON rf.agent_execution_id = em.agent_execution_id
-           WHERE em.agent_execution_id = $1
-           LIMIT 1"#,
-    )
+    let row = sqlx::query(select_execution_metadata!("WHERE em.agent_execution_id = $1 LIMIT 1"))
     .bind(agent_execution_id_str)
     .fetch_optional(&mut **tx)
     .await?;
 
-    row.map(|row| {
-        let exec_id_str: String = row.try_get("agent_execution_id")?;
-        let created_at_str: String = row.try_get("created_at")?;
-        let updated_at_str: String = row.try_get("updated_at")?;
-        Ok(EscalationExecutionMetadata {
-            agent_execution_id: exec_id_str
-                .parse::<AgentExecutionId>()
-                .map_err(|e| anyhow!("bad agent_execution_id: {e}"))?,
-            escalation_ledger_id: row.try_get("escalation_ledger_id")?,
-            tier_id: row.try_get("tier_id")?,
-            tier_kind_raw: row.try_get("tier_kind_raw")?,
-            tier_attempt_index: row.try_get("tier_attempt_index")?,
-            trigger_raw: row.try_get("trigger_raw")?,
-            digest_version: row.try_get("digest_version")?,
-            capacity_probe_counter: row.try_get("capacity_probe_counter")?,
-            created_at: created_at_str
-                .parse()
-                .map_err(|e| anyhow!("bad created_at: {e}"))?,
-            updated_at: updated_at_str
-                .parse()
-                .map_err(|e| anyhow!("bad updated_at: {e}"))?,
-            would_select_tier_id: row.try_get("would_select_tier_id")?,
-            would_select_trigger_raw: row.try_get("would_select_trigger_raw")?,
-            would_select_decision_json: row.try_get("would_select_decision_json")?,
-        })
-    })
-    .transpose()
+    row.map(parse_execution_metadata_row).transpose()
 }
 
 pub async fn find_execution_metadata_by_ledger(
     pool: &PgPool,
     escalation_ledger_id: &str,
 ) -> Result<Vec<EscalationExecutionMetadata>> {
-    use domain::ids::AgentExecutionId;
     // P058-SEC-02: SQL-level row cap (cap+1) prevents unbounded fetch_all.
     // Application-layer cap is 100; fetching 101 lets callers detect truncation (len > 100).
     // Phase 1b: LEFT JOIN agent_execution_runtime_facts to include shadow selection columns.
-    let rows = sqlx::query(
-        r#"SELECT em.agent_execution_id, em.escalation_ledger_id, em.tier_id, em.tier_kind_raw,
-                  em.tier_attempt_index, em.trigger_raw, em.digest_version,
-                  em.capacity_probe_counter, em.created_at, em.updated_at,
-                  rf.would_select_tier_id, rf.would_select_trigger_raw,
-                  rf.would_select_decision_json
-           FROM escalation_execution_metadata em
-           LEFT JOIN agent_execution_runtime_facts rf
-                  ON rf.agent_execution_id = em.agent_execution_id
-           WHERE em.escalation_ledger_id = $1
-           ORDER BY em.created_at ASC, em.agent_execution_id ASC
-           LIMIT 101"#,
-    )
+    let rows = sqlx::query(select_execution_metadata!(
+        "WHERE em.escalation_ledger_id = $1 \
+         ORDER BY em.created_at ASC, em.agent_execution_id ASC \
+         LIMIT 101"
+    ))
     .bind(escalation_ledger_id)
     .fetch_all(pool)
     .await?;
 
-    rows.into_iter()
-        .map(|row| {
-            let exec_id_str: String = row.try_get("agent_execution_id")?;
-            let created_at_str: String = row.try_get("created_at")?;
-            let updated_at_str: String = row.try_get("updated_at")?;
-            Ok(EscalationExecutionMetadata {
-                agent_execution_id: exec_id_str
-                    .parse::<AgentExecutionId>()
-                    .map_err(|e| anyhow!("bad agent_execution_id: {e}"))?,
-                escalation_ledger_id: row.try_get("escalation_ledger_id")?,
-                tier_id: row.try_get("tier_id")?,
-                tier_kind_raw: row.try_get("tier_kind_raw")?,
-                tier_attempt_index: row.try_get("tier_attempt_index")?,
-                trigger_raw: row.try_get("trigger_raw")?,
-                digest_version: row.try_get("digest_version")?,
-                capacity_probe_counter: row.try_get("capacity_probe_counter")?,
-                created_at: created_at_str
-                    .parse()
-                    .map_err(|e| anyhow!("bad created_at: {e}"))?,
-                updated_at: updated_at_str
-                    .parse()
-                    .map_err(|e| anyhow!("bad updated_at: {e}"))?,
-                would_select_tier_id: row.try_get("would_select_tier_id")?,
-                would_select_trigger_raw: row.try_get("would_select_trigger_raw")?,
-                would_select_decision_json: row.try_get("would_select_decision_json")?,
-            })
-        })
-        .collect()
+    rows.into_iter().map(parse_execution_metadata_row).collect()
 }
 
 /// Maximum size for payload_json in escalation_events (P058-SEC-L2).
