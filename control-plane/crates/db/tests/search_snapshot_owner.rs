@@ -48,9 +48,10 @@ fn rule(recipient: &Recipient, source_name: &str, allowed: bool) -> PolicyRule {
 }
 
 macro_rules! assert_err_is {
-    ($err:expr, $ty:ty, $pat:pat) => {
-        assert!(matches!($err.downcast_ref::<$ty>(), Some($pat)), "{:#}", $err);
-    };
+    ($err:expr, $ty:ty, $pat:pat) => {{
+        let err = &$err;
+        assert!(matches!(err.downcast_ref::<$ty>(), Some($pat)), "{:#}", err);
+    }};
 }
 
 impl Fixture {
