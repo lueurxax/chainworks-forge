@@ -747,8 +747,6 @@ async fn call_continue_work_with_mode(
     .expect("inner tools/call payload should parse")
 }
 
-#[cfg(unix)]
-
 fn make_live_reuse_runtime(
     pool: &sqlx::PgPool,
     script: String,
@@ -769,7 +767,6 @@ fn make_live_reuse_runtime(
     ));
     (acp, events, work_queue, orchestrator)
 }
-
 
 fn make_live_reuse_mcp_server(
     pool: &sqlx::PgPool,
@@ -798,7 +795,8 @@ fn expect_accepted_continuation(admitted: &serde_json::Value) -> String {
         .to_string()
 }
 
-fn write_executable_script(path: &str, contents: &str) {
+#[cfg(unix)]
+fn write_executable_script(path: &std::path::Path, contents: &str) {
     std::fs::write(path, contents).unwrap();
     let mut perms = std::fs::metadata(path).unwrap().permissions();
     perms.set_mode(0o755);
@@ -813,6 +811,7 @@ async fn select_resurrection_phase(pool: &sqlx::PgPool, continuation_id: &str) -
         .unwrap()
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn p049_resurrection_missing_snapshot_never_launches_provider() {
     let pool = test_pool().await;
