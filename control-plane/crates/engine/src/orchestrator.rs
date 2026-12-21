@@ -2021,13 +2021,7 @@ impl Orchestrator {
         let target_path = plan
             .artifact_paths
             .get("implementation_review_summary")
-            .map(|template| {
-                resolve_path_template(
-                    template,
-                    &run.workspace_root,
-                    run.chainworks_meta_root.as_deref(),
-                )
-            })
+            .map(|template| resolve_run_template(template, run))
             .unwrap_or_else(|| {
                 format!(
                     "{}/review/implementation-summary.json",
@@ -2046,25 +2040,7 @@ impl Orchestrator {
         std::fs::write(&target_path, &bytes)
             .with_context(|| format!("write implementation review summary {target_path}"))?;
 
-        let artifact = Artifact {
-            id: domain::ids::ArtifactId::new(),
-            run_id,
-            stage_id: stage.stage_id.clone(),
-            agent_id: "lead_orchestrator".to_string(),
-            name: "implementation_review_summary".to_string(),
-            contract_id: "implementation_review_summary_v1".to_string(),
-            format: ArtifactFormat::Json,
-            file_path: target_path,
-            checksum_sha256: None,
-            size_bytes: Some(bytes.len() as i64),
-            provider: "engine".to_string(),
-            model: None,
-            created_at: Utc::now(),
-            is_pinned: false,
-            report_kind: None,
-            report_version: None,
-            agent_execution_id: None,
-        };
+        let artifact = base_orchestrator_artifact(domain::ids::ArtifactId::new(), run_id, stage.stage_id.clone(), "lead_orchestrator".to_string(), "implementation_review_summary".to_string(), "implementation_review_summary_v1".to_string(), ArtifactFormat::Json, target_path, None, Some(bytes.len() as i64), "engine".to_string());
         artifacts::insert(&self.pool, &artifact).await?;
         artifact_contracts::upsert_generation_and_rebuild(
             &self.pool,
@@ -2676,11 +2652,7 @@ impl Orchestrator {
         let Some(path_template) = plan.artifact_paths.get(artifact_name) else {
             return Ok((false, None));
         };
-        let resolved = resolve_path_template(
-            path_template,
-            &run.workspace_root,
-            run.chainworks_meta_root.as_deref(),
-        );
+        let resolved = resolve_run_template(path_template, run);
         if std::path::Path::new(&resolved).exists() {
             return Ok((true, None));
         }
@@ -2712,11 +2684,7 @@ impl Orchestrator {
         let Some(path_template) = plan.artifact_paths.get("approved_proposal") else {
             return Ok(None);
         };
-        let target_path = resolve_path_template(
-            path_template,
-            &run.workspace_root,
-            run.chainworks_meta_root.as_deref(),
-        );
+        let target_path = resolve_run_template(path_template, run);
         let target_path = std::path::PathBuf::from(target_path);
         if !target_path.exists() {
             let Some(source) = persisted_artifacts
@@ -5276,13 +5244,7 @@ impl Orchestrator {
         let target_path = plan
             .artifact_paths
             .get("blocker_boundary_status")
-            .map(|template| {
-                resolve_path_template(
-                    template,
-                    &run.workspace_root,
-                    run.chainworks_meta_root.as_deref(),
-                )
-            })
+            .map(|template| resolve_run_template(template, run))
             .unwrap_or_else(|| {
                 format!(
                     "{}/quality-gate/blocker-boundary-status.json",
@@ -5328,25 +5290,7 @@ impl Orchestrator {
 
         artifacts::insert(
             &self.pool,
-            &Artifact {
-                id: artifact_id,
-                run_id,
-                stage_id: stage.stage_id.clone(),
-                agent_id: "quality_gate_boundary_evaluator".to_string(),
-                name: "blocker_boundary_status".to_string(),
-                contract_id: "blocker_boundary_status_v1".to_string(),
-                format: ArtifactFormat::Json,
-                file_path: target_path,
-                checksum_sha256: Some(format!("{:x}", Sha256::digest(&bytes))),
-                size_bytes: Some(bytes.len() as i64),
-                provider: "system.quality_gate_boundary".to_string(),
-                model: None,
-                created_at: Utc::now(),
-                is_pinned: false,
-                report_kind: None,
-                report_version: None,
-                agent_execution_id: None,
-            },
+            &base_orchestrator_artifact(artifact_id, run_id, stage.stage_id.clone(), "quality_gate_boundary_evaluator".to_string(), "blocker_boundary_status".to_string(), "blocker_boundary_status_v1".to_string(), ArtifactFormat::Json, target_path, Some(format!("{:x}", Sha256::digest(&bytes))), Some(bytes.len() as i64), "system.quality_gate_boundary".to_string()),
         )
         .await?;
 
@@ -5357,13 +5301,7 @@ impl Orchestrator {
             let request_path = plan
                 .artifact_paths
                 .get("blocker_boundary_approval_request")
-                .map(|template| {
-                    resolve_path_template(
-                        template,
-                        &run.workspace_root,
-                        run.chainworks_meta_root.as_deref(),
-                    )
-                })
+                .map(|template| resolve_run_template(template, run))
                 .unwrap_or_else(|| {
                     format!(
                         "{}/quality-gate/blocker-boundary-approval-request.json",
@@ -5414,25 +5352,7 @@ impl Orchestrator {
 
             artifacts::insert(
                 &self.pool,
-                &Artifact {
-                    id: request_artifact_id,
-                    run_id,
-                    stage_id: stage.stage_id.clone(),
-                    agent_id: "quality_gate_boundary_evaluator".to_string(),
-                    name: "blocker_boundary_approval_request".to_string(),
-                    contract_id: "blocker_boundary_approval_request_v1".to_string(),
-                    format: ArtifactFormat::Json,
-                    file_path: request_path,
-                    checksum_sha256: Some(format!("{:x}", Sha256::digest(&request_bytes))),
-                    size_bytes: Some(request_bytes.len() as i64),
-                    provider: "system.quality_gate_boundary".to_string(),
-                    model: None,
-                    created_at: Utc::now(),
-                    is_pinned: false,
-                    report_kind: None,
-                    report_version: None,
-                    agent_execution_id: None,
-                },
+                &base_orchestrator_artifact(request_artifact_id, run_id, stage.stage_id.clone(), "quality_gate_boundary_evaluator".to_string(), "blocker_boundary_approval_request".to_string(), "blocker_boundary_approval_request_v1".to_string(), ArtifactFormat::Json, request_path, Some(format!("{:x}", Sha256::digest(&request_bytes))), Some(request_bytes.len() as i64), "system.quality_gate_boundary".to_string()),
             )
             .await?;
         }
@@ -5723,25 +5643,7 @@ impl Orchestrator {
 
         artifacts::insert(
             &self.pool,
-            &Artifact {
-                id: artifact_id,
-                run_id: approval.run_id,
-                stage_id: approval.stage_id.clone(),
-                agent_id: "quality_gate_boundary_evaluator".to_string(),
-                name: "blocker_boundary_approval_request".to_string(),
-                contract_id: "blocker_boundary_approval_request_v1".to_string(),
-                format: ArtifactFormat::Json,
-                file_path: request_path,
-                checksum_sha256: Some(format!("{:x}", Sha256::digest(&request_bytes))),
-                size_bytes: Some(request_bytes.len() as i64),
-                provider: "system.quality_gate_boundary".to_string(),
-                model: None,
-                created_at: Utc::now(),
-                is_pinned: false,
-                report_kind: None,
-                report_version: None,
-                agent_execution_id: None,
-            },
+            &base_orchestrator_artifact(artifact_id, approval.run_id, approval.stage_id.clone(), "quality_gate_boundary_evaluator".to_string(), "blocker_boundary_approval_request".to_string(), "blocker_boundary_approval_request_v1".to_string(), ArtifactFormat::Json, request_path, Some(format!("{:x}", Sha256::digest(&request_bytes))), Some(request_bytes.len() as i64), "system.quality_gate_boundary".to_string()),
         )
         .await?;
 
@@ -5760,11 +5662,7 @@ impl Orchestrator {
         let proposal_text = if let Some(proposal) = accepted_proposal {
             proposal
         } else if let Some(template) = plan.artifact_paths.get("proposal_current") {
-            let path = resolve_path_template(
-                template,
-                &run.workspace_root,
-                run.chainworks_meta_root.as_deref(),
-            );
+            let path = resolve_run_template(template, run);
             match std::fs::read(&path) {
                 Ok(bytes) => String::from_utf8_lossy(&bytes).to_string(),
                 Err(_) => String::new(),
@@ -5990,25 +5888,7 @@ impl Orchestrator {
         let plan_json = serde_json::to_vec_pretty(selection_plan)?;
         std::fs::write(&artifact_path, &plan_json)?;
 
-        let artifact = domain::artifact::Artifact {
-            id: domain::ids::ArtifactId::new(),
-            run_id,
-            stage_id: stage.stage_id.clone(),
-            agent_id: "proposal_review_router".to_string(),
-            name: artifact_name.to_string(),
-            contract_id: "agent_selection_plan_v1".to_string(),
-            format: domain::artifact::ArtifactFormat::Json,
-            file_path: artifact_path,
-            checksum_sha256: None,
-            size_bytes: Some(plan_json.len() as i64),
-            provider: "system.routing".to_string(),
-            model: None,
-            created_at: Utc::now(),
-            is_pinned: false,
-            report_kind: None,
-            report_version: None,
-            agent_execution_id: None,
-        };
+        let artifact = base_orchestrator_artifact(domain::ids::ArtifactId::new(), run_id, stage.stage_id.clone(), "proposal_review_router".to_string(), artifact_name.to_string(), "agent_selection_plan_v1".to_string(), domain::artifact::ArtifactFormat::Json, artifact_path, None, Some(plan_json.len() as i64), "system.routing".to_string());
         artifacts::insert(&self.pool, &artifact).await?;
 
         Ok(())
@@ -6521,25 +6401,7 @@ impl Orchestrator {
         let bundle_json = serde_json::to_vec_pretty(&bundle)?;
         std::fs::write(&bundle_path, &bundle_json)?;
 
-        let bundle_artifact = domain::artifact::Artifact {
-            id: domain::ids::ArtifactId::new(),
-            run_id,
-            stage_id: stage.stage_id.clone(),
-            agent_id: "system.aggregation".to_string(),
-            name: "review_corpus_bundle_v2".to_string(),
-            contract_id: "review_corpus_bundle_v2".to_string(),
-            format: domain::artifact::ArtifactFormat::Json,
-            file_path: bundle_path,
-            checksum_sha256: None,
-            size_bytes: Some(bundle_json.len() as i64),
-            provider: "system".to_string(),
-            model: None,
-            created_at: Utc::now(),
-            is_pinned: false,
-            report_kind: None,
-            report_version: None,
-            agent_execution_id: None,
-        };
+        let bundle_artifact = base_orchestrator_artifact(domain::ids::ArtifactId::new(), run_id, stage.stage_id.clone(), "system.aggregation".to_string(), "review_corpus_bundle_v2".to_string(), "review_corpus_bundle_v2".to_string(), domain::artifact::ArtifactFormat::Json, bundle_path, None, Some(bundle_json.len() as i64), "system".to_string());
         artifacts::insert(&self.pool, &bundle_artifact).await?;
 
         Ok(Some((bundle, file_paths)))
@@ -7861,11 +7723,7 @@ impl Orchestrator {
         }
 
         for (artifact_name, path_template) in &plan.artifact_paths {
-            let path = resolve_path_template(
-                path_template,
-                &run.workspace_root,
-                run.chainworks_meta_root.as_deref(),
-            );
+            let path = resolve_run_template(path_template, run);
             if !seen_sources.insert(format!("plan:{path}")) {
                 continue;
             }
@@ -8200,11 +8058,7 @@ impl Orchestrator {
             .with_required_artifact(artifact_name);
         };
 
-        let resolved = resolve_path_template(
-            path_template,
-            &run.workspace_root,
-            run.chainworks_meta_root.as_deref(),
-        );
+        let resolved = resolve_run_template(path_template, run);
         if std::path::Path::new(&resolved).exists() {
             return ClassifiedConditionEvaluation::matched()
                 .with_required_artifact(artifact_name)
@@ -8534,11 +8388,7 @@ impl Orchestrator {
 
         // Find the artifact file path
         let path = if let Some(template) = plan.artifact_paths.get(artifact_name) {
-            let resolved = resolve_path_template(
-                template,
-                &run.workspace_root,
-                run.chainworks_meta_root.as_deref(),
-            );
+            let resolved = resolve_run_template(template, run);
             if std::path::Path::new(&resolved).exists() {
                 resolved
             } else if run.chainworks_meta_root.is_none() {
@@ -8597,11 +8447,7 @@ impl Orchestrator {
             return serde_json::from_str(&record.content).ok();
         }
         let path = if let Some(template) = plan.artifact_paths.get(artifact_name) {
-            let resolved = resolve_path_template(
-                template,
-                &run.workspace_root,
-                run.chainworks_meta_root.as_deref(),
-            );
+            let resolved = resolve_run_template(template, run);
             if std::path::Path::new(&resolved).exists() {
                 resolved
             } else if run.chainworks_meta_root.is_none() {
@@ -10032,11 +9878,7 @@ fn build_declared_outputs(
                     .as_ref()
                     .and_then(|name| plan.artifact_paths.get(name))
                     .map(|template| {
-                        let resolved = resolve_path_template(
-                            template,
-                            &run.workspace_root,
-                            run.chainworks_meta_root.as_deref(),
-                        );
+                        let resolved = resolve_run_template(template, run);
                         normalize_resolved_artifact_path_for_task(&resolved, run, task)
                     })
             };
@@ -10142,11 +9984,7 @@ pub(crate) fn p060_dynamic_review_target_path(
     let file_stem = suffix.replace('_', "-");
     let template =
         format!("${{CHAINWORKS_META_ROOT:-.chainworks}}/reviews/proposal/{file_stem}.json");
-    let resolved = resolve_path_template(
-        &template,
-        &run.workspace_root,
-        run.chainworks_meta_root.as_deref(),
-    );
+    let resolved = resolve_run_template(&template, run);
     Some(normalize_resolved_artifact_path_for_task(
         &resolved, run, task,
     ))
@@ -10161,13 +9999,7 @@ fn resolved_artifact_path_for_task(
     let resolved = plan
         .artifact_paths
         .get(artifact_name)
-        .map(|template| {
-            resolve_path_template(
-                template,
-                &run.workspace_root,
-                run.chainworks_meta_root.as_deref(),
-            )
-        })
+        .map(|template| resolve_run_template(template, run))
         .unwrap_or_else(|| format!("{}/{}", run.artifact_root, artifact_name));
     normalize_resolved_artifact_path_for_task(&resolved, run, task)
 }
@@ -10418,11 +10250,7 @@ fn build_task_prompt_with_verified_inputs(
                 continue;
             }
             if let Some(template) = plan.artifact_paths.get(input_name) {
-                let resolved = resolve_path_template(
-                    template,
-                    &run.workspace_root,
-                    run.chainworks_meta_root.as_deref(),
-                );
+                let resolved = resolve_run_template(template, run);
                 let normalized = normalize_path_for_worktree(
                     &resolved,
                     &run.workspace_root,
@@ -10539,13 +10367,7 @@ fn build_task_prompt_with_verified_inputs(
                         let companion_path = plan
                             .artifact_paths
                             .get(raw_name)
-                            .map(|template| {
-                                resolve_path_template(
-                                    template,
-                                    &run.workspace_root,
-                                    run.chainworks_meta_root.as_deref(),
-                                )
-                            })
+                            .map(|template| resolve_run_template(template, run))
                             .map(|resolved| {
                                 normalize_path_for_worktree(
                                     &resolved,
@@ -10863,11 +10685,7 @@ fn build_task_prompt_for_owner(
             "Reference these when producing outputs (write to canonical paths):",
         ));
         for (name, template) in plan.artifact_paths.iter().take(15) {
-            let resolved = resolve_path_template(
-                template,
-                &run.workspace_root,
-                run.chainworks_meta_root.as_deref(),
-            );
+            let resolved = resolve_run_template(template, run);
             let normalized = normalize_path_for_worktree(
                 &resolved,
                 &run.workspace_root,
@@ -11070,11 +10888,7 @@ pub(crate) fn current_proposal_writer_backlog_context(
     let Some(template) = plan.artifact_paths.get("score_lift_backlog") else {
         return Ok(None);
     };
-    let resolved = resolve_path_template(
-        template,
-        &run.workspace_root,
-        run.chainworks_meta_root.as_deref(),
-    );
+    let resolved = resolve_run_template(template, run);
     let artifact_path = workspace_absolute_path(&resolved, &run.workspace_root);
     let content = acp::input_context::read_source(std::path::Path::new(&artifact_path))?;
     Ok(Some(proposal_writer_authoritative_backlog_context(
@@ -11340,6 +11154,50 @@ fn base_branch_from_catalog_snapshot_json(catalog_snapshot_json: &str) -> Option
     None
 }
 
+
+
+fn resolve_run_template(template: &str, run: &domain::run::Run) -> String {
+    resolve_path_template(
+        template,
+        &run.workspace_root,
+        run.chainworks_meta_root.as_deref(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn base_orchestrator_artifact(
+    id: domain::ids::ArtifactId,
+    run_id: RunId,
+    stage_id: String,
+    agent_id: String,
+    name: String,
+    contract_id: String,
+    format: ArtifactFormat,
+    file_path: String,
+    checksum_sha256: Option<String>,
+    size_bytes: Option<i64>,
+    provider: String,
+) -> Artifact {
+    Artifact {
+        id,
+        run_id,
+        stage_id,
+        agent_id,
+        name,
+        contract_id,
+        format,
+        file_path,
+        checksum_sha256,
+        size_bytes,
+        provider,
+        model: None,
+        created_at: Utc::now(),
+        is_pinned: false,
+        report_kind: None,
+        report_version: None,
+        agent_execution_id: None,
+    }
+}
 #[cfg(test)]
 mod tests {
     mod versioned_boundary_outputs;
