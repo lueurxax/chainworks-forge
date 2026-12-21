@@ -113,10 +113,7 @@ while True:
 "#,
         marker_path = marker.to_string_lossy()
     );
-    std::fs::write(&script, code).unwrap();
-    let mut perms = std::fs::metadata(&script).unwrap().permissions();
-    perms.set_mode(0o755);
-    std::fs::set_permissions(&script, perms).unwrap();
+    write_executable_script(&script, &code);
     script.to_string_lossy().into_owned()
 }
 
@@ -210,10 +207,7 @@ while True:
         marker_path = marker.to_string_lossy(),
         actual_session_id = actual_session_id
     );
-    std::fs::write(&script, code).unwrap();
-    let mut perms = std::fs::metadata(&script).unwrap().permissions();
-    perms.set_mode(0o755);
-    std::fs::set_permissions(&script, perms).unwrap();
+    write_executable_script(&script, &code);
     script.to_string_lossy().into_owned()
 }
 
@@ -284,10 +278,7 @@ while True:
         marker_path = marker.to_string_lossy(),
         actual_session_id = actual_session_id
     );
-    std::fs::write(&script, code).unwrap();
-    let mut perms = std::fs::metadata(&script).unwrap().permissions();
-    perms.set_mode(0o755);
-    std::fs::set_permissions(&script, perms).unwrap();
+    write_executable_script(&script, &code);
     script.to_string_lossy().into_owned()
 }
 
@@ -354,10 +345,7 @@ while True:
         marker_path = marker.to_string_lossy(),
         actual_session_id = actual_session_id
     );
-    std::fs::write(&script, code).unwrap();
-    let mut perms = std::fs::metadata(&script).unwrap().permissions();
-    perms.set_mode(0o755);
-    std::fs::set_permissions(&script, perms).unwrap();
+    write_executable_script(&script, &code);
     script.to_string_lossy().into_owned()
 }
 
@@ -763,7 +751,7 @@ async fn call_continue_work_with_mode(
 
 fn make_live_reuse_runtime(
     pool: &sqlx::PgPool,
-    script: PathBuf,
+    script: String,
 ) -> (
     Arc<AcpRuntimeManager>,
     event_bus::EventSender,
@@ -780,6 +768,49 @@ fn make_live_reuse_runtime(
         work_queue.clone(),
     ));
     (acp, events, work_queue, orchestrator)
+}
+
+
+fn make_live_reuse_mcp_server(
+    pool: &sqlx::PgPool,
+    events: &event_bus::EventSender,
+    work_queue: &WorkQueue,
+    acp: &Arc<AcpRuntimeManager>,
+) -> McpServer {
+    let command_handler = Arc::new(CommandHandler::new(
+        pool.clone(),
+        events.clone(),
+        work_queue.clone(),
+    ));
+    McpServer::new(
+        pool.clone(),
+        command_handler,
+        auth::PrincipalTable::test_fixture(),
+    )
+    .with_acp_runtime(Arc::clone(acp))
+}
+
+fn expect_accepted_continuation(admitted: &serde_json::Value) -> String {
+    assert_eq!(admitted["outcome"], "accepted");
+    admitted["continuation_id"]
+        .as_str()
+        .expect("accepted response must include continuation_id")
+        .to_string()
+}
+
+fn write_executable_script(path: &str, contents: &str) {
+    std::fs::write(path, contents).unwrap();
+    let mut perms = std::fs::metadata(path).unwrap().permissions();
+    perms.set_mode(0o755);
+    std::fs::set_permissions(path, perms).unwrap();
+}
+
+async fn select_resurrection_phase(pool: &sqlx::PgPool, continuation_id: &str) -> String {
+    sqlx::query_scalar("SELECT resurrection_phase FROM agent_work_continuations WHERE id = $1")
+        .bind(continuation_id)
+        .fetch_one(pool)
+        .await
+        .unwrap()
 }
 
 #[tokio::test]
@@ -945,24 +976,10 @@ async fn run_reused_continuation(interrupted: bool) {
         Some("fixture-session-reuse")
     );
 
-    let command_handler = Arc::new(CommandHandler::new(
-        pool.clone(),
-        events.clone(),
-        work_queue.clone(),
-    ));
-    let server = McpServer::new(
-        pool.clone(),
-        command_handler,
-        auth::PrincipalTable::test_fixture(),
-    )
-    .with_acp_runtime(Arc::clone(&acp));
+    let server = make_live_reuse_mcp_server(&pool, &events, &work_queue, &acp);
     let admitted =
         call_continue_work(&server, agent_execution_id, run_id, stage_execution_id).await;
-    assert_eq!(admitted["outcome"], "accepted");
-    let continuation_id = admitted["continuation_id"]
-        .as_str()
-        .expect("accepted response must include continuation_id")
-        .to_string();
+    let continuation_id = expect_accepted_continuation(&admitted);
 
     let pending_kind: String = sqlx::query_scalar(
         "SELECT kind FROM work_items WHERE status='pending' ORDER BY created_at DESC LIMIT 1",
@@ -1146,17 +1163,7 @@ async fn p086_mcp_continue_work_resurrects_provider_session_and_records_v2_recei
     let (run_id, stage_execution_id, agent_execution_id) =
         seed_run_with_completed_code_writer(&pool, &workspace_root).await;
     enable_review_usage(&pool, run_id, stage_execution_id, agent_execution_id, false).await;
-    let command_handler = Arc::new(CommandHandler::new(
-        pool.clone(),
-        events.clone(),
-        work_queue.clone(),
-    ));
-    let server = McpServer::new(
-        pool.clone(),
-        command_handler,
-        auth::PrincipalTable::test_fixture(),
-    )
-    .with_acp_runtime(Arc::clone(&acp));
+    let server = make_live_reuse_mcp_server(&pool, &events, &work_queue, &acp);
     let admitted = call_continue_work_with_mode(
         &server,
         agent_execution_id,
@@ -1166,11 +1173,7 @@ async fn p086_mcp_continue_work_resurrects_provider_session_and_records_v2_recei
         "01890f3d-7df9-7cc8-98c4-dc0c0c073982",
     )
     .await;
-    assert_eq!(admitted["outcome"], "accepted");
-    let continuation_id = admitted["continuation_id"]
-        .as_str()
-        .expect("accepted response must include continuation_id")
-        .to_string();
+    let continuation_id = expect_accepted_continuation(&admitted);
 
     let executor = BackgroundExecutor::new(
         pool.clone(),
@@ -1260,12 +1263,7 @@ async fn p086_mcp_continue_work_resurrects_provider_session_and_records_v2_recei
         "successful resurrection receipt must be refreshed after prompt send: {receipt_json}"
     );
 
-    let phase: String =
-        sqlx::query_scalar("SELECT resurrection_phase FROM agent_work_continuations WHERE id = $1")
-            .bind(&continuation_id)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
+    let phase = select_resurrection_phase(&pool, &continuation_id).await;
     assert_eq!(phase, "completed");
 }
 
@@ -1284,17 +1282,7 @@ async fn p086_resurrection_rejects_uncorrelated_terminal_response() {
 
     let (run_id, stage_execution_id, agent_execution_id) =
         seed_run_with_completed_code_writer(&pool, &workspace_root).await;
-    let command_handler = Arc::new(CommandHandler::new(
-        pool.clone(),
-        events.clone(),
-        work_queue.clone(),
-    ));
-    let server = McpServer::new(
-        pool.clone(),
-        command_handler,
-        auth::PrincipalTable::test_fixture(),
-    )
-    .with_acp_runtime(Arc::clone(&acp));
+    let server = make_live_reuse_mcp_server(&pool, &events, &work_queue, &acp);
     let admitted = call_continue_work_with_mode(
         &server,
         agent_execution_id,
@@ -1304,11 +1292,7 @@ async fn p086_resurrection_rejects_uncorrelated_terminal_response() {
         "01890f3d-7df9-7cc8-98c4-dc0c0c073984",
     )
     .await;
-    assert_eq!(admitted["outcome"], "accepted");
-    let continuation_id = admitted["continuation_id"]
-        .as_str()
-        .expect("accepted response must include continuation_id")
-        .to_string();
+    let continuation_id = expect_accepted_continuation(&admitted);
 
     let executor = BackgroundExecutor::new(
         pool.clone(),
@@ -1383,12 +1367,7 @@ async fn p086_resurrection_rejects_uncorrelated_terminal_response() {
         "terminal_response_uncorrelated"
     );
 
-    let phase: String =
-        sqlx::query_scalar("SELECT resurrection_phase FROM agent_work_continuations WHERE id = $1")
-            .bind(&continuation_id)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
+    let phase = select_resurrection_phase(&pool, &continuation_id).await;
     assert_eq!(phase, "failed_closed");
 }
 
@@ -1404,17 +1383,7 @@ async fn p086_resurrection_fail_closes_when_attach_receipt_persistence_fails() {
 
     let (run_id, stage_execution_id, agent_execution_id) =
         seed_run_with_completed_code_writer(&pool, &workspace_root).await;
-    let command_handler = Arc::new(CommandHandler::new(
-        pool.clone(),
-        events.clone(),
-        work_queue.clone(),
-    ));
-    let server = McpServer::new(
-        pool.clone(),
-        command_handler,
-        auth::PrincipalTable::test_fixture(),
-    )
-    .with_acp_runtime(Arc::clone(&acp));
+    let server = make_live_reuse_mcp_server(&pool, &events, &work_queue, &acp);
     let admitted = call_continue_work_with_mode(
         &server,
         agent_execution_id,
@@ -1424,11 +1393,7 @@ async fn p086_resurrection_fail_closes_when_attach_receipt_persistence_fails() {
         "01890f3d-7df9-7cc8-98c4-dc0c0c073985",
     )
     .await;
-    assert_eq!(admitted["outcome"], "accepted");
-    let continuation_id = admitted["continuation_id"]
-        .as_str()
-        .expect("accepted response must include continuation_id")
-        .to_string();
+    let continuation_id = expect_accepted_continuation(&admitted);
 
     sqlx::query("DROP TABLE p086_resurrection_raw_receipts")
         .execute(&pool)
@@ -1479,12 +1444,7 @@ async fn p086_resurrection_fail_closes_when_attach_receipt_persistence_fails() {
     );
     assert!(row.attach_receipt_artifact_id.is_none());
 
-    let phase: String =
-        sqlx::query_scalar("SELECT resurrection_phase FROM agent_work_continuations WHERE id = $1")
-            .bind(&continuation_id)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
+    let phase = select_resurrection_phase(&pool, &continuation_id).await;
     assert_eq!(phase, "failed_closed");
 }
 
@@ -1504,17 +1464,7 @@ async fn p086_resurrection_records_claude_session_store_recovery_in_raw_receipt(
 
     let (run_id, stage_execution_id, agent_execution_id) =
         seed_run_with_completed_code_writer(&pool, &workspace_root).await;
-    let command_handler = Arc::new(CommandHandler::new(
-        pool.clone(),
-        events.clone(),
-        work_queue.clone(),
-    ));
-    let server = McpServer::new(
-        pool.clone(),
-        command_handler,
-        auth::PrincipalTable::test_fixture(),
-    )
-    .with_acp_runtime(Arc::clone(&acp));
+    let server = make_live_reuse_mcp_server(&pool, &events, &work_queue, &acp);
     let admitted = call_continue_work_with_mode(
         &server,
         agent_execution_id,
@@ -1524,11 +1474,7 @@ async fn p086_resurrection_records_claude_session_store_recovery_in_raw_receipt(
         "01890f3d-7df9-7cc8-98c4-dc0c0c073986",
     )
     .await;
-    assert_eq!(admitted["outcome"], "accepted");
-    let continuation_id = admitted["continuation_id"]
-        .as_str()
-        .expect("accepted response must include continuation_id")
-        .to_string();
+    let continuation_id = expect_accepted_continuation(&admitted);
     let continuation = db::repos::agent_work_continuations::find_by_id(&pool, &continuation_id)
         .await
         .unwrap()
@@ -1633,17 +1579,7 @@ async fn p086_mcp_continue_work_rejects_resurrection_identity_mismatch_before_pr
 
     let (run_id, stage_execution_id, agent_execution_id) =
         seed_run_with_completed_code_writer(&pool, &workspace_root).await;
-    let command_handler = Arc::new(CommandHandler::new(
-        pool.clone(),
-        events.clone(),
-        work_queue.clone(),
-    ));
-    let server = McpServer::new(
-        pool.clone(),
-        command_handler,
-        auth::PrincipalTable::test_fixture(),
-    )
-    .with_acp_runtime(Arc::clone(&acp));
+    let server = make_live_reuse_mcp_server(&pool, &events, &work_queue, &acp);
     let admitted = call_continue_work_with_mode(
         &server,
         agent_execution_id,
@@ -1653,11 +1589,7 @@ async fn p086_mcp_continue_work_rejects_resurrection_identity_mismatch_before_pr
         "01890f3d-7df9-7cc8-98c4-dc0c0c073983",
     )
     .await;
-    assert_eq!(admitted["outcome"], "accepted");
-    let continuation_id = admitted["continuation_id"]
-        .as_str()
-        .expect("accepted response must include continuation_id")
-        .to_string();
+    let continuation_id = expect_accepted_continuation(&admitted);
 
     let executor = BackgroundExecutor::new(
         pool.clone(),
@@ -1693,12 +1625,7 @@ async fn p086_mcp_continue_work_rejects_resurrection_identity_mismatch_before_pr
             .unwrap();
     assert!(receipt.is_none(), "mismatch must not persist a raw receipt");
 
-    let phase: String =
-        sqlx::query_scalar("SELECT resurrection_phase FROM agent_work_continuations WHERE id = $1")
-            .bind(&continuation_id)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
+    let phase = select_resurrection_phase(&pool, &continuation_id).await;
     assert_eq!(phase, "failed_closed");
 }
 
