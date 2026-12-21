@@ -79,8 +79,14 @@ fn make_command_handler(pool: sqlx::PgPool) -> CommandHandler {
     CommandHandler::new(pool.clone(), events, WorkQueue::new(pool))
 }
 
-#[tokio::test]
-async fn proposal_088_mcp_report_exposes_code_writer_completion_receipts() {
+async fn open_receipt_fixture() -> (
+    sqlx::PgPool,
+    CommandHandler,
+    auth::Principal,
+    RunId,
+    AgentExecutionId,
+    String,
+) {
     let pool = crate::pg_fixture::open("").await.unwrap();
     db::writer::register_shared_writer(&pool, Arc::new(db::writer::DbWriter::new(pool.clone())))
         .await
@@ -88,6 +94,12 @@ async fn proposal_088_mcp_report_exposes_code_writer_completion_receipts() {
     let (run_id, _stage_execution_id, agent_execution_id, receipt_id) = seed_receipt(&pool).await;
     let handler = make_command_handler(pool.clone());
     let principal = auth::Principal::new("test-operator", auth::PrincipalClass::Operator);
+    (pool, handler, principal, run_id, agent_execution_id, receipt_id)
+}
+
+#[tokio::test]
+async fn proposal_088_mcp_report_exposes_code_writer_completion_receipts() {
+    let (pool, handler, principal, run_id, agent_execution_id, receipt_id) = open_receipt_fixture().await;
 
     let result = reports::execute(
         "reports.get",
@@ -235,13 +247,7 @@ async fn proposal_088_mcp_report_exposes_code_writer_completion_receipts() {
 
 #[tokio::test]
 async fn proposal_088_mcp_runs_get_and_list_expose_implementation_completion() {
-    let pool = crate::pg_fixture::open("").await.unwrap();
-    db::writer::register_shared_writer(&pool, Arc::new(db::writer::DbWriter::new(pool.clone())))
-        .await
-        .unwrap();
-    let (run_id, _stage_execution_id, _agent_execution_id, _receipt_id) = seed_receipt(&pool).await;
-    let handler = make_command_handler(pool.clone());
-    let principal = auth::Principal::new("test-operator", auth::PrincipalClass::Operator);
+    let (pool, handler, principal, run_id, _, _) = open_receipt_fixture().await;
 
     let run_get = mcp_runs::execute(
         "runs.get",
@@ -298,11 +304,7 @@ async fn proposal_088_mcp_runs_get_and_list_expose_implementation_completion() {
 #[tokio::test]
 async fn proposal_088_mcp_runs_list_uses_projected_implementation_completion_without_receipt_lookup(
 ) {
-    let pool = crate::pg_fixture::open("").await.unwrap();
-    db::writer::register_shared_writer(&pool, Arc::new(db::writer::DbWriter::new(pool.clone())))
-        .await
-        .unwrap();
-    let (run_id, _stage_execution_id, _agent_execution_id, _receipt_id) = seed_receipt(&pool).await;
+    let (pool, handler, principal, run_id, _, _) = open_receipt_fixture().await;
     db::repos::projections::rebuild_all_for_run(&pool, run_id)
         .await
         .unwrap();
@@ -312,9 +314,6 @@ async fn proposal_088_mcp_runs_list_uses_projected_implementation_completion_wit
         .execute(&pool)
         .await
         .unwrap();
-
-    let handler = make_command_handler(pool.clone());
-    let principal = auth::Principal::new("test-operator", auth::PrincipalClass::Operator);
     let run_list = mcp_runs::execute(
         "runs.list",
         serde_json::json!({}),
