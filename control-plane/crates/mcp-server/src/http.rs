@@ -41,18 +41,27 @@ pub fn routes(mcp: Arc<McpServer>) -> Router {
         .with_state(mcp)
 }
 
+fn p080_parser_error_response(code: &str, message: &str, detail: serde_json::Value) -> Response {
+    db::metrics::increment_counter_with_label("p080_mcp_parser_rejected_total", code);
+    let resp = crate::protocol::JsonRpcResponse {
+        jsonrpc: "2.0".to_string(),
+        id: None,
+        result: Some(serde_json::json!({
+            "schema_version": "p080_error_response_v1",
+            "code": code,
+            "message": message,
+            "retry_after": null,
+            "readback": null,
+            "detail": detail
+        })),
+        error: None,
+    };
+    json_response(StatusCode::OK, &resp, None)
+}
+
 async fn handle_mcp_post(
     State(mcp): State<Arc<McpServer>>,
     headers: HeaderMap,
-    // P042 §9.3: the axum request-id middleware attaches the id (either
-    // the client-supplied safe value or a freshly minted UUID) to the
-    // request Extensions. Reading it via `Option<Extension<RequestId>>`
-    // picks up BOTH the client-supplied and the middleware-generated
-    // IDs; reading the raw `x-request-id` inbound header would miss the
-    // generated case because the middleware puts the ID on the
-    // response, not the inbound request. MCP stdio never enters this
-    // handler, so the extension is absent and the task-local resolves
-    // to `None`.
     request_id: Option<Extension<graphql_server::request_id::RequestId>>,
     body: String,
 ) -> Response {
@@ -60,7 +69,6 @@ async fn handle_mcp_post(
     use db::writer::owner::trace_mono_us;
     let handler_us = trace_mono_us();
     let inbound_request_id = request_id.map(|Extension(r)| r.0);
-
     let trimmed = body.trim();
     if trimmed.is_empty() {
         return (StatusCode::BAD_REQUEST, "Empty body").into_response();
@@ -73,103 +81,52 @@ async fn handle_mcp_post(
                 StatusCode::OK,
                 &response.with_error_request_id(inbound_request_id.as_deref()),
                 None,
-            )
+            );
         }
     };
-    // Retain the pre-P039 body ceiling for existing tools.
     if !raw.is_continuation && body.len() > 256 * 1024 {
         return StatusCode::PAYLOAD_TOO_LARGE.into_response();
     }
 
-    // SEC-P080-HIGH-001: duplicate-key rejection at the raw-parse boundary for ALL
-    // JSON-RPC requests. Runs before auth and before serde_json typed extraction so
-    // unicode-escaped method/name values cannot bypass last-value-wins rejection.
-    // The body-size cap (MCP_HTTP_BODY_LIMIT_BYTES) bounds the scan work.
     if let Some(dup_key) = raw.duplicate_key.or_else(|| {
         (!raw.is_continuation)
             .then(|| find_duplicate_json_object_key(trimmed))
             .flatten()
     }) {
-        if dup_key == "__budget_exceeded__" {
+        return if dup_key == "__budget_exceeded__" {
             db::metrics::increment_counter_with_label(
                 "p080_mcp_canonicalization_budget_exceeded_total",
                 "scan_key_budget",
             );
-            // SEC-P080-HIGH-001: budget exceeded means we cannot guarantee no duplicate keys
-            // exist in the remaining payload. Reject so oversized payloads cannot bypass the
-            // duplicate-key gate by exceeding SCAN_KEY_BUDGET (proposal lines 170-186).
-            db::metrics::increment_counter_with_label(
-                "p080_mcp_parser_rejected_total",
+            p080_parser_error_response(
                 "canonicalization_budget_exceeded",
-            );
-            let resp = crate::protocol::JsonRpcResponse {
-                jsonrpc: "2.0".to_string(),
-                id: None,
-                result: Some(serde_json::json!({
-                    "schema_version": "p080_error_response_v1",
-                    "code": "canonicalization_budget_exceeded",
-                    "message": "JSON request scan budget exceeded; request rejected to prevent duplicate-key bypass",
-                    "retry_after": null,
-                    "readback": null,
-                    "detail": { "limit": SCAN_KEY_BUDGET, "observed": "budget_exceeded" }
-                })),
-                error: None,
-            };
-            return json_response(StatusCode::OK, &resp, None);
+                "JSON request scan budget exceeded; request rejected to prevent duplicate-key bypass",
+                serde_json::json!({ "limit": SCAN_KEY_BUDGET, "observed": "budget_exceeded" }),
+            )
         } else {
-            db::metrics::increment_counter_with_label(
-                "p080_mcp_parser_rejected_total",
+            p080_parser_error_response(
                 "duplicate_key",
-            );
-            let resp = crate::protocol::JsonRpcResponse {
-                jsonrpc: "2.0".to_string(),
-                id: None,
-                result: Some(serde_json::json!({
-                    "schema_version": "p080_error_response_v1",
-                    "code": "duplicate_key",
-                    "message": "JSON request contains duplicate object key; request rejected",
-                    "retry_after": null,
-                    "readback": null,
-                    "detail": { "limit": 1, "observed": 2, "duplicate_key": dup_key }
-                })),
-                error: None,
-            };
-            return json_response(StatusCode::OK, &resp, None);
-        }
+                "JSON request contains duplicate object key; request rejected",
+                serde_json::json!({ "limit": 1, "observed": 2, "duplicate_key": dup_key }),
+            )
+        };
     }
 
-    // ── Resolve principal from Authorization header ──────────────────────
-    // SEC-P081-M002: derive token_id here before losing the raw token; only the
-    // derived id (sha256 hex) is propagated downstream — the raw token never leaves.
     let auth_start_us = trace_mono_us();
-    let (principal, resolved_token_id) = {
-        let auth_header = headers.get("authorization").and_then(|v| v.to_str().ok());
-        match auth_header {
-            Some(header_value) => match auth::extract_bearer_token(header_value) {
-                Ok(token) => match mcp.resolve_current_bearer(token) {
-                    Ok(p) => {
-                        let tid = auth::derive_token_id(token, &p.id);
-                        (p, Some(tid))
-                    }
-                    Err(_) => {
-                        let resp =
-                            crate::protocol::authentication_denial(None, raw.is_continuation)
-                                .with_error_request_id(inbound_request_id.as_deref());
-                        return json_response(StatusCode::OK, &resp, None);
-                    }
-                },
-                Err(_) => {
-                    let resp = crate::protocol::authentication_denial(None, raw.is_continuation)
-                        .with_error_request_id(inbound_request_id.as_deref());
-                    return json_response(StatusCode::OK, &resp, None);
-                }
-            },
-            None => {
-                let resp = crate::protocol::authentication_denial(None, raw.is_continuation)
-                    .with_error_request_id(inbound_request_id.as_deref());
-                return json_response(StatusCode::OK, &resp, None);
-            }
-        }
+    let Some((principal, resolved_token_id)) = headers
+        .get("authorization")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|h| auth::extract_bearer_token(h).ok())
+        .and_then(|token| {
+            mcp.resolve_current_bearer(token).ok().map(|p| {
+                let tid = auth::derive_token_id(token, &p.id);
+                (p, Some(tid))
+            })
+        })
+    else {
+        let resp = crate::protocol::authentication_denial(None, raw.is_continuation)
+            .with_error_request_id(inbound_request_id.as_deref());
+        return json_response(StatusCode::OK, &resp, None);
     };
 
     let auth_end_us = trace_mono_us();
@@ -343,29 +300,14 @@ pub(crate) fn find_duplicate_json_object_key(s: &str) -> Option<String> {
                     }
                     b'\\' => {
                         self.advance();
-                        match self.peek()? {
-                            b'"' | b'\\' | b'/' => {
-                                out.push(self.b[self.p] as char);
-                                self.advance();
-                            }
-                            b'n' => {
-                                out.push('\n');
-                                self.advance();
-                            }
-                            b'r' => {
-                                out.push('\r');
-                                self.advance();
-                            }
-                            b't' => {
-                                out.push('\t');
-                                self.advance();
-                            }
-                            b'b' => {
-                                out.push('\x08');
-                                self.advance();
-                            }
-                            b'f' => {
-                                out.push('\x0C');
+                        let ch = self.peek()?;
+                        match ch {
+                            b'"' | b'\\' | b'/' => { out.push(ch as char); self.advance(); }
+                            b'n' | b'r' | b't' | b'b' | b'f' => {
+                                let mapped = match ch {
+                                    b'n' => '\n', b'r' => '\r', b't' => '\t', b'b' => '\x08', _ => '\x0C',
+                                };
+                                out.push(mapped);
                                 self.advance();
                             }
                             b'u' => {
@@ -380,19 +322,13 @@ pub(crate) fn find_duplicate_json_object_key(s: &str) -> Option<String> {
                                             if self.peek() == Some(b'u') {
                                                 self.advance();
                                                 match self.read_hex4() {
-                                                    Some(low)
-                                                        if (0xDC00..=0xDFFF)
-                                                            .contains(&(low as u32)) =>
-                                                    {
+                                                    Some(low) if (0xDC00..=0xDFFF).contains(&(low as u32)) => {
                                                         let full = 0x10000u32
                                                             + ((cp as u32 - 0xD800) << 10)
                                                             + (low as u32 - 0xDC00);
                                                         char::from_u32(full)
                                                     }
-                                                    _ => {
-                                                        self.p = saved;
-                                                        None
-                                                    }
+                                                    _ => { self.p = saved; None }
                                                 }
                                             } else {
                                                 self.p = saved;
@@ -403,19 +339,11 @@ pub(crate) fn find_duplicate_json_object_key(s: &str) -> Option<String> {
                                         };
                                         out.push(combined.unwrap_or('\u{FFFD}'));
                                     }
-                                    Some(cp) if (0xDC00..=0xDFFF).contains(&(cp as u32)) => {
-                                        // Lone low surrogate — not valid standalone.
-                                        out.push('\u{FFFD}');
-                                    }
-                                    Some(cp) => {
-                                        out.push(char::from_u32(cp as u32).unwrap_or('\u{FFFD}'));
-                                    }
+                                    Some(cp) if (0xDC00..=0xDFFF).contains(&(cp as u32)) => out.push('\u{FFFD}'),
+                                    Some(cp) => out.push(char::from_u32(cp as u32).unwrap_or('\u{FFFD}')),
                                 }
                             }
-                            _ => {
-                                self.advance();
-                                out.push('\u{FFFD}');
-                            }
+                            _ => { self.advance(); out.push('\u{FFFD}'); }
                         }
                     }
                     b => {
@@ -442,110 +370,35 @@ pub(crate) fn find_duplicate_json_object_key(s: &str) -> Option<String> {
             }
             Some(val)
         }
-        fn skip_value(&mut self) {
+        fn advance_delimiter(&mut self, close: u8) -> bool {
             self.skip_ws();
             match self.peek() {
-                Some(b'"') => {
-                    let _ = self.read_string();
-                }
-                Some(b'{') => {
-                    self.advance();
-                    self.skip_object_body();
-                }
-                Some(b'[') => {
-                    self.advance();
-                    self.skip_array_body();
-                }
-                Some(b't' | b'f' | b'n') => {
-                    while matches!(self.peek(), Some(b'a'..=b'z')) {
-                        self.advance();
-                    }
-                }
-                _ => {
-                    while !matches!(
-                        self.peek(),
-                        None | Some(b',' | b'}' | b']' | b' ' | b'\t' | b'\n' | b'\r')
-                    ) {
-                        self.advance();
-                    }
-                }
-            }
-        }
-        fn skip_object_body(&mut self) {
-            self.skip_ws();
-            if self.peek() == Some(b'}') {
-                self.advance();
-                return;
-            }
-            loop {
-                self.skip_ws();
-                let _ = self.read_string();
-                self.skip_ws();
-                if self.peek() == Some(b':') {
-                    self.advance();
-                }
-                self.skip_value();
-                self.skip_ws();
-                match self.peek() {
-                    Some(b',') => {
-                        self.advance();
-                    }
-                    Some(b'}') => {
-                        self.advance();
-                        return;
-                    }
-                    _ => return,
-                }
-            }
-        }
-        fn skip_array_body(&mut self) {
-            self.skip_ws();
-            if self.peek() == Some(b']') {
-                self.advance();
-                return;
-            }
-            loop {
-                self.skip_value();
-                self.skip_ws();
-                match self.peek() {
-                    Some(b',') => {
-                        self.advance();
-                    }
-                    Some(b']') => {
-                        self.advance();
-                        return;
-                    }
-                    _ => return,
-                }
+                Some(b',') => { self.advance(); true }
+                Some(b) if b == close => { self.advance(); false }
+                _ => false,
             }
         }
         fn scan_value(&mut self) -> Option<String> {
             self.skip_ws();
             match self.peek()? {
-                b'{' => {
-                    self.advance();
-                    self.scan_object_body()
-                }
-                b'[' => {
-                    self.advance();
-                    self.scan_array_body()
-                }
-                b'"' => {
-                    let _ = self.read_string();
+                b'{' => { self.advance(); self.scan_object_body() }
+                b'[' => { self.advance(); self.scan_array_body() }
+                b'"' => { let _ = self.read_string(); None }
+                b't' | b'f' | b'n' => {
+                    while matches!(self.peek(), Some(b'a'..=b'z')) { self.advance(); }
                     None
                 }
                 _ => {
-                    self.skip_value();
+                    while !matches!(self.peek(), None | Some(b',' | b'}' | b']' | b' ' | b'\t' | b'\n' | b'\r')) {
+                        self.advance();
+                    }
                     None
                 }
             }
         }
         fn scan_object_body(&mut self) -> Option<String> {
             self.skip_ws();
-            if self.peek() == Some(b'}') {
-                self.advance();
-                return None;
-            }
+            if self.peek() == Some(b'}') { self.advance(); return None; }
             let mut seen = std::collections::HashSet::new();
             loop {
                 self.skip_ws();
@@ -555,50 +408,19 @@ pub(crate) fn find_duplicate_json_object_key(s: &str) -> Option<String> {
                     // Budget exhausted: stop scanning, return sentinel.
                     return Some("__budget_exceeded__".to_string());
                 }
-                if !seen.insert(key.clone()) {
-                    return Some(key);
-                }
+                if !seen.insert(key.clone()) { return Some(key); }
                 self.skip_ws();
-                if self.peek() == Some(b':') {
-                    self.advance();
-                }
-                if let Some(dup) = self.scan_value() {
-                    return Some(dup);
-                }
-                self.skip_ws();
-                match self.peek() {
-                    Some(b',') => {
-                        self.advance();
-                    }
-                    Some(b'}') => {
-                        self.advance();
-                        return None;
-                    }
-                    _ => return None,
-                }
+                if self.peek() == Some(b':') { self.advance(); }
+                if let Some(dup) = self.scan_value() { return Some(dup); }
+                if !self.advance_delimiter(b'}') { return None; }
             }
         }
         fn scan_array_body(&mut self) -> Option<String> {
             self.skip_ws();
-            if self.peek() == Some(b']') {
-                self.advance();
-                return None;
-            }
+            if self.peek() == Some(b']') { self.advance(); return None; }
             loop {
-                if let Some(dup) = self.scan_value() {
-                    return Some(dup);
-                }
-                self.skip_ws();
-                match self.peek() {
-                    Some(b',') => {
-                        self.advance();
-                    }
-                    Some(b']') => {
-                        self.advance();
-                        return None;
-                    }
-                    _ => return None,
-                }
+                if let Some(dup) = self.scan_value() { return Some(dup); }
+                if !self.advance_delimiter(b']') { return None; }
             }
         }
     }
@@ -649,10 +471,7 @@ fn json_response(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    use engine::command_handler::CommandHandler;
-    use engine::event_bus;
-    use engine::work_queue::WorkQueue;
+    use engine::{command_handler::CommandHandler, event_bus, work_queue::WorkQueue};
     use tower::ServiceExt;
 
     #[test]
@@ -669,41 +488,104 @@ mod tests {
         assert_eq!(review_storage_submission_execution(&other),None);
     }
 
-    #[tokio::test]
-    async fn test_mcp_http_rejects_missing_authorization_header() {
-        let mcp = test_server().await;
-        let response = handle_mcp_post(
+    const INIT_REQ: &str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#;
+
+    async fn post_json(
+        mcp: Arc<McpServer>,
+        headers: HeaderMap,
+        rid: Option<&str>,
+        body: &str,
+    ) -> (StatusCode, serde_json::Value) {
+        let resp = handle_mcp_post(
             State(mcp),
-            HeaderMap::new(),
-            None,
-            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#.to_string(),
+            headers,
+            rid.map(|r| Extension(graphql_server::request_id::RequestId(r.to_string()))),
+            body.to_string(),
         )
         .await;
+        let status = resp.status();
+        (status, response_json(resp).await)
+    }
 
-        assert_eq!(response.status(), StatusCode::OK);
-        let json = response_json(response).await;
+    fn bearer_header(token: &str) -> HeaderMap {
+        let mut h = HeaderMap::new();
+        h.insert("authorization", format!("Bearer {token}").parse().unwrap());
+        h
+    }
+
+    fn operator_auth_header() -> HeaderMap {
+        bearer_header("test-token-xxxxxxxxxxxxxxxxxxxxx")
+    }
+
+    async fn build_server(enforce_policy: bool) -> Arc<McpServer> {
+        let pool = crate::pg_fixture::open("").await.unwrap();
+        let writer = Arc::new(db::writer::DbWriter::new(pool.clone()));
+        db::writer::register_shared_writer(&pool, writer)
+            .await
+            .unwrap();
+        let handler = Arc::new(CommandHandler::new(
+            pool.clone(),
+            event_bus::new_bus(64),
+            WorkQueue::new(pool.clone()),
+        ));
+        let server = McpServer::new(pool, handler, auth::PrincipalTable::test_fixture());
+        Arc::new(if enforce_policy {
+            let policy = Arc::new(
+                auth::boundary::BoundaryPolicy::from_embedded_with_mode(
+                    auth::boundary::PolicyMode::Enforce,
+                )
+                .expect("embedded fixture"),
+            );
+            server.with_boundary_policy(policy)
+        } else {
+            server
+        })
+    }
+
+    async fn test_server() -> Arc<McpServer> {
+        build_server(false).await
+    }
+
+    async fn test_server_with_boundary_policy() -> Arc<McpServer> {
+        build_server(true).await
+    }
+
+    async fn response_json(response: Response) -> serde_json::Value {
+        let bytes = axum::body::to_bytes(response.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
+        serde_json::from_slice(&bytes).unwrap()
+    }
+
+    async fn post_oversized(auth: Option<&str>) -> StatusCode {
+        let mut req = axum::http::Request::builder().method("POST").uri("/mcp");
+        if let Some(h) = auth { req = req.header("authorization", h); }
+        let req = req.body(Body::from("x".repeat(MCP_HTTP_BODY_LIMIT_BYTES + 1))).unwrap();
+        routes(test_server().await).oneshot(req).await.unwrap().status()
+    }
+
+    async fn call_tool_code(server: Arc<McpServer>, principal: &auth::Principal, id: i64, name: &str) -> serde_json::Value {
+        let req = crate::protocol::JsonRpcRequest {
+            jsonrpc: "2.0".to_string(),
+            id: Some(serde_json::json!(id)),
+            method: "tools/call".to_string(),
+            params: Some(serde_json::json!({ "name": name, "arguments": {} })),
+        };
+        serde_json::to_value(server.handle_request(req, principal).await).unwrap()["error"]["code"].clone()
+    }
+
+    #[tokio::test]
+    async fn test_mcp_http_rejects_missing_authorization_header() {
+        let (status, json) = post_json(test_server().await, HeaderMap::new(), None, INIT_REQ).await;
+        assert_eq!(status, StatusCode::OK);
         assert_eq!(json["error"]["code"], -32000);
         assert_eq!(json["error"]["message"], "unauthorized");
     }
 
     #[tokio::test]
     async fn test_mcp_http_rejects_unknown_bearer_token() {
-        let mcp = test_server().await;
-        let mut headers = HeaderMap::new();
-        headers.insert(
-            "authorization",
-            "Bearer bad-token-xxxxxxxxxxxxxxxxxxxxxx".parse().unwrap(),
-        );
-        let response = handle_mcp_post(
-            State(mcp),
-            headers,
-            None,
-            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#.to_string(),
-        )
-        .await;
-
-        assert_eq!(response.status(), StatusCode::OK);
-        let json = response_json(response).await;
+        let (status, json) = post_json(test_server().await, bearer_header("bad-token-xxxxxxxxxxxxxxxxxxxxxx"), None, INIT_REQ).await;
+        assert_eq!(status, StatusCode::OK);
         assert_eq!(json["error"]["code"], -32000);
         assert_eq!(json["error"]["message"], "unauthorized");
     }
@@ -713,187 +595,104 @@ mod tests {
         let mcp = test_server().await;
         let live_source = mcp.live_principal_source();
         live_source.update(auth::PrincipalTable::test_fixture());
+        let headers = operator_auth_header();
 
-        let mut headers = HeaderMap::new();
-        headers.insert(
-            "authorization",
-            "Bearer test-token-xxxxxxxxxxxxxxxxxxxxx".parse().unwrap(),
-        );
-        let authorized = handle_mcp_post(
-            State(mcp.clone()),
-            headers.clone(),
-            None,
-            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#.to_string(),
-        )
-        .await;
-        let authorized_json = response_json(authorized).await;
-        assert!(
-            authorized_json.get("error").is_none(),
-            "known bearer should authorize before revocation: {authorized_json}"
-        );
+        let (_, authorized) = post_json(mcp.clone(), headers.clone(), None, INIT_REQ).await;
+        assert!(authorized.get("error").is_none());
 
         live_source.update(auth::PrincipalTable::test_fixture_with_class(
             "observer-token-xxxxxxxxxxxxxxxxxx",
             "test-operator",
             auth::PrincipalClass::Observer,
         ));
-        let revoked = handle_mcp_post(
-            State(mcp.clone()),
+        let (_, revoked) = post_json(
+            mcp.clone(),
             headers.clone(),
             None,
-            r#"{"jsonrpc":"2.0","id":2,"method":"initialize","params":{}}"#.to_string(),
+            r#"{"jsonrpc":"2.0","id":2,"method":"initialize","params":{}}"#,
         )
         .await;
-        let revoked_json = response_json(revoked).await;
-        assert_eq!(revoked_json["error"]["code"], -32000);
-        assert_eq!(revoked_json["error"]["message"], "unauthorized");
+        assert_eq!(revoked["error"]["code"], -32000);
+        assert_eq!(revoked["error"]["message"], "unauthorized");
 
         live_source.update(auth::PrincipalTable::test_fixture_disabled_token(
             "test-token-xxxxxxxxxxxxxxxxxxxxx",
             "test-operator",
         ));
-        let disabled = handle_mcp_post(
-            State(mcp.clone()),
+        let (_, disabled) = post_json(
+            mcp.clone(),
             headers.clone(),
             None,
-            r#"{"jsonrpc":"2.0","id":3,"method":"initialize","params":{}}"#.to_string(),
+            r#"{"jsonrpc":"2.0","id":3,"method":"initialize","params":{}}"#,
         )
         .await;
-        let disabled_json = response_json(disabled).await;
-        assert_eq!(disabled_json["error"]["code"], -32000);
-        assert_eq!(disabled_json["error"]["message"], "unauthorized");
+        assert_eq!(disabled["error"]["code"], -32000);
+        assert_eq!(disabled["error"]["message"], "unauthorized");
 
         live_source.update(auth::PrincipalTable::test_fixture_with_class(
             "test-token-xxxxxxxxxxxxxxxxxxxxx",
             "test-operator",
             auth::PrincipalClass::Observer,
         ));
-        let rescoped = handle_mcp_post(
-            State(mcp),
+        let (_, rescoped) = post_json(
+            mcp,
             headers,
             None,
-            r#"{"jsonrpc":"2.0","id":4,"method":"tools/list","params":{}}"#.to_string(),
+            r#"{"jsonrpc":"2.0","id":4,"method":"tools/list","params":{}}"#,
         )
         .await;
-        let rescoped_json = response_json(rescoped).await;
-        assert!(
-            rescoped_json.get("error").is_none(),
-            "re-scoped bearer should remain valid with new class: {rescoped_json}"
-        );
-        let tools = rescoped_json["result"]["tools"]
-            .as_array()
-            .expect("tools/list result");
-        assert!(
-            !tools.iter().any(|tool| tool["name"] == "reports_get"),
-            "re-scoped Observer bearer must not retain reports.get capability"
-        );
+        assert!(rescoped.get("error").is_none());
+        let tools = rescoped["result"]["tools"].as_array().expect("tools/list");
+        assert!(!tools.iter().any(|t| t["name"] == "reports_get"));
     }
 
-    /// R12 API-001 / AC-15: every error response MUST include the
-    /// ambient request id in `error.data.request_id` so an operator
-    /// pasting a failed MCP response can grep logs and
-    /// `command_journal` for the same id.
     #[tokio::test]
     async fn test_mcp_http_error_includes_request_id_in_error_data() {
-        let mcp = test_server().await;
-        let response = handle_mcp_post(
-            State(mcp),
+        let (status, json) = post_json(
+            test_server().await,
             HeaderMap::new(),
-            Some(Extension(graphql_server::request_id::RequestId(
-                "rid-mcp-xyz".to_string(),
-            ))),
-            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#.to_string(),
+            Some("rid-mcp-xyz"),
+            INIT_REQ,
         )
         .await;
-        assert_eq!(response.status(), StatusCode::OK);
-        let json = response_json(response).await;
-        assert_eq!(json["error"]["code"], -32000, "unauthorized envelope");
-        assert_eq!(
-            json["error"]["data"]["request_id"], "rid-mcp-xyz",
-            "error.data.request_id must carry the inbound correlation id"
-        );
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(json["error"]["code"], -32000);
+        assert_eq!(json["error"]["data"]["request_id"], "rid-mcp-xyz");
     }
 
     #[tokio::test]
     async fn test_mcp_http_parse_error_includes_request_id() {
-        let mcp = test_server().await;
-        let mut headers = HeaderMap::new();
-        // `PrincipalTable::test_fixture()` uses a stable 32-char token
-        // so integration callers don't have to scrape the bootstrapped uuid.
-        // Re-using the literal here keeps this test readable and avoids
-        // adding a new introspection API just for error-envelope verification.
-        headers.insert(
-            "authorization",
-            "Bearer test-token-xxxxxxxxxxxxxxxxxxxxx".parse().unwrap(),
-        );
-        let response = handle_mcp_post(
-            State(mcp),
-            headers,
-            Some(Extension(graphql_server::request_id::RequestId(
-                "rid-parse-1".to_string(),
-            ))),
-            "not-json".to_string(),
+        let (_, json) = post_json(
+            test_server().await,
+            operator_auth_header(),
+            Some("rid-parse-1"),
+            "not-json",
         )
         .await;
-        let json = response_json(response).await;
         assert_eq!(json["error"]["code"], -32700);
         assert_eq!(json["error"]["data"]["request_id"], "rid-parse-1");
     }
 
     #[tokio::test]
     async fn proposal_087_mcp_http_rejects_oversized_unauthenticated_body_before_auth() {
-        let app = routes(test_server().await);
-        let request = axum::http::Request::builder()
-            .method("POST")
-            .uri("/mcp")
-            .body(Body::from("x".repeat(MCP_HTTP_BODY_LIMIT_BYTES + 1)))
-            .unwrap();
-
-        let response = app.oneshot(request).await.unwrap();
-
-        assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        assert_eq!(post_oversized(None).await, StatusCode::PAYLOAD_TOO_LARGE);
     }
 
     #[tokio::test]
     async fn proposal_087_mcp_http_rejects_oversized_authenticated_body_before_parse() {
-        let app = routes(test_server().await);
-        let request = axum::http::Request::builder()
-            .method("POST")
-            .uri("/mcp")
-            .header("authorization", "Bearer test-token")
-            .body(Body::from("x".repeat(MCP_HTTP_BODY_LIMIT_BYTES + 1)))
-            .unwrap();
-
-        let response = app.oneshot(request).await.unwrap();
-
-        assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        assert_eq!(post_oversized(Some("Bearer test-token")).await, StatusCode::PAYLOAD_TOO_LARGE);
     }
 
     #[tokio::test]
     async fn p080_http_rejects_duplicate_keys_before_jsonrpc_last_wins_parse() {
-        let response = handle_mcp_post(
-            State(test_server().await),
+        let (status, json) = post_json(
+            test_server().await,
             operator_auth_header(),
             None,
-            r#"{
-                "jsonrpc":"2.0",
-                "id":80,
-                "method":"tools/call",
-                "method":"initialize",
-                "params":{
-                    "name":"p080.diagnostics.get.v1",
-                    "arguments":{
-                        "schema_version":"p080_diagnostics_get_request_v1",
-                        "schema_version":"p080_diagnostics_get_request_v1"
-                    }
-                }
-            }"#
-            .to_string(),
+            r#"{"jsonrpc":"2.0","id":80,"method":"tools/call","method":"initialize","params":{"name":"p080.diagnostics.get.v1","arguments":{"schema_version":"p080_diagnostics_get_request_v1","schema_version":"p080_diagnostics_get_request_v1"}}}"#,
         )
         .await;
-
-        assert_eq!(response.status(), StatusCode::OK);
-        let json = response_json(response).await;
+        assert_eq!(status, StatusCode::OK);
         assert_eq!(json["result"]["schema_version"], "p080_error_response_v1");
         assert_eq!(json["result"]["code"], "duplicate_key");
         assert_eq!(json["result"]["detail"]["duplicate_key"], "method");
@@ -901,28 +700,14 @@ mod tests {
 
     #[tokio::test]
     async fn p080_http_rejects_duplicate_keys_before_auth_and_with_escaped_method() {
-        let response = handle_mcp_post(
-            State(test_server().await),
+        let (status, json) = post_json(
+            test_server().await,
             HeaderMap::new(),
             None,
-            r#"{
-                "jsonrpc":"2.0",
-                "id":80,
-                "method":"tools\/call",
-                "params":{
-                    "name":"p080.diagnostics.get.v1",
-                    "arguments":{
-                        "schema_version":"p080_diagnostics_get_request_v1",
-                        "schema_version":"p080_diagnostics_get_request_v1"
-                    }
-                }
-            }"#
-            .to_string(),
+            r#"{"jsonrpc":"2.0","id":80,"method":"tools\/call","params":{"name":"p080.diagnostics.get.v1","arguments":{"schema_version":"p080_diagnostics_get_request_v1","schema_version":"p080_diagnostics_get_request_v1"}}}"#,
         )
         .await;
-
-        assert_eq!(response.status(), StatusCode::OK);
-        let json = response_json(response).await;
+        assert_eq!(status, StatusCode::OK);
         assert_eq!(json["result"]["schema_version"], "p080_error_response_v1");
         assert_eq!(json["result"]["code"], "duplicate_key");
         assert_eq!(json["result"]["detail"]["duplicate_key"], "schema_version");
@@ -930,49 +715,28 @@ mod tests {
 
     #[tokio::test]
     async fn duplicate_key_preflight_rejects_all_tool_calls_not_just_p080() {
-        // SEC-P080-001 fix: duplicate-key rejection now applies to ALL JSON-RPC requests,
-        // not only P080 tool calls. Non-P080 tools with duplicate keys must also be rejected.
-        let response = handle_mcp_post(
-            State(test_server().await),
+        let (status, json) = post_json(
+            test_server().await,
             operator_auth_header(),
             None,
-            r#"{
-                "jsonrpc":"2.0",
-                "id":80,
-                "method":"tools/call",
-                "params":{
-                    "name":"runtime.health",
-                    "arguments":{
-                        "schema_version":"runtime_health_request_v1",
-                        "schema_version":"runtime_health_request_v1"
-                    }
-                }
-            }"#
-            .to_string(),
+            r#"{"jsonrpc":"2.0","id":80,"method":"tools/call","params":{"name":"runtime.health","arguments":{"schema_version":"runtime_health_request_v1","schema_version":"runtime_health_request_v1"}}}"#,
         )
         .await;
-
-        assert_eq!(response.status(), StatusCode::OK);
-        let json = response_json(response).await;
-        assert_eq!(
-            json["result"]["code"], "duplicate_key",
-            "all tool calls with duplicate keys must now be rejected"
-        );
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(json["result"]["code"], "duplicate_key");
     }
 
     #[test]
     fn p080_gate_matches_codex_underscore_alias_names() {
-        // Codex alias p080_diagnostics_get_v1 → p080.diagnostics.get.v1 must trigger the scan.
-        assert!(raw_looks_like_p080_tools_call(
-            r#"{"jsonrpc":"2.0","method":"tools/call","params":{"name":"p080_diagnostics_get_v1","arguments":{}}}"#
-        ));
-        assert!(raw_looks_like_p080_tools_call(
-            r#"{"jsonrpc":"2.0","method":"tools/call","params":{"name":"p080_reconcile_request_v1","arguments":{}}}"#
-        ));
-        assert!(raw_looks_like_p080_tools_call(
-            r#"{"jsonrpc":"2.0","method":"tools/call","params":{"name":"p080_clear_permanent_hold_v1","arguments":{}}}"#
-        ));
-        // Non-P080 tools must not trigger the scan.
+        for tool in [
+            "p080_diagnostics_get_v1",
+            "p080_reconcile_request_v1",
+            "p080_clear_permanent_hold_v1",
+        ] {
+            assert!(raw_looks_like_p080_tools_call(&format!(
+                r#"{{"jsonrpc":"2.0","method":"tools/call","params":{{"name":"{tool}","arguments":{{}}}}}}"#
+            )));
+        }
         assert!(!raw_looks_like_p080_tools_call(
             r#"{"jsonrpc":"2.0","method":"tools/call","params":{"name":"runtime.health","arguments":{}}}"#
         ));
@@ -983,187 +747,52 @@ mod tests {
         let dup = find_duplicate_json_object_key(
             r#"{"jsonrpc":"2.0","method":"tools/call","params":{"name":"p080.diagnostics.get.v1","arguments":{"requested_action":"diagnose_only","requested\u005faction":"repair_if_safe"}}}"#,
         );
-
         assert_eq!(dup.as_deref(), Some("requested_action"));
     }
-
-    async fn test_server() -> Arc<McpServer> {
-        let pool = crate::pg_fixture::open("").await.unwrap();
-        let writer = std::sync::Arc::new(db::writer::DbWriter::new(pool.clone()));
-        db::writer::register_shared_writer(&pool, writer)
-            .await
-            .unwrap();
-        let events = event_bus::new_bus(64);
-        let work_queue = WorkQueue::new(pool.clone());
-        let command_handler = Arc::new(CommandHandler::new(pool.clone(), events, work_queue));
-        Arc::new(McpServer::new(
-            pool,
-            command_handler,
-            auth::PrincipalTable::test_fixture(),
-        ))
-    }
-
-    async fn test_server_with_boundary_policy() -> Arc<McpServer> {
-        let pool = crate::pg_fixture::open("").await.unwrap();
-        let writer = std::sync::Arc::new(db::writer::DbWriter::new(pool.clone()));
-        db::writer::register_shared_writer(&pool, writer)
-            .await
-            .unwrap();
-        let events = event_bus::new_bus(64);
-        let work_queue = WorkQueue::new(pool.clone());
-        let command_handler = Arc::new(CommandHandler::new(pool.clone(), events, work_queue));
-        // Enforce mode: Operator principals on MCP derive as agent_operator, which
-        // the embedded fixture allows for all MCP transports (initialize/list/call).
-        let policy = Arc::new(
-            auth::boundary::BoundaryPolicy::from_embedded_with_mode(
-                auth::boundary::PolicyMode::Enforce,
-            )
-            .expect("embedded fixture must be valid"),
-        );
-        Arc::new(
-            McpServer::new(pool, command_handler, auth::PrincipalTable::test_fixture())
-                .with_boundary_policy(policy),
-        )
-    }
-
-    fn operator_auth_header() -> HeaderMap {
-        let mut h = HeaderMap::new();
-        h.insert(
-            "authorization",
-            "Bearer test-token-xxxxxxxxxxxxxxxxxxxxx".parse().unwrap(),
-        );
-        h
-    }
-
-    async fn response_json(response: Response) -> serde_json::Value {
-        let bytes = axum::body::to_bytes(response.into_body(), 1024 * 1024)
-            .await
-            .unwrap();
-        serde_json::from_slice(&bytes).unwrap()
-    }
-
-    // ── P081 Phase 4: boundary_policy capability in initialize ─────────────
 
     /// matrix_row: p081.agent_operator.mcp_initialize.capability
     /// required_test: mcp_initialize_boundary_policy_capability
     #[tokio::test]
     async fn p081_mcp_initialize_exposes_boundary_policy_capability() {
-        let mcp = test_server_with_boundary_policy().await;
-        let response = handle_mcp_post(
-            State(mcp),
+        let (status, json) = post_json(
+            test_server_with_boundary_policy().await,
             operator_auth_header(),
             None,
-            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#.to_string(),
+            INIT_REQ,
         )
         .await;
-
-        assert_eq!(response.status(), StatusCode::OK);
-        let json = response_json(response).await;
-        assert!(json["error"].is_null(), "initialize must succeed: {json}");
+        assert_eq!(status, StatusCode::OK);
+        assert!(json["error"].is_null());
         let bp = &json["result"]["capabilities"]["boundary_policy"];
-        assert!(
-            !bp.is_null(),
-            "boundary_policy capability must be present in initialize result"
-        );
+        assert!(!bp.is_null());
         assert_eq!(bp["denied_known_tool_code"], -32004);
         assert_eq!(bp["field_casing"], "snake_case");
         assert_eq!(bp["capability_schema_version"], 1);
     }
 
-    /// Legacy test constructors install the embedded shadow policy by default,
-    /// so new call sites do not silently bypass the boundary service.
     #[tokio::test]
     async fn p081_mcp_initialize_default_constructor_exposes_shadow_boundary_capability() {
-        let mcp = test_server().await;
-        let response = handle_mcp_post(
-            State(mcp),
-            operator_auth_header(),
-            None,
-            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#.to_string(),
-        )
-        .await;
-
-        let json = response_json(response).await;
-        assert!(json["error"].is_null(), "initialize must succeed: {json}");
+        let (_, json) =
+            post_json(test_server().await, operator_auth_header(), None, INIT_REQ).await;
+        assert!(json["error"].is_null());
         let bp = &json["result"]["capabilities"]["boundary_policy"];
         assert_eq!(bp["mode"], "shadow");
         assert_eq!(bp["denied_known_tool_code"], -32004);
     }
 
-    // ── P081: known-but-denied tools must return -32004 ───────────────────
-
     /// matrix_row: p081.agent_operator.mcp_tools_call.command
     /// required_test: denied_out_of_scope_tool
-    ///
-    /// An operator principal with no tool capabilities but a valid token
-    /// gets a known (registered) tool name → must receive -32004, not -32601.
     #[tokio::test]
     async fn p081_known_tool_denied_by_capability_returns_32004() {
-        // Drive handle_request directly with a custom server+principal; we cannot
-        // use test_server_with_boundary_policy because the HTTP handler resolves the
-        // principal from the token and the test fixture operator is fully-capable.
-        let policy = Arc::new(
-            auth::boundary::BoundaryPolicy::from_embedded()
-                .expect("embedded fixture must be valid"),
-        );
-        let server = Arc::new(
-            McpServer::new(
-                {
-                    let pool = crate::pg_fixture::open("").await.unwrap();
-                    let writer = Arc::new(db::writer::DbWriter::new(pool.clone()));
-                    db::writer::register_shared_writer(&pool, writer)
-                        .await
-                        .unwrap();
-                    pool
-                },
-                Arc::new(CommandHandler::new(
-                    crate::pg_fixture::open("").await.unwrap(),
-                    event_bus::new_bus(64),
-                    WorkQueue::new(crate::pg_fixture::open("").await.unwrap()),
-                )),
-                auth::PrincipalTable::test_fixture(),
-            )
-            .with_boundary_policy(policy),
-        );
-
-        // "runs.list" is a registered canonical tool name.
-        // An agent_operator (Agent principal) is allowed by the matrix, but
-        // this principal has tool capabilities explicitly cleared → capability check fails → -32004.
         let mut agent = auth::Principal::new("agent-no-caps", auth::PrincipalClass::Agent);
         agent.tool_capabilities.clear();
-        let req = crate::protocol::JsonRpcRequest {
-            jsonrpc: "2.0".to_string(),
-            id: Some(serde_json::json!(42)),
-            method: "tools/call".to_string(),
-            params: Some(serde_json::json!({ "name": "runs.list", "arguments": {} })),
-        };
-        let resp = server.handle_request(req, &agent).await;
-        let json = serde_json::to_value(&resp).unwrap();
-        assert_eq!(
-            json["error"]["code"], -32004,
-            "known tool denied by capability must return -32004, got: {json}"
-        );
+        assert_eq!(call_tool_code(test_server().await, &agent, 42, "runs.list").await, -32004);
     }
 
     /// matrix_row: none (unknown tool)
-    /// Unknown tools that are not registered must still return -32601.
     #[tokio::test]
     async fn p081_unknown_tool_returns_32601_not_32004() {
-        let mcp = test_server_with_boundary_policy().await;
         let operator = auth::Principal::new("op", auth::PrincipalClass::Operator);
-        let req = crate::protocol::JsonRpcRequest {
-            jsonrpc: "2.0".to_string(),
-            id: Some(serde_json::json!(99)),
-            method: "tools/call".to_string(),
-            params: Some(serde_json::json!({ "name": "nonexistent.tool", "arguments": {} })),
-        };
-
-        // Borrow inner McpServer to call handle_request directly.
-        let resp = mcp.handle_request(req, &operator).await;
-        let json = serde_json::to_value(&resp).unwrap();
-        assert_eq!(
-            json["error"]["code"], -32601,
-            "unknown tool must still return -32601, got: {json}"
-        );
+        assert_eq!(call_tool_code(test_server_with_boundary_policy().await, &operator, 99, "nonexistent.tool").await, -32601);
     }
 }

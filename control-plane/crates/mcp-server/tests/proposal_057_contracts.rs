@@ -1,23 +1,59 @@
+use auth::{Principal, PrincipalClass};
 use chrono::Utc;
 use db::repos::{artifact_contracts, ideas, rollout_contract_checks, runs};
 use domain::artifact_contracts::{ActiveArtifactGenerationInput, ArtifactContractOverrideInput};
 use domain::idea::{Idea, IdeaStatus};
 use domain::ids::{ArtifactId, IdeaId, RunId};
 use domain::run::{Run, RunStatus};
+use engine::command_handler::CommandHandler;
+use serde_json::{json, Value};
+
+#[path = "../../domain/test-support/records.rs"]
+mod test_records;
+
+#[path = "../../../test-support/northbound/contracts.rs"]
+mod fixtures;
 
 async fn test_pool() -> sqlx::PgPool {
     let pool = crate::pg_fixture::open("").await.unwrap();
-    db::writer::register_shared_writer(
-        &pool,
-        std::sync::Arc::new(db::writer::DbWriter::new(pool.clone())),
-    )
-    .await
-    .unwrap();
+    db::writer::register_shared_writer(&pool, std::sync::Arc::new(db::writer::DbWriter::new(pool.clone())))
+        .await
+        .unwrap();
     pool
 }
 
-fn principal(class: auth::PrincipalClass) -> auth::Principal {
-    auth::Principal::new("p", class)
+fn principal(class: PrincipalClass) -> Principal {
+    Principal::new("p", class)
+}
+
+fn make_handler(pool: &sqlx::PgPool) -> CommandHandler {
+    CommandHandler::new(
+        pool.clone(),
+        engine::event_bus::new_bus(16),
+        engine::work_queue::WorkQueue::new(pool.clone()),
+    )
+}
+
+fn find_report<'a>(payload: &'a Value, kind: &str) -> &'a Value {
+    payload["reports"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["report_kind"] == kind)
+        .unwrap_or_else(|| panic!("reports.get should include {kind} lane"))
+}
+
+fn override_args(run_id: RunId, reason: &str) -> Value {
+    json!({
+        "run_id": run_id.to_string(),
+        "contract_id": "audit_report_v1",
+        "override_type": "implementation_status",
+        "from_status": "needs_code_fixes",
+        "to_status": "implemented",
+        "reason": reason,
+        "source_artifacts": [],
+        "expires_at_stage": "state_11_manual_release",
+    })
 }
 
 async fn seed_p094_release_rollout_contract(pool: &sqlx::PgPool, run_id: RunId) {
@@ -44,7 +80,7 @@ async fn seed_p094_release_rollout_contract(pool: &sqlx::PgPool, run_id: RunId) 
             failure_reasons: vec![],
             diagnostics: vec![],
             waiver: None,
-            rollback_disposition: serde_json::json!({
+            rollback_disposition: json!({
                 "mode": "feature_flag_disable_or_enforcement_mode_permissive",
                 "data_loss_risk": "none",
                 "steps": ["Return P094 enforcement to dry-run through an audited rollout contract mutation."]
@@ -70,24 +106,15 @@ async fn proposal_057_reports_get_exposes_canonical_statuses_and_overrides() {
 
     let payload = mcp_server::tools::reports::execute(
         "reports.get",
-        serde_json::json!({"run_id": run_id.to_string()}),
+        json!({"run_id": run_id.to_string()}),
         &pool,
-        &engine::command_handler::CommandHandler::new(
-            pool.clone(),
-            engine::event_bus::new_bus(16),
-            engine::work_queue::WorkQueue::new(pool.clone()),
-        ),
-        &principal(auth::PrincipalClass::Operator),
+        &make_handler(&pool),
+        &principal(PrincipalClass::Operator),
     )
     .await
     .unwrap();
 
-    let canonical = payload["reports"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|item| item["report_kind"] == "canonical_artifact_contracts")
-        .unwrap();
+    let canonical = find_report(&payload, "canonical_artifact_contracts");
     assert_eq!(
         canonical["active_index"]["contracts"]["prepush_review_v1"]["status"],
         "pass"
@@ -125,24 +152,18 @@ async fn proposal_057_runs_get_exposes_canonical_artifact_contract_parity() {
 
     let payload = mcp_server::tools::runs::execute(
         "runs.get",
-        serde_json::json!({"run_id": run_id.to_string()}),
+        json!({"run_id": run_id.to_string()}),
         &pool,
-        &engine::command_handler::CommandHandler::new(
-            pool.clone(),
-            engine::event_bus::new_bus(16),
-            engine::work_queue::WorkQueue::new(pool.clone()),
-        ),
-        &principal(auth::PrincipalClass::Operator),
+        &make_handler(&pool),
+        &principal(PrincipalClass::Operator),
     )
     .await
     .unwrap();
 
+    let contract = &payload["active_artifact_index"]["contracts"]["prepush_review_v1"];
+    assert_eq!(contract["status"], "pass");
     assert_eq!(
-        payload["active_artifact_index"]["contracts"]["prepush_review_v1"]["status"],
-        "pass"
-    );
-    assert_eq!(
-        payload["active_artifact_index"]["contracts"]["prepush_review_v1"]["output_settlement"],
+        contract["output_settlement"],
         "valid_outputs_from_failed_execution"
     );
     assert_eq!(
@@ -156,94 +177,64 @@ async fn proposal_057_runs_get_exposes_canonical_artifact_contract_parity() {
 async fn proposal_094_mcp_surfaces_expose_boundary_readback_to_operator() {
     let pool = test_pool().await;
     let run_id = fixtures::seed_run(&pool, Some("p094-mcp")).await;
-    seed_p094_boundary_status(&pool, run_id).await;
+    fixtures::seed_p094_boundary_status(&pool, run_id, "p094-mcp").await;
     seed_p094_release_rollout_contract(&pool, run_id).await;
 
-    let handler = engine::command_handler::CommandHandler::new(
-        pool.clone(),
-        engine::event_bus::new_bus(16),
-        engine::work_queue::WorkQueue::new(pool.clone()),
-    );
-    let operator = principal(auth::PrincipalClass::Operator);
+    let handler = make_handler(&pool);
+    let operator = principal(PrincipalClass::Operator);
     let runs_get = mcp_server::tools::runs::execute(
         "runs.get",
-        serde_json::json!({"run_id": run_id.to_string()}),
+        json!({"run_id": run_id.to_string()}),
         &pool,
         &handler,
         &operator,
     )
     .await
     .unwrap();
+    let rb = &runs_get["p094_boundary_readback"];
     assert_eq!(
-        runs_get["p094_boundary_readback"]["blocker_boundary_status"]["status"],
+        rb["blocker_boundary_status"]["status"],
         "awaiting_human_boundary_approval"
     );
     assert_eq!(
-        runs_get["p094_boundary_readback"]["blocker_boundary_status"]["blockers"][0]
-            ["blocker_signature_id"],
+        rb["blocker_boundary_status"]["blockers"][0]["blocker_signature_id"],
         "sig-external-proof"
     );
     assert_eq!(
-        runs_get["p094_boundary_readback"]["blocker_boundary_approval_request"]["status"],
+        rb["blocker_boundary_approval_request"]["status"],
         "requested"
     );
 
     let reports_get = mcp_server::tools::reports::execute(
         "reports.get",
-        serde_json::json!({"run_id": run_id.to_string()}),
+        json!({"run_id": run_id.to_string()}),
         &pool,
         &handler,
         &operator,
     )
     .await
     .unwrap();
-    let execution_truth = reports_get["reports"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|report| report["report_kind"] == "mcp_execution_truth")
-        .expect("reports.get should include mcp_execution_truth lane");
+    let execution_truth = find_report(&reports_get, "mcp_execution_truth");
     assert_eq!(
         execution_truth["p094_boundary_readback"]["blocker_boundary_status"]
             ["allowed_workflow_routes"],
-        serde_json::json!(["state_9_blocker_boundary_approval"])
+        json!(["state_9_blocker_boundary_approval"])
     );
+    let rd = &execution_truth["p094_rollout_decision"];
+    assert_eq!(rd["schemaVersion"], "p094_rollout_decision_readback_v1");
+    assert_eq!(rd["ownerDecision"]["state"], "release");
+    assert_eq!(rd["ownerDecision"]["source"], "rollout_contract_checks");
+    assert_eq!(rd["promotionReadiness"]["enforcingAllowed"], true);
+    assert!(rd["ownerDecision"]["rolloutContractEntryId"]
+        .as_str()
+        .is_some_and(|v| !v.is_empty()));
     assert_eq!(
-        execution_truth["p094_rollout_decision"]["schemaVersion"],
-        "p094_rollout_decision_readback_v1"
-    );
-    assert_eq!(
-        execution_truth["p094_rollout_decision"]["ownerDecision"]["state"],
-        "release"
-    );
-    assert_eq!(
-        execution_truth["p094_rollout_decision"]["ownerDecision"]["source"],
-        "rollout_contract_checks"
-    );
-    assert_eq!(
-        execution_truth["p094_rollout_decision"]["promotionReadiness"]["enforcingAllowed"],
-        true
-    );
-    assert!(
-        execution_truth["p094_rollout_decision"]["ownerDecision"]["rolloutContractEntryId"]
-            .as_str()
-            .is_some_and(|value| !value.is_empty())
-    );
-    assert_eq!(
-        execution_truth["p094_rollout_decision"]["metricValues"]["false_external_blocker_rate"]
-            ["kind"],
+        rd["metricValues"]["false_external_blocker_rate"]["kind"],
         "gauge"
     );
-    assert_eq!(
-        execution_truth["p094_rollout_decision"]["rolloutContractReadback"]["proposal_id"],
-        "P094"
-    );
-    let canonical = reports_get["reports"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|report| report["report_kind"] == "canonical_artifact_contracts")
-        .expect("reports.get should include canonical artifact contracts lane");
+    assert_eq!(rd["rolloutContractReadback"]["proposal_id"], "P094");
+
+    let canonical = find_report(&reports_get, "canonical_artifact_contracts");
     assert_eq!(
         canonical["p094_boundary_readback"]["blocker_boundary_status"]["workflow_route_hint"],
         "human_boundary_approval"
@@ -253,42 +244,34 @@ async fn proposal_094_mcp_surfaces_expose_boundary_readback_to_operator() {
 #[tokio::test]
 async fn proposal_094_runtime_health_exposes_quality_gate_boundary_mode() {
     let pool = test_pool().await;
-    let payload = mcp_server::tools::runtime::execute(serde_json::json!({}), &pool, None)
+    let payload = mcp_server::tools::runtime::execute(json!({}), &pool, None)
         .await
         .unwrap();
-
+    let qgb = &payload["qualityGateBoundary"];
     assert_eq!(payload["schemaVersion"], "runtime_health.v1");
+    assert_eq!(qgb["schemaVersion"], "quality_gate_boundary_runtime_v1");
+    assert_eq!(qgb["proposalId"], "P094");
+    assert_eq!(qgb["mode"], "approval_dry_run");
+    assert_eq!(qgb["status"], "available");
+    assert!(qgb["allowedModes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|m| m == "held"));
     assert_eq!(
-        payload["qualityGateBoundary"]["schemaVersion"],
-        "quality_gate_boundary_runtime_v1"
-    );
-    assert_eq!(payload["qualityGateBoundary"]["proposalId"], "P094");
-    assert_eq!(payload["qualityGateBoundary"]["mode"], "approval_dry_run");
-    assert_eq!(payload["qualityGateBoundary"]["status"], "available");
-    assert!(
-        payload["qualityGateBoundary"]["allowedModes"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|mode| mode == "held"),
-        "runtime.health must expose the P094 mode vocabulary for hold/rollback decisions"
-    );
-    assert_eq!(
-        payload["qualityGateBoundary"]["rolloutDecision"]["schemaVersion"],
+        qgb["rolloutDecision"]["schemaVersion"],
         "p094_rollout_decision_readback_v1"
     );
     assert_eq!(
-        payload["qualityGateBoundary"]["rolloutDecision"]["auditability"]
-            ["enforcementModeChangesRequire"],
+        qgb["rolloutDecision"]["auditability"]["enforcementModeChangesRequire"],
         "command_journal_or_rollout_contract_entry"
     );
     assert_eq!(
-        payload["qualityGateBoundary"]["rolloutDecision"]["promotionReadiness"]["enforcingAllowed"],
+        qgb["rolloutDecision"]["promotionReadiness"]["enforcingAllowed"],
         false
     );
     assert_eq!(
-        payload["qualityGateBoundary"]["rolloutDecision"]["metricValues"]
-            ["accepted_boundary_later_rejected_percent"]["unit"],
+        qgb["rolloutDecision"]["metricValues"]["accepted_boundary_later_rejected_percent"]["unit"],
         "percent"
     );
 }
@@ -299,16 +282,16 @@ async fn proposal_057_override_tool_is_operator_only() {
         mcp_server::tools::capability_id_for("artifacts.override_contract"),
         Some(domain::CapabilityToolId::ArtifactsOverrideContract)
     );
-    assert!(
+    assert_eq!(
         auth::filter_tools(
-            &principal(auth::PrincipalClass::Operator),
+            &principal(PrincipalClass::Operator),
             &[domain::CapabilityToolId::ArtifactsOverrideContract]
         )
-        .len()
-            == 1
+        .len(),
+        1
     );
     assert!(auth::filter_tools(
-        &principal(auth::PrincipalClass::Observer),
+        &principal(PrincipalClass::Observer),
         &[domain::CapabilityToolId::ArtifactsOverrideContract]
     )
     .is_empty());
@@ -316,23 +299,10 @@ async fn proposal_057_override_tool_is_operator_only() {
     let pool = test_pool().await;
     let result = mcp_server::tools::artifacts::execute(
         "artifacts.override_contract",
-        serde_json::json!({
-            "run_id": RunId::new().to_string(),
-            "contract_id": "audit_report_v1",
-            "override_type": "implementation_status",
-            "from_status": "needs_code_fixes",
-            "to_status": "implemented",
-            "reason": "operator verified",
-            "source_artifacts": [],
-            "expires_at_stage": "state_11_manual_release",
-        }),
+        override_args(RunId::new(), "operator verified"),
         &pool,
-        &engine::command_handler::CommandHandler::new(
-            pool.clone(),
-            engine::event_bus::new_bus(16),
-            engine::work_queue::WorkQueue::new(pool.clone()),
-        ),
-        &principal(auth::PrincipalClass::Observer),
+        &make_handler(&pool),
+        &principal(PrincipalClass::Observer),
     )
     .await;
     assert!(
@@ -344,10 +314,7 @@ async fn proposal_057_override_tool_is_operator_only() {
     );
 }
 
-/// R12 API-002 / §9.3 AC-15: `artifacts.override_contract` must run
-/// through `mcp_caller` so the ambient `MCP_REQUEST_ID` lands in the
-/// command-journal row. Before this fix the tool built
-/// `CallerContext::mcp(...)` directly and silently dropped the id.
+/// R12 API-002 / §9.3 AC-15: `artifacts.override_contract` threads ambient `MCP_REQUEST_ID`.
 #[tokio::test]
 async fn artifacts_override_contract_attaches_ambient_mcp_request_id_to_journal() {
     use mcp_server::request_context::scope_request_id;
@@ -371,50 +338,26 @@ async fn artifacts_override_contract_attaches_ambient_mcp_request_id_to_journal(
     .await
     .unwrap();
 
-    let handler = engine::command_handler::CommandHandler::new(
-        pool.clone(),
-        engine::event_bus::new_bus(16),
-        engine::work_queue::WorkQueue::new(pool.clone()),
-    );
-
-    // Scope the MCP task-local the same way `handle_mcp_post` does
-    // when an inbound HTTP request carries `X-Request-ID: rid-42`.
+    let handler = make_handler(&pool);
     let payload = scope_request_id(Some("rid-42".into()), async {
         mcp_server::tools::artifacts::execute(
             "artifacts.override_contract",
-            serde_json::json!({
-                "run_id": run_id.to_string(),
-                "contract_id": "audit_report_v1",
-                "override_type": "implementation_status",
-                "from_status": "needs_code_fixes",
-                "to_status": "implemented",
-                "reason": "operator verified end-to-end",
-                "source_artifacts": [],
-                "expires_at_stage": "state_11_manual_release",
-            }),
+            override_args(run_id, "operator verified end-to-end"),
             &pool,
             &handler,
-            &principal(auth::PrincipalClass::Operator),
+            &principal(PrincipalClass::Operator),
         )
         .await
         .unwrap()
     })
     .await;
 
-    let journal_id = payload["journal_id"]
-        .as_str()
-        .expect("journal_id on successful override response");
+    let journal_id = payload["journal_id"].as_str().expect("journal_id");
     let recorded = db::repos::command_journal::find_request_id(&pool, journal_id)
         .await
         .unwrap();
-    assert_eq!(
-        recorded.as_deref(),
-        Some("rid-42"),
-        "artifacts.override_contract must thread the ambient MCP request id \
-         into command_journal.request_id via mcp_caller"
-    );
+    assert_eq!(recorded.as_deref(), Some("rid-42"));
 }
-
 #[cfg(test)]
 mod pg_fixture {
     include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));

@@ -20,55 +20,25 @@ use domain::ids::{IdeaId, RunId};
 use domain::risk_lineage::RiskAcceptanceLineage;
 use engine::command_handler::{validate_caller_request_id, CommandHandler};
 
+use super::{
+    enum_prop, int_prop, p083_caller_request_id_prop, p083_lifecycle_denial_value,
+    p083_lifecycle_output_schema_inner, p083_lifecycle_success_value, req_str, req_string,
+    str_prop, tool_spec, tool_spec_with_output,
+};
 use crate::protocol::McpTool;
 use crate::request_context::mcp_caller;
 
 mod list;
 
-const P083_LIFECYCLE_RESPONSE_SCHEMA_VERSION: &str = "p083_lifecycle_response_v1";
-
 fn p083_lifecycle_output_schema() -> serde_json::Value {
-    serde_json::json!({
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["schema_version", "status"],
-        "properties": {
-            "schema_version": { "type": "string" },
-            "status": {
-                "type": "string",
-                "enum": ["accepted", "replayed", "aliased", "denied"]
-            },
-            "request_id": { "type": "string" },
-            "journal_id": { "type": "string" },
-            "denial": {
-                "type": "object",
-                "additionalProperties": false,
-                "required": ["code", "message"],
-                "properties": {
-                    "code": { "type": "string" },
-                    "message": { "type": "string" },
-                    "next_action": { "type": "string" }
-                }
-            }
-        }
-    })
+    p083_lifecycle_output_schema_inner(true)
 }
 
 fn p083_lifecycle_success(
     caller_request_id: &str,
     idempotency_request_id: &str,
 ) -> serde_json::Value {
-    let status = if caller_request_id == idempotency_request_id {
-        "accepted"
-    } else {
-        "aliased"
-    };
-    serde_json::json!({
-        "schema_version": P083_LIFECYCLE_RESPONSE_SCHEMA_VERSION,
-        "status": status,
-        "request_id": idempotency_request_id
-    })
+    p083_lifecycle_success_value(caller_request_id, idempotency_request_id)
 }
 
 fn p083_lifecycle_denial(
@@ -76,352 +46,246 @@ fn p083_lifecycle_denial(
     message: &str,
     next_action: Option<&str>,
 ) -> serde_json::Value {
-    let mut denial = serde_json::json!({
-        "code": code,
-        "message": message
-    });
-    if let Some(next_action) = next_action {
-        denial["next_action"] = serde_json::json!(next_action);
-    }
+    p083_lifecycle_denial_value(code, message, next_action)
+}
+
+fn p058_resume_output_schema(schema_version: &str) -> serde_json::Value {
     serde_json::json!({
-        "schema_version": P083_LIFECYCLE_RESPONSE_SCHEMA_VERSION,
-        "status": "denied",
-        "denial": denial
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+            "schema_version", "status", "run_id", "escalation_ledger_id",
+            "deadline_window_id", "retry_stage_execution_id", "work_item_id",
+            "tier_id", "backend_profile_id", "provider", "starts_at",
+            "expires_at", "journal_id"
+        ],
+        "properties": {
+            "schema_version": { "const": schema_version },
+            "status": { "type": "string", "enum": ["accepted", "replayed"] },
+            "run_id": { "type": "string" },
+            "escalation_ledger_id": { "type": "string" },
+            "deadline_window_id": { "type": "string" },
+            "retry_stage_execution_id": { "type": "string" },
+            "work_item_id": { "type": "string" },
+            "tier_id": { "type": "string" },
+            "backend_profile_id": { "type": "string" },
+            "provider": { "type": "string" },
+            "starts_at": { "type": "string", "format": "date-time" },
+            "expires_at": { "type": "string", "format": "date-time" },
+            "journal_id": { "type": "string" }
+        }
     })
 }
 
 pub fn tool_specs() -> Vec<McpTool> {
+    let s = || serde_json::json!({ "type": "string" });
+    let s_max = |n: u64| serde_json::json!({ "type": "string", "maxLength": n });
+    let s_range = |min: u64, max: u64| serde_json::json!({ "type": "string", "minLength": min, "maxLength": max });
+    let arr_1k = || serde_json::json!({ "type": "array", "items": { "type": "string", "maxLength": 1024 }, "maxItems": 64 });
+    let uuidv7_prop = |desc: &str| {
+        serde_json::json!({
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+            "description": desc
+        })
+    };
+    let p083_spec = |name: &str, desc: &str, required: &[&str], props: serde_json::Value| {
+        let mut properties = props.as_object().cloned().expect("p083 props object");
+        properties.insert("caller_request_id".into(), p083_caller_request_id_prop());
+        tool_spec_with_output(
+            name,
+            desc,
+            serde_json::json!({
+                "$schema": "https://json-schema.org/draft/2020-12/schema",
+                "type": "object",
+                "required": required,
+                "additionalProperties": false,
+                "properties": properties
+            }),
+            p083_lifecycle_output_schema(),
+        )
+    };
     vec![
-        McpTool {
-            name: "runs.start".to_string(),
-            description: "Start a new run for an idea".to_string(),
-            input_schema: serde_json::json!({
+        tool_spec(
+            "runs.start",
+            "Start a new run for an idea",
+            serde_json::json!({
                 "type": "object",
                 "required": ["idea_id", "workflow_id", "workflow_title", "workspace_root", "artifact_root", "workflow_yaml_path", "agent_catalog_yaml_path", "idempotency_key"],
                 "properties": {
-                    "idea_id": { "type": "string", "description": "ID of the idea" },
-                    "workflow_id": { "type": "string" },
-                    "workflow_title": { "type": "string" },
-                    "workspace_root": { "type": "string" },
-                    "artifact_root": { "type": "string" },
-                    "workflow_yaml_path": { "type": "string", "description": "Path to workflow YAML file (enables state-machine execution)" },
-                    "agent_catalog_yaml_path": { "type": "string", "description": "Path to agent catalog YAML file" },
-                    "idempotency_key": { "type": "string", "description": "Caller-supplied idempotency key for replay safety. Stored in the command journal as request_id." },
-                    "delivery_configuration_json": { "type": "string", "description": "Frozen delivery configuration JSON for repo-backed runs" },
-                    "review_routing_json": { "type": "string", "description": "Review routing options JSON for P060 dynamic reviewer selection" },
-                    "rollout_contract_preflight_policy_json": {
-                        "type": "string",
-                        "description": "P084 rollout-contract run-start policy request JSON, capped at 64 KiB by the engine. Accepts waiver and/or enforcement_mode objects; server stamps authorization, principal, and audit event."
-                    },
-                    "idempotency_key": { "type": "string", "description": "Required UUIDv7 per attempt for safe retry." }
+                    "idea_id": str_prop("ID of the idea"),
+                    "workflow_id": s(),
+                    "workflow_title": s(),
+                    "workspace_root": s(),
+                    "artifact_root": s(),
+                    "workflow_yaml_path": str_prop("Path to workflow YAML file (enables state-machine execution)"),
+                    "agent_catalog_yaml_path": str_prop("Path to agent catalog YAML file"),
+                    "idempotency_key": str_prop("Required UUIDv7 per attempt for safe retry."),
+                    "delivery_configuration_json": str_prop("Frozen delivery configuration JSON for repo-backed runs"),
+                    "review_routing_json": str_prop("Review routing options JSON for P060 dynamic reviewer selection"),
+                    "rollout_contract_preflight_policy_json": str_prop("P084 rollout-contract run-start policy request JSON, capped at 64 KiB by the engine. Accepts waiver and/or enforcement_mode objects; server stamps authorization, principal, and audit event.")
                 }
             }),
-            output_schema: None,
-        },
-        McpTool {
-            name: "runs.get".to_string(),
-            description: "Get a run by ID".to_string(),
-            input_schema: serde_json::json!({
-                "type": "object",
-                "required": ["run_id"],
-                "properties": {
-                    "run_id": { "type": "string" }
-                }
-            }),
-            output_schema: None,
-        },
-        McpTool {
-            name: "runs.list".to_string(),
-            description: "List active runs".to_string(),
-            input_schema: serde_json::json!({
-                "type": "object",
-                "properties": {}
-            }),
-            output_schema: None,
-        },
-        McpTool {
-            name: "runs.cancel".to_string(),
-            description: "Cancel a run. Requires a CallerRequestId (lowercase UUIDv4) for \
-                command_idempotency_contract_v1 replay safety (TTL=120s)."
-                .to_string(),
-            input_schema: serde_json::json!({
-                "$schema": "https://json-schema.org/draft/2020-12/schema",
-                "type": "object",
-                "required": ["run_id", "caller_request_id"],
-                "additionalProperties": false,
-                "properties": {
-                    "run_id": { "type": "string", "description": "UUID of the run to cancel" },
-                    "caller_request_id": {
-                        "type": "string",
-                        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                        "description": "CallerRequestId: lowercase UUIDv4 for command_idempotency_contract_v1"
-                    }
-                }
-            }),
-            output_schema: Some(p083_lifecycle_output_schema()),
-        },
-        McpTool {
-            name: "runs.resume_escalation_deadline".to_string(),
-            description: "P058: Operator-only recovery for a paused escalation whose exact pause reason is escalation_deadline_elapsed. Opens a new linked deadline window for the frozen current backend-profile tier and queues that tier without rewriting prior ledger, policy, or attempt history."
-                .to_string(),
-            input_schema: serde_json::json!({
+        ),
+        tool_spec(
+            "runs.get",
+            "Get a run by ID",
+            serde_json::json!({ "type": "object", "required": ["run_id"], "properties": { "run_id": s() } }),
+        ),
+        tool_spec(
+            "runs.list",
+            "List active runs",
+            serde_json::json!({ "type": "object", "properties": {} }),
+        ),
+        p083_spec(
+            "runs.cancel",
+            "Cancel a run. Requires a CallerRequestId (lowercase UUIDv4) for \
+                command_idempotency_contract_v1 replay safety (TTL=120s).",
+            &["run_id", "caller_request_id"],
+            serde_json::json!({ "run_id": str_prop("UUID of the run to cancel") }),
+        ),
+        tool_spec_with_output(
+            "runs.resume_escalation_deadline",
+            "P058: Operator-only recovery for a paused escalation whose exact pause reason is escalation_deadline_elapsed. Opens a new linked deadline window for the frozen current backend-profile tier and queues that tier without rewriting prior ledger, policy, or attempt history.",
+            serde_json::json!({
                 "$schema": "https://json-schema.org/draft/2020-12/schema",
                 "type": "object",
                 "additionalProperties": false,
                 "required": ["run_id", "escalation_ledger_id", "reason", "idempotency_key"],
                 "properties": {
-                    "run_id": { "type": "string" },
-                    "escalation_ledger_id": {
-                        "type": "string",
-                        "minLength": 1,
-                        "maxLength": 256
-                    },
-                    "reason": {
-                        "type": "string",
-                        "minLength": 1,
-                        "maxLength": 1024
-                    },
-                    "idempotency_key": {
-                        "type": "string",
-                        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                        "description": "UUIDv7 replay key for this exact recovery request"
-                    }
+                    "run_id": s(),
+                    "escalation_ledger_id": s_range(1, 256),
+                    "reason": s_range(1, 1024),
+                    "idempotency_key": uuidv7_prop("UUIDv7 replay key for this exact recovery request")
                 }
             }),
-            output_schema: Some(serde_json::json!({
+            p058_resume_output_schema("p058_deadline_resume_v1"),
+        ),
+        tool_spec_with_output(
+            "runs.resume_escalation_chain",
+            "P058: Operator-only one-shot recovery for a frozen escalation ledger in terminal human_pause with pause reason escalation_chain_exhausted. Atomically opens a linked bounded window, creates retry authority, queues an explicit frozen backend-profile tier, and preserves prior attempt history.",
+            serde_json::json!({
                 "$schema": "https://json-schema.org/draft/2020-12/schema",
                 "type": "object",
                 "additionalProperties": false,
-                "required": [
-                    "schema_version", "status", "run_id", "escalation_ledger_id",
-                    "deadline_window_id", "retry_stage_execution_id", "work_item_id",
-                    "tier_id", "backend_profile_id", "provider", "starts_at",
-                    "expires_at", "journal_id"
-                ],
+                "required": ["run_id", "escalation_ledger_id", "target_tier_id", "reason", "idempotency_key"],
                 "properties": {
-                    "schema_version": { "const": "p058_deadline_resume_v1" },
-                    "status": { "type": "string", "enum": ["accepted", "replayed"] },
-                    "run_id": { "type": "string" },
-                    "escalation_ledger_id": { "type": "string" },
-                    "deadline_window_id": { "type": "string" },
-                    "retry_stage_execution_id": { "type": "string" },
-                    "work_item_id": { "type": "string" },
-                    "tier_id": { "type": "string" },
-                    "backend_profile_id": { "type": "string" },
-                    "provider": { "type": "string" },
-                    "starts_at": { "type": "string", "format": "date-time" },
-                    "expires_at": { "type": "string", "format": "date-time" },
-                    "journal_id": { "type": "string" }
-                }
-            })),
-        },
-        McpTool {
-            name: "runs.resume_escalation_chain".to_string(),
-            description: "P058: Operator-only one-shot recovery for a frozen escalation ledger in terminal human_pause with pause reason escalation_chain_exhausted. Atomically opens a linked bounded window, creates retry authority, queues an explicit frozen backend-profile tier, and preserves prior attempt history."
-                .to_string(),
-            input_schema: serde_json::json!({
-                "$schema": "https://json-schema.org/draft/2020-12/schema",
-                "type": "object",
-                "additionalProperties": false,
-                "required": [
-                    "run_id", "escalation_ledger_id", "target_tier_id", "reason",
-                    "idempotency_key"
-                ],
-                "properties": {
-                    "run_id": { "type": "string" },
-                    "escalation_ledger_id": {
-                        "type": "string",
-                        "minLength": 1,
-                        "maxLength": 256
-                    },
+                    "run_id": s(),
+                    "escalation_ledger_id": s_range(1, 256),
                     "target_tier_id": {
-                        "type": "string",
-                        "minLength": 1,
-                        "maxLength": 256,
+                        "type": "string", "minLength": 1, "maxLength": 256,
                         "description": "Explicit backend_profile tier from the run's frozen escalation policy"
                     },
-                    "reason": {
-                        "type": "string",
-                        "minLength": 1,
-                        "maxLength": 1024
-                    },
+                    "reason": s_range(1, 1024),
                     "operator_instruction": {
-                        "type": "string",
-                        "minLength": 1,
-                        "maxLength": 2000,
+                        "type": "string", "minLength": 1, "maxLength": 2000,
                         "description": "Optional audited one-shot instruction for the recovery-created invocation"
                     },
-                    "idempotency_key": {
-                        "type": "string",
-                        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                        "description": "UUIDv7 replay key for this exact one-shot recovery"
-                    }
+                    "idempotency_key": uuidv7_prop("UUIDv7 replay key for this exact one-shot recovery")
                 }
             }),
-            output_schema: Some(serde_json::json!({
-                "$schema": "https://json-schema.org/draft/2020-12/schema",
-                "type": "object",
-                "additionalProperties": false,
-                "required": [
-                    "schema_version", "status", "run_id", "escalation_ledger_id",
-                    "deadline_window_id", "retry_stage_execution_id", "work_item_id",
-                    "tier_id", "backend_profile_id", "provider", "starts_at",
-                    "expires_at", "journal_id"
-                ],
-                "properties": {
-                    "schema_version": { "const": "p058_chain_resume_v1" },
-                    "status": { "type": "string", "enum": ["accepted", "replayed"] },
-                    "run_id": { "type": "string" },
-                    "escalation_ledger_id": { "type": "string" },
-                    "deadline_window_id": { "type": "string" },
-                    "retry_stage_execution_id": { "type": "string" },
-                    "work_item_id": { "type": "string" },
-                    "tier_id": { "type": "string" },
-                    "backend_profile_id": { "type": "string" },
-                    "provider": { "type": "string" },
-                    "starts_at": { "type": "string", "format": "date-time" },
-                    "expires_at": { "type": "string", "format": "date-time" },
-                    "journal_id": { "type": "string" }
-                }
-            })),
-        },
-        McpTool {
-            name: "runs.main_sync.request".to_string(),
-            description: "Queue or dedupe a main-sync request for a run".to_string(),
-            input_schema: serde_json::json!({
+            p058_resume_output_schema("p058_chain_resume_v1"),
+        ),
+        tool_spec(
+            "runs.main_sync.request",
+            "Queue or dedupe a main-sync request for a run",
+            serde_json::json!({
                 "type": "object",
                 "required": ["run_id", "trigger_reason", "idempotency_key"],
                 "properties": {
-                    "run_id": { "type": "string" },
+                    "run_id": s(),
                     "trigger_reason": {
                         "type": "string",
                         "enum": [
-                            "before_initial_implementation",
-                            "before_retry",
-                            "before_review",
-                            "operator_request",
-                            "before_final_approval",
-                            "startup_repair"
+                            "before_initial_implementation", "before_retry", "before_review",
+                            "operator_request", "before_final_approval", "startup_repair"
                         ]
                     },
-                    "idempotency_key": { "type": "string" },
-                    "requested_by_stage_id": { "type": "string" },
-                    "requested_by_work_item_id": { "type": "string" }
+                    "idempotency_key": s(),
+                    "requested_by_stage_id": s(),
+                    "requested_by_work_item_id": s()
                 }
             }),
-            output_schema: None,
-        },
-        McpTool {
-            name: "runs.main_sync.retry".to_string(),
-            description: "Retry a previously failed or blocked main-sync request".to_string(),
-            input_schema: serde_json::json!({
+        ),
+        tool_spec(
+            "runs.main_sync.retry",
+            "Retry a previously failed or blocked main-sync request",
+            serde_json::json!({
                 "type": "object",
                 "required": ["run_id", "idempotency_key"],
-                "properties": {
-                    "run_id": { "type": "string" },
-                    "idempotency_key": { "type": "string" },
-                    "failed_attempt_id": { "type": "string" },
-                    "reason": { "type": "string" }
-                }
+                "properties": { "run_id": s(), "idempotency_key": s(), "failed_attempt_id": s(), "reason": s() }
             }),
-            output_schema: None,
-        },
-        McpTool {
-            name: "runs.main_sync.set_override".to_string(),
-            description: "Set the per-run main-sync mode override".to_string(),
-            input_schema: serde_json::json!({
+        ),
+        tool_spec(
+            "runs.main_sync.set_override",
+            "Set the per-run main-sync mode override",
+            serde_json::json!({
                 "type": "object",
                 "required": ["run_id", "mode", "reason"],
                 "properties": {
-                    "run_id": { "type": "string" },
-                    "mode": {
-                        "type": "string",
-                        "enum": ["off", "dry_run", "manual_only", "automatic"]
-                    },
-                    "reason": { "type": "string" }
+                    "run_id": s(),
+                    "mode": { "type": "string", "enum": ["off", "dry_run", "manual_only", "automatic"] },
+                    "reason": s()
                 }
             }),
-            output_schema: None,
-        },
-        McpTool {
-            name: "runs.main_sync.repair_state".to_string(),
-            description: "Reconcile a run stuck in main-sync recovery".to_string(),
-            input_schema: serde_json::json!({
+        ),
+        tool_spec(
+            "runs.main_sync.repair_state",
+            "Reconcile a run stuck in main-sync recovery",
+            serde_json::json!({
                 "type": "object",
                 "required": ["run_id"],
-                "properties": {
-                    "run_id": { "type": "string" },
-                    "attempt_id": { "type": "string" },
-                    "recovery_note": { "type": "string" }
-                }
+                "properties": { "run_id": s(), "attempt_id": s(), "recovery_note": s() }
             }),
-            output_schema: None,
-        },
-        McpTool {
-            name: "runs.main_sync.record_recovery_decision".to_string(),
-            description: "Record an operator recovery decision for main-sync".to_string(),
-            input_schema: serde_json::json!({
+        ),
+        tool_spec(
+            "runs.main_sync.record_recovery_decision",
+            "Record an operator recovery decision for main-sync",
+            serde_json::json!({
                 "type": "object",
                 "required": ["run_id", "decision", "summary"],
                 "properties": {
-                    "run_id": { "type": "string" },
-                    "decision": {
-                        "type": "string",
-                        "enum": ["retry_sync", "mark_recovered", "escalate"]
-                    },
-                    "summary": { "type": "string" }
+                    "run_id": s(),
+                    "decision": { "type": "string", "enum": ["retry_sync", "mark_recovered", "escalate"] },
+                    "summary": s()
                 }
             }),
-            output_schema: None,
-        },
-        McpTool {
-            name: "runs.knowledge_capsule.ignore".to_string(),
-            description: "Ignore a matched knowledge capsule for the current run".to_string(),
-            input_schema: serde_json::json!({
+        ),
+        tool_spec(
+            "runs.knowledge_capsule.ignore",
+            "Ignore a matched knowledge capsule for the current run",
+            serde_json::json!({
                 "type": "object",
                 "required": ["run_id", "capsule_id", "reason"],
-                "properties": {
-                    "run_id": { "type": "string" },
-                    "capsule_id": { "type": "string" },
-                    "reason": { "type": "string" }
-                }
+                "properties": { "run_id": s(), "capsule_id": s(), "reason": s() }
             }),
-            output_schema: None,
-        },
-        McpTool {
-            name: "runs.retrofit_catalog_snapshot".to_string(),
-            description: "P097: Operator-only emergency retrofit of a blocked run's frozen \
+        ),
+        tool_spec_with_output(
+            "runs.retrofit_catalog_snapshot",
+            "P097: Operator-only emergency retrofit of a blocked run's frozen \
                 agent catalog snapshot. The command is guarded by current catalog hash, \
                 workflow hash stability, escalation-policy-only drift validation, command \
-                journal idempotency, and audit logging."
-                .to_string(),
-            input_schema: serde_json::json!({
+                journal idempotency, and audit logging.",
+            serde_json::json!({
                 "$schema": "https://json-schema.org/draft/2020-12/schema",
                 "type": "object",
                 "additionalProperties": false,
                 "required": ["run_id", "expected_catalog_snapshot_hash", "reason", "request_id"],
                 "properties": {
-                    "run_id": { "type": "string" },
+                    "run_id": s(),
                     "expected_catalog_snapshot_hash": {
-                        "type": "string",
-                        "minLength": 1,
-                        "maxLength": 256,
+                        "type": "string", "minLength": 1, "maxLength": 256,
                         "description": "Frozen catalog snapshot hash observed by the operator before mutation"
                     },
                     "reason": {
-                        "type": "string",
-                        "minLength": 1,
-                        "maxLength": 1024,
+                        "type": "string", "minLength": 1, "maxLength": 1024,
                         "description": "Operator audit reason for the emergency retrofit"
                     },
-                    "request_id": {
-                        "type": "string",
-                        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                        "description": "CallerRequestId: lowercase UUIDv4 for command_idempotency_contract_v1"
-                    }
+                    "request_id": p083_caller_request_id_prop()
                 }
             }),
-            output_schema: Some(serde_json::json!({
+            serde_json::json!({
                 "$schema": "https://json-schema.org/draft/2020-12/schema",
                 "type": "object",
                 "additionalProperties": false,
@@ -431,28 +295,24 @@ pub fn tool_specs() -> Vec<McpTool> {
                 ],
                 "properties": {
                     "retrofitted": { "type": "boolean" },
-                    "run_id": { "type": "string" },
-                    "previous_catalog_snapshot_hash": { "type": "string" },
-                    "new_catalog_snapshot_hash": { "type": "string" },
-                    "applied_policy_ids": {
-                        "type": "array",
-                        "items": { "type": "string" }
-                    },
-                    "journal_id": { "type": "string" },
-                    "request_id": { "type": "string" },
+                    "run_id": s(),
+                    "previous_catalog_snapshot_hash": s(),
+                    "new_catalog_snapshot_hash": s(),
+                    "applied_policy_ids": { "type": "array", "items": s() },
+                    "journal_id": s(),
+                    "request_id": s(),
                     "denied": { "type": "boolean" },
-                    "denial_code": { "type": "string" },
-                    "message": { "type": "string" }
+                    "denial_code": s(),
+                    "message": s()
                 }
-            })),
-        },
-        McpTool {
-            name: "runs.settle_proposal_gate".to_string(),
-            description: "P077: Execute, import, or waive a proposal gate settlement result. \
+            }),
+        ),
+        tool_spec(
+            "runs.settle_proposal_gate",
+            "P077: Execute, import, or waive a proposal gate settlement result. \
                 Requires operator principal. The principal field is bound from the authenticated \
-                caller context at the engine boundary."
-                .to_string(),
-            input_schema: serde_json::json!({
+                caller context at the engine boundary.",
+            serde_json::json!({
                 "type": "object",
                 "required": [
                     "run_id", "proposal_id", "stage_id", "capability", "journal_id",
@@ -461,36 +321,25 @@ pub fn tool_specs() -> Vec<McpTool> {
                     "source_generation_ids", "current_fingerprint"
                 ],
                 "properties": {
-                    "run_id": { "type": "string" },
-                    "proposal_id": { "type": "string", "maxLength": 64 },
-                    "stage_id": { "type": "string", "maxLength": 128 },
-                    "action": {
-                        "type": "string",
-                        "enum": ["execute", "import_receipt", "waive"],
-                        "description": "Defaults to import_receipt when receipt_json is supplied; required otherwise. Use import_receipt with a governed gate receipt, waive to waive with lineage, or execute to run the bounded managed ProposalGateExecutor."
-                    },
-                    "capability": { "type": "string", "maxLength": 1024 },
-                    "journal_id": { "type": "string", "maxLength": 1024 },
-                    "authority": { "type": "string", "maxLength": 1024 },
-                    "reason": { "type": "string", "maxLength": 4096 },
-                    "source_artifacts": {
-                        "type": "array",
-                        "items": { "type": "string", "maxLength": 1024 },
-                        "maxItems": 64
-                    },
-                    "workflow_digest": { "type": "string", "maxLength": 1024 },
-                    "worktree_head": { "type": "string", "maxLength": 1024 },
-                    "dirty_or_changed_file_digest": { "type": "string", "maxLength": 1024 },
-                    "source_generation_ids": {
-                        "type": "array",
-                        "items": { "type": "string", "maxLength": 1024 },
-                        "maxItems": 64
-                    },
-                    "current_fingerprint": { "type": "string", "maxLength": 1024 },
+                    "run_id": s(),
+                    "proposal_id": s_max(64),
+                    "stage_id": s_max(128),
+                    "action": enum_prop(
+                        &["execute", "import_receipt", "waive"],
+                        "Defaults to import_receipt when receipt_json is supplied; required otherwise. Use import_receipt with a governed gate receipt, waive to waive with lineage, or execute to run the bounded managed ProposalGateExecutor.",
+                    ),
+                    "capability": s_max(1024),
+                    "journal_id": s_max(1024),
+                    "authority": s_max(1024),
+                    "reason": s_max(4096),
+                    "source_artifacts": arr_1k(),
+                    "workflow_digest": s_max(1024),
+                    "worktree_head": s_max(1024),
+                    "dirty_or_changed_file_digest": s_max(1024),
+                    "source_generation_ids": arr_1k(),
+                    "current_fingerprint": s_max(1024),
                     "timeout_ms": {
-                        "type": "integer",
-                        "minimum": 1,
-                        "maximum": 600000,
+                        "type": "integer", "minimum": 1, "maximum": 600000,
                         "description": "Optional bounded timeout for action=execute. The engine applies a default when omitted."
                     },
                     "accepted_risks": {
@@ -499,177 +348,76 @@ pub fn tool_specs() -> Vec<McpTool> {
                         "items": { "type": "object" },
                         "maxItems": 64
                     },
-                    "receipt_json": { "type": "string", "description": "Raw JSON receipt from the gate executor (max 256KiB)" }
+                    "receipt_json": str_prop("Raw JSON receipt from the gate executor (max 256KiB)")
                 }
             }),
-            output_schema: None,
-        },
-        McpTool {
-            name: "provider_session.shutdown".to_string(),
-            description: "P083: Initiate graceful shutdown of a provider session. \
+        ),
+        p083_spec(
+            "provider_session.shutdown",
+            "P083: Initiate graceful shutdown of a provider session. \
                 Requires operator principal and a CallerRequestId (lowercase UUIDv4) \
-                for command_idempotency_contract_v1 replay safety."
-                .to_string(),
-            input_schema: serde_json::json!({
-                "type": "object",
-                "$schema": "https://json-schema.org/draft/2020-12/schema",
-                "additionalProperties": false,
-                "required": ["provider_session_id", "caller_request_id"],
-                "properties": {
-                    "provider_session_id": {
-                        "type": "string",
-                        "description": "service_owned: authoritative provider session ID from provider_sessions table"
-                    },
-                    "caller_request_id": {
-                        "type": "string",
-                        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                        "description": "CallerRequestId: lowercase UUIDv4 for command_idempotency_contract_v1"
-                    }
-                }
-            }),
-            output_schema: Some(p083_lifecycle_output_schema()),
-        },
-        McpTool {
-            name: "p083.rollback_execution".to_string(),
-            description: "P083: Execute rollback to permissive or disabled enforcement mode. \
+                for command_idempotency_contract_v1 replay safety.",
+            &["provider_session_id", "caller_request_id"],
+            serde_json::json!({ "provider_session_id": str_prop("service_owned: authoritative provider session ID from provider_sessions table") }),
+        ),
+        p083_spec(
+            "p083.rollback_execution",
+            "P083: Execute rollback to permissive or disabled enforcement mode. \
                 Requires operator principal and a CallerRequestId (lowercase UUIDv4) \
-                for command_idempotency_contract_v1 replay safety."
-                .to_string(),
-            input_schema: serde_json::json!({
-                "type": "object",
-                "$schema": "https://json-schema.org/draft/2020-12/schema",
-                "additionalProperties": false,
-                "required": ["target_enforcement_mode", "caller_request_id"],
-                "properties": {
-                    "target_enforcement_mode": {
-                        "type": "string",
-                        "enum": ["permissive", "disabled"],
-                        "description": "Target rollback enforcement mode"
-                    },
-                    "caller_request_id": {
-                        "type": "string",
-                        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                        "description": "CallerRequestId: lowercase UUIDv4 for command_idempotency_contract_v1"
-                    }
-                }
-            }),
-            output_schema: Some(p083_lifecycle_output_schema()),
-        },
-        McpTool {
-            name: "p083.set_enforcement_mode".to_string(),
-            description: "P083: Set the execution-truth enforcement mode (disabled/permissive/enforce). \
+                for command_idempotency_contract_v1 replay safety.",
+            &["target_enforcement_mode", "caller_request_id"],
+            serde_json::json!({ "target_enforcement_mode": enum_prop(&["permissive", "disabled"], "Target rollback enforcement mode") }),
+        ),
+        p083_spec(
+            "p083.set_enforcement_mode",
+            "P083: Set the execution-truth enforcement mode (disabled/permissive/enforce). \
                 Requires operator principal and a CallerRequestId (lowercase UUIDv4) \
-                for command_idempotency_contract_v1 replay safety."
-                .to_string(),
-            input_schema: serde_json::json!({
-                "type": "object",
-                "$schema": "https://json-schema.org/draft/2020-12/schema",
-                "additionalProperties": false,
-                "required": ["target_mode", "caller_request_id"],
-                "properties": {
-                    "target_mode": {
-                        "type": "string",
-                        "enum": ["disabled", "permissive", "enforce"],
-                        "description": "Target enforcement mode"
-                    },
-                    "caller_request_id": {
-                        "type": "string",
-                        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                        "description": "CallerRequestId: lowercase UUIDv4 for command_idempotency_contract_v1"
-                    }
-                }
-            }),
-            output_schema: Some(p083_lifecycle_output_schema()),
-        },
-        McpTool {
-            name: "side_effects.force_reconcile".to_string(),
-            description: "P083: Force-reconcile a side effect to reconciled status with operator decision. \
+                for command_idempotency_contract_v1 replay safety.",
+            &["target_mode", "caller_request_id"],
+            serde_json::json!({ "target_mode": enum_prop(&["disabled", "permissive", "enforce"], "Target enforcement mode") }),
+        ),
+        p083_spec(
+            "side_effects.force_reconcile",
+            "P083: Force-reconcile a side effect to reconciled status with operator decision. \
                 Requires operator principal and a CallerRequestId (lowercase UUIDv4) for \
                 command_idempotency_contract_v1 replay safety (TTL=300s). \
-                decision_json must be a valid JSON object with schema_version='side_effect_decision_v1'."
-                .to_string(),
-            input_schema: serde_json::json!({
-                "type": "object",
-                "$schema": "https://json-schema.org/draft/2020-12/schema",
-                "additionalProperties": false,
-                "required": ["side_effect_id", "decision_json", "caller_request_id"],
-                "properties": {
-                    "side_effect_id": {
-                        "type": "string",
-                        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
-                        "maxLength": 36,
-                        "description": "UUID of the side effect to force-reconcile"
-                    },
-                    "caller_request_id": {
-                        "type": "string",
-                        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                        "description": "CallerRequestId: lowercase UUIDv4 for command_idempotency_contract_v1"
-                    },
-                    "decision_json": {
-                        "type": "string",
-                        "maxLength": 65536,
-                        "description": "JSON string with schema_version='side_effect_decision_v1' describing the operator reconciliation decision"
-                    }
+                decision_json must be a valid JSON object with schema_version='side_effect_decision_v1'.",
+            &["side_effect_id", "decision_json", "caller_request_id"],
+            serde_json::json!({
+                "side_effect_id": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                    "maxLength": 36,
+                    "description": "UUID of the side effect to force-reconcile"
+                },
+                "decision_json": {
+                    "type": "string",
+                    "maxLength": 65536,
+                    "description": "JSON string with schema_version='side_effect_decision_v1' describing the operator reconciliation decision"
                 }
             }),
-            output_schema: Some(p083_lifecycle_output_schema()),
-        },
-        McpTool {
-            name: "runs.retry".to_string(),
-            description: "P083: Re-queue an AdvanceRun work item for a run that has failed or stalled. \
+        ),
+        p083_spec(
+            "runs.retry",
+            "P083: Re-queue an AdvanceRun work item for a run that has failed or stalled. \
                 Requires operator principal and a CallerRequestId (lowercase UUIDv4) \
                 for command_idempotency_contract_v1 replay safety. \
-                Rejects runs in terminal states (completed, cancelled, cancelling)."
-                .to_string(),
-            input_schema: serde_json::json!({
-                "type": "object",
-                "$schema": "https://json-schema.org/draft/2020-12/schema",
-                "additionalProperties": false,
-                "required": ["run_id", "caller_request_id"],
-                "properties": {
-                    "run_id": {
-                        "type": "string",
-                        "description": "UUID of the run to retry"
-                    },
-                    "caller_request_id": {
-                        "type": "string",
-                        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                        "description": "CallerRequestId: lowercase UUIDv4 for command_idempotency_contract_v1"
-                    }
-                }
-            }),
-            output_schema: Some(p083_lifecycle_output_schema()),
-        },
-        McpTool {
-            name: "provider_session.mark_process_absent".to_string(),
-            description: "P083: Confirm that the provider process for an identity-ambiguous hold \
+                Rejects runs in terminal states (completed, cancelled, cancelling).",
+            &["run_id", "caller_request_id"],
+            serde_json::json!({ "run_id": str_prop("UUID of the run to retry") }),
+        ),
+        p083_spec(
+            "provider_session.mark_process_absent",
+            "P083: Confirm that the provider process for an identity-ambiguous hold \
                 is absent. Atomically sets process_fate to absent_verified and re-opens the held \
                 cancellation intent to requested. Requires operator principal and a CallerRequestId \
-                (lowercase UUIDv4) for command_idempotency_contract_v1 replay safety."
-                .to_string(),
-            input_schema: serde_json::json!({
-                "type": "object",
-                "$schema": "https://json-schema.org/draft/2020-12/schema",
-                "additionalProperties": false,
-                "required": ["provider_session_id", "cancellation_epoch", "caller_request_id"],
-                "properties": {
-                    "provider_session_id": {
-                        "type": "string",
-                        "description": "service_owned: authoritative provider session ID from provider_sessions table"
-                    },
-                    "cancellation_epoch": {
-                        "type": "integer",
-                        "description": "Epoch ms of the held cancellation intent; prevents stale confirmations"
-                    },
-                    "caller_request_id": {
-                        "type": "string",
-                        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-                        "description": "CallerRequestId: lowercase UUIDv4 for command_idempotency_contract_v1"
-                    }
-                }
+                (lowercase UUIDv4) for command_idempotency_contract_v1 replay safety.",
+            &["provider_session_id", "cancellation_epoch", "caller_request_id"],
+            serde_json::json!({
+                "provider_session_id": str_prop("service_owned: authoritative provider session ID from provider_sessions table"),
+                "cancellation_epoch": int_prop("Epoch ms of the held cancellation intent; prevents stale confirmations")
             }),
-            output_schema: Some(p083_lifecycle_output_schema()),
-        },
+        ),
     ]
 }
 
@@ -727,41 +475,14 @@ async fn execute_inner(
 ) -> Result<serde_json::Value> {
     match tool_name {
         "runs.start" => {
-            let idea_id: IdeaId = params["idea_id"]
-                .as_str()
-                .ok_or_else(|| anyhow::anyhow!("Missing 'idea_id'"))?
-                .parse()?;
-            let workflow_id = params["workflow_id"]
-                .as_str()
-                .ok_or_else(|| anyhow::anyhow!("Missing 'workflow_id'"))?
-                .to_string();
-            let workflow_title = params["workflow_title"]
-                .as_str()
-                .ok_or_else(|| anyhow::anyhow!("Missing 'workflow_title'"))?
-                .to_string();
-            let workspace_root = params["workspace_root"]
-                .as_str()
-                .ok_or_else(|| anyhow::anyhow!("Missing 'workspace_root'"))?
-                .to_string();
-            let artifact_root = params["artifact_root"]
-                .as_str()
-                .ok_or_else(|| anyhow::anyhow!("Missing 'artifact_root'"))?
-                .to_string();
-
-            let workflow_yaml_path = params["workflow_yaml_path"]
-                .as_str()
-                .ok_or_else(|| anyhow::anyhow!("Missing 'workflow_yaml_path'"))?
-                .to_string();
-            let agent_catalog_yaml_path = params["agent_catalog_yaml_path"]
-                .as_str()
-                .ok_or_else(|| anyhow::anyhow!("Missing 'agent_catalog_yaml_path'"))?
-                .to_string();
-            // HIGH-002: idempotency_key is required so callers can perform safe replay.
-            // Stored in the command journal as request_id for cross-surface correlation.
-            let idempotency_key = params["idempotency_key"]
-                .as_str()
-                .ok_or_else(|| anyhow::anyhow!("Missing 'idempotency_key'"))?
-                .to_string();
+            let idea_id: IdeaId = req_str(&params, "idea_id")?.parse()?;
+            let workflow_id = req_string(&params, "workflow_id")?;
+            let workflow_title = req_string(&params, "workflow_title")?;
+            let workspace_root = req_string(&params, "workspace_root")?;
+            let artifact_root = req_string(&params, "artifact_root")?;
+            let workflow_yaml_path = req_string(&params, "workflow_yaml_path")?;
+            let agent_catalog_yaml_path = req_string(&params, "agent_catalog_yaml_path")?;
+            let idempotency_key = req_string(&params, "idempotency_key")?;
             let delivery_configuration_json = params["delivery_configuration_json"]
                 .as_str()
                 .map(String::from);
@@ -771,9 +492,6 @@ async fn execute_inner(
                 .as_str()
                 .map(String::from);
 
-            // SEC-001: validate and, when possible, canonicalize caller-supplied paths before
-            // any filesystem read. Existing workspaces are root-confined so symlinks cannot
-            // smuggle workflow/catalog/artifact paths outside the selected workspace.
             let (workspace_root, artifact_root, workflow_yaml_path, agent_catalog_yaml_path) =
                 canonicalize_run_start_paths(
                     &workspace_root,
@@ -785,25 +503,27 @@ async fn execute_inner(
             // Run creation copies the seed project and routing preferences and
             // can dispatch a provider. Require the caller's original Idea access.
             graphql_server::review_context::visible_idea(pool, idea_id, principal)
-                .await?.ok_or(db::repos::review_source_access::AccessError::NotFound)?;
-
-            // Propagate idempotency_key as request_id so the command journal records it
-            // for cross-surface correlation and replay detection.
+                .await?
+                .ok_or(db::repos::review_source_access::AccessError::NotFound)?;
             let caller = mcp_caller(&principal, "runs.start").with_request_id(idempotency_key);
-            let cmd = Command::StartRun(StartRunCmd {
-                idea_id,
-                workflow_id,
-                workflow_title,
-                workspace_root,
-                artifact_root,
-                delivery_configuration_json,
-                workflow_yaml_path,
-                agent_catalog_yaml_path,
-                review_routing_json,
-                rollout_contract_preflight_policy_json,
-                closeout_readiness_mode: None,
-            });
-            let commanded = cmd_handler.handle(cmd, caller).await?;
+            let commanded = cmd_handler
+                .handle(
+                    Command::StartRun(StartRunCmd {
+                        idea_id,
+                        workflow_id,
+                        workflow_title,
+                        workspace_root,
+                        artifact_root,
+                        delivery_configuration_json,
+                        workflow_yaml_path,
+                        agent_catalog_yaml_path,
+                        review_routing_json,
+                        rollout_contract_preflight_policy_json,
+                        closeout_readiness_mode: None,
+                    }),
+                    caller,
+                )
+                .await?;
             let run_id = match &commanded.result {
                 engine::command_handler::CommandResult::RunStarted { run_id } => *run_id,
                 engine::command_handler::CommandResult::StartRunBlockedByDeliveryPreflight(
@@ -956,326 +676,140 @@ async fn execute_inner(
         }
 
         "runs.cancel" => {
-            let run_id: RunId = params["run_id"]
-                .as_str()
-                .ok_or_else(|| anyhow::anyhow!("Missing 'run_id'"))?
-                .parse()?;
-            // P083 command_idempotency_contract_v1: caller_request_id is the public
-            // CallerRequestId field. Internally it is persisted as command_journal.request_id.
-            let request_id = params["caller_request_id"]
-                .as_str()
-                .ok_or_else(|| anyhow::anyhow!("Missing 'caller_request_id'"))?
-                .to_string();
-            validate_caller_request_id(&request_id)?;
+            let run_id = parse_run_id(&params)?;
+            let request_id = req_caller_request_id(&params)?;
             // SEC-P083-MED-003: stamp the validated CallerRequestId into CallerContext so
             // command_journal.request_id carries the lifecycle request id, not the HTTP request id.
             let caller = mcp_caller(&principal, "runs.cancel").with_request_id(request_id.clone());
-            let cmd = Command::CancelRun(CancelRunCmd {
-                run_id,
-                request_id: Some(request_id.clone()),
-            });
-            let commanded = cmd_handler.handle(cmd, caller).await?;
+            let commanded = cmd_handler
+                .handle(Command::CancelRun(CancelRunCmd { run_id, request_id: Some(request_id.clone()) }), caller)
+                .await?;
             let mut response = p083_lifecycle_success(&request_id, &request_id);
             if let Some(obj) = response.as_object_mut() {
-                obj.insert(
-                    "journal_id".to_string(),
-                    serde_json::Value::String(commanded.journal_id),
-                );
+                obj.insert("journal_id".to_string(), serde_json::Value::String(commanded.journal_id));
             }
             Ok(response)
         }
 
-        "runs.resume_escalation_deadline" => {
+        "runs.resume_escalation_deadline" | "runs.resume_escalation_chain" => {
             if !matches!(principal.class, auth::PrincipalClass::Operator) {
-                anyhow::bail!(
-                    "forbidden: runs.resume_escalation_deadline requires operator principal"
-                );
+                anyhow::bail!("forbidden: {tool_name} requires operator principal");
             }
-            let run_id = parse_run_id(&params)?;
-            let escalation_ledger_id = params["escalation_ledger_id"]
-                .as_str()
-                .ok_or_else(|| anyhow::anyhow!("Missing 'escalation_ledger_id'"))?
-                .to_string();
-            let reason = params["reason"]
-                .as_str()
-                .ok_or_else(|| anyhow::anyhow!("Missing 'reason'"))?
-                .to_string();
-            let idempotency_key = params["idempotency_key"]
-                .as_str()
-                .ok_or_else(|| anyhow::anyhow!("Missing 'idempotency_key'"))?
-                .to_string();
-            let caller = mcp_caller(&principal, "runs.resume_escalation_deadline");
-            let commanded = cmd_handler
-                .handle(
+            let (cmd, schema_version, label) = if tool_name == "runs.resume_escalation_deadline" {
+                (
                     Command::ResumeEscalationDeadline(ResumeEscalationDeadlineCmd {
-                        run_id,
-                        escalation_ledger_id,
-                        reason,
-                        idempotency_key,
+                        run_id: parse_run_id(&params)?,
+                        escalation_ledger_id: req_string(&params, "escalation_ledger_id")?,
+                        reason: req_string(&params, "reason")?,
+                        idempotency_key: req_string(&params, "idempotency_key")?,
                     }),
-                    caller,
+                    "p058_deadline_resume_v1",
+                    "ResumeEscalationDeadline",
                 )
-                .await?;
+            } else {
+                let operator_instruction = params
+                    .get("operator_instruction")
+                    .map(|value| {
+                        value
+                            .as_str()
+                            .ok_or_else(|| anyhow::anyhow!("'operator_instruction' must be a string"))
+                            .map(str::to_string)
+                    })
+                    .transpose()?;
+                (
+                    Command::ResumeEscalationChain(ResumeEscalationChainCmd {
+                        run_id: parse_run_id(&params)?,
+                        escalation_ledger_id: req_string(&params, "escalation_ledger_id")?,
+                        target_tier_id: req_string(&params, "target_tier_id")?,
+                        reason: req_string(&params, "reason")?,
+                        operator_instruction,
+                        idempotency_key: req_string(&params, "idempotency_key")?,
+                    }),
+                    "p058_chain_resume_v1",
+                    "ResumeEscalationChain",
+                )
+            };
+            let commanded = cmd_handler.handle(cmd, mcp_caller(&principal, tool_name)).await?;
             match commanded.result {
                 engine::command_handler::CommandResult::EscalationDeadlineResumed {
-                    run_id,
-                    escalation_ledger_id,
-                    deadline_window_id,
-                    retry_stage_execution_id,
-                    work_item_id,
-                    tier_id,
-                    backend_profile_id,
-                    provider,
-                    starts_at,
-                    expires_at,
-                    replayed,
-                } => Ok(serde_json::json!({
-                    "schema_version": "p058_deadline_resume_v1",
-                    "status": if replayed { "replayed" } else { "accepted" },
-                    "run_id": run_id.to_string(),
-                    "escalation_ledger_id": escalation_ledger_id,
-                    "deadline_window_id": deadline_window_id,
-                    "retry_stage_execution_id": retry_stage_execution_id.to_string(),
-                    "work_item_id": work_item_id,
-                    "tier_id": tier_id,
-                    "backend_profile_id": backend_profile_id,
-                    "provider": provider,
-                    "starts_at": starts_at.to_rfc3339(),
-                    "expires_at": expires_at.to_rfc3339(),
-                    "journal_id": commanded.journal_id,
-                })),
-                _ => Err(anyhow::anyhow!(
-                    "unexpected result from ResumeEscalationDeadline command"
+                    run_id, escalation_ledger_id, deadline_window_id, retry_stage_execution_id,
+                    work_item_id, tier_id, backend_profile_id, provider, starts_at, expires_at, replayed,
+                }
+                | engine::command_handler::CommandResult::EscalationChainResumed {
+                    run_id, escalation_ledger_id, deadline_window_id, retry_stage_execution_id,
+                    work_item_id, tier_id, backend_profile_id, provider, starts_at, expires_at, replayed,
+                } => Ok(p058_resume_response(
+                    schema_version, run_id, escalation_ledger_id, deadline_window_id,
+                    retry_stage_execution_id, work_item_id, tier_id, backend_profile_id,
+                    provider, starts_at, expires_at, replayed, commanded.journal_id,
                 )),
+                _ => Err(anyhow::anyhow!("unexpected result from {label} command")),
             }
         }
 
-        "runs.resume_escalation_chain" => {
-            if !matches!(principal.class, auth::PrincipalClass::Operator) {
-                anyhow::bail!(
-                    "forbidden: runs.resume_escalation_chain requires operator principal"
-                );
-            }
+        "runs.main_sync.request"
+        | "runs.main_sync.retry"
+        | "runs.main_sync.set_override"
+        | "runs.main_sync.repair_state"
+        | "runs.main_sync.record_recovery_decision"
+        | "runs.knowledge_capsule.ignore" => {
+            let opt = |k: &str| params[k].as_str().map(String::from);
             let run_id = parse_run_id(&params)?;
-            let escalation_ledger_id = params["escalation_ledger_id"]
-                .as_str()
-                .ok_or_else(|| anyhow::anyhow!("Missing 'escalation_ledger_id'"))?
-                .to_string();
-            let target_tier_id = params["target_tier_id"]
-                .as_str()
-                .ok_or_else(|| anyhow::anyhow!("Missing 'target_tier_id'"))?
-                .to_string();
-            let reason = params["reason"]
-                .as_str()
-                .ok_or_else(|| anyhow::anyhow!("Missing 'reason'"))?
-                .to_string();
-            let operator_instruction = params
-                .get("operator_instruction")
-                .map(|value| {
-                    value
-                        .as_str()
-                        .ok_or_else(|| anyhow::anyhow!("'operator_instruction' must be a string"))
-                        .map(str::to_string)
-                })
-                .transpose()?;
-            let idempotency_key = params["idempotency_key"]
-                .as_str()
-                .ok_or_else(|| anyhow::anyhow!("Missing 'idempotency_key'"))?
-                .to_string();
-            let caller = mcp_caller(&principal, "runs.resume_escalation_chain");
-            let commanded = cmd_handler
-                .handle(
-                    Command::ResumeEscalationChain(ResumeEscalationChainCmd {
-                        run_id,
-                        escalation_ledger_id,
-                        target_tier_id,
-                        reason,
-                        operator_instruction,
-                        idempotency_key,
-                    }),
-                    caller,
-                )
-                .await?;
-            match commanded.result {
-                engine::command_handler::CommandResult::EscalationChainResumed {
-                    run_id,
-                    escalation_ledger_id,
-                    deadline_window_id,
-                    retry_stage_execution_id,
-                    work_item_id,
-                    tier_id,
-                    backend_profile_id,
-                    provider,
-                    starts_at,
-                    expires_at,
-                    replayed,
-                } => Ok(serde_json::json!({
-                    "schema_version": "p058_chain_resume_v1",
-                    "status": if replayed { "replayed" } else { "accepted" },
-                    "run_id": run_id.to_string(),
-                    "escalation_ledger_id": escalation_ledger_id,
-                    "deadline_window_id": deadline_window_id,
-                    "retry_stage_execution_id": retry_stage_execution_id.to_string(),
-                    "work_item_id": work_item_id,
-                    "tier_id": tier_id,
-                    "backend_profile_id": backend_profile_id,
-                    "provider": provider,
-                    "starts_at": starts_at.to_rfc3339(),
-                    "expires_at": expires_at.to_rfc3339(),
-                    "journal_id": commanded.journal_id,
-                })),
-                _ => Err(anyhow::anyhow!(
-                    "unexpected result from ResumeEscalationChain command"
-                )),
-            }
-        }
-
-        "runs.main_sync.request" => {
-            let run_id = parse_run_id(&params)?;
-            let trigger_reason = parse_main_sync_trigger_reason(
-                params["trigger_reason"]
-                    .as_str()
-                    .ok_or_else(|| anyhow::anyhow!("Missing 'trigger_reason'"))?,
-            )?;
-            let idempotency_key = params["idempotency_key"]
-                .as_str()
-                .ok_or_else(|| anyhow::anyhow!("Missing 'idempotency_key'"))?
-                .to_string();
-            let caller = mcp_caller(&principal, "runs.main_sync.request");
-            cmd_handler
-                .handle(
+            let (cmd, label) = match tool_name {
+                "runs.main_sync.request" => (
                     Command::MainSyncRequest(MainSyncRequestCmd {
                         run_id,
-                        trigger_reason,
-                        idempotency_key,
-                        requested_by_stage_id: params["requested_by_stage_id"]
-                            .as_str()
-                            .map(String::from),
-                        requested_by_work_item_id: params["requested_by_work_item_id"]
-                            .as_str()
-                            .map(String::from),
+                        trigger_reason: parse_main_sync_trigger_reason(req_str(&params, "trigger_reason")?)?,
+                        idempotency_key: req_string(&params, "idempotency_key")?,
+                        requested_by_stage_id: opt("requested_by_stage_id"),
+                        requested_by_work_item_id: opt("requested_by_work_item_id"),
                     }),
-                    caller,
-                )
-                .await?;
-            unreachable!("MainSyncRequest is contract-only and should not return success yet");
-        }
-
-        "runs.main_sync.retry" => {
-            let run_id = parse_run_id(&params)?;
-            let idempotency_key = params["idempotency_key"]
-                .as_str()
-                .ok_or_else(|| anyhow::anyhow!("Missing 'idempotency_key'"))?
-                .to_string();
-            let caller = mcp_caller(&principal, "runs.main_sync.retry");
-            cmd_handler
-                .handle(
+                    "MainSyncRequest",
+                ),
+                "runs.main_sync.retry" => (
                     Command::MainSyncRetry(MainSyncRetryCmd {
                         run_id,
-                        idempotency_key,
-                        failed_attempt_id: params["failed_attempt_id"].as_str().map(String::from),
-                        reason: params["reason"].as_str().map(String::from),
+                        idempotency_key: req_string(&params, "idempotency_key")?,
+                        failed_attempt_id: opt("failed_attempt_id"),
+                        reason: opt("reason"),
                     }),
-                    caller,
-                )
-                .await?;
-            unreachable!("MainSyncRetry is contract-only and should not return success yet");
-        }
-
-        "runs.main_sync.set_override" => {
-            let run_id = parse_run_id(&params)?;
-            let mode = parse_main_sync_mode(
-                params["mode"]
-                    .as_str()
-                    .ok_or_else(|| anyhow::anyhow!("Missing 'mode'"))?,
-            )?;
-            let reason = params["reason"]
-                .as_str()
-                .ok_or_else(|| anyhow::anyhow!("Missing 'reason'"))?
-                .to_string();
-            let caller = mcp_caller(&principal, "runs.main_sync.set_override");
-            cmd_handler
-                .handle(
+                    "MainSyncRetry",
+                ),
+                "runs.main_sync.set_override" => (
                     Command::MainSyncSetRunOverride(MainSyncSetRunOverrideCmd {
                         run_id,
-                        mode,
-                        reason,
+                        mode: parse_main_sync_mode(req_str(&params, "mode")?)?,
+                        reason: req_string(&params, "reason")?,
                     }),
-                    caller,
-                )
-                .await?;
-            unreachable!(
-                "MainSyncSetRunOverride is contract-only and should not return success yet"
-            );
-        }
-
-        "runs.main_sync.repair_state" => {
-            let run_id = parse_run_id(&params)?;
-            let caller = mcp_caller(&principal, "runs.main_sync.repair_state");
-            cmd_handler
-                .handle(
+                    "MainSyncSetRunOverride",
+                ),
+                "runs.main_sync.repair_state" => (
                     Command::MainSyncRepairState(MainSyncRepairStateCmd {
                         run_id,
-                        attempt_id: params["attempt_id"].as_str().map(String::from),
-                        recovery_note: params["recovery_note"].as_str().map(String::from),
+                        attempt_id: opt("attempt_id"),
+                        recovery_note: opt("recovery_note"),
                     }),
-                    caller,
-                )
-                .await?;
-            unreachable!("MainSyncRepairState is contract-only and should not return success yet");
-        }
-
-        "runs.main_sync.record_recovery_decision" => {
-            let run_id = parse_run_id(&params)?;
-            let decision = parse_main_sync_recovery_decision(
-                params["decision"]
-                    .as_str()
-                    .ok_or_else(|| anyhow::anyhow!("Missing 'decision'"))?,
-            )?;
-            let summary = params["summary"]
-                .as_str()
-                .ok_or_else(|| anyhow::anyhow!("Missing 'summary'"))?
-                .to_string();
-            let caller = mcp_caller(&principal, "runs.main_sync.record_recovery_decision");
-            cmd_handler
-                .handle(
+                    "MainSyncRepairState",
+                ),
+                "runs.main_sync.record_recovery_decision" => (
                     Command::MainSyncRecordRecoveryDecision(MainSyncRecordRecoveryDecisionCmd {
                         run_id,
-                        decision,
-                        summary,
+                        decision: parse_main_sync_recovery_decision(req_str(&params, "decision")?)?,
+                        summary: req_string(&params, "summary")?,
                     }),
-                    caller,
-                )
-                .await?;
-            unreachable!(
-                "MainSyncRecordRecoveryDecision is contract-only and should not return success yet"
-            );
-        }
-
-        "runs.knowledge_capsule.ignore" => {
-            let run_id = parse_run_id(&params)?;
-            let capsule_id = params["capsule_id"]
-                .as_str()
-                .ok_or_else(|| anyhow::anyhow!("Missing 'capsule_id'"))?
-                .to_string();
-            let reason = params["reason"]
-                .as_str()
-                .ok_or_else(|| anyhow::anyhow!("Missing 'reason'"))?
-                .to_string();
-            let caller = mcp_caller(&principal, "runs.knowledge_capsule.ignore");
-            cmd_handler
-                .handle(
+                    "MainSyncRecordRecoveryDecision",
+                ),
+                _ => (
                     Command::KnowledgeCapsuleIgnore(KnowledgeCapsuleIgnoreCmd {
                         run_id,
-                        capsule_id,
-                        reason,
+                        capsule_id: req_string(&params, "capsule_id")?,
+                        reason: req_string(&params, "reason")?,
                     }),
-                    caller,
-                )
-                .await?;
-            unreachable!(
-                "KnowledgeCapsuleIgnore is contract-only and should not return success yet"
-            );
+                    "KnowledgeCapsuleIgnore",
+                ),
+            };
+            cmd_handler.handle(cmd, mcp_caller(&principal, tool_name)).await?;
+            unreachable!("{label} is contract-only and should not return success yet");
         }
 
         "runs.retrofit_catalog_snapshot" => {
@@ -1287,28 +821,19 @@ async fn execute_inner(
                     "message": "runs.retrofit_catalog_snapshot requires operator principal class"
                 }));
             }
-            let run_id = parse_run_id(&params)?;
-            let expected_catalog_snapshot_hash = params["expected_catalog_snapshot_hash"]
-                .as_str()
-                .ok_or_else(|| anyhow::anyhow!("Missing 'expected_catalog_snapshot_hash'"))?
-                .to_string();
-            let reason = params["reason"]
-                .as_str()
-                .ok_or_else(|| anyhow::anyhow!("Missing 'reason'"))?
-                .to_string();
-            let request_id = params["request_id"]
-                .as_str()
-                .ok_or_else(|| anyhow::anyhow!("Missing 'request_id'"))?
-                .to_string();
+            let request_id = req_string(&params, "request_id")?;
             validate_caller_request_id(&request_id)?;
             let caller = mcp_caller(&principal, "runs.retrofit_catalog_snapshot")
                 .with_request_id(request_id.clone());
             let commanded = cmd_handler
                 .handle(
                     Command::RetrofitCatalogSnapshot(RetrofitCatalogSnapshotCmd {
-                        run_id,
-                        expected_catalog_snapshot_hash,
-                        reason,
+                        run_id: parse_run_id(&params)?,
+                        expected_catalog_snapshot_hash: req_string(
+                            &params,
+                            "expected_catalog_snapshot_hash",
+                        )?,
+                        reason: req_string(&params, "reason")?,
                         scope: Default::default(),
                     }),
                     caller,
@@ -1337,92 +862,23 @@ async fn execute_inner(
 
         "runs.settle_proposal_gate" => {
             let run_id = parse_run_id(&params)?;
-            let proposal_id = params["proposal_id"]
-                .as_str()
-                .ok_or_else(|| anyhow::anyhow!("Missing 'proposal_id'"))?
-                .to_string();
-            let stage_id = params["stage_id"]
-                .as_str()
-                .ok_or_else(|| anyhow::anyhow!("Missing 'stage_id'"))?
-                .to_string();
-            let capability = params["capability"]
-                .as_str()
-                .ok_or_else(|| anyhow::anyhow!("Missing 'capability'"))?
-                .to_string();
-            let journal_id = params["journal_id"]
-                .as_str()
-                .ok_or_else(|| anyhow::anyhow!("Missing 'journal_id'"))?
-                .to_string();
-            let authority = params["authority"]
-                .as_str()
-                .ok_or_else(|| anyhow::anyhow!("Missing 'authority'"))?
-                .to_string();
-            // sec-002: cap reason at 4 KiB
-            let reason = params["reason"]
-                .as_str()
-                .ok_or_else(|| anyhow::anyhow!("Missing 'reason'"))?
-                .to_string();
+            let proposal_id = req_string(&params, "proposal_id")?;
+            let stage_id = req_string(&params, "stage_id")?;
+            let capability = req_string(&params, "capability")?;
+            let journal_id = req_string(&params, "journal_id")?;
+            let authority = req_string(&params, "authority")?;
+            let reason = req_string(&params, "reason")?;
             if reason.len() > 4096 {
                 anyhow::bail!("'reason' exceeds maximum length of 4096 bytes");
             }
-            // sec-002: cap source_artifacts at 64 entries, each string ≤ 1 KiB
-            let source_artifacts: Vec<String> = params["source_artifacts"]
-                .as_array()
-                .ok_or_else(|| anyhow::anyhow!("Missing 'source_artifacts'"))?
-                .iter()
-                .map(|v| {
-                    v.as_str()
-                        .ok_or_else(|| anyhow::anyhow!("source_artifacts entry is not a string"))
-                        .map(str::to_string)
-                })
-                .collect::<Result<Vec<_>>>()?;
-            if source_artifacts.len() > 64 {
-                anyhow::bail!("'source_artifacts' exceeds maximum of 64 entries");
-            }
-            for s in &source_artifacts {
-                if s.len() > 1024 {
-                    anyhow::bail!("source_artifacts entry exceeds maximum length of 1024 bytes");
-                }
-            }
-            let workflow_digest = params["workflow_digest"]
-                .as_str()
-                .ok_or_else(|| anyhow::anyhow!("Missing 'workflow_digest'"))?
-                .to_string();
-            let worktree_head = params["worktree_head"]
-                .as_str()
-                .ok_or_else(|| anyhow::anyhow!("Missing 'worktree_head'"))?
-                .to_string();
-            let dirty_or_changed_file_digest = params["dirty_or_changed_file_digest"]
-                .as_str()
-                .ok_or_else(|| anyhow::anyhow!("Missing 'dirty_or_changed_file_digest'"))?
-                .to_string();
-            // sec-002: cap source_generation_ids at 64 entries, each string ≤ 1 KiB
-            let source_generation_ids: Vec<String> = params["source_generation_ids"]
-                .as_array()
-                .ok_or_else(|| anyhow::anyhow!("Missing 'source_generation_ids'"))?
-                .iter()
-                .map(|v| {
-                    v.as_str()
-                        .ok_or_else(|| {
-                            anyhow::anyhow!("source_generation_ids entry is not a string")
-                        })
-                        .map(str::to_string)
-                })
-                .collect::<Result<Vec<_>>>()?;
-            if source_generation_ids.len() > 64 {
-                anyhow::bail!("'source_generation_ids' exceeds maximum of 64 entries");
-            }
-            for s in &source_generation_ids {
-                if s.len() > 1024 {
-                    anyhow::bail!(
-                        "source_generation_ids entry exceeds maximum length of 1024 bytes"
-                    );
-                }
-            }
-            let current_fingerprint = params["current_fingerprint"]
-                .as_str()
-                .ok_or_else(|| anyhow::anyhow!("Missing 'current_fingerprint'"))?
-                .to_string();
+            let source_artifacts =
+                parse_bounded_string_array(&params, "source_artifacts", 64, 1024)?;
+            let workflow_digest = req_string(&params, "workflow_digest")?;
+            let worktree_head = req_string(&params, "worktree_head")?;
+            let dirty_or_changed_file_digest = req_string(&params, "dirty_or_changed_file_digest")?;
+            let source_generation_ids =
+                parse_bounded_string_array(&params, "source_generation_ids", 64, 1024)?;
+            let current_fingerprint = req_string(&params, "current_fingerprint")?;
             let timeout_ms = match params.get("timeout_ms") {
                 None | Some(serde_json::Value::Null) => None,
                 Some(value) => {
@@ -1529,283 +985,114 @@ async fn execute_inner(
             }
         }
 
-        "provider_session.shutdown" => {
-            // P083: requires operator principal
-            if !matches!(principal.class, auth::PrincipalClass::Operator) {
-                return Ok(p083_lifecycle_denial(
-                    "principal_class_not_allowed",
-                    "provider_session.shutdown requires operator principal class",
-                    None,
-                ));
+        "provider_session.shutdown"
+        | "runs.retry"
+        | "side_effects.force_reconcile"
+        | "provider_session.mark_process_absent" => {
+            if let Some(denial) = require_p083_operator(principal, tool_name) {
+                return Ok(denial);
             }
-            let provider_session_id = params["provider_session_id"]
-                .as_str()
-                .ok_or_else(|| anyhow::anyhow!("Missing 'provider_session_id'"))?
-                .to_string();
-            let request_id = params["caller_request_id"]
-                .as_str()
-                .ok_or_else(|| anyhow::anyhow!("Missing 'caller_request_id'"))?
-                .to_string();
-            validate_caller_request_id(&request_id)?;
-            let reason = params["reason"]
-                .as_str()
-                .unwrap_or("operator_requested_provider_session_shutdown")
-                .to_string();
-            validate_p083_reason(&reason, 1024)?;
-            // SEC-P083-MED-003: stamp the validated CallerRequestId into CallerContext so
-            // command_journal.request_id is the P083 request_id, not the ambient HTTP X-Request-ID.
-            let caller = mcp_caller(&principal, "provider_session.shutdown")
-                .with_request_id(request_id.clone());
-            let commanded = cmd_handler
-                .handle(
-                    Command::ShutdownProviderSession(ShutdownProviderSessionCmd {
-                        provider_session_id: provider_session_id.clone(),
+            let request_id = req_caller_request_id(&params)?;
+            let (cmd, label) = match tool_name {
+                "provider_session.shutdown" => {
+                    let reason = params["reason"]
+                        .as_str()
+                        .unwrap_or("operator_requested_provider_session_shutdown")
+                        .to_string();
+                    validate_p083_reason(&reason, 1024)?;
+                    (
+                        Command::ShutdownProviderSession(ShutdownProviderSessionCmd {
+                            provider_session_id: req_string(&params, "provider_session_id")?,
+                            request_id: request_id.clone(),
+                            reason,
+                        }),
+                        "ShutdownProviderSession",
+                    )
+                }
+                "runs.retry" => (
+                    Command::RetryRun(RetryRunCmd {
+                        run_id: parse_run_id(&params)?,
                         request_id: request_id.clone(),
-                        reason,
                     }),
-                    caller,
-                )
-                .await?;
+                    "RetryRun",
+                ),
+                "side_effects.force_reconcile" => (
+                    Command::ForceReconcileSideEffect(ForceReconcileSideEffectCmd {
+                        effect_id: req_string(&params, "side_effect_id")?,
+                        request_id: request_id.clone(),
+                        decision_json: req_string(&params, "decision_json")?,
+                    }),
+                    "ForceReconcileSideEffect",
+                ),
+                _ => (
+                    Command::MarkProviderSessionProcessAbsent(MarkProviderSessionProcessAbsentCmd {
+                        provider_session_id: req_string(&params, "provider_session_id")?,
+                        cancellation_epoch: params["cancellation_epoch"]
+                            .as_i64()
+                            .ok_or_else(|| anyhow::anyhow!("Missing or invalid 'cancellation_epoch'"))?,
+                        request_id: request_id.clone(),
+                    }),
+                    "MarkProviderSessionProcessAbsent",
+                ),
+            };
+            let caller = mcp_caller(&principal, tool_name).with_request_id(request_id.clone());
+            let commanded = cmd_handler.handle(cmd, caller).await?;
             match commanded.result {
-                engine::command_handler::CommandResult::ProviderSessionShutdownRecorded {
-                    idempotency_request_id,
-                    ..
-                } => Ok(p083_lifecycle_success(&request_id, &idempotency_request_id)),
-                // SEC-P083-HIGH-001: process_id was null at command time; intent is held.
-                engine::command_handler::CommandResult::ProviderSessionShutdownHeld {
-                    idempotency_request_id,
-                    ..
-                } => Ok(p083_lifecycle_success(&request_id, &idempotency_request_id)),
-                _ => Err(anyhow::anyhow!(
-                    "Unexpected result from ShutdownProviderSession"
-                )),
+                engine::command_handler::CommandResult::ProviderSessionShutdownRecorded { idempotency_request_id, .. }
+                | engine::command_handler::CommandResult::ProviderSessionShutdownHeld { idempotency_request_id, .. }
+                | engine::command_handler::CommandResult::RunRetried { idempotency_request_id, .. }
+                | engine::command_handler::CommandResult::SideEffectForceReconciled { idempotency_request_id, .. }
+                | engine::command_handler::CommandResult::ProviderSessionMarkedAbsent { idempotency_request_id, .. } => {
+                    Ok(p083_lifecycle_success(&request_id, &idempotency_request_id))
+                }
+                _ => Err(anyhow::anyhow!("Unexpected result from {label}")),
             }
         }
 
-        "p083.rollback_execution" => {
-            if let Some(denial) = validate_p083_rollback_execution_params(&params) {
+        "p083.rollback_execution" | "p083.set_enforcement_mode" => {
+            let is_rollback = tool_name == "p083.rollback_execution";
+            let denial = if is_rollback {
+                validate_p083_rollback_execution_params(&params)
+            } else {
+                validate_p083_set_enforcement_mode_params(&params)
+            };
+            if let Some(denial) = denial.or_else(|| require_p083_operator(principal, tool_name)) {
                 return Ok(denial);
             }
-            if !matches!(principal.class, auth::PrincipalClass::Operator) {
-                return Ok(p083_lifecycle_denial(
-                    "principal_class_not_allowed",
-                    "p083.rollback_execution requires operator principal class",
-                    None,
-                ));
-            }
-            let request_id = params["caller_request_id"]
-                .as_str()
-                .expect("validated by validate_p083_rollback_execution_params")
-                .to_string();
+            let request_id = params["caller_request_id"].as_str().expect("validated").to_string();
             if let Err(err) = validate_caller_request_id(&request_id) {
                 return Ok(p083_mcp_denial(
                     P083LifecycleDenialCode::MalformedRequestId,
                     &format!("caller_request_id must be lowercase UUIDv4: {err}"),
                 ));
             }
-            let target_enforcement_mode = params["target_enforcement_mode"]
-                .as_str()
-                .expect("validated by validate_p083_rollback_execution_params")
-                .to_string();
-            // SEC-P083-MED-003: stamp the validated CallerRequestId into CallerContext.
-            let caller = mcp_caller(&principal, "p083.rollback_execution")
-                .with_request_id(request_id.clone());
-            let commanded = cmd_handler
-                .handle(
+            let (cmd, label) = if is_rollback {
+                (
                     Command::P083RollbackExecution(P083RollbackExecutionCmd {
                         request_id: request_id.clone(),
-                        target_enforcement_mode: target_enforcement_mode.clone(),
+                        target_enforcement_mode: params["target_enforcement_mode"].as_str().expect("validated").to_string(),
                         reason: "operator_requested_p083_rollback".to_string(),
                     }),
-                    caller,
+                    "P083RollbackExecution",
                 )
-                .await?;
-            match commanded.result {
-                engine::command_handler::CommandResult::P083RollbackExecutionScheduled {
-                    idempotency_request_id,
-                    ..
-                } => Ok(p083_lifecycle_success(&request_id, &idempotency_request_id)),
-                _ => Err(anyhow::anyhow!(
-                    "Unexpected result from P083RollbackExecution"
-                )),
-            }
-        }
-
-        "p083.set_enforcement_mode" => {
-            if let Some(denial) = validate_p083_set_enforcement_mode_params(&params) {
-                return Ok(denial);
-            }
-            if !matches!(principal.class, auth::PrincipalClass::Operator) {
-                return Ok(p083_lifecycle_denial(
-                    "principal_class_not_allowed",
-                    "p083.set_enforcement_mode requires operator principal class",
-                    None,
-                ));
-            }
-            let request_id = params["caller_request_id"]
-                .as_str()
-                .expect("validated by validate_p083_set_enforcement_mode_params")
-                .to_string();
-            if let Err(err) = validate_caller_request_id(&request_id) {
-                return Ok(p083_mcp_denial(
-                    P083LifecycleDenialCode::MalformedRequestId,
-                    &format!("caller_request_id must be lowercase UUIDv4: {err}"),
-                ));
-            }
-            let target_mode = params["target_mode"]
-                .as_str()
-                .expect("validated by validate_p083_set_enforcement_mode_params")
-                .to_string();
-            // SEC-P083-MED-003: stamp the validated CallerRequestId into CallerContext.
-            let caller = mcp_caller(&principal, "p083.set_enforcement_mode")
-                .with_request_id(request_id.clone());
-            let commanded = cmd_handler
-                .handle(
+            } else {
+                (
                     Command::P083SetEnforcementMode(P083SetEnforcementModeCmd {
                         request_id: request_id.clone(),
-                        target_mode: target_mode.clone(),
+                        target_mode: params["target_mode"].as_str().expect("validated").to_string(),
                         reason: "operator_requested_p083_enforcement_mode_change".to_string(),
                     }),
-                    caller,
+                    "P083SetEnforcementMode",
                 )
-                .await?;
+            };
+            let caller = mcp_caller(&principal, tool_name).with_request_id(request_id.clone());
+            let commanded = cmd_handler.handle(cmd, caller).await?;
             match commanded.result {
-                engine::command_handler::CommandResult::P083EnforcementModeSet {
-                    idempotency_request_id,
-                    ..
-                } => Ok(p083_lifecycle_success(&request_id, &idempotency_request_id)),
-                _ => Err(anyhow::anyhow!(
-                    "Unexpected result from P083SetEnforcementMode"
-                )),
-            }
-        }
-
-        "runs.retry" => {
-            if !matches!(principal.class, auth::PrincipalClass::Operator) {
-                return Ok(p083_lifecycle_denial(
-                    "principal_class_not_allowed",
-                    "runs.retry requires operator principal class",
-                    None,
-                ));
-            }
-            let request_id = params["caller_request_id"]
-                .as_str()
-                .ok_or_else(|| anyhow::anyhow!("Missing 'caller_request_id'"))?
-                .to_string();
-            validate_caller_request_id(&request_id)?;
-            let run_id = parse_run_id(&params)?;
-            // SEC-P083-MED-003: stamp the validated CallerRequestId into CallerContext so
-            // command_journal.request_id records the lifecycle CallerRequestId, not ambient HTTP.
-            let caller = mcp_caller(&principal, "runs.retry").with_request_id(request_id.clone());
-            let commanded = cmd_handler
-                .handle(
-                    Command::RetryRun(RetryRunCmd {
-                        run_id,
-                        request_id: request_id.clone(),
-                    }),
-                    caller,
-                )
-                .await?;
-            match commanded.result {
-                engine::command_handler::CommandResult::RunRetried {
-                    idempotency_request_id,
-                    ..
-                } => Ok(p083_lifecycle_success(&request_id, &idempotency_request_id)),
-                _ => Err(anyhow::anyhow!("Unexpected result from RetryRun")),
-            }
-        }
-
-        "side_effects.force_reconcile" => {
-            if !matches!(principal.class, auth::PrincipalClass::Operator) {
-                return Ok(p083_lifecycle_denial(
-                    "principal_class_not_allowed",
-                    "side_effects.force_reconcile requires operator principal class",
-                    None,
-                ));
-            }
-            let request_id = params["caller_request_id"]
-                .as_str()
-                .ok_or_else(|| anyhow::anyhow!("Missing 'caller_request_id'"))?
-                .to_string();
-            validate_caller_request_id(&request_id)?;
-            let effect_id = params["side_effect_id"]
-                .as_str()
-                .ok_or_else(|| anyhow::anyhow!("Missing 'side_effect_id'"))?
-                .to_string();
-            let decision_json = params["decision_json"]
-                .as_str()
-                .ok_or_else(|| anyhow::anyhow!("Missing 'decision_json'"))?
-                .to_string();
-            // SEC-P083-MED-003: stamp the validated CallerRequestId into CallerContext so
-            // command_journal.request_id records the lifecycle CallerRequestId, not ambient HTTP.
-            let caller = mcp_caller(&principal, "side_effects.force_reconcile")
-                .with_request_id(request_id.clone());
-            let commanded = cmd_handler
-                .handle(
-                    Command::ForceReconcileSideEffect(ForceReconcileSideEffectCmd {
-                        effect_id: effect_id.clone(),
-                        request_id: request_id.clone(),
-                        decision_json,
-                    }),
-                    caller,
-                )
-                .await?;
-            match commanded.result {
-                engine::command_handler::CommandResult::SideEffectForceReconciled {
-                    idempotency_request_id,
-                    ..
-                } => Ok(p083_lifecycle_success(&request_id, &idempotency_request_id)),
-                _ => Err(anyhow::anyhow!(
-                    "Unexpected result from ForceReconcileSideEffect"
-                )),
-            }
-        }
-
-        "provider_session.mark_process_absent" => {
-            // P083: requires operator principal
-            if !matches!(principal.class, auth::PrincipalClass::Operator) {
-                return Ok(p083_lifecycle_denial(
-                    "principal_class_not_allowed",
-                    "provider_session.mark_process_absent requires operator principal class",
-                    None,
-                ));
-            }
-            let provider_session_id = params["provider_session_id"]
-                .as_str()
-                .ok_or_else(|| anyhow::anyhow!("Missing 'provider_session_id'"))?
-                .to_string();
-            let cancellation_epoch = params["cancellation_epoch"]
-                .as_i64()
-                .ok_or_else(|| anyhow::anyhow!("Missing or invalid 'cancellation_epoch'"))?;
-            let request_id = params["caller_request_id"]
-                .as_str()
-                .ok_or_else(|| anyhow::anyhow!("Missing 'caller_request_id'"))?
-                .to_string();
-            validate_caller_request_id(&request_id)?;
-            // SEC-P083-MED-003: stamp the validated CallerRequestId into CallerContext so
-            // command_journal.request_id is the P083 request_id, not the ambient HTTP X-Request-ID.
-            let caller = mcp_caller(&principal, "provider_session.mark_process_absent")
-                .with_request_id(request_id.clone());
-            let commanded = cmd_handler
-                .handle(
-                    Command::MarkProviderSessionProcessAbsent(
-                        MarkProviderSessionProcessAbsentCmd {
-                            provider_session_id: provider_session_id.clone(),
-                            cancellation_epoch,
-                            request_id: request_id.clone(),
-                        },
-                    ),
-                    caller,
-                )
-                .await?;
-            match commanded.result {
-                engine::command_handler::CommandResult::ProviderSessionMarkedAbsent {
-                    idempotency_request_id,
-                    ..
-                } => Ok(p083_lifecycle_success(&request_id, &idempotency_request_id)),
-                _ => Err(anyhow::anyhow!(
-                    "Unexpected result from MarkProviderSessionProcessAbsent"
-                )),
+                engine::command_handler::CommandResult::P083RollbackExecutionScheduled { idempotency_request_id, .. }
+                | engine::command_handler::CommandResult::P083EnforcementModeSet { idempotency_request_id, .. } => {
+                    Ok(p083_lifecycle_success(&request_id, &idempotency_request_id))
+                }
+                _ => Err(anyhow::anyhow!("Unexpected result from {label}")),
             }
         }
 
@@ -1813,12 +1100,84 @@ async fn execute_inner(
     }
 }
 
+fn req_caller_request_id(params: &serde_json::Value) -> Result<String> {
+    let request_id = req_string(params, "caller_request_id")?;
+    validate_caller_request_id(&request_id)?;
+    Ok(request_id)
+}
+
+fn require_p083_operator(principal: &auth::Principal, tool: &str) -> Option<serde_json::Value> {
+    (!matches!(principal.class, auth::PrincipalClass::Operator)).then(|| {
+        p083_lifecycle_denial(
+            "principal_class_not_allowed",
+            &format!("{tool} requires operator principal class"),
+            None,
+        )
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn p058_resume_response(
+    schema_version: &str,
+    run_id: RunId,
+    escalation_ledger_id: String,
+    deadline_window_id: String,
+    retry_stage_execution_id: domain::ids::StageExecutionId,
+    work_item_id: String,
+    tier_id: String,
+    backend_profile_id: String,
+    provider: String,
+    starts_at: chrono::DateTime<chrono::Utc>,
+    expires_at: chrono::DateTime<chrono::Utc>,
+    replayed: bool,
+    journal_id: String,
+) -> serde_json::Value {
+    serde_json::json!({
+        "schema_version": schema_version,
+        "status": if replayed { "replayed" } else { "accepted" },
+        "run_id": run_id.to_string(),
+        "escalation_ledger_id": escalation_ledger_id,
+        "deadline_window_id": deadline_window_id,
+        "retry_stage_execution_id": retry_stage_execution_id.to_string(),
+        "work_item_id": work_item_id,
+        "tier_id": tier_id,
+        "backend_profile_id": backend_profile_id,
+        "provider": provider,
+        "starts_at": starts_at.to_rfc3339(),
+        "expires_at": expires_at.to_rfc3339(),
+        "journal_id": journal_id,
+    })
+}
+
+fn parse_bounded_string_array(
+    params: &serde_json::Value,
+    key: &str,
+    max_entries: usize,
+    max_len: usize,
+) -> Result<Vec<String>> {
+    let entries: Vec<String> = params[key]
+        .as_array()
+        .ok_or_else(|| anyhow::anyhow!("Missing '{key}'"))?
+        .iter()
+        .map(|v| {
+            v.as_str()
+                .ok_or_else(|| anyhow::anyhow!("{key} entry is not a string"))
+                .map(str::to_string)
+        })
+        .collect::<Result<Vec<_>>>()?;
+    if entries.len() > max_entries {
+        anyhow::bail!("'{key}' exceeds maximum of {max_entries} entries");
+    }
+    for s in &entries {
+        if s.len() > max_len {
+            anyhow::bail!("{key} entry exceeds maximum length of {max_len} bytes");
+        }
+    }
+    Ok(entries)
+}
+
 fn parse_run_id(params: &serde_json::Value) -> Result<RunId> {
-    params["run_id"]
-        .as_str()
-        .ok_or_else(|| anyhow::anyhow!("Missing 'run_id'"))?
-        .parse()
-        .map_err(Into::into)
+    req_str(params, "run_id")?.parse().map_err(Into::into)
 }
 
 fn parse_main_sync_trigger_reason(value: &str) -> Result<MainSyncTriggerReason> {
@@ -2098,7 +1457,7 @@ fn side_effect_operator_next_action(
 /// - `p083_shutdown_queue_rank`: [integer, null] — latest shutdown queue_rank per mcp_schema_queue_rank_rule.
 ///
 /// Mutates the readback JSON in-place; no-op if rollout_contract_readback is null.
-async fn enrich_rollout_contract_readback_p083(
+pub(crate) async fn enrich_rollout_contract_readback_p083(
     pool: &PgPool,
     readback: &mut serde_json::Value,
     run_id: RunId,
@@ -2480,80 +1839,67 @@ fn p083_unknown_property_denial(
     })
 }
 
+fn validate_p083_mode_params(
+    params: &serde_json::Value,
+    mode_field: &str,
+    allowed_modes: &[&str],
+    missing_code: P083LifecycleDenialCode,
+    invalid_code: P083LifecycleDenialCode,
+    invalid_msg: &str,
+) -> Option<serde_json::Value> {
+    let Some(obj) = params.as_object() else {
+        return Some(p083_mcp_denial(
+            P083LifecycleDenialCode::SchemaInvalid,
+            "request arguments must be a JSON object",
+        ));
+    };
+    if let Some(denial) = p083_unknown_property_denial(obj, &[mode_field, "caller_request_id"]) {
+        return Some(denial);
+    }
+    if obj
+        .get("caller_request_id")
+        .and_then(|v| v.as_str())
+        .is_none()
+    {
+        return Some(p083_mcp_denial(
+            P083LifecycleDenialCode::MissingCallerRequestId,
+            "caller_request_id is required",
+        ));
+    }
+    match obj.get(mode_field).and_then(|v| v.as_str()) {
+        Some(m) if allowed_modes.contains(&m) => None,
+        Some(_) => Some(p083_mcp_denial(invalid_code, invalid_msg)),
+        None => Some(p083_mcp_denial(
+            missing_code,
+            &format!("{mode_field} is required"),
+        )),
+    }
+}
+
 fn validate_p083_rollback_execution_params(
     params: &serde_json::Value,
 ) -> Option<serde_json::Value> {
-    let obj = match params.as_object() {
-        Some(obj) => obj,
-        None => {
-            return Some(p083_mcp_denial(
-                P083LifecycleDenialCode::SchemaInvalid,
-                "request arguments must be a JSON object",
-            ));
-        }
-    };
-    if let Some(denial) =
-        p083_unknown_property_denial(obj, &["target_enforcement_mode", "caller_request_id"])
-    {
-        return Some(denial);
-    }
-    match obj.get("caller_request_id").and_then(|v| v.as_str()) {
-        Some(_) => {}
-        None => {
-            return Some(p083_mcp_denial(
-                P083LifecycleDenialCode::MissingCallerRequestId,
-                "caller_request_id is required",
-            ));
-        }
-    }
-    match obj.get("target_enforcement_mode").and_then(|v| v.as_str()) {
-        Some("permissive" | "disabled") => None,
-        Some(_) => Some(p083_mcp_denial(
-            P083LifecycleDenialCode::RollbackTargetInvalid,
-            "target_enforcement_mode must be 'permissive' or 'disabled'",
-        )),
-        None => Some(p083_mcp_denial(
-            P083LifecycleDenialCode::RollbackTargetRequired,
-            "target_enforcement_mode is required",
-        )),
-    }
+    validate_p083_mode_params(
+        params,
+        "target_enforcement_mode",
+        &["permissive", "disabled"],
+        P083LifecycleDenialCode::RollbackTargetRequired,
+        P083LifecycleDenialCode::RollbackTargetInvalid,
+        "target_enforcement_mode must be 'permissive' or 'disabled'",
+    )
 }
 
 fn validate_p083_set_enforcement_mode_params(
     params: &serde_json::Value,
 ) -> Option<serde_json::Value> {
-    let obj = match params.as_object() {
-        Some(obj) => obj,
-        None => {
-            return Some(p083_mcp_denial(
-                P083LifecycleDenialCode::SchemaInvalid,
-                "request arguments must be a JSON object",
-            ));
-        }
-    };
-    if let Some(denial) = p083_unknown_property_denial(obj, &["target_mode", "caller_request_id"]) {
-        return Some(denial);
-    }
-    match obj.get("caller_request_id").and_then(|v| v.as_str()) {
-        Some(_) => {}
-        None => {
-            return Some(p083_mcp_denial(
-                P083LifecycleDenialCode::MissingCallerRequestId,
-                "caller_request_id is required",
-            ));
-        }
-    }
-    match obj.get("target_mode").and_then(|v| v.as_str()) {
-        Some("disabled" | "permissive" | "enforce") => None,
-        Some(_) => Some(p083_mcp_denial(
-            P083LifecycleDenialCode::LifecycleStateInvalid,
-            "target_mode must be 'disabled', 'permissive', or 'enforce'",
-        )),
-        None => Some(p083_mcp_denial(
-            P083LifecycleDenialCode::LifecycleStateInvalid,
-            "target_mode is required",
-        )),
-    }
+    validate_p083_mode_params(
+        params,
+        "target_mode",
+        &["disabled", "permissive", "enforce"],
+        P083LifecycleDenialCode::LifecycleStateInvalid,
+        P083LifecycleDenialCode::LifecycleStateInvalid,
+        "target_mode must be 'disabled', 'permissive', or 'enforce'",
+    )
 }
 
 /// SEC-001: Validate that a caller-supplied filesystem path does not contain path traversal
@@ -2603,10 +1949,14 @@ fn canonicalize_run_start_paths_with_resource_root(
     agent_catalog_yaml_path: &str,
     packaged_resource_root: Option<PathBuf>,
 ) -> anyhow::Result<(String, String, String, String)> {
-    validate_run_start_path("workspace_root", workspace_root)?;
-    validate_run_start_path("artifact_root", artifact_root)?;
-    validate_run_start_path("workflow_yaml_path", workflow_yaml_path)?;
-    validate_run_start_path("agent_catalog_yaml_path", agent_catalog_yaml_path)?;
+    for (field, path) in [
+        ("workspace_root", workspace_root),
+        ("artifact_root", artifact_root),
+        ("workflow_yaml_path", workflow_yaml_path),
+        ("agent_catalog_yaml_path", agent_catalog_yaml_path),
+    ] {
+        validate_run_start_path(field, path)?;
+    }
 
     let workspace_path = Path::new(workspace_root);
     // MEDIUM-001: fail-closed when workspace_root does not exist. Returning uncanonicalized
@@ -2620,27 +1970,10 @@ fn canonicalize_run_start_paths_with_resource_root(
     }
     let canonical_workspace = std::fs::canonicalize(workspace_path)
         .with_context(|| format!("runs.start: canonicalize workspace_root '{workspace_root}'"))?;
-    let artifact = canonicalize_run_start_child_path(
-        "artifact_root",
-        artifact_root,
-        &canonical_workspace,
-        None,
-        true,
-    )?;
-    let workflow = canonicalize_run_start_child_path(
-        "workflow_yaml_path",
-        workflow_yaml_path,
-        &canonical_workspace,
-        packaged_resource_root.as_deref(),
-        false,
-    )?;
-    let catalog = canonicalize_run_start_child_path(
-        "agent_catalog_yaml_path",
-        agent_catalog_yaml_path,
-        &canonical_workspace,
-        packaged_resource_root.as_deref(),
-        false,
-    )?;
+    let res_root = packaged_resource_root.as_deref();
+    let artifact = canonicalize_run_start_child_path("artifact_root", artifact_root, &canonical_workspace, None, true)?;
+    let workflow = canonicalize_run_start_child_path("workflow_yaml_path", workflow_yaml_path, &canonical_workspace, res_root, false)?;
+    let catalog = canonicalize_run_start_child_path("agent_catalog_yaml_path", agent_catalog_yaml_path, &canonical_workspace, res_root, false)?;
     Ok((
         canonical_workspace.to_string_lossy().to_string(),
         artifact.to_string_lossy().to_string(),
@@ -2830,34 +2163,10 @@ mod tests {
         IMPLEMENTATION_SELF_ASSESSMENT_ARTIFACT_PATH,
         IMPLEMENTATION_SELF_ASSESSMENT_V2_CONTRACT_ID,
     };
-    use domain::idea::{Idea, IdeaStatus};
     use domain::ids::{ArtifactId, IdeaId, RunId};
     use domain::run::{Run, RunStatus};
     use engine::event_bus;
     use engine::work_queue::WorkQueue;
-    fn make_idea(id: IdeaId) -> Idea {
-        Idea {
-            id,
-            title: "Test idea".into(),
-            body: "body".into(),
-            workspace_root_path: None,
-            project_key: None,
-            status: IdeaStatus::Active,
-            created_at: Utc::now(),
-            archived_at: None,
-        }
-    }
-
-    async fn test_pool() -> sqlx::PgPool {
-        let pool = crate::pg_fixture::open("")
-            .await
-            .expect("isolated PostgreSQL owner");
-        let writer = std::sync::Arc::new(db::writer::DbWriter::new(pool.clone()));
-        db::writer::register_shared_writer(&pool, writer)
-            .await
-            .expect("register shared DbWriter for test pool");
-        pool
-    }
 
     fn make_run(id: RunId, idea_id: IdeaId) -> Run {
         Run {
@@ -2873,23 +2182,8 @@ mod tests {
         }
     }
 
-    fn test_workflow_yaml_path() -> String {
-        // Canonicalize to resolve `..` components so validate_run_start_path accepts it.
-        let raw = format!(
-            "{}/../../../examples/workflows/workflow.yaml",
-            env!("CARGO_MANIFEST_DIR")
-        );
-        std::fs::canonicalize(&raw)
-            .unwrap_or_else(|_| std::path::PathBuf::from(&raw))
-            .to_string_lossy()
-            .to_string()
-    }
-
-    fn test_agent_catalog_yaml_path() -> String {
-        let raw = format!(
-            "{}/../../../examples/agents/agents.yaml",
-            env!("CARGO_MANIFEST_DIR")
-        );
+    fn canonical_repo_path(rel: &str) -> String {
+        let raw = format!("{}/../../../{rel}", env!("CARGO_MANIFEST_DIR"));
         std::fs::canonicalize(&raw)
             .unwrap_or_else(|_| std::path::PathBuf::from(&raw))
             .to_string_lossy()
@@ -2897,13 +2191,46 @@ mod tests {
     }
 
     fn make_command_handler(pool: sqlx::PgPool) -> CommandHandler {
-        let events = event_bus::new_bus(64);
-        let work_queue = WorkQueue::new(pool.clone());
-        CommandHandler::new(pool, events, work_queue)
+        CommandHandler::new(pool.clone(), event_bus::new_bus(64), WorkQueue::new(pool))
     }
 
     fn test_principal() -> auth::Principal {
         auth::Principal::new("test-operator", auth::PrincipalClass::Operator)
+    }
+
+    async fn seed_idea_and_run(pool: &PgPool) -> Run {
+        let idea_id = IdeaId::new();
+        ideas::insert(pool, &make_idea(idea_id)).await.unwrap();
+        let run = make_run(RunId::new(), idea_id);
+        runs::insert(pool, &run).await.unwrap();
+        run
+    }
+
+    async fn exec_as(
+        pool: &PgPool,
+        tool: &str,
+        params: serde_json::Value,
+        principal: &auth::Principal,
+    ) -> serde_json::Value {
+        execute(tool, params, pool, &make_command_handler(pool.clone()), principal)
+            .await
+            .unwrap()
+    }
+
+    async fn exec_op(pool: &PgPool, tool: &str, params: serde_json::Value) -> serde_json::Value {
+        exec_as(pool, tool, params, &test_principal()).await
+    }
+
+    async fn exec_get(pool: &PgPool, run_id: RunId) -> serde_json::Value {
+        exec_op(pool, "runs.get", serde_json::json!({ "run_id": run_id.to_string() })).await
+    }
+
+    async fn exec_list(pool: &PgPool) -> serde_json::Value {
+        exec_op(pool, "runs.list", serde_json::json!({})).await
+    }
+
+    async fn insert_ledger(pool: &PgPool, ledger: &domain::escalation::EscalationLedger) {
+        db::repos::escalation::insert_ledger(pool, ledger).await.unwrap();
     }
 
     async fn command_journal_count(pool: &PgPool) -> i64 {
@@ -2911,6 +2238,14 @@ mod tests {
             .fetch_one(pool)
             .await
             .expect("count command_journal")
+    }
+
+    async fn assert_p083_denied(tool: &str, params: serde_json::Value, expected_code: &str) {
+        let pool = test_pool().await;
+        let result = exec_op(&pool, tool, params).await;
+        assert_eq!(result["status"], "denied");
+        assert_eq!(result["denial"]["code"], expected_code);
+        assert_eq!(command_journal_count(&pool).await, 0);
     }
 
     #[tokio::test]
@@ -2976,89 +2311,52 @@ mod tests {
 
     #[tokio::test]
     async fn p083_mcp_rollback_rejects_unknown_property_before_command_journal() {
-        let pool = test_pool().await;
-        let handler = make_command_handler(pool.clone());
-        let result = execute(
+        assert_p083_denied(
             "p083.rollback_execution",
             serde_json::json!({
                 "target_enforcement_mode": "disabled",
                 "caller_request_id": "11111111-1111-4111-8111-111111111111",
                 "unexpected": true
             }),
-            &pool,
-            &handler,
-            &test_principal(),
+            "additional_properties_rejected",
         )
-        .await
-        .unwrap();
-
-        assert_eq!(result["status"], serde_json::json!("denied"));
-        assert_eq!(
-            result["denial"]["code"],
-            serde_json::json!("additional_properties_rejected")
-        );
-        assert_eq!(command_journal_count(&pool).await, 0);
+        .await;
     }
 
     #[tokio::test]
     async fn p083_mcp_rollback_rejects_invalid_target_before_command_journal() {
-        let pool = test_pool().await;
-        let handler = make_command_handler(pool.clone());
-        let result = execute(
+        assert_p083_denied(
             "p083.rollback_execution",
             serde_json::json!({
                 "target_enforcement_mode": "enforce",
                 "caller_request_id": "22222222-2222-4222-8222-222222222222"
             }),
-            &pool,
-            &handler,
-            &test_principal(),
+            "rollback_target_invalid",
         )
-        .await
-        .unwrap();
-
-        assert_eq!(result["status"], serde_json::json!("denied"));
-        assert_eq!(
-            result["denial"]["code"],
-            serde_json::json!("rollback_target_invalid")
-        );
-        assert_eq!(command_journal_count(&pool).await, 0);
+        .await;
     }
 
     #[tokio::test]
     async fn p083_mcp_set_enforcement_rejects_unknown_property_before_command_journal() {
-        let pool = test_pool().await;
-        let handler = make_command_handler(pool.clone());
-        let result = execute(
+        assert_p083_denied(
             "p083.set_enforcement_mode",
             serde_json::json!({
                 "target_mode": "permissive",
                 "caller_request_id": "33333333-3333-4333-8333-333333333333",
                 "extra": "ignored-before-fix"
             }),
-            &pool,
-            &handler,
-            &test_principal(),
+            "additional_properties_rejected",
         )
-        .await
-        .unwrap();
-
-        assert_eq!(result["status"], serde_json::json!("denied"));
-        assert_eq!(
-            result["denial"]["code"],
-            serde_json::json!("additional_properties_rejected")
-        );
-        assert_eq!(command_journal_count(&pool).await, 0);
+        .await;
     }
 
     #[test]
     fn resume_escalation_chain_schema_exposes_optional_operator_instruction() {
         let schema = tool_specs()
             .into_iter()
-            .find(|tool| tool.name == "runs.resume_escalation_chain")
+            .find(|t| t.name == "runs.resume_escalation_chain")
             .expect("runs.resume_escalation_chain tool spec")
             .input_schema;
-
         assert_eq!(
             schema["properties"]["operator_instruction"]["type"],
             "string"
@@ -3070,9 +2368,8 @@ mod tests {
         assert_eq!(
             schema["required"]
                 .as_array()
-                .map(|fields| fields.iter().any(|field| field == "operator_instruction")),
-            Some(false),
-            "operator_instruction must remain optional"
+                .map(|f| f.iter().any(|x| x == "operator_instruction")),
+            Some(false)
         );
     }
 
@@ -3080,35 +2377,27 @@ mod tests {
     async fn runs_start_persists_delivery_configuration_json() {
         let start_schema = tool_specs()
             .into_iter()
-            .find(|tool| tool.name == "runs.start")
+            .find(|t| t.name == "runs.start")
             .expect("runs.start tool spec")
             .input_schema;
         assert_eq!(
             start_schema["properties"]["review_routing_json"]["type"],
             "string"
         );
-        // HIGH-002: idempotency_key must be required in the runs.start spec.
         assert_eq!(
             start_schema["required"]
                 .as_array()
-                .map(|arr| arr.iter().any(|v| v == "idempotency_key")),
-            Some(true),
-            "runs.start must require idempotency_key"
+                .map(|a| a.iter().any(|v| v == "idempotency_key")),
+            Some(true)
         );
 
         let pool = test_pool().await;
         let idea_id = IdeaId::new();
         ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-
-        let handler = make_command_handler(pool.clone());
         let repo = tempfile::tempdir().unwrap();
-        std::process::Command::new("git")
-            .args(["init", "--initial-branch", "main"])
-            .current_dir(repo.path())
-            .output()
-            .expect("git init should run");
-        std::process::Command::new("git")
-            .args([
+        for args in [
+            vec!["init", "--initial-branch", "main"],
+            vec![
                 "-c",
                 "user.name=Chainworks Test",
                 "-c",
@@ -3117,58 +2406,54 @@ mod tests {
                 "--allow-empty",
                 "-m",
                 "initial",
-            ])
-            .current_dir(repo.path())
-            .output()
-            .expect("git empty commit should run");
+            ],
+        ] {
+            std::process::Command::new("git")
+                .args(args)
+                .current_dir(repo.path())
+                .output()
+                .unwrap();
+        }
         let worktrees = tempfile::tempdir().unwrap();
         let delivery_json = format!(
             r#"{{"repo_identifier":"repo-1","repo_root":"{}","base_branch":"main","worktree_base_path":"{}","target_branch":"cw/release","release_target_id":"app-store","release_mode":"sandbox"}}"#,
             repo.path().display(),
             worktrees.path().display()
         );
-        let review_routing_json =
-            r#"{"mode":"legacy_fixed","force_include":[],"force_exclude":[]}"#.to_string();
-        // MEDIUM-001: workspace_root must be an existing directory; yaml paths must be
-        // canonical descendants. Use the control-plane root where examples/ already lives.
         let workspace_root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../..")
             .canonicalize()
-            .expect("control-plane workspace root");
-        // artifact_root parent (workspace_root) must exist; leaf need not.
-        let artifact_root = workspace_root.join(".test_chainworks_artifacts_tmp");
-        let params = serde_json::json!({
-            "idea_id": idea_id.to_string(),
-            "workflow_id": "wf-start",
-            "workflow_title": "Start Run",
-            "workspace_root": workspace_root.to_string_lossy(),
-            "artifact_root": artifact_root.to_string_lossy(),
-            "workflow_yaml_path": test_workflow_yaml_path(),
-            "agent_catalog_yaml_path": test_agent_catalog_yaml_path(),
-            "idempotency_key": uuid::Uuid::new_v4().to_string(),
-            "delivery_configuration_json": delivery_json,
-            "review_routing_json": review_routing_json
-        });
-
-        let result = execute("runs.start", params, &pool, &handler, &test_principal())
-            .await
             .unwrap();
+        let result = exec_op(
+            &pool,
+            "runs.start",
+            serde_json::json!({
+                "idea_id": idea_id.to_string(),
+                "workflow_id": "wf-start",
+                "workflow_title": "Start Run",
+                "workspace_root": workspace_root.to_string_lossy(),
+                "artifact_root": workspace_root.join(".test_chainworks_artifacts_tmp").to_string_lossy(),
+                "workflow_yaml_path": canonical_repo_path("examples/workflows/workflow.yaml"),
+                "agent_catalog_yaml_path": canonical_repo_path("examples/agents/agents.yaml"),
+                "idempotency_key": uuid::Uuid::new_v4().to_string(),
+                "delivery_configuration_json": delivery_json,
+                "review_routing_json": r#"{"mode":"legacy_fixed","force_include":[],"force_exclude":[]}"#
+            }),
+        )
+        .await;
         let run_id = result["id"]
             .as_str()
-            .unwrap_or_else(|| panic!("runs.start response must contain id: {result}"));
+            .unwrap_or_else(|| panic!("missing id: {result}"));
         let run = runs::find_by_id(&pool, run_id.parse().unwrap())
             .await
             .unwrap()
             .unwrap();
-
         assert_eq!(run.delivery_configuration_json, Some(delivery_json));
         assert_eq!(
             run.review_routing_json
                 .as_deref()
-                .and_then(
-                    |json| serde_json::from_str::<domain::routing::ReviewRoutingOptions>(json).ok()
-                )
-                .map(|opts| opts.mode),
+                .and_then(|j| serde_json::from_str::<domain::routing::ReviewRoutingOptions>(j).ok())
+                .map(|o| o.mode),
             Some(domain::routing::ReviewRoutingMode::LegacyFixed)
         );
     }
@@ -3178,33 +2463,34 @@ mod tests {
         let pool = test_pool().await;
         let idea_id = IdeaId::new();
         ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-
-        let handler = make_command_handler(pool.clone());
-        let workspace = tempfile::tempdir().unwrap();
-        let outside = tempfile::tempdir().unwrap();
+        let (workspace, outside) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         let artifact_root = workspace.path().join(".chainworks");
         std::fs::create_dir_all(&artifact_root).unwrap();
         let catalog_path = workspace.path().join("agents.yaml");
-        std::fs::write(&catalog_path, "agents: []\n").unwrap();
         let outside_workflow = outside.path().join("workflow.yaml");
-        std::fs::write(&outside_workflow, "states: {}\n").unwrap();
         let escaped_workflow = workspace.path().join("workflow-link.yaml");
+        std::fs::write(&catalog_path, "agents: []\n").unwrap();
+        std::fs::write(&outside_workflow, "states: {}\n").unwrap();
         std::os::unix::fs::symlink(&outside_workflow, &escaped_workflow).unwrap();
 
-        let params = serde_json::json!({
-            "idea_id": idea_id.to_string(),
-            "workflow_id": "wf-start",
-            "workflow_title": "Start Run",
-            "workspace_root": workspace.path().to_string_lossy(),
-            "artifact_root": artifact_root.to_string_lossy(),
-            "workflow_yaml_path": escaped_workflow.to_string_lossy(),
-            "agent_catalog_yaml_path": catalog_path.to_string_lossy(),
-            "idempotency_key": uuid::Uuid::new_v4().to_string()
-        });
-
-        let error = execute("runs.start", params, &pool, &handler, &test_principal())
-            .await
-            .unwrap_err();
+        let error = execute(
+            "runs.start",
+            serde_json::json!({
+                "idea_id": idea_id.to_string(),
+                "workflow_id": "wf-start",
+                "workflow_title": "Start Run",
+                "workspace_root": workspace.path().to_string_lossy(),
+                "artifact_root": artifact_root.to_string_lossy(),
+                "workflow_yaml_path": escaped_workflow.to_string_lossy(),
+                "agent_catalog_yaml_path": catalog_path.to_string_lossy(),
+                "idempotency_key": uuid::Uuid::new_v4().to_string()
+            }),
+            &pool,
+            &make_command_handler(pool.clone()),
+            &test_principal(),
+        )
+        .await
+        .unwrap_err();
         assert!(error
             .to_string()
             .contains("escapes canonical workspace_root"));
@@ -3212,26 +2498,24 @@ mod tests {
 
     #[test]
     fn run_start_paths_allow_packaged_resource_workflow_and_catalog() {
-        let workspace = tempfile::tempdir().unwrap();
-        let resources = tempfile::tempdir().unwrap();
+        let (workspace, resources) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         let artifact_root = workspace.path().join(".chainworks");
         std::fs::create_dir_all(&artifact_root).unwrap();
-        let workflow = resources.path().join("full-mvp-live.yaml");
-        let catalog = resources.path().join("agents.yaml");
+        let (workflow, catalog) = (
+            resources.path().join("full-mvp-live.yaml"),
+            resources.path().join("agents.yaml"),
+        );
         std::fs::write(&workflow, "states: {}\n").unwrap();
         std::fs::write(&catalog, "agents: []\n").unwrap();
-        let canonical_resources = resources.path().canonicalize().unwrap();
-
         let (_, _, resolved_workflow, resolved_catalog) =
             canonicalize_run_start_paths_with_resource_root(
                 &workspace.path().to_string_lossy(),
                 &artifact_root.to_string_lossy(),
                 &workflow.to_string_lossy(),
                 &catalog.to_string_lossy(),
-                Some(canonical_resources),
+                Some(resources.path().canonicalize().unwrap()),
             )
             .unwrap();
-
         assert_eq!(
             PathBuf::from(resolved_workflow),
             workflow.canonicalize().unwrap()
@@ -3244,26 +2528,27 @@ mod tests {
 
     #[test]
     fn run_start_paths_still_reject_non_resource_workflow_escape() {
-        let workspace = tempfile::tempdir().unwrap();
-        let resources = tempfile::tempdir().unwrap();
-        let outside = tempfile::tempdir().unwrap();
+        let (workspace, resources, outside) = (
+            tempfile::tempdir().unwrap(),
+            tempfile::tempdir().unwrap(),
+            tempfile::tempdir().unwrap(),
+        );
         let artifact_root = workspace.path().join(".chainworks");
         std::fs::create_dir_all(&artifact_root).unwrap();
-        let workflow = outside.path().join("workflow.yaml");
-        let catalog = resources.path().join("agents.yaml");
+        let (workflow, catalog) = (
+            outside.path().join("workflow.yaml"),
+            resources.path().join("agents.yaml"),
+        );
         std::fs::write(&workflow, "states: {}\n").unwrap();
         std::fs::write(&catalog, "agents: []\n").unwrap();
-        let canonical_resources = resources.path().canonicalize().unwrap();
-
         let error = canonicalize_run_start_paths_with_resource_root(
             &workspace.path().to_string_lossy(),
             &artifact_root.to_string_lossy(),
             &workflow.to_string_lossy(),
             &catalog.to_string_lossy(),
-            Some(canonical_resources),
+            Some(resources.path().canonicalize().unwrap()),
         )
         .unwrap_err();
-
         assert!(error
             .to_string()
             .contains("escapes canonical workspace_root"));
@@ -3274,62 +2559,26 @@ mod tests {
         let pool = test_pool().await;
         let idea_id = IdeaId::new();
         ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-
-        let run = domain::run::Run {
-            cancellation_settlement_log: Some(
-                serde_json::json!([
-                    {
-                        "agent_execution_id": "ae-1",
-                        "agent_id": "writer",
-                        "prior_status": "running",
-                        "terminal_status": "cancelled",
-                        "session_close_attempted": true,
-                        "session_close_succeeded": true,
-                        "settled_at": "2026-04-15T10:00:00Z"
-                    }
-                ])
-                .to_string(),
-            ),
+        let log_json = serde_json::json!([{
+            "agent_execution_id": "ae-1", "agent_id": "writer", "prior_status": "running",
+            "terminal_status": "cancelled", "session_close_attempted": true,
+            "session_close_succeeded": true, "settled_at": "2026-04-15T10:00:00Z"
+        }]);
+        let run = Run {
+            cancellation_settlement_log: Some(log_json.to_string()),
             ..make_run(RunId::new(), idea_id)
         };
         runs::insert(&pool, &run).await.unwrap();
-
-        let handler = make_command_handler(pool.clone());
-        let result = execute(
-            "runs.get",
-            serde_json::json!({ "run_id": run.id.to_string() }),
-            &pool,
-            &handler,
-            &test_principal(),
-        )
-        .await
-        .unwrap();
-
+        let result = exec_get(&pool, run.id).await;
         let parsed: serde_json::Value =
             serde_json::from_str(result["cancellation_settlement_log"].as_str().unwrap()).unwrap();
-        assert_eq!(
-            parsed,
-            serde_json::json!([
-                {
-                    "agent_execution_id": "ae-1",
-                    "agent_id": "writer",
-                    "prior_status": "running",
-                    "terminal_status": "cancelled",
-                    "session_close_attempted": true,
-                    "session_close_succeeded": true,
-                    "settled_at": "2026-04-15T10:00:00Z"
-                }
-            ])
-        );
+        assert_eq!(parsed, log_json);
     }
 
     #[tokio::test]
     async fn runs_get_returns_implementation_self_assessment_summary() {
         let pool = test_pool().await;
-        let idea_id = IdeaId::new();
-        ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-        let run = make_run(RunId::new(), idea_id);
-        runs::insert(&pool, &run).await.unwrap();
+        let run = seed_idea_and_run(&pool).await;
         persist_blocked_implementation_summary(
             &pool,
             run.id,
@@ -3338,51 +2587,26 @@ mod tests {
         )
         .await;
         persist_rollout_contract_readback(&pool, run.id, RolloutFixture::Released).await;
-
-        let handler = make_command_handler(pool.clone());
-        let result = execute(
-            "runs.get",
-            serde_json::json!({ "run_id": run.id.to_string() }),
-            &pool,
-            &handler,
-            &test_principal(),
-        )
-        .await
-        .unwrap();
-
+        let result = exec_get(&pool, run.id).await;
         let summary = &result["implementation_self_assessment_summary"];
-        assert_eq!(summary["status"], serde_json::json!("blocked"));
-        assert_eq!(summary["implementation_complete"], serde_json::json!(true));
-        assert_eq!(summary["verification_green"], serde_json::json!(false));
+        assert_eq!(summary["status"], "blocked");
+        assert_eq!(summary["implementation_complete"], true);
+        assert_eq!(summary["verification_green"], false);
         assert_eq!(
             result["rollout_contract_readback"]["schema_version"],
-            serde_json::json!("operator_readback_v1")
+            "operator_readback_v1"
         );
         assert_eq!(
             result["rollout_contract_readback"]["backend_decision"],
-            serde_json::json!("release")
+            "release"
         );
     }
 
     #[tokio::test]
     async fn delivery_preflight_mcp_readback_tests() {
         let pool = test_pool().await;
-        let idea_id = IdeaId::new();
-        ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-        let run = make_run(RunId::new(), idea_id);
-        runs::insert(&pool, &run).await.unwrap();
-
-        let handler = make_command_handler(pool.clone());
-        let result = execute(
-            "runs.get",
-            serde_json::json!({ "run_id": run.id.to_string() }),
-            &pool,
-            &handler,
-            &test_principal(),
-        )
-        .await
-        .unwrap();
-
+        let run = seed_idea_and_run(&pool).await;
+        let result = exec_get(&pool, run.id).await;
         assert!(result["delivery_preflight_json"]
             .as_str()
             .unwrap()
@@ -3394,54 +2618,23 @@ mod tests {
         let pool = test_pool().await;
         let idea_id = IdeaId::new();
         ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-
-        let run = domain::run::Run {
-            status: domain::run::RunStatus::Cancelling,
-            cancellation_settlement_log: Some(
-                serde_json::json!([
-                    {
-                        "agent_execution_id": "ae-1",
-                        "agent_id": "writer",
-                        "prior_status": "running",
-                        "terminal_status": "cancelled",
-                        "session_close_attempted": true,
-                        "session_close_succeeded": true,
-                        "settled_at": "2026-04-15T10:00:00Z"
-                    },
-                    {
-                        "agent_execution_id": "ae-2",
-                        "agent_id": "reviewer",
-                        "prior_status": "running",
-                        "terminal_status": "cancelled",
-                        "session_close_attempted": true,
-                        "session_close_succeeded": false,
-                        "settled_at": "2026-04-15T10:00:02Z"
-                    }
-                ])
-                .to_string(),
-            ),
+        let run = Run {
+            status: RunStatus::Cancelling,
+            cancellation_settlement_log: Some(serde_json::json!([
+                { "agent_execution_id": "ae-1", "agent_id": "writer", "prior_status": "running", "terminal_status": "cancelled", "session_close_attempted": true, "session_close_succeeded": true, "settled_at": "2026-04-15T10:00:00Z" },
+                { "agent_execution_id": "ae-2", "agent_id": "reviewer", "prior_status": "running", "terminal_status": "cancelled", "session_close_attempted": true, "session_close_succeeded": false, "settled_at": "2026-04-15T10:00:02Z" }
+            ]).to_string()),
             ..make_run(RunId::new(), idea_id)
         };
         runs::insert(&pool, &run).await.unwrap();
         db::repos::projections::rebuild_all_for_run(&pool, run.id)
             .await
             .unwrap();
-
-        let handler = make_command_handler(pool.clone());
-        let result = execute(
-            "runs.list",
-            serde_json::json!({}),
-            &pool,
-            &handler,
-            &test_principal(),
-        )
-        .await
-        .unwrap();
-
+        let result = exec_list(&pool).await;
         let item = result.as_array().unwrap().first().unwrap();
         assert_eq!(
             item["cancellation_settlement_summary"],
-            serde_json::json!("2/2 agents settled, 1 sessions closed")
+            "2/2 agents settled, 1 sessions closed"
         );
         assert!(item.get("cancellation_settlement_log").is_none());
     }
@@ -3449,10 +2642,7 @@ mod tests {
     #[tokio::test]
     async fn runs_list_includes_implementation_self_assessment_summary() {
         let pool = test_pool().await;
-        let idea_id = IdeaId::new();
-        ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-        let run = make_run(RunId::new(), idea_id);
-        runs::insert(&pool, &run).await.unwrap();
+        let run = seed_idea_and_run(&pool).await;
         persist_blocked_implementation_summary(
             &pool,
             run.id,
@@ -3463,22 +2653,10 @@ mod tests {
         db::repos::projections::rebuild_all_for_run(&pool, run.id)
             .await
             .unwrap();
-
-        let handler = make_command_handler(pool.clone());
-        let result = execute(
-            "runs.list",
-            serde_json::json!({}),
-            &pool,
-            &handler,
-            &test_principal(),
-        )
-        .await
-        .unwrap();
-
-        let item = result.as_array().unwrap().first().unwrap();
+        let result = exec_list(&pool).await;
         assert_eq!(
-            item["implementation_self_assessment_summary"]["status"],
-            serde_json::json!("blocked")
+            result.as_array().unwrap()[0]["implementation_self_assessment_summary"]["status"],
+            "blocked"
         );
     }
 
@@ -3486,34 +2664,17 @@ mod tests {
     async fn runs_list_records_production_read_latency_metric() {
         db::repos::storage_health::reset_read_path_metrics_for_tests();
         let pool = test_pool().await;
-        let idea_id = IdeaId::new();
-        ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-        let run = make_run(RunId::new(), idea_id);
-        runs::insert(&pool, &run).await.unwrap();
+        let run = seed_idea_and_run(&pool).await;
         db::repos::projections::rebuild_all_for_run(&pool, run.id)
             .await
             .unwrap();
-
-        let handler = make_command_handler(pool.clone());
-        execute(
-            "runs.list",
-            serde_json::json!({}),
-            &pool,
-            &handler,
-            &test_principal(),
-        )
-        .await
-        .unwrap();
-
+        exec_list(&pool).await;
         let health = db::repos::storage_health::storage_health(&pool)
             .await
             .unwrap();
-        assert!(
-            health["readPath"]["runsList"]["sampleCount"]
-                .as_u64()
-                .is_some_and(|n| n >= 1),
-            "expected at least 1 runs.list sample after call"
-        );
+        assert!(health["readPath"]["runsList"]["sampleCount"]
+            .as_u64()
+            .is_some_and(|n| n >= 1));
         assert!(health["readPath"]["runsList"]["p95Ms"].as_u64().is_some());
     }
 
@@ -3779,7 +2940,6 @@ mod tests {
                 &now,
             );
         }
-
         let handler = make_command_handler(pool.clone());
         let mut durations_ms = Vec::new();
         for _ in 0..8 {
@@ -3803,7 +2963,6 @@ mod tests {
             p95 <= 500,
             "projection-backed runs.list p95 must stay under 500 ms, got {p95} ms from samples {durations_ms:?}"
         );
-
         let health = db::repos::storage_health::storage_health(&pool)
             .await
             .unwrap();
@@ -3832,435 +2991,207 @@ mod tests {
         );
     }
 
-    // P058 Phase 1: MCP escalation readback parity ────────────────────────────
-
-    #[tokio::test]
-    async fn runs_get_returns_escalation_readback_key() {
-        // runs.get must include escalation_readback even when no ledger rows exist.
-        let pool = test_pool().await;
-        let idea_id = IdeaId::new();
-        ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-        let run = make_run(RunId::new(), idea_id);
-        runs::insert(&pool, &run).await.unwrap();
-
-        let handler = make_command_handler(pool.clone());
-        let result = execute(
-            "runs.get",
-            serde_json::json!({ "run_id": run.id.to_string() }),
-            &pool,
-            &handler,
-            &test_principal(),
-        )
-        .await
-        .unwrap();
-
-        let readback = &result["escalation_readback"];
-        assert!(
-            !readback.is_null(),
-            "escalation_readback must be present on runs.get"
-        );
-        assert_eq!(readback["chains"].as_array().unwrap().len(), 0);
-        assert_eq!(readback["paused_chain_count"], serde_json::json!(0));
-        assert_eq!(readback["has_active_escalation"], serde_json::json!(false));
-    }
-
-    // BLOCK-2 regression: a claim-start ledger (trigger_raw NULL, status = 'active') must NOT
-    // flip has_active_escalation to true — it represents the first attempt with a configured
-    // policy, not an active escalation event. has_active_escalation is false until a trigger fires.
-    #[tokio::test]
-    async fn runs_get_claim_start_ledger_does_not_set_has_active_escalation() {
-        use chrono::Utc;
-        use domain::escalation::EscalationLedger;
-
-        let pool = test_pool().await;
-        let idea_id = IdeaId::new();
-        ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-        let run = make_run(RunId::new(), idea_id);
-        runs::insert(&pool, &run).await.unwrap();
-
-        // Insert a claim-start ledger: policy is configured but no trigger has fired yet.
-        // no trigger yet — first attempt underway
-        let ledger = EscalationLedger {
+    fn make_ledger(run_id: RunId, status: &str) -> domain::escalation::EscalationLedger {
+        domain::escalation::EscalationLedger {
             id: uuid::Uuid::new_v4().to_string(),
             stage_id: "state_10_implementation".to_string(),
             agent_id: "code_writer".to_string(),
             policy_id: "code_writer_default_escalation".to_string(),
             policy_hash: "sha256:abc123".to_string(),
-            status_raw: "active".to_string(),
-            current_tier_id: Some("primary_retry".to_string()),
-            current_tier_kind_raw: Some("same_backend_retry".to_string()),
+            status_raw: status.to_string(),
             created_at: Utc::now(),
             updated_at: Utc::now(),
-            ..crate::test_records::test_escalation_ledger(run.id)
-        };
-        db::repos::escalation::insert_ledger(&pool, &ledger)
-            .await
-            .unwrap();
+            ..crate::test_records::test_escalation_ledger(run_id)
+        }
+    }
 
-        let handler = make_command_handler(pool.clone());
-        let result = execute(
-            "runs.get",
-            serde_json::json!({ "run_id": run.id.to_string() }),
-            &pool,
-            &handler,
-            &test_principal(),
-        )
-        .await
-        .unwrap();
+    #[tokio::test]
+    async fn runs_get_returns_escalation_readback_key() {
+        let pool = test_pool().await;
+        let run = seed_idea_and_run(&pool).await;
+        let readback = &exec_get(&pool, run.id).await["escalation_readback"];
+        assert!(!readback.is_null());
+        assert_eq!(readback["chains"].as_array().unwrap().len(), 0);
+        assert_eq!(readback["paused_chain_count"], 0);
+        assert_eq!(readback["has_active_escalation"], false);
+    }
 
-        let readback = &result["escalation_readback"];
-        // BLOCK-2: claim-start ledger (trigger_raw=NULL, status='active') must NOT indicate active escalation.
+    fn parse_escalation_event_assert(ev: &serde_json::Value, expected_payload: &str) {
+        assert_eq!(ev["event_kind_raw"], "escalation.tier_selected");
+        assert_eq!(ev["tier_id"], "primary_retry");
+        assert_eq!(ev["tier_kind_raw"], "same_backend_retry");
+        assert_eq!(ev["trigger_raw"], "contract_output_failure");
         assert_eq!(
-            readback["has_active_escalation"],
-            serde_json::json!(false),
-            "BLOCK-2: claim-start ledger with trigger_raw=NULL must not set has_active_escalation=true; \
-             has_active_escalation should only be true after a failure trigger fires"
+            serde_json::from_str::<serde_json::Value>(ev["payload_json"].as_str().unwrap()).unwrap(),
+            serde_json::from_str::<serde_json::Value>(expected_payload).unwrap(),
         );
-        // chains_total still reflects the ledger exists.
-        assert_eq!(readback["chains_total"], serde_json::json!(1));
-        // paused_chain_count is 0 (status is 'active', not 'paused' or 'exhausted').
-        assert_eq!(readback["paused_chain_count"], serde_json::json!(0));
+        assert_eq!(ev["redaction_version"], "redaction_v1");
+    }
+
+    async fn seed_and_get_escalation(pool: &PgPool, ledger: &domain::escalation::EscalationLedger) -> serde_json::Value {
+        insert_ledger(pool, ledger).await;
+        exec_get(pool, ledger.run_id).await["escalation_readback"].clone()
+    }
+
+    #[tokio::test]
+    async fn runs_get_claim_start_ledger_does_not_set_has_active_escalation() {
+        let pool = test_pool().await;
+        let run = seed_idea_and_run(&pool).await;
+        let ledger = domain::escalation::EscalationLedger {
+            current_tier_id: Some("primary_retry".into()),
+            current_tier_kind_raw: Some("same_backend_retry".into()),
+            ..make_ledger(run.id, "active")
+        };
+        let readback = seed_and_get_escalation(&pool, &ledger).await;
+        assert_eq!(readback["has_active_escalation"], false);
+        assert_eq!(readback["chains_total"], 1);
+        assert_eq!(readback["paused_chain_count"], 0);
     }
 
     #[tokio::test]
     async fn runs_get_returns_escalation_readback_with_ledger() {
-        use chrono::Utc;
-        use domain::escalation::EscalationLedger;
-
         let pool = test_pool().await;
-        let idea_id = IdeaId::new();
-        ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-        let run = make_run(RunId::new(), idea_id);
-        runs::insert(&pool, &run).await.unwrap();
-
-        // Insert a paused escalation ledger.
-        let ledger = EscalationLedger {
-            id: uuid::Uuid::new_v4().to_string(),
-            stage_id: "state_10_implementation".to_string(),
-            agent_id: "code_writer".to_string(),
-            policy_id: "code_writer_default_escalation".to_string(),
-            policy_hash: "sha256:abc123".to_string(),
-            status_raw: "paused".to_string(),
-            current_tier_id: Some("human_pause".to_string()),
-            current_tier_kind_raw: Some("pause".to_string()),
+        let run = seed_idea_and_run(&pool).await;
+        let ledger = domain::escalation::EscalationLedger {
+            current_tier_id: Some("human_pause".into()),
+            current_tier_kind_raw: Some("pause".into()),
             chain_attempt_index: 3,
-            trigger_raw: Some("contract_output_failure".to_string()),
-            pause_reason_raw: Some("escalation_chain_exhausted".to_string()),
-            operator_action_hint: Some("Extend the chain or accept terminal pause.".to_string()),
-            runbook_anchor: Some("escalation/chain-exhausted".to_string()),
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
-            ..crate::test_records::test_escalation_ledger(run.id)
+            trigger_raw: Some("contract_output_failure".into()),
+            pause_reason_raw: Some("escalation_chain_exhausted".into()),
+            operator_action_hint: Some("Extend the chain or accept terminal pause.".into()),
+            runbook_anchor: Some("escalation/chain-exhausted".into()),
+            ..make_ledger(run.id, "paused")
         };
-        db::repos::escalation::insert_ledger(&pool, &ledger)
-            .await
-            .unwrap();
-
-        let handler = make_command_handler(pool.clone());
-        let result = execute(
-            "runs.get",
-            serde_json::json!({ "run_id": run.id.to_string() }),
-            &pool,
-            &handler,
-            &test_principal(),
-        )
-        .await
-        .unwrap();
-
-        let readback = &result["escalation_readback"];
-        assert_eq!(readback["paused_chain_count"], serde_json::json!(1));
-        // has_active_escalation is true: ledger has trigger_raw set and status_raw = 'paused'
-        assert_eq!(readback["has_active_escalation"], serde_json::json!(true));
-        assert_eq!(
-            readback["dominant_pause_reason_raw"],
-            serde_json::json!("escalation_chain_exhausted")
-        );
+        let readback = seed_and_get_escalation(&pool, &ledger).await;
+        assert_eq!(readback["paused_chain_count"], 1);
+        assert_eq!(readback["has_active_escalation"], true);
+        assert_eq!(readback["dominant_pause_reason_raw"], "escalation_chain_exhausted");
         let chains = readback["chains"].as_array().unwrap();
         assert_eq!(chains.len(), 1);
-        assert_eq!(chains[0]["status_raw"], serde_json::json!("paused"));
-        assert_eq!(
-            chains[0]["policy_id"],
-            serde_json::json!("code_writer_default_escalation")
-        );
-        assert_eq!(chains[0]["chain_attempt_index"], serde_json::json!(3));
-        assert!(chains[0]["events"].as_array().is_some());
-        assert!(chains[0]["execution_metas"].as_array().is_some());
+        assert_eq!(chains[0]["status_raw"], "paused");
+        assert_eq!(chains[0]["policy_id"], "code_writer_default_escalation");
+        assert_eq!(chains[0]["chain_attempt_index"], 3);
+        assert!(chains[0]["events"].as_array().is_some() && chains[0]["execution_metas"].as_array().is_some());
     }
 
-    // BLOCK-3: payload_json round-trips through MCP readback
-    // BLOCK-2: all GraphQL-parity aggregate and chain fields are present and correct
     #[tokio::test]
     async fn runs_get_escalation_readback_event_payload_json_roundtrip() {
-        use domain::escalation::{EscalationEvent, EscalationLedger};
-
         let pool = test_pool().await;
-        let idea_id = IdeaId::new();
-        ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-        let run = make_run(RunId::new(), idea_id);
-        runs::insert(&pool, &run).await.unwrap();
-
-        let ledger = EscalationLedger {
-            id: uuid::Uuid::new_v4().to_string(),
-            stage_id: "state_10_implementation".to_string(),
-            agent_id: "code_writer".to_string(),
-            policy_id: "policy_escalation_v1".to_string(),
-            policy_hash: "sha256:deadbeef".to_string(),
-            status_raw: "active".to_string(),
-            current_tier_id: Some("primary_retry".to_string()),
-            current_tier_kind_raw: Some("same_backend_retry".to_string()),
+        let run = seed_idea_and_run(&pool).await;
+        let ledger = domain::escalation::EscalationLedger {
+            policy_id: "policy_escalation_v1".into(),
+            policy_hash: "sha256:deadbeef".into(),
+            current_tier_id: Some("primary_retry".into()),
+            current_tier_kind_raw: Some("same_backend_retry".into()),
             chain_attempt_index: 1,
-            trigger_raw: Some("contract_output_failure".to_string()),
-            created_at: chrono::Utc::now(),
-            updated_at: chrono::Utc::now(),
-            ..crate::test_records::test_escalation_ledger(run.id)
+            trigger_raw: Some("contract_output_failure".into()),
+            ..make_ledger(run.id, "active")
         };
-        db::repos::escalation::insert_ledger(&pool, &ledger)
-            .await
-            .unwrap();
-
-        // Insert an event WITH payload_json — verifies the field round-trips (BLOCK-3).
+        insert_ledger(&pool, &ledger).await;
         let event_payload = r#"{"digest_inputs":{"failure_kind":"contract_output_failure"},"redacted_evidence_ref":"sha256:abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789","waiting_retry_after_until":"2026-05-25T12:00:00Z","external_acknowledgement_ref":"ack_p058_001"}"#;
-        let event = EscalationEvent {
-            id: uuid::Uuid::new_v4().to_string(),
-            escalation_ledger_id: ledger.id.clone(),
-            payload_json: Some(event_payload.to_string()),
-            ..crate::test_records::test_escalation_event()
-        };
-        db::repos::escalation::insert_event(&pool, &event)
-            .await
-            .unwrap();
-
-        let result = execute(
-            "runs.get",
-            serde_json::json!({ "run_id": run.id.to_string() }),
+        db::repos::escalation::insert_event(
             &pool,
-            &make_command_handler(pool.clone()),
-            &test_principal(),
-        )
-        .await
-        .unwrap();
+            &domain::escalation::EscalationEvent {
+                id: uuid::Uuid::new_v4().to_string(),
+                escalation_ledger_id: ledger.id.clone(),
+                payload_json: Some(event_payload.to_string()),
+                ..crate::test_records::test_escalation_event()
+            },
+        ).await.unwrap();
 
-        let readback = &result["escalation_readback"];
-
-        // BLOCK-2: aggregate parity with GraphQL runEscalationReadback shape
+        let readback = &exec_get(&pool, run.id).await["escalation_readback"];
         assert_eq!(readback["run_id"].as_str().unwrap(), run.id.to_string());
-        assert_eq!(readback["has_active_escalation"], serde_json::json!(true));
-        assert_eq!(readback["paused_chain_count"], serde_json::json!(0)); // active, not paused
+        assert_eq!(readback["has_active_escalation"], true);
+        assert_eq!(readback["paused_chain_count"], 0);
         assert!(readback["dominant_pause_reason_raw"].is_null());
-
         let chains = readback["chains"].as_array().unwrap();
         assert_eq!(chains.len(), 1);
         let chain = &chains[0];
-
-        // All chain fields present — mirrors GqlEscalationChainState field set
-        assert_eq!(
-            chain["stage_id"].as_str().unwrap(),
-            "state_10_implementation"
-        );
-        assert_eq!(chain["agent_id"].as_str().unwrap(), "code_writer");
-        assert_eq!(chain["policy_id"].as_str().unwrap(), "policy_escalation_v1");
-        assert_eq!(chain["policy_hash"].as_str().unwrap(), "sha256:deadbeef");
-        assert_eq!(chain["status_raw"].as_str().unwrap(), "active");
-        assert_eq!(chain["current_tier_id"].as_str().unwrap(), "primary_retry");
-        assert_eq!(
-            chain["current_tier_kind_raw"].as_str().unwrap(),
-            "same_backend_retry"
-        );
-        assert_eq!(chain["chain_attempt_index"], serde_json::json!(1));
-        assert_eq!(
-            chain["trigger_raw"].as_str().unwrap(),
-            "contract_output_failure"
-        );
+        for (k, v) in [
+            ("stage_id", "state_10_implementation"), ("agent_id", "code_writer"),
+            ("policy_id", "policy_escalation_v1"), ("policy_hash", "sha256:deadbeef"),
+            ("status_raw", "active"), ("current_tier_id", "primary_retry"),
+            ("current_tier_kind_raw", "same_backend_retry"), ("trigger_raw", "contract_output_failure"),
+            ("waiting_retry_after_until", "2026-05-25T12:00:00Z"),
+            ("external_acknowledgement_ref", "ack_p058_001"), ("feature_flag_state", "in_flight_continue"),
+        ] {
+            assert_eq!(chain[k].as_str().unwrap(), v, "chain.{k}");
+        }
+        assert_eq!(chain["chain_attempt_index"], 1);
         assert!(chain["pause_reason_raw"].is_null());
-
-        // BLOCK-3: event fields including payload_json round-trip correctly
-        let events = chain["events"].as_array().unwrap();
-        assert_eq!(events.len(), 1);
-        let ev = &events[0];
-        assert_eq!(
-            ev["event_kind_raw"].as_str().unwrap(),
-            "escalation.tier_selected"
-        );
-        assert_eq!(ev["tier_id"].as_str().unwrap(), "primary_retry");
-        assert_eq!(ev["tier_kind_raw"].as_str().unwrap(), "same_backend_retry");
-        assert_eq!(
-            ev["trigger_raw"].as_str().unwrap(),
-            "contract_output_failure"
-        );
-        assert_eq!(
-            serde_json::from_str::<serde_json::Value>(ev["payload_json"].as_str().unwrap())
-                .unwrap(),
-            serde_json::from_str::<serde_json::Value>(event_payload).unwrap()
-        );
-        assert_eq!(ev["redaction_version"].as_str().unwrap(), "redaction_v1");
-
-        assert_eq!(
-            chain["waiting_retry_after_until"].as_str().unwrap(),
-            "2026-05-25T12:00:00Z"
-        );
-        assert_eq!(
-            chain["external_acknowledgement_ref"].as_str().unwrap(),
-            "ack_p058_001"
-        );
-        assert_eq!(
-            chain["feature_flag_state"].as_str().unwrap(),
-            "in_flight_continue"
-        );
-        let trace = serde_json::from_str::<serde_json::Value>(
-            chain["escalation_trace_json_redacted"].as_str().unwrap(),
-        )
-        .unwrap();
-        assert_eq!(
-            trace["schema_version"],
-            serde_json::json!("p058_escalation_trace_redacted_v1")
-        );
+        parse_escalation_event_assert(&chain["events"].as_array().unwrap()[0], event_payload);
+        let trace: serde_json::Value = serde_json::from_str(chain["escalation_trace_json_redacted"].as_str().unwrap()).unwrap();
+        assert_eq!(trace["schema_version"], "p058_escalation_trace_redacted_v1");
         assert_eq!(trace["events"].as_array().unwrap().len(), 1);
     }
 
-    // BLOCK-1 (SEC-001): non-Operator principals receive summary-only escalation_readback ─────────
-
     #[tokio::test]
     async fn runs_get_agent_principal_receives_summary_only_readback() {
-        // Agent/Observer principals must not receive chain detail, events, execution metas,
-        // operator_action_hint, or runbook_anchor — only aggregate counts and status flags.
         let pool = test_pool().await;
-        let idea_id = IdeaId::new();
-        ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-        let run = make_run(RunId::new(), idea_id);
-        runs::insert(&pool, &run).await.unwrap();
-
+        let run = seed_idea_and_run(&pool).await;
         let ledger = domain::escalation::EscalationLedger {
-            id: uuid::Uuid::new_v4().to_string(),
-            stage_id: "state_10".to_string(),
-            agent_id: "code_writer".to_string(),
-            policy_id: "p1".to_string(),
-            policy_hash: "sha256:abc".to_string(),
-            status_raw: "paused".to_string(),
-            current_tier_id: Some("human_pause".to_string()),
-            current_tier_kind_raw: Some("pause".to_string()),
+            stage_id: "state_10".into(),
+            policy_id: "p1".into(),
+            policy_hash: "sha256:abc".into(),
+            current_tier_id: Some("human_pause".into()),
+            current_tier_kind_raw: Some("pause".into()),
             chain_attempt_index: 1,
-            trigger_raw: Some("contract_output_failure".to_string()),
-            pause_reason_raw: Some("escalation_chain_exhausted".to_string()),
-            operator_action_hint: Some("Extend the chain.".to_string()),
-            runbook_anchor: Some("escalation/chain-exhausted".to_string()),
-            created_at: chrono::Utc::now(),
-            updated_at: chrono::Utc::now(),
-            ..crate::test_records::test_escalation_ledger(run.id)
+            trigger_raw: Some("contract_output_failure".into()),
+            pause_reason_raw: Some("escalation_chain_exhausted".into()),
+            operator_action_hint: Some("Extend the chain.".into()),
+            runbook_anchor: Some("escalation/chain-exhausted".into()),
+            ..make_ledger(run.id, "paused")
         };
         db::repos::escalation::insert_ledger(&pool, &ledger)
             .await
             .unwrap();
 
-        // Agent principal — must NOT see chain detail
-        let agent_principal = auth::Principal::new("agent-x", auth::PrincipalClass::Agent);
-        let result = execute(
-            "runs.get",
-            serde_json::json!({ "run_id": run.id.to_string() }),
-            &pool,
-            &make_command_handler(pool.clone()),
-            &agent_principal,
-        )
-        .await
-        .unwrap();
-
-        let readback = &result["escalation_readback"];
-        // Aggregate fields are present
-        assert_eq!(readback["has_active_escalation"], serde_json::json!(true));
-        assert_eq!(readback["paused_chain_count"], serde_json::json!(1));
-        // SEC-004: dominant_pause_reason_raw must NOT be present for Agent/Observer principals.
-        assert!(
-            readback.get("dominant_pause_reason_raw").is_none(),
-            "Agent principal must not receive dominant_pause_reason_raw (SEC-004); got: {readback:?}"
-        );
-        // Summary marker is set
-        assert_eq!(readback["chains_redacted"], serde_json::json!(true));
-        // Chain detail must be absent
-        assert!(
-            readback.get("chains").is_none(),
-            "Agent principal must not receive chain array"
-        );
-
-        // Observer principal — same expectation
-        let observer_principal = auth::Principal::new("obs-y", auth::PrincipalClass::Observer);
-        let result2 = execute(
-            "runs.get",
-            serde_json::json!({ "run_id": run.id.to_string() }),
-            &pool,
-            &make_command_handler(pool.clone()),
-            &observer_principal,
-        )
-        .await
-        .unwrap();
-        let readback2 = &result2["escalation_readback"];
-        assert_eq!(readback2["chains_redacted"], serde_json::json!(true));
-        assert!(readback2.get("chains").is_none());
+        for (id, class) in [
+            ("agent-x", auth::PrincipalClass::Agent),
+            ("obs-y", auth::PrincipalClass::Observer),
+        ] {
+            let p = auth::Principal::new(id, class);
+            let rb = &exec_as(
+                &pool,
+                "runs.get",
+                serde_json::json!({ "run_id": run.id.to_string() }),
+                &p,
+            )
+            .await["escalation_readback"];
+            assert_eq!(rb["has_active_escalation"], true);
+            assert_eq!(rb["paused_chain_count"], 1);
+            assert!(rb.get("dominant_pause_reason_raw").is_none());
+            assert_eq!(rb["chains_redacted"], true);
+            assert!(rb.get("chains").is_none());
+        }
     }
-
-    // BLOCK-3 (SEC-003): event row cap prevents unbounded expansion ─────────────────────────────
 
     #[tokio::test]
     async fn build_escalation_readback_truncates_events_beyond_cap() {
-        use domain::escalation::{EscalationEvent, EscalationLedger};
-
         let pool = test_pool().await;
-        let idea_id = IdeaId::new();
-        ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-        let run = make_run(RunId::new(), idea_id);
-        runs::insert(&pool, &run).await.unwrap();
-
-        let ledger = EscalationLedger {
-            id: uuid::Uuid::new_v4().to_string(),
-            stage_id: "state_10".to_string(),
-            agent_id: "code_writer".to_string(),
-            policy_id: "p1".to_string(),
-            policy_hash: "sha256:abc".to_string(),
-            status_raw: "active".to_string(),
-            created_at: chrono::Utc::now(),
-            updated_at: chrono::Utc::now(),
-            ..crate::test_records::test_escalation_ledger(run.id)
-        };
-        db::repos::escalation::insert_ledger(&pool, &ledger)
-            .await
-            .unwrap();
-
-        // Insert ESCALATION_MAX_EVENTS_PER_LEDGER + 5 events to force truncation.
-        let event_count = ESCALATION_MAX_EVENTS_PER_LEDGER + 5;
-        for _ in 0..event_count {
-            let event = EscalationEvent {
-                id: uuid::Uuid::new_v4().to_string(),
-                escalation_ledger_id: ledger.id.clone(),
-                tier_id: None,
-                tier_kind_raw: None,
-                trigger_raw: None,
-                ..crate::test_records::test_escalation_event()
-            };
-            db::repos::escalation::insert_event(&pool, &event)
-                .await
-                .unwrap();
+        let run = seed_idea_and_run(&pool).await;
+        let ledger = make_ledger(run.id, "active");
+        insert_ledger(&pool, &ledger).await;
+        for _ in 0..(ESCALATION_MAX_EVENTS_PER_LEDGER + 5) {
+            db::repos::escalation::insert_event(
+                &pool,
+                &domain::escalation::EscalationEvent {
+                    id: uuid::Uuid::new_v4().to_string(),
+                    escalation_ledger_id: ledger.id.clone(),
+                    tier_id: None, tier_kind_raw: None, trigger_raw: None,
+                    ..crate::test_records::test_escalation_event()
+                },
+            ).await.unwrap();
         }
-
         let readback = build_escalation_readback_json(&pool, run.id).await.unwrap();
-        let chains = readback["chains"].as_array().unwrap();
-        assert_eq!(chains.len(), 1);
-        let chain = &chains[0];
-
-        // events array is capped to ESCALATION_MAX_EVENTS_PER_LEDGER
-        let events = chain["events"].as_array().unwrap();
-        assert_eq!(events.len(), ESCALATION_MAX_EVENTS_PER_LEDGER);
-        // truncation marker is present
-        assert_eq!(chain["events_truncated"], serde_json::json!(true));
-        // events_total is the exact COUNT(*) result — greater than the display cap.
-        let events_total = chain["events_total"].as_u64().unwrap() as usize;
-        assert!(
-            events_total >= ESCALATION_MAX_EVENTS_PER_LEDGER,
-            "events_total must be at least the cap when truncated; got {events_total}"
-        );
+        let chain = &readback["chains"].as_array().unwrap()[0];
+        assert_eq!(chain["events"].as_array().unwrap().len(), ESCALATION_MAX_EVENTS_PER_LEDGER);
+        assert_eq!(chain["events_truncated"], true);
+        assert!(chain["events_total"].as_u64().unwrap() as usize >= ESCALATION_MAX_EVENTS_PER_LEDGER);
     }
 
-    // BLOCK-4 (SEC HIGH-001): operator-only run snapshot fields must not leak ──────────────────────
-
-    fn make_run_with_snapshots(id: RunId, idea_id: IdeaId) -> domain::run::Run {
-        domain::run::Run {
+    fn make_run_with_snapshots(id: RunId, idea_id: IdeaId) -> Run {
+        Run {
             id,
             workflow_id: "wf-snap".into(),
             workflow_title: "Snapshot Run".into(),
@@ -4283,103 +3214,48 @@ mod tests {
         }
     }
 
+    async fn seed_run_with_snapshots(pool: &PgPool) -> Run {
+        let idea_id = IdeaId::new();
+        ideas::insert(pool, &make_idea(idea_id)).await.unwrap();
+        let run = make_run_with_snapshots(RunId::new(), idea_id);
+        runs::insert(pool, &run).await.unwrap();
+        run
+    }
+
     #[tokio::test]
     async fn p058_sec001_runs_get_operator_receives_snapshot_fields() {
-        // Operator principals must receive the full run including snapshot fields for their
-        // operator-facing tooling (drift review, policy audit, rollout inspection).
         let pool = test_pool().await;
-        let idea_id = IdeaId::new();
-        ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-        let run = make_run_with_snapshots(RunId::new(), idea_id);
-        runs::insert(&pool, &run).await.unwrap();
-
-        let operator = auth::Principal::new("op", auth::PrincipalClass::Operator);
-        let result = execute(
-            "runs.get",
-            serde_json::json!({ "run_id": run.id.to_string() }),
-            &pool,
-            &make_command_handler(pool.clone()),
-            &operator,
-        )
-        .await
-        .unwrap();
-
-        assert!(
-            result.get("catalog_snapshot_json").is_some(),
-            "Operator must receive catalog_snapshot_json; got: {result:?}"
-        );
-        assert!(
-            result.get("workflow_snapshot_json").is_some(),
-            "Operator must receive workflow_snapshot_json"
-        );
-        assert!(
-            result.get("delivery_configuration_json").is_some(),
-            "Operator must receive delivery_configuration_json"
-        );
-        assert!(
-            result.get("chainworks_meta_root").is_some(),
-            "Operator must receive chainworks_meta_root"
-        );
-        assert!(
-            result.get("workflow_yaml_path").is_some(),
-            "Operator must receive workflow_yaml_path"
-        );
+        let run = seed_run_with_snapshots(&pool).await;
+        let result = exec_get(&pool, run.id).await;
+        for field in [
+            "catalog_snapshot_json",
+            "workflow_snapshot_json",
+            "delivery_configuration_json",
+            "chainworks_meta_root",
+            "workflow_yaml_path",
+        ] {
+            assert!(result.get(field).is_some(), "Operator must receive {field}");
+        }
     }
 
     #[tokio::test]
     async fn p058_sec001_runs_get_non_operator_snapshot_fields_redacted() {
-        // Agent and Observer principals must NOT see catalog_snapshot_json, workflow_snapshot_json,
-        // or any other operator-only snapshot/path field — these carry frozen escalation policies,
-        // delivery config, and local filesystem paths outside the agent's authz boundary.
         let pool = test_pool().await;
-        let idea_id = IdeaId::new();
-        ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-        let run = make_run_with_snapshots(RunId::new(), idea_id);
-        runs::insert(&pool, &run).await.unwrap();
-
+        let run = seed_run_with_snapshots(&pool).await;
         let operator_only_fields = [
-            "catalog_snapshot_json",
-            "workflow_snapshot_json",
-            "delivery_configuration_json",
-            "delivery_preflight_json",
-            "drift_details_json",
-            "chainworks_meta_root",
-            "workflow_yaml_path",
-            "agent_catalog_yaml_path",
-            "worktree_root",
+            "catalog_snapshot_json", "workflow_snapshot_json", "delivery_configuration_json",
+            "delivery_preflight_json", "drift_details_json", "chainworks_meta_root",
+            "workflow_yaml_path", "agent_catalog_yaml_path", "worktree_root",
         ];
-
         for (class_name, principal) in [
-            (
-                "Agent",
-                auth::Principal::new("agent-a", auth::PrincipalClass::Agent),
-            ),
-            (
-                "Observer",
-                auth::Principal::new("obs-b", auth::PrincipalClass::Observer),
-            ),
+            ("Agent", auth::Principal::new("agent-a", auth::PrincipalClass::Agent)),
+            ("Observer", auth::Principal::new("obs-b", auth::PrincipalClass::Observer)),
         ] {
-            let result = execute(
-                "runs.get",
-                serde_json::json!({ "run_id": run.id.to_string() }),
-                &pool,
-                &make_command_handler(pool.clone()),
-                &principal,
-            )
-            .await
-            .unwrap();
-
+            let result = exec_as(&pool, "runs.get", serde_json::json!({ "run_id": run.id.to_string() }), &principal).await;
             for field in &operator_only_fields {
-                assert!(
-                    result.get(*field).is_none(),
-                    "{class_name} principal must not receive {field} in runs.get; got: {result:?}"
-                );
+                assert!(result.get(*field).is_none(), "{class_name} must not receive {field}");
             }
-            // Aggregate escalation readback must still be present.
-            assert!(
-                result.get("escalation_readback").is_some(),
-                "{class_name} must still receive escalation_readback summary"
-            );
+            assert!(result.get("escalation_readback").is_some());
         }
     }
 }

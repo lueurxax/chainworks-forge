@@ -214,55 +214,32 @@ fn observation_summaries(
 fn latest_by_run(observations: &[Value], run_filter: Option<&str>) -> Vec<Value> {
     let mut latest = BTreeMap::<String, Value>::new();
     for obs in observations {
-        let Some(run_id) = obs.get("run_id").and_then(Value::as_str) else {
-            continue;
-        };
-        latest.insert(run_id.to_string(), run_summary_from_observation(obs));
+        if let Some(run_id) = obs.get("run_id").and_then(Value::as_str) {
+            latest.insert(run_id.to_string(), run_summary(run_id, Some(obs)));
+        }
     }
     if let Some(run_id) = run_filter {
-        latest.entry(run_id.to_string()).or_insert_with(|| {
-            json!({
-                "run_id": run_id,
-                "auto_retry_policy_status": "no_observation_history",
-                "auto_retry_policy_decision": Value::Null,
-                "auto_retry_observation_record_id": Value::Null,
-                "auto_retry_observation_path": Value::Null,
-                "auto_retry_blocker_signature_id": Value::Null,
-                "auto_retry_blocker_class": Value::Null,
-                "auto_retry_retry_budget_state": Value::Null,
-                "auto_retry_last_retry_result": Value::Null,
-                "auto_retry_known_issue_status": Value::Null,
-                "auto_retry_next_systemic_action": Value::Null,
-                "auto_retry_rollup_report_path": Value::Null,
-                "auto_retry_human_gate_retry_attempt_total": 0,
-                "auto_retry_budget_unavailable_reason": Value::Null,
-                "auto_retry_backpressure_skip_count": 0,
-                "auto_retry_readback_version": READBACK_VERSION,
-                "oldest_planned_attempt_at": Value::Null,
-                "planned_attempt_age_seconds": Value::Null,
-                "unknown_attempt_count": Value::Null,
-                "required_operator_settlement": Value::Null
-            })
-        });
+        latest
+            .entry(run_id.to_string())
+            .or_insert_with(|| run_summary(run_id, None));
     }
     latest.into_values().collect()
 }
 
-fn run_summary_from_observation(obs: &Value) -> Value {
-    // SEC-P083-MED-003: observation_path and next_systemic_action are already redacted
-    // in observation_summaries for non-Operator principals; carry through as-is here.
+fn run_summary(run_id: &str, obs: Option<&Value>) -> Value {
+    let field = |k: &str| obs.and_then(|o| o.get(k)).cloned().unwrap_or(Value::Null);
     json!({
-        "run_id": obs.get("run_id").cloned().unwrap_or(Value::Null),
-        "auto_retry_policy_status": "observed",
-        "auto_retry_policy_decision": obs.get("policy_decision").cloned().unwrap_or(Value::Null),
-        "auto_retry_observation_record_id": obs.get("observation_id").cloned().unwrap_or(Value::Null),
-        "auto_retry_observation_path": obs.get("observation_path").cloned().unwrap_or(Value::Null),
-        "auto_retry_blocker_signature_id": obs.get("blocker_signature_id").cloned().unwrap_or(Value::Null),
-        "auto_retry_blocker_class": obs.get("blocker_class").cloned().unwrap_or(Value::Null),
-        "auto_retry_retry_budget_state": "available",
-        "auto_retry_last_retry_result": obs.get("retry_result").cloned().unwrap_or(Value::Null),
-        "auto_retry_known_issue_status": obs.get("known_issue_status").cloned().unwrap_or(Value::Null),
-        "auto_retry_next_systemic_action": obs.get("next_systemic_action").cloned().unwrap_or(Value::Null),
+        "run_id": obs.map(|_| field("run_id")).unwrap_or_else(|| json!(run_id)),
+        "auto_retry_policy_status": if obs.is_some() { "observed" } else { "no_observation_history" },
+        "auto_retry_policy_decision": field("policy_decision"),
+        "auto_retry_observation_record_id": field("observation_id"),
+        "auto_retry_observation_path": field("observation_path"),
+        "auto_retry_blocker_signature_id": field("blocker_signature_id"),
+        "auto_retry_blocker_class": field("blocker_class"),
+        "auto_retry_retry_budget_state": if obs.is_some() { json!("available") } else { Value::Null },
+        "auto_retry_last_retry_result": field("retry_result"),
+        "auto_retry_known_issue_status": field("known_issue_status"),
+        "auto_retry_next_systemic_action": field("next_systemic_action"),
         "auto_retry_rollup_report_path": Value::Null,
         "auto_retry_human_gate_retry_attempt_total": 0,
         "auto_retry_budget_unavailable_reason": Value::Null,
@@ -286,42 +263,12 @@ fn readback_envelope(
     latest_by_run: Vec<Value>,
     is_operator: bool,
 ) -> Value {
-    // SEC-P083-MED-003: absolute filesystem paths in top-level envelope are Operator-only.
-    let (
-        ledger_path,
-        budget_state_path,
-        known_issue_catalog_path,
-        generated_markdown_catalog_path,
-        lock_path,
-        rollup_report_path,
-    ) = if is_operator {
-        (
-            Value::String(paths.ledger_path.to_string_lossy().into_owned()),
-            Value::String(paths.budget_state_path.to_string_lossy().into_owned()),
-            Value::String(
-                paths
-                    .known_issue_catalog_path
-                    .to_string_lossy()
-                    .into_owned(),
-            ),
-            Value::String(
-                paths
-                    .generated_markdown_catalog_path
-                    .to_string_lossy()
-                    .into_owned(),
-            ),
-            Value::String(paths.lock_path.to_string_lossy().into_owned()),
-            Value::String(paths.rollup_report_path.to_string_lossy().into_owned()),
-        )
-    } else {
-        (
-            Value::Null,
-            Value::Null,
-            Value::Null,
-            Value::Null,
-            Value::Null,
-            Value::Null,
-        )
+    let op_path = |p: &PathBuf| {
+        if is_operator {
+            Value::String(p.to_string_lossy().into_owned())
+        } else {
+            Value::Null
+        }
     };
     json!({
         "schema_version": READBACK_VERSION,
@@ -331,12 +278,12 @@ fn readback_envelope(
             "supported_versions": [READBACK_VERSION],
             "unsupported_versions": []
         },
-        "ledger_path": ledger_path,
-        "budget_state_path": budget_state_path,
-        "known_issue_catalog_path": known_issue_catalog_path,
-        "generated_markdown_catalog_path": generated_markdown_catalog_path,
-        "lock_path": lock_path,
-        "rollup_report_path": rollup_report_path,
+        "ledger_path": op_path(&paths.ledger_path),
+        "budget_state_path": op_path(&paths.budget_state_path),
+        "known_issue_catalog_path": op_path(&paths.known_issue_catalog_path),
+        "generated_markdown_catalog_path": op_path(&paths.generated_markdown_catalog_path),
+        "lock_path": op_path(&paths.lock_path),
+        "rollup_report_path": op_path(&paths.rollup_report_path),
         "diagnostics": diagnostics,
         "observations": observations,
         "latest_by_run": latest_by_run
@@ -345,13 +292,9 @@ fn readback_envelope(
 
 fn diagnostic(code: &str, severity: &str, message: impl Into<String>, path: Option<&str>) -> Value {
     json!({
-        "code": code,
-        "severity": severity,
-        "message": message.into(),
-        "path": path,
-        "run_id": Value::Null,
-        "blocker_signature_id": Value::Null,
-        "observation_id": Value::Null
+        "code": code, "severity": severity, "message": message.into(),
+        "path": path, "run_id": Value::Null,
+        "blocker_signature_id": Value::Null, "observation_id": Value::Null
     })
 }
 
@@ -366,9 +309,7 @@ struct P076Paths {
 }
 
 impl P076Paths {
-    fn resolve() -> Self {
-        let meta_root = resolve_meta_root();
-        let automation = meta_root.join("automation");
+    fn from_dir(automation: PathBuf) -> Self {
         Self {
             ledger_path: automation.join("auto-retry-observations.jsonl"),
             budget_state_path: automation.join("auto-retry-budget.json"),
@@ -377,6 +318,10 @@ impl P076Paths {
             lock_path: automation.join("auto-retry.lock"),
             rollup_report_path: automation.join("auto-retry-rollup.json"),
         }
+    }
+
+    fn resolve() -> Self {
+        Self::from_dir(resolve_meta_root().join("automation"))
     }
 }
 
@@ -393,27 +338,24 @@ fn resolve_meta_root() -> PathBuf {
 mod tests {
     use super::*;
 
+    const SAMPLE_LINE: &str = r#"{"schema_version":"auto-retry-observation.v1","observation_id":"ar_obs_20260523T100000Z_a1b2c3d4e5f6","observed_at":"2026-05-23T10:00:00Z","blocked_runs":[{"run_id":"run-1","stage_id":"state_9","blocker_signature_id":"sig-1","blocker_class":"substantive_output_contract","policy_decision":"observe_only","retry_action":"none","retry_result":"not_attempted","stage_execution_id":null,"failure_summary":"missing output","next_systemic_action":"fix contract","evidence_report_id":null}]}"#;
+
+    fn write_ledger(content: &str) -> (tempfile::TempDir, PathBuf) {
+        let temp = tempfile::tempdir().unwrap();
+        let automation = temp.path().join(".chainworks/automation");
+        std::fs::create_dir_all(&automation).unwrap();
+        std::fs::write(automation.join("auto-retry-observations.jsonl"), content).unwrap();
+        (temp, automation)
+    }
+
     #[test]
     fn p076_auto_retry_latest_reads_ledger_and_reports_latest_by_run() {
-        let temp = tempfile::tempdir().unwrap();
-        let meta = temp.path().join(".chainworks");
-        let automation = meta.join("automation");
-        std::fs::create_dir_all(&automation).unwrap();
-        std::fs::write(
-            automation.join("auto-retry-observations.jsonl"),
-            concat!(
-                r#"{"schema_version":"auto-retry-observation.v1","observation_id":"ar_obs_20260523T100000Z_a1b2c3d4e5f6","observed_at":"2026-05-23T10:00:00Z","blocked_runs":[{"run_id":"run-1","stage_id":"state_9","blocker_signature_id":"sig-1","blocker_class":"substantive_output_contract","policy_decision":"observe_only","retry_action":"none","retry_result":"not_attempted","stage_execution_id":null,"failure_summary":"missing output","next_systemic_action":"fix contract","evidence_report_id":null}]}"#,
-                "\n"
-            ),
-        )
-        .unwrap();
-
+        let (_temp, automation) = write_ledger(&format!("{SAMPLE_LINE}\n"));
         let payload = auto_retry_latest_with_paths(
             json!({"run_id": "run-1"}),
-            test_paths(automation.clone()),
+            P076Paths::from_dir(automation.clone()),
             true,
         );
-
         assert_eq!(payload["schema_version"], READBACK_VERSION);
         assert_eq!(payload["observations"][0]["run_id"], "run-1");
         assert_eq!(
@@ -431,37 +373,22 @@ mod tests {
 
     #[test]
     fn p076_auto_retry_latest_observer_paths_redacted() {
-        let temp = tempfile::tempdir().unwrap();
-        let meta = temp.path().join(".chainworks");
-        let automation = meta.join("automation");
-        std::fs::create_dir_all(&automation).unwrap();
-        std::fs::write(
-            automation.join("auto-retry-observations.jsonl"),
-            concat!(
-                r#"{"schema_version":"auto-retry-observation.v1","observation_id":"ar_obs_20260523T100000Z_a1b2c3d4e5f6","observed_at":"2026-05-23T10:00:00Z","blocked_runs":[{"run_id":"run-1","stage_id":"state_9","blocker_signature_id":"sig-1","blocker_class":"substantive_output_contract","policy_decision":"observe_only","retry_action":"none","retry_result":"not_attempted","stage_execution_id":null,"failure_summary":"secret failure","next_systemic_action":"secret action","evidence_report_id":null}]}"#,
-                "\n"
-            ),
-        )
-        .unwrap();
-
+        let (_temp, automation) = write_ledger(&format!("{SAMPLE_LINE}\n"));
         let payload = auto_retry_latest_with_paths(
             json!({"run_id": "run-1"}),
-            test_paths(automation.clone()),
-            false, // Observer
+            P076Paths::from_dir(automation),
+            false,
         );
-
-        // Absolute paths are null for Observer principals.
-        assert_eq!(payload["ledger_path"], Value::Null);
-        assert_eq!(payload["budget_state_path"], Value::Null);
-        assert_eq!(payload["lock_path"], Value::Null);
-        // Sensitive free-form text is null for Observer principals.
-        assert_eq!(payload["observations"][0]["failure_summary"], Value::Null);
-        assert_eq!(
-            payload["observations"][0]["next_systemic_action"],
-            Value::Null
-        );
-        assert_eq!(payload["observations"][0]["observation_path"], Value::Null);
-        // Non-sensitive aggregate fields are still present.
+        for key in ["ledger_path", "budget_state_path", "lock_path"] {
+            assert_eq!(payload[key], Value::Null);
+        }
+        for key in [
+            "failure_summary",
+            "next_systemic_action",
+            "observation_path",
+        ] {
+            assert_eq!(payload["observations"][0][key], Value::Null);
+        }
         assert_eq!(payload["observations"][0]["run_id"], "run-1");
         assert_eq!(
             payload["observations"][0]["policy_decision"],
@@ -471,23 +398,12 @@ mod tests {
 
     #[test]
     fn p076_auto_retry_latest_ignores_only_unterminated_trailing_fragment() {
-        let temp = tempfile::tempdir().unwrap();
-        let meta = temp.path().join(".chainworks");
-        let automation = meta.join("automation");
-        std::fs::create_dir_all(&automation).unwrap();
-        std::fs::write(
-            automation.join("auto-retry-observations.jsonl"),
-            concat!(
-                r#"{"schema_version":"auto-retry-observation.v1","observation_id":"ar_obs_20260523T100000Z_a1b2c3d4e5f6","observed_at":"2026-05-23T10:00:00Z","blocked_runs":[{"run_id":"run-1","stage_id":"state_9","blocker_signature_id":"sig-1","blocker_class":"substantive_output_contract","policy_decision":"observe_only","retry_action":"none","retry_result":"not_attempted","stage_execution_id":null,"failure_summary":"missing output","next_systemic_action":"fix contract","evidence_report_id":null}]}"#,
-                "\n",
-                r#"{"schema_version":"#
-            ),
-        )
-        .unwrap();
-
-        let payload =
-            auto_retry_latest_with_paths(json!({"run_id": "run-1"}), test_paths(automation), true);
-
+        let (_temp, automation) = write_ledger(&format!("{SAMPLE_LINE}\n{{\"schema_version\":"));
+        let payload = auto_retry_latest_with_paths(
+            json!({"run_id": "run-1"}),
+            P076Paths::from_dir(automation),
+            true,
+        );
         assert_eq!(payload["observations"][0]["run_id"], "run-1");
         assert_eq!(payload["diagnostics"][0]["code"], "partial_trailing_record");
         assert_eq!(payload["diagnostics"][0]["severity"], "warning");
@@ -495,38 +411,15 @@ mod tests {
 
     #[test]
     fn p076_auto_retry_latest_degrades_on_malformed_complete_final_line() {
-        let temp = tempfile::tempdir().unwrap();
-        let meta = temp.path().join(".chainworks");
-        let automation = meta.join("automation");
-        std::fs::create_dir_all(&automation).unwrap();
-        std::fs::write(
-            automation.join("auto-retry-observations.jsonl"),
-            concat!(
-                r#"{"schema_version":"auto-retry-observation.v1","observation_id":"ar_obs_20260523T100000Z_a1b2c3d4e5f6","observed_at":"2026-05-23T10:00:00Z","blocked_runs":[{"run_id":"run-1","stage_id":"state_9","blocker_signature_id":"sig-1","blocker_class":"substantive_output_contract","policy_decision":"observe_only","retry_action":"none","retry_result":"not_attempted","stage_execution_id":null,"failure_summary":"missing output","next_systemic_action":"fix contract","evidence_report_id":null}]}"#,
-                "\n",
-                r#"{"schema_version":"#,
-                "\n"
-            ),
-        )
-        .unwrap();
-
-        let payload =
-            auto_retry_latest_with_paths(json!({"run_id": "run-1"}), test_paths(automation), true);
-
+        let (_temp, automation) = write_ledger(&format!("{SAMPLE_LINE}\n{{\"schema_version\":\n"));
+        let payload = auto_retry_latest_with_paths(
+            json!({"run_id": "run-1"}),
+            P076Paths::from_dir(automation),
+            true,
+        );
         assert_eq!(payload["diagnostics"][0]["code"], "artifact_read_degraded");
         assert_eq!(payload["diagnostics"][0]["severity"], "error");
         assert_eq!(payload["observations"].as_array().unwrap().len(), 0);
         assert_eq!(payload["latest_by_run"].as_array().unwrap().len(), 0);
-    }
-
-    fn test_paths(automation: PathBuf) -> P076Paths {
-        P076Paths {
-            ledger_path: automation.join("auto-retry-observations.jsonl"),
-            budget_state_path: automation.join("auto-retry-budget.json"),
-            known_issue_catalog_path: automation.join("auto-retry-known-issues.json"),
-            generated_markdown_catalog_path: automation.join("auto-retry-known-issues.md"),
-            lock_path: automation.join("auto-retry.lock"),
-            rollup_report_path: automation.join("auto-retry-rollup.json"),
-        }
     }
 }

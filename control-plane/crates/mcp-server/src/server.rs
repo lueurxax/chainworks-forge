@@ -181,17 +181,9 @@ impl McpServer {
         principal_table: auth::PrincipalTable,
         storage_writer_heartbeat: Arc<DbWriterHeartbeat>,
     ) -> Self {
-        Self {
-            pool,
-            cmd_handler,
-            acp_runtime: None,
-            live_principal_source: auth::LivePrincipalSource::new(principal_table.clone()),
-            principal_table,
-            events: None,
-            storage_writer_heartbeat: Some(storage_writer_heartbeat),
-            boundary_policy: Some(embedded_shadow_boundary_policy()),
-            continuation_service: None,
-        }
+        let mut s = Self::new(pool, cmd_handler, principal_table);
+        s.storage_writer_heartbeat = Some(storage_writer_heartbeat);
+        s
     }
 
     pub fn new_with_storage_writer_and_boundary_policy(
@@ -201,17 +193,8 @@ impl McpServer {
         storage_writer_heartbeat: Arc<DbWriterHeartbeat>,
         boundary_policy: Arc<auth::boundary::BoundaryPolicy>,
     ) -> Self {
-        Self {
-            pool,
-            cmd_handler,
-            acp_runtime: None,
-            live_principal_source: auth::LivePrincipalSource::new(principal_table.clone()),
-            principal_table,
-            events: None,
-            storage_writer_heartbeat: Some(storage_writer_heartbeat),
-            boundary_policy: Some(boundary_policy),
-            continuation_service: None,
-        }
+        Self::new_with_storage_writer(pool, cmd_handler, principal_table, storage_writer_heartbeat)
+            .with_boundary_policy(boundary_policy)
     }
 
     /// P081 Phase 3: attach the shared immutable boundary policy service.
@@ -297,54 +280,33 @@ impl McpServer {
                     .then(|| crate::http::find_duplicate_json_object_key(trimmed))
                     .flatten()
             }) {
-                if dup_key == "__budget_exceeded__" {
+                let resp = if dup_key == "__budget_exceeded__" {
                     db::metrics::increment_counter_with_label(
                         "p080_mcp_canonicalization_budget_exceeded_total",
                         "scan_key_budget_stdio",
                     );
-                    // SEC-P080-HIGH-001: budget exceeded means we cannot guarantee no duplicate
-                    // keys exist. Reject so oversized payloads cannot bypass the duplicate-key
-                    // gate (proposal lines 170-186).
                     db::metrics::increment_counter_with_label(
                         "p080_mcp_parser_rejected_total",
                         "canonicalization_budget_exceeded",
                     );
-                    let resp = JsonRpcResponse {
-                        jsonrpc: "2.0".to_string(),
-                        id: None,
-                        result: Some(serde_json::json!({
-                            "schema_version": "p080_error_response_v1",
-                            "code": "canonicalization_budget_exceeded",
-                            "message": "JSON request scan budget exceeded; request rejected to prevent duplicate-key bypass",
-                            "retry_after": null,
-                            "readback": null,
-                            "detail": { "observed": "budget_exceeded" }
-                        })),
-                        error: None,
-                    };
-                    write_json_line(&stdout, &resp).await;
-                    continue;
+                    p080_parser_error_response(
+                        "canonicalization_budget_exceeded",
+                        "JSON request scan budget exceeded; request rejected to prevent duplicate-key bypass",
+                        serde_json::json!({ "observed": "budget_exceeded" }),
+                    )
                 } else {
                     db::metrics::increment_counter_with_label(
                         "p080_mcp_parser_rejected_total",
                         "duplicate_key",
                     );
-                    let resp = JsonRpcResponse {
-                        jsonrpc: "2.0".to_string(),
-                        id: None,
-                        result: Some(serde_json::json!({
-                            "schema_version": "p080_error_response_v1",
-                            "code": "duplicate_key",
-                            "message": "JSON request contains duplicate object key; request rejected",
-                            "retry_after": null,
-                            "readback": null,
-                            "detail": { "duplicate_key": dup_key }
-                        })),
-                        error: None,
-                    };
-                    write_json_line(&stdout, &resp).await;
-                    continue;
-                }
+                    p080_parser_error_response(
+                        "duplicate_key",
+                        "JSON request contains duplicate object key; request rejected",
+                        serde_json::json!({ "duplicate_key": dup_key }),
+                    )
+                };
+                write_json_line(&stdout, &resp).await;
+                continue;
             }
 
             let request: JsonRpcRequest = match serde_json::from_str(trimmed) {
@@ -421,26 +383,29 @@ impl McpServer {
                             }
                         }
                         Err(_) => {
-                            // SEC-REQ-1: Collapse all unauthorized cases to a single
-                            // opaque string; do not distinguish missing vs unknown token.
-                            let resp = JsonRpcResponse::error(
-                                request.id.clone(),
-                                -32000,
-                                "unauthorized".to_string(),
-                            );
-                            write_json_line(&stdout, &resp).await;
+                            // SEC-REQ-1: Collapse all unauthorized cases to a single opaque string.
+                            write_json_line(
+                                &stdout,
+                                &JsonRpcResponse::error(
+                                    request.id.clone(),
+                                    -32000,
+                                    "unauthorized".to_string(),
+                                ),
+                            )
+                            .await;
                             break;
                         }
                     },
                     None => {
-                        // SEC-REQ-1: Opaque unauthorized response; do not reveal
-                        // that the token field was absent vs present-but-invalid.
-                        let resp = JsonRpcResponse::error(
-                            request.id.clone(),
-                            -32000,
-                            "unauthorized".to_string(),
-                        );
-                        write_json_line(&stdout, &resp).await;
+                        write_json_line(
+                            &stdout,
+                            &JsonRpcResponse::error(
+                                request.id.clone(),
+                                -32000,
+                                "unauthorized".to_string(),
+                            ),
+                        )
+                        .await;
                         break;
                     }
                 }
@@ -510,6 +475,122 @@ impl McpServer {
         response
     }
 
+    async fn evaluate_boundary_policy(
+        &self,
+        id: &Option<serde_json::Value>,
+        principal: &auth::Principal,
+        transport: &str,
+        action: &str,
+        audit_action: &str,
+        record_metrics: bool,
+        deny_kind: BoundaryDenyKind,
+    ) -> Result<Option<String>, JsonRpcResponse> {
+        let Some(policy) = &self.boundary_policy else {
+            return Ok(None);
+        };
+        let caller_class = auth::derive_caller_class_for_mcp(&principal);
+        let started = record_metrics.then(std::time::Instant::now);
+        let decision = policy.evaluate(caller_class.as_str(), transport, Some(action));
+        if let Some(started) = started {
+            db::metrics::record_p081_boundary_decision_latency(
+                transport,
+                caller_class.as_str(),
+                policy.mode().as_str(),
+                started.elapsed(),
+            );
+        }
+        match decision {
+            auth::boundary::PolicyDecision::Deny {
+                reason_code,
+                row_id,
+                ..
+            } => {
+                tracing::debug!(
+                    caller_class = caller_class.as_str(),
+                    transport,
+                    action = audit_action,
+                    reason_code = %reason_code,
+                    row_id = ?row_id,
+                    "BoundaryPolicy: denied"
+                );
+                if let Err(e) = write_mcp_deny_audit(
+                    &self.pool,
+                    self.boundary_policy.as_deref(),
+                    principal,
+                    transport,
+                    audit_action,
+                    &reason_code,
+                    row_id.as_deref(),
+                )
+                .await
+                {
+                    tracing::error!(
+                        error = %e,
+                        transport,
+                        action = audit_action,
+                        "boundary deny audit write failed; failing closed"
+                    );
+                    return Err(JsonRpcResponse::error(
+                        id.clone(),
+                        -32000,
+                        "unauthorized".to_string(),
+                    ));
+                }
+                Err(match deny_kind {
+                    BoundaryDenyKind::AuthFailure => JsonRpcResponse::error(
+                        id.clone(),
+                        -32004,
+                        format!("auth_failure: {reason_code}"),
+                    ),
+                    BoundaryDenyKind::EmptyTools => {
+                        JsonRpcResponse::success(id.clone(), serde_json::json!({ "tools": [] }))
+                    }
+                    BoundaryDenyKind::PolicyDenial => JsonRpcResponse::policy_denial(
+                        id.clone(),
+                        &reason_code,
+                        caller_class.as_str(),
+                        row_id.as_deref(),
+                        "p081-boundary-matrix-v1",
+                    ),
+                })
+            }
+            auth::boundary::PolicyDecision::Shadow { matched_decision } => {
+                if let auth::boundary::PolicyDecision::Deny {
+                    reason_code,
+                    row_id,
+                    ..
+                } = *matched_decision
+                {
+                    tracing::debug!(
+                        caller_class = caller_class.as_str(),
+                        transport,
+                        action = audit_action,
+                        reason_code = %reason_code,
+                        row_id = ?row_id,
+                        "BoundaryPolicy shadow: matrix would deny"
+                    );
+                    if record_metrics && principal.class == auth::PrincipalClass::Operator {
+                        db::metrics::record_p081_boundary_policy_enforcement_parity(
+                            "allow", "deny",
+                        );
+                        db::metrics::record_p081_boundary_shadow_disagreement(
+                            transport,
+                            row_id.as_deref(),
+                            caller_class.as_str(),
+                            action,
+                            "allow",
+                            "deny",
+                            Some(reason_code.as_str()),
+                        );
+                    }
+                }
+                Ok(None)
+            }
+            auth::boundary::PolicyDecision::Allow { row_id } => Ok(row_id),
+            auth::boundary::PolicyDecision::LegacyPassthrough => Ok(None),
+        }
+    }
+
     async fn handle_request_inner(
         &self,
         req: JsonRpcRequest,
@@ -519,80 +600,22 @@ impl McpServer {
 
         match req.method.as_str() {
             "initialize" => {
-                // P081 Phase 4: evaluate BoundaryPolicy for mcp_initialize so the same
-                // daemon-injected policy instance governs this transport.
-                // Denied callers receive an auth failure without capability inventory.
-                // Shadow mode logs the matrix decision but proceeds with the response.
-                if let Some(policy) = &self.boundary_policy {
-                    let caller_class = auth::derive_caller_class_for_mcp(&principal);
-                    match policy.evaluate(
-                        caller_class.as_str(),
+                // P081 Phase 4 / AC25: matrix_row: p081.agent_operator.mcp_initialize.capability
+                if let Err(resp) = self
+                    .evaluate_boundary_policy(
+                        &id,
+                        principal,
                         "mcp_initialize",
-                        Some("initialize"),
-                    ) {
-                        auth::boundary::PolicyDecision::Deny {
-                            reason_code,
-                            row_id,
-                            ..
-                        } => {
-                            tracing::debug!(
-                                caller_class = caller_class.as_str(),
-                                reason_code = %reason_code,
-                                row_id = ?row_id,
-                                "BoundaryPolicy: mcp_initialize denied; returning auth failure"
-                            );
-                            // P081 AC25: durable deny audit before returning denial.
-                            // Fail closed if the audit write cannot commit.
-                            // matrix_row: p081.agent_operator.mcp_initialize.capability
-                            if let Err(e) = write_mcp_deny_audit(
-                                &self.pool,
-                                self.boundary_policy.as_deref(),
-                                principal,
-                                "mcp_initialize",
-                                "initialize",
-                                &reason_code,
-                                row_id.as_deref(),
-                            )
-                            .await
-                            {
-                                tracing::error!(
-                                    error = %e,
-                                    "boundary deny audit write failed; failing closed (mcp_initialize)"
-                                );
-                                return JsonRpcResponse::error(
-                                    id,
-                                    -32000,
-                                    "unauthorized".to_string(),
-                                );
-                            }
-                            return JsonRpcResponse::error(
-                                id,
-                                -32004,
-                                format!("auth_failure: {reason_code}"),
-                            );
-                        }
-                        auth::boundary::PolicyDecision::Shadow { matched_decision } => {
-                            if let auth::boundary::PolicyDecision::Deny {
-                                reason_code,
-                                row_id,
-                                ..
-                            } = *matched_decision
-                            {
-                                tracing::debug!(
-                                    caller_class = caller_class.as_str(),
-                                    reason_code = %reason_code,
-                                    row_id = ?row_id,
-                                    "BoundaryPolicy shadow: matrix would deny mcp_initialize"
-                                );
-                            }
-                        }
-                        auth::boundary::PolicyDecision::Allow { .. }
-                        | auth::boundary::PolicyDecision::LegacyPassthrough => {}
-                    }
+                        "initialize",
+                        "initialize",
+                        false,
+                        BoundaryDenyKind::AuthFailure,
+                    )
+                    .await
+                {
+                    return resp;
                 }
 
-                // P081 Phase 4: include boundary_policy capability metadata when the
-                // shared policy service is available so clients can detect -32004 semantics.
                 let mut capabilities = serde_json::json!({ "tools": {} });
                 if let Some(policy) = &self.boundary_policy {
                     capabilities["boundary_policy"] = serde_json::json!({
@@ -618,113 +641,31 @@ impl McpServer {
             }
 
             "tools/list" => {
-                // P081 Phase 3: evaluate BoundaryPolicy for mcp_tools_list.
-                // Denied callers see an empty tools list; no command_journal write.
-                // Shadow mode logs the matrix decision without filtering.
-                if let Some(policy) = &self.boundary_policy {
-                    let caller_class = auth::derive_caller_class_for_mcp(&principal);
-                    let started = std::time::Instant::now();
-                    let decision = policy.evaluate(
-                        caller_class.as_str(),
+                // P081 Phase 3 / AC25: matrix_row: p081.agent_operator.mcp_tools_list.discovery
+                if let Err(resp) = self
+                    .evaluate_boundary_policy(
+                        &id,
+                        principal,
                         "mcp_tools_list",
-                        Some("tools/list"),
-                    );
-                    let elapsed = started.elapsed();
-                    db::metrics::record_p081_boundary_decision_latency(
-                        "mcp_tools_list",
-                        caller_class.as_str(),
-                        policy.mode().as_str(),
-                        elapsed,
-                    );
-                    match decision {
-                        auth::boundary::PolicyDecision::Deny {
-                            reason_code,
-                            row_id,
-                            ..
-                        } => {
-                            tracing::debug!(
-                                caller_class = caller_class.as_str(),
-                                reason_code = %reason_code,
-                                row_id = ?row_id,
-                                "BoundaryPolicy: mcp_tools_list denied; returning empty list"
-                            );
-                            // P081 AC25: durable deny audit before returning the filtered response.
-                            // Fail closed if the audit write cannot commit.
-                            // matrix_row: p081.agent_operator.mcp_tools_list.discovery
-                            if let Err(e) = write_mcp_deny_audit(
-                                &self.pool,
-                                self.boundary_policy.as_deref(),
-                                principal,
-                                "mcp_tools_list",
-                                "tools/list",
-                                &reason_code,
-                                row_id.as_deref(),
-                            )
-                            .await
-                            {
-                                tracing::error!(
-                                    error = %e,
-                                    "boundary deny audit write failed; failing closed (mcp_tools_list)"
-                                );
-                                return JsonRpcResponse::error(
-                                    id,
-                                    -32000,
-                                    "unauthorized".to_string(),
-                                );
-                            }
-                            return JsonRpcResponse::success(
-                                id,
-                                serde_json::json!({ "tools": [] }),
-                            );
-                        }
-                        auth::boundary::PolicyDecision::Shadow { matched_decision } => {
-                            if let auth::boundary::PolicyDecision::Deny {
-                                reason_code,
-                                row_id,
-                                ..
-                            } = *matched_decision
-                            {
-                                tracing::debug!(
-                                    caller_class = caller_class.as_str(),
-                                    reason_code = %reason_code,
-                                    row_id = ?row_id,
-                                    "BoundaryPolicy shadow: matrix would filter mcp_tools_list"
-                                );
-                                if principal.class == auth::PrincipalClass::Operator {
-                                    db::metrics::record_p081_boundary_policy_enforcement_parity(
-                                        "allow", "deny",
-                                    );
-                                    db::metrics::record_p081_boundary_shadow_disagreement(
-                                        "mcp_tools_list",
-                                        row_id.as_deref(),
-                                        caller_class.as_str(),
-                                        "tools/list",
-                                        "allow",
-                                        "deny",
-                                        Some(reason_code.as_str()),
-                                    );
-                                }
-                            }
-                        }
-                        auth::boundary::PolicyDecision::Allow { .. }
-                        | auth::boundary::PolicyDecision::LegacyPassthrough => {}
-                    }
+                        "tools/list",
+                        "tools/list",
+                        true,
+                        BoundaryDenyKind::EmptyTools,
+                    )
+                    .await
+                {
+                    return resp;
                 }
 
                 // Audit defect 2 fix: gate P080 tools on rollout-control readability.
-                // Proposal §5.6 L601 requires refusing to register P080 tools when the
-                // rollout_control table is unreadable (absent row or DB error).
                 let p080_rollout_readable = db::repos::p080::is_rollout_readable(&self.pool).await;
 
                 let tools_json: Vec<serde_json::Value> = self
                     .visible_tool_specs(principal)
                     .into_iter()
                     .filter(|t| {
-                        if tools::canonical_tool_name(&t.name).starts_with("p080.") {
-                            p080_rollout_readable
-                        } else {
-                            true
-                        }
+                        !tools::canonical_tool_name(&t.name).starts_with("p080.")
+                            || p080_rollout_readable
                     })
                     .map(|t| {
                         let output_schema = if tools::run_continuations::is_tool(&t.name) {
@@ -759,7 +700,6 @@ impl McpServer {
                 };
 
                 let Some(tool_id) = tools::capability_id_for(&tool_name) else {
-                    // Unknown tool — not in the registry at all → -32601 per spec.
                     return JsonRpcResponse::error(
                         id,
                         -32601,
@@ -768,8 +708,7 @@ impl McpServer {
                 };
                 let canonical_tool_name = tools::canonical_tool_name(&tool_name);
 
-                // P039 owns caller_request_id UUIDv4 and its typed result. Do not
-                // enter the generic UUIDv7 precheck or journal-result wrapper.
+                // P039 owns caller_request_id UUIDv4 and its typed result.
                 if tools::run_continuations::is_tool(canonical_tool_name) {
                     return self
                         .handle_continuation_call(
@@ -783,7 +722,6 @@ impl McpServer {
                 }
 
                 if !tools::p064_operator_tool_enabled(canonical_tool_name) {
-                    // Tool exists but is disabled by P064 feature gate → -32601 (same as unknown).
                     return JsonRpcResponse::error(
                         id,
                         -32601,
@@ -791,101 +729,22 @@ impl McpServer {
                     );
                 }
 
-                // P081 Phase 3: evaluate BoundaryPolicy for mcp_tools_call when injected.
-                // Known-but-denied tools return -32004, not -32601, per the MCP contract.
-                // Shadow mode: log disagreement but fall through. LegacyPassthrough: no check.
-                // Capture the Allow row_id so it can be threaded into CallerContext via task-local.
-                let mut policy_allowed_row_id: Option<String> = None;
-                if let Some(policy) = &self.boundary_policy {
-                    let caller_class = auth::derive_caller_class_for_mcp(&principal);
-                    let started = std::time::Instant::now();
-                    let decision = policy.evaluate(
-                        caller_class.as_str(),
+                // P081 Phase 3 / AC25: matrix_row: p081.agent_operator.mcp_tools_call.command
+                let policy_allowed_row_id = match self
+                    .evaluate_boundary_policy(
+                        &id,
+                        principal,
                         "mcp_tools_call",
-                        Some(canonical_tool_name),
-                    );
-                    let elapsed = started.elapsed();
-                    db::metrics::record_p081_boundary_decision_latency(
-                        "mcp_tools_call",
-                        caller_class.as_str(),
-                        policy.mode().as_str(),
-                        elapsed,
-                    );
-                    match decision {
-                        auth::boundary::PolicyDecision::Deny {
-                            reason_code,
-                            row_id,
-                            ..
-                        } => {
-                            // P081 AC25: durable deny audit before returning denial.
-                            // Fail closed if the audit write cannot commit.
-                            // matrix_row: p081.agent_operator.mcp_tools_call.command
-                            if let Err(e) = write_mcp_deny_audit(
-                                &self.pool,
-                                self.boundary_policy.as_deref(),
-                                principal,
-                                "mcp_tools_call",
-                                &tool_name,
-                                &reason_code,
-                                row_id.as_deref(),
-                            )
-                            .await
-                            {
-                                tracing::error!(
-                                    error = %e,
-                                    "boundary deny audit write failed; failing closed (mcp_tools_call)"
-                                );
-                                return JsonRpcResponse::error(
-                                    id,
-                                    -32000,
-                                    "unauthorized".to_string(),
-                                );
-                            }
-                            return JsonRpcResponse::policy_denial(
-                                id,
-                                &reason_code,
-                                caller_class.as_str(),
-                                row_id.as_deref(),
-                                "p081-boundary-matrix-v1",
-                            );
-                        }
-                        auth::boundary::PolicyDecision::Shadow { matched_decision } => {
-                            if let auth::boundary::PolicyDecision::Deny {
-                                reason_code,
-                                row_id,
-                                ..
-                            } = *matched_decision
-                            {
-                                tracing::debug!(
-                                    caller_class = caller_class.as_str(),
-                                    transport = "mcp_tools_call",
-                                    tool = %tool_name,
-                                    reason_code = %reason_code,
-                                    row_id = ?row_id,
-                                    "BoundaryPolicy shadow: matrix would deny this mcp_tools_call"
-                                );
-                                if principal.class == auth::PrincipalClass::Operator {
-                                    db::metrics::record_p081_boundary_policy_enforcement_parity(
-                                        "allow", "deny",
-                                    );
-                                    db::metrics::record_p081_boundary_shadow_disagreement(
-                                        "mcp_tools_call",
-                                        row_id.as_deref(),
-                                        caller_class.as_str(),
-                                        canonical_tool_name,
-                                        "allow",
-                                        "deny",
-                                        Some(reason_code.as_str()),
-                                    );
-                                }
-                            }
-                        }
-                        auth::boundary::PolicyDecision::Allow { row_id } => {
-                            policy_allowed_row_id = row_id;
-                        }
-                        auth::boundary::PolicyDecision::LegacyPassthrough => {}
-                    }
-                }
+                        canonical_tool_name,
+                        &tool_name,
+                        true,
+                        BoundaryDenyKind::PolicyDenial,
+                    )
+                    .await
+                {
+                    Ok(row_id) => row_id,
+                    Err(resp) => return resp,
+                };
 
                 if !principal.tool_capabilities.contains(&tool_id) {
                     // Known tool, allowed by boundary policy, but caller lacks token capability.
@@ -1201,76 +1060,24 @@ impl McpServer {
             }
 
             "resources/list" => {
-                // P081: evaluate BoundaryPolicy before exposing resource listing.
-                // Observer compact reads are modeled as mcp_tools_call in the matrix;
-                // operator/automation discovery remains mcp_tools_list.
-                // matrix_row: p081.agent_operator.mcp_tools_list.discovery
+                // P081: matrix_row: p081.agent_operator.mcp_tools_list.discovery
                 // matrix_row: p081.observer.mcp_tools_call.compact_read
-                if let Some(policy) = &self.boundary_policy {
-                    let caller_class = auth::derive_caller_class_for_mcp(&principal);
-                    let policy_transport = resources_list_policy_transport(caller_class.as_str());
-                    match policy.evaluate(
-                        caller_class.as_str(),
+                let caller_class = auth::derive_caller_class_for_mcp(&principal);
+                let policy_transport = resources_list_policy_transport(caller_class.as_str());
+                if let Err(resp) = self
+                    .evaluate_boundary_policy(
+                        &id,
+                        principal,
                         policy_transport,
-                        Some("resources.list"),
-                    ) {
-                        auth::boundary::PolicyDecision::Deny {
-                            reason_code,
-                            row_id,
-                            ..
-                        } => {
-                            if let Err(e) = write_mcp_deny_audit(
-                                &self.pool,
-                                self.boundary_policy.as_deref(),
-                                principal,
-                                policy_transport,
-                                "resources/list",
-                                &reason_code,
-                                row_id.as_deref(),
-                            )
-                            .await
-                            {
-                                tracing::error!(
-                                    error = %e,
-                                    "boundary deny audit write failed; failing closed (resources/list)"
-                                );
-                                return JsonRpcResponse::error(
-                                    id,
-                                    -32000,
-                                    "unauthorized".to_string(),
-                                );
-                            }
-                            return JsonRpcResponse::policy_denial(
-                                id,
-                                &reason_code,
-                                caller_class.as_str(),
-                                row_id.as_deref(),
-                                "p081-boundary-matrix-v1",
-                            );
-                        }
-                        auth::boundary::PolicyDecision::Shadow { matched_decision } => {
-                            if let auth::boundary::PolicyDecision::Deny {
-                                reason_code,
-                                row_id,
-                                ..
-                            } = *matched_decision
-                            {
-                                tracing::debug!(
-                                    caller_class = caller_class.as_str(),
-                                    reason_code = %reason_code,
-                                    row_id = ?row_id,
-                                    "BoundaryPolicy shadow: matrix would deny resources/list"
-                                );
-                            }
-                        }
-                        auth::boundary::PolicyDecision::Allow { .. }
-                        | auth::boundary::PolicyDecision::LegacyPassthrough => {}
-                    }
+                        "resources.list",
+                        "resources/list",
+                        false,
+                        BoundaryDenyKind::PolicyDenial,
+                    )
+                    .await
+                {
+                    return resp;
                 }
-                // Expose domain resource URI templates.
-                // Primary scheme matches the proposal contract:
-                //   run://{id}  idea://{id}  artifact://{id}  report://{run_id}
-                // The chainworks:// family is also kept for backward compatibility.
                 let filtered: Vec<_> =
                     auth::filter_resources(principal, &auth::all_resource_templates())
                         .into_iter()
@@ -1281,68 +1088,20 @@ impl McpServer {
             }
 
             "resources/templates/list" => {
-                // P081: evaluate BoundaryPolicy for resource template discovery.
-                // Use concrete action so absent matrix rows fail closed (H-002 fix).
-                // matrix_row: p081.agent_operator.mcp_tools_list.discovery
-                if let Some(policy) = &self.boundary_policy {
-                    let caller_class = auth::derive_caller_class_for_mcp(&principal);
-                    match policy.evaluate(
-                        caller_class.as_str(),
+                // P081: matrix_row: p081.agent_operator.mcp_tools_list.discovery
+                if let Err(resp) = self
+                    .evaluate_boundary_policy(
+                        &id,
+                        principal,
                         "mcp_tools_list",
-                        Some("resources.templates.list"),
-                    ) {
-                        auth::boundary::PolicyDecision::Deny {
-                            reason_code,
-                            row_id,
-                            ..
-                        } => {
-                            if let Err(e) = write_mcp_deny_audit(
-                                &self.pool,
-                                self.boundary_policy.as_deref(),
-                                principal,
-                                "mcp_tools_list",
-                                "resources/templates/list",
-                                &reason_code,
-                                row_id.as_deref(),
-                            )
-                            .await
-                            {
-                                tracing::error!(
-                                    error = %e,
-                                    "boundary deny audit write failed; failing closed (resources/templates/list)"
-                                );
-                                return JsonRpcResponse::error(
-                                    id,
-                                    -32000,
-                                    "unauthorized".to_string(),
-                                );
-                            }
-                            return JsonRpcResponse::policy_denial(
-                                id,
-                                &reason_code,
-                                caller_class.as_str(),
-                                row_id.as_deref(),
-                                "p081-boundary-matrix-v1",
-                            );
-                        }
-                        auth::boundary::PolicyDecision::Shadow { matched_decision } => {
-                            if let auth::boundary::PolicyDecision::Deny {
-                                reason_code,
-                                row_id,
-                                ..
-                            } = *matched_decision
-                            {
-                                tracing::debug!(
-                                    caller_class = caller_class.as_str(),
-                                    reason_code = %reason_code,
-                                    row_id = ?row_id,
-                                    "BoundaryPolicy shadow: matrix would deny resources/templates/list"
-                                );
-                            }
-                        }
-                        auth::boundary::PolicyDecision::Allow { .. }
-                        | auth::boundary::PolicyDecision::LegacyPassthrough => {}
-                    }
+                        "resources.templates.list",
+                        "resources/templates/list",
+                        false,
+                        BoundaryDenyKind::PolicyDenial,
+                    )
+                    .await
+                {
+                    return resp;
                 }
                 let filtered: Vec<_> =
                     auth::filter_resources(principal, &auth::all_resource_templates())
@@ -1355,68 +1114,20 @@ impl McpServer {
             }
 
             "resources/read" => {
-                // P081: evaluate BoundaryPolicy before exposing resource data.
-                // Use concrete action "resources.read" so absent matrix rows fail closed (H-002 fix).
-                // matrix_row: p081.agent_operator.mcp_tools_call.command
-                if let Some(policy) = &self.boundary_policy {
-                    let caller_class = auth::derive_caller_class_for_mcp(&principal);
-                    match policy.evaluate(
-                        caller_class.as_str(),
+                // P081: matrix_row: p081.agent_operator.mcp_tools_call.command
+                if let Err(resp) = self
+                    .evaluate_boundary_policy(
+                        &id,
+                        principal,
                         "mcp_tools_call",
-                        Some("resources.read"),
-                    ) {
-                        auth::boundary::PolicyDecision::Deny {
-                            reason_code,
-                            row_id,
-                            ..
-                        } => {
-                            if let Err(e) = write_mcp_deny_audit(
-                                &self.pool,
-                                self.boundary_policy.as_deref(),
-                                principal,
-                                "mcp_tools_call",
-                                "resources/read",
-                                &reason_code,
-                                row_id.as_deref(),
-                            )
-                            .await
-                            {
-                                tracing::error!(
-                                    error = %e,
-                                    "boundary deny audit write failed; failing closed (resources/read)"
-                                );
-                                return JsonRpcResponse::error(
-                                    id,
-                                    -32000,
-                                    "unauthorized".to_string(),
-                                );
-                            }
-                            return JsonRpcResponse::policy_denial(
-                                id,
-                                &reason_code,
-                                caller_class.as_str(),
-                                row_id.as_deref(),
-                                "p081-boundary-matrix-v1",
-                            );
-                        }
-                        auth::boundary::PolicyDecision::Shadow { matched_decision } => {
-                            if let auth::boundary::PolicyDecision::Deny {
-                                reason_code,
-                                row_id,
-                                ..
-                            } = *matched_decision
-                            {
-                                tracing::debug!(
-                                    caller_class = caller_class.as_str(),
-                                    reason_code = %reason_code,
-                                    row_id = ?row_id,
-                                    "BoundaryPolicy shadow: matrix would deny resources/read"
-                                );
-                            }
-                        }
-                        auth::boundary::PolicyDecision::Allow { .. }
-                        | auth::boundary::PolicyDecision::LegacyPassthrough => {}
-                    }
+                        "resources.read",
+                        "resources/read",
+                        false,
+                        BoundaryDenyKind::PolicyDenial,
+                    )
+                    .await
+                {
+                    return resp;
                 }
                 let params = req.params.unwrap_or(serde_json::Value::Null);
                 let uri = match params["uri"].as_str() {
@@ -1691,18 +1402,9 @@ impl McpServer {
                 &self.pool, run_id_parsed, principal,
             ).await?;
             let stage_rows = projections::list_stages_projection(&self.pool, run_id).await?;
-            let artifact_rows_raw =
-                projections::list_artifacts_projection(&self.pool, run_id).await?;
-            let artifact_rows: Vec<serde_json::Value> = artifact_rows_raw
-                .iter()
-                .map(|row| {
-                    let mut v = serde_json::to_value(row).unwrap_or_default();
-                    if let serde_json::Value::Object(ref mut m) = v {
-                        m.remove("file_path");
-                    }
-                    v
-                })
-                .collect();
+            let artifact_rows = redact_artifact_projection_rows(
+                &projections::list_artifacts_projection(&self.pool, run_id).await?,
+            );
             let run_artifacts =
                 db::repos::artifacts::list_by_run(&self.pool, run_id_parsed).await?;
             let (mcp_rollout_readback, run_report_rollout_readback) =
@@ -1853,17 +1555,9 @@ impl McpServer {
             } else if let Some(rid) = run_id.strip_suffix("/artifacts") {
                 self.authorize_artifact_index(rid.parse()?, principal).await?;
                 let rows = projections::list_artifacts_projection(&self.pool, rid).await?;
-                let redacted: Vec<serde_json::Value> = rows
-                    .iter()
-                    .map(|row| {
-                        let mut v = serde_json::to_value(row).unwrap_or_default();
-                        if let serde_json::Value::Object(ref mut m) = v {
-                            m.remove("file_path");
-                        }
-                        v
-                    })
-                    .collect();
-                return Ok(serde_json::to_value(redacted)?);
+                return Ok(serde_json::to_value(redact_artifact_projection_rows(
+                    &rows,
+                ))?);
             } else if let Some(rid) = run_id.strip_suffix("/temp-artifact-inventory") {
                 return tools::temp_artifacts::inventory_preview_for_run_resource(rid, principal)
                     .await;
@@ -1957,7 +1651,6 @@ impl McpServer {
             );
             // SEC-001: escalation attribution columns are Operator-only; strip them from
             // agent_executions rows served to Agent and Observer principals.
-            let is_operator = matches!(principal.class, auth::PrincipalClass::Operator);
             const ESCALATION_EXECUTION_FIELDS: &[&str] = &[
                 "escalation_policy_id",
                 "escalation_policy_hash",
@@ -2135,23 +1828,9 @@ impl McpServer {
             tools::effects::execute(tool_name, params, pool, principal).await
         } else if tool_name == "runtime.health" {
             tools::runtime::execute(params, pool, self.boundary_policy.as_deref()).await
-        } else if tool_name.starts_with("runtime.") {
-            tools::runtime::execute_with_name(
-                tool_name,
-                params,
-                pool,
-                self.boundary_policy.as_deref(),
-            )
-            .await
-        } else if tool_name == "boundary.runtime.get" {
-            tools::runtime::execute_with_name(
-                tool_name,
-                params,
-                pool,
-                self.boundary_policy.as_deref(),
-            )
-            .await
-        } else if tool_name == "operator.alerts.list" {
+        } else if tool_name.starts_with("runtime.")
+            || matches!(tool_name, "boundary.runtime.get" | "operator.alerts.list")
+        {
             tools::runtime::execute_with_name(
                 tool_name,
                 params,
@@ -2803,6 +2482,25 @@ enum IdempotencyOutcome {
     Denied(JsonRpcResponse),
 }
 
+fn idemp_denied(
+    id: Option<serde_json::Value>,
+    rpc_code: i32,
+    message: &str,
+    code: &str,
+    tool_name: &str,
+    request_id: Option<String>,
+) -> IdempotencyOutcome {
+    let mut data = serde_json::json!({ "code": code, "tool_name": tool_name });
+    if let Some(rid) = request_id {
+        data["request_id"] = serde_json::json!(rid);
+    }
+    IdempotencyOutcome::Denied(JsonRpcResponse::error_with_data(id, rpc_code, message, data))
+}
+
+fn idemp_commit_err(id: Option<serde_json::Value>, message: &str, code: &str, rid: Option<String>) -> JsonRpcResponse {
+    JsonRpcResponse::error_with_data(id, -32603, message, serde_json::json!({ "code": code, "request_id": rid }))
+}
+
 fn committed_unack_payload(journal: &str) -> serde_json::Value {
     serde_json::json!({
         "_idempotency":"committed_unack_recovery",
@@ -2854,32 +2552,22 @@ async fn mcp_idempotency_committed_unack_recovery(
                 }),
             ))
         }
-        Ok(None) => IdempotencyOutcome::Denied(JsonRpcResponse::error_with_data(
-            id,
-            -32603,
-            "prior request committed but result is unavailable; check system state",
-            serde_json::json!({
-                "code": "IDEMPOTENCY_COMMITTED_UNACK",
-                "tool_name": canonical_tool_name,
-                "request_id": rid,
-            }),
-        )),
-        Err(e) => {
-            tracing::warn!(
-                error = %e,
-                tool = %canonical_tool_name,
-                "committed-unack journal lookup failed; returning COMMITTED_UNACK"
-            );
-            IdempotencyOutcome::Denied(JsonRpcResponse::error_with_data(
+        other => {
+            if let Err(e) = other {
+                tracing::warn!(
+                    error = %e,
+                    tool = %canonical_tool_name,
+                    "committed-unack journal lookup failed; returning COMMITTED_UNACK"
+                );
+            }
+            idemp_denied(
                 id,
                 -32603,
                 "prior request committed but result is unavailable; check system state",
-                serde_json::json!({
-                    "code": "IDEMPOTENCY_COMMITTED_UNACK",
-                    "tool_name": canonical_tool_name,
-                    "request_id": rid,
-                }),
-            ))
+                "IDEMPOTENCY_COMMITTED_UNACK",
+                canonical_tool_name,
+                rid,
+            )
         }
     }
 }
@@ -2900,32 +2588,13 @@ async fn mcp_idempotency_precheck(
     principal: &auth::Principal,
     boundary_row_id: Option<&str>,
 ) -> IdempotencyOutcome {
-    let key_opt = extract_idempotency_key(tool_params);
-    let key_str = match key_opt {
-        None => {
-            return IdempotencyOutcome::Denied(JsonRpcResponse::error_with_data(
-                id,
-                -32602,
-                "idempotency_key required for state-changing tools",
-                serde_json::json!({
-                    "code": "IDEMPOTENCY_KEY_REQUIRED",
-                    "tool_name": canonical_tool_name,
-                }),
-            ));
-        }
+    let key_str = match extract_idempotency_key(tool_params) {
+        None => return idemp_denied(id, -32602, "idempotency_key required for state-changing tools", "IDEMPOTENCY_KEY_REQUIRED", canonical_tool_name, None),
         Some(k) => k,
     };
 
     if !is_valid_uuid_key(&key_str) {
-        return IdempotencyOutcome::Denied(JsonRpcResponse::error_with_data(
-            id,
-            -32602,
-            "idempotency_key must be a valid UUID",
-            serde_json::json!({
-                "code": "IDEMPOTENCY_KEY_INVALID",
-                "tool_name": canonical_tool_name,
-            }),
-        ));
+        return idemp_denied(id, -32602, "idempotency_key must be a valid UUID", "IDEMPOTENCY_KEY_INVALID", canonical_tool_name, None);
     }
 
     let caller_class = auth::derive_caller_class_for_mcp(principal);
@@ -2960,16 +2629,7 @@ async fn mcp_idempotency_precheck(
                 let age_ms = chrono::Utc::now().timestamp_millis() - record.committed_at_ms;
                 let rid = crate::request_context::current_request_id();
                 if age_ms < 30_000 {
-                    IdempotencyOutcome::Denied(JsonRpcResponse::error_with_data(
-                        id,
-                        -32603,
-                        "idempotency key has an in-flight request; retry after completion",
-                        serde_json::json!({
-                            "code": "IDEMPOTENCY_IN_FLIGHT",
-                            "tool_name": canonical_tool_name,
-                            "request_id": rid,
-                        }),
-                    ))
+                    idemp_denied(id, -32603, "idempotency key has an in-flight request; retry after completion", "IDEMPOTENCY_IN_FLIGHT", canonical_tool_name, rid)
                 } else {
                     mcp_idempotency_committed_unack_recovery(
                         pool,
@@ -3046,15 +2706,7 @@ async fn mcp_idempotency_precheck(
                 tool = %canonical_tool_name,
                 "idempotency lookup failed; failing closed before command dispatch"
             );
-            IdempotencyOutcome::Denied(JsonRpcResponse::error_with_data(
-                id,
-                -32603,
-                "idempotency storage unavailable",
-                serde_json::json!({
-                    "code": "SQLITE_CONTENTION_RETRY_EXHAUSTED",
-                    "request_id": rid,
-                }),
-            ))
+            IdempotencyOutcome::Denied(idemp_commit_err(id, "idempotency storage unavailable", "SQLITE_CONTENTION_RETRY_EXHAUSTED", rid))
         }
     }
 }
@@ -3079,14 +2731,11 @@ async fn mcp_idempotency_commit(
             tool = %canonical_tool_name,
             "state-changing MCP command returned success without journal_id; refusing to mark idempotency committed"
         );
-        return Some(JsonRpcResponse::error_with_data(
+        return Some(idemp_commit_err(
             id,
-            -32603,
             "state-changing MCP command result did not include journal linkage",
-            serde_json::json!({
-                "code": "IDEMPOTENCY_JOURNAL_LINK_MISSING",
-                "request_id": rid,
-            }),
+            "IDEMPOTENCY_JOURNAL_LINK_MISSING",
+            rid,
         ));
     };
     match db::repos::mcp_command_idempotency::update_result(
@@ -3119,14 +2768,11 @@ async fn mcp_idempotency_commit(
                 "idempotency update_result returned Ok(false): pending record absent after commit; \
                  failing closed to protect committed-unack contract"
             );
-            Some(JsonRpcResponse::error_with_data(
+            Some(idemp_commit_err(
                 id,
-                -32603,
                 "idempotency replay record missing after commit; check system state before retry",
-                serde_json::json!({
-                    "code": "IDEMPOTENCY_COMMITTED_UNACK",
-                    "request_id": rid,
-                }),
+                "IDEMPOTENCY_COMMITTED_UNACK",
+                rid,
             ))
         }
         Err(e) => {
@@ -3137,14 +2783,11 @@ async fn mcp_idempotency_commit(
                 tool = %canonical_tool_name,
                 "idempotency update_result failed after successful dispatch (committed-unack state)"
             );
-            Some(JsonRpcResponse::error_with_data(
+            Some(idemp_commit_err(
                 id,
-                -32603,
                 "idempotency result could not be stored; command committed — check system state before retry",
-                serde_json::json!({
-                    "code": "IDEMPOTENCY_COMMITTED_UNACK",
-                    "request_id": rid,
-                }),
+                "IDEMPOTENCY_COMMITTED_UNACK",
+                rid,
             ))
         }
     }
@@ -3244,37 +2887,114 @@ fn resources_list_policy_transport(caller_class: &str) -> &'static str {
     }
 }
 
-fn resource_template_uri(id: ResourceTemplateId) -> &'static str {
-    match id {
-        ResourceTemplateId::ChainworksWorkflowOutput => tools::workflow_outputs::RESOURCE,
-        ResourceTemplateId::RunEntity => "run://{run_id}",
-        ResourceTemplateId::IdeaEntity => "idea://{idea_id}",
-        ResourceTemplateId::ArtifactEntity => "artifact://{artifact_id}",
-        ResourceTemplateId::ReportEntity => "report://{run_id}",
-        ResourceTemplateId::StewardAnalysisEntity => "steward-analysis://{analysis_id}",
-        ResourceTemplateId::ChainworksRuns => "chainworks://runs",
-        ResourceTemplateId::ChainworksIdeas => "chainworks://ideas",
-        ResourceTemplateId::ChainworksApprovalsInbox => "chainworks://approvals/inbox",
-        ResourceTemplateId::ChainworksRunStages => "chainworks://runs/{run_id}/stages",
-        ResourceTemplateId::ChainworksRunArtifacts => "chainworks://runs/{run_id}/artifacts",
-        ResourceTemplateId::ChainworksRunTempArtifactInventory => {
-            "chainworks://runs/{run_id}/temp-artifact-inventory"
-        }
+enum BoundaryDenyKind {
+    AuthFailure,
+    EmptyTools,
+    PolicyDenial,
+}
+
+fn p080_parser_error_response(
+    code: &str,
+    message: &str,
+    detail: serde_json::Value,
+) -> JsonRpcResponse {
+    JsonRpcResponse {
+        jsonrpc: "2.0".to_string(),
+        id: None,
+        result: Some(serde_json::json!({
+            "schema_version": "p080_error_response_v1",
+            "code": code,
+            "message": message,
+            "retry_after": null,
+            "readback": null,
+            "detail": detail
+        })),
+        error: None,
     }
 }
 
+fn redact_artifact_projection_rows<T: serde::Serialize>(rows: &[T]) -> Vec<serde_json::Value> {
+    rows.iter()
+        .map(|row| {
+            let mut v = serde_json::to_value(row).unwrap_or_default();
+            if let serde_json::Value::Object(ref mut m) = v {
+                m.remove("file_path");
+            }
+            v
+        })
+        .collect()
+}
+
+fn resource_template_meta(id: ResourceTemplateId) -> (&'static str, &'static str, &'static str) {
+    match id {
+        ResourceTemplateId::ChainworksWorkflowOutput => (
+            tools::workflow_outputs::RESOURCE,
+            "Versioned workflow output",
+            "Accepted UTF-8 result and SHA-256 at a run snapshot. Use a generation number or latest.",
+        ),
+        ResourceTemplateId::RunEntity => (
+            "run://{run_id}",
+            "Run",
+            "Full canonical state for a single workflow run",
+        ),
+        ResourceTemplateId::IdeaEntity => (
+            "idea://{idea_id}",
+            "Idea",
+            "A single idea and its metadata",
+        ),
+        ResourceTemplateId::ArtifactEntity => (
+            "artifact://{artifact_id}",
+            "Artifact",
+            "A single artifact produced by an agent stage",
+        ),
+        ResourceTemplateId::ReportEntity => (
+            "report://{run_id}",
+            "Run Report",
+            "Execution report for a run: completed stages, artifacts, and decoded validation-failure payloads",
+        ),
+        ResourceTemplateId::StewardAnalysisEntity => (
+            "steward-analysis://{analysis_id}",
+            "Steward Analysis",
+            "Persisted Steward analysis, run links, and recommendations",
+        ),
+        ResourceTemplateId::ChainworksRuns => (
+            "chainworks://runs",
+            "Active Runs",
+            "All workflow runs tracked by the daemon (projection-backed)",
+        ),
+        ResourceTemplateId::ChainworksIdeas => ("chainworks://ideas", "Ideas", "Idea backlog items"),
+        ResourceTemplateId::ChainworksApprovalsInbox => (
+            "chainworks://approvals/inbox",
+            "Approval Inbox",
+            "Pending stage approvals from the approval_inbox projection",
+        ),
+        ResourceTemplateId::ChainworksRunStages => (
+            "chainworks://runs/{run_id}/stages",
+            "Stage Executions",
+            "Stage list for a run (stage_summaries projection)",
+        ),
+        ResourceTemplateId::ChainworksRunArtifacts => (
+            "chainworks://runs/{run_id}/artifacts",
+            "Artifacts",
+            "Artifact list for a run (artifact_index projection)",
+        ),
+        ResourceTemplateId::ChainworksRunTempArtifactInventory => (
+            "chainworks://runs/{run_id}/temp-artifact-inventory",
+            "Temporary Artifact Inventory",
+            "Read-only advisory managed temporary artifact inventory for a run",
+        ),
+    }
+}
+
+fn resource_template_uri(id: ResourceTemplateId) -> &'static str {
+    resource_template_meta(id).0
+}
+
 fn uri_matches_template(uri: &str, template: &str) -> bool {
-    if let Some(prefix) = template.strip_suffix("{run_id}") {
-        return uri.starts_with(prefix) && uri.len() > prefix.len();
-    }
-    if let Some(prefix) = template.strip_suffix("{idea_id}") {
-        return uri.starts_with(prefix) && uri.len() > prefix.len();
-    }
-    if let Some(prefix) = template.strip_suffix("{artifact_id}") {
-        return uri.starts_with(prefix) && uri.len() > prefix.len();
-    }
-    if let Some(prefix) = template.strip_suffix("{analysis_id}") {
-        return uri.starts_with(prefix) && uri.len() > prefix.len();
+    for placeholder in ["{run_id}", "{idea_id}", "{artifact_id}", "{analysis_id}"] {
+        if let Some(prefix) = template.strip_suffix(placeholder) {
+            return uri.starts_with(prefix) && uri.len() > prefix.len();
+        }
     }
     if template.ends_with("://") {
         return uri.starts_with(template);
@@ -3284,89 +3004,21 @@ fn uri_matches_template(uri: &str, template: &str) -> bool {
     }
     let t_parts: Vec<&str> = template.split('/').collect();
     let u_parts: Vec<&str> = uri.split('/').collect();
-    if t_parts.len() != u_parts.len() {
-        return false;
-    }
-    t_parts
-        .iter()
-        .zip(u_parts.iter())
-        .all(|(t, u)| t.starts_with('{') && t.ends_with('}') || t == u)
+    t_parts.len() == u_parts.len()
+        && t_parts
+            .iter()
+            .zip(u_parts.iter())
+            .all(|(t, u)| (t.starts_with('{') && t.ends_with('}')) || t == u)
 }
 
 fn resource_template_value(id: ResourceTemplateId) -> serde_json::Value {
-    match id {
-        ResourceTemplateId::ChainworksWorkflowOutput => serde_json::json!({
-            "uri": tools::workflow_outputs::RESOURCE, "name": "Versioned workflow output",
-            "description": "Accepted UTF-8 result and SHA-256 at a run snapshot. Use a generation number or latest.",
-            "mimeType": "application/json"
-        }),
-        ResourceTemplateId::RunEntity => serde_json::json!({
-            "uri": "run://{run_id}",
-            "name": "Run",
-            "description": "Full canonical state for a single workflow run",
-            "mimeType": "application/json"
-        }),
-        ResourceTemplateId::IdeaEntity => serde_json::json!({
-            "uri": "idea://{idea_id}",
-            "name": "Idea",
-            "description": "A single idea and its metadata",
-            "mimeType": "application/json"
-        }),
-        ResourceTemplateId::ArtifactEntity => serde_json::json!({
-            "uri": "artifact://{artifact_id}",
-            "name": "Artifact",
-            "description": "A single artifact produced by an agent stage",
-            "mimeType": "application/json"
-        }),
-        ResourceTemplateId::ReportEntity => serde_json::json!({
-            "uri": "report://{run_id}",
-            "name": "Run Report",
-            "description": "Execution report for a run: completed stages, artifacts, and decoded validation-failure payloads",
-            "mimeType": "application/json"
-        }),
-        ResourceTemplateId::StewardAnalysisEntity => serde_json::json!({
-            "uri": "steward-analysis://{analysis_id}",
-            "name": "Steward Analysis",
-            "description": "Persisted Steward analysis, run links, and recommendations",
-            "mimeType": "application/json"
-        }),
-        ResourceTemplateId::ChainworksRuns => serde_json::json!({
-            "uri": "chainworks://runs",
-            "name": "Active Runs",
-            "description": "All workflow runs tracked by the daemon (projection-backed)",
-            "mimeType": "application/json"
-        }),
-        ResourceTemplateId::ChainworksIdeas => serde_json::json!({
-            "uri": "chainworks://ideas",
-            "name": "Ideas",
-            "description": "Idea backlog items",
-            "mimeType": "application/json"
-        }),
-        ResourceTemplateId::ChainworksApprovalsInbox => serde_json::json!({
-            "uri": "chainworks://approvals/inbox",
-            "name": "Approval Inbox",
-            "description": "Pending stage approvals from the approval_inbox projection",
-            "mimeType": "application/json"
-        }),
-        ResourceTemplateId::ChainworksRunStages => serde_json::json!({
-            "uri": "chainworks://runs/{run_id}/stages",
-            "name": "Stage Executions",
-            "description": "Stage list for a run (stage_summaries projection)",
-            "mimeType": "application/json"
-        }),
-        ResourceTemplateId::ChainworksRunArtifacts => serde_json::json!({
-            "uri": "chainworks://runs/{run_id}/artifacts",
-            "name": "Artifacts",
-            "description": "Artifact list for a run (artifact_index projection)",
-            "mimeType": "application/json"
-        }),
-        ResourceTemplateId::ChainworksRunTempArtifactInventory => serde_json::json!({
-            "uri": "chainworks://runs/{run_id}/temp-artifact-inventory",
-            "name": "Temporary Artifact Inventory",
-            "description": "Read-only advisory managed temporary artifact inventory for a run",
-            "mimeType": "application/json"
-        }),
-    }
+    let (uri, name, description) = resource_template_meta(id);
+    serde_json::json!({
+        "uri": uri,
+        "name": name,
+        "description": description,
+        "mimeType": "application/json"
+    })
 }
 
 fn resource_template_definition_value(id: ResourceTemplateId) -> serde_json::Value {
@@ -3500,13 +3152,9 @@ mod p029_capability_tests {
         auth::match_resource_uri(principal, uri, resource_template_id_for_uri).is_some()
     }
 
-    // ── tools/list filtering ─────────────────────────────────────────
-
     #[test]
     fn test_mcp_tools_list_filtered_for_operator() {
-        let op = Principal::new("op", PrincipalClass::Operator);
-        let names = tools_list_names_for(&op);
-        // Operators see every registered tool (command + read + steward trio).
+        let names = tools_list_names_for(&Principal::new("op", PrincipalClass::Operator));
         for expected in [
             "ideas.create",
             "ideas.list",
@@ -3530,7 +3178,7 @@ mod p029_capability_tests {
             let expected = expected.replace('.', "_");
             assert!(
                 names.contains(&expected),
-                "operator tools/list must expose {expected}, got {names:?}"
+                "operator missing {expected}, got {names:?}"
             );
         }
     }
@@ -3547,251 +3195,172 @@ mod p029_capability_tests {
         ] {
             assert!(
                 tools::canonical_tool_name(name).starts_with("p080."),
-                "P080 tool alias must remain visible to rollout fail-closed filtering: {name}"
+                "alias={name}"
             );
+        }
+    }
+
+    fn assert_name_partition(class: PrincipalClass, allowed: &[&str], forbidden: &[&str]) {
+        let names = tools_list_names_for(&Principal::new("p", class.clone()));
+        for expected in allowed {
+            assert!(names.contains(&expected.replace('.', "_")), "{class:?} missing {expected}");
+        }
+        for denied in forbidden {
+            assert!(!names.contains(&denied.replace('.', "_")), "{class:?} must not see {denied}");
+        }
+    }
+
+    fn assert_uri_partition(class: PrincipalClass, allowed: &[&str], forbidden: &[&str]) {
+        let uris = resource_list_uris_for(&Principal::new("p", class.clone()));
+        for uri in allowed {
+            assert!(uris.contains(*uri), "{class:?} missing {uri}");
+        }
+        for uri in forbidden {
+            assert!(!uris.contains(*uri), "{class:?} must not see {uri}");
+        }
+    }
+
+    fn assert_call_access(class: PrincipalClass, allowed: &[&str], denied: &[&str]) {
+        let principal = Principal::new("p", class.clone());
+        for tool in allowed {
+            assert!(tools_call_allowed(&principal, tool), "{class:?} denied {tool}");
+        }
+        for tool in denied {
+            assert!(!tools_call_allowed(&principal, tool), "{class:?} allowed {tool}");
         }
     }
 
     #[test]
     fn test_mcp_tools_list_filtered_for_agent() {
-        let ag = Principal::new("ag", PrincipalClass::Agent);
-        let names = tools_list_names_for(&ag);
-        // SEC-001: Agents can create ideas, list and get runs, but cannot start runs
-        // (runs.start supplies filesystem paths to the daemon — Operator-only).
-        // Agents also cannot approve, cancel, retry, or enter the steward surface.
-        for expected in ["ideas.create", "ideas.list", "runs.list", "runs.get"] {
-            let expected = expected.replace('.', "_");
-            assert!(names.contains(&expected), "agent missing {expected}");
-        }
-        for forbidden in [
-            "runs.start", // SEC-001: Operator-only (supplies daemon-side filesystem paths)
-            "runs.main_sync.request",
-            "runs.main_sync.retry",
-            "runs.main_sync.set_override",
-            "runs.main_sync.repair_state",
-            "runs.main_sync.record_recovery_decision",
-            "runs.knowledge_capsule.ignore",
-            "approvals.list",
-            "approvals.resolve",
-            "stages.retry",
-            "stages.consume_provider_quota_hold",
-            "legacy_discovery_override_create",
-            "runs.cancel",
-            "runs.resume_escalation_deadline",
-            "runs.resume_escalation_chain",
-            "steward.run_analysis",
-            "steward.list_analyses",
-            "steward.get_analysis",
-            "reports.get", // SEC-HIGH-001: exposes file_path, evidence, rollout readback — Operator-only
-        ] {
-            let forbidden = forbidden.replace('.', "_");
-            assert!(
-                !names.contains(&forbidden),
-                "agent must not see {forbidden}"
-            );
-        }
+        assert_name_partition(
+            PrincipalClass::Agent,
+            &["ideas.create", "ideas.list", "runs.list", "runs.get"],
+            &[
+                "runs.start", "runs.main_sync.request", "runs.main_sync.retry",
+                "runs.main_sync.set_override", "runs.main_sync.repair_state",
+                "runs.main_sync.record_recovery_decision", "runs.knowledge_capsule.ignore",
+                "approvals.list", "approvals.resolve", "stages.retry",
+                "stages.consume_provider_quota_hold", "legacy_discovery_override_create",
+                "runs.cancel", "runs.resume_escalation_deadline", "runs.resume_escalation_chain",
+                "steward.run_analysis", "steward.list_analyses", "steward.get_analysis", "reports.get",
+            ],
+        );
     }
 
     #[test]
     fn test_mcp_tools_list_filtered_for_observer() {
-        let ob = Principal::new("ob", PrincipalClass::Observer);
-        let names = tools_list_names_for(&ob);
-        // Observer is read-only: sees list/get surfaces + approvals.list +
-        // steward readers. Must not see any command tool.
-        for expected in [
-            "ideas.list",
-            "runs.list",
-            "runs.get",
-            "approvals.list",
-            "steward.list_analyses",
-            "steward.get_analysis",
-        ] {
-            let expected = expected.replace('.', "_");
-            assert!(names.contains(&expected), "observer missing {expected}");
-        }
-        for forbidden in [
-            "ideas.create",
-            "runs.start",
-            "runs.cancel",
-            "runs.resume_escalation_deadline",
-            "runs.resume_escalation_chain",
-            "approvals.resolve",
-            "stages.retry",
-            "stages.consume_provider_quota_hold",
-            "legacy_discovery_override_create",
-            "steward.run_analysis",
-            "reports.get", // SEC-HIGH-001: exposes file_path, evidence, rollout readback — Operator-only
-        ] {
-            let forbidden = forbidden.replace('.', "_");
-            assert!(
-                !names.contains(&forbidden),
-                "observer must not see {forbidden}"
-            );
-        }
+        assert_name_partition(
+            PrincipalClass::Observer,
+            &[
+                "ideas.list", "runs.list", "runs.get", "approvals.list",
+                "steward.list_analyses", "steward.get_analysis",
+            ],
+            &[
+                "ideas.create", "runs.start", "runs.cancel",
+                "runs.resume_escalation_deadline", "runs.resume_escalation_chain",
+                "approvals.resolve", "stages.retry", "stages.consume_provider_quota_hold",
+                "legacy_discovery_override_create", "steward.run_analysis", "reports.get",
+            ],
+        );
     }
-
-    // ── tools/call denial ────────────────────────────────────────────
 
     #[test]
     fn test_mcp_tools_call_denied_returns_method_not_found() {
-        // An observer invoking a command tool must fail the capability check
-        // that `server.rs` turns into -32601 Method not found.
-        let ob = Principal::new("ob", PrincipalClass::Observer);
-        assert!(!tools_call_allowed(&ob, "runs.start"));
-        assert!(!tools_call_allowed(&ob, "approvals.resolve"));
-        assert!(!tools_call_allowed(&ob, "runs.cancel"));
-        assert!(!tools_call_allowed(&ob, "runs.resume_escalation_deadline"));
-        assert!(!tools_call_allowed(&ob, "runs.resume_escalation_chain"));
-        assert!(!tools_call_allowed(&ob, "legacy_discovery_override_create"));
-
-        // Unknown tool name also denied (capability_id_for returns None).
-        let op = Principal::new("op", PrincipalClass::Operator);
-        assert!(!tools_call_allowed(&op, "runs.main_sync.request"));
-        assert!(!tools_call_allowed(&op, "runs.knowledge_capsule.ignore"));
-        assert!(!tools_call_allowed(&op, "does.not.exist"));
+        assert_call_access(
+            PrincipalClass::Observer,
+            &[],
+            &[
+                "runs.start", "approvals.resolve", "runs.cancel",
+                "runs.resume_escalation_deadline", "runs.resume_escalation_chain",
+                "legacy_discovery_override_create",
+            ],
+        );
+        assert_call_access(
+            PrincipalClass::Operator,
+            &[],
+            &["runs.main_sync.request", "runs.knowledge_capsule.ignore", "does.not.exist"],
+        );
     }
-
-    // ── resources/list filtering ─────────────────────────────────────
 
     #[test]
     fn test_mcp_resources_list_is_capability_filtered() {
-        let ag = Principal::new("ag", PrincipalClass::Agent);
-        let uris = resource_list_uris_for(&ag);
-        // Agent must NOT see steward-analysis template, approvals inbox,
-        // chainworks run stages/artifacts, or artifact:// / report:// (HIGH-001).
-        for forbidden in [
-            "steward-analysis://{analysis_id}",
-            "chainworks://approvals/inbox",
-            "chainworks://runs/{run_id}/stages",
-            "chainworks://runs/{run_id}/artifacts",
-            "chainworks://runs/{run_id}/temp-artifact-inventory",
-            "artifact://{artifact_id}",
-            "report://{run_id}",
-        ] {
-            assert!(!uris.contains(forbidden), "agent must not see {forbidden}");
-        }
-
-        // Observer sees the approvals inbox and the steward template but NOT
-        // artifact:// or report:// (HIGH-001).
-        let ob = Principal::new("ob", PrincipalClass::Observer);
-        let ob_uris = resource_list_uris_for(&ob);
-        assert!(ob_uris.contains("steward-analysis://{analysis_id}"));
-        assert!(ob_uris.contains("chainworks://approvals/inbox"));
-        assert!(
-            !ob_uris.contains("artifact://{artifact_id}"),
-            "observer must not see artifact://"
+        assert_uri_partition(
+            PrincipalClass::Agent,
+            &[],
+            &[
+                "steward-analysis://{analysis_id}", "chainworks://approvals/inbox",
+                "chainworks://runs/{run_id}/stages", "chainworks://runs/{run_id}/artifacts",
+                "chainworks://runs/{run_id}/temp-artifact-inventory", "artifact://{artifact_id}",
+                "report://{run_id}",
+            ],
         );
-        assert!(
-            !ob_uris.contains("report://{run_id}"),
-            "observer must not see report://"
-        );
-        assert!(
-            !ob_uris.contains("chainworks://runs/{run_id}/temp-artifact-inventory"),
-            "observer must not see temp artifact inventory resource"
+        assert_uri_partition(
+            PrincipalClass::Observer,
+            &["steward-analysis://{analysis_id}", "chainworks://approvals/inbox"],
+            &[
+                "artifact://{artifact_id}", "report://{run_id}",
+                "chainworks://runs/{run_id}/temp-artifact-inventory",
+            ],
         );
     }
-
-    // ── resources/read denial ────────────────────────────────────────
 
     #[test]
     fn test_mcp_resources_read_denied_returns_not_found() {
-        // Agent reading a steward-analysis URI: denial path produces
-        // -32002 Resource not found in server.rs.
         let ag = Principal::new("ag", PrincipalClass::Agent);
-        assert!(!resources_read_allowed(&ag, "steward-analysis://abc-123"));
-
-        // Agent can read run:// and idea://.
-        assert!(resources_read_allowed(&ag, "run://r-1"));
-        assert!(resources_read_allowed(&ag, "idea://i-1"));
-
-        // HIGH-001: artifact:// and report:// are Operator-only; Agent must be denied.
-        assert!(!resources_read_allowed(&ag, "artifact://a-1"));
-        assert!(!resources_read_allowed(&ag, "report://r-1"));
-
-        // Observer also denied artifact:// and report://.
+        for uri in ["run://r-1", "idea://i-1"] { assert!(resources_read_allowed(&ag, uri)); }
+        for uri in ["steward-analysis://abc-123", "artifact://a-1", "report://r-1", "bogus://1"] {
+            assert!(!resources_read_allowed(&ag, uri));
+        }
         let ob = Principal::new("ob", PrincipalClass::Observer);
-        assert!(!resources_read_allowed(&ob, "artifact://a-1"));
-        assert!(!resources_read_allowed(&ob, "report://r-1"));
-
-        // Unknown URI scheme also denied.
-        assert!(!resources_read_allowed(&ag, "bogus://1"));
-
-        // Operator can read steward-analysis, artifact://, and report://.
+        for uri in ["artifact://a-1", "report://r-1"] { assert!(!resources_read_allowed(&ob, uri)); }
         let op = Principal::new("op", PrincipalClass::Operator);
-        assert!(resources_read_allowed(&op, "steward-analysis://abc-123"));
-        assert!(resources_read_allowed(&op, "artifact://a-1"));
-        assert!(resources_read_allowed(&op, "report://r-1"));
+        for uri in ["steward-analysis://abc-123", "artifact://a-1", "report://r-1"] {
+            assert!(resources_read_allowed(&op, uri));
+        }
     }
 
-    // ── Steward-specific capability tests ────────────────────────────
+    const STEWARD_TOOLS: &[&str] = &["steward.run_analysis", "steward.list_analyses", "steward.get_analysis"];
 
     #[test]
     fn test_mcp_tools_list_includes_steward_trio_for_operator() {
-        let op = Principal::new("op", PrincipalClass::Operator);
-        let names = tools_list_names_for(&op);
-        assert!(names.contains("steward_run_analysis"));
-        assert!(names.contains("steward_list_analyses"));
-        assert!(names.contains("steward_get_analysis"));
+        assert_name_partition(PrincipalClass::Operator, STEWARD_TOOLS, &[]);
     }
 
     #[test]
     fn test_mcp_tools_list_includes_steward_readers_for_observer() {
-        let ob = Principal::new("ob", PrincipalClass::Observer);
-        let names = tools_list_names_for(&ob);
-        assert!(
-            !names.contains("steward_run_analysis"),
-            "observer must NOT see steward.run_analysis"
-        );
-        assert!(names.contains("steward_list_analyses"));
-        assert!(names.contains("steward_get_analysis"));
+        assert_name_partition(PrincipalClass::Observer, &STEWARD_TOOLS[1..], &STEWARD_TOOLS[..1]);
     }
 
     #[test]
     fn test_mcp_tools_list_excludes_steward_entirely_for_agent() {
-        let ag = Principal::new("ag", PrincipalClass::Agent);
-        let names = tools_list_names_for(&ag);
-        assert!(!names.contains("steward_run_analysis"));
-        assert!(!names.contains("steward_list_analyses"));
-        assert!(!names.contains("steward_get_analysis"));
+        assert_name_partition(PrincipalClass::Agent, &[], STEWARD_TOOLS);
     }
 
     #[test]
     fn test_mcp_tools_call_steward_run_analysis_denied_for_observer_returns_method_not_found() {
-        let ob = Principal::new("ob", PrincipalClass::Observer);
-        assert!(!tools_call_allowed(&ob, "steward.run_analysis"));
-        // But the read-only steward tools ARE allowed.
-        assert!(tools_call_allowed(&ob, "steward.list_analyses"));
-        assert!(tools_call_allowed(&ob, "steward.get_analysis"));
+        assert_call_access(PrincipalClass::Observer, &STEWARD_TOOLS[1..], &STEWARD_TOOLS[..1]);
     }
 
     #[test]
     fn test_mcp_tools_call_steward_run_analysis_denied_for_agent_returns_method_not_found() {
-        let ag = Principal::new("ag", PrincipalClass::Agent);
-        assert!(!tools_call_allowed(&ag, "steward.run_analysis"));
-        assert!(!tools_call_allowed(&ag, "steward.list_analyses"));
-        assert!(!tools_call_allowed(&ag, "steward.get_analysis"));
+        assert_call_access(PrincipalClass::Agent, &[], STEWARD_TOOLS);
     }
 
     #[test]
     fn test_mcp_resources_list_includes_steward_analysis_template_for_operator_and_observer() {
-        let op = Principal::new("op", PrincipalClass::Operator);
-        let ob = Principal::new("ob", PrincipalClass::Observer);
-        assert!(resource_list_uris_for(&op).contains("steward-analysis://{analysis_id}"));
-        assert!(resource_list_uris_for(&ob).contains("steward-analysis://{analysis_id}"));
+        for class in [PrincipalClass::Operator, PrincipalClass::Observer] {
+            assert_uri_partition(class, &["steward-analysis://{analysis_id}"], &[]);
+        }
     }
 
     #[test]
     fn test_mcp_resources_list_excludes_steward_analysis_template_for_agent() {
-        let ag = Principal::new("ag", PrincipalClass::Agent);
-        assert!(!resource_list_uris_for(&ag).contains("steward-analysis://{analysis_id}"));
+        assert_uri_partition(PrincipalClass::Agent, &[], &["steward-analysis://{analysis_id}"]);
     }
 
     #[test]
     fn test_mcp_resources_read_steward_analysis_denied_for_agent_returns_not_found() {
-        let ag = Principal::new("ag", PrincipalClass::Agent);
-        // Agent can never open a steward-analysis:// URI — matches the -32002
-        // path in server.rs.
-        assert!(!resources_read_allowed(&ag, "steward-analysis://xyz-789"));
+        assert!(!resources_read_allowed(&Principal::new("ag", PrincipalClass::Agent), "steward-analysis://xyz-789"));
     }
 }
 
@@ -3819,9 +3388,9 @@ mod tests {
         artifacts, audit_log, command_journal, ideas, projections, runs, startup_repairs, steward,
         validation,
     };
-    use domain::artifact::Artifact;
+    use domain::artifact::{Artifact, ArtifactFormat};
 
-    use domain::ids::{IdeaId, RunId};
+    use domain::ids::{ArtifactId, IdeaId, RunId};
     use domain::run::{Run, RunStatus};
     use domain::steward::{
         CohortQuality, StewardAnalysis, StewardAnalysisRunLink, StewardAnalysisStatus,
@@ -3911,15 +3480,17 @@ mod tests {
         readback
     }
 
-    async fn test_pool() -> sqlx::PgPool {
-        let pool = crate::pg_fixture::open("")
-            .await
-            .expect("isolated PostgreSQL owner");
-        let writer = std::sync::Arc::new(db::writer::DbWriter::new(pool.clone()));
-        db::writer::register_shared_writer(&pool, writer)
-            .await
-            .expect("register shared DbWriter for test pool");
-        pool
+    fn test_server(pool: &PgPool) -> McpServer {
+        McpServer::new(
+            pool.clone(),
+            make_command_handler(pool.clone()),
+            auth::PrincipalTable::test_fixture(),
+        )
+    }
+
+    async fn read_report_resource(pool: &PgPool, run_id: RunId) -> serde_json::Value {
+        projections::rebuild_all_for_run(pool, run_id).await.unwrap();
+        test_server(pool).read_resource(&format!("report://{run_id}")).await.unwrap()
     }
 
     async fn seed_run(pool: &PgPool) -> RunId {
@@ -3976,17 +3547,7 @@ mod tests {
         use std::collections::BTreeMap;
 
         let pool = test_pool().await;
-        let server = McpServer::new(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            auth::PrincipalTable::test_fixture(),
-        )
-        .with_boundary_policy(Arc::new(
-            auth::boundary::BoundaryPolicy::from_embedded_with_mode(
-                auth::boundary::PolicyMode::Enforce,
-            )
-            .unwrap(),
-        ));
+        let server = policy_server(&pool, auth::boundary::PolicyMode::Enforce);
         let run = RunId::new();
         let stage = StageExecutionId::new().to_string();
         let agent = AgentExecutionId::new().to_string();
@@ -4514,23 +4075,14 @@ states:
         artifacts::insert(
             &pool,
             &Artifact {
-                id: ArtifactId::new(),
-                run_id,
                 stage_id: "__run__".into(),
                 agent_id: "system_delivery".into(),
                 name: "delivery_receipt".into(),
                 contract_id: "delivery_receipt".into(),
-                format: ArtifactFormat::Json,
                 file_path: path.display().to_string(),
-                checksum_sha256: None,
                 size_bytes: Some(2),
                 provider: "system".into(),
-                model: None,
-                created_at: Utc::now(),
-                is_pinned: false,
-                report_kind: None,
-                report_version: None,
-                agent_execution_id: None,
+                ..crate::test_records::test_artifact(run_id)
             },
         )
         .await?;
@@ -4596,29 +4148,12 @@ states:
         let pool = test_pool().await;
         let run_id = seed_run(&pool).await;
         let expected = persist_p082_startup_repair_readback(&pool, run_id).await;
-        projections::rebuild_all_for_run(&pool, run_id)
-            .await
-            .unwrap();
-
-        let server = test_server(&pool);
-        let value = server
-            .read_resource(&format!("report://{}", run_id))
-            .await
-            .unwrap();
+        let value = read_report_resource(&pool, run_id).await;
         let report = value.as_object().expect("report object");
 
-        assert!(
-            report.contains_key("p082_recovery_matrix_readbacks"),
-            "report:// must expose the plural P082 readback lane"
-        );
-        assert!(
-            !report.contains_key("p082_recovery_matrix_readback"),
-            "report:// must not expose the legacy singular P082 field"
-        );
-        assert_eq!(
-            report["p082_recovery_matrix_readbacks"][0]["source_identifier"],
-            expected["source_identifier"]
-        );
+        assert!(report.contains_key("p082_recovery_matrix_readbacks"), "report:// must expose the plural P082 readback lane");
+        assert!(!report.contains_key("p082_recovery_matrix_readback"), "report:// must not expose the legacy singular P082 field");
+        assert_eq!(report["p082_recovery_matrix_readbacks"][0]["source_identifier"], expected["source_identifier"]);
     }
 
     #[tokio::test]
@@ -4626,23 +4161,10 @@ states:
         let pool = test_pool().await;
         let run_id = seed_run(&pool).await;
         persist_p082_startup_repair_readback(&pool, run_id).await;
-        projections::rebuild_all_for_run(&pool, run_id)
-            .await
-            .unwrap();
-
-        let server = test_server(&pool);
-        let value = server
-            .read_resource(&format!("report://{}", run_id))
-            .await
-            .unwrap();
-        let readbacks = value["p082_recovery_matrix_readbacks"]
-            .as_array()
-            .expect("P082 readbacks array");
-
+        let value = read_report_resource(&pool, run_id).await;
+        let readbacks = value["p082_recovery_matrix_readbacks"].as_array().expect("P082 readbacks array");
         assert!(
-            readbacks
-                .iter()
-                .any(|readback| readback["scenario_id"] == serde_json::json!("P082-R01")),
+            readbacks.iter().any(|readback| readback["scenario_id"] == serde_json::json!("P082-R01")),
             "report:// must surface startup-repair P082 readbacks for operators"
         );
     }
@@ -4718,38 +4240,14 @@ states:
         .await
         .unwrap();
 
-        projections::rebuild_all_for_run(&pool, run_id)
-            .await
-            .unwrap();
-
-        let server = test_server(&pool);
-        let value = server
-            .read_resource(&format!("report://{}", run_id))
-            .await
-            .unwrap();
+        let value = read_report_resource(&pool, run_id).await;
         let report = value.as_object().expect("report object");
-        let artifacts = report["artifacts"].as_array().expect("artifacts array");
-        let validation_failure = artifacts
-            .iter()
-            .find(|artifact| artifact["report_kind"] == serde_json::json!("validation_failure"))
-            .expect("validation failure artifact");
-
-        assert_eq!(
-            validation_failure["validation_failure_record"]["failureSummary"],
-            serde_json::json!("report: Missing required fields: summary")
-        );
-        assert_eq!(
-            validation_failure["validation_failure_record"]["contractMetadata"][0]["contractID"],
-            serde_json::json!("report_v1")
-        );
-        assert_eq!(
-            validation_failure["validation_failure_record"]["sessionReuseDisposition"],
-            serde_json::json!("reused")
-        );
-        assert_eq!(
-            validation_failure["validation_failure_record"]["sessionResetReason"],
-            serde_json::json!("operator_reset")
-        );
+        let validation_failure = find_resource_artifact(&value, "validation_failure");
+        assert_eq!(validation_failure["validation_failure_record"]["failureSummary"], serde_json::json!("report: Missing required fields: summary"));
+        assert_eq!(validation_failure["validation_failure_record"]["contractMetadata"][0]["contractID"], serde_json::json!("report_v1"));
+        assert_eq!(validation_failure["validation_failure_record"]["sessionReuseDisposition"], serde_json::json!("reused"));
+        assert_eq!(validation_failure["validation_failure_record"]["sessionResetReason"], serde_json::json!("operator_reset"));
+        let _ = report;
     }
 
     #[tokio::test]
@@ -4757,29 +4255,11 @@ states:
         let pool = test_pool().await;
         let run_id = seed_run(&pool).await;
         seed_validation_attempt(&pool, run_id).await;
-        projections::rebuild_all_for_run(&pool, run_id)
-            .await
-            .unwrap();
-
-        let server = test_server(&pool);
-        let value = server
-            .read_resource(&format!("report://{}", run_id))
-            .await
-            .unwrap();
+        let value = read_report_resource(&pool, run_id).await;
         let execution = &value["agent_executions"][0];
-
-        assert_eq!(
-            execution["backend_profile_id"],
-            serde_json::json!("codex_with_mcp")
-        );
-        assert_eq!(
-            execution["predicted_mcp_runtime_ids_json"],
-            serde_json::json!(r#"["fs-runtime"]"#)
-        );
-        assert_eq!(
-            execution["mcp_blocking_issues_json"],
-            serde_json::json!("[]")
-        );
+        assert_eq!(execution["backend_profile_id"], serde_json::json!("codex_with_mcp"));
+        assert_eq!(execution["predicted_mcp_runtime_ids_json"], serde_json::json!(r#"["fs-runtime"]"#));
+        assert_eq!(execution["mcp_blocking_issues_json"], serde_json::json!("[]"));
     }
 
     #[tokio::test]
@@ -4827,25 +4307,9 @@ states:
         )
         .await
         .unwrap();
-        projections::rebuild_all_for_run(&pool, run_id)
-            .await
-            .unwrap();
-
-        let server = test_server(&pool);
-        let value = server
-            .read_resource(&format!("report://{}", run_id))
-            .await
-            .unwrap();
-        let artifacts = value["artifacts"].as_array().expect("artifacts array");
-        let evidence = artifacts
-            .iter()
-            .find(|artifact| artifact["report_kind"] == serde_json::json!("failed_stage_evidence"))
-            .expect("failed-stage evidence artifact");
-
-        assert_eq!(
-            evidence["failed_stage_evidence"]["recovery_snapshot"]["status"],
-            serde_json::json!("available")
-        );
+        let value = read_report_resource(&pool, run_id).await;
+        let evidence = find_resource_artifact(&value, "failed_stage_evidence");
+        assert_eq!(evidence["failed_stage_evidence"]["recovery_snapshot"]["status"], serde_json::json!("available"));
     }
 
     #[tokio::test]
@@ -4940,85 +4404,94 @@ states:
         }
     }
 
+    fn find_resource_artifact<'a>(value: &'a serde_json::Value, kind: &str) -> &'a serde_json::Value {
+        value["artifacts"]
+            .as_array()
+            .expect("artifacts array")
+            .iter()
+            .find(|a| a["report_kind"] == serde_json::json!(kind))
+            .unwrap_or_else(|| panic!("missing {kind} artifact"))
+    }
+
     fn normalize_p041_mcp_actual(
         tool_value: serde_json::Value,
         resource_value: serde_json::Value,
     ) -> serde_json::Value {
         // P041 §6.5: exclude mcp_execution_truth (runtime-only) and
         // canonical_artifact_contracts (P057 system projection, not in golden fixtures).
-        let tool_reports = tool_value
-            .as_array()
-            .cloned()
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|report| report["report_kind"] != serde_json::json!("mcp_execution_truth"))
-            .filter(|report| {
-                report["report_kind"] != serde_json::json!("canonical_artifact_contracts")
+        let is_public_report = |v: &serde_json::Value| {
+            !v["report_kind"].is_null()
+                && !matches!(
+                    v["report_kind"].as_str(),
+                    Some("mcp_execution_truth" | "canonical_artifact_contracts")
+                )
+        };
+        let to_entry = |v: serde_json::Value| {
+            serde_json::json!({
+                "kind": v["report_kind"],
+                "version": v["report_version"].as_i64().unwrap_or(1),
+                "fixture_id": resource_value["run"]["workflow_id"],
             })
-            .map(|report| {
-                serde_json::json!({
-                    "kind": report["report_kind"],
-                    "version": report["report_version"].as_i64().unwrap_or(1),
-                    "fixture_id": resource_value["run"]["workflow_id"],
-                })
-            })
-            .collect::<Vec<_>>();
+        };
+        let map_entries = |arr: &serde_json::Value, filter_non_null_only: bool| -> Vec<serde_json::Value> {
+            arr.as_array().cloned().unwrap_or_default().into_iter()
+                .filter(|v| if filter_non_null_only { !v["report_kind"].is_null() } else { is_public_report(v) })
+                .map(to_entry)
+                .collect()
+        };
+        let tool_reports = map_entries(&tool_value, false);
         let tool_report_artifacts = report_artifact_names_from_reports(&tool_value);
-        let resource_report_artifacts =
-            report_artifact_names_from_reports(&resource_value["artifacts"]);
+        let resource_report_artifacts = report_artifact_names_from_reports(&resource_value["artifacts"]);
         serde_json::json!({
             "collector_owner": "mcp-server::tools::reports::execute + mcp-server::server::McpServer::read_resource",
-            "tool": {
-                "name": "reports.get",
-                "reports": tool_reports,
-                "report_artifacts": tool_report_artifacts,
-            },
+            "tool": { "name": "reports.get", "reports": tool_reports, "report_artifacts": tool_report_artifacts },
             "resource": {
                 "uri": "report://$run_id",
-                "reports": resource_value["artifacts"].as_array().cloned().unwrap_or_default().into_iter()
-                    .filter(|artifact| !artifact["report_kind"].is_null())
-                    .map(|artifact| serde_json::json!({
-                        "kind": artifact["report_kind"],
-                        "version": artifact["report_version"].as_i64().unwrap_or(1),
-                        "fixture_id": resource_value["run"]["workflow_id"],
-                    }))
-                    .collect::<Vec<_>>(),
+                "reports": map_entries(&resource_value["artifacts"], true),
                 "report_artifacts": resource_report_artifacts,
             },
         })
     }
 
     fn report_artifact_names_from_reports(value: &serde_json::Value) -> Vec<String> {
-        let mut names = value
+        let mut names: Vec<String> = value
             .as_array()
             .cloned()
             .unwrap_or_default()
             .into_iter()
-            .filter(|artifact| {
-                !artifact["report_kind"].is_null()
-                    && artifact["report_kind"] != serde_json::json!("mcp_execution_truth")
-                    && artifact["report_kind"] != serde_json::json!("canonical_artifact_contracts")
-            })
-            .filter_map(|artifact| artifact["name"].as_str().map(str::to_string))
-            .collect::<Vec<_>>();
+            .filter(|a| !a["report_kind"].is_null() && !matches!(a["report_kind"].as_str(), Some("mcp_execution_truth" | "canonical_artifact_contracts")))
+            .filter_map(|a| a["name"].as_str().map(str::to_string))
+            .collect();
         names.sort();
         names
     }
 
-    #[tokio::test]
-    async fn steward_mcp_resource_returns_same_persisted_truth_as_tool_readback() {
-        let pool = test_pool().await;
-        let idea_id = IdeaId::new();
-        let run_id = RunId::new();
+    fn rpc_req(id: i64, method: &str, params: serde_json::Value) -> JsonRpcRequest {
+        JsonRpcRequest {
+            jsonrpc: "2.0".to_string(),
+            id: Some(serde_json::json!(id)),
+            method: method.to_string(),
+            params: Some(params),
+        }
+    }
+
+    fn policy_server(pool: &PgPool, mode: auth::boundary::PolicyMode) -> McpServer {
+        test_server(pool).with_boundary_policy(Arc::new(
+            auth::boundary::BoundaryPolicy::from_embedded_with_mode(mode).unwrap(),
+        ))
+    }
+
+    async fn seed_steward_analysis(
+        pool: &PgPool,
+        id: &str,
+        degradation_count: i64,
+        metrics_artifact: Option<&str>,
+    ) -> chrono::DateTime<Utc> {
         let now = Utc::now();
-        ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-        runs::insert(&pool, &make_run(run_id, idea_id))
-            .await
-            .unwrap();
         steward::insert_analysis(
-            &pool,
+            pool,
             &StewardAnalysis {
-                id: "analysis-resource".into(),
+                id: id.into(),
                 created_at: now,
                 window_start: now,
                 window_end: now,
@@ -5030,12 +4503,12 @@ states:
                 .to_string(),
                 cohort_quality: CohortQuality::Acceptable,
                 status: StewardAnalysisStatus::Completed,
-                degradation_count: 1,
+                degradation_count,
                 improvement_count: 0,
                 workflow_snapshot_artifact_hash: "workflow".into(),
                 agent_catalog_snapshot_hash: "catalog".into(),
                 steward_config_snapshot_hash: "config".into(),
-                metrics_snapshot_artifact_id: Some("steward/metrics-window.json".into()),
+                metrics_snapshot_artifact_id: metrics_artifact.map(str::to_string),
                 baseline_snapshot_artifact_id: None,
                 agent_catalog_snapshot_artifact_id: None,
                 workflow_snapshot_artifact_id: None,
@@ -5052,6 +4525,32 @@ states:
         )
         .await
         .unwrap();
+        now
+    }
+
+    fn assert_no_journal_id(payload: &serde_json::Value, ctx: &str) {
+        let has = payload
+            .as_object()
+            .map(|m| m.contains_key("journal_id"))
+            .unwrap_or_else(|| {
+                payload
+                    .as_array()
+                    .is_some_and(|a| a.iter().any(|v| v.get("journal_id").is_some()))
+            });
+        assert!(!has, "{ctx} must not surface journal_id, got {payload}");
+    }
+
+    #[tokio::test]
+    async fn steward_mcp_resource_returns_same_persisted_truth_as_tool_readback() {
+        let pool = test_pool().await;
+        let run_id = seed_run(&pool).await;
+        let now = seed_steward_analysis(
+            &pool,
+            "analysis-resource",
+            1,
+            Some("steward/metrics-window.json"),
+        )
+        .await;
         steward::insert_run_link(
             &pool,
             &StewardAnalysisRunLink {
@@ -5082,8 +4581,7 @@ states:
         .await
         .unwrap();
 
-        let server = test_server(&pool);
-        let value = server
+        let value = test_server(&pool)
             .read_resource("steward-analysis://analysis-resource")
             .await
             .unwrap();
@@ -5095,50 +4593,30 @@ states:
         );
     }
 
-    // ───────────────────────────────────────────────────────────────────
-    // Proposal 029 §4.4 / §9.1 — `journal_id` surfacing contract
-    // ───────────────────────────────────────────────────────────────────
-    //
-    // MCP command tools (runs.start, runs.cancel, approvals.resolve,
-    // stages.retry, steward.run_analysis) include `journal_id` inside
-    // `content[0].text`'s stringified JSON. Direct (non-CommandHandler)
-    // tools (runs.list, runs.get, ideas.list, reports.get,
-    // steward.list_analyses, steward.get_analysis) MUST NOT include
-    // `journal_id` — they never produce a journal row.
-    //
-    // The MCP wire format at `tools/call` is:
-    //   response.result = { "content": [{ "type":"text", "text": <stringified JSON> }] }
-    // These tests parse `text`, then assert the inner payload has/omits
-    // `journal_id`.
-
     use crate::protocol::JsonRpcRequest;
 
-    /// Drive a `tools/call` request through `handle_request` and return the
-    /// parsed inner payload from `result.content[0].text`.
     async fn call_tool_and_parse(
         server: &McpServer,
         principal: &auth::Principal,
         tool_name: &str,
         arguments: serde_json::Value,
     ) -> serde_json::Value {
-        let req = JsonRpcRequest {
-            jsonrpc: "2.0".to_string(),
-            id: Some(serde_json::json!(1)),
-            method: "tools/call".to_string(),
-            params: Some(serde_json::json!({
-                "name": tool_name,
-                "arguments": arguments,
-            })),
-        };
-        let resp = server.handle_request(req, principal).await;
-        let result = resp
+        let req = rpc_req(
+            1,
+            "tools/call",
+            serde_json::json!({ "name": tool_name, "arguments": arguments }),
+        );
+        let result = server
+            .handle_request(req, principal)
+            .await
             .result
             .expect("tools/call response must have result when the call succeeded");
-        let text = result["content"][0]["text"]
-            .as_str()
-            .expect("result.content[0].text is a string")
-            .to_string();
-        serde_json::from_str(&text).expect("content[0].text parses as JSON")
+        serde_json::from_str(
+            result["content"][0]["text"]
+                .as_str()
+                .expect("result.content[0].text is a string"),
+        )
+        .expect("content[0].text parses as JSON")
     }
 
     fn operator_principal() -> auth::Principal {
@@ -5154,27 +4632,23 @@ states:
             stage_execution_id: domain::ids::StageExecutionId::new(),
             retry_after,
         });
-
-        let response = provider_quota_retry_after_response(
+        let err = provider_quota_retry_after_response(
             Some(serde_json::json!(1)),
             "stages.retry",
             Some("request-123"),
             &error,
         )
-        .expect("provider quota retry wait must have a typed MCP response");
-
-        let error = response.error.expect("typed response must be an MCP error");
-        assert_eq!(error.code, -32077);
-        assert_eq!(error.message, "provider quota retry window has not elapsed");
-        let data = error.data.expect("typed response must include error data");
+        .expect("provider quota retry wait must have a typed MCP response")
+        .error
+        .expect("typed response must be an MCP error");
+        assert_eq!(err.code, -32077);
+        assert_eq!(err.message, "provider quota retry window has not elapsed");
+        let data = err.data.expect("typed response must include error data");
         assert_eq!(data["code"], "PROVIDER_QUOTA_RETRY_AFTER");
         assert_eq!(data["tool_name"], "stages.retry");
         assert_eq!(data["retry_after"], "2026-09-01T02:40:00+00:00");
         assert_eq!(data["request_id"], "request-123");
-        assert!(
-            data.get("stage_execution_id").is_none(),
-            "MCP response must not expose internal stage identifiers"
-        );
+        assert!(data.get("stage_execution_id").is_none());
     }
 
     fn observer_principal() -> auth::Principal {
@@ -5209,48 +4683,33 @@ states:
             created_at_ms: now_ms,
         };
         audit_log::append(pool, &entry).await.unwrap();
-        let health = audit_log::health_snapshot(pool).await.unwrap();
-        assert_eq!(health.payload_budget_state, "read_only_safe_mode");
+        assert_eq!(
+            audit_log::health_snapshot(pool)
+                .await
+                .unwrap()
+                .payload_budget_state,
+            "read_only_safe_mode"
+        );
     }
 
     #[tokio::test]
     async fn proposal_081_observer_resources_list_matches_compact_read_matrix_row() {
         let pool = test_pool().await;
-        let policy = Arc::new(
-            auth::boundary::BoundaryPolicy::from_embedded_with_mode(
-                auth::boundary::PolicyMode::Enforce,
-            )
-            .unwrap(),
-        );
-        let server = test_server(&pool).with_boundary_policy(policy);
-
+        let server = policy_server(&pool, auth::boundary::PolicyMode::Enforce);
         let response = server
             .handle_request(
-                JsonRpcRequest {
-                    jsonrpc: "2.0".to_string(),
-                    id: Some(serde_json::json!(1)),
-                    method: "resources/list".to_string(),
-                    params: Some(serde_json::json!({})),
-                },
+                rpc_req(1, "resources/list", serde_json::json!({})),
                 &observer_principal(),
             )
             .await;
-
-        assert!(
-            response.error.is_none(),
-            "observer resources/list must be governed by p081.observer.mcp_tools_call.compact_read: {:?}",
-            response.error
-        );
-        let resources = response.result.expect("resources/list result")["resources"]
+        assert!(response.error.is_none(), "{:?}", response.error);
+        let resources = response.result.unwrap()["resources"]
             .as_array()
             .cloned()
-            .expect("resources/list returns resource array");
-        assert!(
-            resources
-                .iter()
-                .any(|resource| resource["uri"] == "chainworks://approvals/inbox"),
-            "observer compact resources/list must still expose observer-readable resources"
-        );
+            .unwrap();
+        assert!(resources
+            .iter()
+            .any(|r| r["uri"] == "chainworks://approvals/inbox"));
     }
 
     #[tokio::test]
@@ -5294,33 +4753,24 @@ states:
     async fn proposal_081_audit_budget_safe_mode_denies_state_changing_mcp_call() {
         let pool = test_pool().await;
         force_p081_audit_budget_safe_mode(&pool).await;
-        let policy = Arc::new(
-            auth::boundary::BoundaryPolicy::from_embedded_with_mode(
-                auth::boundary::PolicyMode::Enforce,
-            )
-            .unwrap(),
-        );
-        let server = test_server(&pool).with_boundary_policy(policy);
-
+        let server = policy_server(&pool, auth::boundary::PolicyMode::Enforce);
         let response = server
             .handle_request(
-                JsonRpcRequest {
-                    jsonrpc: "2.0".to_string(),
-                    id: Some(serde_json::json!(81)),
-                    method: "tools/call".to_string(),
-                    params: Some(serde_json::json!({
+                rpc_req(
+                    81,
+                    "tools/call",
+                    serde_json::json!({
                         "name": "ideas.create",
                         "arguments": {
                             "title": "blocked by audit budget",
                             "body": "must not commit",
                             "idempotency_key": "01900000-0000-7000-8081-000000000001"
                         }
-                    })),
-                },
+                    }),
+                ),
                 &operator_principal(),
             )
             .await;
-
         let error = response
             .error
             .expect("audit budget safe mode must deny state-changing call");
@@ -5332,150 +4782,87 @@ states:
         assert_eq!(ideas, 0, "denied MCP call must not mutate domain state");
     }
 
+    async fn call_op_json(pool: &sqlx::PgPool, tool: &str, args: serde_json::Value) -> serde_json::Value {
+        call_tool_and_parse(&test_server(pool), &operator_principal(), tool, args).await
+    }
+
+    async fn call_policy_json(
+        pool: &sqlx::PgPool,
+        mode: auth::boundary::PolicyMode,
+        tool: &str,
+        args: serde_json::Value,
+    ) -> serde_json::Value {
+        call_tool_and_parse(&policy_server(pool, mode), &operator_principal(), tool, args).await
+    }
+
+    async fn journal_count_for_key(pool: &sqlx::PgPool, key: &str) -> i64 {
+        sqlx::query_scalar("SELECT COUNT(*) FROM command_journal WHERE mcp_idempotency_key = $1")
+            .bind(key)
+            .fetch_one(pool)
+            .await
+            .unwrap()
+    }
+
+    fn assert_typed_storage_err(payload: &serde_json::Value, code: &str, tool: &str) {
+        assert_eq!(payload["error"], true);
+        assert_eq!(payload["errorCode"], code);
+        assert_eq!(payload["tool"], tool);
+    }
+
     #[tokio::test]
     async fn proposal_075_storage_tool_dispatch_returns_typed_unauthorized() {
         let pool = test_pool().await;
-        let server = test_server(&pool);
         let observer = auth::Principal::new("storage-observer", auth::PrincipalClass::Observer);
-
-        let payload =
-            call_tool_and_parse(&server, &observer, "storage.health", serde_json::json!({})).await;
-
-        assert_eq!(payload["error"], true);
-        assert_eq!(payload["errorCode"], tools::storage::ERR_UNAUTHORIZED);
-        assert_eq!(payload["tool"], "storage.health");
+        let payload = call_tool_and_parse(&test_server(&pool), &observer, "storage.health", serde_json::json!({})).await;
+        assert_typed_storage_err(&payload, tools::storage::ERR_UNAUTHORIZED, "storage.health");
     }
 
     #[tokio::test]
     async fn proposal_075_storage_tool_dispatch_returns_typed_maintenance_disabled() {
         let pool = test_pool().await;
-        let server = test_server(&pool);
-
         std::env::set_var("CHAINWORKS_STORAGE_MAINTENANCE_DISABLED", "1");
-        let payload = call_tool_and_parse(
-            &server,
-            &operator_principal(),
-            "storage.reconcile_evidence_orphans",
-            serde_json::json!({"dryRun": true}),
-        )
-        .await;
+        let payload = call_op_json(&pool, "storage.reconcile_evidence_orphans", serde_json::json!({"dryRun": true})).await;
         std::env::remove_var("CHAINWORKS_STORAGE_MAINTENANCE_DISABLED");
-
-        assert_eq!(payload["error"], true);
-        assert_eq!(
-            payload["errorCode"],
-            tools::storage::ERR_MAINTENANCE_DISABLED
-        );
-        assert_eq!(payload["tool"], "storage.reconcile_evidence_orphans");
+        assert_typed_storage_err(&payload, tools::storage::ERR_MAINTENANCE_DISABLED, "storage.reconcile_evidence_orphans");
     }
 
     #[tokio::test]
     async fn test_mcp_tools_call_response_includes_journal_id_in_content_text() {
-        // runs.cancel is a command tool — its payload must carry journal_id
-        // inside the MCP content[0].text wire format.
         let pool = test_pool().await;
         let run_id = seed_run(&pool).await;
-
-        let server = test_server(&pool);
-        let payload = call_tool_and_parse(
-            &server,
-            &operator_principal(),
-            "runs.cancel",
-            serde_json::json!({
-                "run_id": run_id.to_string(),
-                "caller_request_id": uuid::Uuid::new_v4().to_string(),
-            }),
-        )
-        .await;
-
-        let journal_id = payload["journal_id"]
-            .as_str()
-            .expect("runs.cancel response must contain journal_id as a string");
-        assert!(
-            !journal_id.is_empty(),
-            "journal_id must be non-empty (uuid from CommandHandler::handle)"
-        );
+        let payload = call_op_json(&pool, "runs.cancel", serde_json::json!({
+            "run_id": run_id.to_string(),
+            "caller_request_id": uuid::Uuid::new_v4().to_string(),
+        })).await;
+        assert!(!payload["journal_id"].as_str().expect("journal_id").is_empty());
     }
 
     #[tokio::test]
     async fn test_mcp_read_only_tool_response_omits_journal_id() {
-        // runs.list never invokes CommandHandler — no journal row is written,
-        // so no journal_id should appear in the response payload.
         let pool = test_pool().await;
-        let server = test_server(&pool);
-        let payload = call_tool_and_parse(
-            &server,
-            &operator_principal(),
-            "runs.list",
-            serde_json::json!({}),
-        )
-        .await;
-
-        let top_level_has_journal_id = payload
-            .as_object()
-            .map(|m| m.contains_key("journal_id"))
-            .unwrap_or(false);
-        assert!(
-            !top_level_has_journal_id,
-            "read-only tool runs.list must not emit journal_id at top level, got {payload}"
-        );
+        let payload = call_op_json(&pool, "runs.list", serde_json::json!({})).await;
+        assert_no_journal_id(&payload, "runs.list");
     }
 
     #[tokio::test]
     async fn tools_list_records_mcp_liveness_duration_metric() {
         db::repos::storage_health::reset_read_path_metrics_for_tests();
         let pool = test_pool().await;
-        let server = test_server(&pool);
-        let req = JsonRpcRequest {
-            jsonrpc: "2.0".to_string(),
-            id: Some(serde_json::json!(1)),
-            method: "tools/list".to_string(),
-            params: Some(serde_json::json!({})),
-        };
-        let response = server.handle_request(req, &operator_principal()).await;
+        let response = test_server(&pool).handle_request(rpc_req(1, "tools/list", serde_json::json!({})), &operator_principal()).await;
         assert!(response.result.is_some());
-
-        let health = db::repos::storage_health::storage_health(&pool)
-            .await
-            .unwrap();
-        assert!(
-            health["readPath"]["mcpLivenessGate"]["sampleCount"]
-                .as_u64()
-                .is_some_and(|n| n >= 1),
-            "expected at least 1 liveness gate sample after tools/list call"
-        );
-        assert!(
-            health["readPath"]["mcpLivenessGate"]["mcp_liveness_gate_duration_ms"]
-                .as_u64()
-                .is_some()
-        );
+        let health = db::repos::storage_health::storage_health(&pool).await.unwrap();
+        assert!(health["readPath"]["mcpLivenessGate"]["sampleCount"].as_u64().is_some_and(|n| n >= 1));
+        assert!(health["readPath"]["mcpLivenessGate"]["mcp_liveness_gate_duration_ms"].as_u64().is_some());
     }
 
     #[tokio::test]
     async fn p080_tools_list_omits_codex_aliases_when_rollout_control_unreadable() {
         let pool = test_pool().await;
-        let server = test_server(&pool);
-        let req = JsonRpcRequest {
-            jsonrpc: "2.0".to_string(),
-            id: Some(serde_json::json!(1)),
-            method: "tools/list".to_string(),
-            params: Some(serde_json::json!({})),
-        };
-
-        let response = server.handle_request(req, &operator_principal()).await;
-        let tools = response.result.expect("tools/list result")["tools"]
-            .as_array()
-            .expect("tools/list returns array")
-            .clone();
-        let names: Vec<String> = tools
-            .iter()
-            .filter_map(|tool| tool["name"].as_str().map(str::to_string))
-            .collect();
-
+        let response = test_server(&pool).handle_request(rpc_req(1, "tools/list", serde_json::json!({})), &operator_principal()).await;
+        let names: Vec<String> = response.result.unwrap()["tools"].as_array().unwrap().iter()
+            .filter_map(|t| t["name"].as_str().map(str::to_string)).collect();
         assert!(
-            names
-                .iter()
-                .all(|name| !tools::canonical_tool_name(name).starts_with("p080.")),
+            names.iter().all(|n| !tools::canonical_tool_name(n).starts_with("p080.")),
             "P080 tools must fail closed when rollout-control is unreadable: {names:?}"
         );
     }
@@ -5483,215 +4870,102 @@ states:
     #[tokio::test]
     async fn proposal_087_runtime_health_returns_projection_backed_summary() {
         let pool = test_pool().await;
-        let server = test_server(&pool);
-
-        let payload = call_tool_and_parse(
-            &server,
-            &operator_principal(),
-            "runtime.health",
-            serde_json::json!({}),
-        )
-        .await;
-
-        assert_eq!(
-            payload["schemaVersion"], "runtime_health.v1",
-            "runtime.health must expose the compact projection-backed runtime summary"
-        );
-        assert_eq!(
-            payload["runtimeHealthProjection"]["schemaVersion"],
-            "runtime_health_projection.v1"
-        );
-        assert!(payload["runtimeHealthProjection"]["activeSessions"]
-            .as_i64()
-            .is_some());
-        assert!(
-            payload["runtimeHealthProjection"]["degradedFlags"]["hotReadCircuitOpen"]
-                .as_bool()
-                .is_some()
-        );
+        let payload = call_op_json(&pool, "runtime.health", serde_json::json!({})).await;
+        assert_eq!(payload["schemaVersion"], "runtime_health.v1");
+        assert_eq!(payload["runtimeHealthProjection"]["schemaVersion"], "runtime_health_projection.v1");
+        assert!(payload["runtimeHealthProjection"]["activeSessions"].as_i64().is_some());
+        assert!(payload["runtimeHealthProjection"]["degradedFlags"]["hotReadCircuitOpen"].as_bool().is_some());
     }
 
     #[tokio::test]
     async fn proposal_096_runtime_health_includes_tool_output_guard() {
         let pool = test_pool().await;
-        let server = test_server(&pool);
-
-        let payload = call_tool_and_parse(
-            &server,
-            &operator_principal(),
-            "runtime.health",
-            serde_json::json!({}),
-        )
-        .await;
+        let payload = call_op_json(&pool, "runtime.health", serde_json::json!({})).await;
         let guard = &payload["toolOutputGuard"];
-
-        assert_eq!(guard["status"], "available");
+        for (k, v) in [
+            ("status", serde_json::json!("available")),
+            ("policyVersion", serde_json::json!(domain::tool_policy::TOOL_POLICY_VERSION)),
+            ("guardVersion", serde_json::json!(domain::tool_policy::TOOL_GUARD_VERSION)),
+            ("maxOutputBytes", serde_json::json!(domain::tool_policy::DEFAULT_TOOL_OUTPUT_MAX_BYTES)),
+            ("maxOutputLines", serde_json::json!(domain::tool_policy::DEFAULT_TOOL_OUTPUT_MAX_LINES)),
+            ("maxCumulativeOutputBytes", serde_json::json!(domain::tool_policy::DEFAULT_CUMULATIVE_TOOL_OUTPUT_MAX_BYTES)),
+        ] {
+            assert_eq!(guard[k], v, "guard.{k}");
+        }
         assert_eq!(guard["policyReadback"]["status"], "available");
         assert_eq!(guard["enforcement"]["status"], "configured");
-        assert_eq!(
-            guard["enforcement"]["pathStrategy"],
-            "runtime_home_bin_prepend"
-        );
-        assert_eq!(
-            guard["enforcement"]["activeProbeStatus"],
-            "not_run_by_runtime_health"
-        );
-        assert_eq!(
-            guard["policyVersion"],
-            domain::tool_policy::TOOL_POLICY_VERSION
-        );
-        assert_eq!(
-            guard["guardVersion"],
-            domain::tool_policy::TOOL_GUARD_VERSION
-        );
-        assert_eq!(
-            guard["maxOutputBytes"].as_u64(),
-            Some(domain::tool_policy::DEFAULT_TOOL_OUTPUT_MAX_BYTES)
-        );
-        assert_eq!(
-            guard["maxOutputLines"].as_u64(),
-            Some(domain::tool_policy::DEFAULT_TOOL_OUTPUT_MAX_LINES)
-        );
-        assert_eq!(
-            guard["maxCumulativeOutputBytes"].as_u64(),
-            Some(domain::tool_policy::DEFAULT_CUMULATIVE_TOOL_OUTPUT_MAX_BYTES)
-        );
-
-        let denylist = guard["generatedRootDenylist"]
-            .as_array()
-            .expect("toolOutputGuard.generatedRootDenylist must be an array");
+        assert_eq!(guard["enforcement"]["pathStrategy"], "runtime_home_bin_prepend");
+        assert_eq!(guard["enforcement"]["activeProbeStatus"], "not_run_by_runtime_health");
+        let denylist = guard["generatedRootDenylist"].as_array().expect("denylist");
         for required in domain::tool_policy::GENERATED_ROOT_DENYLIST {
-            assert!(
-                denylist
-                    .iter()
-                    .any(|value| value.as_str() == Some(required)),
-                "toolOutputGuard.generatedRootDenylist missing {required}"
-            );
+            assert!(denylist.iter().any(|v| v.as_str() == Some(required)), "missing {required}");
         }
     }
 
     #[tokio::test]
     async fn proposal_081_runtime_health_includes_boundary_runtime_readback() {
         let pool = test_pool().await;
-        let policy = Arc::new(
-            auth::boundary::BoundaryPolicy::from_embedded_with_mode(
-                auth::boundary::PolicyMode::Enforce,
-            )
-            .unwrap(),
-        );
-        let server = test_server(&pool).with_boundary_policy(policy);
-
-        let payload = call_tool_and_parse(
-            &server,
-            &operator_principal(),
-            "runtime.health",
-            serde_json::json!({}),
-        )
-        .await;
+        let payload = call_policy_json(&pool, auth::boundary::PolicyMode::Enforce, "runtime.health", serde_json::json!({})).await;
         let boundary = &payload["boundaryRuntime"];
+        for (k, v) in [
+            ("schemaVersion", serde_json::json!("boundary_runtime.v1")),
+            ("matrixId", serde_json::json!("p081-boundary-matrix-v1")),
+            ("policyInjected", serde_json::json!(true)),
+            ("policyMode", serde_json::json!("enforce")),
+            ("safeModeActive", serde_json::json!(false)),
+        ] {
+            assert_eq!(boundary[k], v, "boundary.{k}");
+        }
+        let audit = &boundary["auditLogHealth"];
+        for (k, v) in [
+            ("schemaVersion", serde_json::json!("audit_log_health.v1")),
+            ("writable", serde_json::json!(true)),
+            ("retentionMinDays", serde_json::json!(90)),
+            ("shadowCoverageReportRef", serde_json::json!("docs/evidence/boundary-policy-shadow-coverage/report.json")),
+        ] {
+            assert_eq!(audit[k], v, "audit.{k}");
+        }
+        for k in ["rowCount", "cleanupEligibleRowCount", "cleanupProtectedRowCount", "payloadBudgetBytes", "payloadUsedBytes"] {
+            assert!(audit[k].as_i64().is_some(), "missing i64 {k}");
+        }
+        for k in ["cleanupState", "integrityState"] {
+            assert!(audit[k].as_str().is_some(), "missing str {k}");
+        }
+        assert!(boundary.get("rows").is_none());
 
-        assert_eq!(boundary["schemaVersion"], "boundary_runtime.v1");
-        assert_eq!(boundary["matrixId"], "p081-boundary-matrix-v1");
-        assert_eq!(boundary["policyInjected"], true);
-        assert_eq!(boundary["policyMode"], "enforce");
-        assert_eq!(boundary["safeModeActive"], false);
-        assert_eq!(
-            boundary["auditLogHealth"]["schemaVersion"],
-            "audit_log_health.v1"
-        );
-        assert!(boundary["auditLogHealth"]["rowCount"].as_i64().is_some());
-        assert_eq!(boundary["auditLogHealth"]["writable"], true);
-        assert_eq!(boundary["auditLogHealth"]["retentionMinDays"], 90);
-        assert!(boundary["auditLogHealth"]["cleanupState"]
-            .as_str()
-            .is_some());
-        assert!(boundary["auditLogHealth"]["cleanupEligibleRowCount"]
-            .as_i64()
-            .is_some());
-        assert!(boundary["auditLogHealth"]["cleanupProtectedRowCount"]
-            .as_i64()
-            .is_some());
-        assert!(boundary["auditLogHealth"]["payloadBudgetBytes"]
-            .as_i64()
-            .is_some());
-        assert!(boundary["auditLogHealth"]["payloadUsedBytes"]
-            .as_i64()
-            .is_some());
-        assert_eq!(
-            boundary["auditLogHealth"]["shadowCoverageReportRef"],
-            "docs/evidence/boundary-policy-shadow-coverage/report.json"
-        );
-        assert!(boundary["auditLogHealth"]["integrityState"]
-            .as_str()
-            .is_some());
-        assert!(
-            boundary.get("rows").is_none(),
-            "runtime.health must expose bounded audit health, not raw audit rows"
-        );
-
-        let snake_payload = call_tool_and_parse(
-            &server,
-            &operator_principal(),
-            "boundary.runtime.get",
-            serde_json::json!({}),
-        )
-        .await;
-        assert_eq!(snake_payload["schema_version"], "boundary_runtime.v1");
-        assert_eq!(snake_payload["matrix_id"], "p081-boundary-matrix-v1");
-        assert_eq!(snake_payload["policy_injected"], true);
-        assert_eq!(
-            snake_payload["audit_log_health"]["schema_version"],
-            "audit_log_health.v1"
-        );
-        assert!(snake_payload["auditLogHealth"].is_null());
-        assert_eq!(
-            snake_payload["subscription_replay"]["sequence_cursor"],
-            "seq-0"
-        );
+        let snake = call_policy_json(&pool, auth::boundary::PolicyMode::Enforce, "boundary.runtime.get", serde_json::json!({})).await;
+        for (k, v) in [
+            ("schema_version", serde_json::json!("boundary_runtime.v1")),
+            ("matrix_id", serde_json::json!("p081-boundary-matrix-v1")),
+            ("policy_injected", serde_json::json!(true)),
+        ] {
+            assert_eq!(snake[k], v, "snake.{k}");
+        }
+        assert_eq!(snake["audit_log_health"]["schema_version"], "audit_log_health.v1");
+        assert!(snake["auditLogHealth"].is_null());
+        assert_eq!(snake["subscription_replay"]["sequence_cursor"], "seq-0");
     }
 
     #[tokio::test]
     async fn proposal_081_operator_alerts_list_exposes_safe_mode_alert() {
         let pool = test_pool().await;
-        let policy = Arc::new(
-            auth::boundary::BoundaryPolicy::from_embedded_with_mode(
-                auth::boundary::PolicyMode::ReadOnlySafeMode,
-            )
-            .unwrap(),
-        );
-        let server = test_server(&pool).with_boundary_policy(policy);
-
-        let payload = call_tool_and_parse(
-            &server,
-            &operator_principal(),
-            "operator.alerts.list",
-            serde_json::json!({}),
-        )
-        .await;
-
+        let payload = call_policy_json(&pool, auth::boundary::PolicyMode::ReadOnlySafeMode, "operator.alerts.list", serde_json::json!({})).await;
         assert_eq!(payload["schemaVersion"], "operator_alerts_readback_v1");
-        let alerts = payload["alerts"].as_array().expect("alerts array");
-        let safe_mode = alerts
-            .iter()
-            .find(|alert| alert["dedupeKey"] == "p081.boundary.safe_mode_active")
+        let safe_mode = payload["alerts"].as_array().unwrap().iter()
+            .find(|a| a["dedupeKey"] == "p081.boundary.safe_mode_active")
             .expect("safe-mode alert must be present");
-        assert_eq!(safe_mode["schemaVersion"], "operator_alert_v1");
-        assert_eq!(safe_mode["severity"], "critical");
-        assert_eq!(safe_mode["active"], true);
-        assert_eq!(safe_mode["silenceable"], false);
+        for (k, v) in [
+            ("schemaVersion", serde_json::json!("operator_alert_v1")),
+            ("severity", serde_json::json!("critical")),
+            ("active", serde_json::json!(true)),
+            ("silenceable", serde_json::json!(false)),
+        ] {
+            assert_eq!(safe_mode[k], v, "safe_mode.{k}");
+        }
         assert_eq!(safe_mode["lifecycle"]["state"], "active_unacknowledged");
-        assert_eq!(
-            safe_mode["nativeDelivery"]["dedupePolicy"],
-            "dedupe_key_until_clear"
-        );
-        assert_eq!(
-            safe_mode["boundaryRuntime"]["safeModeActive"],
-            serde_json::Value::Bool(true)
-        );
-        assert!(
-            !payload.to_string().contains("\"rows\""),
-            "operator.alerts.list must not expose raw audit rows"
-        );
+        assert_eq!(safe_mode["nativeDelivery"]["dedupePolicy"], "dedupe_key_until_clear");
+        assert_eq!(safe_mode["boundaryRuntime"]["safeModeActive"], serde_json::Value::Bool(true));
+        assert!(!payload.to_string().contains("\"rows\""));
     }
 
     #[tokio::test]
@@ -5701,67 +4975,52 @@ states:
         let server = test_server(&pool);
         let principal = operator_principal();
 
-        let initialize = server
+        assert!(server
             .handle_request(
-                JsonRpcRequest {
-                    jsonrpc: "2.0".to_string(),
-                    id: Some(serde_json::json!(1)),
-                    method: "initialize".to_string(),
-                    params: Some(serde_json::json!({
-                        "clientInfo": {"principal_token": "test-token"}
-                    })),
-                },
+                rpc_req(
+                    1,
+                    "initialize",
+                    serde_json::json!({"clientInfo": {"principal_token": "test-token"}})
+                ),
                 &principal,
             )
-            .await;
-        assert!(initialize.result.is_some());
+            .await
+            .result
+            .is_some());
 
-        let tools_list = server
-            .handle_request(
-                JsonRpcRequest {
-                    jsonrpc: "2.0".to_string(),
-                    id: Some(serde_json::json!(2)),
-                    method: "tools/list".to_string(),
-                    params: Some(serde_json::json!({})),
-                },
-                &principal,
-            )
-            .await;
-        let tools = tools_list.result.expect("tools/list result")["tools"]
+        let tools = server
+            .handle_request(rpc_req(2, "tools/list", serde_json::json!({})), &principal)
+            .await
+            .result
+            .unwrap()["tools"]
             .as_array()
             .cloned()
-            .expect("tools/list returns tools array");
-        assert!(
-            tools.iter().any(|tool| tool["name"] == "runtime_health"),
-            "operator tools/list must expose runtime.health as Codex-compatible runtime_health"
-        );
-        assert!(
-            tools.iter().any(|tool| tool["name"] == "boundary_runtime_get"),
-            "operator tools/list must expose P081 boundary.runtime.get as Codex-compatible boundary_runtime_get"
-        );
+            .unwrap();
+        assert!(tools.iter().any(|t| t["name"] == "runtime_health"));
+        assert!(tools.iter().any(|t| t["name"] == "boundary_runtime_get"));
 
-        let runs_resource = server
+        let runs_res = server
             .handle_request(
-                JsonRpcRequest {
-                    jsonrpc: "2.0".to_string(),
-                    id: Some(serde_json::json!(3)),
-                    method: "resources/read".to_string(),
-                    params: Some(serde_json::json!({"uri": "chainworks://runs"})),
-                },
+                rpc_req(
+                    3,
+                    "resources/read",
+                    serde_json::json!({"uri": "chainworks://runs"}),
+                ),
                 &principal,
             )
             .await;
-        let runs_text = runs_resource.result.expect("resources/read result")["contents"][0]["text"]
-            .as_str()
-            .expect("resources/read text")
-            .to_string();
-        let runs_json: serde_json::Value =
-            serde_json::from_str(&runs_text).expect("chainworks://runs resource is JSON");
+        let runs_json: serde_json::Value = serde_json::from_str(
+            runs_res.result.unwrap()["contents"][0]["text"]
+                .as_str()
+                .unwrap(),
+        )
+        .unwrap();
         assert!(runs_json.is_array());
-
-        let runs_list =
-            call_tool_and_parse(&server, &principal, "runs.list", serde_json::json!({})).await;
-        assert!(runs_list.is_array());
+        assert!(
+            call_tool_and_parse(&server, &principal, "runs.list", serde_json::json!({}))
+                .await
+                .is_array()
+        );
 
         let runtime_health =
             call_tool_and_parse(&server, &principal, "runtime.health", serde_json::json!({})).await;
@@ -5784,173 +5043,65 @@ states:
             final_health["readPath"]["mcpLivenessGate"]["sampleCount"]
                 .as_u64()
                 .unwrap_or(0)
-                >= 6,
-            "required MCP liveness sequence must be measured end to end: {final_health}"
+                >= 6
         );
-        assert_eq!(
-            final_health["readPath"]["runsList"]["sampleCount"], 1,
-            "runs.list latency must be recorded by the production tool path"
-        );
+        assert_eq!(final_health["readPath"]["runsList"]["sampleCount"], 1);
     }
 
     #[tokio::test]
     async fn test_mcp_steward_list_analyses_response_omits_journal_id() {
-        // steward.list_analyses is a direct reader, not a command tool.
         let pool = test_pool().await;
-        let server = test_server(&pool);
-        let payload = call_tool_and_parse(
-            &server,
-            &operator_principal(),
-            "steward.list_analyses",
-            serde_json::json!({}),
-        )
-        .await;
-        let has_journal_id = payload
-            .as_object()
-            .map(|m| m.contains_key("journal_id"))
-            .unwrap_or_else(|| {
-                // `steward.list_analyses` returns an array — whose members
-                // should not contain journal_id either.
-                if let Some(arr) = payload.as_array() {
-                    arr.iter().any(|v| {
-                        v.as_object()
-                            .map(|m| m.contains_key("journal_id"))
-                            .unwrap_or(false)
-                    })
-                } else {
-                    false
-                }
-            });
-        assert!(
-            !has_journal_id,
-            "steward.list_analyses (read-only) must not surface journal_id"
-        );
+        assert_no_journal_id(&call_op_json(&pool, "steward.list_analyses", serde_json::json!({})).await, "steward.list_analyses");
     }
 
     #[tokio::test]
     async fn test_mcp_steward_get_analysis_response_omits_journal_id() {
-        // Seed one analysis so steward.get_analysis can return it.
         let pool = test_pool().await;
-        let now = Utc::now();
-        steward::insert_analysis(
-            &pool,
-            &StewardAnalysis {
-                id: "analysis-omit".into(),
-                created_at: now,
-                window_start: now,
-                window_end: now,
-                run_count: 1,
-                cohort_keys_json: serde_json::json!({
-                    "workflow_family": "mvp",
-                    "risk_class": "standard"
-                })
-                .to_string(),
-                cohort_quality: CohortQuality::Acceptable,
-                status: StewardAnalysisStatus::Completed,
-                degradation_count: 0,
-                improvement_count: 0,
-                workflow_snapshot_artifact_hash: "w".into(),
-                agent_catalog_snapshot_hash: "c".into(),
-                steward_config_snapshot_hash: "s".into(),
-                metrics_snapshot_artifact_id: None,
-                baseline_snapshot_artifact_id: None,
-                agent_catalog_snapshot_artifact_id: None,
-                workflow_snapshot_artifact_id: None,
-                config_change_log_artifact_id: None,
-                health_report_artifact_id: None,
-                degradation_alert_artifact_id: None,
-                agent_tuning_artifact_id: None,
-                workflow_tuning_artifact_id: None,
-                experiment_plan_artifact_id: None,
-                audit_report_artifact_id: None,
-                trigger_reason: "manual".into(),
-                error_summary: None,
-            },
-        )
-        .await
-        .unwrap();
-
-        let server = test_server(&pool);
-        let payload = call_tool_and_parse(
-            &server,
-            &operator_principal(),
-            "steward.get_analysis",
-            serde_json::json!({ "analysis_id": "analysis-omit" }),
-        )
-        .await;
-
-        let has_journal_id = payload
-            .as_object()
-            .map(|m| m.contains_key("journal_id"))
-            .unwrap_or(false);
-        assert!(
-            !has_journal_id,
-            "steward.get_analysis (read-only) must not surface journal_id"
-        );
+        seed_steward_analysis(&pool, "analysis-omit", 0, None).await;
+        let payload = call_op_json(&pool, "steward.get_analysis", serde_json::json!({ "analysis_id": "analysis-omit" })).await;
+        assert_no_journal_id(&payload, "steward.get_analysis");
     }
 
     #[tokio::test]
     async fn test_mcp_steward_run_analysis_response_includes_journal_id() {
-        // steward.run_analysis is a command tool — every successful call
-        // must include journal_id in the response payload. The command
-        // will likely succeed with zero runs / no artifacts in this
-        // minimal fixture, but even on failure the MCP layer inserts
-        // journal_id alongside the error surface per tool implementation.
-        //
-        // To keep the test hermetic and fast we only assert: if the tool
-        // call succeeds (returns Some(result)), the parsed payload contains
-        // a journal_id key. Failure handling is tested elsewhere.
         let pool = test_pool().await;
-        let server = test_server(&pool);
-
-        let req = JsonRpcRequest {
-            jsonrpc: "2.0".to_string(),
-            id: Some(serde_json::json!(1)),
-            method: "tools/call".to_string(),
-            params: Some(serde_json::json!({
-                "name": "steward.run_analysis",
-                "arguments": {
-                    "reason": "manual",
-                    "idempotency_key": uuid::Uuid::now_v7().to_string(),
-                },
-            })),
-        };
-        let resp = server.handle_request(req, &operator_principal()).await;
+        let resp = test_server(&pool)
+            .handle_request(
+                rpc_req(
+                    1,
+                    "tools/call",
+                    serde_json::json!({
+                        "name": "steward.run_analysis",
+                        "arguments": {
+                            "reason": "manual",
+                            "idempotency_key": uuid::Uuid::now_v7().to_string(),
+                        },
+                    }),
+                ),
+                &operator_principal(),
+            )
+            .await;
         if let Some(result) = resp.result {
-            let text = result["content"][0]["text"]
-                .as_str()
-                .expect("content[0].text");
-            let parsed: serde_json::Value = serde_json::from_str(text).unwrap();
-            assert!(
-                parsed.get("journal_id").is_some(),
-                "steward.run_analysis success payload must include journal_id, got {parsed}"
-            );
+            let parsed: serde_json::Value =
+                serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+            assert!(parsed.get("journal_id").is_some(), "got {parsed}");
         } else {
-            // Command failed (likely missing steward runtime setup). In that
-            // case the journal row WAS still written — verify via DB lookup.
             let row: (String,) = sqlx::query_as(
-                "SELECT id FROM command_journal WHERE command_type = 'RunStewardAnalysis' ORDER BY created_at DESC LIMIT 1"
+                "SELECT id FROM command_journal WHERE command_type = 'RunStewardAnalysis' ORDER BY created_at DESC LIMIT 1",
             )
             .fetch_one(&pool)
             .await
-            .expect(
-                "steward.run_analysis must insert a command_journal row even when execution fails",
-            );
-            assert!(
-                !row.0.is_empty(),
-                "journal_id must be set on the audit row for the failed run"
-            );
+            .expect("steward.run_analysis must insert a command_journal row even when execution fails");
+            assert!(!row.0.is_empty());
         }
     }
 
     #[tokio::test]
     async fn p081_ideas_create_records_command_journal_and_idempotency_linkage() {
         let pool = test_pool().await;
-        let server = test_server(&pool);
         let key = uuid::Uuid::now_v7().to_string();
-
         let payload = call_tool_and_parse(
-            &server,
+            &test_server(&pool),
             &operator_principal(),
             "ideas.create",
             serde_json::json!({
@@ -5960,14 +5111,8 @@ states:
             }),
         )
         .await;
-
-        let journal_id = payload["journal_id"]
-            .as_str()
-            .expect("ideas.create must return journal_id after command settlement");
-        assert!(
-            payload["idea"]["id"].as_str().is_some(),
-            "ideas.create must still return the created idea payload"
-        );
+        let journal_id = payload["journal_id"].as_str().expect("journal_id");
+        assert!(payload["idea"]["id"].as_str().is_some());
 
         let row: (String, String, String, Option<String>, Option<String>) = sqlx::query_as(
             "SELECT command_type, result_status, mcp_idempotency_key, boundary_row_id, caller_class FROM command_journal WHERE id = $1",
@@ -5981,22 +5126,17 @@ states:
         assert_eq!(row.2, key);
         assert_eq!(row.4.as_deref(), Some("agent_operator"));
 
-        let idempotency: (String, Option<String>) = sqlx::query_as(
+        let idemp: (String, Option<String>) = sqlx::query_as(
             "SELECT result_json, command_journal_id FROM mcp_command_idempotency WHERE idempotency_key = $1",
         )
         .bind(&key)
         .fetch_one(&pool)
         .await
-        .expect("idempotency row must exist");
-        assert_eq!(
-            idempotency.1.as_deref(),
-            Some(journal_id),
-            "idempotency record must link back to the command_journal row"
-        );
+        .unwrap();
+        assert_eq!(idemp.1.as_deref(), Some(journal_id));
         assert_ne!(
-            idempotency.0,
-            db::repos::mcp_command_idempotency::PENDING_SENTINEL,
-            "idempotency record must be committed, not left pending"
+            idemp.0,
+            db::repos::mcp_command_idempotency::PENDING_SENTINEL
         );
     }
 
@@ -6010,35 +5150,21 @@ states:
             "body": "same request must not duplicate durable writes",
             "idempotency_key": key,
         });
-
         let first =
             call_tool_and_parse(&server, &operator_principal(), "ideas.create", args.clone()).await;
         let second =
             call_tool_and_parse(&server, &operator_principal(), "ideas.create", args).await;
-
         assert_eq!(
             first["idea"]["id"], second["idea"]["id"],
             "same idempotency key + same request must replay the original result"
         );
-        let journal_count: (i64,) =
-            sqlx::query_as("SELECT COUNT(*) FROM command_journal WHERE mcp_idempotency_key = $1")
-                .bind(&key)
-                .fetch_one(&pool)
-                .await
-                .expect("journal count");
         assert_eq!(
-            journal_count.0, 1,
+            journal_count_for_key(&pool, &key).await, 1,
             "idempotency replay must not append a second command_journal row"
         );
-        let idea_count: (i64,) =
-            sqlx::query_as("SELECT COUNT(*) FROM ideas WHERE title = 'P081 replayed idea'")
-                .fetch_one(&pool)
-                .await
-                .expect("idea count");
-        assert_eq!(
-            idea_count.0, 1,
-            "idempotency replay must not duplicate domain writes"
-        );
+        let idea_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM ideas WHERE title = 'P081 replayed idea'")
+            .fetch_one(&pool).await.expect("idea count");
+        assert_eq!(idea_count, 1, "idempotency replay must not duplicate domain writes");
     }
 
     #[test]
@@ -6046,26 +5172,13 @@ states:
         let left = serde_json::json!({
             "idempotency_key": uuid::Uuid::now_v7().to_string(),
             "projectionName": "runs_home",
-            "nested": {
-                "b": 2,
-                "a": 1,
-                "array": [
-                    { "z": true, "a": false }
-                ]
-            }
+            "nested": { "b": 2, "a": 1, "array": [{ "z": true, "a": false }] }
         });
         let right = serde_json::json!({
             "projectionName": "runs_home",
-            "nested": {
-                "array": [
-                    { "a": false, "z": true }
-                ],
-                "a": 1,
-                "b": 2
-            },
+            "nested": { "array": [{ "a": false, "z": true }], "a": 1, "b": 2 },
             "idempotencyKey": uuid::Uuid::now_v7().to_string()
         });
-
         assert_eq!(
             compute_canonical_request_hash(
                 "storage.projections.clear_backlog",
@@ -6073,7 +5186,7 @@ states:
                 "agent_operator",
                 "test-operator",
                 "token:test",
-                Some("p081.agent_operator.mcp_tools_call.command"),
+                Some("p081.agent_operator.mcp_tools_call.command")
             ),
             compute_canonical_request_hash(
                 "storage.projections.clear_backlog",
@@ -6081,9 +5194,8 @@ states:
                 "agent_operator",
                 "test-operator",
                 "token:test",
-                Some("p081.agent_operator.mcp_tools_call.command"),
+                Some("p081.agent_operator.mcp_tools_call.command")
             ),
-            "nested JSON key order and idempotency-key casing must not change the retry hash"
         );
     }
 
@@ -6092,22 +5204,16 @@ states:
         let pool = test_pool().await;
         let principal = operator_principal();
         let key = uuid::Uuid::now_v7().to_string();
-        let request_hash = "sha256:p081-storage-request";
         let row_id = "p081.agent_operator.mcp_tools_call.command";
-        let args = serde_json::json!({
-            "projectionName": "p081-test-projection",
-            "sourceName": "p081-test-source",
-        });
-
         let first = crate::request_context::scope_idempotency_key(
             Some(key.clone()),
             crate::request_context::scope_idempotency_request_hash(
-                Some(request_hash.to_string()),
+                Some("sha256:p081-storage-request".to_string()),
                 crate::request_context::scope_boundary_row_id(
                     Some(row_id.to_string()),
                     tools::storage::execute_with_writer(
                         "storage.projections.clear_backlog",
-                        args,
+                        serde_json::json!({ "projectionName": "p081-test-projection", "sourceName": "p081-test-source" }),
                         &pool,
                         None,
                         &principal,
@@ -6119,48 +5225,30 @@ states:
         )
         .await
         .expect("storage projection clear must succeed");
-
-        let journal_id = first["journal_id"]
-            .as_str()
-            .expect("storage projection clear must return journal_id");
-
-        let journal_count: (i64,) =
-            sqlx::query_as("SELECT COUNT(*) FROM command_journal WHERE mcp_idempotency_key = $1")
-                .bind(&key)
-                .fetch_one(&pool)
-                .await
-                .expect("journal count");
+        let journal_id = first["journal_id"].as_str().expect("storage projection clear must return journal_id");
         assert_eq!(
-            journal_count.0, 1,
+            journal_count_for_key(&pool, &key).await, 1,
             "storage write unit must append exactly one command_journal row"
         );
-
-        let idempotency: (String, Option<String>, Option<String>) = sqlx::query_as(
+        let idemp: (String, Option<String>, Option<String>) = sqlx::query_as(
             "SELECT result_json, command_journal_id, row_id FROM mcp_command_idempotency WHERE idempotency_key = $1",
         )
-        .bind(&key)
-        .fetch_one(&pool)
-        .await
-        .expect("idempotency row must exist");
+        .bind(&key).fetch_one(&pool).await.unwrap();
         assert_eq!(
-            idempotency.0,
-            db::repos::mcp_command_idempotency::PENDING_SENTINEL,
-            "direct handler leaves final result update to the MCP server"
+            idemp.0,
+            db::repos::mcp_command_idempotency::PENDING_SENTINEL
         );
-        assert!(idempotency.1.is_none());
-        assert_eq!(idempotency.2.as_deref(), Some(row_id));
-
-        let result_json = serde_json::to_string(&first).unwrap();
-        let committed = db::repos::mcp_command_idempotency::update_result(
+        assert!(idemp.1.is_none());
+        assert_eq!(idemp.2.as_deref(), Some(row_id));
+        assert!(db::repos::mcp_command_idempotency::update_result(
             &pool,
             &key,
-            &result_json,
+            &serde_json::to_string(&first).unwrap(),
             None,
             Some(journal_id),
         )
         .await
-        .expect("server-side idempotency finalization must update pending row");
-        assert!(committed);
+        .unwrap());
     }
 
     #[tokio::test]
@@ -6193,7 +5281,7 @@ states:
             Some(row_id),
         )
         .await
-        .expect("pending idempotency preclaim");
+        .unwrap();
         sqlx::query(
             "UPDATE mcp_command_idempotency SET committed_at_ms = $1 WHERE idempotency_key = $2",
         )
@@ -6201,8 +5289,7 @@ states:
         .bind(&key)
         .execute(&pool)
         .await
-        .expect("age pending sentinel past in-flight timeout");
-
+        .unwrap();
         command_journal::record(
             &pool,
             &journal_id,
@@ -6220,12 +5307,12 @@ states:
             Some(row_id),
         )
         .await
-        .expect("journal record");
+        .unwrap();
         command_journal::complete_entry(&pool, &journal_id, Utc::now())
             .await
-            .expect("journal complete");
+            .unwrap();
 
-        let outcome = mcp_idempotency_precheck(
+        let IdempotencyOutcome::Cached(response) = mcp_idempotency_precheck(
             &pool,
             Some(serde_json::json!(1)),
             "ideas.create",
@@ -6233,33 +5320,24 @@ states:
             &operator_principal(),
             Some(row_id),
         )
-        .await;
-
-        let IdempotencyOutcome::Cached(response) = outcome else {
+        .await
+        else {
             panic!("expected committed-unack cached recovery response");
         };
         assert!(response.error.is_none());
-        let result = response.result.expect("success result");
+        let result = response.result.unwrap();
         assert_eq!(result["_idempotency"], "committed_unack_recovery");
-        let text = result["content"][0]["text"].as_str().expect("text result");
-        let recovery: serde_json::Value = serde_json::from_str(text).expect("recovery json");
+        let recovery: serde_json::Value =
+            serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
         assert_eq!(recovery["journal_id"], journal_id);
-
-        let rows: (i64,) =
-            sqlx::query_as("SELECT COUNT(*) FROM command_journal WHERE mcp_idempotency_key = $1")
-                .bind(&key)
-                .fetch_one(&pool)
-                .await
-                .expect("journal count");
-        assert_eq!(rows.0, 1, "recovery must not create a second command row");
+        assert_eq!(journal_count_for_key(&pool, &key).await, 1, "recovery must not create a second command row");
         let record = db::repos::mcp_command_idempotency::find_by_key(&pool, &key)
             .await
-            .expect("idempotency lookup")
-            .expect("idempotency record");
+            .unwrap()
+            .unwrap();
         assert_ne!(
             record.result_json,
-            db::repos::mcp_command_idempotency::PENDING_SENTINEL,
-            "recovery must replace the pending sentinel with a durable recovery result"
+            db::repos::mcp_command_idempotency::PENDING_SENTINEL
         );
         assert_eq!(
             record.command_journal_id.as_deref(),
@@ -6330,8 +5408,7 @@ states:
     async fn p081_idempotency_storage_unavailable_fails_closed_with_sqlite_contention_code() {
         let pool = test_pool().await;
         pool.close().await;
-
-        let outcome = mcp_idempotency_precheck(
+        let IdempotencyOutcome::Denied(response) = mcp_idempotency_precheck(
             &pool,
             Some(serde_json::json!(1)),
             "ideas.create",
@@ -6343,14 +5420,15 @@ states:
             &operator_principal(),
             Some("p081.agent_operator.mcp_tools_call.command"),
         )
-        .await;
-
-        let IdempotencyOutcome::Denied(response) = outcome else {
+        .await
+        else {
             panic!("storage outage must fail closed before dispatch");
         };
-        let error = response.error.expect("error response");
+        let error = response.error.unwrap();
         assert_eq!(error.code, -32603);
-        let data = error.data.expect("structured error data");
-        assert_eq!(data["code"], "SQLITE_CONTENTION_RETRY_EXHAUSTED");
+        assert_eq!(
+            error.data.unwrap()["code"],
+            "SQLITE_CONTENTION_RETRY_EXHAUSTED"
+        );
     }
 }

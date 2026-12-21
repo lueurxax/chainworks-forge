@@ -818,47 +818,34 @@ fn estimate_dir_size(root_fd: OwnedFd, root_path: PathBuf, acc: &mut ScanAccumul
             Ok(false) => {}
         }
 
-        let Some((stat, child_dir_fd)) = acc.open_checked_child(stream.fd(), &name) else {
-            stack.push((stream, current_path));
-            continue;
-        };
-        if stat_is_symlink(&stat) {
-            acc.add_bounded_error(InventoryErrorCode::InternalError);
-            stack.push((stream, current_path));
-            continue;
-        }
-
-        if let Some(fd) = child_dir_fd {
-            let id = (stat_dev(&stat), stat_ino(&stat));
-            let child_path = current_path.join(OsStr::from_bytes(&name));
-            if stack.len() >= SCAN_MAX_DIR_DEPTH
-                || child_path.as_os_str().len() > SCAN_MAX_PATH_BYTES
-            {
-                acc.add_bounded_error(InventoryErrorCode::SizeEstimationFailed);
-                stack.push((stream, current_path));
-            } else if acc.visited_dirs.len() >= SCAN_MAX_VISITED_DIRS {
+        let mut next_child: Option<(DirStream, PathBuf)> = None;
+        if let Some((stat, child_dir_fd)) = acc.open_checked_child(stream.fd(), &name) {
+            if stat_is_symlink(&stat) {
                 acc.add_bounded_error(InventoryErrorCode::InternalError);
-                stack.push((stream, current_path));
-            } else if acc.visited_dirs.insert(id) {
-                match DirStream::from_fd(fd) {
-                    Ok(child_stream) => {
-                        stack.push((stream, current_path));
-                        stack.push((child_stream, child_path));
+            } else if let Some(fd) = child_dir_fd {
+                let id = (stat_dev(&stat), stat_ino(&stat));
+                let child_path = current_path.join(OsStr::from_bytes(&name));
+                if stack.len() >= SCAN_MAX_DIR_DEPTH
+                    || child_path.as_os_str().len() > SCAN_MAX_PATH_BYTES
+                {
+                    acc.add_bounded_error(InventoryErrorCode::SizeEstimationFailed);
+                } else if acc.visited_dirs.len() >= SCAN_MAX_VISITED_DIRS {
+                    acc.add_bounded_error(InventoryErrorCode::InternalError);
+                } else if acc.visited_dirs.insert(id) {
+                    match DirStream::from_fd(fd) {
+                        Ok(child_stream) => next_child = Some((child_stream, child_path)),
+                        Err(_) => acc.add_bounded_error(InventoryErrorCode::InternalError),
                     }
-                    Err(_) => {
-                        acc.add_bounded_error(InventoryErrorCode::InternalError);
-                        stack.push((stream, current_path));
-                    }
-                }
-            } else {
-                if acc.reported_duplicate_dirs.insert(id) {
+                } else if acc.reported_duplicate_dirs.insert(id) {
                     acc.add_bounded_error(InventoryErrorCode::InternalError);
                 }
-                stack.push((stream, current_path));
+            } else {
+                total = total.saturating_add(stat_size(&stat));
             }
-        } else {
-            total = total.saturating_add(stat_size(&stat));
-            stack.push((stream, current_path));
+        }
+        stack.push((stream, current_path));
+        if let Some(child) = next_child {
+            stack.push(child);
         }
     }
     total
@@ -1186,6 +1173,30 @@ mod tests {
         )
     }
 
+    fn assemble_default_dto(result: ScanResult, include_dry_run: bool) -> serde_json::Value {
+        assemble_scan_dto(result, include_dry_run, 500, 5000, 0, None, InventoryMode::HiddenReadback)
+    }
+
+    fn assert_classification(ts: Option<&str>, kind: RootKind, expected: (LifecycleClassification, DryRunRecommendation)) {
+        assert_eq!(classify_row(ts, kind), expected);
+    }
+
+    fn assert_raw_root_error(path: PathBuf, expected_code: Option<InventoryErrorCode>) {
+        let target = ScanRootTarget { path, root_kind: RootKind::DiagnosticTestRoot };
+        let result = scan_diagnostic_test_root(&target, 500, far_deadline(), &not_cancelled());
+        assert_eq!(result.status, InventoryStatus::Error);
+        if let Some(code) = expected_code {
+            assert_eq!(result.errors[0].code, code);
+        }
+        assert!(result.rows.is_empty());
+    }
+
+    fn write_numbered_files(dir: &Path, prefix: &str, count: usize) {
+        for i in 0..count {
+            std::fs::write(dir.join(format!("{prefix}{i}.txt")), b"x").unwrap();
+        }
+    }
+
     fn make_fifo(path: &Path) {
         let cstr = CString::new(path.as_os_str().as_bytes()).expect("no NUL in temp path");
         assert_eq!(unsafe { libc::mkfifo(cstr.as_ptr(), 0o600) }, 0);
@@ -1219,72 +1230,36 @@ mod tests {
 
     #[test]
     fn p089_classify_row_legacy_root_is_always_legacy_unmanaged() {
-        assert_eq!(
-            classify_row(None, RootKind::LegacyChainworksTmp),
-            (
-                LifecycleClassification::LegacyUnmanaged,
-                DryRunRecommendation::WouldMigrateLegacyManifestAfterFutureMigrationEnabled
-            )
-        );
+        assert_classification(None, RootKind::LegacyChainworksTmp, (LifecycleClassification::LegacyUnmanaged, DryRunRecommendation::WouldMigrateLegacyManifestAfterFutureMigrationEnabled));
     }
 
     #[test]
     fn p089_classify_row_missing_timestamp_is_unknown() {
-        assert_eq!(
-            classify_row(None, RootKind::RunMetaRoot),
-            (
-                LifecycleClassification::Unknown,
-                DryRunRecommendation::NeedsOperatorReview
-            )
-        );
+        assert_classification(None, RootKind::RunMetaRoot, (LifecycleClassification::Unknown, DryRunRecommendation::NeedsOperatorReview));
     }
 
     #[test]
     fn p089_classify_row_recent_timestamp_is_active_or_recent_keep_active() {
         let ts = Utc::now().to_rfc3339();
-        assert_eq!(
-            classify_row(Some(&ts), RootKind::RunMetaRoot),
-            (
-                LifecycleClassification::ActiveOrRecent,
-                DryRunRecommendation::WouldKeepActive
-            )
-        );
+        assert_classification(Some(&ts), RootKind::RunMetaRoot, (LifecycleClassification::ActiveOrRecent, DryRunRecommendation::WouldKeepActive));
     }
 
     #[test]
     fn p089_classify_row_hours_old_is_active_or_recent_keep_recent() {
         let ts = (Utc::now() - chrono::Duration::hours(2)).to_rfc3339();
-        assert_eq!(
-            classify_row(Some(&ts), RootKind::RunMetaRoot),
-            (
-                LifecycleClassification::ActiveOrRecent,
-                DryRunRecommendation::WouldKeepRecent
-            )
-        );
+        assert_classification(Some(&ts), RootKind::RunMetaRoot, (LifecycleClassification::ActiveOrRecent, DryRunRecommendation::WouldKeepRecent));
     }
 
     #[test]
     fn p089_classify_row_days_old_is_terminal_candidate() {
         let ts = (Utc::now() - chrono::Duration::days(2)).to_rfc3339();
-        assert_eq!(
-            classify_row(Some(&ts), RootKind::RunMetaRoot),
-            (
-                LifecycleClassification::TerminalCandidate,
-                DryRunRecommendation::NeedsOperatorReview
-            )
-        );
+        assert_classification(Some(&ts), RootKind::RunMetaRoot, (LifecycleClassification::TerminalCandidate, DryRunRecommendation::NeedsOperatorReview));
     }
 
     #[test]
     fn p089_classify_row_weeks_old_is_orphan_candidate() {
         let ts = (Utc::now() - chrono::Duration::days(30)).to_rfc3339();
-        assert_eq!(
-            classify_row(Some(&ts), RootKind::RunMetaRoot),
-            (
-                LifecycleClassification::OrphanCandidate,
-                DryRunRecommendation::WouldDeleteAfterFutureApproval
-            )
-        );
+        assert_classification(Some(&ts), RootKind::RunMetaRoot, (LifecycleClassification::OrphanCandidate, DryRunRecommendation::WouldDeleteAfterFutureApproval));
     }
 
     #[test]
@@ -1368,16 +1343,7 @@ mod tests {
     #[test]
     fn p089_assemble_scan_dto_summary_counts_reflect_row_classifications() {
         let dir = temp_with_files(&[("fresh.txt", b"data")]);
-        let result = scan_dir(dir.path(), 10);
-        let dto = assemble_scan_dto(
-            result,
-            true,
-            500,
-            5000,
-            0,
-            None,
-            InventoryMode::HiddenReadback,
-        );
+        let dto = assemble_default_dto(scan_dir(dir.path(), 10), true);
         assert_eq!(dto["summary"]["active_or_recent_count"], 1);
         assert_eq!(dto["summary"]["dry_run_candidate_count"], 0);
         let row = &dto["rows"][0];
@@ -1581,9 +1547,7 @@ mod tests {
     #[test]
     fn p089_scan_respects_row_limit() {
         let dir = TempDir::new().unwrap();
-        for i in 0..10 {
-            std::fs::write(dir.path().join(format!("f{i}.txt")), b"x").unwrap();
-        }
+        write_numbered_files(dir.path(), "f", 10);
         assert!(scan_dir(dir.path(), 5).rows.len() <= 5);
     }
 
@@ -1628,23 +1592,9 @@ mod tests {
     #[test]
     fn p089_scan_mutation_guard_no_mutations_in_result() {
         let dir = temp_with_files(&[("f.txt", b"data")]);
-        let dto = assemble_scan_dto(
-            scan_dir(dir.path(), 500),
-            true,
-            500,
-            5000,
-            0,
-            None,
-            InventoryMode::HiddenReadback,
-        );
+        let dto = assemble_default_dto(scan_dir(dir.path(), 500), true);
         let guard = &dto["mutation_guard"];
-        for flag in [
-            "no_delete",
-            "no_prune",
-            "no_chmod",
-            "no_persist",
-            "no_retry",
-        ] {
+        for flag in ["no_delete", "no_prune", "no_chmod", "no_persist", "no_retry"] {
             assert_eq!(guard[flag], true, "mutation_guard.{flag} must be true");
         }
     }
@@ -1652,45 +1602,21 @@ mod tests {
     #[test]
     fn p089_scan_assemble_dto_disabled_dry_run_null() {
         let dir = TempDir::new().unwrap();
-        let dto = assemble_scan_dto(
-            scan_dir(dir.path(), 500),
-            false,
-            500,
-            5000,
-            0,
-            None,
-            InventoryMode::HiddenReadback,
-        );
-        assert!(dto["dry_run"].is_null());
+        assert!(assemble_default_dto(scan_dir(dir.path(), 500), false)["dry_run"].is_null());
     }
 
     #[test]
     fn p089_scan_assemble_dto_schema_version() {
         let dir = TempDir::new().unwrap();
-        let dto = assemble_scan_dto(
-            scan_dir(dir.path(), 500),
-            true,
-            500,
-            5000,
-            0,
-            None,
-            InventoryMode::HiddenReadback,
-        );
-        assert_eq!(
-            dto["schema_version"],
-            TEMP_ARTIFACT_INVENTORY_SCHEMA_VERSION
-        );
+        assert_eq!(assemble_default_dto(scan_dir(dir.path(), 500), true)["schema_version"], TEMP_ARTIFACT_INVENTORY_SCHEMA_VERSION);
     }
 
     #[test]
     fn p089_scan_nonexistent_root_returns_error_status() {
-        let target = ScanRootTarget {
-            path: PathBuf::from("/tmp/p089_nonexistent_test_root_xyz_abc"),
-            root_kind: RootKind::DiagnosticTestRoot,
-        };
-        let result = scan_diagnostic_test_root(&target, 500, far_deadline(), &not_cancelled());
-        assert_eq!(result.status, InventoryStatus::Error);
-        assert_eq!(result.errors[0].code, InventoryErrorCode::RootUnreadable);
+        assert_raw_root_error(
+            PathBuf::from("/tmp/p089_nonexistent_test_root_xyz_abc"),
+            Some(InventoryErrorCode::RootUnreadable),
+        );
     }
 
     #[test]
@@ -1705,18 +1631,7 @@ mod tests {
         let container = TempDir::new().unwrap();
         let link_path = container.path().join("symlink_root");
         std::os::unix::fs::symlink(real_dir.path(), &link_path).unwrap();
-
-        let target = ScanRootTarget {
-            path: link_path,
-            root_kind: RootKind::DiagnosticTestRoot,
-        };
-        let result = scan_diagnostic_test_root(&target, 500, far_deadline(), &not_cancelled());
-        assert_eq!(result.status, InventoryStatus::Error);
-        assert_eq!(
-            result.errors[0].code,
-            InventoryErrorCode::InvalidRootOverride
-        );
-        assert!(result.rows.is_empty());
+        assert_raw_root_error(link_path, Some(InventoryErrorCode::InvalidRootOverride));
     }
 
     #[test]
@@ -1758,20 +1673,10 @@ mod tests {
     fn p089_scan_multi_root_respects_limit_across_roots() {
         let dir1 = TempDir::new().unwrap();
         let dir2 = TempDir::new().unwrap();
-        for i in 0..5 {
-            std::fs::write(dir1.path().join(format!("f{i}.txt")), b"x").unwrap();
-            std::fs::write(dir2.path().join(format!("g{i}.txt")), b"x").unwrap();
-        }
-        let targets = [
-            make_target(dir1.path().to_path_buf()),
-            make_target(dir2.path().to_path_buf()),
-        ];
-        assert!(
-            scan_multi_root(&targets, 6, far_deadline(), &not_cancelled())
-                .rows
-                .len()
-                <= 6
-        );
+        write_numbered_files(dir1.path(), "f", 5);
+        write_numbered_files(dir2.path(), "g", 5);
+        let targets = [make_target(dir1.path().to_path_buf()), make_target(dir2.path().to_path_buf())];
+        assert!(scan_multi_root(&targets, 6, far_deadline(), &not_cancelled()).rows.len() <= 6);
     }
 
     #[test]
@@ -1813,9 +1718,7 @@ mod tests {
         GLOBAL_SHUTDOWN_REQUESTED.store(false, Ordering::SeqCst);
 
         let dir = TempDir::new().unwrap();
-        for i in 0..20 {
-            std::fs::write(dir.path().join(format!("f{i}.txt")), b"x").unwrap();
-        }
+        write_numbered_files(dir.path(), "f", 20);
         GLOBAL_SHUTDOWN_REQUESTED.store(true, Ordering::SeqCst);
         let result = scan_diagnostic_test_root_impl(
             &make_target(dir.path().to_path_buf()),
@@ -1851,18 +1754,7 @@ mod tests {
 
         std::fs::remove_dir_all(&scan_target).unwrap();
         std::os::unix::fs::symlink(real_dir.path(), &scan_target).unwrap();
-
-        let target = ScanRootTarget {
-            path: scan_target,
-            root_kind: RootKind::DiagnosticTestRoot,
-        };
-        let result = scan_diagnostic_test_root(&target, 500, far_deadline(), &not_cancelled());
-        assert_eq!(result.status, InventoryStatus::Error);
-        assert_eq!(
-            result.errors[0].code,
-            InventoryErrorCode::InvalidRootOverride
-        );
-        assert!(result.rows.is_empty());
+        assert_raw_root_error(scan_target, Some(InventoryErrorCode::InvalidRootOverride));
     }
 
     #[test]
@@ -1921,14 +1813,7 @@ mod tests {
         let container = TempDir::new().unwrap();
         let link = container.path().join("link_to_outside");
         std::os::unix::fs::symlink(outside.path(), &link).unwrap();
-
-        let target = ScanRootTarget {
-            path: link.join("leaf"),
-            root_kind: RootKind::DiagnosticTestRoot,
-        };
-        let result = scan_diagnostic_test_root(&target, 500, far_deadline(), &not_cancelled());
-        assert_eq!(result.status, InventoryStatus::Error);
-        assert!(result.rows.is_empty());
+        assert_raw_root_error(link.join("leaf"), None);
     }
 
     #[test]

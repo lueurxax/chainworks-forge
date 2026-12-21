@@ -103,6 +103,51 @@ impl Fixture {
     fn args(&self, name: &str, generation: i64, content: &str, selector: Value) -> Value {
         json!({"run_id":self.run,"source":{"type":"workflow_output","name":name,"producing_generation":generation,"source_sha256":db::evidence_spool::sha256_hex(content.as_bytes())},"selector":selector})
     }
+    async fn call_ok(&self, principal: &Principal, name: &str, args: Value) -> Value {
+        payload(self.call(principal, name, args).await)
+    }
+    async fn call_code(&self, principal: &Principal, name: &str, args: Value) -> String {
+        code(self.call(principal, name, args).await)
+    }
+    async fn read_code(&self, principal: &Principal, name: &str, generation: i64, content: &str, selector: Value) -> String {
+        self.call_code(principal, "review_evidence.read.v1", self.args(name, generation, content, selector)).await
+    }
+    async fn deny_source(&self, op: &Principal, denied_id: &str, source_name: &str, version: i64) -> Value {
+        let rule = json!({"recipient":{"kind":"principal","run_id":self.run,"principal_id":denied_id},"source_name":source_name,"allowed":false});
+        self.call_ok(op, "review_source_access.configure.v1", json!({"run_id":self.run,"expected_version":version,"rules":[rule]})).await
+    }
+    async fn resource(&self, principal: &Principal, uri: String) -> JsonRpcResponse {
+        self.server
+            .handle_request(
+                JsonRpcRequest {
+                    jsonrpc: "2.0".into(),
+                    id: Some(json!(1)),
+                    method: "resources/read".into(),
+                    params: Some(json!({"uri":uri})),
+                },
+                principal,
+            )
+            .await
+    }
+    async fn insert_file_artifact(&self, agent_id: &str, name: &str, contract_id: &str, raw_name: &str, canonical_name: &str, content: &str, size_bytes: Option<i64>) -> Result<(std::path::PathBuf, String, String, String)> {
+        let raw = self.root.path().join(raw_name);
+        std::fs::write(&raw, content)?;
+        let hash = db::evidence_spool::sha256_hex(content.as_bytes());
+        let artifact = domain::ids::ArtifactId::new().to_string();
+        let generation = uuid::Uuid::new_v4().to_string();
+        sqlx::query("INSERT INTO artifacts(id,run_id,stage_id,agent_id,name,contract_id,format,file_path,checksum_sha256,size_bytes,provider,created_at) VALUES($1,$2,'review',$3,$4,$5,'json',$6,$7,$8,'fixture','2026-12-09T00:00:00Z')")
+            .bind(&artifact).bind(self.run.to_string()).bind(agent_id).bind(name).bind(contract_id)
+            .bind(raw.to_str().unwrap()).bind(&hash).bind(size_bytes).execute(&self.pool).await?;
+        sqlx::query("INSERT INTO artifact_contract_generations(generation_id,run_id,artifact_id,contract_id,canonical_path,raw_path,raw_status,canonical_status,source_stage_execution_id,source_generation_verified,valid,created_at) VALUES($1,$2,$3,$4,$5,$6,'valid','valid',$7,1,1,'2026-12-09T00:00:00Z')")
+            .bind(&generation).bind(self.run.to_string()).bind(&artifact).bind(contract_id)
+            .bind(self.root.path().join(canonical_name).to_str().unwrap()).bind(raw.to_str().unwrap()).bind(&self.stage).execute(&self.pool).await?;
+        Ok((raw, hash, artifact, generation))
+    }
+    fn gql_schema(&self) -> async_graphql::Schema<graphql_server::schema::QueryRoot, async_graphql::EmptyMutation, async_graphql::EmptySubscription> {
+        async_graphql::Schema::build(graphql_server::schema::QueryRoot, async_graphql::EmptyMutation, async_graphql::EmptySubscription)
+            .data(self.pool.clone())
+            .finish()
+    }
 }
 fn payload(response: JsonRpcResponse) -> Value {
     assert!(response.error.is_none(), "{:?}", response.error);
@@ -164,103 +209,23 @@ async fn p113_exact_mcp_original_spans_generation_boundary_and_errors() -> Resul
         );
     }
     let mut wrong = f.args("A", 2, original, json!({"type":"bytes","start":0,"end":1}));
-    assert_eq!(
-        code(f.call(&op, "review_evidence.read.v1", wrong.clone()).await),
-        "not_found"
-    );
+    assert_eq!(f.call_code(&op, "review_evidence.read.v1", wrong.clone()).await, "not_found");
     wrong["source"]["producing_generation"] = json!(1);
     wrong["source"]["source_sha256"] = json!("0".repeat(64));
-    assert_eq!(
-        code(f.call(&op, "review_evidence.read.v1", wrong).await),
-        "integrity_mismatch"
-    );
-    for body in [
-        "{\"a\":1,\"a\":2}",
-        "{\"a\":1,\"\\u0061\":2}",
-        "{\"a\":1,\"nested\":{\"x\":1,\"x\":2}}",
-    ] {
+    assert_eq!(f.call_code(&op, "review_evidence.read.v1", wrong).await, "integrity_mismatch");
+    for body in ["{\"a\":1,\"a\":2}", "{\"a\":1,\"\\u0061\":2}", "{\"a\":1,\"nested\":{\"x\":1,\"x\":2}}"] {
         let generation = workflow_outputs::current_generation(&f.pool, f.run).await?;
         f.publish(generation, "ambiguous", body).await?;
-        assert_eq!(
-            code(
-                f.call(
-                    &op,
-                    "review_evidence.read.v1",
-                    f.args(
-                        "ambiguous",
-                        generation + 1,
-                        body,
-                        json!({"type":"json_pointer","pointer":"/a"})
-                    )
-                )
-                .await
-            ),
-            "invalid_selector"
-        );
+        assert_eq!(f.read_code(&op, "ambiguous", generation + 1, body, json!({"type":"json_pointer","pointer":"/a"})).await, "invalid_selector");
     }
-    assert_eq!(
-        code(
-            f.call(
-                &op,
-                "review_evidence.read.v1",
-                f.args("A", 1, original, json!({"type":"bytes","start":3,"end":2}))
-            )
-            .await
-        ),
-        "invalid_selector"
-    );
-    assert_eq!(
-        code(
-            f.call(
-                &op,
-                "review_evidence.read.v1",
-                f.args("A", 1, original, json!({"type":"unsupported"}))
-            )
-            .await
-        ),
-        "invalid_selector"
-    );
+    assert_eq!(f.read_code(&op, "A", 1, original, json!({"type":"bytes","start":3,"end":2})).await, "invalid_selector");
+    assert_eq!(f.read_code(&op, "A", 1, original, json!({"type":"unsupported"})).await, "invalid_selector");
     let large = "x".repeat(65537);
     let g = workflow_outputs::current_generation(&f.pool, f.run).await?;
     f.publish(g, "large", &large).await?;
-    assert_eq!(
-        code(
-            f.call(
-                &op,
-                "review_evidence.read.v1",
-                f.args(
-                    "large",
-                    g + 1,
-                    &large,
-                    json!({"type":"bytes","start":0,"end":65537})
-                )
-            )
-            .await
-        ),
-        "fragment_too_large"
-    );
-    assert_eq!(
-        STANDARD
-            .decode(
-                payload(
-                    f.call(
-                        &op,
-                        "review_evidence.read.v1",
-                        f.args(
-                            "large",
-                            g + 1,
-                            &large,
-                            json!({"type":"bytes","start":0,"end":65536})
-                        )
-                    )
-                    .await
-                )["fragment_base64"]
-                    .as_str()
-                    .unwrap()
-            )?
-            .len(),
-        65536
-    );
+    assert_eq!(f.read_code(&op, "large", g + 1, &large, json!({"type":"bytes","start":0,"end":65537})).await, "fragment_too_large");
+    let ok = f.call_ok(&op, "review_evidence.read.v1", f.args("large", g + 1, &large, json!({"type":"bytes","start":0,"end":65536}))).await;
+    assert_eq!(STANDARD.decode(ok["fragment_base64"].as_str().unwrap())?.len(), 65536);
     Ok(())
 }
 
@@ -349,111 +314,45 @@ async fn p113_file_and_api_clients_receive_identical_original_tokens() -> Result
         r#"{{ "padding":"{}", "message": "\u03b1\n", "object": {{ "a": 1 }} }}"#,
         "x".repeat(2 * 1024 * 1024)
     );
-    let hash = db::evidence_spool::sha256_hex(content.as_bytes());
     f.publish(0, "proof", &content).await?;
-    let raw = f.root.path().join("attempt-1.json");
-    std::fs::write(&raw, &content)?;
-    let artifact = domain::ids::ArtifactId::new().to_string();
-    let generation = uuid::Uuid::new_v4().to_string();
-    sqlx::query("INSERT INTO artifacts(id,run_id,stage_id,agent_id,name,contract_id,format,file_path,checksum_sha256,size_bytes,provider,created_at) VALUES($1,$2,'review','reviewer','proof','proof_v1','json',$3,$4,$5,'fixture','2026-12-09T00:00:00Z')")
-        .bind(&artifact).bind(f.run.to_string()).bind(raw.to_str().unwrap()).bind(&hash).bind(content.len() as i64).execute(&f.pool).await?;
-    sqlx::query("INSERT INTO artifact_contract_generations(generation_id,run_id,artifact_id,contract_id,canonical_path,raw_path,raw_status,canonical_status,source_stage_execution_id,source_generation_verified,valid,created_at) VALUES($1,$2,$3,'proof_v1',$4,$5,'valid','valid',$6,1,1,'2026-12-09T00:00:00Z')")
-        .bind(&generation).bind(f.run.to_string()).bind(&artifact).bind(f.root.path().join("canonical.json").to_str().unwrap()).bind(raw.to_str().unwrap()).bind(&f.stage).execute(&f.pool).await?;
+    let (raw, hash, artifact, generation) = f
+        .insert_file_artifact("reviewer", "proof", "proof_v1", "attempt-1.json", "canonical.json", &content, Some(content.len() as i64))
+        .await?;
     assert!(
-        db::repos::artifact_contracts::read_verified_generation_bytes(&f.pool, f.run, &generation)
-            .await
-            .is_err(),
+        db::repos::artifact_contracts::read_verified_generation_bytes(&f.pool, f.run, &generation).await.is_err(),
         "generic diagnostic cap must still apply"
     );
     let file_args = |selector: Value| json!({"run_id":f.run,"source":{"type":"file_generation","name":"proof","generation_id":generation,"source_sha256":hash},"selector":selector});
     let start = content.find(r#""message":"#).unwrap();
     let range = json!({"type":"bytes","start":start,"end":start+10});
     for (selector, expected) in [
-        (
-            json!({"type":"json_pointer","pointer":"/message"}),
-            r#""\u03b1\n""#.as_bytes(),
-        ),
-        (
-            json!({"type":"json_pointer","pointer":"/object"}),
-            br#"{ "a": 1 }"#.as_slice(),
-        ),
+        (json!({"type":"json_pointer","pointer":"/message"}), r#""\u03b1\n""#.as_bytes()),
+        (json!({"type":"json_pointer","pointer":"/object"}), br#"{ "a": 1 }"#.as_slice()),
         (range.clone(), &content.as_bytes()[start..start + 10]),
     ] {
-        let api = payload(
-            f.call(
-                &op,
-                "review_evidence.read.v1",
-                f.args("proof", 1, &content, selector.clone()),
-            )
-            .await,
-        );
-        let file = payload(
-            f.call(&op, "review_evidence.read.v1", file_args(selector))
-                .await,
-        );
+        let api = f.call_ok(&op, "review_evidence.read.v1", f.args("proof", 1, &content, selector.clone())).await;
+        let file = f.call_ok(&op, "review_evidence.read.v1", file_args(selector)).await;
         assert_eq!(api["fragment_sha256"], file["fragment_sha256"]);
         assert_eq!(api["fragment_base64"], file["fragment_base64"]);
-        assert_eq!(
-            file["fragment_sha256"],
-            db::evidence_spool::sha256_hex(expected)
-        );
-        assert_eq!(
-            STANDARD.decode(file["fragment_base64"].as_str().unwrap())?,
-            expected
-        );
+        assert_eq!(file["fragment_sha256"], db::evidence_spool::sha256_hex(expected));
+        assert_eq!(STANDARD.decode(file["fragment_base64"].as_str().unwrap())?, expected);
     }
-    for selector in [
-        json!({"type":"json_pointer","pointer":"/padding"}),
-        json!({"type":"bytes","start":2,"end":65539}),
-    ] {
-        assert_eq!(
-            code(
-                f.call(&op, "review_evidence.read.v1", file_args(selector))
-                    .await
-            ),
-            "fragment_too_large"
-        );
+    for selector in [json!({"type":"json_pointer","pointer":"/padding"}), json!({"type":"bytes","start":2,"end":65539})] {
+        assert_eq!(f.call_code(&op, "review_evidence.read.v1", file_args(selector)).await, "fragment_too_large");
     }
     // A verified, pre-size-metadata generation also supports small fragments.
-    sqlx::query("UPDATE artifacts SET size_bytes=NULL WHERE id=$1")
-        .bind(&artifact)
-        .execute(&f.pool)
-        .await?;
-    assert_eq!(
-        payload(
-            f.call(&op, "review_evidence.read.v1", file_args(range.clone()))
-                .await
-        )["fragment_base64"],
-        STANDARD.encode(&content.as_bytes()[start..start + 10])
-    );
+    sqlx::query("UPDATE artifacts SET size_bytes=NULL WHERE id=$1").bind(&artifact).execute(&f.pool).await?;
+    assert_eq!(f.call_ok(&op, "review_evidence.read.v1", file_args(range.clone())).await["fragment_base64"], STANDARD.encode(&content.as_bytes()[start..start + 10]));
     let denied = Principal::new("other-reader", PrincipalClass::Operator);
-    payload(f.call(&op,"review_source_access.configure.v1",json!({"run_id":f.run,"expected_version":0,"rules":[{"recipient":{"kind":"principal","run_id":f.run,"principal_id":denied.id},"source_name":"proof","allowed":false}]})).await);
-    assert_eq!(
-        code(
-            f.call(&denied, "review_evidence.read.v1", file_args(range.clone()))
-                .await
-        ),
-        "not_found"
-    );
+    f.deny_source(&op, &denied.id, "proof", 0).await;
+    assert_eq!(f.call_code(&denied, "review_evidence.read.v1", file_args(range.clone())).await, "not_found");
     // Change bytes outside the selected range without changing the file size.
     let mut changed = content.into_bytes();
     changed[100] = b'y';
     std::fs::write(&raw, &changed)?;
-    assert_eq!(
-        code(
-            f.call(&op, "review_evidence.read.v1", file_args(range.clone()))
-                .await
-        ),
-        "integrity_mismatch"
-    );
+    assert_eq!(f.call_code(&op, "review_evidence.read.v1", file_args(range.clone())).await, "integrity_mismatch");
     std::fs::remove_file(&raw)?;
-    assert_eq!(
-        code(
-            f.call(&op, "review_evidence.read.v1", file_args(range))
-                .await
-        ),
-        "not_found"
-    );
+    assert_eq!(f.call_code(&op, "review_evidence.read.v1", file_args(range)).await, "not_found");
     Ok(())
 }
 
@@ -534,62 +433,20 @@ async fn p113_accepted_readback_mcp_graphql_report_parity_and_source_redaction()
         .find(|r| r["name"] == "mcp_execution_truth")
         .unwrap();
     assert_eq!(report["review_context"], mcp);
-    let report_resource = f
-        .server
-        .handle_request(
-            JsonRpcRequest {
-                jsonrpc: "2.0".into(),
-                id: Some(json!(1)),
-                method: "resources/read".into(),
-                params: Some(json!({"uri":format!("report://{}",f.run)})),
-            },
-            &op,
-        )
-        .await;
-    assert!(
-        report_resource.error.is_none(),
-        "{:?}",
-        report_resource.error
-    );
-    let resource_value: Value = serde_json::from_str(
-        report_resource.result.unwrap()["contents"][0]["text"]
-            .as_str()
-            .unwrap(),
-    )?;
+    let report_resource = f.resource(&op, format!("report://{}", f.run)).await;
+    assert!(report_resource.error.is_none(), "{:?}", report_resource.error);
+    let resource_value: Value = serde_json::from_str(report_resource.result.unwrap()["contents"][0]["text"].as_str().unwrap())?;
     assert_eq!(resource_value["review_context"], mcp);
-    let schema = async_graphql::Schema::build(
-        graphql_server::schema::QueryRoot,
-        async_graphql::EmptyMutation,
-        async_graphql::EmptySubscription,
-    )
-    .data(f.pool.clone())
-    .finish();
-    let response = schema
-        .execute(
-            async_graphql::Request::new(format!("{{ reviewContext(runId: \"{}\") }}", f.run))
-                .data(op.clone()),
-        )
-        .await;
+    let schema = f.gql_schema();
+    let response = schema.execute(async_graphql::Request::new(format!("{{ reviewContext(runId: \"{}\") }}", f.run)).data(op.clone())).await;
     assert!(response.errors.is_empty(), "{:?}", response.errors);
     assert_eq!(response.data.into_json()?["reviewContext"], mcp);
     // Same run permission, different source permission: even identifiers and
     // hashes in accepted plans/decisions must be withheld across every surface.
     let denied = Principal::new("denied-operator", PrincipalClass::Operator);
-    payload(f.call(&op,"review_source_access.configure.v1",json!({"run_id":f.run,"expected_version":0,"rules":[{"recipient":{"kind":"principal","run_id":f.run,"principal_id":denied.id},"source_name":"private_review","allowed":false}]})).await);
-    assert_eq!(
-        code(
-            f.call(&denied, "review_context.get.v1", json!({"run_id":f.run}))
-                .await
-        ),
-        "not_found"
-    );
-    assert_eq!(
-        code(
-            f.call(&denied, "reports.get", json!({"run_id":f.run}))
-                .await
-        ),
-        "not_found"
-    );
+    f.deny_source(&op, &denied.id, "private_review", 0).await;
+    assert_eq!(f.call_code(&denied, "review_context.get.v1", json!({"run_id":f.run})).await, "not_found");
+    assert_eq!(f.call_code(&denied, "reports.get", json!({"run_id":f.run})).await, "not_found");
     let response = schema
         .execute(
             async_graphql::Request::new(format!("{{ reviewContext(runId: \"{}\") }}", f.run))
@@ -654,80 +511,30 @@ async fn p113_accepted_readback_mcp_graphql_report_parity_and_source_redaction()
     db::repos::review_context::accept_scope_plan_tx(&mut tx, &large).await?;
     tx.commit().await?;
     let expected = db::repos::review_context::readback_json(&f.pool, f.run).await?;
-    let manifest = payload(
-        f.call(&op, "review_context.get.v1", json!({"run_id":f.run}))
-            .await,
-    );
+    let manifest = f.call_ok(&op, "review_context.get.v1", json!({"run_id":f.run})).await;
     assert_eq!(manifest["representation"], "paged_json_v1");
     assert!(serde_json::to_vec(&manifest)?.len() < 1024);
     let digest = manifest["snapshot_sha256"].as_str().unwrap();
     let mut bytes = Vec::new();
     for index in 0..manifest["page_count"].as_u64().unwrap() {
         let args = json!({"run_id":f.run,"snapshot_sha256":digest,"page":index});
-        let page = payload(f.call(&op, "review_context.get.v1", args.clone()).await);
+        let page = f.call_ok(&op, "review_context.get.v1", args.clone()).await;
         assert!(page["data_base64"].as_str().unwrap().len() < 100_000);
         bytes.extend(STANDARD.decode(page["data_base64"].as_str().unwrap())?);
         if index == 0 {
             let denied = Principal::new("denied-operator", PrincipalClass::Operator);
-            assert_eq!(
-                code(f.call(&denied, "review_context.get.v1", args).await),
-                "not_found"
-            );
-            let query = format!(
-                r#"{{ reviewContext(runId:"{}",snapshotSha256:"{digest}",page:0) }}"#,
-                f.run
-            );
-            let gql = schema
-                .execute(async_graphql::Request::new(query).data(op.clone()))
-                .await;
+            assert_eq!(f.call_code(&denied, "review_context.get.v1", args).await, "not_found");
+            let query = format!(r#"{{ reviewContext(runId:"{}",snapshotSha256:"{digest}",page:0) }}"#, f.run);
+            let gql = schema.execute(async_graphql::Request::new(query).data(op.clone())).await;
             assert!(gql.errors.is_empty(), "{:?}", gql.errors);
             assert_eq!(gql.data.into_json()?["reviewContext"], page);
-            let reports = payload(f.call(&op, "reports.get", json!({"run_id":f.run})).await);
-            assert_eq!(
-                reports["reports"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .find(|r| r["name"] == "mcp_execution_truth")
-                    .unwrap()["review_context"],
-                manifest
-            );
-            let rules = json!([{"recipient":{"kind":"principal","run_id":f.run,"principal_id":op.id},"source_name":"private_review","allowed":false}]);
-            payload(
-                f.call(
-                    &op,
-                    "review_source_access.configure.v1",
-                    json!({"run_id":f.run,"expected_version":1,"rules":rules}),
-                )
-                .await,
-            );
-            assert_eq!(
-                code(
-                    f.call(
-                        &op,
-                        "review_context.get.v1",
-                        json!({"run_id":f.run,"snapshot_sha256":digest,"page":0})
-                    )
-                    .await
-                ),
-                "not_found"
-            );
-            payload(
-                f.call(
-                    &op,
-                    "review_source_access.configure.v1",
-                    json!({"run_id":f.run,"expected_version":2,"rules":[]}),
-                )
-                .await,
-            );
+            let reports = f.call_ok(&op, "reports.get", json!({"run_id":f.run})).await;
+            assert_eq!(reports["reports"].as_array().unwrap().iter().find(|r| r["name"] == "mcp_execution_truth").unwrap()["review_context"], manifest);
+            f.deny_source(&op, &op.id, "private_review", 1).await;
+            assert_eq!(f.call_code(&op, "review_context.get.v1", json!({"run_id":f.run,"snapshot_sha256":digest,"page":0})).await, "not_found");
+            f.call_ok(&op, "review_source_access.configure.v1", json!({"run_id":f.run,"expected_version":2,"rules":[]})).await;
             let mut tx = f.pool.begin().await?;
-            db::repos::review_context::record_author_answers_tx(
-                &mut tx,
-                f.run,
-                "pass-1",
-                &["later".into()],
-            )
-            .await?;
+            db::repos::review_context::record_author_answers_tx(&mut tx, f.run, "pass-1", &["later".into()]).await?;
             tx.commit().await?;
         }
     }
@@ -737,32 +544,12 @@ async fn p113_accepted_readback_mcp_graphql_report_parity_and_source_redaction()
     for malformed in ["{", "[]", r#"{"kind":"agent"}"#] {
         sqlx::query("INSERT INTO review_source_release_admissions(admission_id,run_id,recipient_json,sources_json,policy_version,admitted_at) VALUES('malformed-test',$1,$2,'[]',0,'2026-12-09T00:00:00Z')")
             .bind(f.run.to_string()).bind(malformed).execute(&f.pool).await?;
-        assert_eq!(
-            code(
-                f.call(
-                    &op,
-                    "review_context.get.v1",
-                    json!({"run_id":f.run,"snapshot_sha256":digest,"page":0})
-                )
-                .await
-            ),
-            "not_found"
-        );
-        sqlx::query(
-            "DELETE FROM review_source_release_admissions WHERE admission_id='malformed-test'",
-        )
-        .execute(&f.pool)
-        .await?;
+        assert_eq!(f.call_code(&op, "review_context.get.v1", json!({"run_id":f.run,"snapshot_sha256":digest,"page":0})).await, "not_found");
+        sqlx::query("DELETE FROM review_source_release_admissions WHERE admission_id='malformed-test'").execute(&f.pool).await?;
     }
     let started = std::time::Instant::now();
     for index in 0..pages {
-        let response = f
-            .call(
-                &op,
-                "review_context.get.v1",
-                json!({"run_id":f.run,"snapshot_sha256":digest,"page":index}),
-            )
-            .await;
+        let response = f.call(&op, "review_context.get.v1", json!({"run_id":f.run,"snapshot_sha256":digest,"page":index})).await;
         assert!(response.error.is_none());
     }
     let elapsed = started.elapsed();
@@ -947,65 +734,24 @@ async fn p113_derived_review_wrappers_cannot_launder_denied_original_sources() -
         &["proposal_review_summary".into()],
     )
     .await?;
-    let raw = f.root.path().join("owned-summary-attempt.json");
-    std::fs::write(&raw, summary)?;
-    let artifact = domain::ids::ArtifactId::new().to_string();
-    let generation = uuid::Uuid::new_v4().to_string();
-    sqlx::query("INSERT INTO artifacts(id,run_id,stage_id,agent_id,name,contract_id,format,file_path,checksum_sha256,provider,created_at) VALUES($1,$2,'review','system','proposal_review_summary','proposal_review_summary_v1','json',$3,$4,'fixture','2026-12-09T00:00:00Z')")
-        .bind(&artifact).bind(f.run.to_string()).bind(raw.to_str().unwrap()).bind(db::evidence_spool::sha256_hex(summary.as_bytes())).execute(&f.pool).await?;
-    sqlx::query("INSERT INTO artifact_contract_generations(generation_id,run_id,artifact_id,contract_id,canonical_path,raw_path,raw_status,canonical_status,source_stage_execution_id,source_generation_verified,valid,created_at) VALUES($1,$2,$3,'proposal_review_summary_v1',$4,$5,'valid','valid',$6,1,1,'2026-12-09T00:00:00Z')")
-        .bind(&generation).bind(f.run.to_string()).bind(&artifact).bind(f.root.path().join("canonical-summary.json").to_str().unwrap()).bind(raw.to_str().unwrap()).bind(&f.stage).execute(&f.pool).await?;
+    let (_, hash, artifact, generation) = f
+        .insert_file_artifact("system", "proposal_review_summary", "proposal_review_summary_v1", "owned-summary-attempt.json", "canonical-summary.json", summary, None)
+        .await?;
     // Both file and API wrappers are readable before source permission changes.
-    let file_args = json!({"run_id":f.run,"source":{"type":"file_generation","name":"proposal_review_summary","generation_id":generation,"source_sha256":db::evidence_spool::sha256_hex(summary.as_bytes())},"selector":{"type":"json_pointer","pointer":"/summary"}});
-    payload(
-        f.call(&op, "review_evidence.read.v1", file_args.clone())
-            .await,
-    );
-    let schema = async_graphql::Schema::build(
-        graphql_server::schema::QueryRoot,
-        async_graphql::EmptyMutation,
-        async_graphql::EmptySubscription,
-    )
-    .data(f.pool.clone())
-    .finish();
-    let query = format!(
-        "{{ artifact(id: \"{}\") {{ name checksumSha256 payloadText }} }}",
-        artifact
-    );
-    let before = schema
-        .execute(async_graphql::Request::new(query.clone()).data(denied.clone()))
-        .await;
+    let file_args = json!({"run_id":f.run,"source":{"type":"file_generation","name":"proposal_review_summary","generation_id":generation,"source_sha256":hash},"selector":{"type":"json_pointer","pointer":"/summary"}});
+    f.call_ok(&op, "review_evidence.read.v1", file_args.clone()).await;
+    let schema = f.gql_schema();
+    let query = format!("{{ artifact(id: \"{artifact}\") {{ name checksumSha256 payloadText }} }}");
+    let before = schema.execute(async_graphql::Request::new(query.clone()).data(denied.clone())).await;
     assert!(before.errors.is_empty(), "{:?}", before.errors);
     assert_eq!(before.data.into_json()?["artifact"]["payloadText"], summary);
-    payload(f.call(&op,"review_source_access.configure.v1",json!({"run_id":f.run,"expected_version":0,"rules":[{"recipient":{"kind":"principal","run_id":f.run,"principal_id":denied.id},"source_name":"selected_reviewer","allowed":false}]})).await);
-    for (name, version, body) in [
-        ("review_corpus_bundle_v2", 2, corpus),
-        ("proposal_review_summary", 3, summary),
-        ("score_lift_backlog", 4, summary),
-    ] {
-        assert_eq!(
-            code(
-                f.call(
-                    &denied,
-                    "review_evidence.read.v1",
-                    f.args(
-                        name,
-                        version,
-                        body,
-                        json!({"type":"bytes","start":0,"end":1})
-                    )
-                )
-                .await
-            ),
-            "not_found"
-        );
-        let response=f.server.handle_request(JsonRpcRequest{jsonrpc:"2.0".into(),id:Some(json!(1)),method:"resources/read".into(),params:Some(json!({"uri":format!("chainworks://runs/{}/workflow-outputs/{version}/{name}",f.run)}))},&denied).await;
+    f.deny_source(&op, &denied.id, "selected_reviewer", 0).await;
+    for (name, version, body) in [("review_corpus_bundle_v2", 2, corpus), ("proposal_review_summary", 3, summary), ("score_lift_backlog", 4, summary)] {
+        assert_eq!(f.read_code(&denied, name, version, body, json!({"type":"bytes","start":0,"end":1})).await, "not_found");
+        let response = f.resource(&denied, format!("chainworks://runs/{}/workflow-outputs/{version}/{name}", f.run)).await;
         assert_eq!(code(response), "WORKFLOW_OUTPUT_NOT_FOUND");
     }
-    assert_eq!(
-        code(f.call(&denied, "review_evidence.read.v1", file_args).await),
-        "not_found"
-    );
+    assert_eq!(f.call_code(&denied, "review_evidence.read.v1", file_args).await, "not_found");
     let after = schema
         .execute(async_graphql::Request::new(query).data(denied))
         .await;
@@ -1122,76 +868,16 @@ async fn p113_global_operator_admission_control_requires_canonical_proof() -> Re
         producing_generation: 2,
         source_sha256: db::evidence_spool::sha256_hex(proof_body.as_bytes()),
     };
-    assert_eq!(
-        code(
-            f.call(
-                &op,
-                "review_context.admission.enable.v1",
-                json!({"expected_revision":0,"proof":reference})
-            )
-            .await
-        ),
-        "review_context_admission_revision_conflict"
-    );
-    let enabled = payload(
-        f.call(
-            &op,
-            "review_context.admission.enable.v1",
-            json!({"expected_revision":shadow.admission_revision,"proof":reference}),
-        )
-        .await,
-    );
+    assert_eq!(f.call_code(&op, "review_context.admission.enable.v1", json!({"expected_revision":0,"proof":reference})).await, "review_context_admission_revision_conflict");
+    let enabled = f.call_ok(&op, "review_context.admission.enable.v1", json!({"expected_revision":shadow.admission_revision,"proof":reference})).await;
     assert_eq!(enabled["enabled"], true);
-    assert_eq!(
-        payload(
-            f.call(
-                &op,
-                "review_context.admission.enable.v1",
-                json!({"expected_revision":shadow.admission_revision,"proof":reference})
-            )
-            .await
-        ),
-        enabled
-    );
-    assert_eq!(
-        payload(
-            f.call(&op, "review_context.admission.get.v1", json!({}))
-                .await
-        ),
-        enabled
-    );
-    assert_eq!(
-        code(
-            f.call(
-                &op,
-                "review_context.admission.disable.v1",
-                json!({"reason":"x".repeat(1025)})
-            )
-            .await
-        ),
-        "invalid_request"
-    );
-    let disabled = payload(
-        f.call(
-            &op,
-            "review_context.admission.disable.v1",
-            json!({"reason":"operator rollback"}),
-        )
-        .await,
-    );
+    assert_eq!(f.call_ok(&op, "review_context.admission.enable.v1", json!({"expected_revision":shadow.admission_revision,"proof":reference})).await, enabled);
+    assert_eq!(f.call_ok(&op, "review_context.admission.get.v1", json!({})).await, enabled);
+    assert_eq!(f.call_code(&op, "review_context.admission.disable.v1", json!({"reason":"x".repeat(1025)})).await, "invalid_request");
+    let disabled = f.call_ok(&op, "review_context.admission.disable.v1", json!({"reason":"operator rollback"})).await;
     assert_eq!(disabled["enabled"], false);
     assert_eq!(disabled["reason"], "operator rollback");
-    assert_eq!(
-        payload(
-            f.call(
-                &op,
-                "review_context.admission.disable.v1",
-                json!({"reason":"operator rollback"})
-            )
-            .await
-        ),
-        disabled
-    );
+    assert_eq!(f.call_ok(&op, "review_context.admission.disable.v1", json!({"reason":"operator rollback"})).await, disabled);
     // Admission changes never rewrite existing run data.
     assert_eq!(
         workflow_outputs::current_generation(&f.pool, f.run).await?,
@@ -1218,63 +904,25 @@ async fn p113_legacy_artifact_compatibility_closes_on_policy_or_frozen_v1() -> R
     let hash = db::evidence_spool::sha256_hex(body.as_bytes());
     sqlx::query("INSERT INTO artifacts(id,run_id,stage_id,agent_id,name,contract_id,format,file_path,checksum_sha256,provider,created_at) VALUES($1,$2,'review','legacy','proposal_review_summary','legacy','json',$3,$4,'fixture','2026-12-09T00:00:00Z')")
         .bind(&artifact).bind(f.run.to_string()).bind(path.to_str().unwrap()).bind(&hash).execute(&f.pool).await?;
-    let schema = async_graphql::Schema::build(
-        graphql_server::schema::QueryRoot,
-        async_graphql::EmptyMutation,
-        async_graphql::EmptySubscription,
-    )
-    .data(f.pool.clone())
-    .finish();
-    let query = format!(
-        "{{ artifact(id: \"{}\") {{ name checksumSha256 payloadText }} }}",
-        artifact
-    );
-    let response = schema
-        .execute(async_graphql::Request::new(query.clone()).data(op.clone()))
-        .await;
+    let schema = f.gql_schema();
+    let query = format!("{{ artifact(id: \"{artifact}\") {{ name checksumSha256 payloadText }} }}");
+    let response = schema.execute(async_graphql::Request::new(query.clone()).data(op.clone())).await;
     assert!(response.errors.is_empty(), "{:?}", response.errors);
     assert_eq!(response.data.into_json()?["artifact"]["payloadText"], body);
-    let legacy_receipt = graphql_server::review_context::authorize_artifact(
-        &f.pool,
-        f.run,
-        &artifact,
-        "proposal_review_summary",
-        path.to_str().unwrap(),
-        Some(&hash),
-        &op,
-    )
-    .await?;
-    let resource = f
-        .server
-        .handle_request(
-            JsonRpcRequest {
-                jsonrpc: "2.0".into(),
-                id: Some(json!(1)),
-                method: "resources/read".into(),
-                params: Some(json!({"uri":format!("artifact://{artifact}")})),
-            },
-            &op,
-        )
-        .await;
+    let legacy_receipt = graphql_server::review_context::authorize_artifact(&f.pool, f.run, &artifact, "proposal_review_summary", path.to_str().unwrap(), Some(&hash), &op).await?;
+    let resource = f.resource(&op, format!("artifact://{artifact}")).await;
     assert!(resource.error.is_none(), "{:?}", resource.error);
     // Frozen v1 must not inherit the legacy bypass even without any policy.
     sqlx::query("UPDATE runs SET workflow_snapshot_json=$1 WHERE id=$2")
         .bind(json!({"workflow":{"review_context_contract_version":"v1"}}).to_string())
-        .bind(f.run.to_string())
-        .execute(&f.pool)
-        .await?;
-    let response = schema
-        .execute(async_graphql::Request::new(query.clone()).data(op.clone()))
-        .await;
+        .bind(f.run.to_string()).execute(&f.pool).await?;
+    let response = schema.execute(async_graphql::Request::new(query.clone()).data(op.clone())).await;
     assert!(response.errors.is_empty(), "{:?}", response.errors);
     assert_eq!(response.data.into_json()?["artifact"], Value::Null);
-    sqlx::query("UPDATE runs SET workflow_snapshot_json=NULL WHERE id=$1")
-        .bind(f.run.to_string())
-        .execute(&f.pool)
-        .await?;
+    sqlx::query("UPDATE runs SET workflow_snapshot_json=NULL WHERE id=$1").bind(f.run.to_string()).execute(&f.pool).await?;
     // A configured denial on the copied ORIGINAL closes legacy wrapper access,
     // including receipts obtained before the policy existed.
-    payload(f.call(&op,"review_source_access.configure.v1",json!({"run_id":f.run,"expected_version":0,"rules":[{"recipient":{"kind":"principal","run_id":f.run,"principal_id":op.id},"source_name":"restricted_original","allowed":false}]})).await);
+    f.deny_source(&op, &op.id, "restricted_original", 0).await;
     assert!(
         graphql_server::review_context::admit_artifact(&f.pool, &legacy_receipt)
             .await
@@ -1498,21 +1146,10 @@ async fn p113_run_and_stage_query_subscription_and_mcp_diagnostics_redact_denied
             assert!(value[field]["id"].is_string());
         }
     }
-    let run = payload(f.call(&denied, "runs.get", json!({"run_id":f.run})).await);
+    let run = f.call_ok(&denied, "runs.get", json!({"run_id":f.run})).await;
     assert!(!serde_json::to_string(&run)?.contains("selected_reviewer"));
     assert_eq!(run["diagnostics_reason_code"], "source_not_found");
-    let response = f
-        .server
-        .handle_request(
-            JsonRpcRequest {
-                jsonrpc: "2.0".into(),
-                id: Some(json!(1)),
-                method: "resources/read".into(),
-                params: Some(json!({"uri":format!("chainworks://runs/{}/stages",f.run)})),
-            },
-            &denied,
-        )
-        .await;
+    let response = f.resource(&denied, format!("chainworks://runs/{}/stages", f.run)).await;
     assert!(response.error.is_none(), "{:?}", response.error);
     assert!(!serde_json::to_string(&response)?.contains(&hash));
     Ok(())
