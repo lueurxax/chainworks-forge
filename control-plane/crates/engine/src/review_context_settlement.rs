@@ -1106,18 +1106,9 @@ mod tests {
             std::sync::Arc::new(db::writer::DbWriter::new(pool.clone())),
         )
         .await?;
-        let (run, idea, stage) = (
-            RunId::new(),
-            IdeaId::new(),
-            StageExecutionId::new().to_string(),
-        );
-        sqlx::query("INSERT INTO ideas(id,title,body,created_at) VALUES($1,'test','test','now')")
-            .bind(idea.to_string())
-            .execute(&pool)
-            .await?;
+        let (run, stage) = (RunId::new(), StageExecutionId::new().to_string());
         let snapshot=json!({"workflow":{"review_context_contract_version":"v1","review_obligation_schema_version":domain::review_context::REVIEW_OBLIGATION_SCHEMA_VERSION}}).to_string();
-        sqlx::query("INSERT INTO runs(id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at,workflow_snapshot_json) VALUES($1,$2,'running','test','test','unused','unused','now',$3)").bind(run.to_string()).bind(idea.to_string()).bind(snapshot).execute(&pool).await?;
-        sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at) VALUES($1,$2,'review','review','running','now')").bind(&stage).bind(run.to_string()).execute(&pool).await?;
+        seed_review_run(&pool, run, &stage, Some(&snapshot)).await?;
         let seed=BTreeMap::from([
             ("proposal_current".into(),"large accepted proposal ".repeat(1024)),
             ("native_review_source".into(),json!({"issues":[{"issue_id":"one","text":"exact source fragment"}],"context":"x".repeat(70_000)}).to_string()),
@@ -1233,17 +1224,8 @@ mod tests {
             std::sync::Arc::new(db::writer::DbWriter::new(pool.clone())),
         )
         .await?;
-        let (run, idea, stage) = (
-            RunId::new(),
-            IdeaId::new(),
-            StageExecutionId::new().to_string(),
-        );
-        sqlx::query("INSERT INTO ideas(id,title,body,created_at) VALUES($1,'test','test','now')")
-            .bind(idea.to_string())
-            .execute(&pool)
-            .await?;
-        sqlx::query("INSERT INTO runs(id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at) VALUES($1,$2,'running','test','test','unused','unused','now')").bind(run.to_string()).bind(idea.to_string()).execute(&pool).await?;
-        sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at) VALUES($1,$2,'review','review','running','now')").bind(&stage).bind(run.to_string()).execute(&pool).await?;
+        let (run, stage) = (RunId::new(), StageExecutionId::new().to_string());
+        seed_review_run(&pool, run, &stage, None).await?;
         let corpus = json!({"source_issues":[]}).to_string();
         let proposal = "verified before writer acquisition ".repeat(256);
         let outputs = BTreeMap::from([
@@ -1628,19 +1610,56 @@ mod tests {
         Ok(())
     }
 
+    async fn seed_review_run(
+        pool: &sqlx::PgPool,
+        run: RunId,
+        stage_id: &str,
+        snapshot: Option<&str>,
+    ) -> Result<()> {
+        let idea = IdeaId::new();
+        sqlx::query("INSERT INTO ideas(id,title,body,created_at) VALUES($1,'test','test','now')")
+            .bind(idea.to_string())
+            .execute(pool)
+            .await?;
+        if let Some(snapshot) = snapshot {
+            sqlx::query("INSERT INTO runs(id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at,workflow_snapshot_json) VALUES($1,$2,'running','test','test','unused','unused','now',$3)").bind(run.to_string()).bind(idea.to_string()).bind(snapshot).execute(pool).await?;
+        } else {
+            sqlx::query("INSERT INTO runs(id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at) VALUES($1,$2,'running','test','test','unused','unused','now')").bind(run.to_string()).bind(idea.to_string()).execute(pool).await?;
+        }
+        sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at) VALUES($1,$2,'review','review','running','now')").bind(stage_id).bind(run.to_string()).execute(pool).await?;
+        Ok(())
+    }
+
+    async fn commit_stage_outputs(
+        pool: &sqlx::PgPool,
+        run_id: RunId,
+        stage_execution_id: &str,
+        expected_generation: i64,
+        idempotency_key: &str,
+        outputs: &BTreeMap<String, String>,
+    ) -> Result<i64> {
+        workflow_outputs::commit(
+            pool,
+            &workflow_outputs::CommitOutputs {
+                run_id,
+                stage_execution_id,
+                agent_execution_id: None,
+                expected_generation,
+                idempotency_key,
+                inputs: &[],
+                outputs,
+            },
+        )
+        .await
+    }
+
     #[tokio::test]
     async fn review_context_first_accepted_backlog_readback_precedes_rereview() -> Result<()> {
         let pool = crate::pg_fixture::open("").await?;
         let run = RunId::new();
-        let idea = IdeaId::new();
         let stage = StageExecutionId::new();
-        sqlx::query("INSERT INTO ideas(id,title,body,created_at) VALUES($1,'test','test','now')")
-            .bind(idea.to_string())
-            .execute(&pool)
-            .await?;
-        sqlx::query("INSERT INTO runs(id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at) VALUES($1,$2,'running','test','test','unused','unused','now')").bind(run.to_string()).bind(idea.to_string()).execute(&pool).await?;
-        sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at) VALUES($1,$2,'review','review','running','now')").bind(stage.to_string()).bind(run.to_string()).execute(&pool).await?;
         let stage_id = stage.to_string();
+        seed_review_run(&pool, run, &stage_id, None).await?;
         let initial = BTreeMap::from([
             ("proposal_current".into(), "accepted proposal".into()),
             (
@@ -1648,19 +1667,7 @@ mod tests {
                 json!({"issues":[{"issue_id":"one","text":"small exact issue"}],"context":"x".repeat(70_000)}).to_string(),
             ),
         ]);
-        let first = workflow_outputs::commit(
-            &pool,
-            &workflow_outputs::CommitOutputs {
-                run_id: run,
-                stage_execution_id: &stage_id,
-                agent_execution_id: None,
-                expected_generation: 0,
-                idempotency_key: "initial",
-                inputs: &[],
-                outputs: &initial,
-            },
-        )
-        .await?;
+        let first = commit_stage_outputs(&pool, run, &stage_id, 0, "initial", &initial).await?;
         let source_record = workflow_outputs::read_at(&pool, run, "source-review", first)
             .await?
             .unwrap();
@@ -1673,37 +1680,13 @@ mod tests {
             "review_corpus_bundle_v2".into(),
             json!({"source_issues":issues}).to_string(),
         )]);
-        let generation = workflow_outputs::commit(
-            &pool,
-            &workflow_outputs::CommitOutputs {
-                run_id: run,
-                stage_execution_id: &stage_id,
-                agent_execution_id: None,
-                expected_generation: first,
-                idempotency_key: "corpus",
-                inputs: &[],
-                outputs: &corpus,
-            },
-        )
-        .await?;
+        let generation = commit_stage_outputs(&pool, run, &stage_id, first, "corpus", &corpus).await?;
         let corpus_record =
             workflow_outputs::read_at(&pool, run, "review_corpus_bundle_v2", generation)
                 .await?
                 .unwrap();
         let backlog=BTreeMap::from([("score_lift_backlog".into(),json!({"review_pass_id":"first-pass","review_corpus_ref":{"producing_generation":generation,"source_sha256":corpus_record.sha256},"items":[{"required":true,"owner_class":"proposal_writer","status":"open","status_basis":"selected finding","id":"merged","source_issue_ids":["one"]},{"required":true,"owner_class":"proposal_writer","status":"open","status_basis":"selected finding","id":"sibling","source_issue_ids":["one"]}]}).to_string())]);
-        let accepted = workflow_outputs::commit(
-            &pool,
-            &workflow_outputs::CommitOutputs {
-                run_id: run,
-                stage_execution_id: &stage_id,
-                agent_execution_id: None,
-                expected_generation: generation,
-                idempotency_key: "backlog",
-                inputs: &[],
-                outputs: &backlog,
-            },
-        )
-        .await?;
+        let accepted = commit_stage_outputs(&pool, run, &stage_id, generation, "backlog", &backlog).await?;
         let mut tx = pool.begin().await?;
         register_accepted_backlog_tx(&mut tx, run, accepted, &backlog).await?;
         record_author_coverage_tx(&mut tx,run,&BTreeMap::from([("proposal_feedback_coverage".into(),json!({"source_review_pass_id":"first-pass","backlog_items_addressed":[],"backlog_items_deferred":["merged"],"backlog_items_unresolved":[],"backlog_items_disputed":[]}).to_string())])).await?;

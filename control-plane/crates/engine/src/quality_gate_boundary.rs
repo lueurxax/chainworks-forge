@@ -815,11 +815,15 @@ mod tests {
         });
         let evaluated =
             evaluate_quality_gate_boundary_assessment("assessment-4", &assessment).unwrap();
-        assert_eq!(evaluated.status, "review_refresh_required");
-        assert_eq!(
-            evaluated.workflow_route_hint,
-            "implementation_review_refresh"
-        );
+        assert_review_refresh_route(&evaluated);
+    }
+
+    fn validation_errors(evaluated: &BoundaryEvaluation) -> &[serde_json::Value] {
+        validation_errors(&evaluated)
+    }
+
+    fn assert_review_refresh_route(evaluated: &BoundaryEvaluation) {
+        assert_review_refresh_route(&evaluated);
     }
 
     #[test]
@@ -836,9 +840,7 @@ mod tests {
             evaluate_quality_gate_boundary_assessment("assessment-5", &assessment).unwrap();
         assert_eq!(evaluated.status, "invalid_claim");
         assert_eq!(evaluated.payload["projection_integrity"], "tamper_detected");
-        assert!(evaluated.payload["validation_errors"]
-            .as_array()
-            .expect("validation errors should be present")
+        assert!(validation_errors(&evaluated)
             .iter()
             .any(|error| error
                 .as_str()
@@ -875,11 +877,7 @@ mod tests {
                 }),
             )
             .unwrap();
-            assert_eq!(evaluated.status, "review_refresh_required");
-            assert_eq!(
-                evaluated.workflow_route_hint,
-                "implementation_review_refresh"
-            );
+            assert_review_refresh_route(&evaluated);
             assert_eq!(evaluated.primary_owner_class, owner_class);
             assert_eq!(evaluated.payload["local_code_tail_present"], false);
             assert_eq!(
@@ -909,11 +907,7 @@ mod tests {
             }),
         )
         .unwrap();
-        assert_eq!(evaluated.status, "review_refresh_required");
-        assert_eq!(
-            evaluated.workflow_route_hint,
-            "implementation_review_refresh"
-        );
+        assert_review_refresh_route(&evaluated);
         assert_eq!(evaluated.payload["local_code_tail_present"], false);
         assert!(
             !evaluated.payload["validation_errors"]
@@ -1027,9 +1021,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(evaluated.status, "invalid_claim");
-        assert!(evaluated.payload["validation_errors"]
-            .as_array()
-            .expect("validation errors should be present")
+        assert!(validation_errors(&evaluated)
             .iter()
             .any(|error| error
                 .as_str()
@@ -1122,9 +1114,7 @@ mod tests {
         );
         assert_eq!(evaluated.payload["projection_integrity"], "tamper_detected");
         assert_eq!(evaluated.payload["local_work_complete"], false);
-        assert!(evaluated.payload["validation_errors"]
-            .as_array()
-            .expect("validation errors should be present")
+        assert!(validation_errors(&evaluated)
             .iter()
             .any(|error| error
                 .as_str()

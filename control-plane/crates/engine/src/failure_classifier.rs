@@ -42,6 +42,34 @@ pub struct RuntimeFailureClassification {
     pub supervision_classification: Option<String>,
 }
 
+fn simple(
+    failure_kind: AgentFailureKind,
+    operator_action_hint: OperatorActionHint,
+) -> RuntimeFailureClassification {
+    RuntimeFailureClassification {
+        failure_kind,
+        operator_action_hint,
+        retry_after: None,
+        transport_error_code: None,
+        supervision_classification: None,
+    }
+}
+
+fn coded(
+    failure_kind: AgentFailureKind,
+    operator_action_hint: OperatorActionHint,
+    transport_error_code: &str,
+    supervision_classification: Option<&str>,
+) -> RuntimeFailureClassification {
+    RuntimeFailureClassification {
+        failure_kind,
+        operator_action_hint,
+        retry_after: None,
+        transport_error_code: Some(transport_error_code.to_string()),
+        supervision_classification: supervision_classification.map(str::to_string),
+    }
+}
+
 pub fn classify_observation(
     observation: RuntimeFailureObservation,
 ) -> RuntimeFailureClassification {
@@ -54,20 +82,14 @@ pub fn classify_observation(
             transport_error_code: None,
             supervision_classification: None,
         },
-        ProviderPermissionRequired => RuntimeFailureClassification {
-            failure_kind: AgentFailureKind::ProviderPermissionRequired,
-            operator_action_hint: OperatorActionHint::AuthorizeXcode,
-            retry_after: None,
-            transport_error_code: None,
-            supervision_classification: None,
-        },
-        ProviderPermissionRejected => RuntimeFailureClassification {
-            failure_kind: AgentFailureKind::ProviderPermissionRejected,
-            operator_action_hint: OperatorActionHint::InspectLogs,
-            retry_after: None,
-            transport_error_code: None,
-            supervision_classification: None,
-        },
+        ProviderPermissionRequired => simple(
+            AgentFailureKind::ProviderPermissionRequired,
+            OperatorActionHint::AuthorizeXcode,
+        ),
+        ProviderPermissionRejected => simple(
+            AgentFailureKind::ProviderPermissionRejected,
+            OperatorActionHint::InspectLogs,
+        ),
         ProviderTimeout {
             supervision_classification,
         } => RuntimeFailureClassification {
@@ -77,127 +99,88 @@ pub fn classify_observation(
             transport_error_code: None,
             supervision_classification,
         },
-        ProviderToolSessionControlFailure => RuntimeFailureClassification {
-            failure_kind: AgentFailureKind::ProviderInternalError,
-            operator_action_hint: OperatorActionHint::Retry,
-            retry_after: None,
-            transport_error_code: Some("CODEX_TOOL_SESSION_CONTROL_FAILURE".into()),
-            supervision_classification: Some("codex_tool_session_control_failure".into()),
-        },
-        ToolOutputBudgetPreflightDenied => RuntimeFailureClassification {
-            failure_kind: AgentFailureKind::ToolOutputBudgetPreflightDenied,
-            operator_action_hint: OperatorActionHint::InspectLogs,
-            retry_after: None,
-            transport_error_code: Some("TOOL_OUTPUT_BUDGET_PREFLIGHT_DENIED".into()),
-            supervision_classification: Some("tool_output_budget_preflight_denied".into()),
-        },
-        ToolOutputBudgetExceeded => RuntimeFailureClassification {
-            failure_kind: AgentFailureKind::ToolOutputBudgetExceeded,
-            operator_action_hint: OperatorActionHint::InspectLogs,
-            retry_after: None,
-            transport_error_code: Some("TOOL_OUTPUT_BUDGET_EXCEEDED".into()),
-            supervision_classification: Some("tool_output_budget_exceeded".into()),
-        },
-        SessionIdentityConflict => RuntimeFailureClassification {
-            failure_kind: AgentFailureKind::ProviderInternalError,
-            operator_action_hint: OperatorActionHint::Retry,
-            retry_after: None,
-            transport_error_code: Some("ACP_SESSION_IDENTITY_CONFLICT".into()),
-            supervision_classification: Some("session_identity_conflict".into()),
-        },
-        ProviderInternalError => RuntimeFailureClassification {
-            failure_kind: AgentFailureKind::ProviderInternalError,
-            operator_action_hint: OperatorActionHint::Retry,
-            retry_after: None,
-            transport_error_code: None,
-            supervision_classification: None,
-        },
-        AcpInitializeHandshakeFailed => RuntimeFailureClassification {
-            failure_kind: AgentFailureKind::ProviderInternalError,
-            operator_action_hint: OperatorActionHint::Retry,
-            retry_after: None,
-            transport_error_code: Some("ACP_INITIALIZE_HANDSHAKE_FAILED".into()),
-            supervision_classification: Some("acp_initialize_handshake_failed".into()),
-        },
-        TransportEpipe => RuntimeFailureClassification {
-            failure_kind: AgentFailureKind::TransportEpipe,
-            operator_action_hint: OperatorActionHint::Retry,
-            retry_after: None,
-            transport_error_code: Some("EPIPE".into()),
-            supervision_classification: None,
-        },
-        TransportProtocolError => RuntimeFailureClassification {
-            failure_kind: AgentFailureKind::TransportProtocolError,
-            operator_action_hint: OperatorActionHint::Retry,
-            retry_after: None,
-            transport_error_code: None,
-            supervision_classification: None,
-        },
-        TransportClosed => RuntimeFailureClassification {
-            failure_kind: AgentFailureKind::TransportClosed,
-            operator_action_hint: OperatorActionHint::Retry,
-            retry_after: None,
-            transport_error_code: None,
-            supervision_classification: None,
-        },
-        McpStartupTimeout => RuntimeFailureClassification {
-            failure_kind: AgentFailureKind::McpStartupTimeout,
-            operator_action_hint: OperatorActionHint::InspectLogs,
-            retry_after: None,
-            transport_error_code: None,
-            supervision_classification: None,
-        },
-        XcodeMcpBrokerUnresponsive => RuntimeFailureClassification {
-            failure_kind: AgentFailureKind::McpStartupTimeout,
-            operator_action_hint: OperatorActionHint::InspectLogs,
-            retry_after: None,
-            transport_error_code: Some(
-                XCODE_MCP_BROKER_UNRESPONSIVE_TRANSPORT_ERROR_CODE.to_string(),
-            ),
-            supervision_classification: Some("xcode_mcp_broker_unresponsive".into()),
-        },
-        McpPermissionModalStall => RuntimeFailureClassification {
-            failure_kind: AgentFailureKind::McpPermissionModalStall,
-            operator_action_hint: OperatorActionHint::AuthorizeXcode,
-            retry_after: None,
-            transport_error_code: None,
-            supervision_classification: None,
-        },
-        XcodeHostEnvironmentError => RuntimeFailureClassification {
-            failure_kind: AgentFailureKind::XcodeHostEnvironmentError,
-            operator_action_hint: OperatorActionHint::InspectLogs,
-            retry_after: None,
-            transport_error_code: None,
-            supervision_classification: None,
-        },
-        MissingRequiredOutputs => RuntimeFailureClassification {
-            failure_kind: AgentFailureKind::MissingRequiredOutputs,
-            operator_action_hint: OperatorActionHint::Retry,
-            retry_after: None,
-            transport_error_code: None,
-            supervision_classification: None,
-        },
-        InvalidOutputContract => RuntimeFailureClassification {
-            failure_kind: AgentFailureKind::InvalidOutputContract,
-            operator_action_hint: OperatorActionHint::Retry,
-            retry_after: None,
-            transport_error_code: None,
-            supervision_classification: None,
-        },
-        CancelledByOperator => RuntimeFailureClassification {
-            failure_kind: AgentFailureKind::CancelledByOperator,
-            operator_action_hint: OperatorActionHint::InspectLogs,
-            retry_after: None,
-            transport_error_code: None,
-            supervision_classification: None,
-        },
-        SupersededByRetry => RuntimeFailureClassification {
-            failure_kind: AgentFailureKind::SupersededByRetry,
-            operator_action_hint: OperatorActionHint::Retry,
-            retry_after: None,
-            transport_error_code: None,
-            supervision_classification: None,
-        },
+        ProviderToolSessionControlFailure => coded(
+            AgentFailureKind::ProviderInternalError,
+            OperatorActionHint::Retry,
+            "CODEX_TOOL_SESSION_CONTROL_FAILURE",
+            Some("codex_tool_session_control_failure"),
+        ),
+        ToolOutputBudgetPreflightDenied => coded(
+            AgentFailureKind::ToolOutputBudgetPreflightDenied,
+            OperatorActionHint::InspectLogs,
+            "TOOL_OUTPUT_BUDGET_PREFLIGHT_DENIED",
+            Some("tool_output_budget_preflight_denied"),
+        ),
+        ToolOutputBudgetExceeded => coded(
+            AgentFailureKind::ToolOutputBudgetExceeded,
+            OperatorActionHint::InspectLogs,
+            "TOOL_OUTPUT_BUDGET_EXCEEDED",
+            Some("tool_output_budget_exceeded"),
+        ),
+        SessionIdentityConflict => coded(
+            AgentFailureKind::ProviderInternalError,
+            OperatorActionHint::Retry,
+            "ACP_SESSION_IDENTITY_CONFLICT",
+            Some("session_identity_conflict"),
+        ),
+        ProviderInternalError => simple(
+            AgentFailureKind::ProviderInternalError,
+            OperatorActionHint::Retry,
+        ),
+        AcpInitializeHandshakeFailed => coded(
+            AgentFailureKind::ProviderInternalError,
+            OperatorActionHint::Retry,
+            "ACP_INITIALIZE_HANDSHAKE_FAILED",
+            Some("acp_initialize_handshake_failed"),
+        ),
+        TransportEpipe => coded(
+            AgentFailureKind::TransportEpipe,
+            OperatorActionHint::Retry,
+            "EPIPE",
+            None,
+        ),
+        TransportProtocolError => simple(
+            AgentFailureKind::TransportProtocolError,
+            OperatorActionHint::Retry,
+        ),
+        TransportClosed => simple(
+            AgentFailureKind::TransportClosed,
+            OperatorActionHint::Retry,
+        ),
+        McpStartupTimeout => simple(
+            AgentFailureKind::McpStartupTimeout,
+            OperatorActionHint::InspectLogs,
+        ),
+        XcodeMcpBrokerUnresponsive => coded(
+            AgentFailureKind::McpStartupTimeout,
+            OperatorActionHint::InspectLogs,
+            XCODE_MCP_BROKER_UNRESPONSIVE_TRANSPORT_ERROR_CODE,
+            Some("xcode_mcp_broker_unresponsive"),
+        ),
+        McpPermissionModalStall => simple(
+            AgentFailureKind::McpPermissionModalStall,
+            OperatorActionHint::AuthorizeXcode,
+        ),
+        XcodeHostEnvironmentError => simple(
+            AgentFailureKind::XcodeHostEnvironmentError,
+            OperatorActionHint::InspectLogs,
+        ),
+        MissingRequiredOutputs => simple(
+            AgentFailureKind::MissingRequiredOutputs,
+            OperatorActionHint::Retry,
+        ),
+        InvalidOutputContract => simple(
+            AgentFailureKind::InvalidOutputContract,
+            OperatorActionHint::Retry,
+        ),
+        CancelledByOperator => simple(
+            AgentFailureKind::CancelledByOperator,
+            OperatorActionHint::InspectLogs,
+        ),
+        SupersededByRetry => simple(
+            AgentFailureKind::SupersededByRetry,
+            OperatorActionHint::Retry,
+        ),
     }
 }
 
