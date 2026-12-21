@@ -819,11 +819,17 @@ mod tests {
     }
 
     fn validation_errors(evaluated: &BoundaryEvaluation) -> &[serde_json::Value] {
-        validation_errors(&evaluated)
+        evaluated.payload["validation_errors"]
+            .as_array()
+            .expect("validation errors should be present")
     }
 
     fn assert_review_refresh_route(evaluated: &BoundaryEvaluation) {
-        assert_review_refresh_route(&evaluated);
+        assert_eq!(evaluated.status, "review_refresh_required");
+        assert_eq!(
+            evaluated.workflow_route_hint,
+            "implementation_review_refresh"
+        );
     }
 
     #[test]

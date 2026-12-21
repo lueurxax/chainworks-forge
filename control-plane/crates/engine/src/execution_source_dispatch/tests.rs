@@ -174,6 +174,7 @@ const CLEANUP_CHILD_ARGS: &[&str] = &[
     "--nocapture",
 ];
 
+#[cfg(target_os = "macos")]
 #[tokio::test]
 #[ignore = "owned child of the source cleanup restart test"]
 async fn source_cleanup_controller_child() -> Result<()> {
