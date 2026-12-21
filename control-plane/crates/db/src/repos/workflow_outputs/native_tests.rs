@@ -445,20 +445,11 @@ async fn publish_and_recover(name: &str) -> Result<()> {
         ensure!(sha256_hex(&original)==point.seal.sha256());
         ensure!(!body.try_exists()?);
         let acknowledged = recovery::cold::continuous::checkpoint(&restarted).await?;
-        sqlx::query(
-            "DELETE FROM public.review_storage_outputs WHERE candidate_id IN
-           (SELECT candidate_id FROM public.review_storage_candidates WHERE run_id=$1)",
-        )
-        .bind(e.run.to_string())
-        .execute(&pg)
-        .await?;
+        delete_review_outputs(&pg, e.run).await?;
         // A partial candidate must block startup even with a verified archive.
         let partial = session_store::Execution::verify_startup(&restarted).await.unwrap_err();
         ensure!(partial.to_string() == "publication_draft_bytes_missing");
-        sqlx::query("DELETE FROM public.review_storage_candidates WHERE run_id=$1")
-            .bind(e.run.to_string())
-            .execute(&pg)
-            .await?;
+        delete_review_candidates(&pg, e.run).await?;
         // A complete loss can reach operator repair only with the same sealed
         // acceptance. No backup can be taken from this damaged database.
         session_store::Execution::verify_startup(&restarted).await?;
@@ -564,11 +555,8 @@ async fn publish_and_recover(name: &str) -> Result<()> {
                 "cold startup accepted a redirected versioned artifact");
         }
         clear_namespace(&pg, &owner.id).await?;
-        sqlx::query("DELETE FROM public.review_storage_outputs WHERE candidate_id IN
-            (SELECT candidate_id FROM public.review_storage_candidates WHERE run_id=$1)")
-            .bind(e.run.to_string()).execute(&pg).await?;
-        sqlx::query("DELETE FROM public.review_storage_candidates WHERE run_id=$1")
-            .bind(e.run.to_string()).execute(&pg).await?;
+        delete_review_outputs(&pg, e.run).await?;
+        delete_review_candidates(&pg, e.run).await?;
         let invalid=dir.path().join("invalid");
         let stream=recovery::cold::Archive::new(&archive_root,&identity)?;
         let mut wrong=manifest.clone();
@@ -599,22 +587,32 @@ async fn publish_and_recover(name: &str) -> Result<()> {
         );
             Ok(())
         }).await?;
-        sqlx::query(
-            "DELETE FROM public.review_storage_outputs WHERE candidate_id IN
-           (SELECT candidate_id FROM public.review_storage_candidates WHERE run_id=$1)",
-        )
-        .bind(e.run.to_string())
-        .execute(&pg)
-        .await?;
-        sqlx::query("DELETE FROM public.review_storage_candidates WHERE run_id=$1")
-            .bind(e.run.to_string())
-            .execute(&pg)
-            .await?;
+        delete_review_outputs(&pg, e.run).await?;
+        delete_review_candidates(&pg, e.run).await?;
     }
     if !restarted.is_closed() {
         close(&restarted).await;
     }
     clear_namespace(&pg, &owner.id).await
+}
+
+async fn delete_review_outputs(pg: &PgPool, run: RunId) -> Result<()> {
+    sqlx::query(
+        "DELETE FROM public.review_storage_outputs WHERE candidate_id IN
+        (SELECT candidate_id FROM public.review_storage_candidates WHERE run_id=$1)",
+    )
+    .bind(run.to_string())
+    .execute(pg)
+    .await?;
+    Ok(())
+}
+
+async fn delete_review_candidates(pg: &PgPool, run: RunId) -> Result<()> {
+    sqlx::query("DELETE FROM public.review_storage_candidates WHERE run_id=$1")
+        .bind(run.to_string())
+        .execute(pg)
+        .await?;
+    Ok(())
 }
 
 async fn clear_namespace(pg: &PgPool, id: &str) -> Result<()> {

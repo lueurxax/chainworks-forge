@@ -95,6 +95,89 @@ async fn observe(pool: &PgPool, e: &Execution, generation: i64) -> Result<Arc<Sc
     Ok(Arc::new(record))
 }
 
+macro_rules! ensure_err {
+    ($err:expr, $ty:ty, $pat:pat) => {{
+        let err = $err;
+        ensure!(
+            matches!(err.downcast_ref::<$ty>(), Some($pat)),
+            "unexpected error: {err:#}"
+        );
+    }};
+}
+
+fn fred_wf() -> serde_json::Value {
+    json!({"initial_state":"review","states":{"review":{"owner":"fred"}}})
+}
+
+fn fred_cat() -> serde_json::Value {
+    json!({"agents":[{"id":"fred"}]})
+}
+
+fn agent_request<'a>(
+    e: &'a Execution,
+    key: &'a str,
+    outputs: &'a BTreeMap<String, String>,
+) -> CommitOutputs<'a> {
+    CommitOutputs {
+        run_id: e.run,
+        stage_execution_id: &e.stage,
+        agent_execution_id: Some(&e.agent),
+        expected_generation: 0,
+        idempotency_key: key,
+        inputs: &[],
+        outputs,
+    }
+}
+
+async fn with_exhausted_pool<T>(
+    pool: &PgPool,
+    secs: u64,
+    ctx: &str,
+    fut: impl std::future::Future<Output = Result<T>>,
+) -> Result<T> {
+    let mut held = Vec::new();
+    for _ in 0..pool.options().get_max_connections() {
+        held.push(pool.acquire().await?);
+    }
+    let result = tokio::time::timeout(Duration::from_secs(secs), fut).await;
+    drop(held);
+    result.with_context(|| ctx.to_owned())?
+}
+
+async fn close_pool(pool: &PgPool) {
+    if !pool.is_closed() {
+        if let Some(writer) = writer::shared_writer_for(pool).await {
+            writer.shutdown().await;
+        }
+        pool.close().await;
+    }
+}
+
+async fn clear_store_tables(pg: &PgPool, id: &str) -> Result<()> {
+    for table in ["run_progress", "work_item_completions", "session_stores"] {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "DELETE FROM public.{table} WHERE store_id=$1"
+        )))
+        .bind(id)
+        .execute(pg)
+        .await?;
+    }
+    Ok(())
+}
+
+async fn open_isolated_fixture(
+    filename: &str,
+) -> Result<(PgPool, tempfile::TempDir, String, PgPool, Execution)> {
+    let pg = crate::pg_fixture::server().await?;
+    review_storage::verify_backend(&pg).await?;
+    let root = tempfile::tempdir()?;
+    let file = format!("{}", root.path().join(filename).display());
+    let pool = crate::pg_fixture::open(&file).await?;
+    writer::register_shared_writer(&pool, Arc::new(writer::DbWriter::new(pool.clone()))).await?;
+    let e = Execution::proof_producer(&pool).await?;
+    Ok((pg, root, file, pool, e))
+}
+
 async fn admit_on_owner(
     pool: &PgPool,
     record: &ScopeRecord,
@@ -108,19 +191,14 @@ async fn admit_on_owner(
         .bind(&store.id).fetch_one(&store.pg)
     };
     let initial = count().await?;
-    let mut held = Vec::new();
-    for _ in 0..pool.options().get_max_connections() {
-        held.push(pool.acquire().await?);
-    }
-    tokio::time::timeout(Duration::from_secs(3), async {
+    with_exhausted_pool(pool, 3, "admit_on_owner waited for pool", async {
         access::preauthorize_confined_sources(pool, record.active(), roots).await?;
         assert_eq!(count().await?, initial, "preflight exposed a source");
         access::admit_confined_release(pool, record, roots).await?;
         assert_eq!(count().await?, initial + 1);
         access::with_confined_source_handoff(pool, record, roots, || Ok(())).await
     })
-    .await??;
-    drop(held);
+    .await?;
     session_store::flush_execution(pool).await?;
     let projected: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM review_source_release_admissions WHERE recipient_shape_valid=1",
@@ -156,21 +234,9 @@ async fn exercise(
                 .await
         }
     };
-    let request = CommitOutputs {
-        run_id: e.run,
-        stage_execution_id: &e.stage,
-        agent_execution_id: Some(&e.agent),
-        expected_generation: 0,
-        idempotency_key: "owned",
-        inputs: &[],
-        outputs: &values,
-    };
+    let request = agent_request(e, "owned", &values);
     admit_on_owner(pool, &record, &[]).await?;
-    let mut held = Vec::new();
-    for _ in 0..pool.options().get_max_connections() {
-        held.push(pool.acquire().await?);
-    }
-    tokio::time::timeout(Duration::from_secs(3), async {
+    with_exhausted_pool(pool, 3, "empty submissions waited for pool", async {
         ensure!(
             outputs::current_submission(pool, e.run, &e.stage, &e.agent, &e.agent, 0)
                 .await?
@@ -193,8 +259,7 @@ async fn exercise(
         );
         anyhow::Ok(())
     })
-    .await??;
-    drop(held);
+    .await?;
     // Use the observed attempt as the CAS basis. Restoring a hard-coded
     // zero can invalidate the original claim after testing the wrong row.
     let original = record.active().facts().attempt_count;
@@ -256,11 +321,7 @@ async fn exercise(
     b?;
     authority::visible(pool).await?;
     ensure!(read().await?.context("missing projected draft")?.outputs == values);
-    let mut held = Vec::new();
-    for _ in 0..pool.options().get_max_connections() {
-        held.push(pool.acquire().await?);
-    }
-    tokio::time::timeout(Duration::from_secs(3), async {
+    with_exhausted_pool(pool, 3, "current_submission waited for pool", async {
         ensure!(
             outputs::current_submission(pool, e.run, &e.stage, "foreign", &e.agent, 0)
                 .await
@@ -275,8 +336,7 @@ async fn exercise(
         );
         anyhow::Ok(())
     })
-    .await??;
-    drop(held);
+    .await?;
     ensure!(
         outputs::current_submission(pool, e.run, &e.stage, &e.agent, &e.agent, 0)
             .await?
@@ -301,10 +361,7 @@ async fn exercise(
     )
     .await
     .unwrap_err();
-    ensure!(matches!(
-        conflict.downcast_ref::<OutputError>(),
-        Some(OutputError::IdempotencyConflict)
-    ));
+    ensure_err!(conflict, OutputError, OutputError::IdempotencyConflict);
     sqlx::query(
         "UPDATE public.workflow_output_submission_origins SET source_work_item_id='other'
         WHERE store_id=$1 AND agent_execution_id=$2",
@@ -392,13 +449,7 @@ async fn isolated_scope(
         Arc<ScopeRecord>,
     ) -> Result<()>,
 ) -> Result<()> {
-    let pg = crate::pg_fixture::server().await?;
-    review_storage::verify_backend(&pg).await?;
-    let root = tempfile::tempdir()?;
-    let file = format!("{}", root.path().join("drafts.sqlite").display());
-    let pool = crate::pg_fixture::open(&file).await?;
-    writer::register_shared_writer(&pool, Arc::new(writer::DbWriter::new(pool.clone()))).await?;
-    let e = Execution::proof_producer(&pool).await?;
+    let (pg, _root, _file, pool, e) = open_isolated_fixture("drafts.sqlite").await?;
     let generation = prepare(&pool, &e).await?;
     install_snapshots(&pool, &e, workflow, catalog).await?;
     // Match daemon startup. A controller started before session ownership
@@ -410,18 +461,8 @@ async fn isolated_scope(
         .id
         .clone();
     let result = check(&pool, &pg, &id, &e, record).await;
-    if let Some(writer) = writer::shared_writer_for(&pool).await {
-        writer.shutdown().await;
-    }
-    pool.close().await;
-    sqlx::query("DELETE FROM public.run_progress WHERE store_id=$1")
-        .bind(&id)
-        .execute(&pg)
-        .await?;
-    sqlx::query("DELETE FROM public.session_stores WHERE store_id=$1")
-        .bind(&id)
-        .execute(&pg)
-        .await?;
+    close_pool(&pool).await;
+    clear_store_tables(&pg, &id).await?;
     pg.close().await;
     result
 }
@@ -429,13 +470,7 @@ async fn isolated_scope(
 #[tokio::test]
 #[ignore = "requires explicit isolated PostgreSQL fixture"]
 async fn private_commit_requires_native_claim_and_preserves_original_arrival() -> Result<()> {
-    isolated_scope(
-        json!({"initial_state":"review","states":{"review":{"owner":"fred"}}}),
-        json!({"agents":[{"id":"fred"}]}),
-        async |_, _| Ok(0),
-        exercise,
-    )
-    .await
+    isolated_scope(fred_wf(), fred_cat(), async |_, _| Ok(0), exercise).await
 }
 
 async fn submit_without_local_connections(
@@ -451,12 +486,8 @@ async fn submit_without_local_connections(
         .values()
         .cloned()
         .collect();
-    let mut held = Vec::new();
-    for _ in 0..pool.options().get_max_connections() {
-        held.push(pool.acquire().await?);
-    }
     let values = BTreeMap::from([("a".to_string(), "native draft".to_string())]);
-    let result = tokio::time::timeout(Duration::from_secs(5), async {
+    with_exhausted_pool(pool, 5, "private response waited for SQLite", async {
         scope
             .submit_with_agent_sources("seed", &values, at, &roots, move || {
                 arrival.lock().unwrap().push(at);
@@ -474,9 +505,7 @@ async fn submit_without_local_connections(
         ensure!(response.outputs == values);
         Ok::<_, anyhow::Error>(())
     })
-    .await;
-    drop(held);
-    result.context("private response waited for SQLite")?
+    .await
 }
 
 async fn check_seed_policy(
@@ -503,12 +532,7 @@ async fn check_seed_policy(
     // The last byte sent must observe the live owner even for a prompt
     // whose only implicit dependency is the run's initial Idea.
     let send = || access::with_confined_source_handoff(pool, &record, &[], || Ok(()));
-    let mut held = Vec::new();
-    for _ in 0..pool.options().get_max_connections() {
-        held.push(pool.acquire().await?);
-    }
-    tokio::time::timeout(Duration::from_secs(5), send()).await??;
-    drop(held);
+    with_exhausted_pool(pool, 5, "handoff waited for pool", send()).await?;
     let original: String =
         sqlx::query_scalar("SELECT import_sha256 FROM public.session_stores WHERE store_id=$1")
             .bind(store)
@@ -526,11 +550,7 @@ async fn check_seed_policy(
     owner(original).await?;
     send().await?;
     access::configure(pool, e.run, 0, &[rule("idea", false)]).await?;
-    let denied = submit(100).await.unwrap_err();
-    ensure!(matches!(
-        denied.downcast_ref::<access::AccessError>(),
-        Some(access::AccessError::NotFound)
-    ));
+    expect_denial(submit(100).await)?;
     ensure!(outputs::read_submission(pool, e.run, &e.stage, &e.agent)
         .await?
         .is_none());
@@ -564,10 +584,11 @@ async fn check_seed_policy(
             .await
             .is_err()
     );
-    ensure!(matches!(
-        invalid.downcast_ref::<access::AccessError>(),
-        Some(access::AccessError::StaleAuthorization)
-    ));
+    ensure_err!(
+        invalid,
+        access::AccessError,
+        access::AccessError::StaleAuthorization
+    );
     sqlx::query(
         "UPDATE public.publication_guards SET facts=$3::JSONB
         WHERE store_id=$1 AND relation='review_source_access_policies' AND identity=$2",
@@ -581,11 +602,7 @@ async fn check_seed_policy(
     submit(200).await?;
     submit(300).await?;
     access::configure(pool, e.run, 2, &[rule("input.idea", false)]).await?;
-    let revoked = submit(400).await.unwrap_err();
-    ensure!(matches!(
-        revoked.downcast_ref::<access::AccessError>(),
-        Some(access::AccessError::NotFound)
-    ));
+    expect_denial(submit(400).await)?;
     let removed = sqlx::query(
         "DELETE FROM public.publication_guards
         WHERE store_id=$1 AND relation='review_source_access_policies' AND identity=$2",
@@ -596,10 +613,11 @@ async fn check_seed_policy(
     .await?;
     ensure!(removed.rows_affected() == 1);
     let unconfirmed = submit(500).await.unwrap_err();
-    ensure!(matches!(
-        unconfirmed.downcast_ref::<review_storage::StorageError>(),
-        Some(review_storage::StorageError::Integrity)
-    ));
+    ensure_err!(
+        unconfirmed,
+        review_storage::StorageError,
+        review_storage::StorageError::Integrity
+    );
     ensure!(*arrivals.lock().unwrap() == [200]);
     Ok(())
 }
@@ -730,13 +748,7 @@ fn agent_rule(
 
 fn expect_denial(response: Result<()>) -> Result<()> {
     let error = response.expect_err("an unverified grant reached private submission");
-    ensure!(
-        matches!(
-            error.downcast_ref::<access::AccessError>(),
-            Some(access::AccessError::NotFound)
-        ),
-        "unexpected refusal: {error:#}"
-    );
+    ensure_err!(error, access::AccessError, access::AccessError::NotFound);
     Ok(())
 }
 
@@ -832,13 +844,7 @@ async fn check_graph(
 #[tokio::test]
 #[ignore = "requires explicit isolated PostgreSQL fixture"]
 async fn explicit_graph_creation_and_replay_require_postgres_provenance() -> Result<()> {
-    isolated_scope(
-        json!({"initial_state":"review","states":{"review":{"owner":"fred"}}}),
-        json!({"agents":[{"id":"fred"}]}),
-        graph_fixture,
-        check_graph,
-    )
-    .await
+    isolated_scope(fred_wf(), fred_cat(), graph_fixture, check_graph).await
 }
 
 async fn seed_previous_attempts(pool: &PgPool, e: &Execution) -> Result<i64> {
@@ -910,8 +916,8 @@ async fn check_previous_attempts(
 #[ignore = "requires explicit isolated PostgreSQL fixture"]
 async fn inherited_denial_tracks_attempt_and_explicit_regrant() -> Result<()> {
     isolated_scope(
-        json!({"initial_state":"review","states":{"review":{"owner":"fred"}}}),
-        json!({"agents":[{"id":"fred"}]}),
+        fred_wf(),
+        fred_cat(),
         seed_previous_attempts,
         check_previous_attempts,
     )
@@ -929,15 +935,7 @@ async fn review_lifecycle(pool: &PgPool, pg: &PgPool, e: &Execution, id: &str) -
     let body = "résumé\0".repeat(4096);
     let sha = sha256_hex(body.as_bytes());
     let outputs = BTreeMap::from([(REVIEW.to_string(), body.clone())]);
-    let request = CommitOutputs {
-        run_id: e.run,
-        stage_execution_id: &e.stage,
-        agent_execution_id: Some(&e.agent),
-        expected_generation: 0,
-        idempotency_key: "draft",
-        inputs: &[],
-        outputs: &outputs,
-    };
+    let request = agent_request(e, "draft", &outputs);
     let read = || outputs::read_submission(pool, e.run, &e.stage, &e.agent);
     let submit = || outputs::submit(pool, &request);
     let root = session_store::get(pool)
@@ -1024,10 +1022,11 @@ async fn review_lifecycle(pool: &PgPool, pg: &PgPool, e: &Execution, id: &str) -
     .await?;
     ensure!(changed.rows_affected() == 1);
     for rejected in [read().await.unwrap_err(), submit().await.unwrap_err()] {
-        ensure!(matches!(
-            rejected.downcast_ref::<review_storage::StorageError>(),
-            Some(review_storage::StorageError::Integrity)
-        ));
+        ensure_err!(
+            rejected,
+            review_storage::StorageError,
+            review_storage::StorageError::Integrity
+        );
     }
     let removed =
         sqlx::query("DELETE FROM public.publication_drafts WHERE store_id=$1 AND name=$2")
@@ -1036,13 +1035,11 @@ async fn review_lifecycle(pool: &PgPool, pg: &PgPool, e: &Execution, id: &str) -
             .execute(pg)
             .await?;
     ensure!(removed.rows_affected() == 1);
-    ensure!(matches!(
-        read()
-            .await
-            .unwrap_err()
-            .downcast_ref::<review_storage::StorageError>(),
-        Some(review_storage::StorageError::Integrity)
-    ));
+    ensure_err!(
+        read().await.unwrap_err(),
+        review_storage::StorageError,
+        review_storage::StorageError::Integrity
+    );
     Ok(())
 }
 
@@ -1059,15 +1056,7 @@ async fn coupled_draft_lifecycle(
     use crate::session_store::backup;
     let body = "acknowledged review".repeat(4096);
     let outputs = BTreeMap::from([(REVIEW.to_string(), body.clone())]);
-    let request = CommitOutputs {
-        run_id: e.run,
-        stage_execution_id: &e.stage,
-        agent_execution_id: Some(&e.agent),
-        expected_generation: 0,
-        idempotency_key: "coupled-review",
-        inputs: &[],
-        outputs: &outputs,
-    };
+    let request = agent_request(e, "coupled-review", &outputs);
     outputs::submit(pool, &request).await?;
     ensure!(outputs::commit(pool, &request).await? == 1);
     session_store::flush_execution(pool).await?;
@@ -1097,10 +1086,7 @@ async fn coupled_draft_lifecycle(
     session_store::flush_execution(pool).await?;
     let bytes = backup::fixture::capture(pg, id).await?;
     backup::fixture::verify(pg, id, &bytes, &sha256_hex(&bytes)).await?;
-    if let Some(writer) = writer::shared_writer_for(pool).await {
-        writer.shutdown().await;
-    }
-    pool.close().await;
+    close_pool(pool).await;
     let reopened = crate::pg_fixture::registered(file).await?;
     let result: Result<()> = async {
         review_storage::install_backend(&reopened, pg.clone()).await?;
@@ -1121,21 +1107,16 @@ async fn coupled_draft_lifecycle(
             .execute(pg)
             .await?;
             ensure!(changed.rows_affected() == 1);
-            ensure!(matches!(
-                read()
-                    .await
-                    .unwrap_err()
-                    .downcast_ref::<review_storage::StorageError>(),
-                Some(review_storage::StorageError::Integrity)
-            ));
+            ensure_err!(
+                read().await.unwrap_err(),
+                review_storage::StorageError,
+                review_storage::StorageError::Integrity
+            );
         }
         Ok(())
     }
     .await;
-    if let Some(writer) = writer::shared_writer_for(&reopened).await {
-        writer.shutdown().await;
-    }
-    reopened.close().await;
+    close_pool(&reopened).await;
     result
 }
 
@@ -1148,20 +1129,8 @@ async fn review_draft_links_exact_settlement_without_workflow_spool_or_local_fal
 }
 
 async fn exercise_draft_link(coupled: bool) -> Result<()> {
-    let pg = crate::pg_fixture::server().await?;
-    review_storage::verify_backend(&pg).await?;
-    let root = tempfile::tempdir()?;
-    let file = format!("{}", root.path().join("review.sqlite").display());
-    let pool = crate::pg_fixture::open(&file).await?;
-    writer::register_shared_writer(&pool, Arc::new(writer::DbWriter::new(pool.clone()))).await?;
-    let e = Execution::proof_producer(&pool).await?;
-    install_snapshots(
-        &pool,
-        &e,
-        json!({"initial_state":"review","states":{"review":{"owner":"fred"}}}),
-        json!({"agents":[{"id":"fred"}]}),
-    )
-    .await?;
+    let (pg, _root, file, pool, e) = open_isolated_fixture("review.sqlite").await?;
+    install_snapshots(&pool, &e, fred_wf(), fred_cat()).await?;
     sqlx::query(
         "UPDATE work_items SET attempt_count=1,
         payload_json=(payload_json::jsonb||jsonb_build_object('run_id',run_id,'task_outputs',json_build_array($1::text),'declared_outputs',json_build_array()))::text WHERE id=$2",
@@ -1182,12 +1151,7 @@ async fn exercise_draft_link(coupled: bool) -> Result<()> {
     } else {
         review_lifecycle(&pool, &pg, &e, &id).await
     };
-    if !pool.is_closed() {
-        if let Some(writer) = writer::shared_writer_for(&pool).await {
-            writer.shutdown().await;
-        }
-        pool.close().await;
-    }
+    close_pool(&pool).await;
     sqlx::query(
         "DELETE FROM public.review_storage_outputs WHERE candidate_id IN
         (SELECT candidate_id FROM public.review_storage_candidates WHERE run_id=$1)",
@@ -1199,14 +1163,7 @@ async fn exercise_draft_link(coupled: bool) -> Result<()> {
         .bind(e.run.to_string())
         .execute(&pg)
         .await?;
-    for table in ["run_progress", "work_item_completions", "session_stores"] {
-        sqlx::query(sqlx::AssertSqlSafe(format!(
-            "DELETE FROM public.{table} WHERE store_id=$1"
-        )))
-        .bind(&id)
-        .execute(&pg)
-        .await?;
-    }
+    clear_store_tables(&pg, &id).await?;
     pg.close().await;
     result
 }
@@ -1215,8 +1172,8 @@ async fn exercise_draft_link(coupled: bool) -> Result<()> {
 #[ignore = "isolated PostgreSQL"]
 async fn recovery_links_only_a_cancelled_source_on_the_same_reclaimed_item() -> Result<()> {
     isolated_scope(
-        json!({"initial_state":"review","states":{"review":{"owner":"fred"}}}),
-        json!({"agents":[{"id":"fred"}]}),
+        fred_wf(),
+        fred_cat(),
         async |_,_| Ok(0),
         async |pool,pg,id,e,record| {
             admit_on_owner(pool,&record,&[]).await?;
@@ -1241,11 +1198,7 @@ async fn recovery_links_only_a_cancelled_source_on_the_same_reclaimed_item() -> 
                 '{p058_claimed,artifact_claim_key,agent_execution_id}',to_jsonb($1::text))::text WHERE id=$2")
                 .bind(&next).bind(&e.agent).execute(&mut **tx).await?;
             tx.commit().await?;
-            let mut held = Vec::new();
-            for _ in 0..pool.options().get_max_connections() {
-                held.push(pool.acquire().await?);
-            }
-            tokio::time::timeout(Duration::from_secs(4), async {
+            with_exhausted_pool(pool, 4, "recovery waited for pool", async {
                 for _ in 0..2 {
                     let recovered=outputs::interrupted_submission(pool,e.run,&e.stage,&e.agent,&next,0)
                         .await?.context("missing interrupted response")?;
@@ -1261,8 +1214,7 @@ async fn recovery_links_only_a_cancelled_source_on_the_same_reclaimed_item() -> 
                 sqlx::query("UPDATE public.workflow_output_recovery_sources SET source_work_item_id=$3
                     WHERE store_id=$1 AND agent_execution_id=$2").bind(id).bind(&next).bind(&e.agent).execute(pg).await?;
                 anyhow::Ok(())
-            }).await??;
-            drop(held);
+            }).await?;
             authority::visible(pool).await?;
             let local:String=sqlx::query_scalar("SELECT source_agent_execution_id FROM workflow_output_recovery_sources WHERE agent_execution_id=$1")
                 .bind(&next).fetch_one(pool).await?;
