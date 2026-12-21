@@ -19,16 +19,25 @@ fn init_value(authorization: &str) -> serde_json::Value {
     serde_json::json!({ "Authorization": authorization })
 }
 
+async fn check_ws_auth(table_token: &str, value: serde_json::Value) -> bool {
+    connection_init_data(value, make_table_with_token(table_token))
+        .await
+        .is_ok()
+}
+
+async fn assert_ws_bearer_rejected(token: &str, msg: &str) {
+    let value = init_value(&format!("Bearer {token}"));
+    assert!(!check_ws_auth(token, value).await, "{msg}");
+}
+
 // ── Valid token is accepted ────────────────────────────────────────────────────
 
 #[tokio::test]
 async fn ws_valid_bearer_token_is_accepted() {
     let token = "a".repeat(32);
-    let table = make_table_with_token(&token);
     let value = init_value(&format!("Bearer {token}"));
-    let result = connection_init_data(value, table).await;
     assert!(
-        result.is_ok(),
+        check_ws_auth(&token, value).await,
         "P082-SEC-H1: a valid 32-byte visible-ASCII bearer token must be accepted over WS"
     );
 }
@@ -37,14 +46,11 @@ async fn ws_valid_bearer_token_is_accepted() {
 
 #[tokio::test]
 async fn ws_short_bearer_token_is_rejected() {
-    let token = "short"; // < 32 bytes
-    let table = make_table_with_token(token);
-    let value = init_value(&format!("Bearer {token}"));
-    let result = connection_init_data(value, table).await;
-    assert!(
-        result.is_err(),
-        "P082-SEC-H1: a token shorter than 32 bytes must be rejected over WS"
-    );
+    assert_ws_bearer_rejected(
+        "short", // < 32 bytes
+        "P082-SEC-H1: a token shorter than 32 bytes must be rejected over WS",
+    )
+    .await;
 }
 
 // ── Whitespace-normalized token is rejected ───────────────────────────────────
@@ -54,11 +60,9 @@ async fn ws_whitespace_padded_bearer_token_is_rejected() {
     // "Bearer <spaces> token" — old code would trim leading spaces and accept;
     // extract_bearer_token enforces strict "Bearer " prefix with no surrounding space.
     let token = "a".repeat(32);
-    let table = make_table_with_token(&token);
     let value = init_value(&format!("  Bearer {token}")); // leading space
-    let result = connection_init_data(value, table).await;
     assert!(
-        result.is_err(),
+        !check_ws_auth(&token, value).await,
         "P082-SEC-H1: a token with leading whitespace before 'Bearer' must be rejected over WS"
     );
 }
@@ -67,13 +71,11 @@ async fn ws_whitespace_padded_bearer_token_is_rejected() {
 async fn ws_trailing_space_in_token_is_rejected() {
     // Token value contains an embedded space (not visible ASCII).
     let token = format!("{} {}", "a".repeat(16), "a".repeat(15)); // 32 chars with space
-    let table = make_table_with_token(&token);
-    let value = init_value(&format!("Bearer {token}"));
-    let result = connection_init_data(value, table).await;
-    assert!(
-        result.is_err(),
-        "P082-SEC-H1: a token containing a space must be rejected over WS"
-    );
+    assert_ws_bearer_rejected(
+        &token,
+        "P082-SEC-H1: a token containing a space must be rejected over WS",
+    )
+    .await;
 }
 
 // ── Control-character token is rejected ──────────────────────────────────────
@@ -82,13 +84,11 @@ async fn ws_trailing_space_in_token_is_rejected() {
 async fn ws_control_character_bearer_token_is_rejected() {
     let mut token = "a".repeat(31);
     token.push('\x01'); // CTL byte
-    let table = make_table_with_token(&token);
-    let value = init_value(&format!("Bearer {token}"));
-    let result = connection_init_data(value, table).await;
-    assert!(
-        result.is_err(),
-        "P082-SEC-H1: a token containing a control character must be rejected over WS"
-    );
+    assert_ws_bearer_rejected(
+        &token,
+        "P082-SEC-H1: a token containing a control character must be rejected over WS",
+    )
+    .await;
 }
 
 // ── Non-visible-ASCII token is rejected ──────────────────────────────────────
@@ -97,38 +97,31 @@ async fn ws_control_character_bearer_token_is_rejected() {
 async fn ws_non_visible_ascii_bearer_token_is_rejected() {
     let mut token = "a".repeat(32);
     token.push('\u{00A9}'); // © — non-ASCII
-    let table = make_table_with_token(&token);
-    let value = init_value(&format!("Bearer {token}"));
-    let result = connection_init_data(value, table).await;
-    assert!(
-        result.is_err(),
-        "P082-SEC-H1: a token with non-visible-ASCII bytes must be rejected over WS"
-    );
+    assert_ws_bearer_rejected(
+        &token,
+        "P082-SEC-H1: a token with non-visible-ASCII bytes must be rejected over WS",
+    )
+    .await;
 }
 
 // ── Over-4096-byte token is rejected ─────────────────────────────────────────
 
 #[tokio::test]
 async fn ws_over_4096_byte_bearer_token_is_rejected() {
-    let token = "a".repeat(4097);
-    let table = make_table_with_token(&token);
-    let value = init_value(&format!("Bearer {token}"));
-    let result = connection_init_data(value, table).await;
-    assert!(
-        result.is_err(),
-        "P082-SEC-H1: a token longer than 4096 bytes must be rejected over WS"
-    );
+    assert_ws_bearer_rejected(
+        &"a".repeat(4097),
+        "P082-SEC-H1: a token longer than 4096 bytes must be rejected over WS",
+    )
+    .await;
 }
 
 // ── Missing Authorization field is rejected ───────────────────────────────────
 
 #[tokio::test]
 async fn ws_missing_authorization_field_is_rejected() {
-    let table = make_table_with_token(&"a".repeat(32));
     let value = serde_json::json!({ "other_field": "irrelevant" });
-    let result = connection_init_data(value, table).await;
     assert!(
-        result.is_err(),
+        !check_ws_auth(&"a".repeat(32), value).await,
         "P082-SEC-H1: a connection_init payload without Authorization must be rejected over WS"
     );
 }
@@ -137,11 +130,10 @@ async fn ws_missing_authorization_field_is_rejected() {
 
 #[tokio::test]
 async fn ws_basic_auth_scheme_is_rejected() {
-    let table = make_table_with_token(&"a".repeat(32));
-    let value = init_value(&format!("Basic {}", "a".repeat(32)));
-    let result = connection_init_data(value, table).await;
+    let token = "a".repeat(32);
+    let value = init_value(&format!("Basic {token}"));
     assert!(
-        result.is_err(),
+        !check_ws_auth(&token, value).await,
         "P082-SEC-H1: a Basic auth scheme must be rejected over WS (only Bearer is accepted)"
     );
 }
