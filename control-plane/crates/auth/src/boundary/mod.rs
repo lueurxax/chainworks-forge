@@ -810,6 +810,13 @@ impl BoundaryPolicy {
             r.caller_class == caller_class && r.transports.contains(&transport.to_string())
         });
 
+        let deny = |reason_code: &str, client_visibility: &str, row_id: Option<&str>| {
+            PolicyDecision::Deny {
+                reason_code: reason_code.into(),
+                client_visibility: client_visibility.into(),
+                row_id: row_id.map(str::to_owned),
+            }
+        };
         let decision = match row {
             Some(r) if r.allow.enabled => {
                 if action.is_none()
@@ -817,11 +824,7 @@ impl BoundaryPolicy {
                     && r.transports.iter().any(|t| t == "graphql_query")
                     && r.actions.iter().any(|a| a == "graphql.read_only")
                 {
-                    PolicyDecision::Deny {
-                        reason_code: "OBSERVER_SCOPE".into(),
-                        client_visibility: r.deny.client_visibility.clone(),
-                        row_id: Some(r.row_id.clone()),
-                    }
+                    deny("OBSERVER_SCOPE", &r.deny.client_visibility, Some(&r.row_id))
                 } else if let Some(act) = action {
                     let action_allowed = r.actions.iter().any(|a| {
                         a == act
@@ -834,11 +837,11 @@ impl BoundaryPolicy {
                             row_id: Some(r.row_id.clone()),
                         }
                     } else {
-                        PolicyDecision::Deny {
-                            reason_code: "CAPABILITY_OUT_OF_SCOPE".into(),
-                            client_visibility: r.deny.client_visibility.clone(),
-                            row_id: Some(r.row_id.clone()),
-                        }
+                        deny(
+                            "CAPABILITY_OUT_OF_SCOPE",
+                            &r.deny.client_visibility,
+                            Some(&r.row_id),
+                        )
                     }
                 } else {
                     PolicyDecision::Allow {
@@ -846,16 +849,8 @@ impl BoundaryPolicy {
                     }
                 }
             }
-            Some(r) => PolicyDecision::Deny {
-                reason_code: r.deny.reason_code.clone(),
-                client_visibility: r.deny.client_visibility.clone(),
-                row_id: Some(r.row_id.clone()),
-            },
-            None => PolicyDecision::Deny {
-                reason_code: "MATRIX_NO_ROW".into(),
-                client_visibility: "FORBIDDEN".into(),
-                row_id: None,
-            },
+            Some(r) => deny(&r.deny.reason_code, &r.deny.client_visibility, Some(&r.row_id)),
+            None => deny("MATRIX_NO_ROW", "FORBIDDEN", None),
         };
 
         if self.mode == PolicyMode::Shadow {

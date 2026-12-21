@@ -1485,179 +1485,113 @@ fn default_tool_capabilities(class: &PrincipalClass) -> BTreeSet<CapabilityToolI
         .collect()
 }
 
-fn all_tool_capabilities() -> [CapabilityToolId; 76] {
-    [
-        CapabilityToolId::IdeasCreate,
-        CapabilityToolId::IdeasList,
-        CapabilityToolId::RunsStart,
-        CapabilityToolId::RunsList,
-        CapabilityToolId::RunsGet,
-        CapabilityToolId::RunsContinuationPreview,
-        CapabilityToolId::RunsContinueBlocked,
-        CapabilityToolId::RunsContinuationGet,
-        CapabilityToolId::RunsContinuationActivate,
-        CapabilityToolId::RunsContinuationReconcile,
-        CapabilityToolId::RunsContinuationAbort,
-        CapabilityToolId::RunsMainSyncRequest,
-        CapabilityToolId::RunsMainSyncRetry,
-        CapabilityToolId::RunsMainSyncSetOverride,
-        CapabilityToolId::RunsMainSyncRepairState,
-        CapabilityToolId::RunsMainSyncRecordRecoveryDecision,
-        CapabilityToolId::RunsKnowledgeCapsuleIgnore,
-        CapabilityToolId::RunsRetrofitCatalogSnapshot,
-        CapabilityToolId::RunsCancel,
-        CapabilityToolId::RunsResumeEscalationDeadline,
-        CapabilityToolId::RunsResumeEscalationChain,
-        CapabilityToolId::ApprovalsList,
-        CapabilityToolId::ApprovalsResolve,
-        CapabilityToolId::StagesRetry,
-        CapabilityToolId::StagesConsumeProviderQuotaHold,
-        CapabilityToolId::WorkflowConflictsResolve,
-        CapabilityToolId::WorkflowLoopBudgetExtend,
-        CapabilityToolId::LegacyDiscoveryOverrideCreate,
-        CapabilityToolId::ReportsGet,
-        CapabilityToolId::ArtifactsOverrideContract,
-        CapabilityToolId::WorkflowOutputsSubmit,
-        CapabilityToolId::ReviewEvidenceRead,
-        CapabilityToolId::ReviewContextGet,
-        CapabilityToolId::ReviewSourceAccessConfigure,
-        CapabilityToolId::ReviewContextAdmissionConfigure,
-        CapabilityToolId::ReviewHistorySearch,
-        CapabilityToolId::ReviewStorageRead,
-        CapabilityToolId::ReviewStorageManage,
-        CapabilityToolId::P114RolloutManage,
-        CapabilityToolId::StewardRunAnalysis,
-        CapabilityToolId::StewardListAnalyses,
-        CapabilityToolId::StewardGetAnalysis,
-        CapabilityToolId::StorageHealth,
-        CapabilityToolId::RuntimeHealth,
-        CapabilityToolId::OperatorAlertsList,
-        CapabilityToolId::StorageWritePressure,
-        CapabilityToolId::StorageEvidenceSpoolSummary,
-        CapabilityToolId::StorageReconcileEvidenceOrphans,
-        CapabilityToolId::ProposalGateSettle,
-        // P078: durable side-effect ledger tools (Operator-only).
-        CapabilityToolId::EffectsList,
-        CapabilityToolId::EffectsInspect,
-        CapabilityToolId::EffectsReconcile,
-        CapabilityToolId::EffectsMarkConflict,
-        CapabilityToolId::EffectsMarkUnrecoverable,
-        CapabilityToolId::EffectsClearAfterManualVerification,
-        // P087: storage admin tools (Operator-only).
-        CapabilityToolId::StorageMaintenanceRepairSlot,
-        CapabilityToolId::StorageProjectionsClearBacklog,
-        CapabilityToolId::StorageProjectionsClearPoison,
-        CapabilityToolId::AgentsContinuationStatus,
-        CapabilityToolId::AgentsContinuationCandidates,
-        CapabilityToolId::AgentsContinueWork,
-        CapabilityToolId::AutomationAutoRetryLatest,
-        CapabilityToolId::P080DiagnosticsGet,
-        CapabilityToolId::P080ReconcileRequest,
-        CapabilityToolId::P080ClearPermanentHold,
-        // P083: provider session and enforcement mode lifecycle tools (Operator-only).
-        CapabilityToolId::ProviderSessionShutdown,
-        CapabilityToolId::ProviderSessionMarkProcessAbsent,
-        CapabilityToolId::P083RollbackExecution,
-        CapabilityToolId::P083SetEnforcementMode,
-        CapabilityToolId::RetryRun,
-        CapabilityToolId::SideEffectsForceReconcile,
-        // P089: read-only advisory temporary artifact inventory preview.
-        CapabilityToolId::TempArtifactsInventoryPreview,
-        CapabilityToolId::XcodeEffectsDiagnostics,
-        CapabilityToolId::XcodeEffectsReconcile,
-        CapabilityToolId::XcodeProjectTrust,
-        CapabilityToolId::XcodeGlobalAdmin,
-    ]
+// boundary-no-op: consolidates identical capability list, class policy, and tool-name tables into one exhaustive declaration.
+macro_rules! tool_capability_table {
+    ($($variant:ident => $class:ident [$($name:literal),* $(,)?],)+) => {
+        fn all_tool_capabilities() -> [CapabilityToolId; 76] {
+            [$(CapabilityToolId::$variant),+]
+        }
+
+        fn tool_allowed_for_class(class: &PrincipalClass, id: CapabilityToolId) -> bool {
+            match id {
+                $(CapabilityToolId::$variant => tool_capability_table!(@class class, $class),)+
+            }
+        }
+
+        fn capability_tool_id_for_name(name: &str) -> Option<CapabilityToolId> {
+            match name {
+                $($($name => Some(CapabilityToolId::$variant),)*)+
+                _ => None,
+            }
+        }
+    };
+    (@class $c:expr, op) => { matches!($c, PrincipalClass::Operator) };
+    (@class $c:expr, op_agent) => { matches!($c, PrincipalClass::Operator | PrincipalClass::Agent) };
+    (@class $c:expr, op_obs) => { matches!($c, PrincipalClass::Operator | PrincipalClass::Observer) };
+    (@class $c:expr, op_ro) => { matches!($c, PrincipalClass::Operator | PrincipalClass::ReadOnlyOperator) };
+    (@class $c:expr, op_agent_obs) => { matches!($c, PrincipalClass::Operator | PrincipalClass::Agent | PrincipalClass::Observer) };
+    (@class $c:expr, all_classes) => {
+        matches!($c, PrincipalClass::Operator | PrincipalClass::ReadOnlyOperator | PrincipalClass::Agent | PrincipalClass::Observer)
+    };
 }
 
-fn tool_allowed_for_class(class: &PrincipalClass, id: CapabilityToolId) -> bool {
-    use CapabilityToolId as T;
-    use PrincipalClass as C;
-    match id {
-        T::RunsContinuationPreview | T::RunsContinuationGet => {
-            matches!(
-                class,
-                C::Operator | C::ReadOnlyOperator | C::Agent | C::Observer
-            )
-        }
-        // SEC-P080-001: ReadOnlyOperator is scoped to P080 diagnostic tools only.
-        T::ReviewHistorySearch
-        | T::ReviewEvidenceRead
-        | T::ReviewContextGet
-        | T::IdeasList
-        | T::RunsList
-        | T::RunsGet => matches!(class, C::Operator | C::Agent | C::Observer),
-        T::IdeasCreate | T::AgentsContinueWork => matches!(class, C::Operator | C::Agent),
-        T::ApprovalsList
-        | T::StewardListAnalyses
-        | T::StewardGetAnalysis
-        | T::AgentsContinuationStatus
-        | T::AgentsContinuationCandidates
-        | T::AutomationAutoRetryLatest => matches!(class, C::Operator | C::Observer),
-        // P080: diagnostics.get and reconcile.request (diagnose_only) are allowed for ReadOnlyOperator.
-        T::P080DiagnosticsGet | T::P080ReconcileRequest => {
-            matches!(class, C::Operator | C::ReadOnlyOperator)
-        }
-        // Exhaustive Operator-only capability set (no wildcard so new variants must be classified).
-        T::RunsContinueBlocked
-        | T::RunsContinuationActivate
-        | T::RunsContinuationReconcile
-        | T::RunsContinuationAbort
-        | T::ReviewStorageRead
-        | T::ReviewStorageManage
-        | T::P114RolloutManage
-        | T::ReviewSourceAccessConfigure
-        | T::ReviewContextAdmissionConfigure
-        | T::WorkflowOutputsSubmit
-        | T::XcodeEffectsDiagnostics
-        | T::XcodeEffectsReconcile
-        | T::XcodeProjectTrust
-        | T::XcodeGlobalAdmin
-        | T::RunsStart
-        | T::RunsMainSyncRequest
-        | T::RunsMainSyncRetry
-        | T::RunsMainSyncSetOverride
-        | T::RunsMainSyncRepairState
-        | T::RunsMainSyncRecordRecoveryDecision
-        | T::RunsKnowledgeCapsuleIgnore
-        | T::RunsRetrofitCatalogSnapshot
-        | T::RunsCancel
-        | T::RunsResumeEscalationDeadline
-        | T::RunsResumeEscalationChain
-        | T::ApprovalsResolve
-        | T::StagesRetry
-        | T::StagesConsumeProviderQuotaHold
-        | T::WorkflowConflictsResolve
-        | T::WorkflowLoopBudgetExtend
-        | T::LegacyDiscoveryOverrideCreate
-        | T::ReportsGet
-        | T::ArtifactsOverrideContract
-        | T::StewardRunAnalysis
-        | T::StorageHealth
-        | T::RuntimeHealth
-        | T::OperatorAlertsList
-        | T::StorageWritePressure
-        | T::StorageEvidenceSpoolSummary
-        | T::StorageReconcileEvidenceOrphans
-        | T::ProposalGateSettle
-        | T::EffectsList
-        | T::EffectsInspect
-        | T::EffectsReconcile
-        | T::EffectsMarkConflict
-        | T::EffectsMarkUnrecoverable
-        | T::EffectsClearAfterManualVerification
-        | T::StorageMaintenanceRepairSlot
-        | T::StorageProjectionsClearBacklog
-        | T::StorageProjectionsClearPoison
-        | T::P080ClearPermanentHold
-        | T::ProviderSessionShutdown
-        | T::ProviderSessionMarkProcessAbsent
-        | T::P083RollbackExecution
-        | T::P083SetEnforcementMode
-        | T::RetryRun
-        | T::SideEffectsForceReconcile
-        | T::TempArtifactsInventoryPreview => matches!(class, C::Operator),
-    }
+tool_capability_table! {
+    IdeasCreate => op_agent ["ideas.create"],
+    IdeasList => op_agent_obs ["ideas.list"],
+    RunsStart => op ["runs.start"],
+    RunsList => op_agent_obs ["runs.list"],
+    RunsGet => op_agent_obs ["runs.get"],
+    RunsContinuationPreview => all_classes ["runs.continuation_preview"],
+    RunsContinueBlocked => op ["runs.continue_blocked"],
+    RunsContinuationGet => all_classes ["runs.continuation_get"],
+    RunsContinuationActivate => op ["runs.continuation_activate"],
+    RunsContinuationReconcile => op ["runs.continuation_reconcile"],
+    RunsContinuationAbort => op ["runs.continuation_abort"],
+    RunsMainSyncRequest => op ["runs.main_sync.request"],
+    RunsMainSyncRetry => op ["runs.main_sync.retry"],
+    RunsMainSyncSetOverride => op ["runs.main_sync.set_override"],
+    RunsMainSyncRepairState => op ["runs.main_sync.repair_state"],
+    RunsMainSyncRecordRecoveryDecision => op ["runs.main_sync.record_recovery_decision"],
+    RunsKnowledgeCapsuleIgnore => op ["runs.knowledge_capsule.ignore"],
+    RunsRetrofitCatalogSnapshot => op ["runs.retrofit_catalog_snapshot"],
+    RunsCancel => op ["runs.cancel"],
+    RunsResumeEscalationDeadline => op ["runs.resume_escalation_deadline"],
+    RunsResumeEscalationChain => op ["runs.resume_escalation_chain"],
+    ApprovalsList => op_obs ["approvals.list"],
+    ApprovalsResolve => op ["approvals.resolve"],
+    StagesRetry => op ["stages.retry"],
+    StagesConsumeProviderQuotaHold => op ["stages.consume_provider_quota_hold"],
+    WorkflowConflictsResolve => op ["workflow_conflicts.resolve"],
+    WorkflowLoopBudgetExtend => op ["workflow_loop_budget.extend"],
+    LegacyDiscoveryOverrideCreate => op ["legacy_discovery_override_create"],
+    ReportsGet => op ["reports.get"],
+    ArtifactsOverrideContract => op ["artifacts.override_contract"],
+    WorkflowOutputsSubmit => op ["workflow_outputs.submit", "workflow_outputs.amend_draft.v1"],
+    ReviewEvidenceRead => op_agent_obs ["review_evidence.read.v1"],
+    ReviewContextGet => op_agent_obs ["review_history.list.v1", "review_context.get.v1"],
+    ReviewSourceAccessConfigure => op ["review_source_access.configure.v1"],
+    ReviewContextAdmissionConfigure => op ["review_context.admission.get.v1", "review_context.admission.attest.v1", "review_context.admission.enable.v1", "review_context.admission.disable.v1"],
+    ReviewHistorySearch => op_agent_obs ["review_history.search.v1"],
+    ReviewStorageRead => op ["review_storage.get.v1"],
+    ReviewStorageManage => op ["review_storage.route.v1", "review_storage.backup.v1", "review_storage.backup.cancel.v1", "review_storage.archive.v1", "review_storage.restore.v1", "review_storage.admission.get.v1", "review_storage.admission.attest.v1", "review_storage.admission.disable.v1"],
+    P114RolloutManage => op ["p114.rollout.manage.v1"],
+    StewardRunAnalysis => op ["steward.run_analysis"],
+    StewardListAnalyses => op_obs ["steward.list_analyses"],
+    StewardGetAnalysis => op_obs ["steward.get_analysis"],
+    StorageHealth => op ["storage.health"],
+    RuntimeHealth => op ["runtime.health", "boundary.runtime.get"],
+    OperatorAlertsList => op [],
+    StorageWritePressure => op ["storage.write_pressure"],
+    StorageEvidenceSpoolSummary => op ["storage.evidence_spool_summary"],
+    StorageReconcileEvidenceOrphans => op ["storage.reconcile_evidence_orphans"],
+    ProposalGateSettle => op ["runs.settle_proposal_gate"],
+    EffectsList => op ["effects.list"],
+    EffectsInspect => op ["effects.inspect"],
+    EffectsReconcile => op ["effects.reconcile"],
+    EffectsMarkConflict => op ["effects.mark_conflict"],
+    EffectsMarkUnrecoverable => op ["effects.mark_unrecoverable"],
+    EffectsClearAfterManualVerification => op ["effects.clear_after_manual_verification"],
+    StorageMaintenanceRepairSlot => op ["storage.maintenance.repair_slot"],
+    StorageProjectionsClearBacklog => op ["storage.projections.clear_backlog"],
+    StorageProjectionsClearPoison => op ["storage.projections.clear_poison"],
+    AgentsContinuationStatus => op_obs ["agents.continuation_status"],
+    AgentsContinuationCandidates => op_obs ["agents.continuation_candidates"],
+    AgentsContinueWork => op_agent ["agents.continue_work"],
+    AutomationAutoRetryLatest => op_obs ["automation.auto_retry.latest"],
+    P080DiagnosticsGet => op_ro ["p080.diagnostics.get.v1"],
+    P080ReconcileRequest => op_ro ["p080.reconcile.request.v1"],
+    P080ClearPermanentHold => op ["p080.clear_permanent_hold.v1"],
+    ProviderSessionShutdown => op ["provider_session.shutdown"],
+    ProviderSessionMarkProcessAbsent => op ["provider_session.mark_process_absent"],
+    P083RollbackExecution => op ["p083.rollback_execution"],
+    P083SetEnforcementMode => op ["p083.set_enforcement_mode"],
+    RetryRun => op ["runs.retry"],
+    SideEffectsForceReconcile => op ["side_effects.force_reconcile"],
+    TempArtifactsInventoryPreview => op ["temp_artifacts.inventory.preview"],
+    XcodeEffectsDiagnostics => op ["xcode.effects.list", "xcode.effects.get"],
+    XcodeEffectsReconcile => op ["xcode.effects.reconcile"],
+    XcodeProjectTrust => op ["xcode.project_trust"],
+    XcodeGlobalAdmin => op ["xcode.global_admin"],
 }
 
 // ── Resource capability filtering ───────────────────────────────────────
@@ -1725,111 +1659,6 @@ where
     is_resource_allowed(principal, id).then_some(id)
 }
 
-fn capability_tool_id_for_name(name: &str) -> Option<CapabilityToolId> {
-    match name {
-        "review_history.list.v1" => Some(CapabilityToolId::ReviewContextGet),
-        "review_history.search.v1" => Some(CapabilityToolId::ReviewHistorySearch),
-        "p114.rollout.manage.v1" => Some(CapabilityToolId::P114RolloutManage),
-        "review_storage.get.v1" => Some(CapabilityToolId::ReviewStorageRead),
-        "review_storage.route.v1" | "review_storage.backup.v1" | "review_storage.backup.cancel.v1" | "review_storage.archive.v1" | "review_storage.restore.v1" | "review_storage.admission.get.v1" | "review_storage.admission.attest.v1" | "review_storage.admission.disable.v1" => Some(CapabilityToolId::ReviewStorageManage),
-        "review_evidence.read.v1" => Some(CapabilityToolId::ReviewEvidenceRead),
-        "review_context.get.v1" => Some(CapabilityToolId::ReviewContextGet),
-        "review_context.admission.get.v1"
-        | "review_context.admission.attest.v1"
-        | "review_context.admission.enable.v1"
-        | "review_context.admission.disable.v1" => {
-            Some(CapabilityToolId::ReviewContextAdmissionConfigure)
-        }
-        "review_source_access.configure.v1" => Some(CapabilityToolId::ReviewSourceAccessConfigure),
-        "workflow_outputs.submit" | "workflow_outputs.amend_draft.v1" => {
-            Some(CapabilityToolId::WorkflowOutputsSubmit)
-        }
-        "xcode.effects.list" | "xcode.effects.get" => {
-            Some(CapabilityToolId::XcodeEffectsDiagnostics)
-        }
-        "xcode.effects.reconcile" => Some(CapabilityToolId::XcodeEffectsReconcile),
-        "xcode.project_trust" => Some(CapabilityToolId::XcodeProjectTrust),
-        "xcode.global_admin" => Some(CapabilityToolId::XcodeGlobalAdmin),
-        "ideas.create" => Some(CapabilityToolId::IdeasCreate),
-        "ideas.list" => Some(CapabilityToolId::IdeasList),
-        "runs.start" => Some(CapabilityToolId::RunsStart),
-        "runs.list" => Some(CapabilityToolId::RunsList),
-        "runs.get" => Some(CapabilityToolId::RunsGet),
-        "runs.continuation_preview" => Some(CapabilityToolId::RunsContinuationPreview),
-        "runs.continue_blocked" => Some(CapabilityToolId::RunsContinueBlocked),
-        "runs.continuation_get" => Some(CapabilityToolId::RunsContinuationGet),
-        "runs.continuation_activate" => Some(CapabilityToolId::RunsContinuationActivate),
-        "runs.continuation_reconcile" => Some(CapabilityToolId::RunsContinuationReconcile),
-        "runs.continuation_abort" => Some(CapabilityToolId::RunsContinuationAbort),
-        "runs.main_sync.request" => Some(CapabilityToolId::RunsMainSyncRequest),
-        "runs.main_sync.retry" => Some(CapabilityToolId::RunsMainSyncRetry),
-        "runs.main_sync.set_override" => Some(CapabilityToolId::RunsMainSyncSetOverride),
-        "runs.main_sync.repair_state" => Some(CapabilityToolId::RunsMainSyncRepairState),
-        "runs.main_sync.record_recovery_decision" => {
-            Some(CapabilityToolId::RunsMainSyncRecordRecoveryDecision)
-        }
-        "runs.knowledge_capsule.ignore" => Some(CapabilityToolId::RunsKnowledgeCapsuleIgnore),
-        "runs.retrofit_catalog_snapshot" => Some(CapabilityToolId::RunsRetrofitCatalogSnapshot),
-        "runs.cancel" => Some(CapabilityToolId::RunsCancel),
-        "runs.resume_escalation_deadline" => Some(CapabilityToolId::RunsResumeEscalationDeadline),
-        "runs.resume_escalation_chain" => Some(CapabilityToolId::RunsResumeEscalationChain),
-        "approvals.list" => Some(CapabilityToolId::ApprovalsList),
-        "approvals.resolve" => Some(CapabilityToolId::ApprovalsResolve),
-        "stages.retry" => Some(CapabilityToolId::StagesRetry),
-        "stages.consume_provider_quota_hold" => {
-            Some(CapabilityToolId::StagesConsumeProviderQuotaHold)
-        }
-        "workflow_conflicts.resolve" => Some(CapabilityToolId::WorkflowConflictsResolve),
-        "workflow_loop_budget.extend" => Some(CapabilityToolId::WorkflowLoopBudgetExtend),
-        "legacy_discovery_override_create" => Some(CapabilityToolId::LegacyDiscoveryOverrideCreate),
-        "reports.get" => Some(CapabilityToolId::ReportsGet),
-        "artifacts.override_contract" => Some(CapabilityToolId::ArtifactsOverrideContract),
-        "steward.run_analysis" => Some(CapabilityToolId::StewardRunAnalysis),
-        "steward.list_analyses" => Some(CapabilityToolId::StewardListAnalyses),
-        "steward.get_analysis" => Some(CapabilityToolId::StewardGetAnalysis),
-        "storage.health" => Some(CapabilityToolId::StorageHealth),
-        "runtime.health" | "boundary.runtime.get" => Some(CapabilityToolId::RuntimeHealth),
-        "storage.write_pressure" => Some(CapabilityToolId::StorageWritePressure),
-        "storage.evidence_spool_summary" => Some(CapabilityToolId::StorageEvidenceSpoolSummary),
-        "storage.reconcile_evidence_orphans" => {
-            Some(CapabilityToolId::StorageReconcileEvidenceOrphans)
-        }
-        "runs.settle_proposal_gate" => Some(CapabilityToolId::ProposalGateSettle),
-        // P078: durable side-effect ledger tools.
-        "effects.list" => Some(CapabilityToolId::EffectsList),
-        "effects.inspect" => Some(CapabilityToolId::EffectsInspect),
-        "effects.reconcile" => Some(CapabilityToolId::EffectsReconcile),
-        "effects.mark_conflict" => Some(CapabilityToolId::EffectsMarkConflict),
-        "effects.mark_unrecoverable" => Some(CapabilityToolId::EffectsMarkUnrecoverable),
-        "effects.clear_after_manual_verification" => {
-            Some(CapabilityToolId::EffectsClearAfterManualVerification)
-        }
-        "storage.maintenance.repair_slot" => Some(CapabilityToolId::StorageMaintenanceRepairSlot),
-        "storage.projections.clear_backlog" => {
-            Some(CapabilityToolId::StorageProjectionsClearBacklog)
-        }
-        "storage.projections.clear_poison" => Some(CapabilityToolId::StorageProjectionsClearPoison),
-        "agents.continuation_status" => Some(CapabilityToolId::AgentsContinuationStatus),
-        "agents.continuation_candidates" => Some(CapabilityToolId::AgentsContinuationCandidates),
-        "agents.continue_work" => Some(CapabilityToolId::AgentsContinueWork),
-        "automation.auto_retry.latest" => Some(CapabilityToolId::AutomationAutoRetryLatest),
-        "p080.diagnostics.get.v1" => Some(CapabilityToolId::P080DiagnosticsGet),
-        "p080.reconcile.request.v1" => Some(CapabilityToolId::P080ReconcileRequest),
-        "p080.clear_permanent_hold.v1" => Some(CapabilityToolId::P080ClearPermanentHold),
-        // P083 lifecycle tools.
-        "provider_session.shutdown" => Some(CapabilityToolId::ProviderSessionShutdown),
-        "provider_session.mark_process_absent" => {
-            Some(CapabilityToolId::ProviderSessionMarkProcessAbsent)
-        }
-        "p083.rollback_execution" => Some(CapabilityToolId::P083RollbackExecution),
-        "p083.set_enforcement_mode" => Some(CapabilityToolId::P083SetEnforcementMode),
-        "runs.retry" => Some(CapabilityToolId::RetryRun),
-        "side_effects.force_reconcile" => Some(CapabilityToolId::SideEffectsForceReconcile),
-        // P089: read-only temporary artifact inventory preview.
-        "temp_artifacts.inventory.preview" => Some(CapabilityToolId::TempArtifactsInventoryPreview),
-        _ => None,
-    }
-}
 
 #[cfg(test)]
 mod tests {
@@ -2824,52 +2653,37 @@ mod tests {
         }
     }
 
-    fn base_entry() -> PrincipalEntry {
-        mk_entry("tok-expiry-test", "expiry-test", C::Operator, None)
+    fn expiry_table(disabled: Option<bool>, not_before_offset_ms: Option<i64>, expires_offset_ms: Option<i64>) -> PrincipalTable {
+        let now = chrono::Utc::now().timestamp_millis();
+        PrincipalTable::single(PrincipalEntry {
+            disabled,
+            not_before_ms: not_before_offset_ms.map(|d| now + d),
+            expires_at_ms: expires_offset_ms.map(|d| now + d),
+            ..mk_entry("tok-expiry-test", "expiry-test", C::Operator, None)
+        })
     }
 
     #[test]
     fn sec_h001_expired_token_returns_unknown() {
-        let table = PrincipalTable::single(PrincipalEntry {
-            expires_at_ms: Some(chrono::Utc::now().timestamp_millis() - 60_000),
-            ..base_entry()
-        });
-        assert!(matches!(
-            resolve_bearer("tok-expiry-test", &table),
-            Err(AuthError::UnknownToken)
-        ));
+        let table = expiry_table(None, None, Some(-60_000));
+        assert!(matches!(resolve_bearer("tok-expiry-test", &table), Err(AuthError::UnknownToken)));
     }
 
     #[test]
     fn sec_h001_disabled_token_returns_unknown() {
-        let table = PrincipalTable::single(PrincipalEntry {
-            disabled: Some(true),
-            ..base_entry()
-        });
-        assert!(matches!(
-            resolve_bearer("tok-expiry-test", &table),
-            Err(AuthError::UnknownToken)
-        ));
+        let table = expiry_table(Some(true), None, None);
+        assert!(matches!(resolve_bearer("tok-expiry-test", &table), Err(AuthError::UnknownToken)));
     }
 
     #[test]
     fn sec_h001_not_yet_valid_token_returns_unknown() {
-        let table = PrincipalTable::single(PrincipalEntry {
-            not_before_ms: Some(chrono::Utc::now().timestamp_millis() + 3_600_000),
-            ..base_entry()
-        });
-        assert!(matches!(
-            resolve_bearer("tok-expiry-test", &table),
-            Err(AuthError::UnknownToken)
-        ));
+        let table = expiry_table(None, Some(3_600_000), None);
+        assert!(matches!(resolve_bearer("tok-expiry-test", &table), Err(AuthError::UnknownToken)));
     }
 
     #[test]
     fn sec_h001_valid_future_expiry_resolves() {
-        let table = PrincipalTable::single(PrincipalEntry {
-            expires_at_ms: Some(chrono::Utc::now().timestamp_millis() + 3_600_000),
-            ..base_entry()
-        });
+        let table = expiry_table(None, None, Some(3_600_000));
         assert!(resolve_bearer("tok-expiry-test", &table).is_ok());
     }
 
@@ -2930,10 +2744,7 @@ mod tests {
 
     #[test]
     fn sec_h001_caller_class_expired_token_returns_none() {
-        let table = PrincipalTable::single(PrincipalEntry {
-            expires_at_ms: Some(chrono::Utc::now().timestamp_millis() - 60_000),
-            ..base_entry()
-        });
+        let table = expiry_table(None, None, Some(-60_000));
         assert!(resolve_caller_class_for_token(&table, "tok-expiry-test").is_none());
     }
 
