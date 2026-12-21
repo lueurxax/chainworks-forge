@@ -324,19 +324,9 @@ fn unresolved_page_sql(scoped: bool, later: bool) -> &'static str {
     macro_rules! page {
         ($bounds:literal) => {
             concat!(
-                r#"SELECT id, run_id, stage_execution_id, agent_execution_id,
-                  effect_kind, target_key,
-                  idempotency_key, idempotency_key_version,
-                  request_fingerprint, request_fingerprint_version,
-                  status, owner_instance_id,
-                  lease_acquired_at, lease_renewed_at, lease_expires_at,
-                  deadline_at, external_write_started_at, external_write_attempted,
-                  attempt_budget_remaining, expected_evidence_json,
-                  observed_evidence_summary_json, evidence_root,
-                  last_error_kind, last_error, settlement_txn_id,
-                  created_at, updated_at
-           FROM side_effects"#,
-                " WHERE status IN ('prepared','executing','externally_observed','needs_reconciliation','conflict','unrecoverable')",
+                select_side_effects!(
+                    "WHERE status IN ('prepared','executing','externally_observed','needs_reconciliation','conflict','unrecoverable')"
+                ),
                 $bounds, " ORDER BY created_at, id LIMIT $1"
             )
         };
@@ -761,48 +751,35 @@ pub async fn reaper_transition_cas(
         .await
         .context("reaper_transition_cas executing")?
         .rows_affected(),
-        SideEffectStatus::Prepared => sqlx::query(
-            r#"UPDATE side_effects
+        SideEffectStatus::Prepared | SideEffectStatus::ExternallyObserved => {
+            let expected_status = params.observed_status.to_string();
+            let context = match params.observed_status {
+                SideEffectStatus::Prepared => "reaper_transition_cas prepared",
+                _ => "reaper_transition_cas externally_observed",
+            };
+            sqlx::query(
+                r#"UPDATE side_effects
                    SET status = 'needs_reconciliation',
                        last_error_kind = $1,
                        last_error = $2,
                        updated_at = $3
                    WHERE id = $4
-                     AND status = 'prepared'
-                     AND updated_at = $5
+                     AND status = $5
+                     AND updated_at = $6
                      AND deadline_at IS NOT NULL
                      AND deadline_at < $3"#,
-        )
-        .bind(params.last_error_kind)
-        .bind(params.last_error)
-        .bind(params.now.to_rfc3339())
-        .bind(params.effect_id.as_ref())
-        .bind(params.observed_updated_at.to_rfc3339())
-        .execute(&mut **tx)
-        .await
-        .context("reaper_transition_cas prepared")?
-        .rows_affected(),
-        SideEffectStatus::ExternallyObserved => sqlx::query(
-            r#"UPDATE side_effects
-                   SET status = 'needs_reconciliation',
-                       last_error_kind = $1,
-                       last_error = $2,
-                       updated_at = $3
-                   WHERE id = $4
-                     AND status = 'externally_observed'
-                     AND updated_at = $5
-                     AND deadline_at IS NOT NULL
-                     AND deadline_at < $3"#,
-        )
-        .bind(params.last_error_kind)
-        .bind(params.last_error)
-        .bind(params.now.to_rfc3339())
-        .bind(params.effect_id.as_ref())
-        .bind(params.observed_updated_at.to_rfc3339())
-        .execute(&mut **tx)
-        .await
-        .context("reaper_transition_cas externally_observed")?
-        .rows_affected(),
+            )
+            .bind(params.last_error_kind)
+            .bind(params.last_error)
+            .bind(params.now.to_rfc3339())
+            .bind(params.effect_id.as_ref())
+            .bind(expected_status)
+            .bind(params.observed_updated_at.to_rfc3339())
+            .execute(&mut **tx)
+            .await
+            .context(context)?
+            .rows_affected()
+        }
         _ => {
             return Err(anyhow!(
                 "reaper_transition_cas: invalid source status {}",
@@ -933,104 +910,27 @@ pub async fn apply_operator_disposition(
     applied_by: &str,
     now: DateTime<Utc>,
 ) -> Result<DispositionOutcome> {
-    // Check for existing settlement with this disposition_id (globally, not scoped to effect).
-    // Defense-in-depth: compare both hash and text to eliminate hash collision.
-    // HIGH-001 fix: only return AlreadyApplied when the settlement is for THIS effect_id.
-    // A disposition used for a different effect returns PayloadMismatch to prevent
-    // a cross-effect replay from falsely claiming idempotent success.
-    let existing: Option<(String, String, String, Option<String>)> = sqlx::query_as(
-        r#"SELECT side_effect_id, settlement_status, decision_json_hash, decision_json
-           FROM side_effect_settlements
-           WHERE disposition_id = $1"#,
-    )
-    .bind(disposition_id)
-    .fetch_optional(pool)
-    .await
-    .context("check existing disposition")?;
-
-    if let Some((existing_side_effect_id, _, existing_hash, existing_text)) = existing {
-        if existing_side_effect_id != effect_id.as_ref() {
-            // Disposition was already used for a different effect — reject as payload mismatch.
-            return Ok(DispositionOutcome::PayloadMismatch);
-        }
-        let hash_matches = existing_hash == decision_json_hash;
-        let text_matches = existing_text.as_deref() == Some(decision_json);
-        if hash_matches && text_matches {
-            return Ok(DispositionOutcome::AlreadyApplied);
-        } else {
-            return Ok(DispositionOutcome::PayloadMismatch);
-        }
-    }
-
-    // Check if a settlement already exists for this effect (with a DIFFERENT disposition_id).
-    // The UNIQUE index on side_effect_id would cause an INSERT failure, so we detect this
-    // upfront and return NotApplicable rather than an opaque constraint error.
-    let existing_for_effect: Option<String> = sqlx::query_scalar(
-        r#"SELECT disposition_id FROM side_effect_settlements WHERE side_effect_id = $1"#,
-    )
-    .bind(effect_id.as_ref())
-    .fetch_optional(pool)
-    .await
-    .context("check existing settlement for effect")?;
-
-    if let Some(existing_disp) = existing_for_effect {
-        if existing_disp == disposition_id {
-            // Same disposition_id — already handled by the check above; should not reach here.
-            return Ok(DispositionOutcome::AlreadyApplied);
-        }
-        // Settlement exists for this effect with a different disposition_id.
-        return Ok(DispositionOutcome::NotApplicable);
-    }
-
-    let settlement_id = SideEffectSettlementId::new();
-    let new_status_str = new_status.to_string();
-
     let mut tx =
         crate::writer::begin_repository_transaction(pool, "side_effects.apply_operator_disposition")
             .await?;
-
-    let rows_updated: u64 = sqlx::query(
-        r#"UPDATE side_effects
-           SET status = $1,
-               updated_at = $2
-           WHERE id = $3
-             AND status IN ('needs_reconciliation', 'conflict', 'unrecoverable')"#,
+    let outcome = apply_operator_disposition_tx(
+        &mut tx,
+        effect_id,
+        new_status,
+        settlement_source,
+        disposition_id,
+        decision_json,
+        decision_json_hash,
+        applied_by,
+        now,
     )
-    .bind(&new_status_str)
-    .bind(now.to_rfc3339())
-    .bind(effect_id.as_ref())
-    .execute(&mut **tx)
-    .await
-    .context("apply_operator_disposition update")?
-    .rows_affected();
-
-    if rows_updated != 1 {
-        return Ok(DispositionOutcome::NotApplicable);
+    .await?;
+    if outcome == DispositionOutcome::Applied {
+        tx.commit()
+            .await
+            .context("apply_operator_disposition commit")?;
     }
-
-    sqlx::query(
-        r#"INSERT INTO side_effect_settlements
-               (id, side_effect_id, settlement_status, settlement_source,
-                applied_at, applied_by, disposition_id, decision_json, decision_json_hash)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)"#,
-    )
-    .bind(settlement_id.as_ref())
-    .bind(effect_id.as_ref())
-    .bind(&new_status_str)
-    .bind(settlement_source)
-    .bind(now.to_rfc3339())
-    .bind(applied_by)
-    .bind(disposition_id)
-    .bind(decision_json)
-    .bind(decision_json_hash)
-    .execute(&mut **tx)
-    .await
-    .context("apply_operator_disposition insert settlement")?;
-
-    tx.commit()
-        .await
-        .context("apply_operator_disposition commit")?;
-    Ok(DispositionOutcome::Applied)
+    Ok(outcome)
 }
 
 #[derive(Debug, Eq, PartialEq)]

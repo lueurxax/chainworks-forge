@@ -15,6 +15,67 @@ async fn test_pool() -> PgPool {
     pool
 }
 
+fn stage_claim_key(
+    run_id: RunId,
+    stage_execution_id: StageExecutionId,
+    agent_execution_id: AgentExecutionId,
+    source_work_item_id: &str,
+) -> domain::artifact_contracts::ArtifactSourceGenerationClaimKey {
+    domain::artifact_contracts::ArtifactSourceGenerationClaimKey {
+        run_id,
+        owner_kind: domain::mediation::OwnerKind::StageExecution,
+        owner_id: stage_execution_id.to_string(),
+        stage_execution_id: Some(stage_execution_id),
+        agent_execution_id,
+        source_work_item_id: source_work_item_id.to_string(),
+    }
+}
+
+fn claimed_invoke_payload(
+    run_id: RunId,
+    stage_id: &str,
+    stage_execution_id: StageExecutionId,
+    agent_execution_id: AgentExecutionId,
+    session_generation_id: &str,
+) -> String {
+    serde_json::json!({
+        "run_id": run_id.to_string(),
+        "stage_id": stage_id,
+        "stage_execution_id": stage_execution_id.to_string(),
+        "p058_claimed": {
+            "agent_execution_id": agent_execution_id.to_string(),
+            "session_generation_id": session_generation_id,
+        }
+    })
+    .to_string()
+}
+
+async fn seed_run_stage_agent(
+    pool: &PgPool,
+    run_id: RunId,
+    stage_execution_id: StageExecutionId,
+    agent_execution_id: AgentExecutionId,
+    idea: (&str, &str),
+    stage: (&str, &str),
+    agent_id: &str,
+    agent_status: AgentStatus,
+    at: &str,
+) {
+    RunSeed::new(idea.0, idea.1)
+        .insert(pool, run_id, at)
+        .await;
+    insert_running_stage(pool, run_id, stage_execution_id, stage, 1_i64, 1_i64, at).await;
+    insert_codex_agent(
+        pool,
+        agent_execution_id,
+        stage_execution_id,
+        agent_id,
+        agent_status,
+        at,
+    )
+    .await;
+}
+
 #[tokio::test]
 async fn terminal_invoke_recovery_short_circuits_without_running_invoke_items() {
     let pool = test_pool().await;
@@ -144,37 +205,20 @@ async fn complete_running_invoke_requires_valid_runtime_facts_before_mutation() 
     let now = Utc::now();
     let now_str = now.to_rfc3339();
 
-    RunSeed::new("idea-complete-guard", "complete guard")
-        .insert(&pool, run_id, &now_str)
-        .await;
-    insert_running_stage(
+    seed_run_stage_agent(
         &pool,
         run_id,
         stage_execution_id,
-        ("implement", "Implement"),
-        1_i64,
-        1_i64,
-        &now_str,
-    )
-    .await;
-    insert_codex_agent(
-        &pool,
         agent_execution_id,
-        stage_execution_id,
+        ("idea-complete-guard", "complete guard"),
+        ("implement", "Implement"),
         "code_writer",
         AgentStatus::Running,
         &now_str,
     )
     .await;
 
-    let claim_key = domain::artifact_contracts::ArtifactSourceGenerationClaimKey {
-        run_id,
-        owner_kind: domain::mediation::OwnerKind::StageExecution,
-        owner_id: stage_execution_id.to_string(),
-        stage_execution_id: Some(stage_execution_id),
-        agent_execution_id,
-        source_work_item_id: "invoke-no-valid-facts".to_string(),
-    };
+    let claim_key = stage_claim_key(run_id, stage_execution_id, agent_execution_id, "invoke-no-valid-facts");
     crate::repos::artifact_contracts::insert_source_generation_claim(
         &pool,
         domain::artifact_contracts::ArtifactSourceGenerationClaim {
@@ -199,16 +243,7 @@ async fn complete_running_invoke_requires_valid_runtime_facts_before_mutation() 
             run_id,
             "implement",
             now,
-            serde_json::json!({
-                "run_id": run_id.to_string(),
-                "stage_id": "implement",
-                "stage_execution_id": stage_execution_id.to_string(),
-                "p058_claimed": {
-                    "agent_execution_id": agent_execution_id.to_string(),
-                    "session_generation_id": uuid::Uuid::new_v4().to_string()
-                }
-            })
-            .to_string(),
+            claimed_invoke_payload(run_id, "implement", stage_execution_id, agent_execution_id, &uuid::Uuid::new_v4().to_string()),
         ),
     )
     .await
@@ -254,23 +289,13 @@ async fn complete_running_invoke_accepts_valid_runtime_facts_with_closed_source_
     let now = Utc::now();
     let now_str = now.to_rfc3339();
 
-    RunSeed::new("idea-complete-closed-claim", "complete closed claim")
-        .insert(&pool, run_id, &now_str)
-        .await;
-    insert_running_stage(
+    seed_run_stage_agent(
         &pool,
         run_id,
         stage_execution_id,
-        ("implement", "Implement"),
-        1_i64,
-        1_i64,
-        &now_str,
-    )
-    .await;
-    insert_codex_agent(
-        &pool,
         agent_execution_id,
-        stage_execution_id,
+        ("idea-complete-closed-claim", "complete closed claim"),
+        ("implement", "Implement"),
         "code_writer",
         AgentStatus::Running,
         &now_str,
@@ -286,14 +311,7 @@ async fn complete_running_invoke_accepts_valid_runtime_facts_with_closed_source_
         .await
         .expect("insert runtime facts");
 
-    let claim_key = domain::artifact_contracts::ArtifactSourceGenerationClaimKey {
-        run_id,
-        owner_kind: domain::mediation::OwnerKind::StageExecution,
-        owner_id: stage_execution_id.to_string(),
-        stage_execution_id: Some(stage_execution_id),
-        agent_execution_id,
-        source_work_item_id: "invoke-valid-closed-claim".to_string(),
-    };
+    let claim_key = stage_claim_key(run_id, stage_execution_id, agent_execution_id, "invoke-valid-closed-claim");
     crate::repos::artifact_contracts::insert_source_generation_claim(
         &pool,
         closed_claim(claim_key.clone(), uuid::Uuid::new_v4().to_string(), now),
@@ -307,16 +325,7 @@ async fn complete_running_invoke_accepts_valid_runtime_facts_with_closed_source_
             run_id,
             "implement",
             now,
-            serde_json::json!({
-                "run_id": run_id.to_string(),
-                "stage_id": "implement",
-                "stage_execution_id": stage_execution_id.to_string(),
-                "p058_claimed": {
-                    "agent_execution_id": agent_execution_id.to_string(),
-                    "session_generation_id": uuid::Uuid::new_v4().to_string()
-                }
-            })
-            .to_string(),
+            claimed_invoke_payload(run_id, "implement", stage_execution_id, agent_execution_id, &uuid::Uuid::new_v4().to_string()),
         ),
     )
     .await
@@ -363,23 +372,13 @@ async fn complete_running_invoke_repairs_valid_required_outputs_from_verified_ge
     let now_str = now.to_rfc3339();
     let work_item_id = "invoke-valid-generation-repairs-facts";
 
-    RunSeed::new("idea-valid-generation-repair", "valid generation repair")
-        .insert(&pool, run_id, &now_str)
-        .await;
-    insert_running_stage(
+    seed_run_stage_agent(
         &pool,
         run_id,
         stage_execution_id,
-        ("implementation_review", "Implementation Review"),
-        1_i64,
-        1_i64,
-        &now_str,
-    )
-    .await;
-    insert_codex_agent(
-        &pool,
         agent_execution_id,
-        stage_execution_id,
+        ("idea-valid-generation-repair", "valid generation repair"),
+        ("implementation_review", "Implementation Review"),
         "lead_orchestrator",
         AgentStatus::Completed,
         &now_str,
@@ -450,14 +449,7 @@ async fn complete_running_invoke_repairs_valid_required_outputs_from_verified_ge
     .await
     .expect("insert verified contract generation");
 
-    let claim_key = domain::artifact_contracts::ArtifactSourceGenerationClaimKey {
-        run_id,
-        owner_kind: domain::mediation::OwnerKind::StageExecution,
-        owner_id: stage_execution_id.to_string(),
-        stage_execution_id: Some(stage_execution_id),
-        agent_execution_id,
-        source_work_item_id: work_item_id.to_string(),
-    };
+    let claim_key = stage_claim_key(run_id, stage_execution_id, agent_execution_id, work_item_id);
     crate::repos::artifact_contracts::insert_source_generation_claim(
         &pool,
         closed_claim(claim_key, "session-generation".to_string(), now),
@@ -471,16 +463,7 @@ async fn complete_running_invoke_repairs_valid_required_outputs_from_verified_ge
             run_id,
             "implementation_review",
             now,
-            serde_json::json!({
-                "run_id": run_id.to_string(),
-                "stage_id": "implementation_review",
-                "stage_execution_id": stage_execution_id.to_string(),
-                "p058_claimed": {
-                    "agent_execution_id": agent_execution_id.to_string(),
-                    "session_generation_id": "session-generation"
-                }
-            })
-            .to_string(),
+            claimed_invoke_payload(run_id, "implementation_review", stage_execution_id, agent_execution_id, "session-generation"),
         ),
     )
     .await
@@ -1993,16 +1976,7 @@ async fn startup_requeue_strips_preclaim_so_retry_gets_new_execution() {
     let item = WorkItem {
         id: "invoke-startup-retry".to_string(),
         kind: WorkItemKind::InvokeAgent,
-        payload_json: serde_json::json!({
-            "run_id": run_id.to_string(),
-            "stage_id": "review",
-            "stage_execution_id": stage_execution_id.to_string(),
-            "p058_claimed": {
-                "agent_execution_id": domain::ids::AgentExecutionId::new().to_string(),
-                "session_generation_id": uuid::Uuid::new_v4().to_string()
-            }
-        })
-        .to_string(),
+        payload_json: claimed_invoke_payload(run_id, "review", stage_execution_id, domain::ids::AgentExecutionId::new(), &uuid::Uuid::new_v4().to_string()),
         status: WorkItemStatus::Running,
         run_id: Some(run_id),
         stage_id: Some("review".to_string()),
@@ -2137,28 +2111,12 @@ async fn startup_recovery_completes_running_invoke_when_agent_already_has_valid_
             run_id,
             "implementation_review",
             now,
-            serde_json::json!({
-                "run_id": run_id.to_string(),
-                "stage_id": "implementation_review",
-                "stage_execution_id": stage_execution_id.to_string(),
-                "p058_claimed": {
-                    "agent_execution_id": agent_execution_id.to_string(),
-                    "session_generation_id": uuid::Uuid::new_v4().to_string()
-                }
-            })
-            .to_string(),
+            claimed_invoke_payload(run_id, "implementation_review", stage_execution_id, agent_execution_id, &uuid::Uuid::new_v4().to_string()),
         ),
     )
     .await
     .expect("insert targeted running work item");
-    let claim_key = domain::artifact_contracts::ArtifactSourceGenerationClaimKey {
-        run_id,
-        owner_kind: domain::mediation::OwnerKind::StageExecution,
-        owner_id: stage_execution_id.to_string(),
-        stage_execution_id: Some(stage_execution_id),
-        agent_execution_id,
-        source_work_item_id: "invoke-close-hung-after-output".to_string(),
-    };
+    let claim_key = stage_claim_key(run_id, stage_execution_id, agent_execution_id, "invoke-close-hung-after-output");
     crate::repos::artifact_contracts::insert_source_generation_claim(
         &pool,
         closed_claim(claim_key, "session-generation".to_string(), now),
@@ -2196,23 +2154,13 @@ async fn startup_recovery_completes_failed_invoke_when_failed_execution_has_vali
     let now_str = now.to_rfc3339();
     let work_item_id = "invoke-failed-with-valid-outputs";
 
-    RunSeed::new("idea-failed-valid-output", "failed valid output recovery")
-        .insert(&pool, run_id, &now_str)
-        .await;
-    insert_running_stage(
+    seed_run_stage_agent(
         &pool,
         run_id,
         stage_execution_id,
-        ("implementation_review", "Implementation Review"),
-        1_i64,
-        1_i64,
-        &now_str,
-    )
-    .await;
-    insert_codex_agent(
-        &pool,
         agent_execution_id,
-        stage_execution_id,
+        ("idea-failed-valid-output", "failed valid output recovery"),
+        ("implementation_review", "Implementation Review"),
         "prepush_code_reviewer",
         AgentStatus::Failed,
         &now_str,
@@ -2234,29 +2182,13 @@ async fn startup_recovery_completes_failed_invoke_when_failed_execution_has_vali
             run_id,
             "implementation_review",
             now,
-            serde_json::json!({
-                "run_id": run_id.to_string(),
-                "stage_id": "implementation_review",
-                "stage_execution_id": stage_execution_id.to_string(),
-                "p058_claimed": {
-                    "agent_execution_id": agent_execution_id.to_string(),
-                    "session_generation_id": "generation-failed-valid-output"
-                }
-            })
-            .to_string(),
+            claimed_invoke_payload(run_id, "implementation_review", stage_execution_id, agent_execution_id, "generation-failed-valid-output"),
         ),
     )
     .await
     .expect("insert running failed-valid InvokeAgent work item");
 
-    let claim_key = domain::artifact_contracts::ArtifactSourceGenerationClaimKey {
-        run_id,
-        owner_kind: domain::mediation::OwnerKind::StageExecution,
-        owner_id: stage_execution_id.to_string(),
-        stage_execution_id: Some(stage_execution_id),
-        agent_execution_id,
-        source_work_item_id: work_item_id.to_string(),
-    };
+    let claim_key = stage_claim_key(run_id, stage_execution_id, agent_execution_id, work_item_id);
     crate::repos::artifact_contracts::insert_source_generation_claim(
         &pool,
         closed_claim(claim_key, "generation-failed-valid-output".to_string(), now),
@@ -2381,29 +2313,13 @@ async fn startup_recovery_completes_failed_invoke_when_discovery_accepted_output
             run_id,
             "proposal_refinement",
             now,
-            serde_json::json!({
-                "run_id": run_id.to_string(),
-                "stage_id": "proposal_refinement",
-                "stage_execution_id": stage_execution_id.to_string(),
-                "p058_claimed": {
-                    "agent_execution_id": agent_execution_id.to_string(),
-                    "session_generation_id": "generation-accepted-discovery"
-                }
-            })
-            .to_string(),
+            claimed_invoke_payload(run_id, "proposal_refinement", stage_execution_id, agent_execution_id, "generation-accepted-discovery"),
         ),
     )
     .await
     .expect("insert running accepted-discovery InvokeAgent work item");
 
-    let claim_key = domain::artifact_contracts::ArtifactSourceGenerationClaimKey {
-        run_id,
-        owner_kind: domain::mediation::OwnerKind::StageExecution,
-        owner_id: stage_execution_id.to_string(),
-        stage_execution_id: Some(stage_execution_id),
-        agent_execution_id,
-        source_work_item_id: work_item_id.to_string(),
-    };
+    let claim_key = stage_claim_key(run_id, stage_execution_id, agent_execution_id, work_item_id);
     crate::repos::artifact_contracts::insert_source_generation_claim(
         &pool,
         closed_claim(claim_key, "generation-accepted-discovery".to_string(), now),
@@ -2502,16 +2418,7 @@ async fn complete_running_invoke_rejects_missing_output_execution_without_mutati
             run_id,
             "implementation_review",
             now,
-            serde_json::json!({
-                "run_id": run_id.to_string(),
-                "stage_id": "implementation_review",
-                "stage_execution_id": stage_execution_id.to_string(),
-                "p058_claimed": {
-                    "agent_execution_id": agent_execution_id.to_string(),
-                    "session_generation_id": "generation-missing-output"
-                }
-            })
-            .to_string(),
+            claimed_invoke_payload(run_id, "implementation_review", stage_execution_id, agent_execution_id, "generation-missing-output"),
         ),
     )
     .await
@@ -2549,23 +2456,13 @@ async fn terminal_failed_invoke_without_valid_outputs_can_fail_settle_work_item(
     let now = Utc::now();
     let now_str = now.to_rfc3339();
 
-    RunSeed::new("idea-terminal-failed-invoke", "terminal failed invoke")
-        .insert(&pool, run_id, &now_str)
-        .await;
-    insert_running_stage(
+    seed_run_stage_agent(
         &pool,
         run_id,
         stage_execution_id,
-        ("implementation_review", "Implementation Review"),
-        1_i64,
-        1_i64,
-        &now_str,
-    )
-    .await;
-    insert_codex_agent(
-        &pool,
         agent_execution_id,
-        stage_execution_id,
+        ("idea-terminal-failed-invoke", "terminal failed invoke"),
+        ("implementation_review", "Implementation Review"),
         "prepush_code_reviewer",
         AgentStatus::Failed,
         &now_str,
@@ -2586,16 +2483,7 @@ async fn terminal_failed_invoke_without_valid_outputs_can_fail_settle_work_item(
             run_id,
             "implementation_review",
             now,
-            serde_json::json!({
-                "run_id": run_id.to_string(),
-                "stage_id": "implementation_review",
-                "stage_execution_id": stage_execution_id.to_string(),
-                "p058_claimed": {
-                    "agent_execution_id": agent_execution_id.to_string(),
-                    "session_generation_id": "generation-terminal-failed"
-                }
-            })
-            .to_string(),
+            claimed_invoke_payload(run_id, "implementation_review", stage_execution_id, agent_execution_id, "generation-terminal-failed"),
         ),
     )
     .await
@@ -2749,14 +2637,7 @@ async fn startup_recovery_completes_targeted_retry_invoke_when_identity_matches_
     )
     .await
     .expect("insert running targeted work item");
-    let claim_key = domain::artifact_contracts::ArtifactSourceGenerationClaimKey {
-        run_id,
-        owner_kind: domain::mediation::OwnerKind::StageExecution,
-        owner_id: stage_execution_id.to_string(),
-        stage_execution_id: Some(stage_execution_id),
-        agent_execution_id,
-        source_work_item_id: "targeted-invoke-close-hung-after-output".to_string(),
-    };
+    let claim_key = stage_claim_key(run_id, stage_execution_id, agent_execution_id, "targeted-invoke-close-hung-after-output");
     crate::repos::artifact_contracts::insert_source_generation_claim(
         &pool,
         closed_claim(claim_key, uuid::Uuid::new_v4().to_string(), now),

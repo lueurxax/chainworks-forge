@@ -705,15 +705,7 @@ pub async fn abort_command(
     if !op.worker_claimed && !unresolved {
         op = finish_abort_tx(&mut tx, id, op.version).await?;
     }
-    let journal = record_operation_command_tx(&mut tx, &op, identity).await?;
-    let result =
-        super::run_continuation_commands::accepted(&op, identity.caller_request_id, &journal)?;
-    super::run_continuation_commands::record_tx(&mut tx, identity, &op.source_run_id, &result)
-        .await?;
-    tx.commit()
-        .await
-        .map_err(super::run_continuation_commands::unknown_commit)?;
-    Ok(result)
+    finish_command_tx(tx, &op, identity).await
 }
 
 /// Called only by the tracked owner after its child handles are settled. It
@@ -890,15 +882,7 @@ async fn activate_command_impl(
         super::run_continuation_inputs::insert_tx(&mut tx, &op, inputs).await?;
     }
     let op = activate_tx(&mut tx, id, version, manifest_sha256, successor).await?;
-    let journal = record_operation_command_tx(&mut tx, &op, identity).await?;
-    let result =
-        super::run_continuation_commands::accepted(&op, identity.caller_request_id, &journal)?;
-    super::run_continuation_commands::record_tx(&mut tx, identity, &op.source_run_id, &result)
-        .await?;
-    tx.commit()
-        .await
-        .map_err(super::run_continuation_commands::unknown_commit)?;
-    Ok(result)
+    finish_command_tx(tx, &op, identity).await
 }
 
 /// Records explicit verification, never retries or infers that an owner settled.
@@ -955,15 +939,7 @@ pub async fn reconcile_command(
             .bind(serde_json::to_string(&[hold])?).bind(Utc::now().to_rfc3339()).bind(id).execute(&mut **tx).await?;
     }
     let op = get_tx(&mut tx, id).await?;
-    let journal = record_operation_command_tx(&mut tx, &op, identity).await?;
-    let result =
-        super::run_continuation_commands::accepted(&op, identity.caller_request_id, &journal)?;
-    super::run_continuation_commands::record_tx(&mut tx, identity, &op.source_run_id, &result)
-        .await?;
-    tx.commit()
-        .await
-        .map_err(super::run_continuation_commands::unknown_commit)?;
-    Ok(result)
+    finish_command_tx(tx, &op, identity).await
 }
 
 /// Reconciliation can finish an explicit abort only from positive canonical
@@ -995,15 +971,7 @@ pub async fn reconcile_abort_command(
             .bind(Utc::now().to_rfc3339()).bind(id).execute(&mut **tx).await?;
         get_tx(&mut tx, id).await?
     };
-    let journal = record_operation_command_tx(&mut tx, &op, identity).await?;
-    let result =
-        super::run_continuation_commands::accepted(&op, identity.caller_request_id, &journal)?;
-    super::run_continuation_commands::record_tx(&mut tx, identity, &op.source_run_id, &result)
-        .await?;
-    tx.commit()
-        .await
-        .map_err(super::run_continuation_commands::unknown_commit)?;
-    Ok(result)
+    finish_command_tx(tx, &op, identity).await
 }
 
 /// The service has reverified the complete manifest and current target. A file
@@ -1061,9 +1029,17 @@ pub async fn reconcile_prepared_command(
     sqlx::query("UPDATE run_continuations SET phase='prepared',version=version+1,manifest_ref=$1,manifest_sha256=$2,holds_json='[]',updated_at=$3 WHERE operation_id=$4")
         .bind(manifest_ref).bind(manifest_sha256).bind(Utc::now().to_rfc3339()).bind(id).execute(&mut **tx).await?;
     let op = get_tx(&mut tx, id).await?;
-    let journal = record_operation_command_tx(&mut tx, &op, identity).await?;
+    finish_command_tx(tx, &op, identity).await
+}
+
+async fn finish_command_tx(
+    mut tx: crate::writer::QueuedTransaction,
+    op: &Continuation,
+    identity: &super::run_continuation_commands::CommandIdentity<'_>,
+) -> Result<domain::run_carry_forward_api::RunContinuationCommandResultV1> {
+    let journal = record_operation_command_tx(&mut tx, op, identity).await?;
     let result =
-        super::run_continuation_commands::accepted(&op, identity.caller_request_id, &journal)?;
+        super::run_continuation_commands::accepted(op, identity.caller_request_id, &journal)?;
     super::run_continuation_commands::record_tx(&mut tx, identity, &op.source_run_id, &result)
         .await?;
     tx.commit()
