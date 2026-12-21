@@ -156,25 +156,20 @@ pub fn synthesize_implementation_closeout_readiness_for_state9(
             CloseoutReadinessModeResult::Diagnostic(e) => e.to_string(),
             _ => "unknown diagnostic reason".into(),
         };
+        let mut readiness = build_readiness(
+            inputs,
+            generation_id,
+            CloseoutReadinessStatus::Blocked,
+            CloseoutReadinessDecision::AwaitOperatorDecision,
+            Some(format!(
+                "diagnostic_mode: {} — cannot enter manual release without operator decision grounded in enforcement truth",
+                mode_err
+            )),
+            Some("Resolve closeout_readiness_mode configuration"),
+        );
+        readiness.readiness_mode = "advisory".into();
         return SynthesizerResult {
-            readiness: CloseoutReadiness {
-                run_id: inputs.run_id.to_string(),
-                stage_id: inputs.stage_id.to_string(),
-                status: CloseoutReadinessStatus::Blocked,
-                decision: CloseoutReadinessDecision::AwaitOperatorDecision,
-                generation_id,
-                readiness_mode: "advisory".into(),
-                diagnostic_reason: Some(format!(
-                    "diagnostic_mode: {} — cannot enter manual release without operator decision grounded in enforcement truth",
-                    mode_err
-                )),
-                primary_unblock: Some("Resolve closeout_readiness_mode configuration".into()),
-                code_blocker_count: 0,
-                handoff_owner: None,
-                risk_settlement_required: false,
-                fingerprint: inputs.fingerprint,
-                synthesized_at: Utc::now(),
-            },
+            readiness,
             current_blocker_digest,
         };
     }
@@ -427,6 +422,24 @@ fn gate_routed_readiness(
         ),
     };
 
+    build_readiness(
+        inputs,
+        generation_id,
+        status,
+        decision,
+        Some(reason),
+        unblock.as_deref(),
+    )
+}
+
+fn build_readiness(
+    inputs: SynthesizerInputs<'_>,
+    generation_id: String,
+    status: CloseoutReadinessStatus,
+    decision: CloseoutReadinessDecision,
+    diagnostic_reason: Option<String>,
+    primary_unblock: Option<&str>,
+) -> CloseoutReadiness {
     CloseoutReadiness {
         run_id: inputs.run_id.to_string(),
         stage_id: inputs.stage_id.to_string(),
@@ -434,8 +447,8 @@ fn gate_routed_readiness(
         decision,
         generation_id,
         readiness_mode: inputs.mode_result.effective_mode().as_str().to_string(),
-        diagnostic_reason: Some(reason),
-        primary_unblock: unblock,
+        diagnostic_reason,
+        primary_unblock: primary_unblock.map(str::to_string),
         code_blocker_count: 0,
         handoff_owner: None,
         risk_settlement_required: false,
@@ -483,46 +496,32 @@ fn apply_decision_matrix(
 
     // No self-assessment → unknown.
     let Some(assessment) = assessment else {
-        return CloseoutReadiness {
-            run_id: inputs.run_id.to_string(),
-            stage_id: inputs.stage_id.to_string(),
-            status: CloseoutReadinessStatus::Unknown,
-            decision: CloseoutReadinessDecision::AwaitOperatorDecision,
+        return build_readiness(
+            inputs,
             generation_id,
-            readiness_mode: mode.as_str().to_string(),
-            diagnostic_reason: Some("implementation self-assessment unavailable".into()),
-            primary_unblock: Some("Implementation self-assessment artifact required".into()),
-            code_blocker_count: 0,
-            handoff_owner: None,
-            risk_settlement_required: false,
-            fingerprint: inputs.fingerprint,
-            synthesized_at: Utc::now(),
-        };
+            CloseoutReadinessStatus::Unknown,
+            CloseoutReadinessDecision::AwaitOperatorDecision,
+            Some("implementation self-assessment unavailable".into()),
+            Some("Implementation self-assessment artifact required"),
+        );
     };
 
     // In enforcement mode, controlled reports must all be green before any Ready path.
     // None means reports haven't been wired yet (advisory compatibility) — still fails
     // closed in enforcement mode.
     if mode.is_enforcement() && inputs.controlled_reports_green != Some(true) {
-        return CloseoutReadiness {
-            run_id: inputs.run_id.to_string(),
-            stage_id: inputs.stage_id.to_string(),
-            status: CloseoutReadinessStatus::Blocked,
-            decision: CloseoutReadinessDecision::AwaitOperatorDecision,
+        return build_readiness(
+            inputs,
             generation_id,
-            readiness_mode: mode.as_str().to_string(),
-            diagnostic_reason: Some(
+            CloseoutReadinessStatus::Blocked,
+            CloseoutReadinessDecision::AwaitOperatorDecision,
+            Some(
                 "enforcement_mode: controlled reports required — audit, docs, security, \
                  prepush, and tests must be green before manual release"
                     .into(),
             ),
-            primary_unblock: Some("Ensure all controlled reports are green".into()),
-            code_blocker_count: 0,
-            handoff_owner: None,
-            risk_settlement_required: false,
-            fingerprint: inputs.fingerprint,
-            synthesized_at: Utc::now(),
-        };
+            Some("Ensure all controlled reports are green"),
+        );
     }
 
     let blocking_code_tasks = assessment.blocking_remaining_code_task_count.unwrap_or(0);
@@ -562,21 +561,16 @@ fn apply_decision_matrix(
             )
         };
 
-        return CloseoutReadiness {
-            run_id: inputs.run_id.to_string(),
-            stage_id: inputs.stage_id.to_string(),
-            status: CloseoutReadinessStatus::NotReady,
-            decision,
+        let mut readiness = build_readiness(
+            inputs,
             generation_id,
-            readiness_mode: mode.as_str().to_string(),
-            diagnostic_reason: Some(reason),
-            primary_unblock: Some("Resolve blocking code tasks".into()),
-            code_blocker_count: blocking_code_tasks as u32,
-            handoff_owner: None,
-            risk_settlement_required: false,
-            fingerprint: inputs.fingerprint,
-            synthesized_at: Utc::now(),
-        };
+            CloseoutReadinessStatus::NotReady,
+            decision,
+            Some(reason),
+            Some("Resolve blocking code tasks"),
+        );
+        readiness.code_blocker_count = blocking_code_tasks as u32;
+        return readiness;
     }
 
     // Handoff tasks without code blockers.
@@ -587,23 +581,16 @@ fn apply_decision_matrix(
             .first()
             .map(|t| t.owner_class.as_str().to_string());
 
-        return CloseoutReadiness {
-            run_id: inputs.run_id.to_string(),
-            stage_id: inputs.stage_id.to_string(),
-            status: CloseoutReadinessStatus::HandoffRequired,
-            decision: CloseoutReadinessDecision::AwaitNonCodeHandoff,
+        let mut readiness = build_readiness(
+            inputs,
             generation_id,
-            readiness_mode: mode.as_str().to_string(),
-            diagnostic_reason: Some(format!(
-                "{handoff_tasks} handoff task(s) require non-code settlement"
-            )),
-            primary_unblock: Some("Settle handoff tasks through governed channels".into()),
-            code_blocker_count: 0,
-            handoff_owner,
-            risk_settlement_required: false,
-            fingerprint: inputs.fingerprint,
-            synthesized_at: Utc::now(),
-        };
+            CloseoutReadinessStatus::HandoffRequired,
+            CloseoutReadinessDecision::AwaitNonCodeHandoff,
+            Some(format!("{handoff_tasks} handoff task(s) require non-code settlement")),
+            Some("Settle handoff tasks through governed channels"),
+        );
+        readiness.handoff_owner = handoff_owner;
+        return readiness;
     }
 
     // Check risk lineage — risks must have typed accepted lineage.
@@ -623,23 +610,16 @@ fn apply_decision_matrix(
             if accepted_count < known_count
                 || !risks_satisfy_enter_manual_release(inputs.accepted_risks)
             {
-                return CloseoutReadiness {
-                    run_id: inputs.run_id.to_string(),
-                    stage_id: inputs.stage_id.to_string(),
-                    status: CloseoutReadinessStatus::ReadyWithRisks,
-                    decision: CloseoutReadinessDecision::AwaitOperatorDecision,
+                let mut readiness = build_readiness(
+                    inputs,
                     generation_id,
-                    readiness_mode: mode.as_str().to_string(),
-                    diagnostic_reason: Some(
-                        "risks present: typed risk acceptance lineage required for enter_manual_release".into()
-                    ),
-                    primary_unblock: Some("Provide typed risk acceptance lineage".into()),
-                    code_blocker_count: 0,
-                    handoff_owner: None,
-                    risk_settlement_required: true,
-                    fingerprint: inputs.fingerprint,
-                    synthesized_at: Utc::now(),
-                };
+                    CloseoutReadinessStatus::ReadyWithRisks,
+                    CloseoutReadinessDecision::AwaitOperatorDecision,
+                    Some("risks present: typed risk acceptance lineage required for enter_manual_release".into()),
+                    Some("Provide typed risk acceptance lineage"),
+                );
+                readiness.risk_settlement_required = true;
+                return readiness;
             }
         }
     }
@@ -649,71 +629,41 @@ fn apply_decision_matrix(
         && !risks_satisfy_enter_manual_release(inputs.accepted_risks);
 
     if has_unresolved_risks {
-        return CloseoutReadiness {
-            run_id: inputs.run_id.to_string(),
-            stage_id: inputs.stage_id.to_string(),
-            status: CloseoutReadinessStatus::ReadyWithRisks,
-            decision: CloseoutReadinessDecision::AwaitOperatorDecision,
+        let mut readiness = build_readiness(
+            inputs,
             generation_id,
-            readiness_mode: mode.as_str().to_string(),
-            diagnostic_reason: Some(
-                "ready_with_risks: acceptance_required — typed lineage needed".into(),
-            ),
-            primary_unblock: Some(
-                "Settle risks through governed waiver or release-owner decision".into(),
-            ),
-            code_blocker_count: 0,
-            handoff_owner: None,
-            risk_settlement_required: true,
-            fingerprint: inputs.fingerprint,
-            synthesized_at: Utc::now(),
-        };
+            CloseoutReadinessStatus::ReadyWithRisks,
+            CloseoutReadinessDecision::AwaitOperatorDecision,
+            Some("ready_with_risks: acceptance_required — typed lineage needed".into()),
+            Some("Settle risks through governed waiver or release-owner decision"),
+        );
+        readiness.risk_settlement_required = true;
+        return readiness;
     }
 
     // Risks present and all settled.
     if !assessment.known_risks.is_empty()
         && risks_satisfy_enter_manual_release(inputs.accepted_risks)
     {
-        let gate_is_waived = matches!(inputs.gate_result.status, ProposalGateStatus::Waived);
-        let decision = if gate_is_waived {
-            CloseoutReadinessDecision::EnterManualRelease
-        } else {
-            CloseoutReadinessDecision::EnterManualRelease
-        };
-
-        return CloseoutReadiness {
-            run_id: inputs.run_id.to_string(),
-            stage_id: inputs.stage_id.to_string(),
-            status: CloseoutReadinessStatus::ReadyWithRisks,
-            decision,
+        return build_readiness(
+            inputs,
             generation_id,
-            readiness_mode: mode.as_str().to_string(),
-            diagnostic_reason: None,
-            primary_unblock: None,
-            code_blocker_count: 0,
-            handoff_owner: None,
-            risk_settlement_required: false,
-            fingerprint: inputs.fingerprint,
-            synthesized_at: Utc::now(),
-        };
+            CloseoutReadinessStatus::ReadyWithRisks,
+            CloseoutReadinessDecision::EnterManualRelease,
+            None,
+            None,
+        );
     }
 
     // All checks passed — ready for manual release.
-    CloseoutReadiness {
-        run_id: inputs.run_id.to_string(),
-        stage_id: inputs.stage_id.to_string(),
-        status: CloseoutReadinessStatus::Ready,
-        decision: CloseoutReadinessDecision::EnterManualRelease,
+    build_readiness(
+        inputs,
         generation_id,
-        readiness_mode: mode.as_str().to_string(),
-        diagnostic_reason: None,
-        primary_unblock: None,
-        code_blocker_count: 0,
-        handoff_owner: None,
-        risk_settlement_required: false,
-        fingerprint: inputs.fingerprint,
-        synthesized_at: Utc::now(),
-    }
+        CloseoutReadinessStatus::Ready,
+        CloseoutReadinessDecision::EnterManualRelease,
+        None,
+        None,
+    )
 }
 
 #[cfg(test)]
