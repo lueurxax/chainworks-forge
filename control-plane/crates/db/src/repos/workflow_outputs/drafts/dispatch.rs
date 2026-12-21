@@ -1,15 +1,33 @@
 use super::*;
 
+async fn begin_dispatch_tx(
+    pool: &PgPool,
+    op_name: &'static str,
+    key: &str,
+) -> Result<crate::writer::QueuedTransaction> {
+    let operation = class_a_operation(op_name, WriteLane::CriticalBarrier, key);
+    begin_registered_immediate_transaction(pool, operation, op_name).await
+}
+
+fn amendment_output_bytes(result: &Value) -> Option<Vec<u8>> {
+    let amendments: Vec<_> = result
+        .get("returned_outputs")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|output| {
+            output.get("name").and_then(Value::as_str) == Some("proposal_draft_amendment")
+        })
+        .collect();
+    (amendments.len() == 1)
+        .then(|| amendments[0])
+        .and_then(|output| serde_json::from_value::<Vec<u8>>(output.get("content")?.clone()).ok())
+}
+
 pub async fn reserve_provider_send(pool: &PgPool, grant: &AmendmentGrant) -> Result<bool> {
     let request = &grant.request;
-    let operation = class_a_operation(
-        "workflow_outputs.draft_dispatch",
-        WriteLane::CriticalBarrier,
-        &grant.grant_id,
-    );
     let mut transaction =
-        begin_registered_immediate_transaction(pool, operation, "workflow_outputs.draft_dispatch")
-            .await?;
+        begin_dispatch_tx(pool, "workflow_outputs.draft_dispatch", &grant.grant_id).await?;
     let stored: Option<String> = sqlx::query_scalar(
         "SELECT g.grant_json FROM workflow_proposal_draft_grants g
          WHERE g.grant_id=$1 AND g.run_id=$2",
@@ -121,21 +139,7 @@ pub async fn reconcile_provider_sends(
             Some("transport_failure") => return Ok(false),
             Some("failed" | "cancelled") => "failed",
             Some("completed") => {
-                let amendments: Vec<_> = result
-                    .get("returned_outputs")
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten()
-                    .filter(|output| {
-                        output.get("name").and_then(Value::as_str)
-                            == Some("proposal_draft_amendment")
-                    })
-                    .collect();
-                let request = (amendments.len() == 1)
-                    .then(|| amendments[0])
-                    .and_then(|output| {
-                        serde_json::from_value::<Vec<u8>>(output.get("content")?.clone()).ok()
-                    })
+                let request = amendment_output_bytes(&result)
                     .and_then(|bytes| serde_json::from_slice::<AmendDraft>(&bytes).ok());
                 match request {
                     Some(request) if response_matches_grant(&request, &grant, basis) => {
@@ -160,17 +164,8 @@ pub async fn reconcile_provider_sends(
             }
             _ => return Ok(false),
         };
-        let operation = class_a_operation(
-            "workflow_outputs.draft_dispatch_reconcile",
-            WriteLane::CriticalBarrier,
-            &grant_id,
-        );
-        let mut transaction = begin_registered_immediate_transaction(
-            pool,
-            operation,
-            "workflow_outputs.draft_dispatch_reconcile",
-        )
-        .await?;
+        let mut transaction =
+            begin_dispatch_tx(pool, "workflow_outputs.draft_dispatch_reconcile", &grant_id).await?;
         verify_current(
             &mut transaction,
             basis,
@@ -256,21 +251,8 @@ pub async fn rejected_amendment_responses(
             return Err(OutputError::Scope.into());
         }
         let result: Value = serde_json::from_str(&result)?;
-        let outputs: Vec<_> = result
-            .get("returned_outputs")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter(|output| {
-                output.get("name").and_then(Value::as_str) == Some("proposal_draft_amendment")
-            })
-            .collect();
-        if outputs.len() == 1 {
-            if let Some(content) = outputs[0].get("content") {
-                if let Ok(bytes) = serde_json::from_value::<Vec<u8>>(content.clone()) {
-                    responses.push((grant, bytes));
-                }
-            }
+        if let Some(bytes) = amendment_output_bytes(&result) {
+            responses.push((grant, bytes));
         }
     }
     transaction.commit().await?;
@@ -282,17 +264,8 @@ pub async fn finish_provider_send(pool: &PgPool, grant_id: &str, result: &Value)
     if !result.is_object() || serialized.len() > 64 * 1024 * 1024 {
         return Err(OutputError::InvalidRequest.into());
     }
-    let operation = class_a_operation(
-        "workflow_outputs.draft_dispatch_finish",
-        WriteLane::CriticalBarrier,
-        grant_id,
-    );
-    let mut transaction = begin_registered_immediate_transaction(
-        pool,
-        operation,
-        "workflow_outputs.draft_dispatch_finish",
-    )
-    .await?;
+    let mut transaction =
+        begin_dispatch_tx(pool, "workflow_outputs.draft_dispatch_finish", grant_id).await?;
     let prior: Option<Option<String>> = sqlx::query_scalar(
         "SELECT result_json FROM workflow_proposal_draft_dispatches WHERE grant_id=$1",
     )
