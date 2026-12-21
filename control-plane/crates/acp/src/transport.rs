@@ -3310,10 +3310,14 @@ where
 
 fn truncate_with_ellipsis(text: &str, limit: usize) -> String {
     if text.len() <= limit {
-        text.to_string()
-    } else {
-        format!("{}…", &text[..limit])
+        return text.to_owned();
     }
+    const ELLIPSIS: &str = "…";
+    let Some(available) = limit.checked_sub(ELLIPSIS.len()) else {
+        return text[..utf8_prefix_len(text, limit)].to_owned();
+    };
+    let end = utf8_prefix_len(text, available);
+    format!("{}{ELLIPSIS}", &text[..end])
 }
 
 fn truncate_runtime_receipt_detail(detail: &str) -> String {
@@ -5242,6 +5246,9 @@ mod tests {
 
     #[test]
     fn runtime_receipt_respects_total_byte_limits() {
+        assert_eq!(truncate_with_ellipsis("🚦", 0), "");
+        assert_eq!(truncate_with_ellipsis("éx", 2), "é");
+        assert_eq!(truncate_with_ellipsis("🚦", 3), "…");
         for (limit, truncate) in [
             (240, truncate_runtime_receipt_detail as fn(&str) -> String),
             (1200, truncate_runtime_receipt_payload),
