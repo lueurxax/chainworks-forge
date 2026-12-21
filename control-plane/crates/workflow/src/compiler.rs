@@ -217,10 +217,7 @@ fn compile_on_current_thread(
     let cat = catalog::load(catalog_path).context("loading agent catalog")?;
     let catalog_raw =
         load_raw_yaml_value(catalog_path).context("loading raw catalog YAML for P051 lint")?;
-    let catalog_base = Path::new(catalog_path)
-        .parent()
-        .unwrap_or_else(|| Path::new("."))
-        .to_path_buf();
+    let catalog_base = parent_dir(catalog_path);
     let (catalog_snapshot_json, embedded_skill_bundles) =
         prepare_initial_catalog_snapshot(&cat, &catalog_raw, &catalog_base)?;
 
@@ -784,41 +781,6 @@ fn apply_review_context_v1(
                     }
                 }
             }
-        }
-    }
-    Ok(())
-}
-
-fn apply_targeted_proposal_repair(
-    states: &mut HashMap<String, CompiledState>,
-    cat: &AgentCatalogFile,
-    repair_bp: Option<&str>,
-) -> Result<()> {
-    for state in states.values_mut() {
-        for task in state.tasks.iter_mut().chain(&mut state.post_approval_tasks) {
-            if task.agent.agent_id != "proposal_writer" || task.task_name != "refine_proposal" {
-                continue;
-            }
-            if let Some(id) = repair_bp {
-                let p = cat
-                    .backend_profiles
-                    .as_ref()
-                    .and_then(|bps| bps.get(id))
-                    .with_context(|| format!("unknown proposal_repair_backend_profile: {id}"))?;
-                validate_bounded_text_profile(p)?;
-                task.agent.backend_profile_id = Some(id.to_owned());
-                task.agent.provider = ProviderFamily::canonicalize_alias(&p.provider)?;
-                task.agent.model = p.model.clone();
-                task.agent.effort = p.effort.clone();
-                task.agent.max_turns = p.max_turns;
-                task.agent.temperature = p.temperature;
-            }
-            task.agent.worktree_write_enabled = false;
-            task.agent.worktree_strategy = None;
-            task.agent.requested_mcp_server_ids.clear();
-            task.agent.xcode_broker_required = false;
-            task.agent.xcode_shim_injection_signal = false;
-            task.agent.requires_xcode_host_execution = false;
         }
     }
     Ok(())
