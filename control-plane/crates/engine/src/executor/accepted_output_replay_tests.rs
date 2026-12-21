@@ -292,6 +292,14 @@ async fn fixture_with_storage(accept: bool, with_input: bool, on_disk: bool) -> 
     fixture
 }
 
+async fn advance_after_invoke_count(fixture: &Fixture) -> i64 {
+    sqlx::query_scalar("SELECT COUNT(*) FROM work_items WHERE id=$1")
+        .bind(format!("advance-after-invoke:{}", fixture.item))
+        .fetch_one(&fixture.pool)
+        .await
+        .unwrap()
+}
+
 #[tokio::test]
 #[ignore = "isolated PostgreSQL"]
 async fn empty_task_closes_its_claim_before_terminal_sweep() -> Result<()> {
@@ -832,11 +840,7 @@ async fn review_storage_post_accept_recovery_preserves_outcome_before_error_clas
                 .unwrap()
                 .unwrap();
             assert_eq!(item.status, WorkItemStatus::Completed);
-            let advances: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM work_items WHERE id=$1")
-                .bind(format!("advance-after-invoke:{}", fixture.item))
-                .fetch_one(&fixture.pool)
-                .await
-                .unwrap();
+            let advances = advance_after_invoke_count(&fixture).await;
             assert_eq!(advances, 1);
         } else if mode == "accepted" {
             // These are the existing caller branches after the shared result
@@ -872,11 +876,7 @@ async fn review_storage_post_accept_recovery_preserves_outcome_before_error_clas
             .unwrap();
             let payload: serde_json::Value = serde_json::from_str(&advance.payload_json).unwrap();
             assert_eq!(payload["reason"], "invoke_agent_completed");
-            let advances: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM work_items WHERE id=$1")
-                .bind(format!("advance-after-invoke:{}", fixture.item))
-                .fetch_one(&fixture.pool)
-                .await
-                .unwrap();
+            let advances = advance_after_invoke_count(&fixture).await;
             assert_eq!(advances, 1);
         } else {
             assert!(outcome.is_err(), "{mode} must preserve the original error");
@@ -988,11 +988,7 @@ async fn review_storage_post_accept_recovery_after_projection_timeout() {
     .await
     .unwrap();
     assert_eq!(receipt, original_receipt);
-    let advances: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM work_items WHERE id=$1")
-        .bind(format!("advance-after-invoke:{}", fixture.item))
-        .fetch_one(&fixture.pool)
-        .await
-        .unwrap();
+    let advances = advance_after_invoke_count(&fixture).await;
     assert_eq!(advances, 1);
     let executions: i64 =
         sqlx::query_scalar("SELECT COUNT(*) FROM agent_executions WHERE stage_execution_id=$1")
@@ -1038,11 +1034,7 @@ async fn review_storage_post_accept_recovery_is_noop_after_terminal_sweep_wins()
             .unwrap(),
         1
     );
-    let advances: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM work_items WHERE id=$1")
-        .bind(format!("advance-after-invoke:{}", fixture.item))
-        .fetch_one(&fixture.pool)
-        .await
-        .unwrap();
+    let advances = advance_after_invoke_count(&fixture).await;
     assert_eq!(advances, 1);
 }
 

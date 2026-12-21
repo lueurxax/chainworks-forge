@@ -107,6 +107,25 @@ fn default_input_hashes() -> InputSnapshotHashes {
     }
 }
 
+fn test_selected_agent(
+    agent_id: &str,
+    routing_id: &str,
+    score: i64,
+    materialization_binding_id: &str,
+) -> SelectedAgent {
+    SelectedAgent {
+        agent_id: agent_id.into(),
+        routing_id: routing_id.into(),
+        score,
+        mandatory: false,
+        override_source: None,
+        score_terms: ScoreTerms::default(),
+        rationale: "test".into(),
+        evidence_refs: vec![],
+        materialization_binding_id: materialization_binding_id.into(),
+    }
+}
+
 #[test]
 fn ui_macos_proposal_selects_ui_and_macos() {
     let bindings = vec![
@@ -638,28 +657,8 @@ fn selected_outputs_resolves_only_selected_reviewers() {
         mode: ReviewRoutingMode::Dynamic,
         fingerprint: vec![],
         selected_agents: vec![
-            SelectedAgent {
-                agent_id: "proposal_reviewer_security".into(),
-                routing_id: "security".into(),
-                score: 10,
-                mandatory: false,
-                override_source: None,
-                score_terms: ScoreTerms::default(),
-                rationale: "test".into(),
-                evidence_refs: vec![],
-                materialization_binding_id: "b1".into(),
-            },
-            SelectedAgent {
-                agent_id: "proposal_reviewer_rust_architect".into(),
-                routing_id: "rust_arch".into(),
-                score: 8,
-                mandatory: false,
-                override_source: None,
-                score_terms: ScoreTerms::default(),
-                rationale: "test".into(),
-                evidence_refs: vec![],
-                materialization_binding_id: "b2".into(),
-            },
+            test_selected_agent("proposal_reviewer_security", "security", 10, "b1"),
+            test_selected_agent("proposal_reviewer_rust_architect", "rust_arch", 8, "b2"),
         ],
         rejected_alternatives: vec![],
         ineligible_candidates: vec![],
@@ -802,17 +801,7 @@ fn selected_outputs_from_handles_2_to_5_reviewer_counts() {
         let selected_agents: Vec<SelectedAgent> = reviewer_ids[..count]
             .iter()
             .enumerate()
-            .map(|(i, id)| SelectedAgent {
-                agent_id: id.to_string(),
-                routing_id: format!("r{}", i),
-                score: 10 - i as i64,
-                mandatory: false,
-                override_source: None,
-                score_terms: ScoreTerms::default(),
-                rationale: "test".into(),
-                evidence_refs: vec![],
-                materialization_binding_id: format!("b{}", i),
-            })
+            .map(|(i, id)| test_selected_agent(id, &format!("r{}", i), 10 - i as i64, &format!("b{}", i)))
             .collect();
 
         let plan = AgentSelectionPlanV1 {

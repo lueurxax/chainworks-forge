@@ -613,13 +613,7 @@ mod tests {
         .await
         .unwrap();
 
-        let post = capture_worktree_fingerprint_v1(WorktreeFingerprintInput {
-            capture_phase: CapturePhase::PostOriginalPrompt,
-            baseline: Some(&pre),
-            ..input_for(repo.path())
-        })
-        .await
-        .unwrap();
+        let post = capture_post(repo.path(), &pre).await;
 
         assert_eq!(
             post.summary.work_change_kind,
@@ -648,13 +642,7 @@ mod tests {
         );
         write_file(repo.path(), "scripts/p088-proof.sh", "#!/bin/sh\n");
 
-        let post = capture_worktree_fingerprint_v1(WorktreeFingerprintInput {
-            capture_phase: CapturePhase::PostOriginalPrompt,
-            baseline: Some(&pre),
-            ..input_for(repo.path())
-        })
-        .await
-        .unwrap();
+        let post = capture_post(repo.path(), &pre).await;
 
         assert_eq!(
             post.summary.work_change_kind,
@@ -695,13 +683,7 @@ mod tests {
         })
         .await
         .unwrap();
-        let post = capture_worktree_fingerprint_v1(WorktreeFingerprintInput {
-            capture_phase: CapturePhase::PostOriginalPrompt,
-            baseline: Some(&pre),
-            ..input_for(repo.path())
-        })
-        .await
-        .unwrap();
+        let post = capture_post(repo.path(), &pre).await;
 
         assert_eq!(
             post.summary.work_change_kind,
@@ -829,6 +811,16 @@ mod tests {
                 .contains("git status timed out"),
             "timeout error should be explicit"
         );
+    }
+
+    async fn capture_post(path: &Path, baseline: &WorktreeFingerprintV1) -> WorktreeFingerprintV1 {
+        capture_worktree_fingerprint_v1(WorktreeFingerprintInput {
+            capture_phase: CapturePhase::PostOriginalPrompt,
+            baseline: Some(baseline),
+            ..input_for(path)
+        })
+        .await
+        .unwrap()
     }
 
     fn input_for(root: &Path) -> WorktreeFingerprintInput<'_> {

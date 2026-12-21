@@ -167,6 +167,13 @@ fn actual_stage_task_slot_cannot_authorize_another_frozen_task_of_the_same_role(
 }
 
 #[cfg(target_os = "macos")]
+const CLEANUP_CHILD_ARGS: &[&str] = &[
+    "--exact",
+    "execution_source_dispatch::tests::source_cleanup_controller_child",
+    "--ignored",
+    "--nocapture",
+];
+
 #[tokio::test]
 #[ignore = "owned child of the source cleanup restart test"]
 async fn source_cleanup_controller_child() -> Result<()> {
@@ -312,12 +319,7 @@ async fn restart_cleanup_holds_live_controller_then_removes_crashed_owned_runtim
     };
     let dir = tempfile::tempdir()?;
     let mut child = Command::new(std::env::current_exe()?)
-        .args([
-            "--exact",
-            "execution_source_dispatch::tests::source_cleanup_controller_child",
-            "--ignored",
-            "--nocapture",
-        ])
+        .args(CLEANUP_CHILD_ARGS)
         .env("CHAINWORKS_TEST_CLEANUP_CHILD_DIR", dir.path())
         .stdin(Stdio::piped())
         .spawn()?;
@@ -466,12 +468,7 @@ async fn kill_before_scope_insert_recovers_marked_runtime_and_holds_partial() ->
             Command::new(exe)
         };
         let mut child = command
-            .args([
-                "--exact",
-                "execution_source_dispatch::tests::source_cleanup_controller_child",
-                "--ignored",
-                "--nocapture",
-            ])
+            .args(CLEANUP_CHILD_ARGS)
             .env("CHAINWORKS_TEST_CLEANUP_CHILD_DIR", dir.path())
             .env("CHAINWORKS_TEST_BEFORE_SCOPE", mode)
             .stdin(Stdio::piped())
@@ -531,12 +528,7 @@ async fn kill_before_scope_insert_recovers_marked_runtime_and_holds_partial() ->
                     "(version 1)(allow default)(deny file-write-unlink (literal (param \"ROOT\")))",
                 ])
                 .arg(std::env::current_exe()?)
-                .args([
-                    "--exact",
-                    "execution_source_dispatch::tests::source_cleanup_controller_child",
-                    "--ignored",
-                    "--nocapture",
-                ])
+                .args(CLEANUP_CHILD_ARGS)
                 .env("CHAINWORKS_TEST_CLEANUP_CHILD_DIR", dir.path())
                 .env("CHAINWORKS_TEST_RECOVER_BEFORE_RMDIR", "1")
                 .spawn()?;
