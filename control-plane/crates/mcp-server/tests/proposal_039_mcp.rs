@@ -29,6 +29,79 @@ async fn server() -> (McpServer, sqlx::PgPool) {
     )
 }
 
+async fn call_json(mcp: &McpServer, name: &str, arguments: Value, p: &auth::Principal) -> Value {
+    let response = mcp.handle_request(call(name, arguments), p).await;
+    assert!(response.error.is_none(), "{name}: {:?}", response.error);
+    serde_json::from_str(response.result.unwrap()["content"][0]["text"].as_str().unwrap()).unwrap()
+}
+
+async fn call_err_code(mcp: &McpServer, name: &str, arguments: Value, p: &auth::Principal) -> i32 {
+    mcp.handle_request(call(name, arguments), p)
+        .await
+        .error
+        .unwrap()
+        .code
+}
+
+async fn insert_idea(pool: &sqlx::PgPool, id: &str) {
+    pg_test_support::execute!(
+        pool,
+        "INSERT INTO ideas(id,title,body,created_at) VALUES ($1,'Idea','Body','2026-09-20')",
+        id,
+    );
+}
+
+async fn insert_run(pool: &sqlx::PgPool, id: &str, idea: &str, status: &str) {
+    sqlx::query("INSERT INTO runs(id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at) VALUES ($1,$2,$3,'w','Workflow','/fixture','/fixture/meta','2026-09-20T00:00:00Z')")
+        .bind(id)
+        .bind(idea)
+        .bind(status)
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
+async fn insert_continuation(
+    pool: &sqlx::PgPool,
+    op: &str,
+    source: &str,
+    reserved: &str,
+    successor: Option<&str>,
+    req_id: &str,
+    phase: &str,
+    holds_json: &str,
+) {
+    sqlx::query("INSERT INTO command_journal(id,command_type,payload_json,created_at) VALUES ($1,'ContinueBlocked','{}','2026-09-20T00:00:00Z')")
+        .bind(op)
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO run_continuations(operation_id,source_run_id,idea_id,reserved_successor_run_id,successor_run_id,caller_fingerprint,caller_request_id,intent_sha256,profile,phase,plan_ref,plan_sha256,target_ref,source_witness_sha256,manifest_ref,manifest_sha256,journal_id,holds_json,created_at,updated_at,deadline_at) VALUES ($1,$2,$3,$4,$5,'fixture',$6,$7,'implementation_restart_v1',$8,'plan.json',$9,'target.json',$10,'manifest.json',$11,$12,$13,'2026-09-20T00:00:00Z','2026-09-20T00:00:00Z','2026-09-21T00:00:00Z')")
+        .bind(op)
+        .bind(source)
+        .bind(SOURCE)
+        .bind(reserved)
+        .bind(successor)
+        .bind(req_id)
+        .bind("a".repeat(64))
+        .bind(phase)
+        .bind("b".repeat(64))
+        .bind("c".repeat(64))
+        .bind("d".repeat(64))
+        .bind(op)
+        .bind(holds_json)
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
+async fn http_tool_ok(mcp: &Arc<McpServer>, name: &str, args: Value) -> Value {
+    let (status, response) = http(mcp.clone(), serde_json::to_string(&call(name, args)).unwrap()).await;
+    assert_eq!(status, axum::http::StatusCode::OK, "{response}");
+    assert!(response.get("error").is_none(), "{response:#}");
+    serde_json::from_str(response["result"]["content"][0]["text"].as_str().unwrap()).unwrap()
+}
+
 fn operator() -> auth::Principal {
     let mut p = auth::Principal::new("p039-test", auth::PrincipalClass::Operator);
     p.tool_capabilities = TOOLS.into_iter().map(|(_, id)| id).collect();
@@ -275,22 +348,14 @@ impl ContinuationService for DenyService {
 }
 
 async fn seed(pool: &sqlx::PgPool, activated: bool) {
-    pg_test_support::execute!(
-        pool,
-        "INSERT INTO ideas(id,title,body,created_at) VALUES ($1,'Idea','Body','2026-09-20')",
-        SOURCE,
-    );
-    for run in [SOURCE, SUCCESSOR] {
-        sqlx::query("INSERT INTO runs(id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at) VALUES ($1,$2,$3,'w','Workflow','/fixture','/fixture/meta','2026-09-20T00:00:00Z')")
-            .bind(run).bind(SOURCE).bind(if run == SOURCE { "blocked" } else { "completed" }).execute(pool).await.unwrap();
+    insert_idea(pool, SOURCE).await;
+    for (id, status) in [(SOURCE, "blocked"), (SUCCESSOR, "completed")] {
+        insert_run(pool, id, SOURCE, status).await;
     }
-    sqlx::query("INSERT INTO command_journal(id,command_type,payload_json,created_at) VALUES ($1,'ContinueBlocked','{}','2026-09-20')")
-        .bind(OPERATION).execute(pool).await.unwrap();
-    sqlx::query("INSERT INTO run_continuations(operation_id,source_run_id,idea_id,reserved_successor_run_id,successor_run_id,caller_fingerprint,caller_request_id,intent_sha256,profile,phase,plan_ref,plan_sha256,target_ref,source_witness_sha256,manifest_ref,manifest_sha256,journal_id,created_at,updated_at,deadline_at) VALUES ($1,$2,$3,$4,$5,'fixture',$6,$7,'implementation_restart_v1',$8,'plan.json',$9,'target.json',$10,'manifest.json',$11,$12,'2026-09-20T00:00:00Z','2026-09-20T00:00:00Z','2026-09-21T00:00:00Z')")
-        .bind(OPERATION).bind(SOURCE).bind(SOURCE).bind(SUCCESSOR).bind(activated.then_some(SUCCESSOR))
-        .bind(REQUEST).bind("a".repeat(64)).bind(if activated {"activated"} else {"preparing"})
-        .bind("b".repeat(64)).bind("c".repeat(64)).bind("d".repeat(64)).bind(OPERATION)
-        .execute(pool).await.unwrap();
+    insert_continuation(
+        pool, OPERATION, SOURCE, SUCCESSOR, activated.then_some(SUCCESSOR),
+        REQUEST, if activated { "activated" } else { "preparing" }, "[]",
+    ).await;
 }
 
 #[tokio::test]
@@ -307,74 +372,29 @@ async fn p039_existing_run_and_report_reads_receive_compact_scoped_links() {
     .collect();
     // Existing run reads require no new P039 capability.
     for name in ["runs.get", "reports.get"] {
-        let response = mcp
-            .handle_request(call(name, json!({"run_id":SOURCE})), &p)
-            .await;
-        assert!(response.error.is_none(), "{name}: {:?}", response.error);
-        let value: Value = serde_json::from_str(
-            response.result.unwrap()["content"][0]["text"]
-                .as_str()
-                .unwrap(),
-        )
-        .unwrap();
+        let value = call_json(&mcp, name, json!({"run_id":SOURCE}), &p).await;
         assert_eq!(value["continued_as_run_id"], SUCCESSOR, "{name}: {value}");
-        assert_eq!(
-            value["carry_forward_readback"]["outgoing"]["operation_id"],
-            OPERATION
-        );
-        assert_eq!(
-            value["carry_forward_readback"]["outgoing"]["admission"]["reconcile_available"],
-            false
-        );
-        assert!(value["carry_forward_readback"]
-            .get("manifest_page")
-            .is_none());
+        assert_eq!(value["carry_forward_readback"]["outgoing"]["operation_id"], OPERATION);
+        assert_eq!(value["carry_forward_readback"]["outgoing"]["admission"]["reconcile_available"], false);
+        assert!(value["carry_forward_readback"].get("manifest_page").is_none());
         if let Some(reports) = value["reports"].as_array() {
             for report in reports {
                 assert_eq!(report["continued_as_run_id"], SUCCESSOR);
             }
         }
     }
-    db::repos::projections::rebuild_all_for_run(&pool, SOURCE.parse().unwrap())
-        .await
-        .unwrap();
-    let response = mcp.handle_request(call("runs.list", json!({})), &p).await;
-    assert!(response.error.is_none(), "{:?}", response.error);
-    let rows: Value = serde_json::from_str(
-        response.result.unwrap()["content"][0]["text"]
-            .as_str()
-            .unwrap(),
-    )
-    .unwrap();
+    db::repos::projections::rebuild_all_for_run(&pool, SOURCE.parse().unwrap()).await.unwrap();
+    let rows = call_json(&mcp, "runs.list", json!({}), &p).await;
     assert_eq!(rows[0]["continued_as_run_id"], SUCCESSOR);
     let compact = rows[0]["carry_forward_readback"].to_string();
     for forbidden in ["manifest_page", "plan_ref", "target_ref", "/fixture"] {
         assert!(!compact.contains(forbidden));
     }
     let mcp = mcp.with_continuation_service(Arc::new(DenyService::default()));
-    let response = mcp
-        .handle_request(call("runs.get", json!({"run_id":SOURCE})), &p)
-        .await;
-    let value: Value = serde_json::from_str(
-        response.result.unwrap()["content"][0]["text"]
-            .as_str()
-            .unwrap(),
-    )
-    .unwrap();
-    assert_eq!(
-        value["carry_forward_readback"]["outgoing"]["admission"]["reconcile_available"],
-        true
-    );
+    let value = call_json(&mcp, "runs.get", json!({"run_id":SOURCE}), &p).await;
+    assert_eq!(value["carry_forward_readback"]["outgoing"]["admission"]["reconcile_available"], true);
     p.run_scope = Some(vec![SOURCE.into()]);
-    let response = mcp
-        .handle_request(call("runs.get", json!({"run_id":SOURCE})), &p)
-        .await;
-    let value: Value = serde_json::from_str(
-        response.result.unwrap()["content"][0]["text"]
-            .as_str()
-            .unwrap(),
-    )
-    .unwrap();
+    let value = call_json(&mcp, "runs.get", json!({"run_id":SOURCE}), &p).await;
     assert!(value["carry_forward_readback"].is_null());
     assert!(value["continued_as_run_id"].is_null());
 }
@@ -382,139 +402,56 @@ async fn p039_existing_run_and_report_reads_receive_compact_scoped_links() {
 #[tokio::test]
 async fn p039_resources_preserve_middle_chain_parity_scope_and_abort() {
     async fn resource(mcp: &McpServer, uri: &str, p: &auth::Principal) -> Value {
-        let response = mcp
-            .handle_request(
-                serde_json::from_value(json!({
-                    "jsonrpc":"2.0","id":39,"method":"resources/read","params":{"uri":uri}
-                }))
-                .unwrap(),
-                p,
-            )
-            .await;
+        let req = serde_json::from_value(json!({"jsonrpc":"2.0","id":39,"method":"resources/read","params":{"uri":uri}})).unwrap();
+        let response = mcp.handle_request(req, p).await;
         assert!(response.error.is_none(), "{uri}: {:?}", response.error);
-        serde_json::from_str(
-            response.result.unwrap()["contents"][0]["text"]
-                .as_str()
-                .unwrap(),
-        )
-        .unwrap()
+        serde_json::from_str(response.result.unwrap()["contents"][0]["text"].as_str().unwrap()).unwrap()
     }
     let (mcp, pool) = server().await;
     let p = auth::Principal::new("resource-reader", auth::PrincipalClass::Operator);
     let outgoing = uuid::Uuid::new_v4().to_string();
-    pg_test_support::execute!(
-        &pool,
-        "INSERT INTO ideas(id,title,body,created_at) VALUES ($1,'Idea','Body','2026-09-20')",
-        SOURCE,
-    );
+    insert_idea(&pool, SOURCE).await;
     for (id, status) in [(SOURCE, "completed"), (SUCCESSOR, "blocked")] {
-        sqlx::query("INSERT INTO runs(id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at) VALUES ($1,$2,$3,'w','W','/fixture','/fixture/meta','2026-09-20T00:00:00Z')")
-            .bind(id).bind(SOURCE).bind(status).execute(&pool).await.unwrap();
-        db::repos::projections::rebuild_all_for_run(&pool, id.parse().unwrap())
-            .await
-            .unwrap();
+        insert_run(&pool, id, SOURCE, status).await;
+        db::repos::projections::rebuild_all_for_run(&pool, id.parse().unwrap()).await.unwrap();
     }
-    for uri in [
-        format!("run://{SOURCE}"),
-        format!("chainworks://runs/{SOURCE}"),
-        format!("report://{SOURCE}"),
-    ] {
+    for uri in [format!("run://{SOURCE}"), format!("chainworks://runs/{SOURCE}"), format!("report://{SOURCE}")] {
         let old = resource(&mcp, &uri, &p).await;
-        for name in [
-            "continued_from_run_id",
-            "continued_as_run_id",
-            "carry_forward_readback",
-        ] {
+        for name in ["continued_from_run_id", "continued_as_run_id", "carry_forward_readback"] {
             assert_eq!(old.get(name), Some(&Value::Null), "{uri}: {name}");
         }
     }
     // Existing report metadata, not a fabricated provider execution or release.
     sqlx::query("INSERT INTO artifacts(id,run_id,stage_id,agent_id,name,contract_id,format,file_path,provider,created_at,report_kind) VALUES ($1,$2, 'fixture','fixture','run_report','run_report','json','/fixture/meta/report.json','fixture','2026-09-20T00:00:00Z','run')")
         .bind(uuid::Uuid::new_v4().to_string()).bind(SUCCESSOR).execute(&pool).await.unwrap();
-    for (op, source, successor, phase) in [
-        (OPERATION, SOURCE, Some(SUCCESSOR), "activated"),
-        (outgoing.as_str(), SUCCESSOR, None, "needs_reconciliation"),
-    ] {
-        sqlx::query("INSERT INTO command_journal(id,command_type,payload_json,created_at) VALUES ($1,'ContinueBlocked','{}','2026-09-20T00:00:00Z')")
-            .bind(op).execute(&pool).await.unwrap();
-        sqlx::query("INSERT INTO run_continuations(operation_id,source_run_id,idea_id,reserved_successor_run_id,successor_run_id,caller_fingerprint,caller_request_id,intent_sha256,profile,phase,plan_ref,plan_sha256,target_ref,source_witness_sha256,manifest_ref,manifest_sha256,journal_id,holds_json,created_at,updated_at,deadline_at) VALUES ($1,$2,$3,$4,$5,'fixture',$6,$7,'implementation_restart_v1',$8,'private-plan',$9,'private-target',$10,'private-manifest',$11,$12,$13,'2026-09-20T00:00:00Z','2026-09-20T00:00:00Z','2026-09-21T00:00:00Z')")
-            .bind(op).bind(source).bind(SOURCE).bind(successor.map(str::to_owned).unwrap_or_else(||uuid::Uuid::new_v4().to_string())).bind(successor)
-            .bind(op).bind("a".repeat(64)).bind(phase).bind("b".repeat(64)).bind("c".repeat(64)).bind("d".repeat(64)).bind(op)
-            .bind(if successor.is_some() {"[]"} else {"[\"effect_outcome_unknown\"]"}).execute(&pool).await.unwrap();
-    }
-    let mcp = mcp.with_continuation_service(Arc::new(
-        engine::run_carry_forward::CarryForwardService::new(
-            pool.clone(),
-            engine::run_carry_forward::ServiceConfig {
-                enabled: false,
-                owned_parent: "/unprovisioned".into(),
-            },
-        ),
-    ));
+    insert_continuation(&pool, OPERATION, SOURCE, SUCCESSOR, Some(SUCCESSOR), OPERATION, "activated", "[]").await;
+    let reserved_out = uuid::Uuid::new_v4().to_string();
+    insert_continuation(&pool, &outgoing, SUCCESSOR, &reserved_out, None, &outgoing, "needs_reconciliation", "[\"effect_outcome_unknown\"]").await;
+    let mcp = mcp.with_continuation_service(Arc::new(engine::run_carry_forward::CarryForwardService::new(
+        pool.clone(),
+        engine::run_carry_forward::ServiceConfig { enabled: false, owned_parent: "/unprovisioned".into() },
+    )));
     for aborted in [false, true] {
         if aborted {
-            let op = db::repos::run_continuations::begin_abort(&pool, &outgoing, 1)
-                .await
-                .unwrap();
-            db::repos::run_continuations::finish_abort(&pool, &outgoing, op.version)
-                .await
-                .unwrap();
+            let op = db::repos::run_continuations::begin_abort(&pool, &outgoing, 1).await.unwrap();
+            db::repos::run_continuations::finish_abort(&pool, &outgoing, op.version).await.unwrap();
         }
-        let tool = mcp
-            .handle_request(call("runs.get", json!({"run_id":SUCCESSOR})), &p)
-            .await;
-        assert!(tool.error.is_none(), "{:?}", tool.error);
-        let tool: Value =
-            serde_json::from_str(tool.result.unwrap()["content"][0]["text"].as_str().unwrap())
-                .unwrap();
-        for uri in [
-            format!("run://{SUCCESSOR}"),
-            format!("chainworks://runs/{SUCCESSOR}"),
-            format!("report://{SUCCESSOR}"),
-            "chainworks://runs".into(),
-        ] {
+        let tool = call_json(&mcp, "runs.get", json!({"run_id":SUCCESSOR}), &p).await;
+        for uri in [format!("run://{SUCCESSOR}"), format!("chainworks://runs/{SUCCESSOR}"), format!("report://{SUCCESSOR}"), "chainworks://runs".into()] {
             let value = resource(&mcp, &uri, &p).await;
-            let value = if uri == "chainworks://runs" {
-                value
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .find(|v| v["id"] == SUCCESSOR)
-                    .unwrap()
-            } else {
-                &value
-            };
+            let value = if uri == "chainworks://runs" { value.as_array().unwrap().iter().find(|v| v["id"] == SUCCESSOR).unwrap() } else { &value };
             assert_eq!(value["continued_from_run_id"], SOURCE, "{uri}");
             assert!(value["continued_as_run_id"].is_null());
-            assert_eq!(
-                value["carry_forward_readback"]["incoming"]["operation_id"],
-                OPERATION
-            );
-            assert_eq!(
-                value["carry_forward_readback"]["incoming"]["admission"]["enabled"],
-                false
-            );
-            assert_eq!(
-                value["carry_forward_readback"]["incoming"]["admission"]["reconcile_available"],
-                true
-            );
+            assert_eq!(value["carry_forward_readback"]["incoming"]["operation_id"], OPERATION);
+            assert_eq!(value["carry_forward_readback"]["incoming"]["admission"]["enabled"], false);
+            assert_eq!(value["carry_forward_readback"]["incoming"]["admission"]["reconcile_available"], true);
             if aborted {
                 assert!(value["carry_forward_readback"]["outgoing"].is_null());
             } else {
-                assert_eq!(
-                    value["carry_forward_readback"]["outgoing"]["operation_id"],
-                    outgoing
-                );
-                assert_eq!(
-                    value["carry_forward_readback"]["outgoing"]["holds"][0]["code"],
-                    "effect_outcome_unknown"
-                );
+                assert_eq!(value["carry_forward_readback"]["outgoing"]["operation_id"], outgoing);
+                assert_eq!(value["carry_forward_readback"]["outgoing"]["holds"][0]["code"], "effect_outcome_unknown");
             }
-            for name in [
-                "continued_from_run_id",
-                "continued_as_run_id",
-                "carry_forward_readback",
-            ] {
+            for name in ["continued_from_run_id", "continued_as_run_id", "carry_forward_readback"] {
                 assert_eq!(value[name], tool[name], "{uri}: {name}");
             }
             let compact = value["carry_forward_readback"].to_string();
@@ -524,31 +461,16 @@ async fn p039_resources_preserve_middle_chain_parity_scope_and_abort() {
             if uri.starts_with("report://") {
                 let artifacts = value["artifacts"].as_array().unwrap();
                 assert_eq!(artifacts.len(), 1);
-                assert_eq!(
-                    artifacts[0]["carry_forward_readback"],
-                    value["carry_forward_readback"]
-                );
+                assert_eq!(artifacts[0]["carry_forward_readback"], value["carry_forward_readback"]);
             }
             let mut scoped = p.clone();
             scoped.run_scope = Some(vec![SUCCESSOR.into()]);
             let scoped = resource(&mcp, &uri, &scoped).await;
-            let scoped = if uri == "chainworks://runs" {
-                scoped
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .find(|v| v["id"] == SUCCESSOR)
-                    .unwrap()
-            } else {
-                &scoped
-            };
+            let scoped = if uri == "chainworks://runs" { scoped.as_array().unwrap().iter().find(|v| v["id"] == SUCCESSOR).unwrap() } else { &scoped };
             assert!(scoped["continued_from_run_id"].is_null());
             assert!(scoped["carry_forward_readback"]["incoming"].is_null());
             if !aborted {
-                assert_eq!(
-                    scoped["carry_forward_readback"]["outgoing"]["operation_id"],
-                    outgoing
-                );
+                assert_eq!(scoped["carry_forward_readback"]["outgoing"]["operation_id"], outgoing);
             }
         }
     }
@@ -559,16 +481,11 @@ async fn p039_missing_service_denies_all_six_without_read_or_fake_success() {
     let (mcp, pool) = server().await;
     pool.close().await; // proves no canonical read/replay is needed to refuse admission.
     for (name, _) in TOOLS {
-        let response = mcp
-            .handle_request(call(name, request(name)), &operator())
-            .await;
+        let response = mcp.handle_request(call(name, request(name)), &operator()).await;
         assert!(response.result.is_none());
         let error = response.error.unwrap();
         assert_eq!(error.code, -32004, "{name}: {error:?}");
-        assert_eq!(
-            error.data.unwrap()["reason_code"],
-            "P039_ADMISSION_UNAVAILABLE"
-        );
+        assert_eq!(error.data.unwrap()["reason_code"], "P039_ADMISSION_UNAVAILABLE");
     }
 }
 
@@ -581,48 +498,20 @@ async fn p039_all_dtos_validate_before_service_or_storage() {
     for (name, _) in TOOLS {
         let mut bad = request(name);
         bad["source_status"] = json!("blocked");
-        assert_eq!(
-            mcp.handle_request(call(name, bad), &operator())
-                .await
-                .error
-                .unwrap()
-                .code,
-            -32602
-        );
+        assert_eq!(call_err_code(&mcp, name, bad, &operator()).await, -32602);
         let mut bad = request(name);
         if tools::run_continuations::is_mutation(name) {
             bad["caller_request_id"] = json!("00000000-0000-7000-8000-000000000041");
         } else {
             bad["limit"] = json!(501);
         }
-        assert_eq!(
-            mcp.handle_request(call(name, bad), &operator())
-                .await
-                .error
-                .unwrap()
-                .code,
-            -32602
-        );
+        assert_eq!(call_err_code(&mcp, name, bad, &operator()).await, -32602);
         let mut bad = request(name);
         bad["idempotency_key"] = json!("00000000-0000-7000-8000-000000000041");
-        assert_eq!(
-            mcp.handle_request(call(name, bad), &operator())
-                .await
-                .error
-                .unwrap()
-                .code,
-            -32602
-        );
+        assert_eq!(call_err_code(&mcp, name, bad, &operator()).await, -32602);
     }
     for bad in [Value::Null, json!([]), json!({})] {
-        assert_eq!(
-            mcp.handle_request(call(TOOLS[0].0, bad), &operator())
-                .await
-                .error
-                .unwrap()
-                .code,
-            -32602
-        );
+        assert_eq!(call_err_code(&mcp, TOOLS[0].0, bad, &operator()).await, -32602);
     }
     assert!(service.calls.lock().unwrap().is_empty());
 }
@@ -633,20 +522,8 @@ async fn p039_explicit_v4_mutations_delegate_canonical_name_but_never_fake_accep
     let (mcp, pool) = server().await;
     seed(&pool, false).await;
     let mcp = mcp.with_continuation_service(service.clone());
-    for (name, _) in TOOLS
-        .into_iter()
-        .filter(|(name, _)| tools::run_continuations::is_mutation(name))
-    {
-        let response = mcp
-            .handle_request(call(&name.replace('.', "_"), request(name)), &operator())
-            .await;
-        assert!(response.error.is_none(), "{name}: {response:?}");
-        let result: Value = serde_json::from_str(
-            response.result.unwrap()["content"][0]["text"]
-                .as_str()
-                .unwrap(),
-        )
-        .unwrap();
+    for (name, _) in TOOLS.into_iter().filter(|(name, _)| tools::run_continuations::is_mutation(name)) {
+        let result = call_json(&mcp, &name.replace('.', "_"), request(name), &operator()).await;
         assert_eq!(result["status"], "denied");
         assert_eq!(result["denial"]["code"], "rollout_hold");
         assert_eq!(result["caller_request_id"], REQUEST);
@@ -659,18 +536,9 @@ async fn p039_explicit_v4_mutations_delegate_canonical_name_but_never_fake_accep
         assert_eq!(arguments, &request(name));
     }
     drop(calls);
-    assert_eq!(
-        pg_test_support::scalar!(i64; &pool, "SELECT count(*) FROM command_journal"),
-        1
-    );
-    assert_eq!(
-        pg_test_support::scalar!(i64; &pool, "SELECT count(*) FROM run_continuation_commands"),
-        0
-    );
-    assert_eq!(
-        pg_test_support::scalar!(i64; &pool, "SELECT count(*) FROM work_items"),
-        0
-    );
+    assert_eq!(pg_test_support::scalar!(i64; &pool, "SELECT count(*) FROM command_journal"), 1);
+    assert_eq!(pg_test_support::scalar!(i64; &pool, "SELECT count(*) FROM run_continuation_commands"), 0);
+    assert_eq!(pg_test_support::scalar!(i64; &pool, "SELECT count(*) FROM work_items"), 0);
 }
 
 #[tokio::test]
@@ -686,35 +554,19 @@ async fn p039_auth_before_lookup_and_replay_for_every_negative_identity() {
         narrow.tool_capabilities = [CapabilityToolId::RunsStart].into();
         let mut empty = operator();
         empty.run_scope = Some(vec![]);
-        for principal in [
-            auth::Principal::new("default", auth::PrincipalClass::Operator),
-            missing,
-            narrow,
-            empty,
-        ] {
-            let response = mcp
-                .handle_request(call(name, request(name)), &principal)
-                .await;
-            assert_eq!(response.error.unwrap().code, -32004, "{name}");
+        for principal in [auth::Principal::new("default", auth::PrincipalClass::Operator), missing, narrow, empty] {
+            assert_eq!(call_err_code(&mcp, name, request(name), &principal).await, -32004, "{name}");
         }
         if !tools::run_continuations::is_mutation(name) {
             continue;
         }
         let mut negatives = vec![];
-        for class in [
-            auth::PrincipalClass::Agent,
-            auth::PrincipalClass::Observer,
-            auth::PrincipalClass::ReadOnlyOperator,
-        ] {
+        for class in [auth::PrincipalClass::Agent, auth::PrincipalClass::Observer, auth::PrincipalClass::ReadOnlyOperator] {
             let mut principal = operator();
             principal.class = class;
             negatives.push(principal);
         }
-        for caller in [
-            auth::CallerClass::Automation,
-            auth::CallerClass::Observer,
-            auth::CallerClass::DeveloperBreakGlass,
-        ] {
+        for caller in [auth::CallerClass::Automation, auth::CallerClass::Observer, auth::CallerClass::DeveloperBreakGlass] {
             let mut principal = operator();
             principal.caller_class_override = Some(caller);
             negatives.push(principal);
@@ -725,14 +577,7 @@ async fn p039_auth_before_lookup_and_replay_for_every_negative_identity() {
         for principal in negatives {
             for _ in 0..2 {
                 // same request cannot reveal or invoke a replay after loss of authority.
-                assert_eq!(
-                    mcp.handle_request(call(name, request(name)), &principal)
-                        .await
-                        .error
-                        .unwrap()
-                        .code,
-                    -32004
-                );
+                assert_eq!(call_err_code(&mcp, name, request(name), &principal).await, -32004);
             }
         }
     }
@@ -745,56 +590,25 @@ async fn p039_missing_and_foreign_operations_have_identical_denials_and_successo
     let (mcp, pool) = server().await;
     seed(&pool, true).await;
     let mcp = mcp.with_continuation_service(service.clone());
-    for class in [
-        auth::PrincipalClass::Operator,
-        auth::PrincipalClass::ReadOnlyOperator,
-        auth::PrincipalClass::Observer,
-        auth::PrincipalClass::Agent,
-    ] {
+    let classes = [auth::PrincipalClass::Operator, auth::PrincipalClass::ReadOnlyOperator, auth::PrincipalClass::Observer, auth::PrincipalClass::Agent];
+    for class in &classes {
         let mut principal = operator();
-        principal.class = class;
+        principal.class = class.clone();
         principal.run_scope = Some(vec![REQUEST.into()]);
-        let denied = mcp
-            .handle_request(call(TOOLS[2].0, request(TOOLS[2].0)), &principal)
-            .await;
-        let missing = mcp
-            .handle_request(
-                call(TOOLS[2].0, json!({"operation_id":REQUEST})),
-                &principal,
-            )
-            .await;
-        assert_eq!(
-            serde_json::to_value(&denied).unwrap(),
-            serde_json::to_value(missing).unwrap()
-        );
+        let denied = mcp.handle_request(call(TOOLS[2].0, request(TOOLS[2].0)), &principal).await;
+        let missing = mcp.handle_request(call(TOOLS[2].0, json!({"operation_id":REQUEST})), &principal).await;
+        assert_eq!(serde_json::to_value(&denied).unwrap(), serde_json::to_value(missing).unwrap());
         assert_eq!(denied.error.unwrap().code, -32004);
         principal.run_scope = Some(vec![SOURCE.into()]);
-        assert_eq!(
-            mcp.handle_request(call(TOOLS[2].0, request(TOOLS[2].0)), &principal)
-                .await
-                .error
-                .unwrap()
-                .code,
-            -32004
-        );
+        assert_eq!(call_err_code(&mcp, TOOLS[2].0, request(TOOLS[2].0), &principal).await, -32004);
     }
     assert!(service.calls.lock().unwrap().is_empty());
     let mut principal = operator();
     principal.run_scope = Some(vec![SOURCE.into(), SUCCESSOR.into()]);
-    for class in [
-        auth::PrincipalClass::Operator,
-        auth::PrincipalClass::ReadOnlyOperator,
-        auth::PrincipalClass::Observer,
-        auth::PrincipalClass::Agent,
-    ] {
-        principal.class = class;
-        let response = mcp
-            .handle_request(call(TOOLS[2].0, request(TOOLS[2].0)), &principal)
-            .await;
-        assert_eq!(
-            response.error.unwrap().data.unwrap()["reason_code"],
-            "P039_ADMISSION_UNAVAILABLE"
-        );
+    for class in &classes {
+        principal.class = class.clone();
+        let response = mcp.handle_request(call(TOOLS[2].0, request(TOOLS[2].0)), &principal).await;
+        assert_eq!(response.error.unwrap().data.unwrap()["reason_code"], "P039_ADMISSION_UNAVAILABLE");
     }
     assert_eq!(service.calls.lock().unwrap().len(), 4);
 }
@@ -926,22 +740,11 @@ async fn p039_real_service_http_durable_denial_replay_stale_cas_and_queued_abort
     use engine::run_carry_forward::{CarryForwardService, ServiceConfig};
 
     async fn outcome(mcp: &Arc<McpServer>, name: &str, args: &Value) -> Value {
-        let (status, response) = http(
-            mcp.clone(),
-            serde_json::to_string(&call(name, args.clone())).unwrap(),
-        )
-        .await;
-        assert_eq!(status, axum::http::StatusCode::OK, "{response}");
-        assert!(response.get("error").is_none(), "{response}");
-        let value: Value =
-            serde_json::from_str(response["result"]["content"][0]["text"].as_str().unwrap())
-                .unwrap();
-        serde_json::from_value::<domain::run_carry_forward_api::RunContinuationCommandResultV1>(
-            value.clone(),
-        )
-        .unwrap()
-        .validate()
-        .unwrap();
+        let value = http_tool_ok(mcp, name, args.clone()).await;
+        serde_json::from_value::<domain::run_carry_forward_api::RunContinuationCommandResultV1>(value.clone())
+            .unwrap()
+            .validate()
+            .unwrap();
         value
     }
 
@@ -952,13 +755,8 @@ async fn p039_real_service_http_durable_denial_replay_stale_cas_and_queued_abort
 
     for prepared in [false, true] {
         let (mcp, pool) = server().await;
-        pg_test_support::execute!(
-            &pool,
-            "INSERT INTO ideas(id,title,body,created_at) VALUES ($1,'Idea','Body','2026-09-20')",
-            SOURCE,
-        );
-        sqlx::query("INSERT INTO runs(id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at) VALUES ($1,$2,'blocked','w','Workflow','/fixture','/fixture/meta','2026-09-20T00:00:00Z')")
-            .bind(SOURCE).bind(SOURCE).execute(&pool).await.unwrap();
+        insert_idea(&pool, SOURCE).await;
+        insert_run(&pool, SOURCE, SOURCE, "blocked").await;
         let mut op = operations::reserve(
             &pool,
             &operations::Reservation {
@@ -1270,12 +1068,9 @@ mod activation_lost_ack {
             .to_string();
             let db_url = format!("{}", base.join("fixture.db").display());
             let pool = pg_fixture::open(&db_url).await.unwrap();
-            db::writer::register_shared_writer(
-                &pool,
-                Arc::new(db::writer::DbWriter::new(pool.clone())),
-            )
-            .await
-            .unwrap();
+            db::writer::register_shared_writer(&pool, Arc::new(db::writer::DbWriter::new(pool.clone())))
+                .await
+                .unwrap();
             // Historical blocked source is a fixture. Reservation, preparation,
             // activation, command receipts and successor rows below are all real.
             sqlx::query("INSERT INTO ideas(id,title,body,workspace_root_path,created_at) VALUES ($1,'Source','Body',$2,'2026-09-20T00:00:00Z')")
@@ -1366,14 +1161,7 @@ mod activation_lost_ack {
     }
 
     async fn outcome(mcp: &Arc<McpServer>, tool: &str, args: Value) -> Value {
-        let (status, response) = http(
-            mcp.clone(),
-            serde_json::to_string(&call(tool, args)).unwrap(),
-        )
-        .await;
-        assert_eq!(status, axum::http::StatusCode::OK);
-        assert!(response.get("error").is_none(), "{response:#}");
-        serde_json::from_str(response["result"]["content"][0]["text"].as_str().unwrap()).unwrap()
+        http_tool_ok(mcp, tool, args).await
     }
 
     async fn durable_counts(pool: &sqlx::PgPool) -> (i64, i64, i64, i64, i64) {
@@ -1466,12 +1254,9 @@ mod activation_lost_ack {
             .unwrap();
 
         let pool = pg_fixture::open(&fixture.db_url).await.unwrap();
-        db::writer::register_shared_writer(
-            &pool,
-            Arc::new(db::writer::DbWriter::new(pool.clone())),
-        )
-        .await
-        .unwrap();
+        db::writer::register_shared_writer(&pool, Arc::new(db::writer::DbWriter::new(pool.clone())))
+            .await
+            .unwrap();
         db::repos::run_continuations::recover_preparations(&pool)
             .await
             .unwrap();
@@ -1555,112 +1340,49 @@ async fn p039_http_one_mib_boundary_includes_whitespace_and_checks_before_servic
 fn p039_schemas_match_exact_dto_field_names_nullability_and_bounds() {
     for (name, id) in TOOLS {
         let schema = tools::mcp_tool_for(id).input_schema;
-        let mut expected = request(name)
-            .as_object()
-            .unwrap()
-            .keys()
-            .cloned()
-            .collect::<Vec<_>>();
-        if matches!(
-            name,
-            "runs.continuation_preview" | "runs.continue_blocked" | "runs.continuation_get"
-        ) {
+        let mut expected: Vec<_> = request(name).as_object().unwrap().keys().cloned().collect();
+        if matches!(name, "runs.continuation_preview" | "runs.continue_blocked" | "runs.continuation_get") {
             expected.extend(["cursor".into(), "limit".into()]);
             assert_eq!(schema["properties"]["limit"]["maximum"], 500);
             assert_eq!(schema["properties"]["limit"]["default"], 100);
             assert_eq!(schema["properties"]["cursor"]["anyOf"][1]["type"], "null");
         }
         expected.sort();
-        assert_eq!(
-            schema["properties"]
-                .as_object()
-                .unwrap()
-                .keys()
-                .cloned()
-                .collect::<Vec<_>>(),
-            expected
-        );
+        assert_eq!(schema["properties"].as_object().unwrap().keys().cloned().collect::<Vec<_>>(), expected);
         for key in schema["required"].as_array().unwrap() {
-            assert!(
-                request(name).get(key.as_str().unwrap()).is_some(),
-                "{name}: {key}"
-            );
+            assert!(request(name).get(key.as_str().unwrap()).is_some(), "{name}: {key}");
         }
         if name == "runs.continuation_preview" || name == "runs.continue_blocked" {
             let target = &schema["properties"]["target"];
             assert_eq!(target["additionalProperties"], false);
-            assert_eq!(
-                target["properties"]["delivery_configuration_json"]["type"],
-                "string"
-            );
-            assert_eq!(
-                target["required"].as_array().unwrap().len(),
-                if name == "runs.continuation_preview" {
-                    3
-                } else {
-                    5
-                }
-            );
+            assert_eq!(target["properties"]["delivery_configuration_json"]["type"], "string");
+            assert_eq!(target["required"].as_array().unwrap().len(), if name == "runs.continuation_preview" { 3 } else { 5 });
             let selection = &schema["properties"]["selection"];
             assert_eq!(selection["additionalProperties"], false);
             assert_eq!(selection["properties"].as_object().unwrap().len(), 4);
-            assert_eq!(selection["properties"]["reference_inputs"]["maxItems"], 128);
-            assert_eq!(
-                selection["properties"]["reference_inputs"]["uniqueItems"],
-                true
-            );
+            for field in ["reference_inputs", "excluded_workspace_paths"] {
+                assert_eq!(selection["properties"][field]["maxItems"], 128);
+                assert_eq!(selection["properties"][field]["uniqueItems"], true);
+            }
             assert_eq!(selection["properties"]["include_dirty_work"]["const"], true);
-            assert_eq!(
-                selection["properties"]["excluded_workspace_paths"]["maxItems"],
-                128
-            );
-            assert_eq!(
-                selection["properties"]["excluded_workspace_paths"]["uniqueItems"],
-                true
-            );
         }
     }
     let command = tools::mcp_tool_for(TOOLS[1].1).output_schema.unwrap();
     assert_eq!(command["required"].as_array().unwrap().len(), 8);
-    assert_eq!(
-        command["properties"]["operation"]["anyOf"][0]["additionalProperties"],
-        false
-    );
-    assert_eq!(
-        command["properties"]["denial"]["anyOf"][0]["properties"]["code"]["enum"]
-            .as_array()
-            .unwrap()
-            .len(),
-        22
-    );
+    assert_eq!(command["properties"]["operation"]["anyOf"][0]["additionalProperties"], false);
+    assert_eq!(command["properties"]["denial"]["anyOf"][0]["properties"]["code"]["enum"].as_array().unwrap().len(), 22);
     for (_, id) in [TOOLS[3], TOOLS[4], TOOLS[5]] {
         assert_eq!(tools::mcp_tool_for(id).output_schema.unwrap(), command);
     }
     let get = tools::mcp_tool_for(TOOLS[2].1).output_schema.unwrap();
     assert_eq!(get["additionalProperties"], false);
     assert_eq!(get["properties"]["manifest_page"]["maxItems"], 500);
-    assert_eq!(
-        get["properties"]["admission"]["additionalProperties"],
-        false
-    );
+    assert_eq!(get["properties"]["admission"]["additionalProperties"], false);
     let preview = tools::mcp_tool_for(TOOLS[0].1).output_schema.unwrap();
-    assert_eq!(
-        preview["oneOf"][0]["properties"]["entries"]["maxItems"],
-        500
-    );
-    assert_eq!(
-        preview["oneOf"][0]["properties"]["plan_summary"]["additionalProperties"],
-        false
-    );
-    assert_eq!(
-        preview["oneOf"][0]["properties"]["plan_summary"]["properties"]["limits"]["properties"]
-            ["max_reference_artifacts"]["maximum"],
-        512
-    );
-    assert_eq!(
-        preview["oneOf"][1]["properties"]["code"]["const"],
-        "preview_stale"
-    );
+    assert_eq!(preview["oneOf"][0]["properties"]["entries"]["maxItems"], 500);
+    assert_eq!(preview["oneOf"][0]["properties"]["plan_summary"]["additionalProperties"], false);
+    assert_eq!(preview["oneOf"][0]["properties"]["plan_summary"]["properties"]["limits"]["properties"]["max_reference_artifacts"]["maximum"], 512);
+    assert_eq!(preview["oneOf"][1]["properties"]["code"]["const"], "preview_stale");
 }
 
 #[test]

@@ -139,17 +139,6 @@ mod tests {
     use engine::event_bus;
     use engine::work_queue::WorkQueue;
 
-    async fn test_pool() -> sqlx::PgPool {
-        let pool = crate::pg_fixture::open("")
-            .await
-            .expect("isolated PostgreSQL owner");
-        let writer = std::sync::Arc::new(db::writer::DbWriter::new(pool.clone()));
-        db::writer::register_shared_writer(&pool, writer)
-            .await
-            .expect("register shared DbWriter for test pool");
-        pool
-    }
-
     fn make_command_handler(pool: sqlx::PgPool) -> CommandHandler {
         let events = event_bus::new_bus(64);
         let work_queue = WorkQueue::new(pool.clone());

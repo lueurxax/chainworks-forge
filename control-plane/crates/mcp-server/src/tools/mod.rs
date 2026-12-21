@@ -1,3 +1,4 @@
+// boundary-no-op: internal mcp-server refactor preserves exact wire schemas, capability checks, error codes, and responses.
 pub mod agents;
 pub mod approvals;
 pub mod artifacts;
@@ -21,87 +22,176 @@ pub mod workflow_outputs;
 use crate::protocol::McpTool;
 use domain::CapabilityToolId;
 
-pub fn all_capability_tool_ids() -> [CapabilityToolId; 72] {
-    [
-        CapabilityToolId::IdeasCreate,
-        CapabilityToolId::IdeasList,
-        CapabilityToolId::RunsStart,
-        CapabilityToolId::RunsList,
-        CapabilityToolId::RunsGet,
-        CapabilityToolId::RunsContinuationPreview,
-        CapabilityToolId::RunsContinueBlocked,
-        CapabilityToolId::RunsContinuationGet,
-        CapabilityToolId::RunsContinuationActivate,
-        CapabilityToolId::RunsContinuationReconcile,
-        CapabilityToolId::RunsContinuationAbort,
-        CapabilityToolId::RunsMainSyncRequest,
-        CapabilityToolId::RunsMainSyncRetry,
-        CapabilityToolId::RunsMainSyncSetOverride,
-        CapabilityToolId::RunsMainSyncRepairState,
-        CapabilityToolId::RunsMainSyncRecordRecoveryDecision,
-        CapabilityToolId::RunsKnowledgeCapsuleIgnore,
-        CapabilityToolId::RunsRetrofitCatalogSnapshot,
-        CapabilityToolId::RunsCancel,
-        CapabilityToolId::RunsResumeEscalationDeadline,
-        CapabilityToolId::RunsResumeEscalationChain,
-        CapabilityToolId::ApprovalsList,
-        CapabilityToolId::ApprovalsResolve,
-        CapabilityToolId::StagesRetry,
-        CapabilityToolId::StagesConsumeProviderQuotaHold,
-        CapabilityToolId::WorkflowConflictsResolve,
-        CapabilityToolId::WorkflowLoopBudgetExtend,
-        CapabilityToolId::LegacyDiscoveryOverrideCreate,
-        CapabilityToolId::ReportsGet,
-        CapabilityToolId::ArtifactsOverrideContract,
-        CapabilityToolId::WorkflowOutputsSubmit,
-        CapabilityToolId::ReviewEvidenceRead,
-        CapabilityToolId::ReviewContextGet,
-        CapabilityToolId::ReviewHistorySearch,
-        CapabilityToolId::ReviewStorageRead,
-        CapabilityToolId::ReviewStorageManage,
-        CapabilityToolId::P114RolloutManage,
-        CapabilityToolId::ReviewSourceAccessConfigure,
-        CapabilityToolId::ReviewContextAdmissionConfigure,
-        CapabilityToolId::StewardRunAnalysis,
-        CapabilityToolId::StewardListAnalyses,
-        CapabilityToolId::StewardGetAnalysis,
-        CapabilityToolId::RuntimeHealth,
-        CapabilityToolId::OperatorAlertsList,
-        CapabilityToolId::StorageHealth,
-        CapabilityToolId::StorageWritePressure,
-        CapabilityToolId::StorageEvidenceSpoolSummary,
-        CapabilityToolId::StorageReconcileEvidenceOrphans,
-        CapabilityToolId::ProposalGateSettle,
-        CapabilityToolId::EffectsList,
-        CapabilityToolId::EffectsInspect,
-        CapabilityToolId::EffectsReconcile,
-        CapabilityToolId::EffectsMarkConflict,
-        CapabilityToolId::EffectsMarkUnrecoverable,
-        CapabilityToolId::EffectsClearAfterManualVerification,
-        CapabilityToolId::StorageMaintenanceRepairSlot,
-        CapabilityToolId::StorageProjectionsClearBacklog,
-        CapabilityToolId::StorageProjectionsClearPoison,
-        CapabilityToolId::AgentsContinuationStatus,
-        CapabilityToolId::AgentsContinuationCandidates,
-        CapabilityToolId::AgentsContinueWork,
-        CapabilityToolId::AutomationAutoRetryLatest,
-        CapabilityToolId::P080DiagnosticsGet,
-        CapabilityToolId::P080ReconcileRequest,
-        CapabilityToolId::P080ClearPermanentHold,
-        CapabilityToolId::ProviderSessionShutdown,
-        CapabilityToolId::P083RollbackExecution,
-        CapabilityToolId::P083SetEnforcementMode,
-        CapabilityToolId::RetryRun,
-        CapabilityToolId::SideEffectsForceReconcile,
-        CapabilityToolId::ProviderSessionMarkProcessAbsent,
-        CapabilityToolId::TempArtifactsInventoryPreview,
-    ]
+macro_rules! define_mcp_tools {
+    (
+        $( $id:path => ($name:literal, $module:ident $(, alias: $alias:literal )? ) ),+ $(,)?
+    ) => {
+        pub fn all_capability_tool_ids() -> [CapabilityToolId; 72] {
+            [
+                $( $id, )+
+                CapabilityToolId::WorkflowOutputsSubmit,
+                CapabilityToolId::ReviewEvidenceRead,
+                CapabilityToolId::ReviewContextGet,
+                CapabilityToolId::ReviewHistorySearch,
+                CapabilityToolId::ReviewStorageRead,
+                CapabilityToolId::ReviewStorageManage,
+                CapabilityToolId::P114RolloutManage,
+                CapabilityToolId::ReviewSourceAccessConfigure,
+                CapabilityToolId::ReviewContextAdmissionConfigure,
+            ]
+        }
+
+        pub fn capability_id_for(tool_name: &str) -> Option<CapabilityToolId> {
+            match canonical_tool_name(tool_name) {
+                $( $name => Some($id), )+
+                "review_history.list.v1" => Some(CapabilityToolId::ReviewContextGet),
+                "review_history.search.v1" => Some(CapabilityToolId::ReviewHistorySearch),
+                p114_rollout::NAME => Some(CapabilityToolId::P114RolloutManage),
+                "review_storage.get.v1" => Some(CapabilityToolId::ReviewStorageRead),
+                "review_storage.route.v1"
+                | "review_storage.backup.v1"
+                | "review_storage.backup.cancel.v1"
+                | "review_storage.archive.v1"
+                | "review_storage.restore.v1"
+                | "review_storage.admission.get.v1"
+                | "review_storage.admission.attest.v1"
+                | "review_storage.admission.disable.v1" => Some(CapabilityToolId::ReviewStorageManage),
+                "review_evidence.read.v1" => Some(CapabilityToolId::ReviewEvidenceRead),
+                "review_context.get.v1" => Some(CapabilityToolId::ReviewContextGet),
+                "review_context.admission.get.v1"
+                | "review_context.admission.attest.v1"
+                | "review_context.admission.enable.v1"
+                | "review_context.admission.disable.v1" => Some(CapabilityToolId::ReviewContextAdmissionConfigure),
+                "review_source_access.configure.v1" => Some(CapabilityToolId::ReviewSourceAccessConfigure),
+                "workflow_outputs.submit" | "workflow_outputs.amend_draft.v1" => Some(CapabilityToolId::WorkflowOutputsSubmit),
+                "boundary.runtime.get" => Some(CapabilityToolId::RuntimeHealth),
+                _ => None,
+            }
+        }
+
+        pub fn canonical_tool_name(tool_name: &str) -> &str {
+            match tool_name {
+                $( $( $alias => $name, )? )+
+                "p114_rollout_manage_v1" => p114_rollout::NAME,
+                "review_history_list_v1" => "review_history.list.v1",
+                "review_history_search_v1" => "review_history.search.v1",
+                "review_storage_get_v1" => "review_storage.get.v1",
+                "review_storage_route_v1" => "review_storage.route.v1",
+                "review_storage_backup_v1" => "review_storage.backup.v1",
+                "review_storage_backup_cancel_v1" => "review_storage.backup.cancel.v1",
+                "review_storage_archive_v1" => "review_storage.archive.v1",
+                "review_storage_restore_v1" => "review_storage.restore.v1",
+                "review_storage_admission_get_v1" => "review_storage.admission.get.v1",
+                "review_storage_admission_attest_v1" => "review_storage.admission.attest.v1",
+                "review_storage_admission_disable_v1" => "review_storage.admission.disable.v1",
+                "review_evidence_read_v1" => "review_evidence.read.v1",
+                "review_context_get_v1" => "review_context.get.v1",
+                "review_context_admission_attest_v1" => "review_context.admission.attest.v1",
+                "review_context_admission_get_v1" => "review_context.admission.get.v1",
+                "review_context_admission_enable_v1" => "review_context.admission.enable.v1",
+                "review_context_admission_disable_v1" => "review_context.admission.disable.v1",
+                "review_source_access_configure_v1" => "review_source_access.configure.v1",
+                "workflow_outputs_submit" => "workflow_outputs.submit",
+                "workflow_outputs_amend_draft_v1" => "workflow_outputs.amend_draft.v1",
+                "boundary_runtime_get" => "boundary.runtime.get",
+                _ => tool_name,
+            }
+        }
+
+        pub fn mcp_tool_for(id: CapabilityToolId) -> McpTool {
+            match id {
+                CapabilityToolId::ReviewHistorySearch => tool_spec_by_name(review_storage::tool_specs(), "review_history.search.v1"),
+                CapabilityToolId::ReviewStorageRead => tool_spec_by_name(review_storage::tool_specs(), "review_storage.get.v1"),
+                CapabilityToolId::P114RolloutManage => p114_rollout::tool_spec(),
+                CapabilityToolId::ReviewStorageManage => tool_spec_by_name(review_storage::tool_specs(), "review_storage.admission.get.v1"),
+                CapabilityToolId::ReviewContextAdmissionConfigure => tool_spec_by_name(review_context::tool_specs(), "review_context.admission.get.v1"),
+                CapabilityToolId::ReviewEvidenceRead => tool_spec_by_name(review_context::tool_specs(), "review_evidence.read.v1"),
+                CapabilityToolId::ReviewContextGet => tool_spec_by_name(review_context::tool_specs(), "review_context.get.v1"),
+                CapabilityToolId::ReviewSourceAccessConfigure => tool_spec_by_name(review_context::tool_specs(), "review_source_access.configure.v1"),
+                CapabilityToolId::WorkflowOutputsSubmit => workflow_outputs::submit_spec(),
+                // These capabilities govern the authenticated offline operator CLI.
+                // They are deliberately absent from all_capability_tool_ids and the MCP registry.
+                CapabilityToolId::XcodeEffectsDiagnostics
+                | CapabilityToolId::XcodeEffectsReconcile
+                | CapabilityToolId::XcodeProjectTrust
+                | CapabilityToolId::XcodeGlobalAdmin => {
+                    panic!("operator-only capability has no MCP tool")
+                }
+                $( $id => tool_spec_by_name($module::tool_specs(), $name), )+
+            }
+        }
+    };
+}
+
+define_mcp_tools! {
+    CapabilityToolId::IdeasCreate => ("ideas.create", ideas, alias: "ideas_create"),
+    CapabilityToolId::IdeasList => ("ideas.list", ideas, alias: "ideas_list"),
+    CapabilityToolId::RunsStart => ("runs.start", runs, alias: "runs_start"),
+    CapabilityToolId::RunsList => ("runs.list", runs, alias: "runs_list"),
+    CapabilityToolId::RunsGet => ("runs.get", runs, alias: "runs_get"),
+    CapabilityToolId::RunsContinuationPreview => ("runs.continuation_preview", run_continuations, alias: "runs_continuation_preview"),
+    CapabilityToolId::RunsContinueBlocked => ("runs.continue_blocked", run_continuations, alias: "runs_continue_blocked"),
+    CapabilityToolId::RunsContinuationGet => ("runs.continuation_get", run_continuations, alias: "runs_continuation_get"),
+    CapabilityToolId::RunsContinuationActivate => ("runs.continuation_activate", run_continuations, alias: "runs_continuation_activate"),
+    CapabilityToolId::RunsContinuationReconcile => ("runs.continuation_reconcile", run_continuations, alias: "runs_continuation_reconcile"),
+    CapabilityToolId::RunsContinuationAbort => ("runs.continuation_abort", run_continuations, alias: "runs_continuation_abort"),
+    CapabilityToolId::RunsMainSyncRequest => ("runs.main_sync.request", runs, alias: "runs_main_sync_request"),
+    CapabilityToolId::RunsMainSyncRetry => ("runs.main_sync.retry", runs, alias: "runs_main_sync_retry"),
+    CapabilityToolId::RunsMainSyncSetOverride => ("runs.main_sync.set_override", runs, alias: "runs_main_sync_set_override"),
+    CapabilityToolId::RunsMainSyncRepairState => ("runs.main_sync.repair_state", runs, alias: "runs_main_sync_repair_state"),
+    CapabilityToolId::RunsMainSyncRecordRecoveryDecision => ("runs.main_sync.record_recovery_decision", runs, alias: "runs_main_sync_record_recovery_decision"),
+    CapabilityToolId::RunsKnowledgeCapsuleIgnore => ("runs.knowledge_capsule.ignore", runs, alias: "runs_knowledge_capsule_ignore"),
+    CapabilityToolId::RunsRetrofitCatalogSnapshot => ("runs.retrofit_catalog_snapshot", runs, alias: "runs_retrofit_catalog_snapshot"),
+    CapabilityToolId::RunsCancel => ("runs.cancel", runs, alias: "runs_cancel"),
+    CapabilityToolId::RunsResumeEscalationDeadline => ("runs.resume_escalation_deadline", runs, alias: "runs_resume_escalation_deadline"),
+    CapabilityToolId::RunsResumeEscalationChain => ("runs.resume_escalation_chain", runs, alias: "runs_resume_escalation_chain"),
+    CapabilityToolId::ApprovalsList => ("approvals.list", approvals, alias: "approvals_list"),
+    CapabilityToolId::ApprovalsResolve => ("approvals.resolve", approvals, alias: "approvals_resolve"),
+    CapabilityToolId::StagesRetry => ("stages.retry", stages, alias: "stages_retry"),
+    CapabilityToolId::StagesConsumeProviderQuotaHold => ("stages.consume_provider_quota_hold", stages, alias: "stages_consume_provider_quota_hold"),
+    CapabilityToolId::WorkflowConflictsResolve => ("workflow_conflicts.resolve", stages, alias: "workflow_conflicts_resolve"),
+    CapabilityToolId::WorkflowLoopBudgetExtend => ("workflow_loop_budget.extend", stages, alias: "workflow_loop_budget_extend"),
+    CapabilityToolId::LegacyDiscoveryOverrideCreate => ("legacy_discovery_override_create", stages),
+    CapabilityToolId::ReportsGet => ("reports.get", reports, alias: "reports_get"),
+    CapabilityToolId::ArtifactsOverrideContract => ("artifacts.override_contract", artifacts, alias: "artifacts_override_contract"),
+    CapabilityToolId::StewardRunAnalysis => ("steward.run_analysis", steward, alias: "steward_run_analysis"),
+    CapabilityToolId::StewardListAnalyses => ("steward.list_analyses", steward, alias: "steward_list_analyses"),
+    CapabilityToolId::StewardGetAnalysis => ("steward.get_analysis", steward, alias: "steward_get_analysis"),
+    CapabilityToolId::RuntimeHealth => ("runtime.health", runtime, alias: "runtime_health"),
+    CapabilityToolId::OperatorAlertsList => ("operator.alerts.list", runtime, alias: "operator_alerts_list"),
+    CapabilityToolId::StorageHealth => ("storage.health", storage, alias: "storage_health"),
+    CapabilityToolId::StorageWritePressure => ("storage.write_pressure", storage, alias: "storage_write_pressure"),
+    CapabilityToolId::StorageEvidenceSpoolSummary => ("storage.evidence_spool_summary", storage, alias: "storage_evidence_spool_summary"),
+    CapabilityToolId::StorageReconcileEvidenceOrphans => ("storage.reconcile_evidence_orphans", storage, alias: "storage_reconcile_evidence_orphans"),
+    CapabilityToolId::ProposalGateSettle => ("runs.settle_proposal_gate", runs),
+    CapabilityToolId::EffectsList => ("effects.list", effects, alias: "effects_list"),
+    CapabilityToolId::EffectsInspect => ("effects.inspect", effects, alias: "effects_inspect"),
+    CapabilityToolId::EffectsReconcile => ("effects.reconcile", effects, alias: "effects_reconcile"),
+    CapabilityToolId::EffectsMarkConflict => ("effects.mark_conflict", effects, alias: "effects_mark_conflict"),
+    CapabilityToolId::EffectsMarkUnrecoverable => ("effects.mark_unrecoverable", effects, alias: "effects_mark_unrecoverable"),
+    CapabilityToolId::EffectsClearAfterManualVerification => ("effects.clear_after_manual_verification", effects, alias: "effects_clear_after_manual_verification"),
+    CapabilityToolId::StorageMaintenanceRepairSlot => ("storage.maintenance.repair_slot", storage, alias: "storage_maintenance_repair_slot"),
+    CapabilityToolId::StorageProjectionsClearBacklog => ("storage.projections.clear_backlog", storage, alias: "storage_projections_clear_backlog"),
+    CapabilityToolId::StorageProjectionsClearPoison => ("storage.projections.clear_poison", storage, alias: "storage_projections_clear_poison"),
+    CapabilityToolId::AgentsContinuationStatus => ("agents.continuation_status", agents, alias: "agents_continuation_status"),
+    CapabilityToolId::AgentsContinuationCandidates => ("agents.continuation_candidates", agents, alias: "agents_continuation_candidates"),
+    CapabilityToolId::AgentsContinueWork => ("agents.continue_work", agents, alias: "agents_continue_work"),
+    CapabilityToolId::AutomationAutoRetryLatest => ("automation.auto_retry.latest", automation, alias: "automation_auto_retry_latest"),
+    CapabilityToolId::P080DiagnosticsGet => ("p080.diagnostics.get.v1", p080, alias: "p080_diagnostics_get_v1"),
+    CapabilityToolId::P080ReconcileRequest => ("p080.reconcile.request.v1", p080, alias: "p080_reconcile_request_v1"),
+    CapabilityToolId::P080ClearPermanentHold => ("p080.clear_permanent_hold.v1", p080, alias: "p080_clear_permanent_hold_v1"),
+    CapabilityToolId::ProviderSessionShutdown => ("provider_session.shutdown", runs, alias: "provider_session_shutdown"),
+    CapabilityToolId::P083RollbackExecution => ("p083.rollback_execution", runs, alias: "p083_rollback_execution"),
+    CapabilityToolId::P083SetEnforcementMode => ("p083.set_enforcement_mode", runs, alias: "p083_set_enforcement_mode"),
+    CapabilityToolId::RetryRun => ("runs.retry", runs, alias: "runs_retry"),
+    CapabilityToolId::SideEffectsForceReconcile => ("side_effects.force_reconcile", runs, alias: "side_effects_force_reconcile"),
+    CapabilityToolId::ProviderSessionMarkProcessAbsent => ("provider_session.mark_process_absent", runs, alias: "provider_session_mark_process_absent"),
+    CapabilityToolId::TempArtifactsInventoryPreview => ("temp_artifacts.inventory.preview", temp_artifacts, alias: "temp_artifacts_inventory_preview"),
 }
 
 pub fn p064_operator_tool_enabled(tool_name: &str) -> bool {
-    let tool_name = canonical_tool_name(tool_name);
     !matches!(
-        tool_name,
+        canonical_tool_name(tool_name),
         "runs.main_sync.request"
             | "runs.main_sync.retry"
             | "runs.main_sync.set_override"
@@ -111,406 +201,34 @@ pub fn p064_operator_tool_enabled(tool_name: &str) -> bool {
     )
 }
 
-pub fn capability_id_for(tool_name: &str) -> Option<CapabilityToolId> {
-    let tool_name = canonical_tool_name(tool_name);
-    match tool_name {
-        "review_history.list.v1" => Some(CapabilityToolId::ReviewContextGet),
-        "review_history.search.v1" => Some(CapabilityToolId::ReviewHistorySearch),
-        p114_rollout::NAME => Some(CapabilityToolId::P114RolloutManage),
-        "review_storage.get.v1" => Some(CapabilityToolId::ReviewStorageRead),
-        "review_storage.route.v1" | "review_storage.backup.v1" | "review_storage.backup.cancel.v1" | "review_storage.archive.v1" | "review_storage.restore.v1" | "review_storage.admission.get.v1" | "review_storage.admission.attest.v1" | "review_storage.admission.disable.v1" => Some(CapabilityToolId::ReviewStorageManage),
-        "ideas.create" => Some(CapabilityToolId::IdeasCreate),
-        "ideas.list" => Some(CapabilityToolId::IdeasList),
-        "runs.start" => Some(CapabilityToolId::RunsStart),
-        "runs.list" => Some(CapabilityToolId::RunsList),
-        "runs.get" => Some(CapabilityToolId::RunsGet),
-        "runs.continuation_preview" => Some(CapabilityToolId::RunsContinuationPreview),
-        "runs.continue_blocked" => Some(CapabilityToolId::RunsContinueBlocked),
-        "runs.continuation_get" => Some(CapabilityToolId::RunsContinuationGet),
-        "runs.continuation_activate" => Some(CapabilityToolId::RunsContinuationActivate),
-        "runs.continuation_reconcile" => Some(CapabilityToolId::RunsContinuationReconcile),
-        "runs.continuation_abort" => Some(CapabilityToolId::RunsContinuationAbort),
-        "runs.main_sync.request" => Some(CapabilityToolId::RunsMainSyncRequest),
-        "runs.main_sync.retry" => Some(CapabilityToolId::RunsMainSyncRetry),
-        "runs.main_sync.set_override" => Some(CapabilityToolId::RunsMainSyncSetOverride),
-        "runs.main_sync.repair_state" => Some(CapabilityToolId::RunsMainSyncRepairState),
-        "runs.main_sync.record_recovery_decision" => {
-            Some(CapabilityToolId::RunsMainSyncRecordRecoveryDecision)
-        }
-        "runs.knowledge_capsule.ignore" => Some(CapabilityToolId::RunsKnowledgeCapsuleIgnore),
-        "runs.retrofit_catalog_snapshot" => Some(CapabilityToolId::RunsRetrofitCatalogSnapshot),
-        "runs.cancel" => Some(CapabilityToolId::RunsCancel),
-        "runs.resume_escalation_deadline" => Some(CapabilityToolId::RunsResumeEscalationDeadline),
-        "runs.resume_escalation_chain" => Some(CapabilityToolId::RunsResumeEscalationChain),
-        "approvals.list" => Some(CapabilityToolId::ApprovalsList),
-        "approvals.resolve" => Some(CapabilityToolId::ApprovalsResolve),
-        "stages.retry" => Some(CapabilityToolId::StagesRetry),
-        "stages.consume_provider_quota_hold" => {
-            Some(CapabilityToolId::StagesConsumeProviderQuotaHold)
-        }
-        "workflow_conflicts.resolve" => Some(CapabilityToolId::WorkflowConflictsResolve),
-        "workflow_loop_budget.extend" => Some(CapabilityToolId::WorkflowLoopBudgetExtend),
-        "legacy_discovery_override_create" => Some(CapabilityToolId::LegacyDiscoveryOverrideCreate),
-        "reports.get" => Some(CapabilityToolId::ReportsGet),
-        "artifacts.override_contract" => Some(CapabilityToolId::ArtifactsOverrideContract),
-        "review_evidence.read.v1" => Some(CapabilityToolId::ReviewEvidenceRead),
-        "review_context.get.v1" => Some(CapabilityToolId::ReviewContextGet),
-        "review_context.admission.get.v1" | "review_context.admission.attest.v1" | "review_context.admission.enable.v1" | "review_context.admission.disable.v1" => Some(CapabilityToolId::ReviewContextAdmissionConfigure),
-        "review_source_access.configure.v1" => Some(CapabilityToolId::ReviewSourceAccessConfigure),
-        "workflow_outputs.submit" | "workflow_outputs.amend_draft.v1" => Some(CapabilityToolId::WorkflowOutputsSubmit),
-        "steward.run_analysis" => Some(CapabilityToolId::StewardRunAnalysis),
-        "steward.list_analyses" => Some(CapabilityToolId::StewardListAnalyses),
-        "steward.get_analysis" => Some(CapabilityToolId::StewardGetAnalysis),
-        "runtime.health" => Some(CapabilityToolId::RuntimeHealth),
-        "boundary.runtime.get" => Some(CapabilityToolId::RuntimeHealth),
-        "operator.alerts.list" => Some(CapabilityToolId::OperatorAlertsList),
-        "storage.health" => Some(CapabilityToolId::StorageHealth),
-        "storage.write_pressure" => Some(CapabilityToolId::StorageWritePressure),
-        "storage.evidence_spool_summary" => Some(CapabilityToolId::StorageEvidenceSpoolSummary),
-        "storage.reconcile_evidence_orphans" => {
-            Some(CapabilityToolId::StorageReconcileEvidenceOrphans)
-        }
-        "runs.settle_proposal_gate" => Some(CapabilityToolId::ProposalGateSettle),
-        "effects.list" => Some(CapabilityToolId::EffectsList),
-        "effects.inspect" => Some(CapabilityToolId::EffectsInspect),
-        "effects.reconcile" => Some(CapabilityToolId::EffectsReconcile),
-        "effects.mark_conflict" => Some(CapabilityToolId::EffectsMarkConflict),
-        "effects.mark_unrecoverable" => Some(CapabilityToolId::EffectsMarkUnrecoverable),
-        "effects.clear_after_manual_verification" => {
-            Some(CapabilityToolId::EffectsClearAfterManualVerification)
-        }
-        "storage.maintenance.repair_slot" => Some(CapabilityToolId::StorageMaintenanceRepairSlot),
-        "storage.projections.clear_backlog" => {
-            Some(CapabilityToolId::StorageProjectionsClearBacklog)
-        }
-        "storage.projections.clear_poison" => Some(CapabilityToolId::StorageProjectionsClearPoison),
-        "agents.continuation_status" => Some(CapabilityToolId::AgentsContinuationStatus),
-        "agents.continuation_candidates" => Some(CapabilityToolId::AgentsContinuationCandidates),
-        "agents.continue_work" => Some(CapabilityToolId::AgentsContinueWork),
-        "automation.auto_retry.latest" => Some(CapabilityToolId::AutomationAutoRetryLatest),
-        "p080.diagnostics.get.v1" => Some(CapabilityToolId::P080DiagnosticsGet),
-        "p080.reconcile.request.v1" => Some(CapabilityToolId::P080ReconcileRequest),
-        "p080.clear_permanent_hold.v1" => Some(CapabilityToolId::P080ClearPermanentHold),
-        "provider_session.shutdown" => Some(CapabilityToolId::ProviderSessionShutdown),
-        "provider_session.mark_process_absent" => {
-            Some(CapabilityToolId::ProviderSessionMarkProcessAbsent)
-        }
-        "p083.rollback_execution" => Some(CapabilityToolId::P083RollbackExecution),
-        "p083.set_enforcement_mode" => Some(CapabilityToolId::P083SetEnforcementMode),
-        "runs.retry" => Some(CapabilityToolId::RetryRun),
-        "side_effects.force_reconcile" => Some(CapabilityToolId::SideEffectsForceReconcile),
-        "temp_artifacts.inventory.preview" => Some(CapabilityToolId::TempArtifactsInventoryPreview),
-        _ => None,
-    }
-}
-
-pub fn canonical_tool_name(tool_name: &str) -> &str {
-    match tool_name {
-        "ideas_create" => "ideas.create",
-        "ideas_list" => "ideas.list",
-        "runs_start" => "runs.start",
-        "runs_list" => "runs.list",
-        "runs_get" => "runs.get",
-        "runs_continuation_preview" => "runs.continuation_preview",
-        "runs_continue_blocked" => "runs.continue_blocked",
-        "runs_continuation_get" => "runs.continuation_get",
-        "runs_continuation_activate" => "runs.continuation_activate",
-        "runs_continuation_reconcile" => "runs.continuation_reconcile",
-        "runs_continuation_abort" => "runs.continuation_abort",
-        "runs_main_sync_request" => "runs.main_sync.request",
-        "runs_main_sync_retry" => "runs.main_sync.retry",
-        "runs_main_sync_set_override" => "runs.main_sync.set_override",
-        "runs_main_sync_repair_state" => "runs.main_sync.repair_state",
-        "runs_main_sync_record_recovery_decision" => "runs.main_sync.record_recovery_decision",
-        "runs_knowledge_capsule_ignore" => "runs.knowledge_capsule.ignore",
-        "runs_retrofit_catalog_snapshot" => "runs.retrofit_catalog_snapshot",
-        "runs_cancel" => "runs.cancel",
-        "runs_resume_escalation_deadline" => "runs.resume_escalation_deadline",
-        "runs_resume_escalation_chain" => "runs.resume_escalation_chain",
-        "approvals_list" => "approvals.list",
-        "approvals_resolve" => "approvals.resolve",
-        "stages_retry" => "stages.retry",
-        "stages_consume_provider_quota_hold" => "stages.consume_provider_quota_hold",
-        "workflow_conflicts_resolve" => "workflow_conflicts.resolve",
-        "workflow_loop_budget_extend" => "workflow_loop_budget.extend",
-        "reports_get" => "reports.get",
-        "artifacts_override_contract" => "artifacts.override_contract",
-        "p114_rollout_manage_v1" => p114_rollout::NAME,
-        "review_history_list_v1" => "review_history.list.v1",
-        "review_history_search_v1" => "review_history.search.v1",
-        "review_storage_get_v1" => "review_storage.get.v1",
-        "review_storage_route_v1" => "review_storage.route.v1",
-        "review_storage_backup_v1" => "review_storage.backup.v1",
-        "review_storage_backup_cancel_v1" => "review_storage.backup.cancel.v1",
-        "review_storage_archive_v1" => "review_storage.archive.v1",
-        "review_storage_restore_v1" => "review_storage.restore.v1",
-        "review_storage_admission_get_v1" => "review_storage.admission.get.v1",
-        "review_storage_admission_attest_v1" => "review_storage.admission.attest.v1",
-        "review_storage_admission_disable_v1" => "review_storage.admission.disable.v1",
-        "review_evidence_read_v1" => "review_evidence.read.v1",
-        "review_context_get_v1" => "review_context.get.v1",
-        "review_context_admission_attest_v1" => "review_context.admission.attest.v1",
-        "review_context_admission_get_v1" => "review_context.admission.get.v1",
-        "review_context_admission_enable_v1" => "review_context.admission.enable.v1",
-        "review_context_admission_disable_v1" => "review_context.admission.disable.v1",
-        "review_source_access_configure_v1" => "review_source_access.configure.v1",
-        "workflow_outputs_submit" => "workflow_outputs.submit",
-        "workflow_outputs_amend_draft_v1" => "workflow_outputs.amend_draft.v1",
-        "steward_run_analysis" => "steward.run_analysis",
-        "steward_list_analyses" => "steward.list_analyses",
-        "steward_get_analysis" => "steward.get_analysis",
-        "runtime_health" => "runtime.health",
-        "boundary_runtime_get" => "boundary.runtime.get",
-        "operator_alerts_list" => "operator.alerts.list",
-        "effects_list" => "effects.list",
-        "effects_inspect" => "effects.inspect",
-        "effects_reconcile" => "effects.reconcile",
-        "effects_mark_conflict" => "effects.mark_conflict",
-        "effects_mark_unrecoverable" => "effects.mark_unrecoverable",
-        "effects_clear_after_manual_verification" => "effects.clear_after_manual_verification",
-        "storage_health" => "storage.health",
-        "storage_write_pressure" => "storage.write_pressure",
-        "storage_evidence_spool_summary" => "storage.evidence_spool_summary",
-        "storage_reconcile_evidence_orphans" => "storage.reconcile_evidence_orphans",
-        "storage_maintenance_repair_slot" => "storage.maintenance.repair_slot",
-        "storage_projections_clear_backlog" => "storage.projections.clear_backlog",
-        "storage_projections_clear_poison" => "storage.projections.clear_poison",
-        "agents_continuation_status" => "agents.continuation_status",
-        "agents_continuation_candidates" => "agents.continuation_candidates",
-        "agents_continue_work" => "agents.continue_work",
-        "automation_auto_retry_latest" => "automation.auto_retry.latest",
-        "p080_diagnostics_get_v1" => "p080.diagnostics.get.v1",
-        "p080_reconcile_request_v1" => "p080.reconcile.request.v1",
-        "p080_clear_permanent_hold_v1" => "p080.clear_permanent_hold.v1",
-        "provider_session_shutdown" => "provider_session.shutdown",
-        "provider_session_mark_process_absent" => "provider_session.mark_process_absent",
-        "p083_rollback_execution" => "p083.rollback_execution",
-        "p083_set_enforcement_mode" => "p083.set_enforcement_mode",
-        "runs_retry" => "runs.retry",
-        "side_effects_force_reconcile" => "side_effects.force_reconcile",
-        "temp_artifacts_inventory_preview" => "temp_artifacts.inventory.preview",
-        _ => tool_name,
-    }
-}
-
 pub fn codex_compatible_tool(mut tool: McpTool) -> McpTool {
     tool.name = tool.name.replace('.', "_");
     tool
 }
 
-pub fn mcp_tool_for(id: CapabilityToolId) -> McpTool {
-    match id {
-        CapabilityToolId::RunsContinuationPreview => {
-            tool_spec_by_name(run_continuations::tool_specs(), "runs.continuation_preview")
-        }
-        CapabilityToolId::RunsContinueBlocked => {
-            tool_spec_by_name(run_continuations::tool_specs(), "runs.continue_blocked")
-        }
-        CapabilityToolId::RunsContinuationGet => {
-            tool_spec_by_name(run_continuations::tool_specs(), "runs.continuation_get")
-        }
-        CapabilityToolId::RunsContinuationActivate => tool_spec_by_name(
-            run_continuations::tool_specs(),
-            "runs.continuation_activate",
-        ),
-        CapabilityToolId::RunsContinuationReconcile => tool_spec_by_name(
-            run_continuations::tool_specs(),
-            "runs.continuation_reconcile",
-        ),
-        CapabilityToolId::RunsContinuationAbort => {
-            tool_spec_by_name(run_continuations::tool_specs(), "runs.continuation_abort")
-        }
-        CapabilityToolId::ReviewHistorySearch => tool_spec_by_name(review_storage::tool_specs(), "review_history.search.v1"),
-        CapabilityToolId::ReviewStorageRead => tool_spec_by_name(review_storage::tool_specs(), "review_storage.get.v1"),
-        CapabilityToolId::P114RolloutManage => p114_rollout::tool_spec(),
-        CapabilityToolId::ReviewStorageManage => tool_spec_by_name(review_storage::tool_specs(), "review_storage.admission.get.v1"),
-        CapabilityToolId::ReviewContextAdmissionConfigure => tool_spec_by_name(review_context::tool_specs(), "review_context.admission.get.v1"),
-        CapabilityToolId::ReviewEvidenceRead => tool_spec_by_name(review_context::tool_specs(), "review_evidence.read.v1"),
-        CapabilityToolId::ReviewContextGet => tool_spec_by_name(review_context::tool_specs(), "review_context.get.v1"),
-        CapabilityToolId::ReviewSourceAccessConfigure => tool_spec_by_name(review_context::tool_specs(), "review_source_access.configure.v1"),
-        CapabilityToolId::WorkflowOutputsSubmit => workflow_outputs::submit_spec(),
-        // These capabilities govern the authenticated offline operator CLI.
-        // They are deliberately absent from all_capability_tool_ids and the MCP registry.
-        CapabilityToolId::XcodeEffectsDiagnostics
-        | CapabilityToolId::XcodeEffectsReconcile
-        | CapabilityToolId::XcodeProjectTrust
-        | CapabilityToolId::XcodeGlobalAdmin => panic!("operator-only capability has no MCP tool"),
-        CapabilityToolId::IdeasCreate => tool_spec_by_name(ideas::tool_specs(), "ideas.create"),
-        CapabilityToolId::IdeasList => tool_spec_by_name(ideas::tool_specs(), "ideas.list"),
-        CapabilityToolId::RunsStart => tool_spec_by_name(runs::tool_specs(), "runs.start"),
-        CapabilityToolId::RunsList => tool_spec_by_name(runs::tool_specs(), "runs.list"),
-        CapabilityToolId::RunsGet => tool_spec_by_name(runs::tool_specs(), "runs.get"),
-        CapabilityToolId::RunsMainSyncRequest => {
-            tool_spec_by_name(runs::tool_specs(), "runs.main_sync.request")
-        }
-        CapabilityToolId::RunsMainSyncRetry => {
-            tool_spec_by_name(runs::tool_specs(), "runs.main_sync.retry")
-        }
-        CapabilityToolId::RunsMainSyncSetOverride => {
-            tool_spec_by_name(runs::tool_specs(), "runs.main_sync.set_override")
-        }
-        CapabilityToolId::RunsMainSyncRepairState => {
-            tool_spec_by_name(runs::tool_specs(), "runs.main_sync.repair_state")
-        }
-        CapabilityToolId::RunsMainSyncRecordRecoveryDecision => tool_spec_by_name(
-            runs::tool_specs(),
-            "runs.main_sync.record_recovery_decision",
-        ),
-        CapabilityToolId::RunsKnowledgeCapsuleIgnore => {
-            tool_spec_by_name(runs::tool_specs(), "runs.knowledge_capsule.ignore")
-        }
-        CapabilityToolId::RunsRetrofitCatalogSnapshot => {
-            tool_spec_by_name(runs::tool_specs(), "runs.retrofit_catalog_snapshot")
-        }
-        CapabilityToolId::RunsCancel => tool_spec_by_name(runs::tool_specs(), "runs.cancel"),
-        CapabilityToolId::RunsResumeEscalationDeadline => {
-            tool_spec_by_name(runs::tool_specs(), "runs.resume_escalation_deadline")
-        }
-        CapabilityToolId::RunsResumeEscalationChain => {
-            tool_spec_by_name(runs::tool_specs(), "runs.resume_escalation_chain")
-        }
-        CapabilityToolId::ApprovalsList => {
-            tool_spec_by_name(approvals::tool_specs(), "approvals.list")
-        }
-        CapabilityToolId::ApprovalsResolve => {
-            tool_spec_by_name(approvals::tool_specs(), "approvals.resolve")
-        }
-        CapabilityToolId::StagesRetry => tool_spec_by_name(stages::tool_specs(), "stages.retry"),
-        CapabilityToolId::StagesConsumeProviderQuotaHold => {
-            tool_spec_by_name(stages::tool_specs(), "stages.consume_provider_quota_hold")
-        }
-        CapabilityToolId::WorkflowConflictsResolve => {
-            tool_spec_by_name(stages::tool_specs(), "workflow_conflicts.resolve")
-        }
-        CapabilityToolId::WorkflowLoopBudgetExtend => {
-            tool_spec_by_name(stages::tool_specs(), "workflow_loop_budget.extend")
-        }
-        CapabilityToolId::LegacyDiscoveryOverrideCreate => {
-            tool_spec_by_name(stages::tool_specs(), "legacy_discovery_override_create")
-        }
-        CapabilityToolId::ReportsGet => tool_spec_by_name(reports::tool_specs(), "reports.get"),
-        CapabilityToolId::ArtifactsOverrideContract => {
-            tool_spec_by_name(artifacts::tool_specs(), "artifacts.override_contract")
-        }
-        CapabilityToolId::StewardRunAnalysis => {
-            tool_spec_by_name(steward::tool_specs(), "steward.run_analysis")
-        }
-        CapabilityToolId::StewardListAnalyses => {
-            tool_spec_by_name(steward::tool_specs(), "steward.list_analyses")
-        }
-        CapabilityToolId::StewardGetAnalysis => {
-            tool_spec_by_name(steward::tool_specs(), "steward.get_analysis")
-        }
-        CapabilityToolId::RuntimeHealth => {
-            tool_spec_by_name(runtime::tool_specs(), "runtime.health")
-        }
-        CapabilityToolId::OperatorAlertsList => {
-            tool_spec_by_name(runtime::tool_specs(), "operator.alerts.list")
-        }
-        CapabilityToolId::StorageHealth => {
-            tool_spec_by_name(storage::tool_specs(), "storage.health")
-        }
-        CapabilityToolId::StorageWritePressure => {
-            tool_spec_by_name(storage::tool_specs(), "storage.write_pressure")
-        }
-        CapabilityToolId::StorageEvidenceSpoolSummary => {
-            tool_spec_by_name(storage::tool_specs(), "storage.evidence_spool_summary")
-        }
-        CapabilityToolId::StorageReconcileEvidenceOrphans => {
-            tool_spec_by_name(storage::tool_specs(), "storage.reconcile_evidence_orphans")
-        }
-        CapabilityToolId::ProposalGateSettle => {
-            tool_spec_by_name(runs::tool_specs(), "runs.settle_proposal_gate")
-        }
-        CapabilityToolId::EffectsList => tool_spec_by_name(effects::tool_specs(), "effects.list"),
-        CapabilityToolId::EffectsInspect => {
-            tool_spec_by_name(effects::tool_specs(), "effects.inspect")
-        }
-        CapabilityToolId::EffectsReconcile => {
-            tool_spec_by_name(effects::tool_specs(), "effects.reconcile")
-        }
-        CapabilityToolId::EffectsMarkConflict => {
-            tool_spec_by_name(effects::tool_specs(), "effects.mark_conflict")
-        }
-        CapabilityToolId::EffectsMarkUnrecoverable => {
-            tool_spec_by_name(effects::tool_specs(), "effects.mark_unrecoverable")
-        }
-        CapabilityToolId::EffectsClearAfterManualVerification => tool_spec_by_name(
-            effects::tool_specs(),
-            "effects.clear_after_manual_verification",
-        ),
-        CapabilityToolId::StorageMaintenanceRepairSlot => {
-            tool_spec_by_name(storage::tool_specs(), "storage.maintenance.repair_slot")
-        }
-        CapabilityToolId::StorageProjectionsClearBacklog => {
-            tool_spec_by_name(storage::tool_specs(), "storage.projections.clear_backlog")
-        }
-        CapabilityToolId::StorageProjectionsClearPoison => {
-            tool_spec_by_name(storage::tool_specs(), "storage.projections.clear_poison")
-        }
-        CapabilityToolId::AgentsContinuationStatus => {
-            tool_spec_by_name(agents::tool_specs(), "agents.continuation_status")
-        }
-        CapabilityToolId::AgentsContinuationCandidates => {
-            tool_spec_by_name(agents::tool_specs(), "agents.continuation_candidates")
-        }
-        CapabilityToolId::AgentsContinueWork => {
-            tool_spec_by_name(agents::tool_specs(), "agents.continue_work")
-        }
-        CapabilityToolId::AutomationAutoRetryLatest => {
-            tool_spec_by_name(automation::tool_specs(), "automation.auto_retry.latest")
-        }
-        CapabilityToolId::P080DiagnosticsGet => {
-            tool_spec_by_name(p080::tool_specs(), "p080.diagnostics.get.v1")
-        }
-        CapabilityToolId::P080ReconcileRequest => {
-            tool_spec_by_name(p080::tool_specs(), "p080.reconcile.request.v1")
-        }
-        CapabilityToolId::P080ClearPermanentHold => {
-            tool_spec_by_name(p080::tool_specs(), "p080.clear_permanent_hold.v1")
-        }
-        CapabilityToolId::ProviderSessionShutdown => {
-            tool_spec_by_name(runs::tool_specs(), "provider_session.shutdown")
-        }
-        CapabilityToolId::ProviderSessionMarkProcessAbsent => {
-            tool_spec_by_name(runs::tool_specs(), "provider_session.mark_process_absent")
-        }
-        CapabilityToolId::P083RollbackExecution => {
-            tool_spec_by_name(runs::tool_specs(), "p083.rollback_execution")
-        }
-        CapabilityToolId::P083SetEnforcementMode => {
-            tool_spec_by_name(runs::tool_specs(), "p083.set_enforcement_mode")
-        }
-        CapabilityToolId::RetryRun => tool_spec_by_name(runs::tool_specs(), "runs.retry"),
-        CapabilityToolId::SideEffectsForceReconcile => {
-            tool_spec_by_name(runs::tool_specs(), "side_effects.force_reconcile")
-        }
-        CapabilityToolId::TempArtifactsInventoryPreview => tool_spec_by_name(
-            temp_artifacts::tool_specs(),
-            "temp_artifacts.inventory.preview",
-        ),
-    }
-}
-
 pub fn all_tool_specs() -> Vec<McpTool> {
-    let mut specs = Vec::new();
-    specs.extend(ideas::tool_specs());
-    specs.extend(runs::tool_specs());
-    specs.extend(approvals::tool_specs());
-    specs.extend(stages::tool_specs());
-    specs.extend(reports::tool_specs());
-    specs.extend(review_context::tool_specs());
-    specs.extend(review_storage::tool_specs());
+    let mut specs: Vec<McpTool> = [
+        ideas::tool_specs,
+        runs::tool_specs,
+        approvals::tool_specs,
+        stages::tool_specs,
+        reports::tool_specs,
+        review_context::tool_specs,
+        review_storage::tool_specs,
+        artifacts::tool_specs,
+        steward::tool_specs,
+        runtime::tool_specs,
+        effects::tool_specs,
+        storage::tool_specs,
+        automation::tool_specs,
+        agents::tool_specs,
+        p080::tool_specs,
+        temp_artifacts::tool_specs,
+    ]
+    .into_iter()
+    .flat_map(|f| f())
+    .collect();
     specs.push(p114_rollout::tool_spec());
-    specs.extend(artifacts::tool_specs());
-    specs.extend(steward::tool_specs());
-    specs.extend(runtime::tool_specs());
-    specs.extend(effects::tool_specs());
-    specs.extend(storage::tool_specs());
-    specs.extend(automation::tool_specs());
-    specs.extend(agents::tool_specs());
-    specs.extend(p080::tool_specs());
-    specs.extend(temp_artifacts::tool_specs());
     specs.push(workflow_outputs::amend_spec());
     specs
 }
@@ -520,6 +238,127 @@ fn tool_spec_by_name(specs: Vec<McpTool>, name: &str) -> McpTool {
         .into_iter()
         .find(|tool| tool.name == name)
         .expect("explicit CapabilityToolId mapping must reference a registered MCP tool")
+}
+
+// ── Shared schema & parameter helpers for tool modules ──────────────────────
+
+pub(crate) fn tool_spec(name: &str, description: &str, input_schema: serde_json::Value) -> McpTool {
+    McpTool {
+        name: name.into(),
+        description: description.into(),
+        input_schema,
+        output_schema: None,
+    }
+}
+
+pub(crate) fn tool_spec_with_output(
+    name: &str,
+    description: &str,
+    input_schema: serde_json::Value,
+    output_schema: serde_json::Value,
+) -> McpTool {
+    McpTool {
+        name: name.into(),
+        description: description.into(),
+        input_schema,
+        output_schema: Some(output_schema),
+    }
+}
+
+pub(crate) fn str_prop(description: &str) -> serde_json::Value {
+    serde_json::json!({ "type": "string", "description": description })
+}
+
+pub(crate) fn enum_prop(values: &[&str], description: &str) -> serde_json::Value {
+    serde_json::json!({ "type": "string", "enum": values, "description": description })
+}
+
+pub(crate) fn int_prop(description: &str) -> serde_json::Value {
+    serde_json::json!({ "type": "integer", "description": description })
+}
+
+pub(crate) fn p083_caller_request_id_prop_with_desc(description: &str) -> serde_json::Value {
+    serde_json::json!({
+        "type": "string",
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+        "description": description
+    })
+}
+
+pub(crate) fn p083_caller_request_id_prop() -> serde_json::Value {
+    p083_caller_request_id_prop_with_desc(
+        "CallerRequestId: lowercase UUIDv4 for command_idempotency_contract_v1",
+    )
+}
+
+pub(crate) fn p083_lifecycle_output_schema_inner(include_journal_id: bool) -> serde_json::Value {
+    let mut properties = serde_json::json!({
+        "schema_version": { "type": "string" },
+        "status": { "type": "string", "enum": ["accepted", "replayed", "aliased", "denied"] },
+        "request_id": { "type": "string" },
+        "denial": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["code", "message"],
+            "properties": {
+                "code": { "type": "string" },
+                "message": { "type": "string" },
+                "next_action": { "type": "string" }
+            }
+        }
+    });
+    if include_journal_id {
+        properties["journal_id"] = serde_json::json!({ "type": "string" });
+    }
+    serde_json::json!({
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["schema_version", "status"],
+        "properties": properties
+    })
+}
+
+pub(crate) fn p083_lifecycle_success_value(
+    caller_request_id: &str,
+    idempotency_request_id: &str,
+) -> serde_json::Value {
+    let status = if caller_request_id == idempotency_request_id {
+        "accepted"
+    } else {
+        "aliased"
+    };
+    serde_json::json!({
+        "schema_version": "p083_lifecycle_response_v1",
+        "status": status,
+        "request_id": idempotency_request_id
+    })
+}
+
+pub(crate) fn p083_lifecycle_denial_value(
+    code: &str,
+    message: &str,
+    next_action: Option<&str>,
+) -> serde_json::Value {
+    let mut denial = serde_json::json!({ "code": code, "message": message });
+    if let Some(next_action) = next_action {
+        denial["next_action"] = serde_json::json!(next_action);
+    }
+    serde_json::json!({
+        "schema_version": "p083_lifecycle_response_v1",
+        "status": "denied",
+        "denial": denial
+    })
+}
+
+pub(crate) fn req_str<'a>(params: &'a serde_json::Value, key: &str) -> anyhow::Result<&'a str> {
+    params[key]
+        .as_str()
+        .ok_or_else(|| anyhow::anyhow!("Missing '{key}'"))
+}
+
+pub(crate) fn req_string(params: &serde_json::Value, key: &str) -> anyhow::Result<String> {
+    req_str(params, key).map(str::to_string)
 }
 
 #[cfg(test)]
@@ -556,90 +395,93 @@ mod tests {
 
     #[test]
     fn mcp_tool_converter_covers_registered_tools() {
-        assert_eq!(
-            super::capability_id_for("runs.start"),
-            Some(CapabilityToolId::RunsStart)
-        );
-        assert_eq!(
-            super::capability_id_for("steward.run_analysis"),
-            Some(CapabilityToolId::StewardRunAnalysis)
-        );
-        assert_eq!(
-            super::capability_id_for("runs.main_sync.request"),
-            Some(CapabilityToolId::RunsMainSyncRequest)
-        );
-        assert_eq!(
-            super::mcp_tool_for(CapabilityToolId::RunsKnowledgeCapsuleIgnore).name,
-            "runs.knowledge_capsule.ignore"
-        );
-        assert_eq!(
-            super::capability_id_for("runs_resume_escalation_deadline"),
-            Some(CapabilityToolId::RunsResumeEscalationDeadline)
-        );
-        let resume_tool = super::mcp_tool_for(CapabilityToolId::RunsResumeEscalationDeadline);
-        assert_eq!(resume_tool.name, "runs.resume_escalation_deadline");
-        assert_eq!(resume_tool.input_schema["additionalProperties"], false);
-        assert!(resume_tool.output_schema.is_some());
-        assert_eq!(
-            super::capability_id_for("runs_resume_escalation_chain"),
-            Some(CapabilityToolId::RunsResumeEscalationChain)
-        );
-        let chain_resume_tool = super::mcp_tool_for(CapabilityToolId::RunsResumeEscalationChain);
-        assert_eq!(chain_resume_tool.name, "runs.resume_escalation_chain");
-        assert_eq!(
-            chain_resume_tool.input_schema["additionalProperties"],
-            false
-        );
-        assert!(chain_resume_tool.output_schema.is_some());
-        assert_eq!(
-            super::capability_id_for("legacy_discovery_override_create"),
-            Some(CapabilityToolId::LegacyDiscoveryOverrideCreate)
-        );
-        assert_eq!(
-            super::capability_id_for("workflow_conflicts.resolve"),
-            Some(CapabilityToolId::WorkflowConflictsResolve)
-        );
-        assert_eq!(
-            super::capability_id_for("workflow_loop_budget.extend"),
-            Some(CapabilityToolId::WorkflowLoopBudgetExtend)
-        );
-        assert_eq!(
-            super::capability_id_for("workflow_conflicts_resolve"),
-            Some(CapabilityToolId::WorkflowConflictsResolve)
-        );
-        assert_eq!(
-            super::capability_id_for("workflow_loop_budget_extend"),
-            Some(CapabilityToolId::WorkflowLoopBudgetExtend)
-        );
-        assert_eq!(
-            super::capability_id_for("runs_list"),
-            Some(CapabilityToolId::RunsList)
-        );
-        assert_eq!(
-            super::capability_id_for("storage.maintenance.repair_slot"),
-            Some(CapabilityToolId::StorageMaintenanceRepairSlot)
-        );
-        assert_eq!(
-            super::capability_id_for("storage_maintenance_repair_slot"),
-            Some(CapabilityToolId::StorageMaintenanceRepairSlot)
-        );
-        assert_eq!(
-            super::mcp_tool_for(CapabilityToolId::StewardGetAnalysis).name,
-            "steward.get_analysis"
-        );
-        assert_eq!(
-            super::mcp_tool_for(CapabilityToolId::LegacyDiscoveryOverrideCreate).name,
-            "legacy_discovery_override_create"
-        );
-        assert_eq!(
-            super::mcp_tool_for(CapabilityToolId::WorkflowConflictsResolve).name,
-            "workflow_conflicts.resolve"
-        );
-        assert_eq!(
-            super::mcp_tool_for(CapabilityToolId::WorkflowLoopBudgetExtend).name,
-            "workflow_loop_budget.extend"
-        );
-        assert_eq!(super::capability_id_for("missing.tool"), None);
+        for (name, expected) in [
+            ("runs.start", Some(CapabilityToolId::RunsStart)),
+            (
+                "steward.run_analysis",
+                Some(CapabilityToolId::StewardRunAnalysis),
+            ),
+            (
+                "runs.main_sync.request",
+                Some(CapabilityToolId::RunsMainSyncRequest),
+            ),
+            (
+                "runs_resume_escalation_deadline",
+                Some(CapabilityToolId::RunsResumeEscalationDeadline),
+            ),
+            (
+                "runs_resume_escalation_chain",
+                Some(CapabilityToolId::RunsResumeEscalationChain),
+            ),
+            (
+                "legacy_discovery_override_create",
+                Some(CapabilityToolId::LegacyDiscoveryOverrideCreate),
+            ),
+            (
+                "workflow_conflicts.resolve",
+                Some(CapabilityToolId::WorkflowConflictsResolve),
+            ),
+            (
+                "workflow_loop_budget.extend",
+                Some(CapabilityToolId::WorkflowLoopBudgetExtend),
+            ),
+            (
+                "workflow_conflicts_resolve",
+                Some(CapabilityToolId::WorkflowConflictsResolve),
+            ),
+            (
+                "workflow_loop_budget_extend",
+                Some(CapabilityToolId::WorkflowLoopBudgetExtend),
+            ),
+            ("runs_list", Some(CapabilityToolId::RunsList)),
+            (
+                "storage.maintenance.repair_slot",
+                Some(CapabilityToolId::StorageMaintenanceRepairSlot),
+            ),
+            (
+                "storage_maintenance_repair_slot",
+                Some(CapabilityToolId::StorageMaintenanceRepairSlot),
+            ),
+            ("missing.tool", None),
+        ] {
+            assert_eq!(super::capability_id_for(name), expected, "name={name}");
+        }
+        for (id, expected_name) in [
+            (
+                CapabilityToolId::RunsKnowledgeCapsuleIgnore,
+                "runs.knowledge_capsule.ignore",
+            ),
+            (CapabilityToolId::StewardGetAnalysis, "steward.get_analysis"),
+            (
+                CapabilityToolId::LegacyDiscoveryOverrideCreate,
+                "legacy_discovery_override_create",
+            ),
+            (
+                CapabilityToolId::WorkflowConflictsResolve,
+                "workflow_conflicts.resolve",
+            ),
+            (
+                CapabilityToolId::WorkflowLoopBudgetExtend,
+                "workflow_loop_budget.extend",
+            ),
+        ] {
+            assert_eq!(super::mcp_tool_for(id).name, expected_name);
+        }
+        for (id, expected_name) in [
+            (
+                CapabilityToolId::RunsResumeEscalationDeadline,
+                "runs.resume_escalation_deadline",
+            ),
+            (
+                CapabilityToolId::RunsResumeEscalationChain,
+                "runs.resume_escalation_chain",
+            ),
+        ] {
+            let tool = super::mcp_tool_for(id);
+            assert_eq!(tool.name, expected_name);
+            assert_eq!(tool.input_schema["additionalProperties"], false);
+            assert!(tool.output_schema.is_some());
+        }
     }
 
     #[test]
