@@ -59,6 +59,51 @@ impl Fixture {
         self.writer.shutdown().await;
         self.pool.close().await;
     }
+
+    async fn get(&self, owner: &str, attempt_id: Uuid) -> StoredAttempt {
+        journal::get(&self.pool, owner, attempt_id)
+            .await
+            .unwrap()
+            .unwrap()
+    }
+
+    async fn dispatch_at(
+        &self,
+        owner: &str,
+        nonce: Uuid,
+        digest: &str,
+        revision: i64,
+        at: i64,
+    ) -> Result<DispatchDecision, JournalError> {
+        journal::dispatch(self.tx().await, owner, nonce, digest, revision, now(at)).await
+    }
+
+    async fn complete_at(
+        &self,
+        i: &NormalizedIntent,
+        a: &StoredAttempt,
+        completion: &Completion,
+        at: i64,
+    ) -> Result<StoredAttempt, JournalError> {
+        journal::complete(
+            self.tx().await,
+            &i.owner_lineage,
+            a.attempt_id,
+            a.revision,
+            completion,
+            now(at),
+        )
+        .await
+    }
+}
+
+fn intent_with(
+    base: &NormalizedIntent,
+    edit: impl FnOnce(&mut NormalizedIntent),
+) -> NormalizedIntent {
+    let mut copy = base.clone();
+    edit(&mut copy);
+    copy
 }
 
 fn now(n: i64) -> DateTime<Utc> {
@@ -164,31 +209,16 @@ async fn same_key_rejects_every_semantically_changed_intent_field() {
     let f = Fixture::new().await;
     let i = intent();
     prepared(&f, &i).await;
-    let mut variants = Vec::new();
-    let mut v = i.clone();
-    v.request_digest = "1".repeat(64);
-    variants.push(v);
-    let mut v = i.clone();
-    v.target_digest = "1".repeat(64);
-    variants.push(v);
-    let mut v = i.clone();
-    v.binding_digest = Some("1".repeat(64));
-    variants.push(v);
-    let mut v = i.clone();
-    v.run_id = Uuid::new_v4();
-    variants.push(v);
-    let mut v = i.clone();
-    v.operation = "fixture.other".into();
-    variants.push(v);
-    let mut v = i.clone();
-    v.origin = EffectOrigin::Shim;
-    variants.push(v);
-    let mut v = i.clone();
-    v.effect_class = EffectClass::Execute;
-    variants.push(v);
-    let mut v = i.clone();
-    v.result_schema.version = 2;
-    variants.push(v);
+    let variants = [
+        intent_with(&i, |v| v.request_digest = "1".repeat(64)),
+        intent_with(&i, |v| v.target_digest = "1".repeat(64)),
+        intent_with(&i, |v| v.binding_digest = Some("1".repeat(64))),
+        intent_with(&i, |v| v.run_id = Uuid::new_v4()),
+        intent_with(&i, |v| v.operation = "fixture.other".into()),
+        intent_with(&i, |v| v.origin = EffectOrigin::Shim),
+        intent_with(&i, |v| v.effect_class = EffectClass::Execute),
+        intent_with(&i, |v| v.result_schema.version = 2),
+    ];
     for changed in variants {
         assert!(matches!(
             journal::prepare(f.tx().await, &changed, now(1)).await,
@@ -227,10 +257,7 @@ async fn concurrent_same_nonce_dispatch_has_one_winner_and_durable_hold() {
         }
     }
     assert_eq!(winners, 1);
-    let saved = journal::get(&f.pool, &i.owner_lineage, a.attempt_id)
-        .await
-        .unwrap()
-        .unwrap();
+    let saved = f.get(&i.owner_lineage, a.attempt_id).await;
     assert_eq!(saved.state, AttemptState::Dispatched);
     assert_eq!(saved.revision, 1);
     assert_eq!(saved.dispatched_at, Some(now(1)));
@@ -248,15 +275,8 @@ async fn held_project_denies_new_key_and_preexisting_nonce_across_owners() {
     let b = prepared(&f, &other).await;
     dispatched(&f, &i).await;
     assert!(matches!(
-        journal::dispatch(
-            f.tx().await,
-            &other.owner_lineage,
-            b.nonce,
-            &other.request_digest,
-            0,
-            now(2)
-        )
-        .await,
+        f.dispatch_at(&other.owner_lineage, b.nonce, &other.request_digest, 0, 2)
+            .await,
         Err(JournalError::ProjectHeld)
     ));
     other.operation_key = Uuid::new_v4();
@@ -298,16 +318,9 @@ async fn reopened_database_recovers_dispatched_with_cas_without_replay() {
     assert!(recovered[0].completed_at.is_none());
     assert_eq!(f.holds().await, 1);
     assert!(matches!(
-        journal::dispatch(
-            f.tx().await,
-            &i.owner_lineage,
-            a.nonce,
-            &i.request_digest,
-            2,
-            now(3)
-        )
-        .await
-        .unwrap(),
+        f.dispatch_at(&i.owner_lineage, a.nonce, &i.request_digest, 2, 3)
+            .await
+            .unwrap(),
         DispatchDecision::Existing(_)
     ));
     let mut retry = i.clone();
@@ -349,16 +362,9 @@ async fn cancellation_before_dispatch_cannot_be_replayed() {
     ));
     assert_eq!(f.holds().await, 0);
     assert!(matches!(
-        journal::dispatch(
-            f.tx().await,
-            &i.owner_lineage,
-            a.nonce,
-            &i.request_digest,
-            1,
-            now(2)
-        )
-        .await
-        .unwrap(),
+        f.dispatch_at(&i.owner_lineage, a.nonce, &i.request_digest, 1, 2)
+            .await
+            .unwrap(),
         DispatchDecision::Existing(_)
     ));
     let mut next = i.clone();
@@ -387,27 +393,20 @@ async fn completion_persistence_failure_keeps_the_dispatch_fence_and_hold() {
     let a = dispatched(&f, &i).await;
     let _reject_outcome=crate::pg_fixture::WriteProbe::install(&f.pool,"publication_guards","UPDATE",
         "NEW.relation='record_xcode_effect_attempts' AND ((NEW.facts->>'outcome_json') IS NOT NULL AND (OLD.facts->'outcome_json' IS DISTINCT FROM NEW.facts->'outcome_json'))","RAISE EXCEPTION 'fixture disk failure'").await.unwrap();
-    assert!(journal::complete(
-        f.tx().await,
-        &i.owner_lineage,
-        a.attempt_id,
-        a.revision,
-        &Completion::Succeeded {
-            outcome: result(&i),
-            proof: proof()
-        },
-        now(2)
-    )
-    .await
-    .is_err());
+    assert!(f
+        .complete_at(
+            &i,
+            &a,
+            &Completion::Succeeded {
+                outcome: result(&i),
+                proof: proof()
+            },
+            2,
+        )
+        .await
+        .is_err());
     f.reopen().await;
-    assert_eq!(
-        journal::get(&f.pool, &i.owner_lineage, a.attempt_id)
-            .await
-            .unwrap()
-            .unwrap(),
-        a
-    );
+    assert_eq!(f.get(&i.owner_lineage, a.attempt_id).await, a);
     assert_eq!(f.holds().await, 1);
     f.close().await;
 }
@@ -419,23 +418,11 @@ async fn dispatch_hold_insertion_failure_rolls_back_revision_and_state() {
     let a = prepared(&f, &i).await;
     let _reject_hold=crate::pg_fixture::WriteProbe::install(&f.pool,"publication_guards","INSERT",
         "NEW.relation='record_xcode_project_holds'","RAISE EXCEPTION 'fixture hold failure'").await.unwrap();
-    assert!(journal::dispatch(
-        f.tx().await,
-        &i.owner_lineage,
-        a.nonce,
-        &i.request_digest,
-        0,
-        now(1)
-    )
-    .await
-    .is_err());
-    assert_eq!(
-        journal::get(&f.pool, &i.owner_lineage, a.attempt_id)
-            .await
-            .unwrap()
-            .unwrap(),
-        a
-    );
+    assert!(f
+        .dispatch_at(&i.owner_lineage, a.nonce, &i.request_digest, 0, 1)
+        .await
+        .is_err());
+    assert_eq!(f.get(&i.owner_lineage, a.attempt_id).await, a);
     assert_eq!(f.holds().await, 0);
     f.close().await;
 }
@@ -457,9 +444,7 @@ async fn proven_terminal_outcomes_release_hold_and_repeated_commit_returns_histo
                 proof: proof(),
             }
         };
-        let done = journal::complete(f.tx().await, &i.owner_lineage, a.attempt_id, 1, &c, now(2))
-            .await
-            .unwrap();
+        let done = f.complete_at(&i, &a, &c, 2).await.unwrap();
         assert_eq!(
             done.state,
             if success {
@@ -470,9 +455,12 @@ async fn proven_terminal_outcomes_release_hold_and_repeated_commit_returns_histo
         );
         assert_eq!(done.completed_at, Some(now(2)));
         assert_eq!(f.holds().await, 0);
-        assert!(
-            matches!(journal::dispatch(f.tx().await, &i.owner_lineage, a.nonce, &i.request_digest, 0, now(3)).await.unwrap(), DispatchDecision::Existing(ref existing) if existing == &done)
-        );
+        assert!(matches!(
+            f.dispatch_at(&i.owner_lineage, a.nonce, &i.request_digest, 0, 3)
+                .await
+                .unwrap(),
+            DispatchDecision::Existing(ref existing) if existing == &done
+        ));
     }
     f.close().await;
 }
@@ -482,18 +470,17 @@ async fn uncertain_partial_outcome_requires_evidence_bearing_reconciliation() {
     let f = Fixture::new().await;
     let i = intent();
     let a = dispatched(&f, &i).await;
-    let unknown = journal::complete(
-        f.tx().await,
-        &i.owner_lineage,
-        a.attempt_id,
-        1,
-        &Completion::Unknown {
-            reason: UncertaintyReason::PartialEffect,
-        },
-        now(2),
-    )
-    .await
-    .unwrap();
+    let unknown = f
+        .complete_at(
+            &i,
+            &a,
+            &Completion::Unknown {
+                reason: UncertaintyReason::PartialEffect,
+            },
+            2,
+        )
+        .await
+        .unwrap();
     assert_eq!(unknown.state, AttemptState::Unknown);
     assert_eq!(f.holds().await, 1);
     let mut r = Reconciliation {
@@ -546,63 +533,15 @@ async fn invalid_inputs_do_not_write_and_only_lifecycle_open_can_omit_binding() 
     i.origin = EffectOrigin::Lifecycle;
     i.operation = "workspace_open".into();
     prepared(&f, &i).await;
+    let base = intent();
     let cases: Vec<(NormalizedIntent, InputReasonCode)> = vec![
-        (
-            {
-                let mut v = intent();
-                v.request_digest = "bad".into();
-                v
-            },
-            InputReasonCode::InvalidDigest,
-        ),
-        (
-            {
-                let mut v = intent();
-                v.target_digest = "A".repeat(64);
-                v
-            },
-            InputReasonCode::InvalidDigest,
-        ),
-        (
-            {
-                let mut v = intent();
-                v.operation_key = Uuid::nil();
-                v
-            },
-            InputReasonCode::InvalidUuid,
-        ),
-        (
-            {
-                let mut v = intent();
-                v.owner_lineage = " ".into();
-                v
-            },
-            InputReasonCode::InvalidText,
-        ),
-        (
-            {
-                let mut v = intent();
-                v.project_key.canonical_path = "/fixture/../outside".into();
-                v
-            },
-            InputReasonCode::InvalidProjectKey,
-        ),
-        (
-            {
-                let mut v = intent();
-                v.project_key.inode = "01".into();
-                v
-            },
-            InputReasonCode::InvalidProjectKey,
-        ),
-        (
-            {
-                let mut v = intent();
-                v.result_schema.version = 0;
-                v
-            },
-            InputReasonCode::InvalidSchema,
-        ),
+        (intent_with(&base, |v| v.request_digest = "bad".into()), InputReasonCode::InvalidDigest),
+        (intent_with(&base, |v| v.target_digest = "A".repeat(64)), InputReasonCode::InvalidDigest),
+        (intent_with(&base, |v| v.operation_key = Uuid::nil()), InputReasonCode::InvalidUuid),
+        (intent_with(&base, |v| v.owner_lineage = " ".into()), InputReasonCode::InvalidText),
+        (intent_with(&base, |v| v.project_key.canonical_path = "/fixture/../outside".into()), InputReasonCode::InvalidProjectKey),
+        (intent_with(&base, |v| v.project_key.inode = "01".into()), InputReasonCode::InvalidProjectKey),
+        (intent_with(&base, |v| v.result_schema.version = 0), InputReasonCode::InvalidSchema),
     ];
     for (bad, code) in cases {
         assert!(
@@ -620,44 +559,25 @@ async fn revisions_digest_scope_and_clock_checks_fail_closed() {
     let i = intent();
     let a = prepared(&f, &i).await;
     assert!(matches!(
-        journal::dispatch(
-            f.tx().await,
-            &i.owner_lineage,
-            a.nonce,
-            &i.request_digest,
-            9,
-            now(1)
-        )
-        .await,
+        f.dispatch_at(&i.owner_lineage, a.nonce, &i.request_digest, 9, 1)
+            .await,
         Err(JournalError::RevisionConflict)
     ));
     assert!(matches!(
-        journal::dispatch(
-            f.tx().await,
-            &i.owner_lineage,
-            a.nonce,
-            &"1".repeat(64),
-            0,
-            now(1)
-        )
-        .await,
+        f.dispatch_at(&i.owner_lineage, a.nonce, &"1".repeat(64), 0, 1)
+            .await,
         Err(JournalError::IntentConflict)
     ));
     assert!(matches!(
-        journal::dispatch(
-            f.tx().await,
-            "other-owner",
-            a.nonce,
-            &i.request_digest,
-            0,
-            now(1)
-        )
-        .await,
+        f.dispatch_at("other-owner", a.nonce, &i.request_digest, 0, 1)
+            .await,
         Err(JournalError::NotFound)
     ));
-    assert!(
-        matches!(journal::dispatch(f.tx().await, &i.owner_lineage, a.nonce, &i.request_digest, 0, now(-1)).await, Err(JournalError::InvalidInput(e)) if e.code == InputReasonCode::InvalidTimestamp)
-    );
+    assert!(matches!(
+        f.dispatch_at(&i.owner_lineage, a.nonce, &i.request_digest, 0, -1)
+            .await,
+        Err(JournalError::InvalidInput(e)) if e.code == InputReasonCode::InvalidTimestamp
+    ));
     assert!(journal::get(&f.pool, "other-owner", a.attempt_id)
         .await
         .unwrap()
@@ -671,31 +591,24 @@ async fn historical_schema_survives_reopen_and_unrelated_manifest_change() {
     let mut f = Fixture::new().await;
     let i = intent();
     let a = dispatched(&f, &i).await;
-    let saved = journal::complete(
-        f.tx().await,
-        &i.owner_lineage,
-        a.attempt_id,
-        1,
-        &Completion::Succeeded {
-            outcome: result(&i),
-            proof: proof(),
-        },
-        now(2),
-    )
-    .await
-    .unwrap();
+    let saved = f
+        .complete_at(
+            &i,
+            &a,
+            &Completion::Succeeded {
+                outcome: result(&i),
+                proof: proof(),
+            },
+            2,
+        )
+        .await
+        .unwrap();
     let mut later = intent();
     later.result_schema.manifest_digest = "2".repeat(64);
     later.result_schema.version = 2;
     prepared(&f, &later).await;
     f.reopen().await;
-    assert_eq!(
-        journal::get(&f.pool, &i.owner_lineage, a.attempt_id)
-            .await
-            .unwrap()
-            .unwrap(),
-        saved
-    );
+    assert_eq!(f.get(&i.owner_lineage, a.attempt_id).await, saved);
     let page = journal::list(&f.pool, &i.owner_lineage, 1, None)
         .await
         .unwrap();
@@ -745,15 +658,8 @@ async fn hold_blocks_both_path_replacement_and_device_inode_alias() {
         let waiting = prepared(&f, &alias).await;
         dispatched(&f, &i).await;
         assert!(matches!(
-            journal::dispatch(
-                f.tx().await,
-                &alias.owner_lineage,
-                waiting.nonce,
-                &alias.request_digest,
-                0,
-                now(2)
-            )
-            .await,
+            f.dispatch_at(&alias.owner_lineage, waiting.nonce, &alias.request_digest, 0, 2)
+                .await,
             Err(JournalError::ProjectHeld)
         ));
         alias.operation_key = Uuid::new_v4();
@@ -776,36 +682,35 @@ async fn reboot_and_rename_cannot_escape_unknown_holds_or_rewrite_history() {
     alias.project_key.device = "8".into();
     let waiting = prepared(&f, &alias).await;
     let original = dispatched(&f, &i).await;
-    let unknown = journal::complete(
-        f.tx().await,
-        &i.owner_lineage,
-        original.attempt_id,
-        original.revision,
-        &Completion::Unknown {
-            reason: UncertaintyReason::TransportLost,
-        },
-        now(2),
-    )
-    .await
-    .unwrap();
-    let raw_attempt: String = sqlx::query_scalar("SELECT json_object('intent', intent_json, 'key', project_key, 'state', state, 'revision', revision, 'outcome', outcome_json, 'digest', result_digest, 'settlement', settlement_proof_json, 'reconciliation', reconciliation_json, 'updated', updated_at) FROM xcode_effect_attempts WHERE attempt_id = ?")
-        .bind(unknown.attempt_id.to_string()).fetch_one(&f.pool).await.unwrap();
-    let raw_hold: String = sqlx::query_scalar("SELECT json_object('key', project_key, 'attempt', attempt_id, 'uid', uid, 'path', canonical_path, 'device', device, 'inode', inode) FROM xcode_project_holds")
-        .fetch_one(&f.pool).await.unwrap();
+    let unknown = f
+        .complete_at(
+            &i,
+            &original,
+            &Completion::Unknown {
+                reason: UncertaintyReason::TransportLost,
+            },
+            2,
+        )
+        .await
+        .unwrap();
+    let snapshot_raw = |pool: &PgPool, attempt_id: Uuid| {
+        let pool = pool.clone();
+        async move {
+            let attempt: String = sqlx::query_scalar("SELECT json_object('intent', intent_json, 'key', project_key, 'state', state, 'revision', revision, 'outcome', outcome_json, 'digest', result_digest, 'settlement', settlement_proof_json, 'reconciliation', reconciliation_json, 'updated', updated_at) FROM xcode_effect_attempts WHERE attempt_id = ?")
+                .bind(attempt_id.to_string()).fetch_one(&pool).await.unwrap();
+            let hold: String = sqlx::query_scalar("SELECT json_object('key', project_key, 'attempt', attempt_id, 'uid', uid, 'path', canonical_path, 'device', device, 'inode', inode) FROM xcode_project_holds")
+                .fetch_one(&pool).await.unwrap();
+            (attempt, hold)
+        }
+    };
+    let (raw_attempt, raw_hold) = snapshot_raw(&f.pool, unknown.attempt_id).await;
     f.reopen().await;
     assert!(journal::project_is_held(&f.pool, &alias.project_key)
         .await
         .unwrap());
     assert!(matches!(
-        journal::dispatch(
-            f.tx().await,
-            &alias.owner_lineage,
-            waiting.nonce,
-            &alias.request_digest,
-            0,
-            now(3)
-        )
-        .await,
+        f.dispatch_at(&alias.owner_lineage, waiting.nonce, &alias.request_digest, 0, 3)
+            .await,
         Err(JournalError::ProjectHeld)
     ));
     alias.operation_key = Uuid::new_v4();
@@ -823,17 +728,8 @@ async fn reboot_and_rename_cannot_escape_unknown_holds_or_rewrite_history() {
         journal::prepare(f.tx().await, &alias, now(3)).await,
         Err(JournalError::ProjectHeld)
     ));
-    assert_eq!(
-        journal::get(&f.pool, &i.owner_lineage, unknown.attempt_id)
-            .await
-            .unwrap()
-            .unwrap(),
-        unknown
-    );
-    let current_attempt: String = sqlx::query_scalar("SELECT json_object('intent', intent_json, 'key', project_key, 'state', state, 'revision', revision, 'outcome', outcome_json, 'digest', result_digest, 'settlement', settlement_proof_json, 'reconciliation', reconciliation_json, 'updated', updated_at) FROM xcode_effect_attempts WHERE attempt_id = ?")
-        .bind(unknown.attempt_id.to_string()).fetch_one(&f.pool).await.unwrap();
-    let current_hold: String = sqlx::query_scalar("SELECT json_object('key', project_key, 'attempt', attempt_id, 'uid', uid, 'path', canonical_path, 'device', device, 'inode', inode) FROM xcode_project_holds")
-        .fetch_one(&f.pool).await.unwrap();
+    assert_eq!(f.get(&i.owner_lineage, unknown.attempt_id).await, unknown);
+    let (current_attempt, current_hold) = snapshot_raw(&f.pool, unknown.attempt_id).await;
     assert_eq!(current_attempt, raw_attempt);
     assert_eq!(current_hold, raw_hold);
     assert_eq!(f.holds().await, 1);
@@ -863,20 +759,8 @@ async fn recovery_batch_with_stale_revision_rolls_back_every_attempt() {
         journal::recover_dispatched(f.tx().await, &expected, now(2)).await,
         Err(JournalError::RevisionConflict)
     ));
-    assert_eq!(
-        journal::get(&f.pool, &i.owner_lineage, a.attempt_id)
-            .await
-            .unwrap()
-            .unwrap(),
-        a
-    );
-    assert_eq!(
-        journal::get(&f.pool, &j.owner_lineage, b.attempt_id)
-            .await
-            .unwrap()
-            .unwrap(),
-        b
-    );
+    assert_eq!(f.get(&i.owner_lineage, a.attempt_id).await, a);
+    assert_eq!(f.get(&j.owner_lineage, b.attempt_id).await, b);
     assert_eq!(f.holds().await, 2);
     f.close().await;
 }
@@ -888,26 +772,19 @@ async fn hold_release_failure_rolls_back_success_outcome_and_retains_fence() {
     let a = dispatched(&f, &i).await;
     let _reject_release=crate::pg_fixture::WriteProbe::install(&f.pool,"publication_guards","DELETE",
         "OLD.relation='record_xcode_project_holds'","RAISE EXCEPTION 'fixture release failure'").await.unwrap();
-    assert!(journal::complete(
-        f.tx().await,
-        &i.owner_lineage,
-        a.attempt_id,
-        1,
-        &Completion::Succeeded {
-            outcome: result(&i),
-            proof: proof()
-        },
-        now(2)
-    )
-    .await
-    .is_err());
-    assert_eq!(
-        journal::get(&f.pool, &i.owner_lineage, a.attempt_id)
-            .await
-            .unwrap()
-            .unwrap(),
-        a
-    );
+    assert!(f
+        .complete_at(
+            &i,
+            &a,
+            &Completion::Succeeded {
+                outcome: result(&i),
+                proof: proof()
+            },
+            2,
+        )
+        .await
+        .is_err());
+    assert_eq!(f.get(&i.owner_lineage, a.attempt_id).await, a);
     assert_eq!(f.holds().await, 1);
     f.close().await;
 }
@@ -951,16 +828,10 @@ async fn invalid_completion_evidence_schema_or_result_shape_never_releases_hold(
     ];
     for c in cases {
         assert!(matches!(
-            journal::complete(f.tx().await, &i.owner_lineage, a.attempt_id, 1, &c, now(2)).await,
+            f.complete_at(&i, &a, &c, 2).await,
             Err(JournalError::InvalidInput(_))
         ));
-        assert_eq!(
-            journal::get(&f.pool, &i.owner_lineage, a.attempt_id)
-                .await
-                .unwrap()
-                .unwrap(),
-            a
-        );
+        assert_eq!(f.get(&i.owner_lineage, a.attempt_id).await, a);
         assert_eq!(f.holds().await, 1);
     }
     f.close().await;
@@ -998,13 +869,7 @@ async fn database_constraints_reject_unknown_states_and_unsettled_hold_removal()
     .execute(&f.pool)
     .await
     .is_err());
-    assert_eq!(
-        journal::get(&f.pool, &i.owner_lineage, a.attempt_id)
-            .await
-            .unwrap()
-            .unwrap(),
-        a
-    );
+    assert_eq!(f.get(&i.owner_lineage, a.attempt_id).await, a);
     f.close().await;
 }
 
@@ -1199,13 +1064,7 @@ async fn project_key_at_path_byte_limit_survives_json_escaping() {
     let mut i = intent();
     i.project_key.canonical_path = format!("/{}", "\"".repeat(2047));
     let saved = prepared(&f, &i).await;
-    assert_eq!(
-        journal::get(&f.pool, &i.owner_lineage, saved.attempt_id)
-            .await
-            .unwrap()
-            .unwrap(),
-        saved
-    );
+    assert_eq!(f.get(&i.owner_lineage, saved.attempt_id).await, saved);
     f.close().await;
 }
 

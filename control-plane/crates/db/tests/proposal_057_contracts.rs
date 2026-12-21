@@ -93,26 +93,21 @@ fn proposal_094_required_metrics_inventory_and_emitters_are_wired() {
 
 #[tokio::test]
 async fn proposal_094_followup_seed_generation_records_metric() {
-    let pool = test_pool().await;
-    let tmp = tempfile::tempdir().unwrap();
-    let (run_id, _) =
-        seed_run_with_meta(&pool, Some(tmp.path().to_string_lossy().into_owned())).await;
-    let raw_path = tmp.path().join("followup-proposal-seed.json");
-    std::fs::write(
-        &raw_path,
+    let (pool, tmp, run_id) = setup_with_meta().await;
+    let raw_path = write_json(
+        tmp.path(),
+        "followup-proposal-seed.json",
         serde_json::json!({
             "schema_version": "followup_proposal_seed_v1",
             "status": "seeded",
             "tail_class": "followup_code_tail"
-        })
-        .to_string(),
-    )
-    .unwrap();
+        }),
+    );
 
     artifact_contracts::upsert_verified_generation_and_rebuild(
         &pool,
         ActiveArtifactGenerationInput {
-            raw_path: raw_path.to_string_lossy().into_owned(),
+            raw_path,
             source_agent_execution_id: Some("lead_orchestrator".into()),
             source_stage_execution_id: Some("state_9_followup_proposal_seeded".into()),
             ..generation::artifact_generation(
@@ -182,38 +177,136 @@ async fn seed_run_with_meta(pool: &sqlx::PgPool, meta_root: Option<String>) -> (
     (run_id, idea_id)
 }
 
-#[tokio::test]
-async fn proposal_057_active_index_is_sqlite_owned_and_json_export_is_rebuildable() {
+async fn setup_with_meta() -> (sqlx::PgPool, tempfile::TempDir, RunId) {
     let pool = test_pool().await;
     let tmp = tempfile::tempdir().unwrap();
     let (run_id, _) =
         seed_run_with_meta(&pool, Some(tmp.path().to_string_lossy().into_owned())).await;
+    (pool, tmp, run_id)
+}
 
-    artifact_contracts::upsert_generation_and_rebuild(
-        &pool,
-        ActiveArtifactGenerationInput {
-            source_agent_execution_id: Some("agent-exec-1".into()),
-            output_settlement: domain::agent::AgentOutputSettlement::None,
-            warnings: vec!["normalized PASS_WITH_NOTES to pass".into()],
-            ..generation::prepush_generation(
-                run_id,
-                ArtifactId::new(),
-                "agent-exec-1",
-                "PASS_WITH_NOTES",
-            )
-        },
-    )
-    .await
-    .unwrap();
+fn write_json(root: &std::path::Path, rel: &str, body: serde_json::Value) -> String {
+    let path = root.join(rel);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, body.to_string()).unwrap();
+    path.to_string_lossy().into_owned()
+}
 
-    let field = artifact_contracts::canonical_contract_field(
+async fn contract_field(
+    pool: &sqlx::PgPool,
+    run_id: RunId,
+    contract: &str,
+    field: &str,
+) -> Option<serde_json::Value> {
+    artifact_contracts::canonical_contract_field(pool, run_id, contract, field)
+        .await
+        .unwrap()
+}
+
+async fn active_index(pool: &sqlx::PgPool, run_id: RunId) -> serde_json::Value {
+    artifact_contracts::find_run_state_projection(pool, run_id)
+        .await
+        .unwrap()
+        .expect("projection row")
+        .active_index_json
+}
+
+async fn upsert(pool: &sqlx::PgPool, input: ActiveArtifactGenerationInput) {
+    artifact_contracts::upsert_generation_and_rebuild(pool, input)
+        .await
+        .unwrap();
+}
+
+async fn upsert_raw(
+    pool: &sqlx::PgPool,
+    run_id: RunId,
+    gen_id: &str,
+    contract: &str,
+    canonical_path: &str,
+    status: &str,
+    raw_path: String,
+    agent: &str,
+    settlement: Option<domain::agent::AgentOutputSettlement>,
+) {
+    let mut input = ActiveArtifactGenerationInput {
+        raw_path,
+        source_agent_execution_id: Some(agent.into()),
+        ..generation::artifact_generation(
+            run_id,
+            ArtifactId::new(),
+            gen_id,
+            contract,
+            canonical_path,
+            status,
+        )
+    };
+    if let Some(s) = settlement {
+        input.output_settlement = s;
+    }
+    upsert(pool, input).await;
+}
+
+async fn upsert_prepush(
+    pool: &sqlx::PgPool,
+    run_id: RunId,
+    gen_id: &str,
+    status: &str,
+    raw_path: Option<&str>,
+    settlement: Option<domain::agent::AgentOutputSettlement>,
+    supersedes: Option<&str>,
+    warnings: Vec<String>,
+) {
+    let mut input = ActiveArtifactGenerationInput {
+        source_agent_execution_id: Some(gen_id.into()),
+        supersedes_generation_id: supersedes.map(Into::into),
+        warnings,
+        ..generation::prepush_generation(run_id, ArtifactId::new(), gen_id, status)
+    };
+    if let Some(p) = raw_path {
+        input.raw_path = p.into();
+    }
+    if let Some(s) = settlement {
+        input.output_settlement = s;
+    }
+    upsert(pool, input).await;
+}
+
+fn override_input(
+    run_id: RunId,
+    to_status: &str,
+    reason: &str,
+    journal_id: &str,
+) -> ArtifactContractOverrideInput {
+    ArtifactContractOverrideInput {
+        run_id,
+        contract_id: "audit_report_v1".into(),
+        override_type: "implementation_status".into(),
+        from_status: "needs_code_fixes".into(),
+        to_status: to_status.into(),
+        reason: reason.into(),
+        owner: "operator".into(),
+        source_artifacts: vec!["audit/proposal-vs-implementation.json".into()],
+        expires_at_stage: "state_11_manual_release".into(),
+        journal_id: journal_id.into(),
+    }
+}
+
+#[tokio::test]
+async fn proposal_057_active_index_is_sqlite_owned_and_json_export_is_rebuildable() {
+    let (pool, tmp, run_id) = setup_with_meta().await;
+    upsert_prepush(
         &pool,
         run_id,
-        "prepush_review_report",
-        "status",
+        "agent-exec-1",
+        "PASS_WITH_NOTES",
+        None,
+        Some(domain::agent::AgentOutputSettlement::None),
+        None,
+        vec!["normalized PASS_WITH_NOTES to pass".into()],
     )
-    .await
-    .unwrap();
+    .await;
+
+    let field = contract_field(&pool, run_id, "prepush_review_report", "status").await;
     assert_eq!(field, Some(serde_json::json!("pass")));
 
     let projection = artifact_contracts::find_run_state_projection(&pool, run_id)
@@ -288,10 +381,7 @@ async fn proposal_057_repairs_legacy_invalid_contract_statuses_after_vocab_expan
         &now,
     );
 
-    let before =
-        artifact_contracts::canonical_contract_field(&pool, run_id, "docs_report", "status")
-            .await
-            .unwrap();
+    let before = contract_field(&pool, run_id, "docs_report", "status").await;
     assert_eq!(before, None);
 
     let repaired = artifact_contracts::repair_contract_status_normalization(&pool, run_id)
@@ -299,32 +389,20 @@ async fn proposal_057_repairs_legacy_invalid_contract_statuses_after_vocab_expan
         .unwrap();
     assert_eq!(repaired, 1);
 
-    let after =
-        artifact_contracts::canonical_contract_field(&pool, run_id, "docs_report", "status")
-            .await
-            .unwrap();
+    let after = contract_field(&pool, run_id, "docs_report", "status").await;
     assert_eq!(after, Some(serde_json::json!("pass")));
 
-    let projection = artifact_contracts::find_run_state_projection(&pool, run_id)
-        .await
-        .unwrap()
-        .expect("projection row");
+    let index = active_index(&pool, run_id).await;
+    assert_eq!(index["contracts"]["docs_report_v1"]["status"], "pass");
     assert_eq!(
-        projection.active_index_json["contracts"]["docs_report_v1"]["status"],
-        "pass"
-    );
-    assert_eq!(
-        projection.active_index_json["contracts"]["docs_report_v1"]["validation_errors"],
+        index["contracts"]["docs_report_v1"]["validation_errors"],
         serde_json::json!([])
     );
 }
 
 #[tokio::test]
 async fn proposal_057_implementation_and_tests_contract_fields_are_canonical() {
-    let pool = test_pool().await;
-    let tmp = tempfile::tempdir().unwrap();
-    let (run_id, _) =
-        seed_run_with_meta(&pool, Some(tmp.path().to_string_lossy().into_owned())).await;
+    let (pool, tmp, run_id) = setup_with_meta().await;
     let assessment_path = tmp.path().join("implementation/self-assessment.json");
     std::fs::create_dir_all(assessment_path.parent().unwrap()).unwrap();
     std::fs::write(
@@ -333,25 +411,19 @@ async fn proposal_057_implementation_and_tests_contract_fields_are_canonical() {
     )
     .unwrap();
 
-    artifact_contracts::upsert_generation_and_rebuild(
+    upsert_raw(
         &pool,
-        ActiveArtifactGenerationInput {
-            raw_path: assessment_path.to_string_lossy().into_owned(),
-            source_agent_execution_id: Some("agent-exec-impl".into()),
-            output_settlement: domain::agent::AgentOutputSettlement::None,
-            ..generation::artifact_generation(
-                run_id,
-                ArtifactId::new(),
-                "agent-exec-impl",
-                "implementation_self_assessment_v2",
-                "implementation/self-assessment.json",
-                "complete",
-            )
-        },
+        run_id,
+        "agent-exec-impl",
+        "implementation_self_assessment_v2",
+        "implementation/self-assessment.json",
+        "complete",
+        assessment_path.to_string_lossy().into_owned(),
+        "agent-exec-impl",
+        Some(domain::agent::AgentOutputSettlement::None),
     )
-    .await
-    .unwrap();
-    artifact_contracts::upsert_generation_and_rebuild(
+    .await;
+    upsert(
         &pool,
         ActiveArtifactGenerationInput {
             source_agent_execution_id: Some("agent-exec-tests".into()),
@@ -366,23 +438,22 @@ async fn proposal_057_implementation_and_tests_contract_fields_are_canonical() {
             )
         },
     )
-    .await
-    .unwrap();
+    .await;
 
-    let implementation_complete = artifact_contracts::canonical_contract_field(
-        &pool,
-        run_id,
-        "implementation_self_assessment_v2",
-        "implementation_complete",
-    )
-    .await
-    .unwrap();
-    assert_eq!(implementation_complete, Some(serde_json::json!(true)));
-    let tests_status =
-        artifact_contracts::canonical_contract_field(&pool, run_id, "tests_result_v1", "status")
-            .await
-            .unwrap();
-    assert_eq!(tests_status, Some(serde_json::json!("green")));
+    assert_eq!(
+        contract_field(
+            &pool,
+            run_id,
+            "implementation_self_assessment_v2",
+            "implementation_complete",
+        )
+        .await,
+        Some(serde_json::json!(true))
+    );
+    assert_eq!(
+        contract_field(&pool, run_id, "tests_result_v1", "status").await,
+        Some(serde_json::json!("green"))
+    );
 }
 
 #[tokio::test]
@@ -392,18 +463,12 @@ async fn proposal_057_operator_override_is_typed_expiring_and_visible() {
 
     artifact_contracts::create_override_and_rebuild(
         &pool,
-        ArtifactContractOverrideInput {
+        override_input(
             run_id,
-            contract_id: "audit_report_v1".into(),
-            override_type: "implementation_status".into(),
-            from_status: "needs_code_fixes".into(),
-            to_status: "implemented".into(),
-            reason: "operator verified code complete".into(),
-            owner: "operator".into(),
-            source_artifacts: vec!["audit/proposal-vs-implementation.json".into()],
-            expires_at_stage: "state_11_manual_release".into(),
-            journal_id: "journal-1".into(),
-        },
+            "implemented",
+            "operator verified code complete",
+            "journal-1",
+        ),
     )
     .await
     .unwrap();
@@ -413,26 +478,18 @@ async fn proposal_057_operator_override_is_typed_expiring_and_visible() {
         .unwrap();
     assert_eq!(active[0].to_status, "implemented");
     assert!(active[0].active);
-    let overridden = artifact_contracts::canonical_contract_field(
-        &pool,
-        run_id,
-        "audit_report",
-        "implementation_status",
-    )
-    .await
-    .unwrap();
-    assert_eq!(overridden, Some(serde_json::json!("implemented")));
-
-    let projection = artifact_contracts::find_run_state_projection(&pool, run_id)
-        .await
-        .unwrap()
-        .unwrap();
     assert_eq!(
-        projection.active_index_json["contracts"]["audit_report_v1"]["status"],
+        contract_field(&pool, run_id, "audit_report", "implementation_status").await,
+        Some(serde_json::json!("implemented"))
+    );
+
+    let index = active_index(&pool, run_id).await;
+    assert_eq!(
+        index["contracts"]["audit_report_v1"]["status"],
         "implemented"
     );
     assert_eq!(
-        projection.active_index_json["contracts"]["audit_report_v1"]["status_overridden"],
+        index["contracts"]["audit_report_v1"]["status_overridden"],
         true
     );
 
@@ -443,15 +500,10 @@ async fn proposal_057_operator_override_is_typed_expiring_and_visible() {
         .await
         .unwrap();
     assert!(!expired[0].active);
-    let after_expiry = artifact_contracts::canonical_contract_field(
-        &pool,
-        run_id,
-        "audit_report",
-        "implementation_status",
-    )
-    .await
-    .unwrap();
-    assert_eq!(after_expiry, None);
+    assert_eq!(
+        contract_field(&pool, run_id, "audit_report", "implementation_status").await,
+        None
+    );
 }
 
 #[tokio::test]
@@ -461,18 +513,12 @@ async fn proposal_057_operator_override_rejects_untyped_status_truth() {
 
     let result = artifact_contracts::create_override_and_rebuild(
         &pool,
-        ArtifactContractOverrideInput {
+        override_input(
             run_id,
-            contract_id: "audit_report_v1".into(),
-            override_type: "implementation_status".into(),
-            from_status: "needs_code_fixes".into(),
-            to_status: "banana".into(),
-            reason: "invalid override must not become transition truth".into(),
-            owner: "operator".into(),
-            source_artifacts: vec!["audit/proposal-vs-implementation.json".into()],
-            expires_at_stage: "state_11_manual_release".into(),
-            journal_id: "journal-invalid".into(),
-        },
+            "banana",
+            "invalid override must not become transition truth",
+            "journal-invalid",
+        ),
     )
     .await;
 
@@ -484,8 +530,7 @@ async fn proposal_057_operator_override_rejects_untyped_status_truth() {
 
 #[tokio::test]
 async fn proposal_057_audit_report_splits_implementation_and_release_evidence_truth() {
-    let pool = test_pool().await;
-    let tmp = tempfile::tempdir().unwrap();
+    let (pool, tmp, run_id) = setup_with_meta().await;
     let audit_path = tmp.path().join("audit/proposal-vs-implementation.json");
     std::fs::create_dir_all(audit_path.parent().unwrap()).unwrap();
     std::fs::write(
@@ -493,62 +538,36 @@ async fn proposal_057_audit_report_splits_implementation_and_release_evidence_tr
         r#"{"implementation_status":"Implemented","release_evidence_status":"blocked_pending_operator_evidence"}"#,
     )
     .unwrap();
-    let (run_id, _) =
-        seed_run_with_meta(&pool, Some(tmp.path().to_string_lossy().into_owned())).await;
 
-    artifact_contracts::upsert_generation_and_rebuild(
-        &pool,
-        ActiveArtifactGenerationInput {
-            raw_path: audit_path.to_string_lossy().into_owned(),
-            source_agent_execution_id: Some("audit-agent-exec-1".into()),
-            ..generation::artifact_generation(
-                run_id,
-                ArtifactId::new(),
-                "audit-agent-exec-1",
-                "audit_report_v1",
-                "audit/proposal-vs-implementation.json",
-                "Implemented",
-            )
-        },
-    )
-    .await
-    .unwrap();
-
-    let implementation_status = artifact_contracts::canonical_contract_field(
+    upsert_raw(
         &pool,
         run_id,
-        "audit_report",
-        "implementation_status",
+        "audit-agent-exec-1",
+        "audit_report_v1",
+        "audit/proposal-vs-implementation.json",
+        "Implemented",
+        audit_path.to_string_lossy().into_owned(),
+        "audit-agent-exec-1",
+        None,
     )
-    .await
-    .unwrap();
-    let release_evidence_status = artifact_contracts::canonical_contract_field(
-        &pool,
-        run_id,
-        "audit_report",
-        "release_evidence_status",
-    )
-    .await
-    .unwrap();
+    .await;
+
     assert_eq!(
-        implementation_status,
+        contract_field(&pool, run_id, "audit_report", "implementation_status").await,
         Some(serde_json::json!("implemented"))
     );
     assert_eq!(
-        release_evidence_status,
+        contract_field(&pool, run_id, "audit_report", "release_evidence_status").await,
         Some(serde_json::json!("blocked_pending_operator_evidence"))
     );
 
-    let projection = artifact_contracts::find_run_state_projection(&pool, run_id)
-        .await
-        .unwrap()
-        .unwrap();
+    let index = active_index(&pool, run_id).await;
     assert_eq!(
-        projection.active_index_json["contracts"]["audit_report_v1"]["implementation_status"],
+        index["contracts"]["audit_report_v1"]["implementation_status"],
         "implemented"
     );
     assert_eq!(
-        projection.active_index_json["contracts"]["audit_report_v1"]["release_evidence_status"],
+        index["contracts"]["audit_report_v1"]["release_evidence_status"],
         "blocked_pending_operator_evidence"
     );
 
@@ -560,16 +579,8 @@ async fn proposal_057_audit_report_splits_implementation_and_release_evidence_tr
     artifact_contracts::rebuild_projection_and_exports(&pool, run_id)
         .await
         .unwrap();
-    let release_evidence_status_after_raw_mutation = artifact_contracts::canonical_contract_field(
-        &pool,
-        run_id,
-        "audit_report",
-        "release_evidence_status",
-    )
-    .await
-    .unwrap();
     assert_eq!(
-        release_evidence_status_after_raw_mutation,
+        contract_field(&pool, run_id, "audit_report", "release_evidence_status").await,
         Some(serde_json::json!("blocked_pending_operator_evidence")),
         "raw audit file mutation after import must not change DB-owned release evidence truth"
     );
@@ -580,43 +591,36 @@ async fn proposal_057_active_generation_records_supersession_edge() {
     let pool = test_pool().await;
     let (run_id, _) = seed_run(&pool).await;
 
-    artifact_contracts::upsert_generation_and_rebuild(
+    upsert_prepush(
         &pool,
-        ActiveArtifactGenerationInput {
-            raw_path: "review/prepush-a.json".into(),
-            source_agent_execution_id: Some("agent-exec-a".into()),
-            ..generation::prepush_generation(run_id, ArtifactId::new(), "agent-exec-a", "PASS")
-        },
+        run_id,
+        "agent-exec-a",
+        "PASS",
+        Some("review/prepush-a.json"),
+        None,
+        None,
+        vec![],
     )
-    .await
-    .unwrap();
-
-    artifact_contracts::upsert_generation_and_rebuild(
+    .await;
+    upsert_prepush(
         &pool,
-        ActiveArtifactGenerationInput {
-            raw_path: "review/prepush-b.json".into(),
-            source_agent_execution_id: Some("agent-exec-b".into()),
-            ..generation::prepush_generation(
-                run_id,
-                ArtifactId::new(),
-                "agent-exec-b",
-                "PASS_WITH_NOTES",
-            )
-        },
+        run_id,
+        "agent-exec-b",
+        "PASS_WITH_NOTES",
+        Some("review/prepush-b.json"),
+        None,
+        None,
+        vec![],
     )
-    .await
-    .unwrap();
+    .await;
 
-    let projection = artifact_contracts::find_run_state_projection(&pool, run_id)
-        .await
-        .unwrap()
-        .unwrap();
+    let index = active_index(&pool, run_id).await;
     assert_eq!(
-        projection.active_index_json["contracts"]["prepush_review_v1"]["generation_id"],
+        index["contracts"]["prepush_review_v1"]["generation_id"],
         "agent-exec-b"
     );
     assert_eq!(
-        projection.active_index_json["contracts"]["prepush_review_v1"]["supersedes"],
+        index["contracts"]["prepush_review_v1"]["supersedes"],
         serde_json::json!(["agent-exec-a"])
     );
 }
@@ -626,21 +630,17 @@ async fn proposal_057_invalid_contract_is_structured_block_and_disables_raw_fall
     let pool = test_pool().await;
     let (run_id, _) = seed_run(&pool).await;
 
-    artifact_contracts::upsert_generation_and_rebuild(
+    upsert_prepush(
         &pool,
-        ActiveArtifactGenerationInput {
-            source_agent_execution_id: Some("agent-exec-invalid".into()),
-            output_settlement: domain::agent::AgentOutputSettlement::None,
-            ..generation::prepush_generation(
-                run_id,
-                ArtifactId::new(),
-                "agent-exec-invalid",
-                "PASSISH",
-            )
-        },
+        run_id,
+        "agent-exec-invalid",
+        "PASSISH",
+        None,
+        Some(domain::agent::AgentOutputSettlement::None),
+        None,
+        vec![],
     )
-    .await
-    .unwrap();
+    .await;
 
     let result = artifact_contracts::canonical_contract_field_result(
         &pool,
@@ -654,16 +654,13 @@ async fn proposal_057_invalid_contract_is_structured_block_and_disables_raw_fall
         result,
         artifact_contracts::CanonicalContractField::MissingControlled { .. }
     ));
-    let projection = artifact_contracts::find_run_state_projection(&pool, run_id)
-        .await
-        .unwrap()
-        .unwrap();
+    let index = active_index(&pool, run_id).await;
     assert_eq!(
-        projection.active_index_json["invalid_required_artifacts"][0]["reason"],
+        index["invalid_required_artifacts"][0]["reason"],
         "invalid_required_artifact"
     );
     assert_eq!(
-        projection.active_index_json["invalid_required_artifacts"][0]["validation_errors"][0],
+        index["invalid_required_artifacts"][0]["validation_errors"][0],
         "unknown status value: PASSISH"
     );
 }
@@ -673,56 +670,42 @@ async fn proposal_057_superseded_invalid_contract_does_not_block_active_valid_co
     let pool = test_pool().await;
     let (run_id, _) = seed_run(&pool).await;
 
-    artifact_contracts::upsert_generation_and_rebuild(
-        &pool,
-        ActiveArtifactGenerationInput {
-            raw_path: "review/prepush-invalid.json".into(),
-            source_agent_execution_id: Some("agent-exec-invalid".into()),
-            output_settlement: domain::agent::AgentOutputSettlement::None,
-            ..generation::prepush_generation(
-                run_id,
-                ArtifactId::new(),
-                "agent-exec-invalid",
-                "PASSISH",
-            )
-        },
-    )
-    .await
-    .unwrap();
-
-    artifact_contracts::upsert_generation_and_rebuild(
-        &pool,
-        ActiveArtifactGenerationInput {
-            raw_path: "review/prepush-valid.json".into(),
-            source_agent_execution_id: Some("agent-exec-valid".into()),
-            supersedes_generation_id: Some("agent-exec-invalid".into()),
-            ..generation::prepush_generation(run_id, ArtifactId::new(), "agent-exec-valid", "pass")
-        },
-    )
-    .await
-    .unwrap();
-
-    let status = artifact_contracts::canonical_contract_field(
+    upsert_prepush(
         &pool,
         run_id,
-        "prepush_review_report",
-        "status",
+        "agent-exec-invalid",
+        "PASSISH",
+        Some("review/prepush-invalid.json"),
+        Some(domain::agent::AgentOutputSettlement::None),
+        None,
+        vec![],
     )
-    .await
-    .unwrap();
-    assert_eq!(status, Some(serde_json::json!("pass")));
+    .await;
+    upsert_prepush(
+        &pool,
+        run_id,
+        "agent-exec-valid",
+        "pass",
+        Some("review/prepush-valid.json"),
+        None,
+        Some("agent-exec-invalid"),
+        vec![],
+    )
+    .await;
 
-    let projection = artifact_contracts::find_run_state_projection(&pool, run_id)
-        .await
-        .unwrap()
-        .unwrap();
     assert_eq!(
-        projection.active_index_json["invalid_required_artifacts"],
+        contract_field(&pool, run_id, "prepush_review_report", "status").await,
+        Some(serde_json::json!("pass"))
+    );
+
+    let index = active_index(&pool, run_id).await;
+    assert_eq!(
+        index["invalid_required_artifacts"],
         serde_json::json!([]),
         "superseded invalid contract generations must not keep transition truth fail-closed"
     );
     assert_eq!(
-        projection.active_index_json["warnings"]
+        index["warnings"]
             .as_array()
             .unwrap()
             .iter()
@@ -736,10 +719,7 @@ async fn proposal_057_superseded_invalid_contract_does_not_block_active_valid_co
 
 #[tokio::test]
 async fn proposal_057_agent_written_run_state_is_advisory_and_superseded() {
-    let pool = test_pool().await;
-    let tmp = tempfile::tempdir().unwrap();
-    let (run_id, _) =
-        seed_run_with_meta(&pool, Some(tmp.path().to_string_lossy().into_owned())).await;
+    let (pool, tmp, run_id) = setup_with_meta().await;
     let raw_path = tmp.path().join("state/run-state.json");
     std::fs::create_dir_all(raw_path.parent().unwrap()).unwrap();
     std::fs::write(
@@ -770,19 +750,16 @@ async fn proposal_057_agent_written_run_state_is_advisory_and_superseded() {
         .await
         .unwrap();
 
-    let projection = artifact_contracts::find_run_state_projection(&pool, run_id)
-        .await
-        .unwrap()
-        .unwrap();
+    let index = active_index(&pool, run_id).await;
     assert_eq!(
-        projection.active_index_json["advisory_artifacts"][0]["contract_id"],
+        index["advisory_artifacts"][0]["contract_id"],
         "run_state_projection_v1"
     );
     assert_eq!(
-        projection.active_index_json["advisory_artifacts"][0]["superseded_by"],
+        index["advisory_artifacts"][0]["superseded_by"],
         "postgresql_run_state_projection"
     );
-    assert!(projection.active_index_json["warnings"][0]
+    assert!(index["warnings"][0]
         .as_str()
         .unwrap()
         .contains("agent-authored state/run-state.json"));
@@ -795,103 +772,61 @@ async fn proposal_057_agent_written_run_state_is_advisory_and_superseded() {
 
 #[tokio::test]
 async fn proposal_094_exposes_decomposition_plan_fields_as_canonical_truth() {
-    let pool = test_pool().await;
-    let tmp = tempfile::tempdir().unwrap();
-    let (run_id, _) =
-        seed_run_with_meta(&pool, Some(tmp.path().to_string_lossy().into_owned())).await;
-    let raw_path = tmp.path().join("proposal/decomposition-plan.json");
-    std::fs::create_dir_all(raw_path.parent().unwrap()).unwrap();
-    std::fs::write(
-        &raw_path,
+    let (pool, tmp, run_id) = setup_with_meta().await;
+    let raw_path = write_json(
+        tmp.path(),
+        "proposal/decomposition-plan.json",
         serde_json::json!({
             "schema_version": "proposal_decomposition_plan_v1",
             "requires_split": false,
             "implementation_start_decision": "ready_with_declared_boundaries"
-        })
-        .to_string(),
-    )
-    .unwrap();
+        }),
+    );
 
-    artifact_contracts::upsert_generation_and_rebuild(
+    upsert_raw(
         &pool,
-        ActiveArtifactGenerationInput {
-            raw_path: raw_path.to_string_lossy().into_owned(),
-            source_agent_execution_id: Some("agent-decomposition".into()),
-            ..generation::artifact_generation(
-                run_id,
-                ArtifactId::new(),
-                "p094-decomposition-1",
-                "proposal_decomposition_plan_v1",
-                "proposal/decomposition-plan.json",
-                "unknown",
-            )
-        },
+        run_id,
+        "p094-decomposition-1",
+        "proposal_decomposition_plan_v1",
+        "proposal/decomposition-plan.json",
+        "unknown",
+        raw_path,
+        "agent-decomposition",
+        None,
     )
-    .await
-    .unwrap();
+    .await;
 
-    assert_eq!(
-        artifact_contracts::canonical_contract_field(
-            &pool,
-            run_id,
-            "proposal_decomposition_plan",
-            "status",
-        )
-        .await
-        .unwrap(),
-        Some(serde_json::json!("ready_with_declared_boundaries"))
-    );
-    assert_eq!(
-        artifact_contracts::canonical_contract_field(
-            &pool,
-            run_id,
-            "proposal_decomposition_plan",
-            "requires_split",
-        )
-        .await
-        .unwrap(),
-        Some(serde_json::json!(false))
-    );
-    assert_eq!(
-        artifact_contracts::canonical_contract_field(
-            &pool,
-            run_id,
-            "proposal_decomposition_plan",
+    for (field, expected) in [
+        ("status", serde_json::json!("ready_with_declared_boundaries")),
+        ("requires_split", serde_json::json!(false)),
+        (
             "implementation_start_decision",
-        )
-        .await
-        .unwrap(),
-        Some(serde_json::json!("ready_with_declared_boundaries"))
-    );
+            serde_json::json!("ready_with_declared_boundaries"),
+        ),
+    ] {
+        assert_eq!(
+            contract_field(&pool, run_id, "proposal_decomposition_plan", field).await,
+            Some(expected)
+        );
+    }
 
-    let projection = artifact_contracts::find_run_state_projection(&pool, run_id)
-        .await
-        .unwrap()
-        .unwrap();
+    let index = active_index(&pool, run_id).await;
     assert_eq!(
-        projection.active_index_json["contracts"]["proposal_decomposition_plan_v1"]["status"],
+        index["contracts"]["proposal_decomposition_plan_v1"]["status"],
         "ready_with_declared_boundaries"
     );
     assert_eq!(
-        projection.active_index_json["contracts"]["proposal_decomposition_plan_v1"]
-            ["requires_split"],
+        index["contracts"]["proposal_decomposition_plan_v1"]["requires_split"],
         false
     );
 }
 
 #[tokio::test]
 async fn proposal_094_decomposition_split_required_requires_blocking_split_candidate() {
-    let pool = test_pool().await;
-    let tmp = tempfile::tempdir().unwrap();
-    let (run_id, _) =
-        seed_run_with_meta(&pool, Some(tmp.path().to_string_lossy().into_owned())).await;
-
-    let valid_path = tmp
-        .path()
-        .join("proposal/decomposition-split-required.json");
-    std::fs::create_dir_all(valid_path.parent().unwrap()).unwrap();
-    std::fs::write(
-        &valid_path,
+    let (pool, tmp, run_id) = setup_with_meta().await;
+    let valid_path = write_json(
+        tmp.path(),
+        "proposal/decomposition-split-required.json",
         serde_json::json!({
             "schema_version": "proposal_decomposition_plan_v1",
             "requires_split": true,
@@ -901,49 +836,27 @@ async fn proposal_094_decomposition_split_required_requires_blocking_split_candi
                 "reason": "The reliability matrix exceeds the current proposal implementation slice.",
                 "recommended_followup_title": "Reliability Matrix Expansion"
             }]
-        })
-        .to_string(),
-    )
-    .unwrap();
-
-    artifact_contracts::upsert_generation_and_rebuild(
+        }),
+    );
+    upsert_raw(
         &pool,
-        ActiveArtifactGenerationInput {
-            raw_path: valid_path.to_string_lossy().into_owned(),
-            source_agent_execution_id: Some("agent-decomposition".into()),
-            ..generation::artifact_generation(
-                run_id,
-                ArtifactId::new(),
-                "p094-decomposition-split-valid",
-                "proposal_decomposition_plan_v1",
-                "proposal/decomposition-plan.json",
-                "unknown",
-            )
-        },
+        run_id,
+        "p094-decomposition-split-valid",
+        "proposal_decomposition_plan_v1",
+        "proposal/decomposition-plan.json",
+        "unknown",
+        valid_path,
+        "agent-decomposition",
+        None,
     )
-    .await
-    .unwrap();
+    .await;
 
     assert_eq!(
-        artifact_contracts::canonical_contract_field(
-            &pool,
-            run_id,
-            "proposal_decomposition_plan",
-            "status",
-        )
-        .await
-        .unwrap(),
+        contract_field(&pool, run_id, "proposal_decomposition_plan", "status").await,
         Some(serde_json::json!("split_required"))
     );
     assert_eq!(
-        artifact_contracts::canonical_contract_field(
-            &pool,
-            run_id,
-            "proposal_decomposition_plan",
-            "requires_split",
-        )
-        .await
-        .unwrap(),
+        contract_field(&pool, run_id, "proposal_decomposition_plan", "requires_split").await,
         Some(serde_json::json!(true))
     );
 
@@ -953,61 +866,48 @@ async fn proposal_094_decomposition_split_required_requires_blocking_split_candi
         Some(malformed_meta_root.to_string_lossy().into_owned()),
     )
     .await;
-
-    let malformed_path =
-        malformed_meta_root.join("proposal/decomposition-split-required-empty.json");
-    std::fs::create_dir_all(malformed_path.parent().unwrap()).unwrap();
-    std::fs::write(
-        &malformed_path,
+    let malformed_path = write_json(
+        &malformed_meta_root,
+        "proposal/decomposition-split-required-empty.json",
         serde_json::json!({
             "schema_version": "proposal_decomposition_plan_v1",
             "requires_split": true,
             "implementation_start_decision": "ready_with_declared_boundaries",
             "split_candidates": []
-        })
-        .to_string(),
-    )
-    .unwrap();
-
-    artifact_contracts::upsert_generation_and_rebuild(
+        }),
+    );
+    upsert_raw(
         &pool,
-        ActiveArtifactGenerationInput {
-            raw_path: malformed_path.to_string_lossy().into_owned(),
-            source_agent_execution_id: Some("agent-decomposition".into()),
-            ..generation::artifact_generation(
-                malformed_run_id,
-                ArtifactId::new(),
-                "p094-decomposition-split-invalid",
-                "proposal_decomposition_plan_v1",
-                "proposal/decomposition-plan.json",
-                "unknown",
-            )
-        },
+        malformed_run_id,
+        "p094-decomposition-split-invalid",
+        "proposal_decomposition_plan_v1",
+        "proposal/decomposition-plan.json",
+        "unknown",
+        malformed_path,
+        "agent-decomposition",
+        None,
     )
-    .await
-    .unwrap();
+    .await;
 
     assert_eq!(
-        artifact_contracts::canonical_contract_field(
+        contract_field(
             &pool,
             malformed_run_id,
             "proposal_decomposition_plan",
             "requires_split",
         )
-        .await
-        .unwrap(),
+        .await,
         None,
         "requires_split=true without a blocking split candidate must fail closed"
     );
     assert_eq!(
-        artifact_contracts::canonical_contract_field(
+        contract_field(
             &pool,
             malformed_run_id,
             "proposal_decomposition_plan",
             "implementation_start_decision",
         )
-        .await
-        .unwrap(),
+        .await,
         None,
         "malformed split-required plans must not expose implementation approval routing"
     );
@@ -1015,14 +915,10 @@ async fn proposal_094_decomposition_split_required_requires_blocking_split_candi
 
 #[tokio::test]
 async fn proposal_094_exposes_blocker_boundary_fields_as_canonical_truth() {
-    let pool = test_pool().await;
-    let tmp = tempfile::tempdir().unwrap();
-    let (run_id, _) =
-        seed_run_with_meta(&pool, Some(tmp.path().to_string_lossy().into_owned())).await;
-    let raw_path = tmp.path().join("quality/blocker-boundary-status.json");
-    std::fs::create_dir_all(raw_path.parent().unwrap()).unwrap();
-    std::fs::write(
-        &raw_path,
+    let (pool, tmp, run_id) = setup_with_meta().await;
+    let raw_path = write_json(
+        tmp.path(),
+        "quality/blocker-boundary-status.json",
         serde_json::json!({
             "schema_version": "blocker_boundary_status_v1",
             "status": "awaiting_human_boundary_approval",
@@ -1052,49 +948,30 @@ async fn proposal_094_exposes_blocker_boundary_fields_as_canonical_truth() {
                 "blocker_signature_id": "sig-external-proof",
                 "evidence_fingerprint": "fingerprint-external-proof"
             }]
-        })
-        .to_string(),
-    )
-    .unwrap();
+        }),
+    );
 
-    artifact_contracts::upsert_generation_and_rebuild(
+    upsert_raw(
         &pool,
-        ActiveArtifactGenerationInput {
-            raw_path: raw_path.to_string_lossy().into_owned(),
-            source_agent_execution_id: Some("agent-boundary".into()),
-            ..generation::artifact_generation(
-                run_id,
-                ArtifactId::new(),
-                "p094-boundary-status-1",
-                "blocker_boundary_status_v1",
-                "quality/blocker-boundary-status.json",
-                "unknown",
-            )
-        },
+        run_id,
+        "p094-boundary-status-1",
+        "blocker_boundary_status_v1",
+        "quality/blocker-boundary-status.json",
+        "unknown",
+        raw_path,
+        "agent-boundary",
+        None,
     )
-    .await
-    .unwrap();
+    .await;
 
     for (field_name, expected) in [
-        (
-            "status",
-            serde_json::json!("awaiting_human_boundary_approval"),
-        ),
+        ("status", serde_json::json!("awaiting_human_boundary_approval")),
         ("followup_proposal_required", serde_json::json!(true)),
-        (
-            "has_release_blocking_external_blockers",
-            serde_json::json!(true),
-        ),
-        (
-            "has_no_release_blocking_external_blockers",
-            serde_json::json!(false),
-        ),
+        ("has_release_blocking_external_blockers", serde_json::json!(true)),
+        ("has_no_release_blocking_external_blockers", serde_json::json!(false)),
         ("projection_integrity", serde_json::json!("valid")),
         ("primary_owner_class", serde_json::json!("external")),
-        (
-            "workflow_route_hint",
-            serde_json::json!("human_boundary_approval"),
-        ),
+        ("workflow_route_hint", serde_json::json!("human_boundary_approval")),
         ("blocker_freshness", serde_json::json!("fresh")),
         (
             "allowed_workflow_routes",
@@ -1102,28 +979,20 @@ async fn proposal_094_exposes_blocker_boundary_fields_as_canonical_truth() {
         ),
     ] {
         assert_eq!(
-            artifact_contracts::canonical_contract_field(
-                &pool,
-                run_id,
-                "blocker_boundary_status",
-                field_name,
-            )
-            .await
-            .unwrap(),
+            contract_field(&pool, run_id, "blocker_boundary_status", field_name).await,
             Some(expected),
             "field {field_name} should be canonical transition truth"
         );
     }
 
     assert_eq!(
-        artifact_contracts::canonical_contract_field(
+        contract_field(
             &pool,
             run_id,
             "blocker_boundary_status",
             "unextracted_future_field",
         )
-        .await
-        .unwrap(),
+        .await,
         None,
         "unregistered P094 fields must fail closed instead of reading raw JSON ad hoc"
     );
@@ -1162,16 +1031,10 @@ async fn proposal_094_exposes_blocker_boundary_fields_as_canonical_truth() {
 
 #[tokio::test]
 async fn proposal_094_readback_includes_boundary_approval_request_lane() {
-    let pool = test_pool().await;
-    let tmp = tempfile::tempdir().unwrap();
-    let (run_id, _) =
-        seed_run_with_meta(&pool, Some(tmp.path().to_string_lossy().into_owned())).await;
-    let raw_path = tmp
-        .path()
-        .join("quality/blocker-boundary-approval-request.json");
-    std::fs::create_dir_all(raw_path.parent().unwrap()).unwrap();
-    std::fs::write(
-        &raw_path,
+    let (pool, tmp, run_id) = setup_with_meta().await;
+    let raw_path = write_json(
+        tmp.path(),
+        "quality/blocker-boundary-approval-request.json",
         serde_json::json!({
             "schema_version": "blocker_boundary_approval_request_v1",
             "status": "requested",
@@ -1181,15 +1044,13 @@ async fn proposal_094_readback_includes_boundary_approval_request_lane() {
                 "accept": "granted",
                 "reject": "rejected"
             }
-        })
-        .to_string(),
-    )
-    .unwrap();
+        }),
+    );
 
-    artifact_contracts::upsert_generation_and_rebuild(
+    upsert(
         &pool,
         ActiveArtifactGenerationInput {
-            raw_path: raw_path.to_string_lossy().into_owned(),
+            raw_path,
             source_agent_execution_id: Some("system.quality_gate_boundary".into()),
             source_stage_execution_id: Some("state_9_quality_gate_boundary_evaluated".into()),
             ..generation::artifact_generation(
@@ -1202,8 +1063,7 @@ async fn proposal_094_readback_includes_boundary_approval_request_lane() {
             )
         },
     )
-    .await
-    .unwrap();
+    .await;
 
     let readback = artifact_contracts::p094_readback_json(&pool, run_id)
         .await
@@ -1220,43 +1080,30 @@ async fn proposal_094_readback_includes_boundary_approval_request_lane() {
 
 #[tokio::test]
 async fn proposal_094_readback_rejects_raw_path_outside_run_root() {
-    let pool = test_pool().await;
-    let meta = tempfile::tempdir().unwrap();
+    let (pool, _meta, run_id) = setup_with_meta().await;
     let outside = tempfile::tempdir().unwrap();
-    let (run_id, _) =
-        seed_run_with_meta(&pool, Some(meta.path().to_string_lossy().into_owned())).await;
-    let outside_path = outside
-        .path()
-        .join("blocker-boundary-approval-request.json");
-    std::fs::write(
-        &outside_path,
+    let outside_path = write_json(
+        outside.path(),
+        "blocker-boundary-approval-request.json",
         serde_json::json!({
             "schema_version": "blocker_boundary_approval_request_v1",
             "status": "requested",
             "secret": "outside-root"
-        })
-        .to_string(),
-    )
-    .unwrap();
+        }),
+    );
 
-    artifact_contracts::upsert_generation_and_rebuild(
+    upsert_raw(
         &pool,
-        ActiveArtifactGenerationInput {
-            raw_path: outside_path.to_string_lossy().into_owned(),
-            source_agent_execution_id: Some("system.quality_gate_boundary".into()),
-            output_settlement: domain::agent::AgentOutputSettlement::None,
-            ..generation::artifact_generation(
-                run_id,
-                ArtifactId::new(),
-                "p094-approval-request-outside-root",
-                "blocker_boundary_approval_request_v1",
-                "quality/blocker-boundary-approval-request.json",
-                "requested",
-            )
-        },
+        run_id,
+        "p094-approval-request-outside-root",
+        "blocker_boundary_approval_request_v1",
+        "quality/blocker-boundary-approval-request.json",
+        "requested",
+        outside_path,
+        "system.quality_gate_boundary",
+        Some(domain::agent::AgentOutputSettlement::None),
     )
-    .await
-    .unwrap();
+    .await;
 
     let readback = artifact_contracts::p094_readback_json(&pool, run_id)
         .await
@@ -1271,46 +1118,35 @@ async fn proposal_094_readback_rejects_raw_path_outside_run_root() {
 #[cfg(unix)]
 #[tokio::test]
 async fn proposal_094_readback_rejects_symlinked_raw_path() {
-    let pool = test_pool().await;
-    let meta = tempfile::tempdir().unwrap();
+    let (pool, meta, run_id) = setup_with_meta().await;
     let outside = tempfile::tempdir().unwrap();
-    let (run_id, _) =
-        seed_run_with_meta(&pool, Some(meta.path().to_string_lossy().into_owned())).await;
-    let outside_path = outside.path().join("secret.json");
-    std::fs::write(
-        &outside_path,
+    let outside_path = write_json(
+        outside.path(),
+        "secret.json",
         serde_json::json!({
             "schema_version": "blocker_boundary_approval_request_v1",
             "status": "requested",
             "secret": "symlink-target"
-        })
-        .to_string(),
-    )
-    .unwrap();
+        }),
+    );
     let link_path = meta
         .path()
         .join("quality/blocker-boundary-approval-request.json");
     std::fs::create_dir_all(link_path.parent().unwrap()).unwrap();
     std::os::unix::fs::symlink(&outside_path, &link_path).unwrap();
 
-    artifact_contracts::upsert_generation_and_rebuild(
+    upsert_raw(
         &pool,
-        ActiveArtifactGenerationInput {
-            raw_path: link_path.to_string_lossy().into_owned(),
-            source_agent_execution_id: Some("system.quality_gate_boundary".into()),
-            output_settlement: domain::agent::AgentOutputSettlement::None,
-            ..generation::artifact_generation(
-                run_id,
-                ArtifactId::new(),
-                "p094-approval-request-symlink",
-                "blocker_boundary_approval_request_v1",
-                "quality/blocker-boundary-approval-request.json",
-                "requested",
-            )
-        },
+        run_id,
+        "p094-approval-request-symlink",
+        "blocker_boundary_approval_request_v1",
+        "quality/blocker-boundary-approval-request.json",
+        "requested",
+        link_path.to_string_lossy().into_owned(),
+        "system.quality_gate_boundary",
+        Some(domain::agent::AgentOutputSettlement::None),
     )
-    .await
-    .unwrap();
+    .await;
 
     let readback = artifact_contracts::p094_readback_json(&pool, run_id)
         .await
@@ -1324,16 +1160,10 @@ async fn proposal_094_readback_rejects_symlinked_raw_path() {
 
 #[tokio::test]
 async fn proposal_094_normalizes_human_decision_labels_to_durable_approval_state() {
-    let pool = test_pool().await;
-    let tmp = tempfile::tempdir().unwrap();
-    let (run_id, _) =
-        seed_run_with_meta(&pool, Some(tmp.path().to_string_lossy().into_owned())).await;
-    let raw_path = tmp
-        .path()
-        .join("quality/blocker-boundary-human-decision.json");
-    std::fs::create_dir_all(raw_path.parent().unwrap()).unwrap();
-    std::fs::write(
-        &raw_path,
+    let (pool, tmp, run_id) = setup_with_meta().await;
+    let raw_path = write_json(
+        tmp.path(),
+        "quality/blocker-boundary-human-decision.json",
         serde_json::json!({
             "schema_version": "blocker_boundary_human_decision_v1",
             "approval_id": "approval-p094-1",
@@ -1342,39 +1172,24 @@ async fn proposal_094_normalizes_human_decision_labels_to_durable_approval_state
             "comment": "Accepted as external evidence tail.",
             "decided_at": "2026-05-26T00:00:00Z",
             "decided_by": "operator"
-        })
-        .to_string(),
-    )
-    .unwrap();
+        }),
+    );
 
-    artifact_contracts::upsert_generation_and_rebuild(
+    upsert_raw(
         &pool,
-        ActiveArtifactGenerationInput {
-            raw_path: raw_path.to_string_lossy().into_owned(),
-            source_agent_execution_id: Some("operator-boundary-approval".into()),
-            output_settlement: domain::agent::AgentOutputSettlement::None,
-            ..generation::artifact_generation(
-                run_id,
-                ArtifactId::new(),
-                "p094-human-decision-1",
-                "blocker_boundary_human_decision_v1",
-                "quality/blocker-boundary-human-decision.json",
-                "unknown",
-            )
-        },
+        run_id,
+        "p094-human-decision-1",
+        "blocker_boundary_human_decision_v1",
+        "quality/blocker-boundary-human-decision.json",
+        "unknown",
+        raw_path,
+        "operator-boundary-approval",
+        Some(domain::agent::AgentOutputSettlement::None),
     )
-    .await
-    .unwrap();
+    .await;
 
     assert_eq!(
-        artifact_contracts::canonical_contract_field(
-            &pool,
-            run_id,
-            "blocker_boundary_human_decision",
-            "status",
-        )
-        .await
-        .unwrap(),
+        contract_field(&pool, run_id, "blocker_boundary_human_decision", "status").await,
         Some(serde_json::json!("granted"))
     );
     let readback = artifact_contracts::p094_readback_json(&pool, run_id)

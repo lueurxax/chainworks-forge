@@ -79,24 +79,79 @@ fn approval(run: RunId) -> Approval {
     }
 }
 
-#[tokio::test]
-async fn exact_binding_resolution_and_single_dispatch_consumption() {
-    use db::repos::run_continuation_approvals as b;
+async fn seed_bound() -> (PgPool, Run, ApprovalEvidenceV1, StageExecutionId, Approval) {
     let (pool, run, evidence) = successor().await;
     let stage = stage(&pool, run.id).await;
     let approval = approval(run.id);
-    b::create(&pool, &approval, stage, &evidence).await.unwrap();
-    let mut changed = evidence.clone();
-    changed.code_sha256 = ContentDigest::of(b"changed");
-    let mut tx = db::writer::begin_repository_transaction(&pool, "approvals.resolve")
+    db::repos::run_continuation_approvals::create(&pool, &approval, stage, &evidence)
+        .await
+        .unwrap();
+    (pool, run, evidence, stage, approval)
+}
+
+async fn seed_granted() -> (PgPool, Run, ApprovalEvidenceV1, StageExecutionId, Approval) {
+    let (pool, run, evidence, stage, approval) = seed_bound().await;
+    db::repos::approvals::resolve(
+        &pool,
+        approval.id,
+        ApprovalDecision::Granted,
+        Utc::now(),
+        None,
+    )
+    .await
+    .unwrap();
+    (pool, run, evidence, stage, approval)
+}
+
+async fn assert_resolution_rejected(
+    pool: &PgPool,
+    approval_id: domain::ids::ApprovalId,
+    stage: StageExecutionId,
+    evidence: &ApprovalEvidenceV1,
+    context: &str,
+) {
+    let mut tx = db::writer::begin_repository_transaction(pool, "approvals.resolve")
         .await
         .unwrap();
     assert!(
-        b::validate_resolution_tx(&mut tx, approval.id, stage, &changed)
-            .await
-            .is_err()
+        db::repos::run_continuation_approvals::validate_resolution_tx(
+            &mut tx,
+            approval_id,
+            stage,
+            evidence,
+        )
+        .await
+        .is_err(),
+        "{context}"
     );
     tx.rollback().await.unwrap();
+}
+
+async fn current_binding(
+    pool: &PgPool,
+    run_id: RunId,
+) -> db::repos::run_continuation_approvals::BindingRecord {
+    db::repos::run_continuation_approvals::current(pool, run_id, "implementation_gate")
+        .await
+        .unwrap()
+        .unwrap()
+}
+
+async fn approval_decision(pool: &PgPool, id: domain::ids::ApprovalId) -> ApprovalDecision {
+    db::repos::approvals::find_by_id(pool, id)
+        .await
+        .unwrap()
+        .unwrap()
+        .decision
+}
+
+#[tokio::test]
+async fn exact_binding_resolution_and_single_dispatch_consumption() {
+    use db::repos::run_continuation_approvals as b;
+    let (pool, run, evidence, stage, approval) = seed_bound().await;
+    let mut changed = evidence.clone();
+    changed.code_sha256 = ContentDigest::of(b"changed");
+    assert_resolution_rejected(&pool, approval.id, stage, &changed, "changed code").await;
     let mut tx = db::writer::begin_repository_transaction(&pool, "approvals.resolve")
         .await
         .unwrap();
@@ -149,24 +204,11 @@ async fn exact_binding_resolution_and_single_dispatch_consumption() {
 #[tokio::test]
 async fn later_gate_supersedes_binding_without_rewriting_historical_decision() {
     use db::repos::run_continuation_approvals as b;
-    let (pool, run, evidence) = successor().await;
-    let old_stage = stage(&pool, run.id).await;
-    let old = approval(run.id);
-    b::create(&pool, &old, old_stage, &evidence).await.unwrap();
-    db::repos::approvals::resolve(&pool, old.id, ApprovalDecision::Granted, Utc::now(), None)
-        .await
-        .unwrap();
+    let (pool, run, evidence, old_stage, old) = seed_granted().await;
     let new_stage = stage(&pool, run.id).await;
     let new = approval(run.id);
     b::create(&pool, &new, new_stage, &evidence).await.unwrap();
-    assert_eq!(
-        db::repos::approvals::find_by_id(&pool, old.id)
-            .await
-            .unwrap()
-            .unwrap()
-            .decision,
-        ApprovalDecision::Granted
-    );
+    assert_eq!(approval_decision(&pool, old.id).await, ApprovalDecision::Granted);
     assert!(!b::authorizes(
         &pool,
         run.id,
@@ -177,15 +219,7 @@ async fn later_gate_supersedes_binding_without_rewriting_historical_decision() {
     )
     .await
     .unwrap());
-    let mut tx = db::writer::begin_repository_transaction(&pool, "approvals.resolve")
-        .await
-        .unwrap();
-    assert!(
-        b::validate_resolution_tx(&mut tx, old.id, old_stage, &evidence)
-            .await
-            .is_err()
-    );
-    tx.rollback().await.unwrap();
+    assert_resolution_rejected(&pool, old.id, old_stage, &evidence, "superseded gate").await;
     assert_eq!(
         pg_test_support::scalar!(
             i64;
@@ -199,10 +233,7 @@ async fn later_gate_supersedes_binding_without_rewriting_historical_decision() {
 #[tokio::test]
 async fn repair_holds_same_stage_terminal_or_nonterminal_prior_binding() {
     use db::repos::run_continuation_approvals as b;
-    let (pool, run, evidence) = successor().await;
-    let old_stage = stage(&pool, run.id).await;
-    let old = approval(run.id);
-    b::create(&pool, &old, old_stage, &evidence).await.unwrap();
+    let (pool, run, evidence, old_stage, old) = seed_bound().await;
     db::repos::approvals::resolve(&pool, old.id, ApprovalDecision::Rejected, Utc::now(), None)
         .await
         .unwrap();
@@ -233,65 +264,33 @@ async fn repair_holds_same_stage_terminal_or_nonterminal_prior_binding() {
             .await
             .unwrap()
     );
-    assert_eq!(
-        b::current(&pool, run.id, "implementation_gate")
-            .await
-            .unwrap()
-            .unwrap()
-            .approval_id,
-        fresh.id.to_string()
-    );
-    assert_eq!(
-        db::repos::approvals::find_by_id(&pool, old.id)
-            .await
-            .unwrap()
-            .unwrap()
-            .decision,
-        ApprovalDecision::Rejected
-    );
+    assert_eq!(current_binding(&pool, run.id).await.approval_id, fresh.id.to_string());
+    assert_eq!(approval_decision(&pool, old.id).await, ApprovalDecision::Rejected);
 }
 
 #[tokio::test]
 async fn resolution_rechecks_frozen_policy_in_the_decision_transaction() {
-    use db::repos::run_continuation_approvals as b;
-    let (pool, run, evidence) = successor().await;
-    let stage = stage(&pool, run.id).await;
-    let approval = approval(run.id);
-    b::create(&pool, &approval, stage, &evidence).await.unwrap();
+    let (pool, run, evidence, stage, approval) = seed_bound().await;
     sqlx::query("UPDATE runs SET catalog_snapshot_hash=? WHERE id=?")
         .bind("9".repeat(64))
         .bind(run.id.to_string())
         .execute(&pool)
         .await
         .unwrap();
-    let mut tx = db::writer::begin_repository_transaction(&pool, "approvals.resolve")
-        .await
-        .unwrap();
-    assert!(
-        b::validate_resolution_tx(&mut tx, approval.id, stage, &evidence)
-            .await
-            .is_err(),
-        "a fresh preflight must not authorize a changed frozen tuple at commit"
-    );
-    tx.rollback().await.unwrap();
+    assert_resolution_rejected(
+        &pool,
+        approval.id,
+        stage,
+        &evidence,
+        "a fresh preflight must not authorize a changed frozen tuple at commit",
+    )
+    .await;
 }
 
 #[tokio::test]
 async fn consumed_entry_without_started_execution_rejects_code_drift() {
     use db::repos::run_continuation_approvals as b;
-    let (pool, run, evidence) = successor().await;
-    let stage = stage(&pool, run.id).await;
-    let approval = approval(run.id);
-    b::create(&pool, &approval, stage, &evidence).await.unwrap();
-    db::repos::approvals::resolve(
-        &pool,
-        approval.id,
-        ApprovalDecision::Granted,
-        Utc::now(),
-        None,
-    )
-    .await
-    .unwrap();
+    let (pool, run, evidence, stage, approval) = seed_granted().await;
     b::consume(&pool, approval.id, stage, &evidence, "entry-1")
         .await
         .unwrap();
@@ -328,19 +327,7 @@ async fn consumed_entry_without_started_execution_rejects_code_drift() {
 #[tokio::test]
 async fn snapshot_admission_and_prompt_sent_cas_replay_keep_exact_identity() {
     use db::repos::run_continuation_approvals as b;
-    let (pool, run, evidence) = successor().await;
-    let gate = stage(&pool, run.id).await;
-    let approval = approval(run.id);
-    b::create(&pool, &approval, gate, &evidence).await.unwrap();
-    db::repos::approvals::resolve(
-        &pool,
-        approval.id,
-        ApprovalDecision::Granted,
-        Utc::now(),
-        None,
-    )
-    .await
-    .unwrap();
+    let (pool, run, evidence, gate, approval) = seed_granted().await;
     b::consume(&pool, approval.id, gate, &evidence, "entry")
         .await
         .unwrap();
@@ -432,10 +419,7 @@ async fn snapshot_admission_and_prompt_sent_cas_replay_keep_exact_identity() {
     )
     .await
     .unwrap();
-    let admitted = b::current(&pool, run.id, "implementation_gate")
-        .await
-        .unwrap()
-        .unwrap();
+    let admitted = current_binding(&pool, run.id).await;
     assert!(admitted.first_execution_started_at.is_none());
     assert!(b::record_prompt_sent(
         &pool,
@@ -467,10 +451,7 @@ async fn snapshot_admission_and_prompt_sent_cas_replay_keep_exact_identity() {
     )
     .await
     .unwrap();
-    let started = b::current(&pool, run.id, "implementation_gate")
-        .await
-        .unwrap()
-        .unwrap();
+    let started = current_binding(&pool, run.id).await;
     b::record_prompt_sent(
         &pool,
         approval.id,
@@ -483,11 +464,7 @@ async fn snapshot_admission_and_prompt_sent_cas_replay_keep_exact_identity() {
     .unwrap();
     assert_eq!(
         started.first_execution_started_at,
-        b::current(&pool, run.id, "implementation_gate")
-            .await
-            .unwrap()
-            .unwrap()
-            .first_execution_started_at
+        current_binding(&pool, run.id).await.first_execution_started_at
     );
     assert!(b::record_prompt_sent(
         &pool,
@@ -526,12 +503,7 @@ async fn snapshot_admission_and_prompt_sent_cas_replay_keep_exact_identity() {
 #[tokio::test]
 async fn binding_insert_failure_rolls_back_approval_and_supersession() {
     use db::repos::run_continuation_approvals as b;
-    let (pool, run, evidence) = successor().await;
-    let first_stage = stage(&pool, run.id).await;
-    let first = approval(run.id);
-    b::create(&pool, &first, first_stage, &evidence)
-        .await
-        .unwrap();
+    let (pool, run, evidence, _first_stage, first) = seed_bound().await;
     let next_stage = stage(&pool, run.id).await;
     let next = approval(run.id);
     sqlx::query("CREATE TRIGGER fail_binding_insert BEFORE INSERT ON run_continuation_approval_bindings BEGIN SELECT RAISE(ABORT,'injected binding write failure'); END")
@@ -543,23 +515,12 @@ async fn binding_insert_failure_rolls_back_approval_and_supersession() {
         .await
         .unwrap()
         .is_none());
-    assert_eq!(
-        b::current(&pool, run.id, "implementation_gate")
-            .await
-            .unwrap()
-            .unwrap()
-            .approval_id,
-        first.id.to_string()
-    );
+    assert_eq!(current_binding(&pool, run.id).await.approval_id, first.id.to_string());
 }
 
 #[tokio::test]
 async fn resolution_rejects_every_changed_evidence_dimension() {
-    use db::repos::run_continuation_approvals as b;
-    let (pool, run, evidence) = successor().await;
-    let stage = stage(&pool, run.id).await;
-    let approval = approval(run.id);
-    b::create(&pool, &approval, stage, &evidence).await.unwrap();
+    let (pool, _run, evidence, stage, approval) = seed_bound().await;
     for dimension in 0..9 {
         let mut changed = evidence.clone();
         let digest = ContentDigest::of(b"different evidence");
@@ -574,47 +535,30 @@ async fn resolution_rejects_every_changed_evidence_dimension() {
             7 => changed.capability_delta_sha256 = digest,
             _ => changed.unresolved_findings_sha256 = digest,
         }
-        let mut tx = db::writer::begin_repository_transaction(&pool, "approvals.resolve")
-            .await
-            .unwrap();
-        assert!(
-            b::validate_resolution_tx(&mut tx, approval.id, stage, &changed)
-                .await
-                .is_err(),
-            "dimension {dimension}"
-        );
-        tx.rollback().await.unwrap();
+        assert_resolution_rejected(
+            &pool,
+            approval.id,
+            stage,
+            &changed,
+            &format!("dimension {dimension}"),
+        )
+        .await;
     }
-    assert_eq!(
-        db::repos::approvals::find_by_id(&pool, approval.id)
-            .await
-            .unwrap()
-            .unwrap()
-            .decision,
-        ApprovalDecision::Requested
-    );
+    assert_eq!(approval_decision(&pool, approval.id).await, ApprovalDecision::Requested);
 }
 
 #[tokio::test]
 async fn newer_waiting_execution_invalidates_old_preflight_before_binding_creation() {
-    use db::repos::run_continuation_approvals as b;
-    let (pool, run, evidence) = successor().await;
-    let first_stage = stage(&pool, run.id).await;
-    let approval = approval(run.id);
-    b::create(&pool, &approval, first_stage, &evidence)
-        .await
-        .unwrap();
+    let (pool, run, evidence, first_stage, approval) = seed_bound().await;
     let _next_stage = stage(&pool, run.id).await;
-    let mut tx = db::writer::begin_repository_transaction(&pool, "approvals.resolve")
-        .await
-        .unwrap();
-    assert!(
-        b::validate_resolution_tx(&mut tx, approval.id, first_stage, &evidence)
-            .await
-            .is_err(),
-        "latest exact gate execution must be rechecked inside the decision transaction"
-    );
-    tx.rollback().await.unwrap();
+    assert_resolution_rejected(
+        &pool,
+        approval.id,
+        first_stage,
+        &evidence,
+        "latest exact gate execution must be rechecked inside the decision transaction",
+    )
+    .await;
 }
 
 #[tokio::test]
@@ -638,15 +582,7 @@ async fn newer_gate_prevents_old_binding_creation() {
 #[tokio::test]
 async fn newer_gate_prevents_old_entry_consumption() {
     use db::repos::run_continuation_approvals as b;
-    let (pool, run, evidence) = successor().await;
-    let first_stage = stage(&pool, run.id).await;
-    let old = approval(run.id);
-    b::create(&pool, &old, first_stage, &evidence)
-        .await
-        .unwrap();
-    db::repos::approvals::resolve(&pool, old.id, ApprovalDecision::Granted, Utc::now(), None)
-        .await
-        .unwrap();
+    let (pool, run, evidence, first_stage, old) = seed_granted().await;
     let _next_stage = stage(&pool, run.id).await;
     assert!(
         b::consume(&pool, old.id, first_stage, &evidence, "old-entry")
@@ -654,12 +590,7 @@ async fn newer_gate_prevents_old_entry_consumption() {
             .is_err(),
         "a newer gate must invalidate an older dispatch preflight"
     );
-    assert!(b::current(&pool, run.id, "implementation_gate")
-        .await
-        .unwrap()
-        .unwrap()
-        .consumed_transition_id
-        .is_none());
+    assert!(current_binding(&pool, run.id).await.consumed_transition_id.is_none());
 }
 
 #[tokio::test]
@@ -679,10 +610,7 @@ async fn concurrent_missing_request_repairs_publish_one_pending_generation() {
         .unwrap();
     assert_eq!(approvals.len(), 1);
     assert_eq!(approvals[0].decision, ApprovalDecision::Requested);
-    let binding = b::current(&pool, run.id, "implementation_gate")
-        .await
-        .unwrap()
-        .unwrap();
+    let binding = current_binding(&pool, run.id).await;
     assert_eq!(binding.generation, 1);
     assert_eq!(binding.approval_id, approvals[0].id.to_string());
 }
