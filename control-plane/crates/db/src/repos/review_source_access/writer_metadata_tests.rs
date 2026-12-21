@@ -135,6 +135,32 @@ enum Mode {
     UnbatchedQueued,
 }
 
+fn init_observer() -> Result<Arc<Work>> {
+    let work = Arc::new(Work::default());
+    tracing::subscriber::set_global_default(QueryCounter(work.clone()))
+        .map_err(|error| anyhow::anyhow!("isolated query observer unavailable: {error}"))?;
+    Ok(work)
+}
+
+async fn authorize_in_mode(
+    tx: &mut crate::writer::QueuedTransaction,
+    f: &Fixture,
+    mode: Mode,
+) -> Result<AuthorizationReceipt> {
+    match mode {
+        Mode::Direct => authorize_sources_conn(tx, &f.recipient, &f.sources).await,
+        Mode::Queued => authorize_sources_queued(tx, &f.recipient, &f.sources).await,
+        Mode::UnbatchedQueued => {
+            authorize_sources_read(
+                &mut Reader::queued_without_input_batch(tx),
+                &f.recipient,
+                &f.sources,
+            )
+            .await
+        }
+    }
+}
+
 async fn measured(
     f: &Fixture,
     work: &Arc<Work>,
@@ -149,18 +175,7 @@ async fn measured(
     work.input_batches.store(0, Ordering::SeqCst);
     work.batch_rows.store(0, Ordering::SeqCst);
     work.recording.store(true, Ordering::SeqCst);
-    let result = match mode {
-        Mode::Direct => authorize_sources_conn(&mut tx, &f.recipient, &f.sources).await,
-        Mode::Queued => authorize_sources_queued(&mut tx, &f.recipient, &f.sources).await,
-        Mode::UnbatchedQueued => {
-            authorize_sources_read(
-                &mut Reader::queued_without_input_batch(&mut tx),
-                &f.recipient,
-                &f.sources,
-            )
-            .await
-        }
-    };
+    let result = authorize_in_mode(&mut tx, f, mode).await;
     work.recording.store(false,Ordering::SeqCst);
     let queries=work.queries.load(Ordering::SeqCst);
     let reads=crate::pg_fixture::transaction_reads(&mut tx).await?-before;
@@ -184,9 +199,7 @@ async fn measured(
 #[tokio::test]
 #[ignore = "requires hash-verified original run-13; run exact in isolated process"]
 async fn queued_writer_reduces_actual_sql_work_on_pinned_graph() -> Result<()> {
-    let work = Arc::new(Work::default());
-    tracing::subscriber::set_global_default(QueryCounter(work.clone()))
-        .map_err(|error| anyhow::anyhow!("isolated query observer unavailable: {error}"))?;
+    let work = init_observer()?;
     let mut measurements = Vec::new();
     for order in [[Mode::Direct, Mode::Queued], [Mode::Queued, Mode::Direct]] {
         let fixture = Fixture::pinned().await?;
@@ -237,9 +250,7 @@ async fn queued_writer_reduces_actual_sql_work_on_pinned_graph() -> Result<()> {
 #[tokio::test]
 #[ignore = "requires hash-verified original run-13; run exact in isolated process"]
 async fn queued_writer_batch_reduces_actual_sql_work_on_pinned_graph() -> Result<()> {
-    let work = Arc::new(Work::default());
-    tracing::subscriber::set_global_default(QueryCounter(work.clone()))
-        .map_err(|error| anyhow::anyhow!("isolated query observer unavailable: {error}"))?;
+    let work = init_observer()?;
     let mut measurements = Vec::new();
     for order in [
         [Mode::UnbatchedQueued, Mode::Queued],

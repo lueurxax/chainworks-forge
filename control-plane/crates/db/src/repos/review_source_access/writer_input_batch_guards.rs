@@ -164,18 +164,7 @@ async fn queued_writer_batch_guards_keep_exact_scope_and_missing_fallback() -> R
     sqlx::query("INSERT INTO workflow_output_input_provenance(run_id,generation,name,kind,source_generation,source_sha256,basis_json) VALUES($1,2,$2,'missing_required',NULL,NULL,'{}')")
         .bind(f.recipient.run_id().to_string()).bind(&inputs[1]).execute(&mut **tx).await?;
     for mode in [Mode::Direct, Mode::Queued, Mode::UnbatchedQueued] {
-        let result = match mode {
-            Mode::Direct => authorize_sources_conn(&mut tx, &f.recipient, &f.sources).await,
-            Mode::Queued => authorize_sources_queued(&mut tx, &f.recipient, &f.sources).await,
-            Mode::UnbatchedQueued => {
-                authorize_sources_read(
-                    &mut Reader::queued_without_input_batch(&mut tx),
-                    &f.recipient,
-                    &f.sources,
-                )
-                .await
-            }
-        };
+        let result = authorize_in_mode(&mut tx, &f, mode).await;
         ensure!(matches!(
             result
                 .err()
@@ -217,9 +206,7 @@ async fn queued_writer_batch_guards_fall_back_for_large_basis_and_many_names() -
 #[tokio::test]
 #[ignore = "uses an isolated process for the actual SQLx completion observer"]
 async fn queued_writer_batch_guards_measure_lazy_scope_and_oversize_fallback() -> Result<()> {
-    let work = Arc::new(Work::default());
-    tracing::subscriber::set_global_default(QueryCounter(work.clone()))
-        .map_err(|error| anyhow::anyhow!("isolated query observer unavailable: {error}"))?;
+    let work = init_observer()?;
     let inputs = names();
     let f = historical(&inputs, &inputs).await?;
     receipt(&f, &inputs[0], "{}", false).await?;
