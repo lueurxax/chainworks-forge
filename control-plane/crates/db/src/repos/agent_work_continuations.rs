@@ -778,6 +778,57 @@ pub enum ContinuationClaimOutcome {
 /// races identified by P086-SEC-MED-001 (idempotency non-atomic) and P086-SEC-MED-002
 /// (active-row non-atomic). Saturation is computed in-transaction so concurrent admits
 /// don't race past the cap.
+async fn record_admission_outcome_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    admission: &ContinuationAdmission,
+    continuation_id: Option<&str>,
+    outcome: &str,
+) -> Result<()> {
+    record_p086_continuation_metric_event_tx(
+        tx,
+        Some(&admission.run_id),
+        Some(&admission.stage_execution_id),
+        Some(&admission.agent_execution_id),
+        continuation_id,
+        "continuation_admission_total",
+        serde_json::json!({
+            "mode": admission.mode,
+            "trigger_kind": admission.trigger_kind,
+            "outcome": outcome
+        }),
+        1,
+    )
+    .await
+}
+
+async fn insert_admission_command_journal_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    admission: &ContinuationAdmission,
+    payload_json: &str,
+    result_status: &str,
+    context: &'static str,
+) -> Result<()> {
+    sqlx::query(
+        "INSERT INTO command_journal
+         (id, command_type, payload_json, result_status, run_id, created_at,
+          caller_surface, caller_principal_id, caller_principal_class, caller_tool)
+         VALUES ($1, 'agents.continue_work', $2, $3, $4, $5, $6, $7, $8, $9)",
+    )
+    .bind(&admission.command_journal_id)
+    .bind(payload_json)
+    .bind(result_status)
+    .bind(&admission.run_id)
+    .bind(&admission.created_at)
+    .bind(&admission.caller_surface)
+    .bind(&admission.caller_principal_id)
+    .bind(&admission.caller_principal_class)
+    .bind(&admission.caller_tool)
+    .execute(&mut **tx)
+    .await
+    .context(context)?;
+    Ok(())
+}
+
 pub async fn admit_continuation_atomic(
     pool: &PgPool,
     admission: &ContinuationAdmission,
@@ -802,21 +853,7 @@ pub async fn admit_continuation_atomic(
     if let Some(ref row) = existing_row {
         let record = row_to_record(row);
         if record.request_fingerprint_sha256 == admission.request_fingerprint_sha256 {
-            record_p086_continuation_metric_event_tx(
-                &mut tx,
-                Some(&admission.run_id),
-                Some(&admission.stage_execution_id),
-                Some(&admission.agent_execution_id),
-                Some(&record.id),
-                "continuation_admission_total",
-                serde_json::json!({
-                    "mode": admission.mode,
-                    "trigger_kind": admission.trigger_kind,
-                    "outcome": "replay"
-                }),
-                1,
-            )
-            .await?;
+            record_admission_outcome_tx(&mut tx, admission, Some(&record.id), "replay").await?;
             tx.commit()
                 .await
                 .context("admit_atomic: commit replay metric")?;
@@ -832,21 +869,7 @@ pub async fn admit_continuation_atomic(
             .execute(&mut **tx)
             .await
             .context("admit_atomic: increment conflict_count")?;
-            record_p086_continuation_metric_event_tx(
-                &mut tx,
-                Some(&admission.run_id),
-                Some(&admission.stage_execution_id),
-                Some(&admission.agent_execution_id),
-                Some(&record.id),
-                "continuation_admission_total",
-                serde_json::json!({
-                    "mode": admission.mode,
-                    "trigger_kind": admission.trigger_kind,
-                    "outcome": "rejected_idempotency_conflict"
-                }),
-                1,
-            )
-            .await?;
+            record_admission_outcome_tx(&mut tx, admission, Some(&record.id), "rejected_idempotency_conflict").await?;
             tx.commit()
                 .await
                 .context("admit_atomic: commit conflict_count increment")?;
@@ -867,21 +890,7 @@ pub async fn admit_continuation_atomic(
 
     if let Some(ref row) = active_row {
         let record = row_to_record(row);
-        record_p086_continuation_metric_event_tx(
-            &mut tx,
-            Some(&admission.run_id),
-            Some(&admission.stage_execution_id),
-            Some(&admission.agent_execution_id),
-            Some(&record.id),
-            "continuation_admission_total",
-            serde_json::json!({
-                "mode": admission.mode,
-                "trigger_kind": admission.trigger_kind,
-                "outcome": "rejected_agent_already_running"
-            }),
-            1,
-        )
-        .await?;
+        record_admission_outcome_tx(&mut tx, admission, Some(&record.id), "rejected_agent_already_running").await?;
         tx.commit()
             .await
             .context("admit_atomic: commit already-running metric")?;
@@ -901,19 +910,8 @@ pub async fn admit_continuation_atomic(
         .await
         .context("admit_atomic: count lead_auto rows for agent")?;
         if lead_auto_agent_count >= 1 {
-            record_p086_continuation_metric_event_tx(
-                &mut tx,
-                Some(&admission.run_id),
-                Some(&admission.stage_execution_id),
-                Some(&admission.agent_execution_id),
-                None,
-                "continuation_admission_total",
-                serde_json::json!({
-                    "mode": admission.mode,
-                    "trigger_kind": admission.trigger_kind,
-                    "outcome": "rejected_lead_auto_agent_limit"
-                }),
-                1,
+            record_admission_outcome_tx(
+                &mut tx, admission, None, "rejected_lead_auto_agent_limit",
             )
             .await?;
             tx.commit()
@@ -935,19 +933,8 @@ pub async fn admit_continuation_atomic(
         .await
         .context("admit_atomic: count lead_auto rows for stage")?;
         if lead_auto_stage_count >= 2 {
-            record_p086_continuation_metric_event_tx(
-                &mut tx,
-                Some(&admission.run_id),
-                Some(&admission.stage_execution_id),
-                Some(&admission.agent_execution_id),
-                None,
-                "continuation_admission_total",
-                serde_json::json!({
-                    "mode": admission.mode,
-                    "trigger_kind": admission.trigger_kind,
-                    "outcome": "rejected_lead_auto_stage_limit"
-                }),
-                1,
+            record_admission_outcome_tx(
+                &mut tx, admission, None, "rejected_lead_auto_stage_limit",
             )
             .await?;
             tx.commit()
@@ -985,39 +972,15 @@ pub async fn admit_continuation_atomic(
         // P086: proposal requires an admission rejection audit row on saturation so the
         // command receipt is durable for forensics. Write to command_journal with
         // result_status='rejected' before returning, then commit.
-        sqlx::query(
-            "INSERT INTO command_journal
-             (id, command_type, payload_json, result_status, run_id, created_at,
-              caller_surface, caller_principal_id, caller_principal_class, caller_tool)
-             VALUES ($1, 'agents.continue_work', $2, 'rejected', $3, $4,
-                     $5, $6, $7, $8)",
-        )
-        .bind(&admission.command_journal_id)
-        .bind(payload_json)
-        .bind(&admission.run_id)
-        .bind(&admission.created_at)
-        .bind(&admission.caller_surface)
-        .bind(&admission.caller_principal_id)
-        .bind(&admission.caller_principal_class)
-        .bind(&admission.caller_tool)
-        .execute(&mut **tx)
-        .await
-        .context("admit_atomic: insert saturation rejection audit row")?;
-        record_p086_continuation_metric_event_tx(
+        insert_admission_command_journal_tx(
             &mut tx,
-            Some(&admission.run_id),
-            Some(&admission.stage_execution_id),
-            Some(&admission.agent_execution_id),
-            Some(&admission.continuation_id),
-            "continuation_admission_total",
-            serde_json::json!({
-                "mode": admission.mode,
-                "trigger_kind": admission.trigger_kind,
-                "outcome": "rejected_saturation_capacity_exceeded"
-            }),
-            1,
+            admission,
+            payload_json,
+            "rejected",
+            "admit_atomic: insert saturation rejection audit row",
         )
         .await?;
+        record_admission_outcome_tx(&mut tx, admission, Some(&admission.continuation_id), "rejected_saturation_capacity_exceeded").await?;
         tx.commit()
             .await
             .context("admit_atomic: commit saturation rejection")?;
@@ -1031,24 +994,14 @@ pub async fn admit_continuation_atomic(
     // result_status='completed': the MCP command reception and atomic admission are complete.
     // The continuation lifecycle is tracked in agent_work_continuations; command_journal
     // records command receipt and should not stay pending indefinitely with no background handler.
-    sqlx::query(
-        "INSERT INTO command_journal
-         (id, command_type, payload_json, result_status, run_id, created_at,
-          caller_surface, caller_principal_id, caller_principal_class, caller_tool)
-         VALUES ($1, 'agents.continue_work', $2, 'completed', $3, $4,
-                 $5, $6, $7, $8)",
+    insert_admission_command_journal_tx(
+        &mut tx,
+        admission,
+        payload_json,
+        "completed",
+        "admit_atomic: insert command_journal",
     )
-    .bind(&admission.command_journal_id)
-    .bind(payload_json)
-    .bind(&admission.run_id)
-    .bind(&admission.created_at)
-    .bind(&admission.caller_surface)
-    .bind(&admission.caller_principal_id)
-    .bind(&admission.caller_principal_class)
-    .bind(&admission.caller_tool)
-    .execute(&mut **tx)
-    .await
-    .context("admit_atomic: insert command_journal")?;
+    .await?;
 
     sqlx::query(
         "INSERT INTO agent_work_continuations
@@ -1087,21 +1040,7 @@ pub async fn admit_continuation_atomic(
     .await
     .context("admit_atomic: insert agent_work_continuations")?;
 
-    record_p086_continuation_metric_event_tx(
-        &mut tx,
-        Some(&admission.run_id),
-        Some(&admission.stage_execution_id),
-        Some(&admission.agent_execution_id),
-        Some(&admission.continuation_id),
-        "continuation_admission_total",
-        serde_json::json!({
-            "mode": admission.mode,
-            "trigger_kind": admission.trigger_kind,
-            "outcome": "accepted"
-        }),
-        1,
-    )
-    .await?;
+    record_admission_outcome_tx(&mut tx, admission, Some(&admission.continuation_id), "accepted").await?;
 
     tx.commit().await.context("admit_atomic: commit")?;
     Ok(AtomicAdmissionOutcome::Accepted)

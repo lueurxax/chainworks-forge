@@ -438,6 +438,33 @@ pub async fn list_metric_events_for_run(
     rows.iter().map(decode_metric_event_row).collect()
 }
 
+#[allow(clippy::too_many_arguments)]
+async fn emit_metric_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    run_id: Option<String>,
+    conflict_id: Option<String>,
+    metric_name: &str,
+    labels_json: serde_json::Value,
+    value: f64,
+    unit: &str,
+    occurred_at: DateTime<Utc>,
+) -> Result<()> {
+    insert_metric_event_tx(
+        tx,
+        &WorkflowConflictMetricEvent {
+            event_id: Uuid::new_v4().to_string(),
+            run_id,
+            conflict_id,
+            metric_name: metric_name.to_string(),
+            labels_json,
+            value,
+            unit: unit.to_string(),
+            occurred_at,
+        },
+    )
+    .await
+}
+
 pub async fn record_recovery_action_chosen_tx(
     tx: &mut Transaction<'_, Postgres>,
     conflict: &WorkflowConflictRecord,
@@ -446,23 +473,20 @@ pub async fn record_recovery_action_chosen_tx(
     result: &str,
     occurred_at: DateTime<Utc>,
 ) -> Result<()> {
-    insert_metric_event_tx(
+    emit_metric_tx(
         tx,
-        &WorkflowConflictMetricEvent {
-            event_id: Uuid::new_v4().to_string(),
-            run_id: Some(conflict.run_id.clone()),
-            conflict_id: Some(conflict.conflict_id.clone()),
-            metric_name: "recovery_action_chosen_total".to_string(),
-            labels_json: serde_json::json!({
-                "conflict_reason": conflict.reason.to_string(),
-                "action_class": action_class,
-                "source_surface": source_surface,
-                "result": result,
-            }),
-            value: 1.0,
-            unit: "count".to_string(),
-            occurred_at,
-        },
+        Some(conflict.run_id.clone()),
+        Some(conflict.conflict_id.clone()),
+        "recovery_action_chosen_total",
+        serde_json::json!({
+            "conflict_reason": conflict.reason.to_string(),
+            "action_class": action_class,
+            "source_surface": source_surface,
+            "result": result,
+        }),
+        1.0,
+        "count",
+        occurred_at,
     )
     .await
 }
@@ -523,23 +547,20 @@ pub async fn record_lead_mediation_attempt_tx(
     attempt_number: i64,
     occurred_at: DateTime<Utc>,
 ) -> Result<()> {
-    insert_metric_event_tx(
+    emit_metric_tx(
         tx,
-        &WorkflowConflictMetricEvent {
-            event_id: Uuid::new_v4().to_string(),
-            run_id: Some(run_id.to_string()),
-            conflict_id: conflict_id.map(|s| s.to_string()),
-            metric_name: "lead_mediation_attempt_total".to_string(),
-            labels_json: serde_json::json!({
-                "result": result,
-                "lead_agent_id": lead_agent_id,
-                "mediation_record_id": mediation_record_id,
-                "attempt_number": attempt_number,
-            }),
-            value: 1.0,
-            unit: "count".to_string(),
-            occurred_at,
-        },
+        Some(run_id.to_string()),
+        conflict_id.map(|s| s.to_string()),
+        "lead_mediation_attempt_total",
+        serde_json::json!({
+            "result": result,
+            "lead_agent_id": lead_agent_id,
+            "mediation_record_id": mediation_record_id,
+            "attempt_number": attempt_number,
+        }),
+        1.0,
+        "count",
+        occurred_at,
     )
     .await
 }
@@ -562,22 +583,19 @@ pub async fn record_external_catalog_warning_tx(
     source_surface: &str,
     occurred_at: DateTime<Utc>,
 ) -> Result<()> {
-    insert_metric_event_tx(
+    emit_metric_tx(
         tx,
-        &WorkflowConflictMetricEvent {
-            event_id: Uuid::new_v4().to_string(),
-            run_id: Some(run_id.to_string()),
-            conflict_id: None,
-            metric_name: "external_catalog_warning_total".to_string(),
-            labels_json: serde_json::json!({
-                "warning_kind": warning_kind,
-                "decision": decision,
-                "source_surface": source_surface,
-            }),
-            value: 1.0,
-            unit: "count".to_string(),
-            occurred_at,
-        },
+        Some(run_id.to_string()),
+        None,
+        "external_catalog_warning_total",
+        serde_json::json!({
+            "warning_kind": warning_kind,
+            "decision": decision,
+            "source_surface": source_surface,
+        }),
+        1.0,
+        "count",
+        occurred_at,
     )
     .await
 }
@@ -597,24 +615,21 @@ pub async fn record_phase_c_validation_failure_tx(
     catalog_path: Option<&str>,
     occurred_at: DateTime<Utc>,
 ) -> Result<()> {
-    insert_metric_event_tx(
+    emit_metric_tx(
         tx,
-        &WorkflowConflictMetricEvent {
-            event_id: Uuid::new_v4().to_string(),
-            run_id: None,
-            conflict_id: None,
-            metric_name: "phase_c_validation_outcome_total".to_string(),
-            labels_json: serde_json::json!({
-                "outcome": "fail",
-                "source": "compile",
-                "failure_kind": failure_kind,
-                "workflow_path": workflow_path,
-                "catalog_path": catalog_path,
-            }),
-            value: 1.0,
-            unit: "count".to_string(),
-            occurred_at,
-        },
+        None,
+        None,
+        "phase_c_validation_outcome_total",
+        serde_json::json!({
+            "outcome": "fail",
+            "source": "compile",
+            "failure_kind": failure_kind,
+            "workflow_path": workflow_path,
+            "catalog_path": catalog_path,
+        }),
+        1.0,
+        "count",
+        occurred_at,
     )
     .await
 }
@@ -654,21 +669,18 @@ pub async fn record_duplicate_mediation_session_tx(
     detection_source: &str,
     occurred_at: DateTime<Utc>,
 ) -> Result<()> {
-    insert_metric_event_tx(
+    emit_metric_tx(
         tx,
-        &WorkflowConflictMetricEvent {
-            event_id: Uuid::new_v4().to_string(),
-            run_id: Some(run_id.to_string()),
-            conflict_id: Some(conflict_id.to_string()),
-            metric_name: "duplicate_mediation_session_total".to_string(),
-            labels_json: serde_json::json!({
-                "mediation_record_id": mediation_record_id,
-                "detection_source": detection_source,
-            }),
-            value: 1.0,
-            unit: "count".to_string(),
-            occurred_at,
-        },
+        Some(run_id.to_string()),
+        Some(conflict_id.to_string()),
+        "duplicate_mediation_session_total",
+        serde_json::json!({
+            "mediation_record_id": mediation_record_id,
+            "detection_source": detection_source,
+        }),
+        1.0,
+        "count",
+        occurred_at,
     )
     .await
 }
@@ -693,22 +705,19 @@ pub async fn record_report_readback_completeness_tx(
     } else {
         present_fields.len() as f64 / expected_fields.len() as f64
     };
-    insert_metric_event_tx(
+    emit_metric_tx(
         tx,
-        &WorkflowConflictMetricEvent {
-            event_id: Uuid::new_v4().to_string(),
-            run_id: Some(run_id.to_string()),
-            conflict_id: conflict_id.map(|s| s.to_string()),
-            metric_name: "report_readback_completeness".to_string(),
-            labels_json: serde_json::json!({
-                "surface": surface,
-                "expected_fields": expected_fields,
-                "present_fields": present_fields,
-            }),
-            value: ratio,
-            unit: "ratio".to_string(),
-            occurred_at,
-        },
+        Some(run_id.to_string()),
+        conflict_id.map(|s| s.to_string()),
+        "report_readback_completeness",
+        serde_json::json!({
+            "surface": surface,
+            "expected_fields": expected_fields,
+            "present_fields": present_fields,
+        }),
+        ratio,
+        "ratio",
+        occurred_at,
     )
     .await
 }
@@ -768,21 +777,18 @@ pub async fn record_mediation_late_output_ignored_tx(
     reason: &str,
     occurred_at: DateTime<Utc>,
 ) -> Result<()> {
-    insert_metric_event_tx(
+    emit_metric_tx(
         tx,
-        &WorkflowConflictMetricEvent {
-            event_id: Uuid::new_v4().to_string(),
-            run_id: Some(run_id.to_string()),
-            conflict_id: conflict_id.map(|s| s.to_string()),
-            metric_name: "mediation_late_output_ignored_total".to_string(),
-            labels_json: serde_json::json!({
-                "mediation_record_id": mediation_record_id,
-                "reason": reason,
-            }),
-            value: 1.0,
-            unit: "count".to_string(),
-            occurred_at,
-        },
+        Some(run_id.to_string()),
+        conflict_id.map(|s| s.to_string()),
+        "mediation_late_output_ignored_total",
+        serde_json::json!({
+            "mediation_record_id": mediation_record_id,
+            "reason": reason,
+        }),
+        1.0,
+        "count",
+        occurred_at,
     )
     .await
 }
@@ -797,21 +803,18 @@ pub async fn record_advisory_rejection_tx(
     graph_membership_result: &str,
     occurred_at: DateTime<Utc>,
 ) -> Result<()> {
-    insert_metric_event_tx(
+    emit_metric_tx(
         tx,
-        &WorkflowConflictMetricEvent {
-            event_id: Uuid::new_v4().to_string(),
-            run_id: Some(run_id.to_string()),
-            conflict_id: None,
-            metric_name: "advisory_rejection_total".to_string(),
-            labels_json: serde_json::json!({
-                "current_state_id": current_state_id,
-                "graph_membership_result": graph_membership_result,
-            }),
-            value: 1.0,
-            unit: "count".to_string(),
-            occurred_at,
-        },
+        Some(run_id.to_string()),
+        None,
+        "advisory_rejection_total",
+        serde_json::json!({
+            "current_state_id": current_state_id,
+            "graph_membership_result": graph_membership_result,
+        }),
+        1.0,
+        "count",
+        occurred_at,
     )
     .await
 }
@@ -825,21 +828,18 @@ pub async fn record_invalid_next_stage_hint_non_blocking_tx(
     advisory_next_action: Option<&str>,
     occurred_at: DateTime<Utc>,
 ) -> Result<()> {
-    insert_metric_event_tx(
+    emit_metric_tx(
         tx,
-        &WorkflowConflictMetricEvent {
-            event_id: Uuid::new_v4().to_string(),
-            run_id: Some(run_id.to_string()),
-            conflict_id: None,
-            metric_name: "invalid_next_stage_hint_non_blocking_total".to_string(),
-            labels_json: serde_json::json!({
-                "current_state_id": current_state_id,
-                "advisory_next_action": advisory_next_action,
-            }),
-            value: 1.0,
-            unit: "count".to_string(),
-            occurred_at,
-        },
+        Some(run_id.to_string()),
+        None,
+        "invalid_next_stage_hint_non_blocking_total",
+        serde_json::json!({
+            "current_state_id": current_state_id,
+            "advisory_next_action": advisory_next_action,
+        }),
+        1.0,
+        "count",
+        occurred_at,
     )
     .await
 }
@@ -852,21 +852,18 @@ pub async fn record_workflow_conflict_current_tx(
     record: &WorkflowConflictRecord,
     occurred_at: DateTime<Utc>,
 ) -> Result<()> {
-    insert_metric_event_tx(
+    emit_metric_tx(
         tx,
-        &WorkflowConflictMetricEvent {
-            event_id: Uuid::new_v4().to_string(),
-            run_id: Some(record.run_id.clone()),
-            conflict_id: Some(record.conflict_id.clone()),
-            metric_name: "workflow_conflict_current_total".to_string(),
-            labels_json: serde_json::json!({
-                "reason": record.reason.to_string(),
-                "status": record.status.to_string(),
-            }),
-            value: 1.0,
-            unit: "count".to_string(),
-            occurred_at,
-        },
+        Some(record.run_id.clone()),
+        Some(record.conflict_id.clone()),
+        "workflow_conflict_current_total",
+        serde_json::json!({
+            "reason": record.reason.to_string(),
+            "status": record.status.to_string(),
+        }),
+        1.0,
+        "count",
+        occurred_at,
     )
     .await
 }
@@ -880,20 +877,17 @@ pub async fn record_terminal_unverifiable_tx(
     terminal_failure_reason: Option<&str>,
     occurred_at: DateTime<Utc>,
 ) -> Result<()> {
-    insert_metric_event_tx(
+    emit_metric_tx(
         tx,
-        &WorkflowConflictMetricEvent {
-            event_id: Uuid::new_v4().to_string(),
-            run_id: Some(run_id.to_string()),
-            conflict_id: Some(conflict_id.to_string()),
-            metric_name: "terminal_unverifiable_total".to_string(),
-            labels_json: serde_json::json!({
-                "terminal_failure_reason": terminal_failure_reason,
-            }),
-            value: 1.0,
-            unit: "count".to_string(),
-            occurred_at,
-        },
+        Some(run_id.to_string()),
+        Some(conflict_id.to_string()),
+        "terminal_unverifiable_total",
+        serde_json::json!({
+            "terminal_failure_reason": terminal_failure_reason,
+        }),
+        1.0,
+        "count",
+        occurred_at,
     )
     .await
 }
@@ -908,22 +902,19 @@ pub async fn record_mediation_retry_budget_exhausted_tx(
     conflict_reason: &str,
     occurred_at: DateTime<Utc>,
 ) -> Result<()> {
-    insert_metric_event_tx(
+    emit_metric_tx(
         tx,
-        &WorkflowConflictMetricEvent {
-            event_id: Uuid::new_v4().to_string(),
-            run_id: Some(run_id.to_string()),
-            conflict_id: None,
-            metric_name: "mediation_retry_budget_exhausted_total".to_string(),
-            labels_json: serde_json::json!({
-                "mediation_record_id": mediation_record_id,
-                "provider_profile_id": provider_profile_id,
-                "conflict_reason": conflict_reason,
-            }),
-            value: 1.0,
-            unit: "count".to_string(),
-            occurred_at,
-        },
+        Some(run_id.to_string()),
+        None,
+        "mediation_retry_budget_exhausted_total",
+        serde_json::json!({
+            "mediation_record_id": mediation_record_id,
+            "provider_profile_id": provider_profile_id,
+            "conflict_reason": conflict_reason,
+        }),
+        1.0,
+        "count",
+        occurred_at,
     )
     .await
 }
@@ -1300,40 +1291,34 @@ async fn record_terminal_metric_events_tx(
     let elapsed_seconds =
         (occurred_at - record.created_at).num_milliseconds().max(0) as f64 / 1000.0;
 
-    insert_metric_event_tx(
+    emit_metric_tx(
         tx,
-        &WorkflowConflictMetricEvent {
-            event_id: Uuid::new_v4().to_string(),
-            run_id: Some(record.run_id.clone()),
-            conflict_id: Some(record.conflict_id.clone()),
-            metric_name: "workflow_conflict_time_to_resolution_seconds".to_string(),
-            labels_json: serde_json::json!({
-                "conflict_reason": record.reason.to_string(),
-                "resolution_mode": resolution_mode,
-            }),
-            value: elapsed_seconds,
-            unit: "seconds".to_string(),
-            occurred_at,
-        },
+        Some(record.run_id.clone()),
+        Some(record.conflict_id.clone()),
+        "workflow_conflict_time_to_resolution_seconds",
+        serde_json::json!({
+            "conflict_reason": record.reason.to_string(),
+            "resolution_mode": resolution_mode,
+        }),
+        elapsed_seconds,
+        "seconds",
+        occurred_at,
     )
     .await?;
 
-    insert_metric_event_tx(
+    emit_metric_tx(
         tx,
-        &WorkflowConflictMetricEvent {
-            event_id: Uuid::new_v4().to_string(),
-            run_id: Some(record.run_id.clone()),
-            conflict_id: Some(record.conflict_id.clone()),
-            metric_name: "conflict_reason_to_action_outcome_total".to_string(),
-            labels_json: serde_json::json!({
-                "conflict_reason": record.reason.to_string(),
-                "action_class": action_class,
-                "terminal_status": record.status.to_string(),
-            }),
-            value: 1.0,
-            unit: "count".to_string(),
-            occurred_at,
-        },
+        Some(record.run_id.clone()),
+        Some(record.conflict_id.clone()),
+        "conflict_reason_to_action_outcome_total",
+        serde_json::json!({
+            "conflict_reason": record.reason.to_string(),
+            "action_class": action_class,
+            "terminal_status": record.status.to_string(),
+        }),
+        1.0,
+        "count",
+        occurred_at,
     )
     .await
 }

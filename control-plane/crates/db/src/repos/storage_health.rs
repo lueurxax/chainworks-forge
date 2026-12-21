@@ -1471,6 +1471,15 @@ pub async fn evidence_spool_summary_for_run(
     }))
 }
 
+fn write_pressure_units() -> Value {
+    json!({
+        "queueDepth": "count",
+        "oldestQueuedMs": "milliseconds",
+        "dbWriterWaitP95Ms": "milliseconds",
+        "walSizeBytes": "bytes"
+    })
+}
+
 fn write_pressure_snapshot_json(snapshot: &StorageWritePressureSnapshot) -> Value {
     let age_ms = (Utc::now() - snapshot.created_at).num_milliseconds().max(0);
     let freshness = if age_ms <= PRESSURE_STALE_AFTER_MS {
@@ -1493,12 +1502,7 @@ fn write_pressure_snapshot_json(snapshot: &StorageWritePressureSnapshot) -> Valu
             "ageMs": age_ms,
             "staleAfterMs": PRESSURE_STALE_AFTER_MS
         },
-        "units": {
-            "queueDepth": "count",
-            "oldestQueuedMs": "milliseconds",
-            "dbWriterWaitP95Ms": "milliseconds",
-            "walSizeBytes": "bytes"
-        }
+        "units": write_pressure_units()
     })
 }
 
@@ -1581,12 +1585,7 @@ fn live_write_pressure_json(updated_at: DateTime<Utc>, snapshot: &DbWriterHealth
             "ageMs": 0,
             "staleAfterMs": PRESSURE_STALE_AFTER_MS
         },
-        "units": {
-            "queueDepth": "count",
-            "oldestQueuedMs": "milliseconds",
-            "dbWriterWaitP95Ms": "milliseconds",
-            "walSizeBytes": "bytes"
-        }
+        "units": write_pressure_units()
     })
 }
 
@@ -1656,12 +1655,7 @@ fn missing_write_pressure_json() -> Value {
             "ageMs": null,
             "staleAfterMs": PRESSURE_STALE_AFTER_MS
         },
-        "units": {
-            "queueDepth": "count",
-            "oldestQueuedMs": "milliseconds",
-            "dbWriterWaitP95Ms": "milliseconds",
-            "walSizeBytes": "bytes"
-        }
+        "units": write_pressure_units()
     })
 }
 
