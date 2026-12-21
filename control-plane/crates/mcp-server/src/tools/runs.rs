@@ -49,18 +49,25 @@ fn p083_lifecycle_denial(
     p083_lifecycle_denial_value(code, message, next_action)
 }
 
-fn p058_resume_output_schema(schema_version: &str) -> serde_json::Value {
+fn draft_object_schema(required: &[&str], properties: serde_json::Value) -> serde_json::Value {
     serde_json::json!({
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "type": "object",
         "additionalProperties": false,
-        "required": [
+        "required": required,
+        "properties": properties
+    })
+}
+
+fn p058_resume_output_schema(schema_version: &str) -> serde_json::Value {
+    draft_object_schema(
+        &[
             "schema_version", "status", "run_id", "escalation_ledger_id",
             "deadline_window_id", "retry_stage_execution_id", "work_item_id",
             "tier_id", "backend_profile_id", "provider", "starts_at",
             "expires_at", "journal_id"
         ],
-        "properties": {
+        serde_json::json!({
             "schema_version": { "const": schema_version },
             "status": { "type": "string", "enum": ["accepted", "replayed"] },
             "run_id": { "type": "string" },
@@ -74,8 +81,8 @@ fn p058_resume_output_schema(schema_version: &str) -> serde_json::Value {
             "starts_at": { "type": "string", "format": "date-time" },
             "expires_at": { "type": "string", "format": "date-time" },
             "journal_id": { "type": "string" }
-        }
-    })
+        }),
+    )
 }
 
 pub fn tool_specs() -> Vec<McpTool> {
@@ -96,13 +103,7 @@ pub fn tool_specs() -> Vec<McpTool> {
         tool_spec_with_output(
             name,
             desc,
-            serde_json::json!({
-                "$schema": "https://json-schema.org/draft/2020-12/schema",
-                "type": "object",
-                "required": required,
-                "additionalProperties": false,
-                "properties": properties
-            }),
+            draft_object_schema(required, serde_json::Value::Object(properties)),
             p083_lifecycle_output_schema(),
         )
     };
@@ -148,29 +149,23 @@ pub fn tool_specs() -> Vec<McpTool> {
         tool_spec_with_output(
             "runs.resume_escalation_deadline",
             "P058: Operator-only recovery for a paused escalation whose exact pause reason is escalation_deadline_elapsed. Opens a new linked deadline window for the frozen current backend-profile tier and queues that tier without rewriting prior ledger, policy, or attempt history.",
-            serde_json::json!({
-                "$schema": "https://json-schema.org/draft/2020-12/schema",
-                "type": "object",
-                "additionalProperties": false,
-                "required": ["run_id", "escalation_ledger_id", "reason", "idempotency_key"],
-                "properties": {
+            draft_object_schema(
+                &["run_id", "escalation_ledger_id", "reason", "idempotency_key"],
+                serde_json::json!({
                     "run_id": s(),
                     "escalation_ledger_id": s_range(1, 256),
                     "reason": s_range(1, 1024),
                     "idempotency_key": uuidv7_prop("UUIDv7 replay key for this exact recovery request")
-                }
-            }),
+                }),
+            ),
             p058_resume_output_schema("p058_deadline_resume_v1"),
         ),
         tool_spec_with_output(
             "runs.resume_escalation_chain",
             "P058: Operator-only one-shot recovery for a frozen escalation ledger in terminal human_pause with pause reason escalation_chain_exhausted. Atomically opens a linked bounded window, creates retry authority, queues an explicit frozen backend-profile tier, and preserves prior attempt history.",
-            serde_json::json!({
-                "$schema": "https://json-schema.org/draft/2020-12/schema",
-                "type": "object",
-                "additionalProperties": false,
-                "required": ["run_id", "escalation_ledger_id", "target_tier_id", "reason", "idempotency_key"],
-                "properties": {
+            draft_object_schema(
+                &["run_id", "escalation_ledger_id", "target_tier_id", "reason", "idempotency_key"],
+                serde_json::json!({
                     "run_id": s(),
                     "escalation_ledger_id": s_range(1, 256),
                     "target_tier_id": {
@@ -183,8 +178,8 @@ pub fn tool_specs() -> Vec<McpTool> {
                         "description": "Optional audited one-shot instruction for the recovery-created invocation"
                     },
                     "idempotency_key": uuidv7_prop("UUIDv7 replay key for this exact one-shot recovery")
-                }
-            }),
+                }),
+            ),
             p058_resume_output_schema("p058_chain_resume_v1"),
         ),
         tool_spec(
@@ -267,12 +262,9 @@ pub fn tool_specs() -> Vec<McpTool> {
                 agent catalog snapshot. The command is guarded by current catalog hash, \
                 workflow hash stability, escalation-policy-only drift validation, command \
                 journal idempotency, and audit logging.",
-            serde_json::json!({
-                "$schema": "https://json-schema.org/draft/2020-12/schema",
-                "type": "object",
-                "additionalProperties": false,
-                "required": ["run_id", "expected_catalog_snapshot_hash", "reason", "request_id"],
-                "properties": {
+            draft_object_schema(
+                &["run_id", "expected_catalog_snapshot_hash", "reason", "request_id"],
+                serde_json::json!({
                     "run_id": s(),
                     "expected_catalog_snapshot_hash": {
                         "type": "string", "minLength": 1, "maxLength": 256,
@@ -283,17 +275,14 @@ pub fn tool_specs() -> Vec<McpTool> {
                         "description": "Operator audit reason for the emergency retrofit"
                     },
                     "request_id": p083_caller_request_id_prop()
-                }
-            }),
-            serde_json::json!({
-                "$schema": "https://json-schema.org/draft/2020-12/schema",
-                "type": "object",
-                "additionalProperties": false,
-                "required": [
+                }),
+            ),
+            draft_object_schema(
+                &[
                     "retrofitted", "run_id", "previous_catalog_snapshot_hash",
                     "new_catalog_snapshot_hash", "applied_policy_ids", "journal_id", "request_id"
                 ],
-                "properties": {
+                serde_json::json!({
                     "retrofitted": { "type": "boolean" },
                     "run_id": s(),
                     "previous_catalog_snapshot_hash": s(),
@@ -304,8 +293,8 @@ pub fn tool_specs() -> Vec<McpTool> {
                     "denied": { "type": "boolean" },
                     "denial_code": s(),
                     "message": s()
-                }
-            }),
+                }),
+            ),
         ),
         tool_spec(
             "runs.settle_proposal_gate",
@@ -1203,6 +1192,10 @@ fn parse_main_sync_recovery_decision(value: &str) -> Result<MainSyncRecoveryDeci
     }
 }
 
+fn parse_run_id_field(value: &serde_json::Value) -> Option<RunId> {
+    value.get("id").and_then(|id| id.as_str()).and_then(|id| id.parse::<RunId>().ok())
+}
+
 async fn attach_implementation_self_assessment_summary(
     pool: &PgPool,
     mut value: serde_json::Value,
@@ -1210,10 +1203,7 @@ async fn attach_implementation_self_assessment_summary(
     principal: &auth::Principal,
     list: Option<(&list::Metadata, &tokio::sync::OnceCell<serde_json::Value>)>,
 ) -> Result<serde_json::Value> {
-    let run_id = value
-        .get("id")
-        .and_then(|id| id.as_str())
-        .and_then(|id| id.parse::<RunId>().ok());
+    let run_id = parse_run_id_field(&value);
     let summary = match run_id {
         Some(run_id) if list.is_none_or(|(row, _)| row.assessment) => {
             artifact_contracts::find_active_implementation_self_assessment_summary(pool, run_id)
@@ -1591,10 +1581,7 @@ async fn attach_closeout_readiness_summary(
     pool: &PgPool,
     mut value: serde_json::Value,
 ) -> Result<serde_json::Value> {
-    let run_id = value
-        .get("id")
-        .and_then(|id| id.as_str())
-        .and_then(|id| id.parse::<RunId>().ok());
+    let run_id = parse_run_id_field(&value);
 
     let summary_value = match run_id {
         Some(run_id) => {
@@ -2110,10 +2097,7 @@ async fn attach_escalation_readback(
     principal: &auth::Principal,
 ) -> Result<serde_json::Value> {
     let is_operator = matches!(principal.class, auth::PrincipalClass::Operator);
-    let run_id = value
-        .get("id")
-        .and_then(|id| id.as_str())
-        .and_then(|id| id.parse::<RunId>().ok());
+    let run_id = parse_run_id_field(&value);
 
     let readback = match (run_id, is_operator) {
         (Some(run_id), true) => build_escalation_readback_json(pool, run_id).await?,

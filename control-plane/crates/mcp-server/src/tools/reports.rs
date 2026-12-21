@@ -612,6 +612,15 @@ async fn lead_mediation_readback_json(
 /// `operator_rationale` and other non-sanitized fields are deliberately
 /// omitted; artifacts are referenced by file path only, never inlined,
 /// so the readback stays sanitized.
+fn parse_runtime_receipt_json(receipt_json: &str) -> serde_json::Value {
+    serde_json::from_str::<serde_json::Value>(receipt_json).unwrap_or_else(|error| {
+        serde_json::json!({
+            "parse_error": error.to_string(),
+            "raw_receipt_available": true,
+        })
+    })
+}
+
 async fn mediation_execution_attempts_json(
     pool: &PgPool,
     mediation_id: &str,
@@ -656,16 +665,7 @@ async fn mediation_execution_attempts_json(
             .unwrap_or(serde_json::Value::Null);
         let runtime_receipt_summary = runtime_receipt
             .as_ref()
-            .map(|receipt| {
-                serde_json::from_str::<serde_json::Value>(&receipt.receipt_json).unwrap_or_else(
-                    |error| {
-                        serde_json::json!({
-                            "parse_error": error.to_string(),
-                            "raw_receipt_available": true,
-                        })
-                    },
-                )
-            })
+            .map(|receipt| parse_runtime_receipt_json(&receipt.receipt_json))
             .unwrap_or(serde_json::Value::Null);
 
         // Watchdog summary derived from the supervision classification + provider exit
@@ -1134,16 +1134,7 @@ async fn runtime_facts_json(
             _ => None,
         };
     let runtime_receipt = runtime_receipt
-        .map(|receipt| {
-            serde_json::from_str::<serde_json::Value>(&receipt.receipt_json).unwrap_or_else(
-                |error| {
-                    serde_json::json!({
-                        "parse_error": error.to_string(),
-                        "raw_receipt_available": true,
-                    })
-                },
-            )
-        })
+        .map(|receipt| parse_runtime_receipt_json(&receipt.receipt_json))
         .map(|parsed| {
             if include_operator_debug {
                 parsed
