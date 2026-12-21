@@ -24,6 +24,81 @@ use db::writer::{make_work, DbWriter, HIGH_PRIORITY_LANES, LANE_DRAIN_ORDER};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+async fn open_pool() -> sqlx::PgPool {
+    crate::pg_fixture::open("").await.unwrap()
+}
+
+async fn open_registered_writer() -> (sqlx::PgPool, Arc<DbWriter>) {
+    let pool = open_pool().await;
+    let writer = register_test_shared_writer(&pool, Arc::new(DbWriter::new(pool.clone()))).await;
+    (pool, writer)
+}
+
+async fn sweep_orphans(
+    pool: &sqlx::PgPool,
+    dir: &tempfile::TempDir,
+    run_id: Option<&str>,
+    max_files: u64,
+    max_bytes: u64,
+    dry_run: bool,
+) -> db::evidence_spool::OrphanSweepReport {
+    sweep_evidence_orphans(pool, dir.path(), run_id, max_files, max_bytes, dry_run)
+        .await
+        .expect("orphan sweep must succeed")
+}
+
+async fn write_spool(
+    dir: &tempfile::TempDir,
+    run_id: &str,
+    path: &str,
+    content: &[u8],
+) -> db::evidence_spool::SpoolFileOutput {
+    write_spool_file(dir.path(), run_id, path, content)
+        .await
+        .expect("write_spool_file must succeed")
+}
+
+async fn find_spool(pool: &sqlx::PgPool, run_id: &str, path: &str) -> Option<EvidenceSpoolRef> {
+    find_by_run_and_path(pool, run_id, path).await.unwrap()
+}
+
+fn rollup_snapshot(
+    id: &str,
+    window_start: chrono::DateTime<chrono::Utc>,
+    window_end: chrono::DateTime<chrono::Utc>,
+    dropped: u64,
+    coalesced: u64,
+    starvation: u64,
+    queued: u64,
+    p95_ms: u64,
+    lane_depth: u64,
+    oldest_age_ms: u64,
+    created_at: chrono::DateTime<chrono::Utc>,
+) -> storage_health::StorageWritePressureSnapshot {
+    storage_health::StorageWritePressureSnapshot {
+        id: id.into(),
+        window_start,
+        window_end,
+        payload_json: serde_json::json!({
+            "source": "dbwriter_telemetry_rollup",
+            "rollup": {
+                "telemetryDroppedTotal": dropped,
+                "coalescedMergedTotal": coalesced,
+                "starvationTotal": starvation,
+                "totalQueued": queued,
+                "transactionDurationP95Ms": p95_ms,
+                "lanes": [{
+                    "lane": "telemetry_rollup",
+                    "queuedDepth": lane_depth,
+                    "capacity": 1024,
+                    "oldestQueuedAgeMs": oldest_age_ms
+                }]
+            }
+        }),
+        created_at,
+    }
+}
+
 async fn register_test_shared_writer(
     pool: &sqlx::PgPool,
     writer: Arc<DbWriter>,
@@ -112,7 +187,7 @@ fn class_d_op(name: &'static str) -> WriteOperation {
 
 #[tokio::test]
 async fn dbwriter_class_a_processed_before_class_d_when_both_queued() {
-    let pool = crate::pg_fixture::open("").await.unwrap();
+    let pool = open_pool().await;
     let writer = Arc::new(DbWriter::new(pool));
 
     let gate = Arc::new(tokio::sync::Semaphore::new(0));
@@ -196,7 +271,7 @@ async fn dbwriter_class_a_processed_before_class_d_when_both_queued() {
 
 #[tokio::test]
 async fn class_d_telemetry_drop_counter_is_observable_via_storage_health() {
-    let pool = crate::pg_fixture::open("").await.unwrap();
+    let pool = open_pool().await;
     let writer = Arc::new(DbWriter::new(pool.clone()));
     let gate = Arc::new(tokio::sync::Semaphore::new(0));
 
@@ -276,9 +351,7 @@ async fn class_d_telemetry_drop_counter_is_observable_via_storage_health() {
 
 #[tokio::test]
 async fn class_d_rollup_producer_persists_bounded_snapshot_and_purges_retention() {
-    let pool = crate::pg_fixture::open("").await.unwrap();
-    let writer = Arc::new(DbWriter::new(pool.clone()));
-    register_test_shared_writer(&pool, writer.clone()).await;
+    let (pool, writer) = open_registered_writer().await;
 
     let committed = writer
         .submit(class_a_op("rollup_probe"), |pool| async move {
@@ -349,68 +422,32 @@ async fn class_d_rollup_producer_persists_bounded_snapshot_and_purges_retention(
 
 #[tokio::test]
 async fn class_d_duplicate_window_rollups_merge_counters_and_max_gauges() {
-    let pool = crate::pg_fixture::open("").await.unwrap();
-    let writer = Arc::new(DbWriter::new(pool.clone()));
-    register_test_shared_writer(&pool, writer.clone()).await;
+    let (pool, writer) = open_registered_writer().await;
     let window_start = chrono::Utc::now() - chrono::Duration::minutes(5);
     let window_end = chrono::Utc::now();
 
     storage_health::insert_write_pressure_snapshot(
         &pool,
-        &storage_health::StorageWritePressureSnapshot {
-            id: "rollup-a".into(),
-            window_start,
-            window_end,
-            payload_json: serde_json::json!({
-                "source": "dbwriter_telemetry_rollup",
-                "rollup": {
-                    "telemetryDroppedTotal": 2,
-                    "coalescedMergedTotal": 3,
-                    "starvationTotal": 1,
-                    "totalQueued": 4,
-                    "transactionDurationP95Ms": 7,
-                    "lanes": [
-                        {
-                            "lane": "telemetry_rollup",
-                            "queuedDepth": 5,
-                            "capacity": 1024,
-                            "oldestQueuedAgeMs": 11
-                        }
-                    ]
-                }
-            }),
-            created_at: window_end,
-        },
+        &rollup_snapshot("rollup-a", window_start, window_end, 2, 3, 1, 4, 7, 5, 11, window_end),
     )
     .await
     .unwrap();
 
     storage_health::insert_write_pressure_snapshot(
         &pool,
-        &storage_health::StorageWritePressureSnapshot {
-            id: "rollup-b".into(),
+        &rollup_snapshot(
+            "rollup-b",
             window_start,
             window_end,
-            payload_json: serde_json::json!({
-                "source": "dbwriter_telemetry_rollup",
-                "rollup": {
-                    "telemetryDroppedTotal": 5,
-                    "coalescedMergedTotal": 7,
-                    "starvationTotal": 4,
-                    "totalQueued": 9,
-                    "transactionDurationP95Ms": 13,
-                    "lanes": [
-                        {
-                            "lane": "telemetry_rollup",
-                            "queuedDepth": 8,
-                            "capacity": 1024,
-                            "oldestQueuedAgeMs": 3
-                        }
-                    ]
-                }
-            }),
-            created_at: window_end + chrono::Duration::seconds(1),
-        },
+            5,
+            7,
+            4,
+            9,
+            13,
+            8,
+            3,
+            window_end + chrono::Duration::seconds(1),
+        ),
     )
     .await
     .unwrap();
@@ -473,7 +510,7 @@ async fn class_d_duplicate_window_rollups_merge_counters_and_max_gauges() {
 
 #[tokio::test]
 async fn dbwriter_multiple_concurrent_class_a_writes_all_commit() {
-    let pool = crate::pg_fixture::open("").await.unwrap();
+    let pool = open_pool().await;
     let writer = Arc::new(DbWriter::new(pool));
 
     let n = 10;
@@ -554,7 +591,7 @@ fn lane_drain_order_index_is_consistent_with_drain_order() {
 
 #[tokio::test]
 async fn make_work_helper_produces_committed_result() {
-    let pool = crate::pg_fixture::open("").await.unwrap();
+    let pool = open_pool().await;
     let writer = DbWriter::new(pool.clone());
 
     let op = class_a_op("make_work_test");
@@ -591,7 +628,7 @@ async fn make_work_helper_produces_committed_result() {
 /// SHUTDOWN_ADMITTED_OPERATIONS must receive WriteRejected during shutdown.
 #[tokio::test]
 async fn shutdown_class_a_rejected_when_not_in_admitted_list() {
-    let pool = crate::pg_fixture::open("").await.unwrap();
+    let pool = open_pool().await;
     let writer = DbWriter::new(pool);
 
     // Initiate shutdown before submitting; shutdown_in_progress is set immediately.
@@ -627,7 +664,7 @@ async fn shutdown_class_a_admitted_when_in_admitted_list() {
         "SHUTDOWN_ADMITTED_OPERATIONS must not be empty; populate with terminal operation names"
     );
 
-    let pool = crate::pg_fixture::open("").await.unwrap();
+    let pool = open_pool().await;
     let writer = DbWriter::new(pool);
 
     // Signal shutdown but do NOT await it — executor is still running.
@@ -675,7 +712,7 @@ async fn shutdown_class_a_admitted_when_in_admitted_list() {
 /// caller gets WriteTimeout within the original deadline window.
 #[tokio::test]
 async fn enqueue_to_commit_deadline_is_not_doubled() {
-    let pool = crate::pg_fixture::open("").await.unwrap();
+    let pool = open_pool().await;
     let writer = DbWriter::new(pool);
 
     let deadline_ms = 150u64;
@@ -734,14 +771,13 @@ async fn evidence_spool_file_write_checksum_fsync_ordering() {
     let content = b"evidence content for ordering test";
 
     // Step 1-5: write_spool_file executes the full ordering contract.
-    let output = write_spool_file(
-        dir.path(),
+    let output = write_spool(
+        &dir,
         "run-001",
         "evidence/runs/run-001/stages/s-1/agents/a-1/transcripts/transcript.bin",
         content,
     )
-    .await
-    .expect("write_spool_file must succeed");
+    .await;
 
     // File must be at final path, not a temp path.
     assert!(output.absolute_path.exists(), "final file must exist");
@@ -763,7 +799,7 @@ async fn evidence_spool_file_write_checksum_fsync_ordering() {
 
     // Step 6: enqueue Class C metadata via DbWriter using insert_idempotent_via_dbwriter.
     // create_pool runs migrations (including P075 evidence_spool_refs table) for :memory: DBs.
-    let pool = crate::pg_fixture::open("").await.unwrap();
+    let pool = open_pool().await;
     let writer = Arc::new(DbWriter::new(pool.clone()));
 
     let spool_ref = transcript_spool_ref(
@@ -779,9 +815,8 @@ async fn evidence_spool_file_write_checksum_fsync_ordering() {
     );
 
     // Assert the row actually exists in the DB with matching checksum.
-    let found = find_by_run_and_path(&pool, "run-001", &output.relative_path)
+    let found = find_spool(&pool, "run-001", &output.relative_path)
         .await
-        .expect("find_by_run_and_path must succeed")
         .expect("evidence_spool_refs row must exist after insert");
     assert_eq!(
         found.checksum, output.checksum,
@@ -803,19 +838,17 @@ async fn evidence_spool_file_write_checksum_fsync_ordering() {
 #[tokio::test]
 async fn startup_orphan_sweep_recovers_intact_active_run_files() {
     let dir = tempfile::TempDir::new().unwrap();
-    let pool = crate::pg_fixture::open("").await.unwrap();
-    let writer = register_test_shared_writer(&pool, Arc::new(DbWriter::new(pool.clone()))).await;
+    let (pool, writer) = open_registered_writer().await;
     let content = b"orphan evidence content";
 
     // Write the file (simulates: crash after fsync but before metadata enqueue).
-    let output = write_spool_file(
-        dir.path(),
+    let output = write_spool(
+        &dir,
         "run-orphan",
         "evidence/runs/run-orphan/stages/s-1/agents/a-1/transcripts/transcript.bin",
         content,
     )
-    .await
-    .expect("write_spool_file must succeed");
+    .await;
 
     // File is durable on disk — verify it is intact and checksum matches.
     assert!(
@@ -832,45 +865,41 @@ async fn startup_orphan_sweep_recovers_intact_active_run_files() {
     );
 
     assert!(
-        find_by_run_and_path(&pool, "run-orphan", &output.relative_path)
+        find_spool(&pool, "run-orphan", &output.relative_path)
             .await
-            .unwrap()
             .is_none(),
         "metadata row must be absent before sweep"
     );
 
-    let report = sweep_evidence_orphans(
+    let report = sweep_orphans(
         &pool,
-        dir.path(),
+        &dir,
         None,
         SWEEP_DEFAULT_MAX_FILES,
         SWEEP_DEFAULT_MAX_BYTES,
         false,
     )
-    .await
-    .expect("orphan sweep must succeed");
+    .await;
     assert_eq!(report.scanned_files, 1);
     assert_eq!(report.recovered_orphans, 1);
     assert_eq!(report.already_indexed, 0);
 
-    let recovered = find_by_run_and_path(&pool, "run-orphan", &output.relative_path)
+    let recovered = find_spool(&pool, "run-orphan", &output.relative_path)
         .await
-        .unwrap()
         .expect("orphan sweep must backfill metadata row");
     assert_eq!(recovered.status, EvidenceSpoolRefStatus::RecoveredOrphan);
     assert_eq!(recovered.checksum, output.checksum);
     assert_eq!(recovered.size_bytes, output.size_bytes as i64);
 
-    let second_report = sweep_evidence_orphans(
+    let second_report = sweep_orphans(
         &pool,
-        dir.path(),
+        &dir,
         None,
         SWEEP_DEFAULT_MAX_FILES,
         SWEEP_DEFAULT_MAX_BYTES,
         false,
     )
-    .await
-    .expect("second orphan sweep must be idempotent");
+    .await;
     assert_eq!(second_report.scanned_files, 1);
     assert_eq!(second_report.recovered_orphans, 0);
     assert_eq!(second_report.already_indexed, 1);
@@ -900,9 +929,7 @@ async fn high_volume_fake_stream_bounded_files_one_metadata_per_logical_object()
 
     // Write the object once.
     let content = b"logical-object-content";
-    let output = write_spool_file(dir.path(), "run-hv", relative_path, content)
-        .await
-        .expect("write_spool_file must succeed");
+    let output = write_spool(&dir, "run-hv", relative_path, content).await;
 
     // Only one file exists at the final path (no stale temp files).
     assert!(output.absolute_path.exists());
@@ -913,7 +940,7 @@ async fn high_volume_fake_stream_bounded_files_one_metadata_per_logical_object()
 
     // Enqueue exactly one Class C metadata row (idempotency key is path-scoped).
     // Uses insert_idempotent_via_dbwriter so we can assert the actual row count.
-    let pool = crate::pg_fixture::open("").await.unwrap();
+    let pool = open_pool().await;
     let writer = Arc::new(DbWriter::new(pool.clone()));
 
     let spool_ref = transcript_spool_ref(
@@ -956,7 +983,7 @@ async fn high_volume_fake_stream_bounded_files_one_metadata_per_logical_object()
 async fn coalesced_projection_invalidation_merges_and_flushes_500ms_64() {
     use db::writer::COALESCE_FLUSH_MAX_MERGES;
 
-    let pool = crate::pg_fixture::open("").await.unwrap();
+    let pool = open_pool().await;
     let writer = Arc::new(DbWriter::new(pool));
 
     let n = COALESCE_FLUSH_MAX_MERGES + 1; // 65 writes
@@ -1012,7 +1039,7 @@ async fn coalesced_projection_invalidation_merges_and_flushes_500ms_64() {
 async fn class_b_single_write_commits_via_500ms_periodic_flush() {
     use db::writer::COALESCE_FLUSH_INTERVAL_MS;
 
-    let pool = crate::pg_fixture::open("").await.unwrap();
+    let pool = open_pool().await;
     let writer = DbWriter::new(pool);
 
     let op = WriteOperation {
@@ -1071,7 +1098,7 @@ async fn coalescing_buffer_saturation_counter_is_observable_via_heartbeat() {
         "COALESCE_MAX_KEYS must be bounded"
     );
 
-    let pool = crate::pg_fixture::open("").await.unwrap();
+    let pool = open_pool().await;
     let writer = DbWriter::new(pool);
 
     // Counter starts at 0.
@@ -1093,8 +1120,7 @@ async fn coalescing_buffer_saturation_counter_is_observable_via_heartbeat() {
 /// path tree when the EvidenceSpoolRef claims to own run-B.
 #[tokio::test]
 async fn sec_p075_001_cross_run_path_rejected_at_insert() {
-    let pool = crate::pg_fixture::open("").await.unwrap();
-    let writer = register_test_shared_writer(&pool, Arc::new(DbWriter::new(pool.clone()))).await;
+    let (pool, writer) = open_registered_writer().await;
 
     // relative_path is under run-A, but the spool_ref claims run-B.
     let cross_run_ref = transcript_spool_ref(
@@ -1158,9 +1184,7 @@ async fn sec_p075_002_write_spool_file_rejects_overwrite_on_content_mismatch() {
     let path = "evidence/runs/run-clobber/stages/s-1/agents/a-1/transcripts/data.bin";
 
     // First write: commit the original content.
-    write_spool_file(dir.path(), "run-clobber", path, b"original content v1")
-        .await
-        .expect("first write must succeed");
+    write_spool(&dir, "run-clobber", path, b"original content v1").await;
 
     // Second write with different content at the same path: must be rejected.
     let result = write_spool_file(dir.path(), "run-clobber", path, b"different content v2").await;
@@ -1188,14 +1212,10 @@ async fn sec_p075_002_write_spool_file_idempotent_on_same_content() {
     let path = "evidence/runs/run-idempotent/stages/s-1/agents/a-1/transcripts/retry.bin";
     let content = b"idempotent content";
 
-    let first = write_spool_file(dir.path(), "run-idempotent", path, content)
-        .await
-        .expect("first write must succeed");
+    let first = write_spool(&dir, "run-idempotent", path, content).await;
 
     // Second write with identical content must return the same checksum (idempotent).
-    let second = write_spool_file(dir.path(), "run-idempotent", path, content)
-        .await
-        .expect("idempotent retry with same content must succeed (SEC-P075-002)");
+    let second = write_spool(&dir, "run-idempotent", path, content).await;
 
     assert_eq!(
         first.checksum, second.checksum,
@@ -1206,7 +1226,7 @@ async fn sec_p075_002_write_spool_file_idempotent_on_same_content() {
 
 #[tokio::test]
 async fn storagehealth_graphql_exposes_units_freshness_killswitches() {
-    let pool = crate::pg_fixture::open("").await.unwrap();
+    let pool = open_pool().await;
     let now = chrono::Utc::now();
     insert_pressure_snapshot_raw(
         &pool,
@@ -1256,7 +1276,7 @@ async fn storagehealth_graphql_exposes_units_freshness_killswitches() {
 
 #[tokio::test]
 async fn mcp_storage_diagnostics_match_graphql_units() {
-    let pool = crate::pg_fixture::open("").await.unwrap();
+    let pool = open_pool().await;
     let health = db::repos::storage_health::storage_health(&pool)
         .await
         .expect("storage health readback must build");
@@ -1345,20 +1365,16 @@ async fn direct_write_bypass_detection_reports_unlisted_owners() {
 #[tokio::test]
 async fn sweep_evidence_orphans_truncates_at_max_files() {
     let dir = tempfile::TempDir::new().unwrap();
-    let pool = crate::pg_fixture::open("").await.unwrap();
+    let pool = open_pool().await;
 
     // Write 3 orphan files across the same run.
     for i in 0..3u32 {
         let path = format!("evidence/runs/run-trunc/stages/s-1/agents/a-1/transcripts/file{i}.bin");
-        write_spool_file(dir.path(), "run-trunc", &path, b"data")
-            .await
-            .unwrap();
+        write_spool(&dir, "run-trunc", &path, b"data").await;
     }
 
     // Sweep with max_files=2 — must truncate.
-    let report = sweep_evidence_orphans(&pool, dir.path(), None, 2, SWEEP_DEFAULT_MAX_BYTES, false)
-        .await
-        .expect("sweep must succeed");
+    let report = sweep_orphans(&pool, &dir, None, 2, SWEEP_DEFAULT_MAX_BYTES, false).await;
 
     assert!(
         report.truncated,
@@ -1376,21 +1392,16 @@ async fn sweep_evidence_orphans_truncates_at_max_files() {
 #[tokio::test]
 async fn sweep_evidence_orphans_truncates_at_max_bytes() {
     let dir = tempfile::TempDir::new().unwrap();
-    let pool = crate::pg_fixture::open("").await.unwrap();
+    let pool = open_pool().await;
 
     // Write 3 orphan files with 100-byte content.
     for i in 0..3u32 {
         let path = format!("evidence/runs/run-bytes/stages/s-1/agents/a-1/transcripts/file{i}.bin");
-        write_spool_file(dir.path(), "run-bytes", &path, &[0u8; 100])
-            .await
-            .unwrap();
+        write_spool(&dir, "run-bytes", &path, &[0u8; 100]).await;
     }
 
     // Sweep with max_bytes=150 (enough for 1 file, not 2).
-    let report =
-        sweep_evidence_orphans(&pool, dir.path(), None, SWEEP_DEFAULT_MAX_FILES, 150, false)
-            .await
-            .expect("sweep must succeed");
+    let report = sweep_orphans(&pool, &dir, None, SWEEP_DEFAULT_MAX_FILES, 150, false).await;
 
     assert!(
         report.truncated,
@@ -1407,38 +1418,34 @@ async fn sweep_evidence_orphans_truncates_at_max_bytes() {
 #[tokio::test]
 async fn sweep_evidence_orphans_filters_by_run_id() {
     let dir = tempfile::TempDir::new().unwrap();
-    let pool = crate::pg_fixture::open("").await.unwrap();
-    let writer = register_test_shared_writer(&pool, Arc::new(DbWriter::new(pool.clone()))).await;
+    let (pool, writer) = open_registered_writer().await;
 
     // Write 1 file for run-a and 1 file for run-b (neither has metadata).
-    write_spool_file(
-        dir.path(),
+    write_spool(
+        &dir,
         "run-a",
         "evidence/runs/run-a/stages/s-1/agents/a-1/transcripts/a.bin",
         b"run-a-data",
     )
-    .await
-    .unwrap();
-    write_spool_file(
-        dir.path(),
+    .await;
+    write_spool(
+        &dir,
         "run-b",
         "evidence/runs/run-b/stages/s-1/agents/a-1/transcripts/b.bin",
         b"run-b-data",
     )
-    .await
-    .unwrap();
+    .await;
 
     // Sweep scoped to run-a only.
-    let report = sweep_evidence_orphans(
+    let report = sweep_orphans(
         &pool,
-        dir.path(),
+        &dir,
         Some("run-a"),
         SWEEP_DEFAULT_MAX_FILES,
         SWEEP_DEFAULT_MAX_BYTES,
         false,
     )
-    .await
-    .expect("run-id-filtered sweep must succeed");
+    .await;
 
     // Only run-a's file should be recovered; run-b's file must be skipped.
     assert_eq!(
@@ -1446,22 +1453,20 @@ async fn sweep_evidence_orphans_filters_by_run_id() {
         "only run-a file should be recovered"
     );
     // run-b file is skipped (not matched by filter), not counted as an error.
-    let row_a = find_by_run_and_path(
+    let row_a = find_spool(
         &pool,
         "run-a",
         "evidence/runs/run-a/stages/s-1/agents/a-1/transcripts/a.bin",
     )
-    .await
-    .unwrap();
+    .await;
     assert!(row_a.is_some(), "run-a orphan must be backfilled");
 
-    let row_b = find_by_run_and_path(
+    let row_b = find_spool(
         &pool,
         "run-b",
         "evidence/runs/run-b/stages/s-1/agents/a-1/transcripts/b.bin",
     )
-    .await
-    .unwrap();
+    .await;
     assert!(
         row_b.is_none(),
         "run-b orphan must NOT be backfilled when filter is run-a"
@@ -1482,38 +1487,27 @@ async fn sweep_evidence_orphans_filters_by_run_id() {
 #[tokio::test]
 async fn sweep_evidence_orphans_skips_candidate_exceeding_remaining_budget() {
     let dir = tempfile::TempDir::new().unwrap();
-    let pool = crate::pg_fixture::open("").await.unwrap();
+    let pool = open_pool().await;
 
     // Write two orphan files: one small (1 byte) and one larger (150 bytes).
     // Set max_bytes=100 so the first file fits but the second is over budget.
-    write_spool_file(
-        dir.path(),
+    write_spool(
+        &dir,
         "run-budget",
         "evidence/runs/run-budget/stages/s-1/agents/a-1/transcripts/small.bin",
         &[0u8; 1],
     )
-    .await
-    .unwrap();
-    write_spool_file(
-        dir.path(),
+    .await;
+    write_spool(
+        &dir,
         "run-budget",
         "evidence/runs/run-budget/stages/s-1/agents/a-1/transcripts/large.bin",
         &[0u8; 150],
     )
-    .await
-    .unwrap();
+    .await;
 
     // max_bytes=100 means the 150-byte file must be skipped.
-    let report = sweep_evidence_orphans(
-        &pool,
-        dir.path(),
-        None,
-        SWEEP_DEFAULT_MAX_FILES,
-        100, // max_bytes: smaller than the large candidate
-        false,
-    )
-    .await
-    .expect("sweep must succeed");
+    let report = sweep_orphans(&pool, &dir, None, SWEEP_DEFAULT_MAX_FILES, 100, false).await;
 
     // bytes_read must not exceed max_bytes (the large file must have been skipped).
     assert!(
@@ -1542,7 +1536,7 @@ async fn sweep_evidence_orphans_skips_candidate_exceeding_remaining_budget() {
 /// heartbeat is available. The dbState must not be HEALTHY without a live writer.
 #[tokio::test]
 async fn storage_health_fails_closed_without_live_writer() {
-    let pool = crate::pg_fixture::open("").await.unwrap();
+    let pool = open_pool().await;
 
     // Insert a fresh pressure snapshot so only the writer.alive gate matters.
     let now = chrono::Utc::now();
@@ -1573,40 +1567,37 @@ async fn storage_health_fails_closed_without_live_writer() {
 #[tokio::test]
 async fn sweep_evidence_orphans_dry_run_does_not_insert() {
     let dir = tempfile::TempDir::new().unwrap();
-    let pool = crate::pg_fixture::open("").await.unwrap();
+    let pool = open_pool().await;
 
-    write_spool_file(
-        dir.path(),
+    write_spool(
+        &dir,
         "run-dry",
         "evidence/runs/run-dry/stages/s-1/agents/a-1/transcripts/dry.bin",
         b"dry-run-data",
     )
-    .await
-    .unwrap();
+    .await;
 
-    let report = sweep_evidence_orphans(
+    let report = sweep_orphans(
         &pool,
-        dir.path(),
+        &dir,
         None,
         SWEEP_DEFAULT_MAX_FILES,
         SWEEP_DEFAULT_MAX_BYTES,
-        true, // dry_run
+        true,
     )
-    .await
-    .expect("dry-run sweep must succeed");
+    .await;
 
     // Reports a would-be recovery but makes no DB write.
     assert_eq!(
         report.recovered_orphans, 1,
         "dry-run must report would-be recovery"
     );
-    let row = find_by_run_and_path(
+    let row = find_spool(
         &pool,
         "run-dry",
         "evidence/runs/run-dry/stages/s-1/agents/a-1/transcripts/dry.bin",
     )
-    .await
-    .unwrap();
+    .await;
     assert!(row.is_none(), "dry-run must not insert any metadata row");
 }
 

@@ -24,6 +24,32 @@ async fn file_backed_conflict_pool() -> (tempfile::TempDir, sqlx::PgPool, std::s
     (root, pool, writer)
 }
 
+async fn read_while_held(
+    pool: &sqlx::PgPool,
+    held: db::writer::QueuedTransaction,
+    run_id: RunId,
+) -> (bool, anyhow::Result<Option<WorkflowConflictRecord>>) {
+    let reader_pool = pool.clone();
+    let mut reader =
+        tokio::spawn(async move { workflow_conflicts::get_current_blocking_conflict(&reader_pool, run_id).await });
+    // This is a bounded liveness guard while a known transaction is still held,
+    // not a latency or throughput threshold. Always drain both operations first.
+    let completed = tokio::time::timeout(std::time::Duration::from_secs(2), &mut reader).await;
+    held.rollback().await.unwrap();
+    match completed {
+        Ok(result) => (true, result.unwrap()),
+        Err(_) => (false, reader.await.unwrap()),
+    }
+}
+
+async fn current_conflict(pool: &sqlx::PgPool, run_id: RunId) -> Option<WorkflowConflictRecord> {
+    workflow_conflicts::get_current_blocking_conflict(pool, run_id).await.unwrap()
+}
+
+async fn metric_events(pool: &sqlx::PgPool, run_id: RunId) -> Vec<workflow_conflicts::WorkflowConflictMetricEvent> {
+    workflow_conflicts::list_metric_events_for_run(pool, run_id).await.unwrap()
+}
+
 #[tokio::test]
 async fn workflow_conflict_read_returns_committed_record_while_unrelated_writer_is_held() {
     let (_root, pool, writer) = file_backed_conflict_pool().await;
@@ -46,18 +72,8 @@ async fn workflow_conflict_read_returns_committed_record_while_unrelated_writer_
     .execute(&mut **held)
     .await
     .unwrap();
-    let reader_pool = pool.clone();
-    let mut reader =
-        tokio::spawn(async move { workflow_conflicts::get_current_blocking_conflict(&reader_pool, run_id).await });
-    // This is a bounded liveness guard while a known transaction is still held,
-    // not a latency or throughput threshold. Always drain both operations first.
-    let completed = tokio::time::timeout(std::time::Duration::from_secs(2), &mut reader).await;
-    held.rollback().await.unwrap();
-    let (returned_while_held, result) = match completed {
-        Ok(result) => (true, result.unwrap()),
-        Err(_) => (false, reader.await.unwrap()),
-    };
-    let absent = workflow_conflicts::get_current_blocking_conflict(&pool, RunId::new()).await.unwrap();
+    let (returned_while_held, result) = read_while_held(&pool, held, run_id).await;
+    let absent = current_conflict(&pool, RunId::new()).await;
     writer.shutdown().await;
     pool.close().await;
     assert!(returned_while_held, "standalone SELECT waited for an unrelated DbWriter transaction");
@@ -90,16 +106,8 @@ async fn workflow_conflict_read_keeps_uncommitted_state_inside_its_transaction()
         .await
         .unwrap();
     let within = workflow_conflicts::get_current_blocking_conflict_tx(&mut held, run_id).await.unwrap().unwrap();
-    let reader_pool = pool.clone();
-    let mut reader =
-        tokio::spawn(async move { workflow_conflicts::get_current_blocking_conflict(&reader_pool, run_id).await });
-    let completed = tokio::time::timeout(std::time::Duration::from_secs(2), &mut reader).await;
-    held.rollback().await.unwrap();
-    let (returned_while_held, result) = match completed {
-        Ok(result) => (true, result.unwrap()),
-        Err(_) => (false, reader.await.unwrap()),
-    };
-    let after_rollback = workflow_conflicts::get_current_blocking_conflict(&pool, run_id).await.unwrap().unwrap();
+    let (returned_while_held, result) = read_while_held(&pool, held, run_id).await;
+    let after_rollback = current_conflict(&pool, run_id).await.unwrap();
     writer.shutdown().await;
     pool.close().await;
     assert_eq!(serde_json::to_value(within).unwrap(), serde_json::to_value(changed).unwrap());
@@ -339,10 +347,7 @@ async fn p017_new_current_state_conflict_supersedes_prior_blocking_conflict() {
     workflow_conflicts::upsert_conflict_by_fingerprint(&pool, &first).await.unwrap();
     let stored_second = workflow_conflicts::upsert_conflict_by_fingerprint(&pool, &second).await.unwrap();
     let history = workflow_conflicts::list_conflict_history_for_run(&pool, run_id).await.unwrap();
-    let current = workflow_conflicts::get_current_blocking_conflict(&pool, run_id)
-        .await
-        .unwrap()
-        .expect("newer conflict should remain current");
+    let current = current_conflict(&pool, run_id).await.expect("newer conflict should remain current");
 
     assert_eq!(history.len(), 2);
     assert_eq!(history[0].conflict_id, "conflict-first");
@@ -362,10 +367,7 @@ async fn p017_current_blocking_conflict_ignores_resolved_status() {
         0,
     )
     .await;
-    assert_eq!(
-        workflow_conflicts::get_current_blocking_conflict(&pool, run_id).await.unwrap().unwrap().conflict_id,
-        stored.conflict_id
-    );
+    assert_eq!(current_conflict(&pool, run_id).await.unwrap().conflict_id, stored.conflict_id);
 
     transition!(
         &pool,
@@ -376,7 +378,7 @@ async fn p017_current_blocking_conflict_ignores_resolved_status() {
         None
     );
 
-    assert!(workflow_conflicts::get_current_blocking_conflict(&pool, run_id).await.unwrap().is_none());
+    assert!(current_conflict(&pool, run_id).await.is_none());
 }
 
 #[tokio::test]
@@ -401,7 +403,7 @@ async fn p017_terminal_unverifiable_sets_resolved_at_for_terminal_conflicts() {
 
     assert_eq!(updated.status, WorkflowConflictStatus::TerminalUnverifiable);
     assert_eq!(updated.resolved_at, Some(transitioned_at));
-    assert!(workflow_conflicts::get_current_blocking_conflict(&pool, run_id).await.unwrap().is_none());
+    assert!(current_conflict(&pool, run_id).await.is_none());
 }
 
 #[tokio::test]
@@ -479,7 +481,7 @@ async fn p017_workflow_conflict_resolution_records_operator_feedback_metrics() {
     .unwrap();
     tx.commit().await.unwrap();
 
-    let events = workflow_conflicts::list_metric_events_for_run(&pool, run_id).await.unwrap();
+    let events = metric_events(&pool, run_id).await;
     let names: Vec<&str> = events.iter().map(|event| event.metric_name.as_str()).collect();
 
     assert!(names.contains(&"workflow_conflict_time_to_resolution_seconds"));
@@ -516,20 +518,12 @@ async fn recorded_metric(
 /// production caller and inserts a metric_event with the right labels.
 #[tokio::test]
 async fn p017_phase_c_validation_outcome_metric_emits() {
-    let pool = test_pool().await;
-    let (run_id, _stage_execution_id) = seed_run_and_stage(&pool).await;
-    let now = Utc::now();
-
-    let mut tx = pool.begin().await.unwrap();
-    workflow_conflicts::record_phase_c_validation_outcome_tx(&mut tx, run_id, "pass", "compile", now).await.unwrap();
-    tx.commit().await.unwrap();
-
-    let events = workflow_conflicts::list_metric_events_for_run(&pool, run_id).await.unwrap();
-    assert!(events.iter().any(|event| {
-        event.metric_name == "phase_c_validation_outcome_total"
-            && event.labels_json["outcome"] == "pass"
-            && event.labels_json["source"] == "compile"
-    }));
+    let event = recorded_metric("phase_c_validation_outcome_total", async |tx, run_id, now| {
+        workflow_conflicts::record_phase_c_validation_outcome_tx(tx, run_id, "pass", "compile", now).await
+    })
+    .await;
+    assert_eq!(event.labels_json["outcome"], "pass");
+    assert_eq!(event.labels_json["source"], "compile");
 }
 
 /// P017 R2 / OPS-001: lead_mediation_attempt_total emits with the
@@ -842,7 +836,7 @@ async fn p017_advisory_rejection_metrics_emit() {
     let rec = advisory_rejection_record(run_id, stage_execution_id);
     workflow_conflicts::insert_advisory_rejection(&pool, &rec).await.unwrap();
 
-    let events = workflow_conflicts::list_metric_events_for_run(&pool, run_id).await.unwrap();
+    let events = metric_events(&pool, run_id).await;
     let names: Vec<&str> = events.iter().map(|e| e.metric_name.as_str()).collect();
     assert!(names.contains(&"advisory_rejection_total"));
     assert!(names.contains(&"invalid_next_stage_hint_non_blocking_total"));
@@ -866,7 +860,7 @@ async fn p017_workflow_conflict_current_metric_emits() {
     )
     .await;
 
-    let events = workflow_conflicts::list_metric_events_for_run(&pool, run_id).await.unwrap();
+    let events = metric_events(&pool, run_id).await;
     let event = events
         .iter()
         .find(|e| e.metric_name == "workflow_conflict_current_total")
@@ -896,7 +890,7 @@ async fn p017_terminal_unverifiable_metric_emits() {
         Some("operator_abandoned_after_lead_failure".into())
     );
 
-    let events = workflow_conflicts::list_metric_events_for_run(&pool, run_id).await.unwrap();
+    let events = metric_events(&pool, run_id).await;
     let event = events
         .iter()
         .find(|e| e.metric_name == "terminal_unverifiable_total")
