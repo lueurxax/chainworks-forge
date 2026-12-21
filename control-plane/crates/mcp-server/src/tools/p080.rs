@@ -2556,7 +2556,16 @@ mod tests {
         stale_class: &str,
         requested_action: &str,
     ) -> serde_json::Value {
-        reconcile_args(run_id, stage_id, work_item_id, stale_class, requested_action)
+        serde_json::json!({
+            "schema_version": "p080_reconcile_request_v1",
+            "target": {
+                "run_id": run_id,
+                "stage_id": stage_id,
+                "work_item_id": work_item_id,
+                "stale_class": stale_class,
+            },
+            "requested_action": requested_action,
+        })
     }
 
     async fn set_rollout_control_row(
@@ -2691,7 +2700,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
     /// Deleted live_disable row after initial seeding → must still fail closed.
     #[tokio::test]
     async fn p080_deleted_live_disable_row_fails_closed() {
-                // Seed then delete the live_disable row to simulate runtime deletion.
+        // Seed then delete the live_disable row to simulate runtime deletion.
         let pool = seeded_pool().await;
         sqlx::query("DELETE FROM p080_rollout_control_v1 WHERE class = 'live_disable'")
             .execute(&pool)
@@ -2727,7 +2736,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
     /// When detection_only is enabled, diagnostics.get returns an empty page (no stale rows).
     #[tokio::test]
     async fn p080_diagnostics_get_returns_empty_page_when_detection_only_enabled() {
-                // Seed all classes including live_disable (disabled) first.
+        // Seed all classes including live_disable (disabled) first.
         let pool = seeded_pool().await;
         // Then enable detection_only.
         set_rollout_control_row(&pool, "detection_only", 1, "phase_1", 1, "startup_seed").await;
@@ -2825,7 +2834,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
 
     #[tokio::test]
     async fn p080_schema_version_required_returns_error() {
-                // Seed live_disable as disabled so tests reach schema validation.
+        // Seed live_disable as disabled so tests reach schema validation.
         let pool = seeded_pool().await;
         let principal = operator();
 
@@ -2883,7 +2892,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
     /// returning rollout_disabled with class_disabled disablement detail.
     #[tokio::test]
     async fn p080_reconcile_diagnose_only_gated_by_detection_only() {
-                // Seeded rollout control leaves detection_only=disabled by default.
+        // Seeded rollout control leaves detection_only=disabled by default.
         let pool = seeded_pool().await;
         let principal = operator();
         let result = exec_p080("p080.reconcile.request.v1", reconcile_args(
@@ -2910,7 +2919,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
     /// Phase 1: repair_if_safe always returns action_disabled_in_phase regardless of rollout.
     #[tokio::test]
     async fn p080_reconcile_repair_if_safe_returns_rollout_disabled() {
-                // Seed live_disable (disabled) so dispatch proceeds past the kill switch.
+        // Seed live_disable (disabled) so dispatch proceeds past the kill switch.
         let pool = seeded_pool().await;
         let principal = operator();
         let result = exec_p080("p080.reconcile.request.v1", serde_json::json!({
@@ -2995,7 +3004,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
     /// diagnose_only must redact a readback containing a bearer token.
     #[tokio::test]
     async fn p080_diagnose_only_redacts_bearer_token_in_readback() {
-                // Seed live_disable (disabled) so dispatch proceeds.
+        // Seed live_disable (disabled) so dispatch proceeds.
         let pool = seeded_pool().await;
         // DEFECT-5 fix: diagnose_only now requires detection_only=enabled.
         db::repos::p080::set_rollout_control(
@@ -3267,7 +3276,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
     /// whose run_scope includes the target run_id.
     #[tokio::test]
     async fn p080_read_only_operator_can_call_diagnose_only() {
-                // Seed all rollout control rows (including live_disable as disabled).
+        // Seed all rollout control rows (including live_disable as disabled).
         let pool = seeded_pool().await;
         // Also enable detection_only so diagnostics route proceeds.
         set_rollout_control_row(&pool, "detection_only", 1, "phase_1", 1, "startup_seed").await;
@@ -3290,7 +3299,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
     /// phase check — auth precedence fix (DEFECT-2).
     #[tokio::test]
     async fn p080_read_only_operator_rejected_for_repair_if_safe() {
-                // Seed live_disable (disabled) so dispatch proceeds to auth check.
+        // Seed live_disable (disabled) so dispatch proceeds to auth check.
         let pool = seeded_pool().await;
         let principal = auth::Principal::new("ro-operator", auth::PrincipalClass::ReadOnlyOperator);
         let result = exec_p080("p080.reconcile.request.v1", serde_json::json!({
@@ -3316,7 +3325,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
     /// error code returned to an action-unauthorized caller.
     #[tokio::test]
     async fn p080_read_only_operator_cannot_infer_live_disable_state() {
-                // Seed rollout control, then enable live_disable (active kill switch).
+        // Seed rollout control, then enable live_disable (active kill switch).
         let pool = seeded_pool().await;
         sqlx::query("UPDATE p080_rollout_control_v1 SET enabled = 1 WHERE class = 'live_disable'")
             .execute(&pool)
@@ -3475,7 +3484,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
     /// Phase 1: repair_if_safe returns action_disabled_in_phase even when rollout disabled.
     #[tokio::test]
     async fn p080_repair_if_safe_rollout_disabled_returns_rollout_disabled() {
-                // Seed with enabled=0 (default).
+        // Seed with enabled=0 (default).
         let pool = seeded_pool().await;
         let principal = operator();
         let result = exec_p080("p080.reconcile.request.v1", serde_json::json!({
@@ -3775,7 +3784,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
     /// settles as race_aborted rather than a phase-denial.
     #[tokio::test]
     async fn p080_repair_if_safe_rollout_enabled_stale_returns_diagnosed() {
-                // Seed all classes including live_disable (disabled) first.
+        // Seed all classes including live_disable (disabled) first.
         let pool = seeded_pool().await;
         enable_rollout_class(&pool, "acp_startup_stale").await;
         enable_rollout_class(&pool, "detection_only").await;
