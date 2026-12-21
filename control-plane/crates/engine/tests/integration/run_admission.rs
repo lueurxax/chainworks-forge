@@ -81,6 +81,27 @@ async fn governed_catalog_snapshot_retrofit_updates_blocked_run_escalation_polic
 
 /// Starting a run must persist the frozen delivery configuration JSON on the
 /// run record so downstream release logic can consume it.
+
+fn base_start_run_cmd_admission(
+    idea_id: IdeaId,
+    workspace_root: String,
+    delivery_configuration_json: Option<String>,
+) -> domain::commands::StartRunCmd {
+    domain::commands::StartRunCmd {
+        idea_id,
+        workflow_id: "wf-start".into(),
+        workflow_title: "Start Run".into(),
+        workspace_root,
+        artifact_root: "/tmp/art".into(),
+        delivery_configuration_json,
+        workflow_yaml_path: test_workflow_yaml_path(),
+        agent_catalog_yaml_path: test_agent_catalog_yaml_path(),
+        review_routing_json: None,
+        rollout_contract_preflight_policy_json: None,
+        closeout_readiness_mode: None,
+    }
+}
+
 #[tokio::test]
 async fn test_start_run_persists_delivery_configuration_json() {
     let pool = test_pool().await;
@@ -108,19 +129,7 @@ async fn test_start_run_persists_delivery_configuration_json() {
 
     let commanded = fixture_command(
         &handler,
-        Command::StartRun(StartRunCmd {
-            idea_id,
-            workflow_id: "wf-start".into(),
-            workflow_title: "Start Run".into(),
-            workspace_root: workspace.path().to_string_lossy().into_owned(),
-            artifact_root: "/tmp/art".into(),
-            workflow_yaml_path: test_workflow_yaml_path(),
-            agent_catalog_yaml_path: test_agent_catalog_yaml_path(),
-            delivery_configuration_json: delivery_configuration_json.clone(),
-            review_routing_json: None,
-            rollout_contract_preflight_policy_json: None,
-            closeout_readiness_mode: None,
-        }),
+        Command::StartRun(base_start_run_cmd_admission(idea_id, workspace.path().to_string_lossy().into_owned(), delivery_configuration_json.clone())),
     )
     .await
     .unwrap();
@@ -339,19 +348,7 @@ async fn delivery_preflight_success_persists_run_owned_result() {
     let handler = make_command_handler(pool.clone());
     let commanded = fixture_command(
         &handler,
-        Command::StartRun(StartRunCmd {
-            idea_id,
-            workflow_id: "wf-start".into(),
-            workflow_title: "Start Run".into(),
-            workspace_root: "/tmp/ws".into(),
-            artifact_root: "/tmp/art".into(),
-            workflow_yaml_path: test_workflow_yaml_path(),
-            agent_catalog_yaml_path: test_agent_catalog_yaml_path(),
-            delivery_configuration_json,
-            review_routing_json: None,
-            rollout_contract_preflight_policy_json: None,
-            closeout_readiness_mode: None,
-        }),
+        Command::StartRun(base_start_run_cmd_admission(idea_id, "/tmp/ws".into(), delivery_configuration_json)),
     )
     .await
     .unwrap();
@@ -394,19 +391,7 @@ async fn delivery_preflight_failure_blocks_before_run_creation() {
     let handler = make_command_handler(pool.clone());
     let commanded = fixture_command(
         &handler,
-        Command::StartRun(StartRunCmd {
-            idea_id,
-            workflow_id: "wf-start".into(),
-            workflow_title: "Start Run".into(),
-            workspace_root: "/tmp/ws".into(),
-            artifact_root: "/tmp/art".into(),
-            workflow_yaml_path: test_workflow_yaml_path(),
-            agent_catalog_yaml_path: test_agent_catalog_yaml_path(),
-            delivery_configuration_json,
-            review_routing_json: None,
-            rollout_contract_preflight_policy_json: None,
-            closeout_readiness_mode: None,
-        }),
+        Command::StartRun(base_start_run_cmd_admission(idea_id, "/tmp/ws".into(), delivery_configuration_json)),
     )
     .await
     .unwrap();
@@ -434,19 +419,7 @@ async fn release_workflow_without_delivery_configuration_blocks_before_run_creat
     let handler = make_command_handler(pool.clone());
     let commanded = fixture_command(
         &handler,
-        Command::StartRun(StartRunCmd {
-            idea_id,
-            workflow_id: "wf-start".into(),
-            workflow_title: "Start Run".into(),
-            workspace_root: "/tmp/ws".into(),
-            artifact_root: "/tmp/art".into(),
-            workflow_yaml_path: test_workflow_yaml_path(),
-            agent_catalog_yaml_path: test_agent_catalog_yaml_path(),
-            delivery_configuration_json: None,
-            review_routing_json: None,
-            rollout_contract_preflight_policy_json: None,
-            closeout_readiness_mode: None,
-        }),
+        Command::StartRun(base_start_run_cmd_admission(idea_id, "/tmp/ws".into(), None)),
     )
     .await
     .unwrap();

@@ -500,16 +500,7 @@ async fn seed_idea_and_run(
 }
 
 fn retry_stage_command(run_id: RunId, stage_id: String) -> RetryStageCmd {
-    RetryStageCmd {
-        run_id,
-        stage_id,
-        consume_quota_budget_now: false,
-        agent_execution_id: None,
-        legacy_discovery_override_policy: None,
-        legacy_discovery_override_reason: None,
-        operator_instruction: None,
-        request_id: Some(uuid::Uuid::new_v4().to_string()),
-    }
+    base_retry_stage_cmd(run_id, stage_id)
 }
 
 // boundary-no-op: scenarios still submit commands through the same handler with the fixture caller.
@@ -687,6 +678,60 @@ include!("integration/run_metadata_isolation.rs");
 mod test_records;
 
 #[cfg(unix)]
+
+fn base_retry_stage_cmd(run_id: RunId, stage_id: String) -> domain::commands::RetryStageCmd {
+    domain::commands::RetryStageCmd {
+        run_id,
+        stage_id,
+        consume_quota_budget_now: false,
+        agent_execution_id: None,
+        legacy_discovery_override_policy: None,
+        legacy_discovery_override_reason: None,
+        operator_instruction: None,
+        request_id: Some(uuid::Uuid::new_v4().to_string()),
+    }
+}
+
+fn base_start_run_cmd(
+    idea_id: IdeaId,
+    workflow_id: String,
+    workflow_title: String,
+    workspace_root: String,
+    artifact_root: String,
+    workflow_yaml_path: String,
+    agent_catalog_yaml_path: String,
+) -> domain::commands::StartRunCmd {
+    domain::commands::StartRunCmd {
+        idea_id,
+        workflow_id,
+        workflow_title,
+        workspace_root,
+        artifact_root,
+        delivery_configuration_json: None,
+        workflow_yaml_path,
+        agent_catalog_yaml_path,
+        review_routing_json: None,
+        rollout_contract_preflight_policy_json: None,
+        closeout_readiness_mode: None,
+    }
+}
+
+fn base_resolve_approval_cmd(
+    approval_id: domain::ids::ApprovalId,
+    run_id: RunId,
+    stage_id: String,
+) -> domain::commands::ResolveApprovalCmd {
+    domain::commands::ResolveApprovalCmd {
+        approval_id,
+        decision: domain::commands::ApprovalResolutionDecision::Approved,
+        rationale: None,
+        run_id,
+        stage_id,
+        idempotency_key: None,
+        request_id: Some(uuid::Uuid::new_v4().to_string()),
+    }
+}
+
 #[test]
 fn p111_selected_reviewers_settle_only_their_current_declared_output() -> anyhow::Result<()> {
     // The full executor path can exceed the default libtest thread stack in debug builds.
@@ -1246,13 +1291,9 @@ async fn review_context_start_run_checks_closed_admission_before_creating_run_or
     std::fs::write(&workflow_path,std::fs::read_to_string(source.join("examples/workflows/full-mvp-live.yaml")).unwrap()
         .replacen("workflow:\n","workflow:\n  review_context_contract_version: v1\n",1)).unwrap();
     let command = Command::StartRun(StartRunCmd {
-        idea_id,workflow_id:"review-context".into(),workflow_title:"Review context".into(),
-        workspace_root:workspace.path().to_string_lossy().into_owned(),artifact_root:workspace.path().join("artifacts").to_string_lossy().into_owned(),
-        workflow_yaml_path:workflow_path.to_string_lossy().into_owned(),
-        agent_catalog_yaml_path:source.join("examples/agents/agents.yaml").to_string_lossy().into_owned(),
-        delivery_configuration_json:Some(serde_json::json!({"repo_identifier":"review-context-test","repo_root":repo.path(),"base_branch":"main",
+        delivery_configuration_json: Some(serde_json::json!({"repo_identifier":"review-context-test","repo_root":repo.path(),"base_branch":"main",
             "worktree_base_path":worktrees.path(),"target_branch":"cw/review-context","release_target_id":"app-store"}).to_string()),
-        review_routing_json:None,rollout_contract_preflight_policy_json:None,closeout_readiness_mode:None,
+        ..base_start_run_cmd(idea_id, "review-context".into(), "Review context".into(), workspace.path().to_string_lossy().into_owned(), workspace.path().join("artifacts").to_string_lossy().into_owned(), workflow_path.to_string_lossy().into_owned(), source.join("examples/agents/agents.yaml").to_string_lossy().into_owned())
     });
     let error = handler.handle(command,CallerContext::test_fixture()).await.err().expect("closed admission must reject actual StartRun");
     assert!(format!("{error:#}").contains("review_context_admission_closed"),"{error:#}");
@@ -1318,14 +1359,9 @@ async fn review_context_start_run_fences_an_already_admitted_foreign_provider() 
     std::fs::write(&workflow_path, std::fs::read_to_string(source.join("examples/workflows/full-mvp-live.yaml"))?
         .replacen("workflow:\n", "workflow:\n  review_context_contract_version: v1\n", 1))?;
     let command = Command::StartRun(StartRunCmd {
-        idea_id, workflow_id: "review-context".into(), workflow_title: "Review context".into(),
-        workspace_root: workspace.path().to_string_lossy().into_owned(),
-        artifact_root: workspace.path().join("artifacts").to_string_lossy().into_owned(),
-        workflow_yaml_path: workflow_path.to_string_lossy().into_owned(),
-        agent_catalog_yaml_path: source.join("examples/agents/agents.yaml").to_string_lossy().into_owned(),
         delivery_configuration_json: Some(serde_json::json!({"repo_identifier":"review-context-test","repo_root":repo.path(),"base_branch":"main",
             "worktree_base_path":worktrees.path(),"target_branch":"cw/review-context","release_target_id":"app-store"}).to_string()),
-        review_routing_json: None, rollout_contract_preflight_policy_json: None, closeout_readiness_mode: None,
+        ..base_start_run_cmd(idea_id, "review-context".into(), "Review context".into(), workspace.path().to_string_lossy().into_owned(), workspace.path().join("artifacts").to_string_lossy().into_owned(), workflow_path.to_string_lossy().into_owned(), source.join("examples/agents/agents.yaml").to_string_lossy().into_owned())
     });
     let error = make_command_handler(pool.clone()).handle(command, CallerContext::test_fixture())
         .await.err().expect("an open native rollout gate must not bypass a foreign provider reservation");
@@ -1381,15 +1417,7 @@ async fn test_resolve_approval_readback_and_replay_without_full_rebuild() {
     let _unavailable_health_summary=crate::pg_fixture::WriteProbe::install(&pool,
              "publication_guards","UPDATE","NEW.relation='control_runtime_health_summary'",
              "RAISE EXCEPTION 'unrelated health projection unavailable'").await.unwrap();
-    let cmd = Command::ResolveApproval(ResolveApprovalCmd {
-        approval_id: approval.id,
-        decision: ApprovalResolutionDecision::Approved,
-        rationale: None,
-        run_id,
-        stage_id: stage.stage_id.clone(),
-        idempotency_key: None,
-        request_id: Some(uuid::Uuid::new_v4().to_string()),
-    });
+    let cmd = Command::ResolveApproval(base_resolve_approval_cmd(approval.id, run_id, stage.stage_id.clone()));
     let committed = make_command_handler(pool.clone())
         .handle(cmd.clone(), operator_mcp_caller("approvals.resolve"))
         .await
@@ -1466,15 +1494,7 @@ async fn test_resolve_approval_rolls_back_with_its_operator_readback() {
     let unavailable_inbox=crate::pg_fixture::WriteProbe::install(&pool,
              "publication_guards","DELETE","OLD.relation='control_approval_inbox'",
              "RAISE EXCEPTION 'inbox unavailable'").await.unwrap();
-    let cmd = Command::ResolveApproval(ResolveApprovalCmd {
-        approval_id: approval.id,
-        decision: ApprovalResolutionDecision::Approved,
-        rationale: None,
-        run_id,
-        stage_id: stage.stage_id.clone(),
-        idempotency_key: None,
-        request_id: Some(uuid::Uuid::new_v4().to_string()),
-    });
+    let cmd = Command::ResolveApproval(base_resolve_approval_cmd(approval.id, run_id, stage.stage_id.clone()));
     let handler = make_command_handler(pool.clone());
     assert!(handler
         .handle(cmd.clone(), operator_mcp_caller("approvals.resolve"))
@@ -1693,14 +1713,8 @@ async fn test_retry_stage_on_blocked_implementation_review_targets_explicit_fail
     handler
         .handle(
             Command::RetryStage(RetryStageCmd {
-                run_id,
-                stage_id: "state_9_implementation_reviewed".into(),
-                consume_quota_budget_now: false,
                 agent_execution_id: Some(failed_auditor_id),
-                legacy_discovery_override_policy: None,
-                legacy_discovery_override_reason: None,
-                operator_instruction: None,
-                request_id: Some(uuid::Uuid::new_v4().to_string()),
+                ..base_retry_stage_cmd(run_id, "state_9_implementation_reviewed".into())
             }),
             CallerContext::test_fixture(),
         )
@@ -2434,15 +2448,7 @@ async fn approval_checkpoint_order(fail_export: bool) -> anyhow::Result<()> {
         .fetch_one(&pool)
         .await?;
     let handler = make_command_handler(pool.clone());
-    let command = Command::ResolveApproval(ResolveApprovalCmd {
-        approval_id: approval.id,
-        decision: ApprovalResolutionDecision::Approved,
-        rationale: None,
-        run_id,
-        stage_id: stage.stage_id.clone(),
-        idempotency_key: None,
-        request_id: Some(uuid::Uuid::new_v4().to_string()),
-    });
+    let command = Command::ResolveApproval(base_resolve_approval_cmd(approval.id, run_id, stage.stage_id.clone()));
 
     if fail_export {
         let reject_progress_batch=crate::pg_fixture::WriteProbe::install(&pool,
@@ -2707,13 +2713,8 @@ async fn concurrent_manual_commands(reuse_request: bool) -> anyhow::Result<()> {
     let mut approver = operator_mcp_caller("approvals.resolve");
     approver.request_id = Some(uuid::Uuid::new_v4().to_string());
     let approve = Command::ResolveApproval(ResolveApprovalCmd {
-        approval_id: approval.id,
-        decision: ApprovalResolutionDecision::Approved,
-        rationale: None,
-        run_id: first,
-        stage_id: "approve".into(),
-        idempotency_key: None,
         request_id: approver.request_id.clone(),
+        ..base_resolve_approval_cmd(approval.id, first, "approve".into())
     });
     let request = approver.request_id.clone();
     let issuer = handler.clone();
@@ -2737,14 +2738,8 @@ async fn concurrent_manual_commands(reuse_request: bool) -> anyhow::Result<()> {
     let mut caller = operator_mcp_caller("stages.retry");
     caller.request_id = if reuse_request { request } else { Some(uuid::Uuid::new_v4().to_string()) };
     let retry = Command::RetryStage(RetryStageCmd {
-        run_id: second,
-        stage_id: "approve".into(),
-        consume_quota_budget_now: false,
-        agent_execution_id: None,
-        legacy_discovery_override_policy: None,
-        legacy_discovery_override_reason: None,
-        operator_instruction: None,
         request_id: caller.request_id.clone(),
+        ..base_retry_stage_cmd(second, "approve".into())
     });
     let attempt = handler.handle(retry.clone(), caller.clone());
     tokio::pin!(attempt);
@@ -2840,13 +2835,9 @@ async fn approval_imported_manual_gate_publishes_once_and_replays_with_every_loc
     }
     let req = uuid::Uuid::new_v4().to_string();
     let cmd = Command::ResolveApproval(ResolveApprovalCmd {
-        approval_id: a.id,
-        decision: ApprovalResolutionDecision::Approved,
         rationale: Some("operator decision".into()),
-        run_id,
-        stage_id: "approve".into(),
-        idempotency_key: None,
         request_id: Some(req.clone()),
+        ..base_resolve_approval_cmd(a.id, run_id, "approve".into())
     });
     let mut caller = operator_mcp_caller("approvals.resolve");
     caller.request_id = Some(req.clone());
@@ -2890,14 +2881,8 @@ async fn retry_failed_manual_gate_preserves_authority_and_replays_with_every_loc
     }
     let req = uuid::Uuid::new_v4().to_string();
     let cmd = Command::RetryStage(RetryStageCmd {
-        run_id,
-        stage_id: "approve".into(),
-        consume_quota_budget_now: false,
-        agent_execution_id: None,
-        legacy_discovery_override_policy: None,
-        legacy_discovery_override_reason: None,
-        operator_instruction: None,
         request_id: Some(req.clone()),
+        ..base_retry_stage_cmd(run_id, "approve".into())
     });
     let mut caller = operator_mcp_caller("stages.retry");
     caller.request_id = Some(req.clone());
@@ -2999,14 +2984,7 @@ async fn p117_rollback_stops_new_admission_and_preserves_both_snapshots() -> any
         runs::insert(&pool, &run).await?;
         existing.push((run, versioned));
     }
-    let command = Command::StartRun(StartRunCmd {
-        idea_id: idea, workflow_id: "full_mvp_live".into(), workflow_title: "API".into(),
-        workspace_root: workspace.path().to_string_lossy().into_owned(),
-        artifact_root: workspace.path().join("artifacts").to_string_lossy().into_owned(),
-        workflow_yaml_path: api, agent_catalog_yaml_path: test_agent_catalog_yaml_path(),
-        delivery_configuration_json: None, review_routing_json: None,
-        rollout_contract_preflight_policy_json: None, closeout_readiness_mode: None,
-    });
+    let command = Command::StartRun(base_start_run_cmd(idea, "full_mvp_live".into(), "API".into(), workspace.path().to_string_lossy().into_owned(), workspace.path().join("artifacts").to_string_lossy().into_owned(), api, test_agent_catalog_yaml_path()));
     let Err(error) = handler.handle(command, CallerContext::test_fixture()).await else {
         panic!("paused StartRun must not reach delivery or create a run");
     };
@@ -3243,19 +3221,7 @@ async fn start_run_freezes_the_plan_and_first_advance_with_every_local_reader_bu
     ideas::insert(&pool, &idea).await?;
     db::session_store::flush_execution(&pool).await?;
     let handler = make_command_handler(pool.clone());
-    let command = Command::StartRun(StartRunCmd {
-        idea_id: idea.id,
-        workflow_id: "wf-test".into(),
-        workflow_title: "Test Workflow".into(),
-        workspace_root: root.path().display().to_string(),
-        artifact_root: root.path().join("artifacts").display().to_string(),
-        workflow_yaml_path: root.path().join("manual.yaml").display().to_string(),
-        agent_catalog_yaml_path: root.path().join("agents.yaml").display().to_string(),
-        delivery_configuration_json: None,
-        review_routing_json: None,
-        rollout_contract_preflight_policy_json: None,
-        closeout_readiness_mode: None,
-    });
+    let command = Command::StartRun(base_start_run_cmd(idea.id, "wf-test".into(), "Test Workflow".into(), root.path().display().to_string(), root.path().join("artifacts").display().to_string(), root.path().join("manual.yaml").display().to_string(), root.path().join("agents.yaml").display().to_string()));
     let mut held = Vec::new();
     for _ in 0..pool.options().get_max_connections() {
         held.push(pool.acquire().await?);
@@ -3406,19 +3372,7 @@ async fn compute_start_dispatches_once_with_every_local_reader_busy() -> anyhow:
     ideas::insert(&pool, &idea).await?;
     db::session_store::flush_execution(&pool).await?;
     let handler = make_command_handler(pool.clone());
-    let command = Command::StartRun(StartRunCmd {
-        idea_id: idea.id,
-        workflow_id: "wf-test".into(),
-        workflow_title: "Test Workflow".into(),
-        workspace_root: root.path().display().to_string(),
-        artifact_root: root.path().join("artifacts").display().to_string(),
-        workflow_yaml_path: root.path().join("manual.yaml").display().to_string(),
-        agent_catalog_yaml_path: root.path().join("agents.yaml").display().to_string(),
-        delivery_configuration_json: None,
-        review_routing_json: None,
-        rollout_contract_preflight_policy_json: None,
-        closeout_readiness_mode: None,
-    });
+    let command = Command::StartRun(base_start_run_cmd(idea.id, "wf-test".into(), "Test Workflow".into(), root.path().display().to_string(), root.path().join("artifacts").display().to_string(), root.path().join("manual.yaml").display().to_string(), root.path().join("agents.yaml").display().to_string()));
     let mut caller = operator_mcp_caller("runs.start");
     caller.mcp_idempotency_key = Some(uuid::Uuid::new_v4().to_string());
     caller.mcp_idempotency_request_hash = Some(sha256_hex("start-compute"));

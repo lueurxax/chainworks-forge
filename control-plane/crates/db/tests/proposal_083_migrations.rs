@@ -14,18 +14,70 @@ async fn test_pool() -> sqlx::PgPool {
     pool
 }
 
-// ── artifact_lineage ────────────────────────────────────────────────────────
+async fn exec(
+    pool: &sqlx::PgPool,
+    sql: &'static str,
+) -> Result<sqlx::postgres::PgQueryResult, sqlx::Error> {
+    sqlx::query(sql).execute(pool).await
+}
 
-#[tokio::test]
-async fn artifact_lineage_table_exists_after_migration() {
+async fn exec_ok(pool: &sqlx::PgPool, sql: &'static str) {
+    exec(pool, sql).await.unwrap();
+}
+
+async fn assert_exec_ok(pool: &sqlx::PgPool, sql: &'static str, what: &str) {
+    let result = exec(pool, sql).await;
+    assert!(result.is_ok(), "{what}: {result:?}");
+}
+
+async fn assert_exec_err(pool: &sqlx::PgPool, sql: &'static str, what: &str) {
+    assert!(exec(pool, sql).await.is_err(), "{what}");
+}
+
+async fn count_of(pool: &sqlx::PgPool, sql: &'static str) -> i64 {
+    sqlx::query_scalar(sql).fetch_one(pool).await.unwrap()
+}
+
+async fn assert_forge_view_exists(view: &'static str) {
     let pool = test_pool().await;
     let count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM pg_catalog.pg_views WHERE schemaname='forge' AND viewname='artifact_lineage'",
+        "SELECT COUNT(*) FROM pg_catalog.pg_views WHERE schemaname='forge' AND viewname=$1",
     )
+    .bind(view)
     .fetch_one(&pool)
     .await
     .unwrap();
     assert_eq!(count, 1);
+}
+
+async fn seed_run(pool: &sqlx::PgPool, idea: &str, run: &str) {
+    sqlx::query("INSERT INTO ideas (id,title,body,status,created_at) VALUES ($1,'t','b','active','2026-06-01T00:00:00Z')")
+        .bind(idea)
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO runs (id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at) VALUES ($1,$2,'running','wf','WF','/ws','/art','2026-06-01T00:00:00Z')")
+        .bind(run)
+        .bind(idea)
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
+async fn seed_baseline_sample(pool: &sqlx::PgPool, sample_id: &str, boot_id: &str) {
+    sqlx::query("INSERT INTO durable_monotonic_clock_samples (sample_id,boot_id,baseline_generation,sample_state,monotonic_ms,observed_at_wall_clock,wall_clock_iso8601,clock_skew_ms,created_at) VALUES ($1,$2,1,'baseline',0,'2026-06-01T00:00:00Z','2026-06-01T00:00:00Z',0,'2026-06-01T00:00:00Z')")
+        .bind(sample_id)
+        .bind(boot_id)
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
+// ── artifact_lineage ────────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn artifact_lineage_table_exists_after_migration() {
+    assert_forge_view_exists("artifact_lineage").await;
 }
 
 #[tokio::test]
@@ -67,10 +119,7 @@ async fn p083_h003_artifact_lineage_migration_is_create_table_posture() {
 #[tokio::test]
 async fn p083_h003_supported_store_has_no_preexisting_artifact_lineage_rows() {
     let pool = test_pool().await;
-    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM artifact_lineage")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+    let count = count_of(&pool, "SELECT COUNT(*) FROM artifact_lineage").await;
     assert_eq!(
         count, 0,
         "P083-HARDEN-003 supported stores start with no artifact_lineage rows before P083 enforcement"
@@ -80,291 +129,206 @@ async fn p083_h003_supported_store_has_no_preexisting_artifact_lineage_rows() {
 #[tokio::test]
 async fn artifact_lineage_non_report_row_accepts_null_report_kind() {
     let pool = test_pool().await;
-    // Seed the required run
-    sqlx::query("INSERT INTO ideas (id,title,body,status,created_at) VALUES ('idea-al','t','b','active','2026-06-01T00:00:00Z')").execute(&pool).await.unwrap();
-    sqlx::query("INSERT INTO runs (id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at) VALUES ('run-al','idea-al','running','wf','WF','/ws','/art','2026-06-01T00:00:00Z')").execute(&pool).await.unwrap();
-
-    let result = sqlx::query(
+    seed_run(&pool, "idea-al", "run-al").await;
+    assert_exec_ok(
+        &pool,
         "INSERT INTO artifact_lineage (artifact_id,run_id,artifact_role,active,created_at) VALUES ('art-1','run-al','evidence',1,'2026-06-01T00:00:00Z')",
+        "non-report row with null report_kind should succeed",
     )
-    .execute(&pool)
     .await;
-    assert!(
-        result.is_ok(),
-        "non-report row with null report_kind should succeed: {result:?}"
-    );
 }
 
 #[tokio::test]
 async fn artifact_lineage_active_report_with_valid_report_kind_accepted() {
     let pool = test_pool().await;
-    sqlx::query("INSERT INTO ideas (id,title,body,status,created_at) VALUES ('idea-al2','t','b','active','2026-06-01T00:00:00Z')").execute(&pool).await.unwrap();
-    sqlx::query("INSERT INTO runs (id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at) VALUES ('run-al2','idea-al2','running','wf','WF','/ws','/art','2026-06-01T00:00:00Z')").execute(&pool).await.unwrap();
-
-    let result = sqlx::query(
+    seed_run(&pool, "idea-al2", "run-al2").await;
+    assert_exec_ok(
+        &pool,
         "INSERT INTO artifact_lineage (artifact_id,run_id,artifact_role,active,report_kind,created_at) VALUES ('art-2','run-al2','report',1,'run_report','2026-06-01T00:00:00Z')",
+        "active report with valid report_kind should succeed",
     )
-    .execute(&pool)
     .await;
-    assert!(
-        result.is_ok(),
-        "active report with valid report_kind should succeed: {result:?}"
-    );
 }
 
 #[tokio::test]
 async fn artifact_lineage_active_report_with_null_report_kind_rejected() {
     let pool = test_pool().await;
-    sqlx::query("INSERT INTO ideas (id,title,body,status,created_at) VALUES ('idea-al3','t','b','active','2026-06-01T00:00:00Z')").execute(&pool).await.unwrap();
-    sqlx::query("INSERT INTO runs (id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at) VALUES ('run-al3','idea-al3','running','wf','WF','/ws','/art','2026-06-01T00:00:00Z')").execute(&pool).await.unwrap();
-
-    let result = sqlx::query(
+    seed_run(&pool, "idea-al3", "run-al3").await;
+    assert_exec_err(
+        &pool,
         "INSERT INTO artifact_lineage (artifact_id,run_id,artifact_role,active,report_kind,created_at) VALUES ('art-3','run-al3','report',1,NULL,'2026-06-01T00:00:00Z')",
+        "active report with NULL report_kind must be rejected",
     )
-    .execute(&pool)
     .await;
-    assert!(
-        result.is_err(),
-        "active report with NULL report_kind must be rejected"
-    );
 }
 
 #[tokio::test]
 async fn artifact_lineage_active_report_with_unknown_report_kind_rejected() {
     let pool = test_pool().await;
-    sqlx::query("INSERT INTO ideas (id,title,body,status,created_at) VALUES ('idea-al4','t','b','active','2026-06-01T00:00:00Z')").execute(&pool).await.unwrap();
-    sqlx::query("INSERT INTO runs (id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at) VALUES ('run-al4','idea-al4','running','wf','WF','/ws','/art','2026-06-01T00:00:00Z')").execute(&pool).await.unwrap();
-
-    let result = sqlx::query(
+    seed_run(&pool, "idea-al4", "run-al4").await;
+    assert_exec_err(
+        &pool,
         "INSERT INTO artifact_lineage (artifact_id,run_id,artifact_role,active,report_kind,created_at) VALUES ('art-4','run-al4','report',1,'some_unknown_kind','2026-06-01T00:00:00Z')",
+        "active report with unbounded report_kind must be rejected",
     )
-    .execute(&pool)
     .await;
-    assert!(
-        result.is_err(),
-        "active report with unbounded report_kind must be rejected"
-    );
 }
 
 #[tokio::test]
 async fn artifact_lineage_inactive_report_accepts_null_report_kind() {
     let pool = test_pool().await;
-    sqlx::query("INSERT INTO ideas (id,title,body,status,created_at) VALUES ('idea-al5','t','b','active','2026-06-01T00:00:00Z')").execute(&pool).await.unwrap();
-    sqlx::query("INSERT INTO runs (id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at) VALUES ('run-al5','idea-al5','running','wf','WF','/ws','/art','2026-06-01T00:00:00Z')").execute(&pool).await.unwrap();
-
+    seed_run(&pool, "idea-al5", "run-al5").await;
     // Inactive report rows don't need a report_kind
-    let result = sqlx::query(
+    assert_exec_ok(
+        &pool,
         "INSERT INTO artifact_lineage (artifact_id,run_id,artifact_role,active,report_kind,created_at) VALUES ('art-5','run-al5','report',0,NULL,'2026-06-01T00:00:00Z')",
+        "inactive report with NULL report_kind should succeed",
     )
-    .execute(&pool)
     .await;
-    assert!(
-        result.is_ok(),
-        "inactive report with NULL report_kind should succeed: {result:?}"
-    );
 }
 
 #[tokio::test]
 async fn artifact_lineage_active_report_kind_unique_per_run() {
     let pool = test_pool().await;
-    sqlx::query("INSERT INTO ideas (id,title,body,status,created_at) VALUES ('idea-al6','t','b','active','2026-06-01T00:00:00Z')").execute(&pool).await.unwrap();
-    sqlx::query("INSERT INTO runs (id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at) VALUES ('run-al6','idea-al6','running','wf','WF','/ws','/art','2026-06-01T00:00:00Z')").execute(&pool).await.unwrap();
-
-    sqlx::query(
+    seed_run(&pool, "idea-al6", "run-al6").await;
+    exec_ok(
+        &pool,
         "INSERT INTO artifact_lineage (artifact_id,run_id,artifact_role,active,report_kind,created_at) VALUES ('art-6a','run-al6','report',1,'run_report','2026-06-01T00:00:00Z')",
     )
-    .execute(&pool)
-    .await
-    .unwrap();
+    .await;
 
     // Second active run_report for the same run should violate the unique index
-    let result = sqlx::query(
+    assert_exec_err(
+        &pool,
         "INSERT INTO artifact_lineage (artifact_id,run_id,artifact_role,active,report_kind,created_at) VALUES ('art-6b','run-al6','report',1,'run_report','2026-06-01T00:00:00Z')",
+        "duplicate active report_kind per run must be rejected by unique index",
     )
-    .execute(&pool)
     .await;
-    assert!(
-        result.is_err(),
-        "duplicate active report_kind per run must be rejected by unique index"
-    );
 }
 
 // ── command_idempotency ─────────────────────────────────────────────────────
 
 #[tokio::test]
 async fn command_idempotency_table_exists() {
-    let pool = test_pool().await;
-    let count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM pg_catalog.pg_views WHERE schemaname='forge' AND viewname='command_idempotency'",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert_eq!(count, 1);
+    assert_forge_view_exists("command_idempotency").await;
 }
 
 #[tokio::test]
 async fn command_request_aliases_table_exists() {
-    let pool = test_pool().await;
-    let count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM pg_catalog.pg_views WHERE schemaname='forge' AND viewname='command_request_aliases'",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert_eq!(count, 1);
+    assert_forge_view_exists("command_request_aliases").await;
 }
 
 #[tokio::test]
 async fn command_idempotency_invalid_lease_state_rejected() {
     let pool = test_pool().await;
-    let result = sqlx::query(
+    assert_exec_err(
+        &pool,
         "INSERT INTO command_idempotency (principal_id,request_id,command,intent_hash,lease_generation,lease_state,acquired_at,expires_at) VALUES ('p1','r1','runs.cancel','h1',1,'invalid_state','2026-06-01T00:00:00Z','2026-06-01T00:02:00Z')",
+        "invalid lease_state must be rejected",
     )
-    .execute(&pool)
     .await;
-    assert!(result.is_err(), "invalid lease_state must be rejected");
 }
 
 #[tokio::test]
 async fn command_idempotency_unique_active_per_request() {
     let pool = test_pool().await;
-    sqlx::query(
+    exec_ok(
+        &pool,
         "INSERT INTO command_idempotency (principal_id,request_id,command,intent_hash,lease_generation,lease_state,acquired_at,expires_at) VALUES ('p1','r1','runs.cancel','h1',1,'pending','2026-06-01T00:00:00Z','2026-06-01T00:02:00Z')",
     )
-    .execute(&pool)
-    .await
-    .unwrap();
+    .await;
 
     // Second pending row with the same (principal_id, request_id) must fail
-    let result = sqlx::query(
+    assert_exec_err(
+        &pool,
         "INSERT INTO command_idempotency (principal_id,request_id,command,intent_hash,lease_generation,lease_state,acquired_at,expires_at) VALUES ('p1','r1','runs.cancel','h1',2,'pending','2026-06-01T00:00:00Z','2026-06-01T00:02:00Z')",
+        "duplicate active lease for same (principal, request) must be rejected",
     )
-    .execute(&pool)
     .await;
-    assert!(
-        result.is_err(),
-        "duplicate active lease for same (principal, request) must be rejected"
-    );
 }
 
 // ── shutdown_interrupted_receipts ───────────────────────────────────────────
 
 #[tokio::test]
 async fn shutdown_receipts_table_exists() {
-    let pool = test_pool().await;
-    let count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM pg_catalog.pg_views WHERE schemaname='forge' AND viewname='shutdown_interrupted_receipts'",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert_eq!(count, 1);
+    assert_forge_view_exists("shutdown_interrupted_receipts").await;
 }
 
 #[tokio::test]
 async fn shutdown_receipts_queue_rank_required_for_queued_no_signal() {
     let pool = test_pool().await;
     // queued_no_signal with NULL queue_rank must be rejected
-    let result = sqlx::query(
+    assert_exec_err(
+        &pool,
         "INSERT INTO shutdown_interrupted_receipts (receipt_id,provider_session_id,shutdown_epoch,receipt_generation,interrupted_state,queue_rank,created_at) VALUES ('rcpt-1','sess-1',1,1,'queued_no_signal',NULL,'2026-06-01T00:00:00Z')",
+        "queued_no_signal with NULL queue_rank must be rejected",
     )
-    .execute(&pool)
     .await;
-    assert!(
-        result.is_err(),
-        "queued_no_signal with NULL queue_rank must be rejected"
-    );
 }
 
 #[tokio::test]
 async fn shutdown_receipts_queue_rank_null_for_non_queued() {
     let pool = test_pool().await;
     // grace_deadline_expired with non-null queue_rank must be rejected
-    let result = sqlx::query(
+    assert_exec_err(
+        &pool,
         "INSERT INTO shutdown_interrupted_receipts (receipt_id,provider_session_id,shutdown_epoch,receipt_generation,interrupted_state,queue_rank,created_at) VALUES ('rcpt-2','sess-1',1,1,'grace_deadline_expired',5,'2026-06-01T00:00:00Z')",
+        "non-queued receipt with non-null queue_rank must be rejected",
     )
-    .execute(&pool)
     .await;
-    assert!(
-        result.is_err(),
-        "non-queued receipt with non-null queue_rank must be rejected"
-    );
 }
 
 #[tokio::test]
 async fn shutdown_receipts_valid_queued_no_signal_with_queue_rank() {
     let pool = test_pool().await;
-    let result = sqlx::query(
+    assert_exec_ok(
+        &pool,
         "INSERT INTO shutdown_interrupted_receipts (receipt_id,provider_session_id,shutdown_epoch,receipt_generation,interrupted_state,queue_rank,created_at) VALUES ('rcpt-3','sess-1',1,1,'queued_no_signal',1,'2026-06-01T00:00:00Z')",
+        "queued_no_signal with non-null queue_rank should succeed",
     )
-    .execute(&pool)
     .await;
-    assert!(
-        result.is_ok(),
-        "queued_no_signal with non-null queue_rank should succeed: {result:?}"
-    );
 }
 
 #[tokio::test]
 async fn shutdown_receipts_valid_grace_deadline_expired_null_queue_rank() {
     let pool = test_pool().await;
-    let result = sqlx::query(
+    assert_exec_ok(
+        &pool,
         "INSERT INTO shutdown_interrupted_receipts (receipt_id,provider_session_id,shutdown_epoch,receipt_generation,interrupted_state,queue_rank,created_at) VALUES ('rcpt-4','sess-1',1,1,'grace_deadline_expired',NULL,'2026-06-01T00:00:00Z')",
+        "grace_deadline_expired with NULL queue_rank should succeed",
     )
-    .execute(&pool)
     .await;
-    assert!(
-        result.is_ok(),
-        "grace_deadline_expired with NULL queue_rank should succeed: {result:?}"
-    );
 }
 
 // ── shutdown_signal_side_effects ────────────────────────────────────────────
 
 #[tokio::test]
 async fn shutdown_signal_side_effects_table_exists() {
-    let pool = test_pool().await;
-    let count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM pg_catalog.pg_views WHERE schemaname='forge' AND viewname='shutdown_signal_side_effects'",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert_eq!(count, 1);
+    assert_forge_view_exists("shutdown_signal_side_effects").await;
 }
 
 #[tokio::test]
 async fn shutdown_signal_side_effects_unique_generation_per_session_epoch_kind() {
     let pool = test_pool().await;
-    sqlx::query(
+    exec_ok(
+        &pool,
         "INSERT INTO shutdown_signal_side_effects (signal_effect_id,provider_session_id,shutdown_epoch,process_id,process_start_identity,signal_kind,generation,intent_state) VALUES ('sse-1','sess-1',1,12345,'hash-abc','graceful',1,'planned')",
     )
-    .execute(&pool)
-    .await
-    .unwrap();
-
-    let result = sqlx::query(
-        "INSERT INTO shutdown_signal_side_effects (signal_effect_id,provider_session_id,shutdown_epoch,process_id,process_start_identity,signal_kind,generation,intent_state) VALUES ('sse-2','sess-1',1,12345,'hash-abc','graceful',1,'issued')",
-    )
-    .execute(&pool)
     .await;
-    assert!(
-        result.is_err(),
-        "duplicate (session, epoch, kind, generation) must be rejected"
-    );
+
+    assert_exec_err(
+        &pool,
+        "INSERT INTO shutdown_signal_side_effects (signal_effect_id,provider_session_id,shutdown_epoch,process_id,process_start_identity,signal_kind,generation,intent_state) VALUES ('sse-2','sess-1',1,12345,'hash-abc','graceful',1,'issued')",
+        "duplicate (session, epoch, kind, generation) must be rejected",
+    )
+    .await;
 }
 
 #[tokio::test]
 async fn shutdown_signal_side_effects_preserve_baseline_sample_id() {
     use db::repos::shutdown_receipts;
     let pool = test_pool().await;
-    sqlx::query(
-        "INSERT INTO durable_monotonic_clock_samples (sample_id,boot_id,baseline_generation,sample_state,monotonic_ms,observed_at_wall_clock,wall_clock_iso8601,clock_skew_ms,created_at) VALUES ('baseline-signal-1','boot-signal',1,'baseline',0,'2026-06-01T00:00:00Z','2026-06-01T00:00:00Z',0,'2026-06-01T00:00:00Z')",
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
+    seed_baseline_sample(&pool, "baseline-signal-1", "boot-signal").await;
 
     shutdown_receipts::insert_signal_planned(
         &pool,
@@ -394,47 +358,35 @@ async fn shutdown_signal_side_effects_preserve_baseline_sample_id() {
 
 #[tokio::test]
 async fn cancel_late_output_overflow_table_exists() {
-    let pool = test_pool().await;
-    let count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM pg_catalog.pg_views WHERE schemaname='forge' AND viewname='cancel_late_output_overflow'",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert_eq!(count, 1);
+    assert_forge_view_exists("cancel_late_output_overflow").await;
 }
 
 #[tokio::test]
 async fn cancel_late_output_overflow_unique_latch_key() {
     let pool = test_pool().await;
-    sqlx::query(
+    exec_ok(
+        &pool,
         "INSERT INTO cancel_late_output_overflow (overflow_id,scope,run_id,provider_session_id,cancellation_epoch,overflow_kind,latched_at,updated_at) VALUES ('ov-1','session','run-x','sess-x',1,'message_count','2026-06-01T00:00:00Z','2026-06-01T00:00:00Z')",
     )
-    .execute(&pool)
-    .await
-    .unwrap();
+    .await;
 
     // Same latch key (scope+run+session+epoch+kind) must be rejected
-    let result = sqlx::query(
+    assert_exec_err(
+        &pool,
         "INSERT INTO cancel_late_output_overflow (overflow_id,scope,run_id,provider_session_id,cancellation_epoch,overflow_kind,latched_at,updated_at) VALUES ('ov-2','session','run-x','sess-x',1,'message_count','2026-06-01T00:00:00Z','2026-06-01T00:00:00Z')",
+        "duplicate latch key must be rejected by unique index",
     )
-    .execute(&pool)
     .await;
-    assert!(
-        result.is_err(),
-        "duplicate latch key must be rejected by unique index"
-    );
 }
 
 #[tokio::test]
 async fn cancel_late_output_overflow_normalized_columns_are_generated() {
     let pool = test_pool().await;
-    sqlx::query(
+    exec_ok(
+        &pool,
         "INSERT INTO cancel_late_output_overflow (overflow_id,scope,run_id,provider_session_id,cancellation_epoch,overflow_kind,latched_at,updated_at) VALUES ('ov-3','run','Run-Upper ','Sess-UPPER ',2,'run_bytes','2026-06-01T00:00:00Z','2026-06-01T00:00:00Z')",
     )
-    .execute(&pool)
-    .await
-    .unwrap();
+    .await;
 
     let row = sqlx::query(
         "SELECT normalized_run_id, normalized_provider_session_id FROM cancel_late_output_overflow WHERE overflow_id='ov-3'",
@@ -517,25 +469,18 @@ async fn cancel_late_output_overflow_concurrent_writers_accumulate_one_latch_key
 
 #[tokio::test]
 async fn p083_enforcement_mode_state_table_exists() {
-    let pool = test_pool().await;
-    let count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM pg_catalog.pg_views WHERE schemaname='forge' AND viewname='p083_enforcement_mode_state'",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert_eq!(count, 1);
+    assert_forge_view_exists("p083_enforcement_mode_state").await;
 }
 
 #[tokio::test]
 async fn p083_enforcement_mode_invalid_mode_rejected() {
     let pool = test_pool().await;
-    let result = sqlx::query(
+    assert_exec_err(
+        &pool,
         "INSERT INTO p083_enforcement_mode_state (state_id,enforcement_mode,mode_reason,effective_at,updated_at) VALUES ('s1','unknown_mode','test','2026-06-01T00:00:00Z','2026-06-01T00:00:00Z')",
+        "invalid enforcement_mode must be rejected",
     )
-    .execute(&pool)
     .await;
-    assert!(result.is_err(), "invalid enforcement_mode must be rejected");
 }
 
 #[tokio::test]
@@ -544,141 +489,105 @@ async fn p083_enforcement_transition_journal_transitioning_no_commit_marker() {
     // transitioning row with a commit_marker is valid at the DB level;
     // the V5 verification query checks for this at runtime.
     // Here we just verify that the table accepts a valid transitioning row.
-    let result = sqlx::query(
+    assert_exec_ok(
+        &pool,
         "INSERT INTO p083_enforcement_mode_transition_journal (journal_id,from_mode,to_mode,transition_state,principal_id,request_id,initiated_at) VALUES ('j1','disabled','permissive','transitioning','op','req-1','2026-06-01T00:00:00Z')",
+        "valid transitioning row should be accepted",
     )
-    .execute(&pool)
     .await;
-    assert!(
-        result.is_ok(),
-        "valid transitioning row should be accepted: {result:?}"
-    );
 }
 
 #[tokio::test]
 async fn p083_rollback_audit_requires_valid_target_enforcement_mode() {
     let pool = test_pool().await;
-    let valid = sqlx::query(
+    assert_exec_ok(
+        &pool,
         "INSERT INTO p083_rollback_audit (audit_id,action,status,target_enforcement_mode,reason,principal_id,request_id,audited_at) VALUES ('audit-valid','enforce_to_permissive','pass','permissive','operator rollback','operator','req-1','2026-06-01T00:00:00Z')",
+        "valid rollback audit target should be accepted",
     )
-    .execute(&pool)
     .await;
-    assert!(
-        valid.is_ok(),
-        "valid rollback audit target should be accepted: {valid:?}"
-    );
-
-    let invalid = sqlx::query(
+    assert_exec_err(
+        &pool,
         "INSERT INTO p083_rollback_audit (audit_id,action,status,target_enforcement_mode,reason,principal_id,request_id,audited_at) VALUES ('audit-invalid','enforce_to_permissive','pass','enforce','operator rollback','operator','req-2','2026-06-01T00:00:00Z')",
+        "invalid rollback audit target must be rejected",
     )
-    .execute(&pool)
     .await;
-    assert!(
-        invalid.is_err(),
-        "invalid rollback audit target must be rejected"
-    );
 }
 
 // ── durable_monotonic_clock ──────────────────────────────────────────────────
 
 #[tokio::test]
 async fn durable_monotonic_clock_samples_table_exists() {
-    let pool = test_pool().await;
-    let count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM pg_catalog.pg_views WHERE schemaname='forge' AND viewname='durable_monotonic_clock_samples'",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert_eq!(count, 1);
+    assert_forge_view_exists("durable_monotonic_clock_samples").await;
 }
 
 #[tokio::test]
 async fn durable_monotonic_clock_invalid_sample_state_rejected() {
     let pool = test_pool().await;
-    let result = sqlx::query(
+    assert_exec_err(
+        &pool,
         "INSERT INTO durable_monotonic_clock_samples (sample_id,boot_id,baseline_generation,sample_state,monotonic_ms,observed_at_wall_clock,wall_clock_iso8601,created_at) VALUES ('smp-1','boot-1',1,'invalid_state',12345,'2026-06-01T00:00:00Z','2026-06-01T00:00:00Z','2026-06-01T00:00:00Z')",
+        "invalid sample_state must be rejected",
     )
-    .execute(&pool)
     .await;
-    assert!(result.is_err(), "invalid sample_state must be rejected");
 }
 
 #[tokio::test]
 async fn durable_monotonic_clock_baseline_sample_accepted() {
     let pool = test_pool().await;
-    let result = sqlx::query(
+    assert_exec_ok(
+        &pool,
         "INSERT INTO durable_monotonic_clock_samples (sample_id,boot_id,baseline_generation,sample_state,monotonic_ms,observed_at_wall_clock,wall_clock_iso8601,clock_skew_ms,created_at) VALUES ('smp-2','boot-1',1,'baseline',0,'2026-06-01T00:00:00Z','2026-06-01T00:00:00Z',0,'2026-06-01T00:00:00Z')",
+        "baseline sample should be accepted",
     )
-    .execute(&pool)
     .await;
-    assert!(
-        result.is_ok(),
-        "baseline sample should be accepted: {result:?}"
-    );
 }
 
 #[tokio::test]
 async fn durable_monotonic_clock_baseline_generation_unique_per_boot() {
     let pool = test_pool().await;
-    sqlx::query(
+    exec_ok(
+        &pool,
         "INSERT INTO durable_monotonic_clock_samples (sample_id,boot_id,baseline_generation,sample_state,monotonic_ms,observed_at_wall_clock,wall_clock_iso8601,clock_skew_ms,created_at) VALUES ('smp-gen-1','boot-uniq',1,'baseline',0,'2026-06-01T00:00:00Z','2026-06-01T00:00:00Z',0,'2026-06-01T00:00:00Z')",
     )
-    .execute(&pool)
-    .await
-    .unwrap();
-
-    let duplicate = sqlx::query(
-        "INSERT INTO durable_monotonic_clock_samples (sample_id,boot_id,baseline_generation,sample_state,monotonic_ms,observed_at_wall_clock,wall_clock_iso8601,clock_skew_ms,created_at) VALUES ('smp-gen-2','boot-uniq',1,'baseline',1,'2026-06-01T00:00:01Z','2026-06-01T00:00:01Z',0,'2026-06-01T00:00:01Z')",
-    )
-    .execute(&pool)
     .await;
-    assert!(
-        duplicate.is_err(),
-        "baseline_generation must be unique per boot_id"
-    );
+
+    assert_exec_err(
+        &pool,
+        "INSERT INTO durable_monotonic_clock_samples (sample_id,boot_id,baseline_generation,sample_state,monotonic_ms,observed_at_wall_clock,wall_clock_iso8601,clock_skew_ms,created_at) VALUES ('smp-gen-2','boot-uniq',1,'baseline',1,'2026-06-01T00:00:01Z','2026-06-01T00:00:01Z',0,'2026-06-01T00:00:01Z')",
+        "baseline_generation must be unique per boot_id",
+    )
+    .await;
 }
 
 // ── provider_sessions and cancellation_intents ───────────────────────────────
 
 #[tokio::test]
 async fn provider_sessions_table_exists() {
-    let pool = test_pool().await;
-    let count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM pg_catalog.pg_views WHERE schemaname='forge' AND viewname='provider_sessions'",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert_eq!(count, 1);
+    assert_forge_view_exists("provider_sessions").await;
 }
 
 #[tokio::test]
 async fn provider_sessions_invalid_process_fate_rejected() {
     let pool = test_pool().await;
-    sqlx::query("INSERT INTO ideas (id,title,body,status,created_at) VALUES ('idea-ps1','t','b','active','2026-06-01T00:00:00Z')").execute(&pool).await.unwrap();
-    sqlx::query("INSERT INTO runs (id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at) VALUES ('run-ps1','idea-ps1','running','wf','WF','/ws','/art','2026-06-01T00:00:00Z')").execute(&pool).await.unwrap();
-
-    let result = sqlx::query(
+    seed_run(&pool, "idea-ps1", "run-ps1").await;
+    assert_exec_err(
+        &pool,
         "INSERT INTO provider_sessions (provider_session_id,run_id,provider,process_fate,created_at,updated_at) VALUES ('psess-1','run-ps1','codex','invalid_fate','2026-06-01T00:00:00Z','2026-06-01T00:00:00Z')",
+        "invalid process_fate must be rejected",
     )
-    .execute(&pool)
     .await;
-    assert!(result.is_err(), "invalid process_fate must be rejected");
 }
 
 #[tokio::test]
 async fn provider_sessions_default_process_fate_is_running() {
     let pool = test_pool().await;
-    sqlx::query("INSERT INTO ideas (id,title,body,status,created_at) VALUES ('idea-ps2','t','b','active','2026-06-01T00:00:00Z')").execute(&pool).await.unwrap();
-    sqlx::query("INSERT INTO runs (id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at) VALUES ('run-ps2','idea-ps2','running','wf','WF','/ws','/art','2026-06-01T00:00:00Z')").execute(&pool).await.unwrap();
-
-    sqlx::query(
+    seed_run(&pool, "idea-ps2", "run-ps2").await;
+    exec_ok(
+        &pool,
         "INSERT INTO provider_sessions (provider_session_id,run_id,provider,created_at,updated_at) VALUES ('psess-2','run-ps2','codex','2026-06-01T00:00:00Z','2026-06-01T00:00:00Z')",
     )
-    .execute(&pool)
-    .await
-    .unwrap();
+    .await;
 
     let fate: String = sqlx::query_scalar(
         "SELECT process_fate FROM provider_sessions WHERE provider_session_id='psess-2'",
@@ -691,51 +600,36 @@ async fn provider_sessions_default_process_fate_is_running() {
 
 #[tokio::test]
 async fn provider_cancellation_intents_table_exists() {
-    let pool = test_pool().await;
-    let count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM pg_catalog.pg_views WHERE schemaname='forge' AND viewname='provider_cancellation_intents'",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert_eq!(count, 1);
+    assert_forge_view_exists("provider_cancellation_intents").await;
 }
 
 #[tokio::test]
 async fn provider_cancellation_intents_invalid_reason_rejected() {
     let pool = test_pool().await;
-    let result = sqlx::query(
+    assert_exec_err(
+        &pool,
         "INSERT INTO provider_cancellation_intents (provider_session_id,cancellation_epoch,intent_state,reason,requested_at_monotonic_ms,requested_at_wall_clock) VALUES ('sess-1',1,'requested','bad_reason',1000,'2026-06-01T00:00:00Z')",
+        "invalid reason must be rejected",
     )
-    .execute(&pool)
     .await;
-    assert!(result.is_err(), "invalid reason must be rejected");
 }
 
 #[tokio::test]
 async fn provider_cancellation_intents_held_state_accepted() {
     let pool = test_pool().await;
-    let result = sqlx::query(
+    assert_exec_ok(
+        &pool,
         "INSERT INTO provider_cancellation_intents (provider_session_id,cancellation_epoch,intent_state,reason,requested_at_monotonic_ms,requested_at_wall_clock) VALUES ('sess-1',1,'held','operator_cancel',1000,'2026-06-01T00:00:00Z')",
+        "held state with valid reason should succeed",
     )
-    .execute(&pool)
     .await;
-    assert!(
-        result.is_ok(),
-        "held state with valid reason should succeed: {result:?}"
-    );
 }
 
 #[tokio::test]
 async fn provider_cancellation_intents_preserve_baseline_sample_id() {
     use db::repos::provider_sessions;
     let pool = test_pool().await;
-    sqlx::query(
-        "INSERT INTO durable_monotonic_clock_samples (sample_id,boot_id,baseline_generation,sample_state,monotonic_ms,observed_at_wall_clock,wall_clock_iso8601,clock_skew_ms,created_at) VALUES ('baseline-cancel-1','boot-cancel',1,'baseline',0,'2026-06-01T00:00:00Z','2026-06-01T00:00:00Z',0,'2026-06-01T00:00:00Z')",
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
+    seed_baseline_sample(&pool, "baseline-cancel-1", "boot-cancel").await;
 
     provider_sessions::insert_cancellation_intent(
         &pool,
@@ -767,12 +661,7 @@ async fn v1_verification_query_returns_zero_rows() {
     // V1: SELECT artifact_id FROM artifact_lineage WHERE artifact_role = 'report'
     //     AND active = 1 AND (report_kind IS NULL OR report_kind NOT IN (...))
     let pool = test_pool().await;
-    let count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM artifact_lineage WHERE artifact_role = 'report' AND active = 1 AND (report_kind IS NULL OR report_kind NOT IN ('proposal_current','proposal_revision_summary','proposal_feedback_coverage','review_summary','run_report','release_receipt','evidence_pack'))",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    let count = count_of(&pool, "SELECT COUNT(*) FROM artifact_lineage WHERE artifact_role = 'report' AND active = 1 AND (report_kind IS NULL OR report_kind NOT IN ('proposal_current','proposal_revision_summary','proposal_feedback_coverage','review_summary','run_report','release_receipt','evidence_pack'))").await;
     assert_eq!(
         count, 0,
         "V1 verification query must return zero rows on fresh DB"
@@ -784,12 +673,7 @@ async fn v2_verification_query_returns_zero_rows() {
     // V2: SELECT principal_id, request_id, lease_generation, COUNT(*) FROM command_idempotency
     //     GROUP BY ... HAVING COUNT(*) > 1
     let pool = test_pool().await;
-    let count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM (SELECT principal_id, request_id, lease_generation, COUNT(*) as cnt FROM command_idempotency GROUP BY principal_id, request_id, lease_generation HAVING COUNT(*) > 1)",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    let count = count_of(&pool, "SELECT COUNT(*) FROM (SELECT principal_id, request_id, lease_generation, COUNT(*) as cnt FROM command_idempotency GROUP BY principal_id, request_id, lease_generation HAVING COUNT(*) > 1)").await;
     assert_eq!(
         count, 0,
         "V2 verification query must return zero rows on fresh DB"
@@ -802,12 +686,7 @@ async fn v3_verification_query_returns_zero_rows() {
     //     (interrupted_state = 'queued_no_signal' AND queue_rank IS NULL)
     //     OR (interrupted_state <> 'queued_no_signal' AND queue_rank IS NOT NULL)
     let pool = test_pool().await;
-    let count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM shutdown_interrupted_receipts WHERE (interrupted_state = 'queued_no_signal' AND queue_rank IS NULL) OR (interrupted_state <> 'queued_no_signal' AND queue_rank IS NOT NULL)",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    let count = count_of(&pool, "SELECT COUNT(*) FROM shutdown_interrupted_receipts WHERE (interrupted_state = 'queued_no_signal' AND queue_rank IS NULL) OR (interrupted_state <> 'queued_no_signal' AND queue_rank IS NOT NULL)").await;
     assert_eq!(
         count, 0,
         "V3 verification query must return zero rows on fresh DB"
@@ -818,12 +697,7 @@ async fn v3_verification_query_returns_zero_rows() {
 async fn v4_verification_query_returns_zero_rows() {
     // V4: duplicate latch key check
     let pool = test_pool().await;
-    let count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM (SELECT scope, normalized_run_id, normalized_provider_session_id, cancellation_epoch, overflow_kind, COUNT(*) as cnt FROM cancel_late_output_overflow GROUP BY scope, normalized_run_id, normalized_provider_session_id, cancellation_epoch, overflow_kind HAVING COUNT(*) > 1)",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    let count = count_of(&pool, "SELECT COUNT(*) FROM (SELECT scope, normalized_run_id, normalized_provider_session_id, cancellation_epoch, overflow_kind, COUNT(*) as cnt FROM cancel_late_output_overflow GROUP BY scope, normalized_run_id, normalized_provider_session_id, cancellation_epoch, overflow_kind HAVING COUNT(*) > 1)").await;
     assert_eq!(
         count, 0,
         "V4 verification query must return zero rows on fresh DB"
@@ -835,12 +709,7 @@ async fn v5_verification_query_returns_zero_rows() {
     // V5: SELECT COUNT(*) FROM p083_enforcement_mode_transition_journal
     //     WHERE transition_state = 'transitioning' AND commit_marker IS NOT NULL
     let pool = test_pool().await;
-    let count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM p083_enforcement_mode_transition_journal WHERE transition_state = 'transitioning' AND commit_marker IS NOT NULL",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    let count = count_of(&pool, "SELECT COUNT(*) FROM p083_enforcement_mode_transition_journal WHERE transition_state = 'transitioning' AND commit_marker IS NOT NULL").await;
     assert_eq!(
         count, 0,
         "V5 verification query must return zero rows on fresh DB"
@@ -852,12 +721,7 @@ async fn v7_verification_query_returns_zero_rows() {
     // V7: SELECT provider_session_id FROM provider_cancellation_intents
     //     WHERE intent_state IN ('shutdown_started','settled') AND shutdown_epoch IS NULL
     let pool = test_pool().await;
-    let count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM provider_cancellation_intents WHERE intent_state IN ('shutdown_started','settled') AND shutdown_epoch IS NULL",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    let count = count_of(&pool, "SELECT COUNT(*) FROM provider_cancellation_intents WHERE intent_state IN ('shutdown_started','settled') AND shutdown_epoch IS NULL").await;
     assert_eq!(
         count, 0,
         "V7 verification query must return zero rows on fresh DB"
@@ -870,33 +734,24 @@ async fn v7_verification_query_returns_zero_rows() {
 async fn command_idempotency_acquire_and_commit_round_trip() {
     use db::repos::command_idempotency;
     let pool = test_pool().await;
+    let acquire = || {
+        command_idempotency::acquire(
+            &pool,
+            "principal-1",
+            "req-1",
+            "runs.cancel",
+            "hash-abc",
+            1,
+            "2026-12-31T00:00:00Z",
+        )
+    };
 
-    let acquired = command_idempotency::acquire(
-        &pool,
-        "principal-1",
-        "req-1",
-        "runs.cancel",
-        "hash-abc",
-        1,
-        "2026-12-31T00:00:00Z",
-    )
-    .await
-    .unwrap();
-    assert!(acquired, "first acquire should succeed");
-
+    assert!(acquire().await.unwrap(), "first acquire should succeed");
     // Duplicate acquire must fail (unique constraint).
-    let dup = command_idempotency::acquire(
-        &pool,
-        "principal-1",
-        "req-1",
-        "runs.cancel",
-        "hash-abc",
-        1,
-        "2026-12-31T00:00:00Z",
-    )
-    .await
-    .unwrap();
-    assert!(!dup, "duplicate acquire must return false");
+    assert!(
+        !acquire().await.unwrap(),
+        "duplicate acquire must return false"
+    );
 
     let committed =
         command_idempotency::commit(&pool, "principal-1", "req-1", 1, r#"{"result":"ok"}"#)
@@ -953,12 +808,20 @@ async fn command_idempotency_fail_and_abandon() {
 async fn command_request_alias_round_trip() {
     use db::repos::command_idempotency;
     let pool = test_pool().await;
+    let alias = || {
+        command_idempotency::insert_alias(
+            &pool,
+            "principal-3",
+            "approvals.resolve",
+            "hash-111",
+            "req-new",
+            "req-canonical",
+        )
+    };
 
     // An alias can only name the committed receipt for this principal,
     // command and intent. A dangling alias must not create that receipt.
-    assert!(command_idempotency::insert_alias(
-        &pool, "principal-3", "approvals.resolve", "hash-111", "req-new", "req-canonical",
-    ).await.is_err());
+    assert!(alias().await.is_err());
     assert!(command_idempotency::acquire(
         &pool, "principal-3", "req-canonical", "approvals.resolve", "hash-111", 1,
         "2026-12-31T00:00:00Z",
@@ -966,16 +829,7 @@ async fn command_request_alias_round_trip() {
     assert!(command_idempotency::commit(
         &pool, "principal-3", "req-canonical", 1, r#"{"result":"ok"}"#,
     ).await.unwrap());
-    command_idempotency::insert_alias(
-        &pool,
-        "principal-3",
-        "approvals.resolve",
-        "hash-111",
-        "req-new",
-        "req-canonical",
-    )
-    .await
-    .unwrap();
+    alias().await.unwrap();
 
     let canonical = command_idempotency::find_canonical_by_alias(
         &pool,
@@ -995,9 +849,7 @@ async fn command_request_alias_round_trip() {
 async fn provider_sessions_insert_and_find() {
     use db::repos::provider_sessions;
     let pool = test_pool().await;
-
-    sqlx::query("INSERT INTO ideas (id,title,body,status,created_at) VALUES ('idea-repo1','t','b','active','2026-06-01T00:00:00Z')").execute(&pool).await.unwrap();
-    sqlx::query("INSERT INTO runs (id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at) VALUES ('run-repo1','idea-repo1','running','wf','WF','/ws','/art','2026-06-01T00:00:00Z')").execute(&pool).await.unwrap();
+    seed_run(&pool, "idea-repo1", "run-repo1").await;
 
     provider_sessions::insert(&pool, "psess-repo1", "run-repo1", None, "codex")
         .await
@@ -1016,9 +868,7 @@ async fn provider_sessions_insert_and_find() {
 async fn provider_sessions_update_process_fate_identity_ambiguous() {
     use db::repos::provider_sessions;
     let pool = test_pool().await;
-
-    sqlx::query("INSERT INTO ideas (id,title,body,status,created_at) VALUES ('idea-repo2','t','b','active','2026-06-01T00:00:00Z')").execute(&pool).await.unwrap();
-    sqlx::query("INSERT INTO runs (id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at) VALUES ('run-repo2','idea-repo2','running','wf','WF','/ws','/art','2026-06-01T00:00:00Z')").execute(&pool).await.unwrap();
+    seed_run(&pool, "idea-repo2", "run-repo2").await;
 
     provider_sessions::insert(&pool, "psess-repo2", "run-repo2", None, "claude")
         .await
@@ -1233,15 +1083,7 @@ async fn shutdown_signal_dispatching_skipped_by_recovery() {
     let pool = test_pool().await;
 
     shutdown_receipts::insert_signal_planned(
-        &pool,
-        "sig-r1",
-        "sess-rec1",
-        5,
-        88888,
-        "boot-rec",
-        "graceful",
-        1,
-        None,
+        &pool, "sig-r1", "sess-rec1", 5, 88888, "boot-rec", "graceful", 1, None,
     )
     .await
     .unwrap();
@@ -1355,22 +1197,17 @@ fn p083_required_metric_names_are_declared_and_recordable() {
     record_p083_rollback_execution("enforce_to_permissive", "pass", "gate_failed");
     record_p083_provider_cancellation_intent("codex", "requested", "operator_cancel");
 
-    assert!(
-        metrics::get_counter("artifact_lineage_projection_integrity_total") > 0,
-        "artifact_lineage_projection_integrity_total must be recorded"
-    );
-    assert!(
-        metrics::get_counter("command_idempotency_lease_acquire_total") > 0,
-        "command_idempotency_lease_acquire_total must be recorded"
-    );
-    assert!(
-        metrics::get_counter("provider_cancellation_intent_total") > 0,
-        "provider_cancellation_intent_total must be recorded"
-    );
-    assert!(
-        metrics::get_counter("p083_enforcement_mode_transition_total") > 0,
-        "p083_enforcement_mode_transition_total must be recorded"
-    );
+    for name in [
+        "artifact_lineage_projection_integrity_total",
+        "command_idempotency_lease_acquire_total",
+        "provider_cancellation_intent_total",
+        "p083_enforcement_mode_transition_total",
+    ] {
+        assert!(
+            metrics::get_counter(name) > 0,
+            "{name} must be recorded"
+        );
+    }
 }
 
 // ── P083 metric domain conformance ───────────────────────────────────────────
@@ -1395,144 +1232,100 @@ fn p083_metric_domain_conformance_valid_labels_do_not_collapse() {
     // For each recorder, use canonical proposal-spec label values and confirm
     // the labeled counter key was incremented. If bounded_label() substituted
     // "unknown" instead, the canonical-label counter stays at its prior value.
+    macro_rules! assert_label_recorded {
+        ($key:expr, $record:expr, $msg:expr) => {{
+            let key = $key;
+            let before = get_counter(key);
+            $record;
+            assert!(get_counter(key) > before, $msg);
+        }};
+    }
 
-    let key = "artifact_lineage_projection_integrity_total:surface=graphql,state=fresh";
-    let before = get_counter(key);
-    record_p083_artifact_lineage_projection_integrity("graphql", "fresh");
-    assert!(
-        get_counter(key) > before,
+    assert_label_recorded!(
+        "artifact_lineage_projection_integrity_total:surface=graphql,state=fresh",
+        record_p083_artifact_lineage_projection_integrity("graphql", "fresh"),
         "surface=graphql,state=fresh must not collapse to unknown"
     );
-
-    let key = "provider_session_lifecycle_total:provider=codex,lifecycle_state=registered";
-    let before = get_counter(key);
-    record_p083_provider_session_lifecycle("codex", "registered");
-    assert!(
-        get_counter(key) > before,
+    assert_label_recorded!(
+        "provider_session_lifecycle_total:provider=codex,lifecycle_state=registered",
+        record_p083_provider_session_lifecycle("codex", "registered"),
         "lifecycle_state=registered must not collapse to unknown"
     );
-
-    let key = "provider_session_lifecycle_total:provider=claude,lifecycle_state=live";
-    let before = get_counter(key);
-    record_p083_provider_session_lifecycle("claude", "live");
-    assert!(
-        get_counter(key) > before,
+    assert_label_recorded!(
+        "provider_session_lifecycle_total:provider=claude,lifecycle_state=live",
+        record_p083_provider_session_lifecycle("claude", "live"),
         "provider=claude must not collapse to unknown"
     );
-
-    let key = "command_idempotency_lease_acquire_total:command=runs.cancel,outcome=acquired";
-    let before = get_counter(key);
-    record_p083_command_idempotency_lease_acquire("runs.cancel", "acquired");
-    assert!(
-        get_counter(key) > before,
+    assert_label_recorded!(
+        "command_idempotency_lease_acquire_total:command=runs.cancel,outcome=acquired",
+        record_p083_command_idempotency_lease_acquire("runs.cancel", "acquired"),
         "outcome=acquired must not collapse to unknown"
     );
-
-    let key = "command_idempotency_replay_total:command=approvals.resolve,outcome=replayed";
-    let before = get_counter(key);
-    record_p083_command_idempotency_replay("approvals.resolve", "replayed");
-    assert!(
-        get_counter(key) > before,
+    assert_label_recorded!(
+        "command_idempotency_replay_total:command=approvals.resolve,outcome=replayed",
+        record_p083_command_idempotency_replay("approvals.resolve", "replayed"),
         "outcome=replayed must not collapse to unknown"
     );
-
-    let key = "shutdown_interrupted_receipt_total:provider=codex,interrupted_state=grace_deadline_expired";
-    let before = get_counter(key);
-    record_p083_shutdown_interrupted_receipt("codex", "grace_deadline_expired");
-    assert!(
-        get_counter(key) > before,
+    assert_label_recorded!(
+        "shutdown_interrupted_receipt_total:provider=codex,interrupted_state=grace_deadline_expired",
+        record_p083_shutdown_interrupted_receipt("codex", "grace_deadline_expired"),
         "interrupted_state=grace_deadline_expired must not collapse"
     );
-
-    let key = "shutdown_duplicate_signal_suppressed_total:provider=claude";
-    let before = get_counter(key);
-    record_p083_shutdown_duplicate_signal_suppressed("claude");
-    assert!(
-        get_counter(key) > before,
+    assert_label_recorded!(
+        "shutdown_duplicate_signal_suppressed_total:provider=claude",
+        record_p083_shutdown_duplicate_signal_suppressed("claude"),
         "provider=claude must not collapse to unknown"
     );
-
-    let key = "cancel_late_output_overflow_total:provider=codex,scope=session,overflow_kind=message_count";
-    let before = get_counter(key);
-    record_p083_cancel_late_output_overflow("codex", "session", "message_count");
-    assert!(
-        get_counter(key) > before,
+    assert_label_recorded!(
+        "cancel_late_output_overflow_total:provider=codex,scope=session,overflow_kind=message_count",
+        record_p083_cancel_late_output_overflow("codex", "session", "message_count"),
         "overflow_kind=message_count must not collapse to unknown"
     );
-
-    let key =
-        "cancel_late_output_dropped_total:provider=antigravity,scope=run,overflow_kind=session_bytes";
-    let before = get_counter(key);
-    record_p083_cancel_late_output_dropped("antigravity", "run", "session_bytes");
-    assert!(
-        get_counter(key) > before,
+    assert_label_recorded!(
+        "cancel_late_output_dropped_total:provider=antigravity,scope=run,overflow_kind=session_bytes",
+        record_p083_cancel_late_output_dropped("antigravity", "run", "session_bytes"),
         "overflow_kind=session_bytes must not collapse to unknown"
     );
-
     // When failure_reason is None (status=pass), the label is omitted from the key.
-    let key = "rollout_contract_lint_total:proposal_id=P083,status=pass";
-    let before = get_counter(key);
-    record_p083_rollout_contract_lint("P083", "pass", None);
-    assert!(
-        get_counter(key) > before,
+    assert_label_recorded!(
+        "rollout_contract_lint_total:proposal_id=P083,status=pass",
+        record_p083_rollout_contract_lint("P083", "pass", None),
         "proposal_id=P083,status=pass must not collapse to unknown"
     );
-
-    let key = "rollout_contract_run_start_block_total:proposal_id=P083,reason=hold_condition_present,enforcement_mode=permissive";
-    let before = get_counter(key);
-    record_p083_rollout_contract_run_start_block("P083", "hold_condition_present", "permissive");
-    assert!(
-        get_counter(key) > before,
+    assert_label_recorded!(
+        "rollout_contract_run_start_block_total:proposal_id=P083,reason=hold_condition_present,enforcement_mode=permissive",
+        record_p083_rollout_contract_run_start_block("P083", "hold_condition_present", "permissive"),
         "reason=hold_condition_present must not collapse to unknown"
     );
-
-    let key = "p083_enforcement_mode_transition_total:transition=disabled_to_permissive,enforcement_mode=permissive";
-    let before = get_counter(key);
-    record_p083_enforcement_mode_transition("disabled_to_permissive", "permissive");
-    assert!(
-        get_counter(key) > before,
+    assert_label_recorded!(
+        "p083_enforcement_mode_transition_total:transition=disabled_to_permissive,enforcement_mode=permissive",
+        record_p083_enforcement_mode_transition("disabled_to_permissive", "permissive"),
         "transition=disabled_to_permissive must not collapse to unknown"
     );
-
-    let key = "p083_enforcement_mode_transition_total:transition=disabled_to_enforce_denied,enforcement_mode=disabled";
-    let before = get_counter(key);
-    record_p083_enforcement_mode_transition("disabled_to_enforce_denied", "disabled");
-    assert!(
-        get_counter(key) > before,
+    assert_label_recorded!(
+        "p083_enforcement_mode_transition_total:transition=disabled_to_enforce_denied,enforcement_mode=disabled",
+        record_p083_enforcement_mode_transition("disabled_to_enforce_denied", "disabled"),
         "transition=disabled_to_enforce_denied must not collapse to unknown"
     );
-
     // Approved domain: status=pass/fail/..., reason from hold-condition set.
-    let key =
-        "p083_rollback_execution_total:action=rollback_disable,status=pass,reason=gate_failed";
-    let before = get_counter(key);
-    record_p083_rollback_execution("rollback_disable", "pass", "gate_failed");
-    assert!(
-        get_counter(key) > before,
+    assert_label_recorded!(
+        "p083_rollback_execution_total:action=rollback_disable,status=pass,reason=gate_failed",
+        record_p083_rollback_execution("rollback_disable", "pass", "gate_failed"),
         "action=rollback_disable must not collapse to unknown"
     );
-
-    let key = "provider_cancellation_intent_total:provider=codex,intent_state=requested,cancellation_reason=operator_cancel";
-    let before = get_counter(key);
-    record_p083_provider_cancellation_intent("codex", "requested", "operator_cancel");
-    assert!(
-        get_counter(key) > before,
+    assert_label_recorded!(
+        "provider_cancellation_intent_total:provider=codex,intent_state=requested,cancellation_reason=operator_cancel",
+        record_p083_provider_cancellation_intent("codex", "requested", "operator_cancel"),
         "intent_state=requested must not collapse to unknown"
     );
-
-    let key = "provider_cancellation_intent_total:provider=claude,intent_state=shutdown_started,cancellation_reason=shutdown_recovery";
-    let before = get_counter(key);
-    record_p083_provider_cancellation_intent("claude", "shutdown_started", "shutdown_recovery");
-    assert!(
-        get_counter(key) > before,
+    assert_label_recorded!(
+        "provider_cancellation_intent_total:provider=claude,intent_state=shutdown_started,cancellation_reason=shutdown_recovery",
+        record_p083_provider_cancellation_intent("claude", "shutdown_started", "shutdown_recovery"),
         "intent_state=shutdown_started must not collapse to unknown"
     );
-
-    let key = "provider_cancellation_intent_total:provider=codex,intent_state=held,cancellation_reason=backpressure_cutoff";
-    let before = get_counter(key);
-    record_p083_provider_cancellation_intent("codex", "held", "backpressure_cutoff");
-    assert!(
-        get_counter(key) > before,
+    assert_label_recorded!(
+        "provider_cancellation_intent_total:provider=codex,intent_state=held,cancellation_reason=backpressure_cutoff",
+        record_p083_provider_cancellation_intent("codex", "held", "backpressure_cutoff"),
         "intent_state=held must not collapse to unknown"
     );
 }

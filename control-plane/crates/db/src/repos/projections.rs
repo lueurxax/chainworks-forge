@@ -308,47 +308,46 @@ pub async fn list_all_projection(pool: &PgPool) -> Result<Vec<RunProjectionRow>>
     .fetch_all(pool)
     .await?;
 
-    rows.into_iter()
-        .map(|r| {
-            Ok(RunProjectionRow {
-                id: r.get("id"),
-                idea_id: r.get("idea_id"),
-                workflow_id: r
-                    .get::<Option<String>, _>("workflow_id")
-                    .unwrap_or_default(),
-                workflow_title: r.get("workflow_title"),
-                status: r.get("status"),
-                workspace_root: r
-                    .get::<Option<String>, _>("workspace_root")
-                    .unwrap_or_default(),
-                artifact_root: r
-                    .get::<Option<String>, _>("artifact_root")
-                    .unwrap_or_default(),
-                started_at: r.get("started_at"),
-                completed_at: r.get("completed_at"),
-                cancellation_requested_at: r.get("cancellation_requested_at"),
-                cancellation_settled_at: r.get("cancellation_settled_at"),
-                cancellation_settlement_summary: r.get("cancellation_settlement_summary"),
-                total_stages: r.get("total_stages"),
-                completed_stages: r.get("completed_stages"),
-                failed_stages: r.get("failed_stages"),
-                pending_approvals: r.get("pending_approvals"),
-                chainworks_meta_root: r.get("chainworks_meta_root"),
-                projection_present: r.get::<i64, _>("projection_present") != 0,
-                projection_updated_at: r.get("projection_updated_at"),
-                projection_lag: r.get::<i64, _>("projection_lag") != 0,
-                implementation_completion: parse_projection_json(
-                    r.get("implementation_completion_json"),
-                )?,
-                closeout_readiness_summary: parse_projection_json(
-                    r.get("closeout_readiness_summary_json"),
-                )?,
-                implementation_closeout_readiness_summary: parse_projection_json(
-                    r.get("closeout_readiness_summary_json"),
-                )?,
-            })
-        })
-        .collect()
+    rows.iter().map(|r| map_run_projection_row(r, true)).collect()
+}
+
+fn map_run_projection_row(r: &sqlx::postgres::PgRow, default_missing: bool) -> Result<RunProjectionRow> {
+    let text_col = |col: &str| -> String {
+        if default_missing {
+            r.get::<Option<String>, _>(col).unwrap_or_default()
+        } else {
+            r.get(col)
+        }
+    };
+    Ok(RunProjectionRow {
+        id: r.get("id"),
+        idea_id: r.get("idea_id"),
+        workflow_id: text_col("workflow_id"),
+        workflow_title: r.get("workflow_title"),
+        status: r.get("status"),
+        workspace_root: text_col("workspace_root"),
+        artifact_root: text_col("artifact_root"),
+        started_at: r.get("started_at"),
+        completed_at: r.get("completed_at"),
+        cancellation_requested_at: r.get("cancellation_requested_at"),
+        cancellation_settled_at: r.get("cancellation_settled_at"),
+        cancellation_settlement_summary: r.get("cancellation_settlement_summary"),
+        total_stages: r.get("total_stages"),
+        completed_stages: r.get("completed_stages"),
+        failed_stages: r.get("failed_stages"),
+        pending_approvals: r.get("pending_approvals"),
+        chainworks_meta_root: r.get("chainworks_meta_root"),
+        projection_present: r.get::<i64, _>("projection_present") != 0,
+        projection_updated_at: r.get("projection_updated_at"),
+        projection_lag: r.get::<i64, _>("projection_lag") != 0,
+        implementation_completion: parse_projection_json(r.get("implementation_completion_json"))?,
+        closeout_readiness_summary: parse_projection_json(
+            r.get("closeout_readiness_summary_json"),
+        )?,
+        implementation_closeout_readiness_summary: parse_projection_json(
+            r.get("closeout_readiness_summary_json"),
+        )?,
+    })
 }
 
 /// List active (non-terminal) runs via the projection layer.
@@ -410,47 +409,7 @@ pub async fn list_active_with_wait(pool: &PgPool, wait_us: &mut u64) -> Result<V
     .fetch_all(pool)
     .await?;
 
-    rows.into_iter()
-        .map(|r| {
-            Ok(RunProjectionRow {
-                id: r.get("id"),
-                idea_id: r.get("idea_id"),
-                workflow_id: r
-                    .get::<Option<String>, _>("workflow_id")
-                    .unwrap_or_default(),
-                workflow_title: r.get("workflow_title"),
-                status: r.get("status"),
-                workspace_root: r
-                    .get::<Option<String>, _>("workspace_root")
-                    .unwrap_or_default(),
-                artifact_root: r
-                    .get::<Option<String>, _>("artifact_root")
-                    .unwrap_or_default(),
-                started_at: r.get("started_at"),
-                completed_at: r.get("completed_at"),
-                cancellation_requested_at: r.get("cancellation_requested_at"),
-                cancellation_settled_at: r.get("cancellation_settled_at"),
-                cancellation_settlement_summary: r.get("cancellation_settlement_summary"),
-                total_stages: r.get("total_stages"),
-                completed_stages: r.get("completed_stages"),
-                failed_stages: r.get("failed_stages"),
-                pending_approvals: r.get("pending_approvals"),
-                chainworks_meta_root: r.get("chainworks_meta_root"),
-                projection_present: r.get::<i64, _>("projection_present") != 0,
-                projection_updated_at: r.get("projection_updated_at"),
-                projection_lag: r.get::<i64, _>("projection_lag") != 0,
-                implementation_completion: parse_projection_json(
-                    r.get("implementation_completion_json"),
-                )?,
-                closeout_readiness_summary: parse_projection_json(
-                    r.get("closeout_readiness_summary_json"),
-                )?,
-                implementation_closeout_readiness_summary: parse_projection_json(
-                    r.get("closeout_readiness_summary_json"),
-                )?,
-            })
-        })
-        .collect()
+    rows.iter().map(|r| map_run_projection_row(r, true)).collect()
 }
 
 /// List runs for a specific idea via the projection layer.
@@ -507,47 +466,7 @@ pub async fn list_by_idea_projection(
     .fetch_all(pool)
     .await?;
 
-    rows.into_iter()
-        .map(|r| {
-            Ok(RunProjectionRow {
-                id: r.get("id"),
-                idea_id: r.get("idea_id"),
-                workflow_id: r
-                    .get::<Option<String>, _>("workflow_id")
-                    .unwrap_or_default(),
-                workflow_title: r.get("workflow_title"),
-                status: r.get("status"),
-                workspace_root: r
-                    .get::<Option<String>, _>("workspace_root")
-                    .unwrap_or_default(),
-                artifact_root: r
-                    .get::<Option<String>, _>("artifact_root")
-                    .unwrap_or_default(),
-                started_at: r.get("started_at"),
-                completed_at: r.get("completed_at"),
-                cancellation_requested_at: r.get("cancellation_requested_at"),
-                cancellation_settled_at: r.get("cancellation_settled_at"),
-                cancellation_settlement_summary: r.get("cancellation_settlement_summary"),
-                total_stages: r.get("total_stages"),
-                completed_stages: r.get("completed_stages"),
-                failed_stages: r.get("failed_stages"),
-                pending_approvals: r.get("pending_approvals"),
-                chainworks_meta_root: r.get("chainworks_meta_root"),
-                projection_present: r.get::<i64, _>("projection_present") != 0,
-                projection_updated_at: r.get("projection_updated_at"),
-                projection_lag: r.get::<i64, _>("projection_lag") != 0,
-                implementation_completion: parse_projection_json(
-                    r.get("implementation_completion_json"),
-                )?,
-                closeout_readiness_summary: parse_projection_json(
-                    r.get("closeout_readiness_summary_json"),
-                )?,
-                implementation_closeout_readiness_summary: parse_projection_json(
-                    r.get("closeout_readiness_summary_json"),
-                )?,
-            })
-        })
-        .collect()
+    rows.iter().map(|r| map_run_projection_row(r, true)).collect()
 }
 
 /// List stages for a run via the projection layer.
@@ -671,40 +590,7 @@ pub async fn find_run_projection(
     .fetch_optional(pool)
     .await?;
 
-    row.map(|r| {
-        Ok(RunProjectionRow {
-            id: r.get("id"),
-            idea_id: r.get("idea_id"),
-            workflow_id: r.get("workflow_id"),
-            workflow_title: r.get("workflow_title"),
-            status: r.get("status"),
-            workspace_root: r.get("workspace_root"),
-            artifact_root: r.get("artifact_root"),
-            started_at: r.get("started_at"),
-            completed_at: r.get("completed_at"),
-            cancellation_requested_at: r.get("cancellation_requested_at"),
-            cancellation_settled_at: r.get("cancellation_settled_at"),
-            cancellation_settlement_summary: r.get("cancellation_settlement_summary"),
-            total_stages: r.get("total_stages"),
-            completed_stages: r.get("completed_stages"),
-            failed_stages: r.get("failed_stages"),
-            pending_approvals: r.get("pending_approvals"),
-            chainworks_meta_root: r.get("chainworks_meta_root"),
-            projection_present: r.get::<i64, _>("projection_present") != 0,
-            projection_updated_at: r.get("projection_updated_at"),
-            projection_lag: r.get::<i64, _>("projection_lag") != 0,
-            implementation_completion: parse_projection_json(
-                r.get("implementation_completion_json"),
-            )?,
-            closeout_readiness_summary: parse_projection_json(
-                r.get("closeout_readiness_summary_json"),
-            )?,
-            implementation_closeout_readiness_summary: parse_projection_json(
-                r.get("closeout_readiness_summary_json"),
-            )?,
-        })
-    })
-    .transpose()
+    row.as_ref().map(|r| map_run_projection_row(r, false)).transpose()
 }
 
 /// Rebuild run_summary for a single run from canonical tables.

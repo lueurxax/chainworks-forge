@@ -6,6 +6,29 @@
 
 /// RecoveryService must mark stuck-Running stages as Blocked and re-enqueue
 /// AdvanceRun, mirroring Swift ResumeManager.normalizeInterruptedRunsForManualResume.
+
+fn base_cursor(
+    run_id: String,
+    current_state_id: String,
+    updated_at: chrono::DateTime<Utc>,
+) -> domain::workflow_conflict::WorkflowTransitionCursorRecord {
+    domain::workflow_conflict::WorkflowTransitionCursorRecord {
+        schema_version: domain::workflow_conflict::WorkflowTransitionCursorRecord::SCHEMA_VERSION
+            .to_string(),
+        run_id,
+        current_state_id,
+        cursor_status: "awaiting_conflict_resolution".into(),
+        resume_policy: "await_conflict_resolution".into(),
+        selected_transition_id: None,
+        selected_next_state_id: None,
+        conflict_id: None,
+        conflict_fingerprint: None,
+        candidate_transition_hash: Some("sha256:candidates".into()),
+        terminal_failure_reason: None,
+        updated_at,
+    }
+}
+
 #[tokio::test]
 async fn steward_drift_tests_startup_repair_clears_stuck_running_stage_and_marks_drift() {
     let pool = test_pool().await;
@@ -179,18 +202,10 @@ async fn startup_repair_enqueues_blocked_stage_catchup_when_terminal_work_is_str
     workflow_conflicts::upsert_transition_cursor(
         &pool,
         &WorkflowTransitionCursorRecord {
-            schema_version: WorkflowTransitionCursorRecord::SCHEMA_VERSION.to_string(),
-            run_id: run_id.to_string(),
-            current_state_id: current_state_id.into(),
-            cursor_status: "awaiting_conflict_resolution".into(),
-            resume_policy: "await_conflict_resolution".into(),
-            selected_transition_id: None,
-            selected_next_state_id: None,
             conflict_id: Some("conflict-fixture".into()),
             conflict_fingerprint: Some("conflict-fixture".into()),
             candidate_transition_hash: Some("candidate-fixture".into()),
-            terminal_failure_reason: None,
-            updated_at: Utc::now(),
+            ..base_cursor(run_id.to_string(), current_state_id.into(), Utc::now())
         },
     )
     .await
@@ -467,18 +482,9 @@ async fn proposal_017_startup_repair_respects_conflict_cursor_resume_policy() {
     workflow_conflicts::upsert_transition_cursor(
         &pool,
         &WorkflowTransitionCursorRecord {
-            schema_version: WorkflowTransitionCursorRecord::SCHEMA_VERSION.to_string(),
-            run_id: run_id.to_string(),
-            current_state_id: "stage_test".into(),
-            cursor_status: "awaiting_conflict_resolution".into(),
-            resume_policy: "await_conflict_resolution".into(),
-            selected_transition_id: None,
-            selected_next_state_id: None,
             conflict_id: Some("conflict-startup".into()),
             conflict_fingerprint: Some("sha256:startup-conflict".into()),
-            candidate_transition_hash: Some("sha256:candidates".into()),
-            terminal_failure_reason: None,
-            updated_at: Utc::now(),
+            ..base_cursor(run_id.to_string(), "stage_test".into(), Utc::now())
         },
     )
     .await
@@ -527,18 +533,9 @@ async fn proposal_017_startup_repair_cancels_stale_advance_for_conflict_cursor()
     workflow_conflicts::upsert_transition_cursor(
         &pool,
         &WorkflowTransitionCursorRecord {
-            schema_version: WorkflowTransitionCursorRecord::SCHEMA_VERSION.to_string(),
-            run_id: run_id.to_string(),
-            current_state_id: "stage_test".into(),
-            cursor_status: "awaiting_conflict_resolution".into(),
-            resume_policy: "await_conflict_resolution".into(),
-            selected_transition_id: None,
-            selected_next_state_id: None,
             conflict_id: Some("conflict-startup".into()),
             conflict_fingerprint: Some("sha256:startup-conflict".into()),
-            candidate_transition_hash: Some("sha256:candidates".into()),
-            terminal_failure_reason: None,
-            updated_at: Utc::now(),
+            ..base_cursor(run_id.to_string(), "stage_test".into(), Utc::now())
         },
     )
     .await
@@ -592,18 +589,12 @@ async fn proposal_017_startup_repair_respects_terminal_failure_cursor() {
     workflow_conflicts::upsert_transition_cursor(
         &pool,
         &WorkflowTransitionCursorRecord {
-            schema_version: WorkflowTransitionCursorRecord::SCHEMA_VERSION.to_string(),
-            run_id: run_id.to_string(),
-            current_state_id: "review".into(),
             cursor_status: "terminal_unverifiable".into(),
             resume_policy: "terminal_failure".into(),
-            selected_transition_id: None,
-            selected_next_state_id: None,
             conflict_id: Some("conflict-terminal".into()),
             conflict_fingerprint: Some("sha256:terminal-conflict".into()),
-            candidate_transition_hash: Some("sha256:candidates".into()),
             terminal_failure_reason: Some("workflow_conflict_unverifiable".into()),
-            updated_at: Utc::now(),
+            ..base_cursor(run_id.to_string(), "review".into(), Utc::now())
         },
     )
     .await
@@ -657,18 +648,11 @@ async fn proposal_017_startup_repair_resumes_selected_transition_cursor() {
     workflow_conflicts::upsert_transition_cursor(
         &pool,
         &WorkflowTransitionCursorRecord {
-            schema_version: WorkflowTransitionCursorRecord::SCHEMA_VERSION.to_string(),
-            run_id: run_id.to_string(),
-            current_state_id: "review".into(),
             cursor_status: "graph_transition_selected".into(),
             resume_policy: "continue_from_selected_transition".into(),
             selected_transition_id: Some("review__to__refine__0".into()),
             selected_next_state_id: Some("refine".into()),
-            conflict_id: None,
-            conflict_fingerprint: None,
-            candidate_transition_hash: Some("sha256:candidates".into()),
-            terminal_failure_reason: None,
-            updated_at: Utc::now(),
+            ..base_cursor(run_id.to_string(), "review".into(), Utc::now())
         },
     )
     .await

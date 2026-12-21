@@ -24,6 +24,23 @@ fn make_workflow_conflict(
     }
 }
 
+
+fn base_resolve_conflict_cmd(
+    run_id: RunId,
+    conflict_id: String,
+    selected_transition_id: String,
+    resolution_reason: String,
+) -> domain::commands::ResolveWorkflowConflictTransitionCmd {
+    domain::commands::ResolveWorkflowConflictTransitionCmd {
+        run_id,
+        conflict_id,
+        selected_transition_id,
+        resolution_reason,
+        operator_instruction: None,
+        loop_budget_extension: None,
+    }
+}
+
 #[tokio::test]
 async fn proposal_017_operator_can_select_loop_budget_candidate_transition() {
     let pool = test_pool().await;
@@ -92,14 +109,7 @@ async fn proposal_017_operator_can_select_loop_budget_candidate_transition() {
     );
     let commanded = handler
         .handle(
-            Command::ResolveWorkflowConflictTransition(ResolveWorkflowConflictTransitionCmd {
-                run_id,
-                conflict_id: conflict_id.clone(),
-                selected_transition_id: transition_id.into(),
-                resolution_reason: "operator confirmed one more implementation pass".into(),
-                operator_instruction: None,
-                loop_budget_extension: None,
-            }),
+            Command::ResolveWorkflowConflictTransition(base_resolve_conflict_cmd(run_id, conflict_id.clone(), transition_id.into(), "operator confirmed one more implementation pass".into())),
             caller,
         )
         .await
@@ -196,12 +206,8 @@ async fn proposal_017_operator_conflict_resolution_instruction_creates_retry_bin
     let commanded = handler
         .handle(
             Command::ResolveWorkflowConflictTransition(ResolveWorkflowConflictTransitionCmd {
-                run_id,
-                conflict_id: conflict_id.clone(),
-                selected_transition_id: transition_id.into(),
-                resolution_reason: "operator confirmed one more implementation pass".into(),
                 operator_instruction: Some("  Refine only the documented P041 blockers.  ".into()),
-                loop_budget_extension: None,
+                ..base_resolve_conflict_cmd(run_id, conflict_id.clone(), transition_id.into(), "operator confirmed one more implementation pass".into())
             }),
             CallerContext::mcp(
                 "operator-test",
@@ -298,12 +304,8 @@ async fn proposal_017_conflict_instruction_validation_rejects_before_state_mutat
     let result = handler
         .handle(
             Command::ResolveWorkflowConflictTransition(ResolveWorkflowConflictTransitionCmd {
-                run_id,
-                conflict_id: conflict.conflict_id.clone(),
-                selected_transition_id: transition_id.into(),
-                resolution_reason: "operator confirmed one more implementation pass".into(),
                 operator_instruction: Some("   ".into()),
-                loop_budget_extension: None,
+                ..base_resolve_conflict_cmd(run_id, conflict.conflict_id.clone(), transition_id.into(), "operator confirmed one more implementation pass".into())
             }),
             CallerContext::mcp(
                 "operator-test",
@@ -372,12 +374,8 @@ async fn proposal_017_conflict_instruction_requires_new_retry_stage() {
     let result = handler
         .handle(
             Command::ResolveWorkflowConflictTransition(ResolveWorkflowConflictTransitionCmd {
-                run_id,
-                conflict_id: conflict.conflict_id.clone(),
-                selected_transition_id: transition_id.into(),
-                resolution_reason: "operator selected matched transition".into(),
                 operator_instruction: Some("Apply one more refine instruction.".into()),
-                loop_budget_extension: None,
+                ..base_resolve_conflict_cmd(run_id, conflict.conflict_id.clone(), transition_id.into(), "operator selected matched transition".into())
             }),
             CallerContext::mcp(
                 "operator-test",
@@ -442,14 +440,7 @@ async fn proposal_017_operator_cannot_select_plain_not_matched_transition() {
     );
     let result = handler
         .handle(
-            Command::ResolveWorkflowConflictTransition(ResolveWorkflowConflictTransitionCmd {
-                run_id,
-                conflict_id: conflict.conflict_id.clone(),
-                selected_transition_id: transition_id.into(),
-                resolution_reason: "try approving anyway".into(),
-                operator_instruction: None,
-                loop_budget_extension: None,
-            }),
+            Command::ResolveWorkflowConflictTransition(base_resolve_conflict_cmd(run_id, conflict.conflict_id.clone(), transition_id.into(), "try approving anyway".into())),
             caller,
         )
         .await;
@@ -550,19 +541,14 @@ async fn workflow_conflict_resolution_extends_loop_budget_atomically() {
     handler
         .handle(
             Command::ResolveWorkflowConflictTransition(ResolveWorkflowConflictTransitionCmd {
-                run_id,
-                conflict_id: conflict_id.clone(),
-                selected_transition_id:
-                    "state_9_implementation_reviewed__to__state_10_implementation_refined__1"
-                        .into(),
-                resolution_reason: "grant 20 more cycles".into(),
-                operator_instruction: None,
                 loop_budget_extension: Some(WorkflowLoopBudgetExtensionCmd {
                     counter: "implementation_revision_cycles".into(),
                     additional_cycles: 20,
                     reason: "operator granted more implementation refinement budget".into(),
                     target_conflict_id: Some(conflict_id.clone()),
                 }),
+                ..base_resolve_conflict_cmd(run_id, conflict_id.clone(), "state_9_implementation_reviewed__to__state_10_implementation_refined__1"
+                        .into(), "grant 20 more cycles".into())
             }),
             CallerContext {
                 surface: domain::commands::CallerSurface::Mcp,

@@ -391,26 +391,11 @@ pub async fn classify_and_upsert_running_executions(pool: &PgPool) -> Result<Cla
             )
         };
 
-        let readback_json = serde_json::json!({
-            "schema_version": "p080_readback_v1",
-            "run_id": run_id,
-            "stage_id": stage_id,
-            "work_item_id": work_item_id,
-            "stale_class": stale_class,
-            "running_truth": running_truth,
-            "repair_action": repair_action,
-            "hold_reason": hold_reason,
-            "hold_age_seconds": null,
-            "next_retry_or_backoff_time": null,
-            "projection_updated_at": now_str,
-            "projection_integrity": "valid",
-            "executor_reregistration_state": "expected",
-            "rollout_disablement": "phase_not_reached",
-            "side_effect_status": side_effect_status,
-            "operator_message": operator_message,
-            "evidence_marker_hash": null,
-            "repair_idempotency_key": null
-        });
+        let readback_json = build_p080_readback_json(
+            &run_id, &stage_id, &work_item_id, stale_class, running_truth, repair_action,
+            hold_reason, &now_str, "phase_not_reached", side_effect_status, operator_message,
+            None, None,
+        );
 
         // SEC-P080-003: validate through the same guard used by all other write paths.
         let readback_json_str = serde_json::to_string(&readback_json)?;
@@ -1545,6 +1530,44 @@ async fn update_reserved_dedup_response_tx(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
+fn build_p080_readback_json(
+    run_id: &str,
+    stage_id: &str,
+    work_item_id: &str,
+    stale_class: &str,
+    running_truth: &str,
+    repair_action: &str,
+    hold_reason: &str,
+    projection_updated_at: &str,
+    rollout_disablement: &str,
+    side_effect_status: &str,
+    operator_message: &str,
+    evidence_marker_hash: Option<&str>,
+    repair_idempotency_key: Option<&str>,
+) -> serde_json::Value {
+    serde_json::json!({
+        "schema_version": "p080_readback_v1",
+        "run_id": run_id,
+        "stage_id": stage_id,
+        "work_item_id": work_item_id,
+        "stale_class": stale_class,
+        "running_truth": running_truth,
+        "repair_action": repair_action,
+        "hold_reason": hold_reason,
+        "hold_age_seconds": null,
+        "next_retry_or_backoff_time": null,
+        "projection_updated_at": projection_updated_at,
+        "projection_integrity": "valid",
+        "executor_reregistration_state": "expected",
+        "rollout_disablement": rollout_disablement,
+        "side_effect_status": side_effect_status,
+        "operator_message": operator_message,
+        "evidence_marker_hash": evidence_marker_hash,
+        "repair_idempotency_key": repair_idempotency_key
+    })
+}
+
 fn p080_race_aborted_response_json(
     run_id: &str,
     stage_id: &str,
@@ -1558,26 +1581,12 @@ fn p080_race_aborted_response_json(
         "decision": "race_aborted",
         "event_id": null,
         "operator_message": "repair_if_safe found no stale running InvokeAgent to requeue",
-        "readback": {
-            "schema_version": "p080_readback_v1",
-            "run_id": run_id,
-            "stage_id": stage_id,
-            "work_item_id": work_item_id,
-            "stale_class": stale_class,
-            "running_truth": "race_aborted",
-            "repair_action": "none",
-            "hold_reason": "unknown",
-            "hold_age_seconds": null,
-            "next_retry_or_backoff_time": null,
-            "projection_updated_at": now_str,
-            "projection_integrity": "valid",
-            "executor_reregistration_state": "expected",
-            "rollout_disablement": "none",
-            "side_effect_status": "not_applicable",
-            "operator_message": "no stale running InvokeAgent was available at repair commit time",
-            "evidence_marker_hash": predicate_hash,
-            "repair_idempotency_key": null
-        }
+        "readback": build_p080_readback_json(
+            run_id, stage_id, work_item_id, stale_class, "race_aborted", "none", "unknown",
+            now_str, "none", "not_applicable",
+            "no stale running InvokeAgent was available at repair commit time",
+            Some(predicate_hash), None,
+        )
     });
     serde_json::to_string(&response).context("p080 serialize race-aborted response")
 }
@@ -2636,26 +2645,11 @@ SELECT * FROM changed UNION ALL SELECT * FROM added"#,
         repair_idempotency_key.trim_start_matches("p080-rik-")
     );
 
-    let readback = serde_json::json!({
-        "schema_version": "p080_readback_v1",
-        "run_id": run_id,
-        "stage_id": stage_id,
-        "work_item_id": work_item_id,
-        "stale_class": stale_class,
-        "running_truth": "stale_repaired",
-        "repair_action": repair_action,
-        "hold_reason": "none",
-        "hold_age_seconds": null,
-        "next_retry_or_backoff_time": null,
-        "projection_updated_at": now_str,
-        "projection_integrity": "valid",
-        "executor_reregistration_state": "expected",
-        "rollout_disablement": "none",
-        "side_effect_status": "not_applicable",
-        "operator_message": repaired_operator_message,
-        "evidence_marker_hash": predicate_hash,
-        "repair_idempotency_key": repair_idempotency_key.clone()
-    });
+    let readback = build_p080_readback_json(
+        run_id, stage_id, work_item_id, stale_class, "stale_repaired", repair_action, "none",
+        &now_str, "none", "not_applicable", repaired_operator_message,
+        Some(&predicate_hash), Some(&repair_idempotency_key),
+    );
     let readback_json = serde_json::to_string(&readback)?;
     validate_readback_json_for_write(&readback_json)
         .with_context(|| format!("p080 repair_{stale_class}: readback validation failed"))?;

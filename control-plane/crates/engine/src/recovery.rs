@@ -95,6 +95,25 @@ struct P086OrphanReapOutcome {
     completed_at: String,
 }
 
+// boundary-no-op: Wave H semantic helper deduplication only; no boundary auth contract change
+fn base_orphan_reap_outcome(
+    policy: &'static str,
+    started_at: String,
+    completed_at: String,
+) -> P086OrphanReapOutcome {
+    P086OrphanReapOutcome {
+        attempted: true,
+        verified: false,
+        error: None,
+        policy,
+        signals_sent: Vec::new(),
+        term_deadline_ms: 0,
+        kill_deadline_ms: 0,
+        started_at,
+        completed_at,
+    }
+}
+
 fn p086_process_exists(pid: libc::pid_t) -> bool {
     if pid <= 0 {
         return false;
@@ -132,14 +151,8 @@ async fn p086_reap_registered_provider_process_group(
         let completed_at = Utc::now().to_rfc3339();
         return P086OrphanReapOutcome {
             attempted: false,
-            verified: false,
             error: Some("missing_provider_process_binding".to_string()),
-            policy: "missing_durable_provider_process_binding",
-            signals_sent: Vec::new(),
-            term_deadline_ms: 0,
-            kill_deadline_ms: 0,
-            started_at,
-            completed_at,
+            ..base_orphan_reap_outcome("missing_durable_provider_process_binding", started_at, completed_at)
         };
     };
     let pgid = process_group_id
@@ -150,32 +163,18 @@ async fn p086_reap_registered_provider_process_group(
         if expected_uid != current_uid {
             let completed_at = Utc::now().to_rfc3339();
             return P086OrphanReapOutcome {
-                attempted: true,
-                verified: false,
                 error: Some(format!(
                     "provider_process_uid_mismatch: expected {expected_uid}, current {current_uid}"
                 )),
-                policy: "registered_process_group_uid_guard",
-                signals_sent: Vec::new(),
-                term_deadline_ms: 0,
-                kill_deadline_ms: 0,
-                started_at,
-                completed_at,
+                ..base_orphan_reap_outcome("registered_process_group_uid_guard", started_at, completed_at)
             };
         }
     }
     if !p086_process_exists(child_pid) {
         let completed_at = Utc::now().to_rfc3339();
         return P086OrphanReapOutcome {
-            attempted: true,
             verified: true,
-            error: None,
-            policy: "registered_process_group_already_exited",
-            signals_sent: Vec::new(),
-            term_deadline_ms: 0,
-            kill_deadline_ms: 0,
-            started_at,
-            completed_at,
+            ..base_orphan_reap_outcome("registered_process_group_already_exited", started_at, completed_at)
         };
     }
     match p086_process_group_id(child_pid) {
@@ -183,31 +182,17 @@ async fn p086_reap_registered_provider_process_group(
         Some(actual_pgid) => {
             let completed_at = Utc::now().to_rfc3339();
             return P086OrphanReapOutcome {
-                attempted: true,
-                verified: false,
                 error: Some(format!(
                     "provider_process_group_mismatch: expected {pgid}, actual {actual_pgid}"
                 )),
-                policy: "registered_process_group_pgid_guard",
-                signals_sent: Vec::new(),
-                term_deadline_ms: 0,
-                kill_deadline_ms: 0,
-                started_at,
-                completed_at,
+                ..base_orphan_reap_outcome("registered_process_group_pgid_guard", started_at, completed_at)
             };
         }
         None => {
             let completed_at = Utc::now().to_rfc3339();
             return P086OrphanReapOutcome {
-                attempted: true,
                 verified: true,
-                error: None,
-                policy: "registered_process_group_gone_before_signal",
-                signals_sent: Vec::new(),
-                term_deadline_ms: 0,
-                kill_deadline_ms: 0,
-                started_at,
-                completed_at,
+                ..base_orphan_reap_outcome("registered_process_group_gone_before_signal", started_at, completed_at)
             };
         }
     }
@@ -230,15 +215,12 @@ async fn p086_reap_registered_provider_process_group(
     let verified = !p086_process_exists(child_pid);
     let completed_at = Utc::now().to_rfc3339();
     P086OrphanReapOutcome {
-        attempted: true,
         verified,
         error: (!verified).then(|| "provider_process_still_live_after_signal".to_string()),
-        policy: "registered_provider_process_group_signal",
         signals_sent,
         term_deadline_ms,
         kill_deadline_ms,
-        started_at,
-        completed_at,
+        ..base_orphan_reap_outcome("registered_provider_process_group_signal", started_at, completed_at)
     }
 }
 
@@ -1645,15 +1627,8 @@ impl RecoveryService {
             let close_outcome = if let Some(acp) = &self.acp {
                 match acp.close_session(&worker.session_generation_id).await {
                     Ok(()) => P086OrphanReapOutcome {
-                        attempted: true,
                         verified: true,
-                        error: None,
-                        policy: "close_registered_acp_session_before_release",
-                        signals_sent: Vec::new(),
-                        term_deadline_ms: 0,
-                        kill_deadline_ms: 0,
-                        started_at: Utc::now().to_rfc3339(),
-                        completed_at: Utc::now().to_rfc3339(),
+                        ..base_orphan_reap_outcome("close_registered_acp_session_before_release", Utc::now().to_rfc3339(), Utc::now().to_rfc3339())
                     },
                     Err(error) => {
                         let mut outcome = p086_reap_registered_provider_process_group(

@@ -1109,6 +1109,26 @@ struct TargetedRetryCase {
     invoke_payload: serde_json::Value,
 }
 
+fn base_targeted_retry_case(
+    agent_id: &'static str,
+    execution_provider: &'static str,
+    model: &'static str,
+    catalog_snapshot: serde_json::Value,
+    invoke_payload: serde_json::Value,
+) -> TargetedRetryCase {
+    TargetedRetryCase {
+        stage_id: "review",
+        agent_id,
+        execution_provider,
+        model,
+        failure_kind: Some(AgentFailureKind::ProviderTimeout),
+        work_item_id: |stage_execution_id| format!("p058-invoke:{stage_execution_id}:0"),
+        workflow_snapshot: None,
+        catalog_snapshot,
+        invoke_payload,
+    }
+}
+
 async fn replay_targeted_retry(mut case: TargetedRetryCase) -> serde_json::Value {
     let pool = test_pool().await;
     let (idea_id, run_id, stage_execution_id) = new_stage_ids();
@@ -1224,14 +1244,8 @@ async fn replay_targeted_retry(mut case: TargetedRetryCase) -> serde_json::Value
 #[tokio::test]
 async fn test_targeted_retry_keeps_antigravity_backend_without_billable_fallback() {
     let payload = replay_targeted_retry(TargetedRetryCase {
-        stage_id: "review",
-        agent_id: "proposal_reviewer_macos",
-        execution_provider: "antigravity_acp",
-        model: "gemini-4-hydrogen",
-        failure_kind: Some(AgentFailureKind::ProviderTimeout),
         work_item_id: |stage_execution_id| format!("p060-dynamic:{stage_execution_id}:plan:3"),
-        workflow_snapshot: None,
-        catalog_snapshot: serde_json::json!({
+        ..base_targeted_retry_case("proposal_reviewer_macos", "antigravity_acp", "gemini-4-hydrogen", serde_json::json!({
             "backend_profiles": {
                 "antigravity_review": {
                     "provider": "antigravity_acp", "model": "gemini-4-hydrogen",
@@ -1241,11 +1255,10 @@ async fn test_targeted_retry_keeps_antigravity_backend_without_billable_fallback
                     "provider": "claude_acp", "model": "opus", "max_turns": 12
                 }
             }
-        }),
-        invoke_payload: serde_json::json!({
+        }), serde_json::json!({
             "provider": "antigravity", "backend_profile_id": "antigravity_review",
             "effort": "high", "max_turns": 12, "output_contract": "proposal_review_v1"
-        }),
+        }))
     })
     .await;
 
@@ -1263,14 +1276,8 @@ async fn test_targeted_retry_keeps_antigravity_backend_without_billable_fallback
 #[tokio::test]
 async fn test_targeted_retry_uses_current_catalog_binding_when_agent_profile_changed() {
     let payload = replay_targeted_retry(TargetedRetryCase {
-        stage_id: "review",
-        agent_id: "lead_orchestrator",
-        execution_provider: "junie",
-        model: "junie-default",
         failure_kind: None,
-        work_item_id: |stage_execution_id| format!("p058-invoke:{stage_execution_id}:0"),
-        workflow_snapshot: None,
-        catalog_snapshot: serde_json::json!({
+        ..base_targeted_retry_case("lead_orchestrator", "junie", "junie-default", serde_json::json!({
             "agents": [
                 {
                     "id": "lead_orchestrator",
@@ -1292,14 +1299,13 @@ async fn test_targeted_retry_uses_current_catalog_binding_when_agent_profile_cha
                     "temperature": 0.1
                 }
             }
-        }),
-        invoke_payload: serde_json::json!({
+        }), serde_json::json!({
             "provider": "junie",
             "backend_profile_id": "junie_orchestrator_acp",
             "effort": "medium",
             "max_turns": 16,
             "task_outputs": ["proposal_review_summary"],
-        }),
+        }))
     })
     .await;
 
@@ -1321,15 +1327,11 @@ async fn test_targeted_retry_uses_current_catalog_binding_when_agent_profile_cha
 async fn test_targeted_retry_falls_back_from_claude_security_checker_backend() {
     let payload = replay_targeted_retry(TargetedRetryCase {
         stage_id: "state_9_implementation_reviewed",
-        agent_id: "security_checker",
-        execution_provider: "claude_acp",
-        model: "opus",
         failure_kind: Some(AgentFailureKind::MissingRequiredOutputs),
         work_item_id: |stage_execution_id| {
             format!("security-checker:{stage_execution_id}:attempt:1")
         },
-        workflow_snapshot: None,
-        catalog_snapshot: serde_json::json!({
+        ..base_targeted_retry_case("security_checker", "claude_acp", "opus", serde_json::json!({
             "backend_profiles": {
                 "claude_security_high": {
                     "provider": "claude_acp",
@@ -1344,15 +1346,14 @@ async fn test_targeted_retry_falls_back_from_claude_security_checker_backend() {
                     "max_turns": 16
                 }
             }
-        }),
-        invoke_payload: serde_json::json!({
+        }), serde_json::json!({
             "provider": "claude_acp",
             "backend_profile_id": "claude_security_high",
             "effort": "high",
             "max_turns": 16,
             "output_contract": "security_report_v1",
             "task_outputs": ["security_report"],
-        }),
+        }))
     })
     .await;
 
@@ -1371,14 +1372,8 @@ async fn test_targeted_retry_falls_back_from_claude_security_checker_backend() {
 #[tokio::test]
 async fn test_targeted_retry_falls_back_from_claude_quota_proposal_reviewer_backend() {
     let payload = replay_targeted_retry(TargetedRetryCase {
-        stage_id: "review",
-        agent_id: "proposal_reviewer_product_owner",
-        execution_provider: "claude",
-        model: "opus",
         failure_kind: Some(AgentFailureKind::ProviderQuota),
-        work_item_id: |stage_execution_id| format!("p058-invoke:{stage_execution_id}:0"),
-        workflow_snapshot: None,
-        catalog_snapshot: serde_json::json!({
+        ..base_targeted_retry_case("proposal_reviewer_product_owner", "claude", "opus", serde_json::json!({
             "backend_profiles": {
                 "claude_product_high": {
                     "provider": "claude",
@@ -1393,14 +1388,13 @@ async fn test_targeted_retry_falls_back_from_claude_quota_proposal_reviewer_back
                     "max_turns": 16
                 }
             }
-        }),
-        invoke_payload: serde_json::json!({
+        }), serde_json::json!({
             "provider": "claude",
             "backend_profile_id": "claude_product_high",
             "effort": "high",
             "max_turns": 14,
             "output_contract": "proposal_review_v1",
-        }),
+        }))
     })
     .await;
 
@@ -1419,11 +1413,7 @@ async fn test_targeted_retry_falls_back_from_claude_quota_proposal_reviewer_back
 async fn test_targeted_retry_falls_back_from_junie_code_writer_quota_to_sonnet() {
     let payload = replay_targeted_retry(TargetedRetryCase {
         stage_id: "state_10_implementation_refined",
-        agent_id: "code_writer",
-        execution_provider: "junie",
-        model: "junie-default",
         failure_kind: Some(AgentFailureKind::ProviderQuota),
-        work_item_id: |stage_execution_id| format!("p058-invoke:{stage_execution_id}:0"),
         workflow_snapshot: Some(serde_json::json!({
             "workflow": {"id": "frozen_junie"},
             "initial_state": "state_10_implementation_refined",
@@ -1433,7 +1423,7 @@ async fn test_targeted_retry_falls_back_from_junie_code_writer_quota_to_sonnet()
                 }
             }
         })),
-        catalog_snapshot: serde_json::json!({
+        ..base_targeted_retry_case("code_writer", "junie", "junie-default", serde_json::json!({
             "backend_profiles": {
                 "junie_code_editor_acp": {
                     "provider": "junie", "model": "junie-default", "effort": "high", "max_turns": 24
@@ -1450,8 +1440,7 @@ async fn test_targeted_retry_falls_back_from_junie_code_writer_quota_to_sonnet()
                 {"id": "lead", "system_role": "lead", "backend_profile": "claude_builder_high",
                  "permission_profile": "lead", "lead_resolution_contract": "lead_resolution"}
             ]
-        }),
-        invoke_payload: serde_json::json!({
+        }), serde_json::json!({
             "provider": "junie",
             "backend_profile_id": "junie_code_editor_acp",
             "effort": "high",
@@ -1463,7 +1452,7 @@ async fn test_targeted_retry_falls_back_from_junie_code_writer_quota_to_sonnet()
                 "changed_files_manifest",
                 "tests_result"
             ],
-        }),
+        }))
     })
     .await;
 
@@ -1486,15 +1475,7 @@ async fn test_targeted_retry_falls_back_from_junie_code_writer_quota_to_sonnet()
 
 #[tokio::test]
 async fn test_targeted_retry_falls_back_from_codex_timeout_proposal_reviewer_backend() {
-    let payload = replay_targeted_retry(TargetedRetryCase {
-        stage_id: "review",
-        agent_id: "proposal_reviewer_reliability",
-        execution_provider: "codex_acp",
-        model: "gpt-5.6",
-        failure_kind: Some(AgentFailureKind::ProviderTimeout),
-        work_item_id: |stage_execution_id| format!("p058-invoke:{stage_execution_id}:0"),
-        workflow_snapshot: None,
-        catalog_snapshot: serde_json::json!({
+    let payload = replay_targeted_retry(base_targeted_retry_case("proposal_reviewer_reliability", "codex_acp", "gpt-5.6", serde_json::json!({
             "backend_profiles": {
                 "codex_architect_high": {
                     "provider": "codex_acp",
@@ -1509,15 +1490,13 @@ async fn test_targeted_retry_falls_back_from_codex_timeout_proposal_reviewer_bac
                     "max_turns": 14
                 }
             }
-        }),
-        invoke_payload: serde_json::json!({
+        }), serde_json::json!({
             "provider": "codex_acp",
             "backend_profile_id": "codex_architect_high",
             "effort": "xhigh",
             "max_turns": 16,
             "output_contract": "proposal_review_v1",
-        }),
-    })
+        })))
     .await;
 
     assert_eq!(payload["provider"], serde_json::json!("claude"));
@@ -1535,13 +1514,7 @@ async fn test_targeted_retry_falls_back_from_codex_timeout_proposal_reviewer_bac
 async fn test_targeted_retry_falls_back_from_codex_timeout_proposal_writer_backend() {
     let payload = replay_targeted_retry(TargetedRetryCase {
         stage_id: "refine",
-        agent_id: "proposal_writer",
-        execution_provider: "codex_acp",
-        model: "gpt-5.6",
-        failure_kind: Some(AgentFailureKind::ProviderTimeout),
-        work_item_id: |stage_execution_id| format!("p058-invoke:{stage_execution_id}:0"),
-        workflow_snapshot: None,
-        catalog_snapshot: serde_json::json!({
+        ..base_targeted_retry_case("proposal_writer", "codex_acp", "gpt-5.6", serde_json::json!({
             "backend_profiles": {
                 "codex_writer_high": {
                     "provider": "codex_acp",
@@ -1556,8 +1529,7 @@ async fn test_targeted_retry_falls_back_from_codex_timeout_proposal_writer_backe
                     "max_turns": 18
                 }
             }
-        }),
-        invoke_payload: serde_json::json!({
+        }), serde_json::json!({
             "task_name": "refine_proposal",
             "task_outputs": [
                 "proposal_current",
@@ -1568,7 +1540,7 @@ async fn test_targeted_retry_falls_back_from_codex_timeout_proposal_writer_backe
             "backend_profile_id": "codex_writer_high",
             "effort": "high",
             "max_turns": 18,
-        }),
+        }))
     })
     .await;
 
@@ -1582,14 +1554,9 @@ async fn test_targeted_retry_falls_back_from_codex_timeout_proposal_writer_backe
 #[tokio::test]
 async fn test_targeted_retry_falls_back_from_claude_quota_proposal_aggregation_backend() {
     let payload = replay_targeted_retry(TargetedRetryCase {
-        stage_id: "review",
-        agent_id: "lead_orchestrator",
-        execution_provider: "claude",
-        model: "opus",
         failure_kind: Some(AgentFailureKind::ProviderQuota),
         work_item_id: |stage_execution_id| format!("p058-invoke:{stage_execution_id}:5"),
-        workflow_snapshot: None,
-        catalog_snapshot: serde_json::json!({
+        ..base_targeted_retry_case("lead_orchestrator", "claude", "opus", serde_json::json!({
             "backend_profiles": {
                 "claude_orchestrator_high": {
                     "provider": "claude",
@@ -1604,8 +1571,7 @@ async fn test_targeted_retry_falls_back_from_claude_quota_proposal_aggregation_b
                     "max_turns": 18
                 }
             }
-        }),
-        invoke_payload: serde_json::json!({
+        }), serde_json::json!({
             "task_name": "aggregate_proposal_reviews",
             "task_outputs": [
                 "proposal_review_summary",
@@ -1616,7 +1582,7 @@ async fn test_targeted_retry_falls_back_from_claude_quota_proposal_aggregation_b
             "backend_profile_id": "claude_orchestrator_high",
             "effort": "xhigh",
             "max_turns": 18,
-        }),
+        }))
     })
     .await;
 

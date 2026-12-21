@@ -1,5 +1,14 @@
 /// Retrying a stage must settle the old execution as Skipped and produce a new
 /// execution for the same stage_id with attempt_number incremented by 1.
+
+fn make_retry_orchestrator(pool: sqlx::PgPool, bus_capacity: usize) -> Orchestrator {
+    Orchestrator::new(
+        pool.clone(),
+        event_bus::new_bus(bus_capacity),
+        WorkQueue::new(pool),
+    )
+}
+
 #[tokio::test]
 async fn p091_startup_orphan_repair_enforce_settles_retry_with_recovered_authority() {
     let _env_lock = P091_ENV_LOCK.lock().await;
@@ -175,11 +184,7 @@ async fn targeted_blocked_review_synthesis_reuses_retry_stage() {
     .await
     .unwrap();
 
-    let orchestrator = Orchestrator::new(
-        pool.clone(),
-        event_bus::new_bus(16),
-        WorkQueue::new(pool.clone()),
-    );
+    let orchestrator = make_retry_orchestrator(pool.clone(), 16);
     let payload = domain::retry_authority::AdvanceRunPayloadV1::parse_value(&serde_json::json!({
         "schema_version": "advance_run_payload.v1",
         "run_id": run_id.to_string(),
@@ -949,11 +954,7 @@ async fn p091_targeted_advance_uses_explicit_stage_execution_under_sibling_press
         "reason": "operator_full_stage_retry"
     }))
     .unwrap();
-    let orchestrator = Orchestrator::new(
-        pool.clone(),
-        event_bus::new_bus(64),
-        WorkQueue::new(pool.clone()),
-    );
+    let orchestrator = make_retry_orchestrator(pool.clone(), 64);
     orchestrator
         .advance_run_from_payload(&payload)
         .await
@@ -1028,11 +1029,7 @@ async fn p091_completed_targeted_retry_advances_the_workflow() {
         "reason": "invoke_agent_completed"
     }))
     .unwrap();
-    let orchestrator = Orchestrator::new(
-        pool.clone(),
-        event_bus::new_bus(64),
-        WorkQueue::new(pool.clone()),
-    );
+    let orchestrator = make_retry_orchestrator(pool.clone(), 64);
     orchestrator
         .advance_run_from_payload(&payload)
         .await
@@ -1120,11 +1117,7 @@ fn p091_advance_payload(
 #[tokio::test]
 async fn p091_runtime_advance_matrix_returns_typed_target_authority_outcomes() {
     let pool = test_pool().await;
-    let orchestrator = Orchestrator::new(
-        pool.clone(),
-        event_bus::new_bus(64),
-        WorkQueue::new(pool.clone()),
-    );
+    let orchestrator = make_retry_orchestrator(pool.clone(), 64);
 
     let missing_run = RunId::new();
     let missing_target = StageExecutionId::new();
@@ -1504,11 +1497,7 @@ async fn p091_post_invoke_completion_failure_settle_exact_retry_target_end_to_en
             "{entry_kind}/{should_fail} must preserve target"
         );
 
-        let orchestrator = Orchestrator::new(
-            pool.clone(),
-            event_bus::new_bus(64),
-            WorkQueue::new(pool.clone()),
-        );
+        let orchestrator = make_retry_orchestrator(pool.clone(), 64);
         orchestrator
             .advance_run_from_payload(&payload)
             .await

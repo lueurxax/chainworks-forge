@@ -43,6 +43,23 @@ fn make_run(run_id: RunId, idea_id: IdeaId) -> Run {
     }
 }
 
+fn claimed_prepush_input(
+    run_id: RunId,
+    stage_execution_id: StageExecutionId,
+    agent_execution_id: AgentExecutionId,
+    source_work_item_id: String,
+    artifact_id: ArtifactId,
+    generation_id: &str,
+) -> ActiveArtifactGenerationInput {
+    ActiveArtifactGenerationInput {
+        source_agent_execution_id: Some(agent_execution_id.to_string()),
+        source_stage_execution_id: Some(stage_execution_id.to_string()),
+        source_session_generation_id: Some("generation-1".into()),
+        source_work_item_id: Some(source_work_item_id),
+        ..generation::prepush_generation(run_id, artifact_id, generation_id, "PASS")
+    }
+}
+
 async fn seed_execution(
     pool: &sqlx::PgPool,
 ) -> (RunId, StageExecutionId, AgentExecutionId, String) {
@@ -592,22 +609,15 @@ async fn proposal_058_retry_enqueue_pending_supersession_blocks_late_import() {
     .await
     .unwrap();
 
+    let input = claimed_prepush_input(
+        run_id, stage_execution_id, agent_execution_id, source_work_item_id,
+        ArtifactId::new(), "artifact-generation-old",
+    );
     let decision = artifact_contracts::import_generation_with_claim_cas(
         &pool,
         &key,
         "generation-1",
-        ActiveArtifactGenerationInput {
-            source_agent_execution_id: Some(agent_execution_id.to_string()),
-            source_stage_execution_id: Some(stage_execution_id.to_string()),
-            source_session_generation_id: Some("generation-1".into()),
-            source_work_item_id: Some(source_work_item_id),
-            ..generation::prepush_generation(
-                run_id,
-                ArtifactId::new(),
-                "artifact-generation-old",
-                "PASS",
-            )
-        },
+        input,
     )
     .await
     .unwrap();
@@ -673,22 +683,15 @@ async fn proposal_058_import_before_supersession_keeps_accepted_active_truth() {
     .await
     .unwrap();
 
+    let input = claimed_prepush_input(
+        run_id, stage_execution_id, agent_execution_id, source_work_item_id.clone(),
+        ArtifactId::new(), "accepted-before-retry",
+    );
     let decision = artifact_contracts::import_generation_with_claim_cas(
         &pool,
         &key,
         "generation-1",
-        ActiveArtifactGenerationInput {
-            source_agent_execution_id: Some(agent_execution_id.to_string()),
-            source_stage_execution_id: Some(stage_execution_id.to_string()),
-            source_session_generation_id: Some("generation-1".into()),
-            source_work_item_id: Some(source_work_item_id.clone()),
-            ..generation::prepush_generation(
-                run_id,
-                ArtifactId::new(),
-                "accepted-before-retry",
-                "PASS",
-            )
-        },
+        input,
     )
     .await
     .unwrap();
@@ -746,18 +749,10 @@ async fn proposal_058_ignored_late_projection_and_runtime_facts_commit_or_rollba
     .await
     .unwrap();
 
-    let input = ActiveArtifactGenerationInput {
-        source_agent_execution_id: Some(agent_execution_id.to_string()),
-        source_stage_execution_id: Some(stage_execution_id.to_string()),
-        source_session_generation_id: Some("generation-1".into()),
-        source_work_item_id: Some(source_work_item_id),
-        ..generation::prepush_generation(
-            run_id,
-            ArtifactId::new(),
-            "ignored-late-commit-or-rollback",
-            "PASS",
-        )
-    };
+    let input = claimed_prepush_input(
+        run_id, stage_execution_id, agent_execution_id, source_work_item_id,
+        ArtifactId::new(), "ignored-late-commit-or-rollback",
+    );
     let mut facts = AgentExecutionRuntimeFacts::defaults_for(agent_execution_id, Utc::now());
     facts.output_settlement = AgentOutputSettlement::IgnoredLateOutputs;
     facts.ignored_late_output_count = 1;
@@ -853,18 +848,10 @@ async fn proposal_058_import_cas_and_runtime_facts_share_transaction_boundary() 
         model: Some("sonnet".into()),
         ..crate::test_records::test_artifact(run_id)
     };
-    let input = ActiveArtifactGenerationInput {
-        source_agent_execution_id: Some(agent_execution_id.to_string()),
-        source_stage_execution_id: Some(stage_execution_id.to_string()),
-        source_session_generation_id: Some("generation-1".into()),
-        source_work_item_id: Some(source_work_item_id),
-        ..generation::prepush_generation(
-            run_id,
-            artifact_id,
-            "artifact-generation-commit-or-rollback",
-            "PASS",
-        )
-    };
+    let input = claimed_prepush_input(
+        run_id, stage_execution_id, agent_execution_id, source_work_item_id,
+        artifact_id, "artifact-generation-commit-or-rollback",
+    );
     let mut facts = AgentExecutionRuntimeFacts::defaults_for(agent_execution_id, Utc::now());
     facts.output_settlement = AgentOutputSettlement::ValidOutputsFromCompletedExecution;
     facts.valid_required_outputs = true;

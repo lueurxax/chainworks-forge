@@ -15,6 +15,15 @@ async fn test_pool() -> sqlx::PgPool {
         .expect("in-memory pool")
 }
 
+async fn insert_needs_reconciliation(pool: &sqlx::PgPool, base: &SideEffect) {
+    let now = Utc::now();
+    let mut e = base.clone();
+    e.status = SideEffectStatus::NeedsReconciliation;
+    e.created_at = now;
+    e.updated_at = now;
+    insert(pool, &e).await.unwrap();
+}
+
 fn make_effect(
     pool_placeholder: &str,
     run_id: RunId,
@@ -622,14 +631,7 @@ async fn proposal_078_disposition_id_idempotency() {
         "disp-target",
     );
     // Manually insert as needs_reconciliation
-    {
-        let now = Utc::now();
-        let mut e = eff.clone();
-        e.status = SideEffectStatus::NeedsReconciliation;
-        e.created_at = now;
-        e.updated_at = now;
-        insert(&pool, &e).await.unwrap();
-    }
+    insert_needs_reconciliation(&pool, &eff).await;
 
     let decision = r#"{"verified": true, "note": "manual check"}"#;
     let hash = format!("{:016x}", {
@@ -689,14 +691,7 @@ async fn proposal_078_disposition_id_mismatch_rejected() {
         EffectKind::GitCommit,
         "mm-target",
     );
-    {
-        let now = Utc::now();
-        let mut e = eff.clone();
-        e.status = SideEffectStatus::NeedsReconciliation;
-        e.created_at = now;
-        e.updated_at = now;
-        insert(&pool, &e).await.unwrap();
-    }
+    insert_needs_reconciliation(&pool, &eff).await;
 
     let decision1 = r#"{"verified": true}"#;
     let hash1 = format!("{:016x}", {
@@ -733,14 +728,7 @@ async fn proposal_078_disposition_id_mismatch_rejected() {
 
     // Need a new effect in needs_reconciliation since first is now reconciled
     let eff2 = make_effect("disp-mm2", run_id, stage_id, EffectKind::GitPush, "mm2");
-    {
-        let now = Utc::now();
-        let mut e = eff2.clone();
-        e.status = SideEffectStatus::NeedsReconciliation;
-        e.created_at = now;
-        e.updated_at = now;
-        insert(&pool, &e).await.unwrap();
-    }
+    insert_needs_reconciliation(&pool, &eff2).await;
 
     let outcome = db::repos::side_effects::apply_operator_disposition(
         &pool,
@@ -800,14 +788,7 @@ async fn proposal_078_disposition_id_cross_effect_replay_returns_payload_mismatc
 
     // Effect A: settle with disposition_id="shared-disp-id"
     let eff_a = make_effect("cross-a", run_id, stage_id, EffectKind::GitCommit, "tgt-a");
-    {
-        let now = Utc::now();
-        let mut e = eff_a.clone();
-        e.status = SideEffectStatus::NeedsReconciliation;
-        e.created_at = now;
-        e.updated_at = now;
-        insert(&pool, &e).await.unwrap();
-    }
+    insert_needs_reconciliation(&pool, &eff_a).await;
     let decision_a = r#"{"schema_version":"side_effect_decision_v1","decision":"reconciled","operator_notes":"ok"}"#;
     let outcome_a = db::repos::side_effects::apply_operator_disposition(
         &pool,
@@ -826,14 +807,7 @@ async fn proposal_078_disposition_id_cross_effect_replay_returns_payload_mismatc
 
     // Effect B: attempt to reuse "shared-disp-id" — must NOT return AlreadyApplied.
     let eff_b = make_effect("cross-b", run_id, stage_id, EffectKind::GitPush, "tgt-b");
-    {
-        let now = Utc::now();
-        let mut e = eff_b.clone();
-        e.status = SideEffectStatus::NeedsReconciliation;
-        e.created_at = now;
-        e.updated_at = now;
-        insert(&pool, &e).await.unwrap();
-    }
+    insert_needs_reconciliation(&pool, &eff_b).await;
     let decision_b = r#"{"schema_version":"side_effect_decision_v1","decision":"reconciled","operator_notes":"same decision"}"#;
     let outcome_b = db::repos::side_effects::apply_operator_disposition(
         &pool,

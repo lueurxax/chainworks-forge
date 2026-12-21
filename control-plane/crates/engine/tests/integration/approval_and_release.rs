@@ -111,13 +111,8 @@ async fn test_resolve_approval_rejects_mismatched_command_provenance() {
     let result = fixture_command(
         &handler,
         Command::ResolveApproval(ResolveApprovalCmd {
-            approval_id: approval.id,
-            decision: ApprovalResolutionDecision::Approved,
             rationale: Some("mismatch should fail".into()),
-            run_id: other_run_id,
-            stage_id: "gated_stage".into(),
-            idempotency_key: None,
-            request_id: Some(uuid::Uuid::new_v4().to_string()),
+            ..base_resolve_approval_cmd(approval.id, other_run_id, "gated_stage".into())
         }),
     )
     .await;
@@ -152,13 +147,9 @@ async fn test_resolve_approval_rejection_matches_reject_stage_semantics() {
     fixture_command(
         &handler,
         Command::ResolveApproval(ResolveApprovalCmd {
-            approval_id: approval.id,
             decision: ApprovalResolutionDecision::Rejected,
             rationale: Some("not ready".into()),
-            run_id,
-            stage_id: "gated_stage".into(),
-            idempotency_key: None,
-            request_id: Some(uuid::Uuid::new_v4().to_string()),
+            ..base_resolve_approval_cmd(approval.id, run_id, "gated_stage".into())
         }),
     )
     .await
@@ -211,13 +202,9 @@ async fn test_resolve_approval_rejects_manual_release_to_implementation_refineme
     handler
         .handle(
             Command::ResolveApproval(ResolveApprovalCmd {
-                approval_id: approval.id,
                 decision: ApprovalResolutionDecision::Rejected,
                 rationale: Some("implementation review still has code fixes".into()),
-                run_id,
-                stage_id: "state_11_manual_release".into(),
-                idempotency_key: None,
-                request_id: Some(uuid::Uuid::new_v4().to_string()),
+                ..base_resolve_approval_cmd(approval.id, run_id, "state_11_manual_release".into())
             }),
             CallerContext::mcp(
                 "operator-test",

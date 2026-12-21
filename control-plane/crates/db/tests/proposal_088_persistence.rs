@@ -813,28 +813,19 @@ async fn proposal_090_settlement_rows_are_receipt_linked_and_idempotent_by_candi
 
     let staged = domain::code_writer_completion::CodeWriterOutputSettlementRow {
         id: "p090-row-staged-crash".into(),
-        receipt_id: receipt.id.clone(),
-        run_id,
-        stage_id: "state_implementation".into(),
-        stage_execution_id: stage_id,
-        agent_execution_id: exec_id,
-        session_generation_id: Some(format!("generation-{exec_id}")),
         repair_attempt: 2,
         output_name: "tests_result".into(),
         contract_id: "tests_result".into(),
-        source_kind: "repair_chainworks_output".into(),
-        source_generation_owner: "agent".into(),
         candidate_digest: Some("sha256:tests".into()),
         staging_path: Some(".chainworks/runs/r/repair-staging/tests.json".into()),
         canonical_path: "implementation/tests.json".into(),
         canonical_before_sha256: Some("sha256:old-tests".into()),
         canonical_after_sha256: None,
-        decision: "accepted".into(),
-        rejection_reason: None,
         materialization_state: "staged".into(),
         active_pointer_generation_id: Some("gen-tests".into()),
         created_at: Utc::now(),
         committed_at: None,
+        ..accepted.clone()
     };
     code_writer_completion_receipts::upsert_with_settlement_rows(
         &pool,

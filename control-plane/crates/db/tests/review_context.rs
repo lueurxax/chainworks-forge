@@ -41,6 +41,23 @@ struct Fixture {
     owners: Vec<DecisionIssuer>,
 }
 
+fn principal(f: &Fixture, id: &str) -> db::repos::review_source_access::Recipient {
+    db::repos::review_source_access::Recipient::Principal {
+        run_id: f.run,
+        principal_id: id.into(),
+    }
+}
+
+fn assert_integrity_err(error: anyhow::Error) {
+    assert!(
+        matches!(
+            error.downcast_ref::<db::review_storage::StorageError>(),
+            Some(db::review_storage::StorageError::Integrity)
+        ),
+        "{error:?}"
+    );
+}
+
 impl Fixture {
     async fn seed(url: &str) -> Result<Self> {
         let pool = crate::pg_fixture::registered(url).await?;
@@ -1076,7 +1093,7 @@ async fn accepted_list_index_tracks_scope_acceptance_and_rolls_back() -> Result<
 
 #[tokio::test]
 async fn mandatory_list_is_indexed_authorized_and_tracks_accepted_status_without_fts() -> Result<()> {
-    use db::{repos::review_source_access::{self as access,Recipient,PolicyRule},review_storage::accepted_list::{self,ListRequest}};
+    use db::{repos::review_source_access::{self as access,PolicyRule},review_storage::accepted_list::{self,ListRequest}};
     let f=Fixture::seed("").await?;
     let proposal=f.publish("proposal_current","proposal",None).await?;
     let mut plan=f.plan("list-pass",proposal).await?;
@@ -1089,7 +1106,7 @@ async fn mandatory_list_is_indexed_authorized_and_tracks_accepted_status_without
     let assignments=plan.assignments.clone().into_iter().map(|mut a|{a.item_id="secret".into();a});
     plan.assignments.extend(assignments);plan.items.push(item);
     f.scope(&plan).await?;
-    let bob=Recipient::Principal{run_id:f.run,principal_id:"bob".into()};
+    let bob=principal(&f, "bob");
     access::configure(&f.pool,f.run,0,&[PolicyRule{recipient:bob.clone(),source_name:"list_secret".into(),allowed:false}]).await?;
     let request=ListRequest{scope:Some("source-R1".into()),review_pass_id:Some("list-pass".into()),generation:Some(1),status:None,limit:1,after:None};
     let page=accepted_list::list(&f.pool,&bob,&request).await?;
@@ -1135,13 +1152,13 @@ async fn rebuild_memberships(f: &Fixture) -> Result<()> {
 
 #[tokio::test]
 async fn mandatory_list_migration_rebuilds_accepted_provenance_and_status() -> Result<()> {
-    use db::{repos::review_source_access::Recipient,review_storage::accepted_list::{self,ListRequest}};
+    use db::{review_storage::accepted_list::{self,ListRequest}};
     let f=Fixture::seed("").await?;
     let proposal=f.publish("proposal_current","proposal",None).await?;
     let plan=f.plan("upgrade-pass",proposal).await?;f.scope(&plan).await?;
     let decision=f.decision(&plan,0,"upgrade-open",None,&[("c0",CriterionStatus::Open)]);
     f.deliver(&decision).await?;
-    let reader=Recipient::Principal{run_id:f.run,principal_id:"reader".into()};
+    let reader=principal(&f, "reader");
     let request=ListRequest{limit:10,..Default::default()};
     let before=accepted_list::list(&f.pool,&reader,&request).await?;
     rebuild_memberships(&f).await?;
@@ -1158,7 +1175,7 @@ async fn mandatory_list_migration_rebuilds_accepted_provenance_and_status() -> R
 
 #[tokio::test]
 async fn mandatory_list_aggregate_inherits_canonical_decision_status_and_sources() -> Result<()> {
-    use db::{repos::review_source_access::{self as access,Recipient,PolicyRule},review_storage::accepted_list::{self,ListRequest}};
+    use db::{repos::review_source_access::{self as access,PolicyRule},review_storage::accepted_list::{self,ListRequest}};
     let f=Fixture::seed("").await?;
     let proposal=f.publish("proposal_current","proposal",None).await?;
     let plan=f.plan("reviewed",proposal).await?;f.scope(&plan).await?;
@@ -1170,7 +1187,7 @@ async fn mandatory_list_aggregate_inherits_canonical_decision_status_and_sources
     let mut aggregate=plan.clone();aggregate.review_pass_id="accepted:reviewed".into();aggregate.assignments.clear();f.scope(&aggregate).await?;
     let canonical=reviews::readback(&f.pool,f.run).await?;
     assert_eq!(canonical.passes[0].verified_item_count,1);
-    let reader=Recipient::Principal{run_id:f.run,principal_id:"reader".into()};
+    let reader=principal(&f, "reader");
     let request=ListRequest{review_pass_id:Some("accepted:reviewed".into()),status:Some("verified".into()),limit:10,..Default::default()};
     let page=accepted_list::list(&f.pool,&reader,&request).await?;
     assert_eq!(page.items.len(),1,"mandatory list must inherit canonical aggregate status");
@@ -1190,7 +1207,6 @@ async fn mandatory_list_aggregate_inherits_canonical_decision_status_and_sources
 #[tokio::test]
 async fn normalized_list_repeated_memberships_bound_source_graph_work() -> Result<()> {
     use db::{
-        repos::review_source_access::Recipient,
         review_storage::accepted_list::{self, ListRequest},
     };
     use std::sync::{
@@ -1205,10 +1221,7 @@ async fn normalized_list_repeated_memberships_bound_source_graph_work() -> Resul
         plan.review_pass_id = format!("pass-{pass:02}");
         f.scope(&plan).await?;
     }
-    let reader = Recipient::Principal {
-        run_id: f.run,
-        principal_id: "reader".into(),
-    };
+    let reader = principal(&f, "reader");
     let before=crate::pg_fixture::work(&f.pool).await?;
     let single = accepted_list::list(
         &f.pool,
@@ -1254,7 +1267,7 @@ async fn normalized_list_repeated_memberships_bound_source_graph_work() -> Resul
 #[tokio::test]
 async fn normalized_list_shared_revision_keeps_membership_authority_and_status() -> Result<()> {
     use db::{
-        repos::review_source_access::{self as access, PolicyRule, Recipient},
+        repos::review_source_access::{self as access, PolicyRule},
         review_storage::accepted_list::{self, ListRequest},
     };
     let f = Fixture::seed("").await?;
@@ -1272,10 +1285,7 @@ async fn normalized_list_shared_revision_keeps_membership_authority_and_status()
     )
     .execute(&f.pool)
     .await?;
-    let reader = Recipient::Principal {
-        run_id: f.run,
-        principal_id: "reader".into(),
-    };
+    let reader = principal(&f, "reader");
     let request = ListRequest {
         limit: 100,
         ..Default::default()
@@ -1311,7 +1321,6 @@ async fn normalized_list_shared_revision_keeps_membership_authority_and_status()
 #[tokio::test]
 async fn normalized_list_shared_sources_preserve_authorization_walk_limits() -> Result<()> {
     use db::{
-        repos::review_source_access::Recipient,
         review_storage::accepted_list::{self, ListRequest},
     };
     let f = Fixture::seed("").await?;
@@ -1326,10 +1335,7 @@ async fn normalized_list_shared_sources_preserve_authorization_walk_limits() -> 
     .bind(serde_json::to_string(&vec![proposal; 1025])?)
     .execute(&f.pool)
     .await?;
-    let reader = Recipient::Principal {
-        run_id: f.run,
-        principal_id: "reader".into(),
-    };
+    let reader = principal(&f, "reader");
     let page = accepted_list::list(
         &f.pool,
         &reader,
@@ -1351,13 +1357,7 @@ async fn normalized_list_shared_sources_preserve_authorization_walk_limits() -> 
 
 #[tokio::test]
 async fn normalized_list_repeated_revision_keeps_each_membership_digest() -> Result<()> {
-    use db::{
-        repos::review_source_access::Recipient,
-        review_storage::{
-            accepted_list::{self, ListRequest},
-            StorageError,
-        },
-    };
+    use db::review_storage::accepted_list::{self, ListRequest};
     let f = Fixture::seed("").await?;
     let proposal = f.publish("proposal_current", "proposal", None).await?;
     let mut plan = f.plan("pass-00", proposal).await?;
@@ -1370,10 +1370,7 @@ async fn normalized_list_repeated_revision_keeps_each_membership_digest() -> Res
     .bind("0".repeat(64))
     .execute(&f.pool)
     .await?;
-    let reader = Recipient::Principal {
-        run_id: f.run,
-        principal_id: "reader".into(),
-    };
+    let reader = principal(&f, "reader");
     let error = accepted_list::list(
         &f.pool,
         &reader,
@@ -1384,20 +1381,14 @@ async fn normalized_list_repeated_revision_keeps_each_membership_digest() -> Res
     )
     .await
     .expect_err("an earlier valid membership cannot cover a later wrong digest");
-    assert!(
-        matches!(
-            error.downcast_ref::<StorageError>(),
-            Some(StorageError::Integrity)
-        ),
-        "{error:?}"
-    );
+    assert_integrity_err(error);
     Ok(())
 }
 
 #[tokio::test]
 async fn normalized_list_rechecks_policy_after_materializing_repeated_memberships() -> Result<()> {
     use db::{
-        repos::review_source_access::{AccessError, PolicyRule, Recipient},
+        repos::review_source_access::{AccessError, PolicyRule},
         review_storage::accepted_list::{self, ListRequest},
         writer::begin_repository_transaction,
     };
@@ -1411,10 +1402,7 @@ async fn normalized_list_rechecks_policy_after_materializing_repeated_membership
         plan.review_pass_id = format!("pass-{pass:02}");
         f.scope(&plan).await?;
     }
-    let reader = Recipient::Principal {
-        run_id: f.run,
-        principal_id: "reader".into(),
-    };
+    let reader = principal(&f, "reader");
     let observer = crate::pg_fixture::server().await?;
     let mut barrier = observer.begin().await?;
     sqlx::query("LOCK TABLE public.workflow_output_versions IN ACCESS EXCLUSIVE MODE")
@@ -1468,7 +1456,6 @@ async fn normalized_list_rechecks_policy_after_materializing_repeated_membership
 #[tokio::test]
 async fn normalized_list_resolves_same_item_id_in_two_origins_without_body_copies() -> Result<()> {
     use db::{
-        repos::review_source_access::Recipient,
         review_storage::accepted_list::{self, ListRequest},
     };
     use sqlx::Row;
@@ -1482,10 +1469,7 @@ async fn normalized_list_resolves_same_item_id_in_two_origins_without_body_copie
     f.scope(&a).await?;
     f.scope(&b).await?;
 
-    let reader = Recipient::Principal {
-        run_id: f.run,
-        principal_id: "reader".into(),
-    };
+    let reader = principal(&f, "reader");
     let mut request = ListRequest {
         limit: 1,
         ..Default::default()
@@ -1515,7 +1499,6 @@ async fn normalized_list_resolves_same_item_id_in_two_origins_without_body_copie
 #[tokio::test]
 async fn normalized_list_holds_original_source_bytes_through_decision_upserts() -> Result<()> {
     use db::{
-        repos::review_source_access::Recipient,
         review_storage::accepted_list::{self, ListRequest},
     };
     let f = Fixture::seed("").await?;
@@ -1527,10 +1510,7 @@ async fn normalized_list_holds_original_source_bytes_through_decision_upserts() 
     let bad_sources = serde_json::to_string(&vec![proposal])?;
     sqlx::query("UPDATE review_storage_accepted_items SET legacy_item_json=$1,revision_sha256=NULL,sources_json=$2")
         .bind(&legacy).bind(&bad_sources).execute(&f.pool).await?;
-    let reader = Recipient::Principal {
-        run_id: f.run,
-        principal_id: "reader".into(),
-    };
+    let reader = principal(&f, "reader");
     let request = ListRequest {
         limit: 1,
         ..Default::default()
@@ -1610,7 +1590,7 @@ async fn normalized_list_verifies_valid_pending_row_before_replacing_decision_so
 #[tokio::test]
 async fn normalized_list_checks_current_recipient_before_revision_integrity() -> Result<()> {
     use db::{
-        repos::review_source_access::{self as access, PolicyRule, Recipient},
+        repos::review_source_access::{self as access, PolicyRule},
         review_storage::{
             accepted_list::{self, ListRequest},
             StorageError,
@@ -1621,14 +1601,8 @@ async fn normalized_list_checks_current_recipient_before_revision_integrity() ->
     let mut plan = f.plan("membership", proposal).await?;
     plan.assignments.clear();
     f.scope(&plan).await?;
-    let denied = Recipient::Principal {
-        run_id: f.run,
-        principal_id: "denied".into(),
-    };
-    let allowed = Recipient::Principal {
-        run_id: f.run,
-        principal_id: "allowed".into(),
-    };
+    let denied = principal(&f, "denied");
+    let allowed = principal(&f, "allowed");
     let request = ListRequest {
         limit: 1,
         ..Default::default()
@@ -1657,13 +1631,7 @@ async fn normalized_list_checks_current_recipient_before_revision_integrity() ->
     let error = accepted_list::list(&f.pool, &allowed, &request)
         .await
         .expect_err("authorized source corruption");
-    assert!(
-        matches!(
-            error.downcast_ref::<StorageError>(),
-            Some(StorageError::Integrity)
-        ),
-        "{error:?}"
-    );
+    assert_integrity_err(error);
     assert!(accepted_list::list(&f.pool, &denied, &request)
         .await?
         .items
@@ -1678,13 +1646,7 @@ async fn normalized_list_checks_current_recipient_before_revision_integrity() ->
     let error = accepted_list::list(&f.pool, &allowed, &request)
         .await
         .expect_err("wrong canonical digest");
-    assert!(
-        matches!(
-            error.downcast_ref::<StorageError>(),
-            Some(StorageError::Integrity)
-        ),
-        "{error:?}"
-    );
+    assert_integrity_err(error);
     assert!(accepted_list::list(&f.pool, &denied, &request)
         .await?
         .items
@@ -1854,7 +1816,6 @@ async fn normalized_list_damaged_publication_retains_original_and_restart_reache
 async fn normalized_list_damaged_sibling_keeps_exact_healthy_pages_for_pass_and_aggregate(
 ) -> Result<()> {
     use db::{
-        repos::review_source_access::Recipient,
         review_storage::accepted_list::{self, ListRequest},
     };
     let f = Fixture::seed("").await?;
@@ -1873,10 +1834,7 @@ async fn normalized_list_damaged_sibling_keeps_exact_healthy_pages_for_pass_and_
         &[("c0", CriterionStatus::Verified)],
     );
     let (_, late_source) = f.deliver(&replacement).await?;
-    let reader = Recipient::Principal {
-        run_id: f.run,
-        principal_id: "reader".into(),
-    };
+    let reader = principal(&f, "reader");
     let mut originals = Vec::new();
     for pass in [&plan.review_pass_id, &aggregate.review_pass_id] {
         let req = ListRequest {

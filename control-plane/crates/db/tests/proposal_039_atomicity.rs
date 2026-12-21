@@ -10,8 +10,16 @@ use domain::{
     ids::{ArtifactId, RunId},
     run::Run,
     run_carry_forward::{ContentDigest, EntryRole},
+    run_carry_forward_api::RunContinuationCommandResultV1 as CommandResult,
 };
 use sqlx::PgPool;
+
+const ACTIVATE: &str = "runs.continuation_activate";
+const RECONCILE: &str = "runs.continuation_reconcile";
+const REPLAY_HASH: &str = "not-revalidated-on-replay";
+const ADVANCE_RUN: &str = "SELECT COUNT(*) FROM work_items WHERE kind='advance_run'";
+const RUNS: &str = "SELECT COUNT(*) FROM runs";
+const FENCE: &str = "SELECT disposition FROM run_execution_fences";
 
 async fn open(url: &str) -> PgPool {
     let pool = pg_fixture::open(url).await.unwrap();
@@ -24,36 +32,74 @@ async fn open(url: &str) -> PgPool {
     pool
 }
 
+async fn count(pool: &PgPool, sql: &'static str) -> i64 {
+    pg_test_support::scalar!(i64; pool, sql)
+}
+
+async fn disposition(pool: &PgPool) -> String {
+    pg_test_support::scalar!(String; pool, FENCE)
+}
+
+fn identity<'a>(request: &'a str, intent: &'a str, command: &'a str) -> CommandIdentity<'a> {
+    CommandIdentity {
+        caller_fingerprint: "operator",
+        caller_request_id: request,
+        command,
+        intent_sha256: intent,
+    }
+}
+
+fn reservation(source: RunId, caller: &str, observed: &str, reason: &str) -> c::Reservation {
+    c::Reservation {
+        source_run_id: source.to_string(),
+        caller_fingerprint: caller.into(),
+        caller_request_id: uuid::Uuid::new_v4().to_string(),
+        intent_sha256: "a".repeat(64),
+        plan_ref: "ignored".into(),
+        plan_sha256: "b".repeat(64),
+        target_ref: "ignored".into(),
+        source_witness_sha256: observed.into(),
+        reason: reason.into(),
+    }
+}
+
+async fn activate(
+    pool: &PgPool,
+    op: &c::Continuation,
+    run: &Run,
+    manifest: &str,
+    inputs: &[PreparedInput],
+    identity: &CommandIdentity<'_>,
+) -> anyhow::Result<CommandResult> {
+    let (id, version) = (&op.operation_id, op.version);
+    c::activate_checked_command(pool, id, version, manifest, run, inputs, identity).await
+}
+
+async fn reconcile(
+    pool: &PgPool,
+    op: &c::Continuation,
+    version: i64,
+    path: &str,
+    hash: &str,
+    identity: &CommandIdentity<'_>,
+) -> anyhow::Result<CommandResult> {
+    c::reconcile_prepared_command(pool, &op.operation_id, version, path, hash, identity).await
+}
+
 async fn prepared(pool: &PgPool) -> (c::Continuation, Run, PreparedInput) {
     let source = RunId::new();
     let idea = uuid::Uuid::new_v4();
     let artifact = ArtifactId::new();
-    sqlx::query("INSERT INTO ideas(id,title,body,created_at) VALUES ($1,'Idea','Body','2026-09-20T00:00:00Z')")
-        .bind(idea.to_string()).execute(pool).await.unwrap();
-    sqlx::query("INSERT INTO runs(id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at) VALUES ($1,$2,'blocked','w','W','/source','/source/meta','2026-09-20T00:00:00Z')")
-        .bind(source.to_string()).bind(idea.to_string()).execute(pool).await.unwrap();
-    sqlx::query("INSERT INTO artifacts(id,run_id,stage_id,agent_id,name,contract_id,format,file_path,provider,created_at) VALUES ($1,$2,'s','writer','proposal_current','proposal_current','markdown','/source/meta/proposal.md','codex','2026-09-20T00:00:00Z')")
-        .bind(artifact.to_string()).bind(source.to_string()).execute(pool).await.unwrap();
+    pg_test_support::execute!(pool, "INSERT INTO ideas(id,title,body,created_at) VALUES ($1,'Idea','Body','2026-09-20T00:00:00Z')", idea.to_string());
+    pg_test_support::execute!(pool, "INSERT INTO runs(id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at) VALUES ($1,$2,'blocked','w','W','/source','/source/meta','2026-09-20T00:00:00Z')", source.to_string(), idea.to_string());
+    pg_test_support::execute!(pool, "INSERT INTO artifacts(id,run_id,stage_id,agent_id,name,contract_id,format,file_path,provider,created_at) VALUES ($1,$2,'s','writer','proposal_current','proposal_current','markdown','/source/meta/proposal.md','codex','2026-09-20T00:00:00Z')", artifact.to_string(), source.to_string());
     let hash = witness::observe(&mut pool.acquire().await.unwrap(), source, None)
         .await
         .unwrap();
-    let op = c::reserve_checked(
-        pool,
-        &c::Reservation {
-            source_run_id: source.to_string(),
-            caller_fingerprint: "operator".into(),
-            caller_request_id: uuid::Uuid::new_v4().to_string(),
-            intent_sha256: "a".repeat(64),
-            plan_ref: "ignored".into(),
-            plan_sha256: "b".repeat(64),
-            target_ref: "ignored".into(),
-            source_witness_sha256: hash.as_str()[7..].into(),
-            reason: "atomicity fixture".into(),
-        },
-        std::path::Path::new("/owned"),
-    )
-    .await
-    .unwrap();
+    let request = reservation(source, "operator", &hash.as_str()[7..], "atomicity fixture");
+    let op = c::reserve_checked(pool, &request, std::path::Path::new("/owned"))
+        .await
+        .unwrap();
     let claim = c::claim_preparation_for(pool, &op.operation_id)
         .await
         .unwrap()
@@ -97,33 +143,19 @@ async fn assert_uncommitted(pool: &PgPool, op: &c::Continuation) {
     assert_eq!(now.phase, "prepared");
     assert_eq!(now.version, op.version);
     assert!(now.successor_run_id.is_none());
-    assert_eq!(
-        pg_test_support::scalar!(String; pool, "SELECT disposition FROM run_execution_fences"),
-        "reserved"
-    );
-    assert_eq!(
-        pg_test_support::scalar!(i64; pool, "SELECT COUNT(*) FROM runs"),
-        1
-    );
-    assert_eq!(
-        pg_test_support::scalar!(i64; pool, "SELECT COUNT(*) FROM run_continuation_inputs"),
-        0
-    );
-    assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM work_items WHERE kind='advance_run'")
-            .fetch_one(pool)
-            .await
-            .unwrap(),
-        0
-    );
-    assert_eq!(
-        pg_test_support::scalar!(i64; pool, "SELECT COUNT(*) FROM run_continuation_commands"),
-        1
-    );
-    assert_eq!(
-        pg_test_support::scalar!(i64; pool, "SELECT COUNT(*) FROM command_journal"),
-        1
-    );
+    assert_eq!(disposition(pool).await, "reserved");
+    assert_eq!(count(pool, RUNS).await, 1);
+    assert_eq!(count(pool, "SELECT COUNT(*) FROM run_continuation_inputs").await, 0);
+    assert_eq!(count(pool, ADVANCE_RUN).await, 0);
+    assert_eq!(count(pool, "SELECT COUNT(*) FROM run_continuation_commands").await, 1);
+    assert_eq!(count(pool, "SELECT COUNT(*) FROM command_journal").await, 1);
+}
+
+/// Two runs, one `advance_run` item and a historical fence after one activation.
+async fn assert_activated_once(pool: &PgPool) {
+    assert_eq!(count(pool, RUNS).await, 2);
+    assert_eq!(count(pool, ADVANCE_RUN).await, 1);
+    assert_eq!(disposition(pool).await, "historical");
 }
 
 #[tokio::test]
@@ -132,85 +164,42 @@ async fn activation_rolls_back_every_durable_boundary_before_commit() {
     let (op, run, input) = prepared(&pool).await;
     let request = uuid::Uuid::new_v4().to_string();
     let intent = "e".repeat(64);
-    let identity = CommandIdentity {
-        caller_fingerprint: "operator",
-        caller_request_id: &request,
-        command: "runs.continuation_activate",
-        intent_sha256: &intent,
-    };
-    for sql in [
-        "CREATE TRIGGER p039_fault BEFORE INSERT ON run_continuation_inputs BEGIN SELECT RAISE(ABORT,'p039_injected_failure'); END",
-        "CREATE TRIGGER p039_fault BEFORE INSERT ON runs BEGIN SELECT RAISE(ABORT,'p039_injected_failure'); END",
-        "CREATE TRIGGER p039_fault BEFORE UPDATE OF installed ON run_continuation_inputs BEGIN SELECT RAISE(ABORT,'p039_injected_failure'); END",
-        "CREATE TRIGGER p039_fault BEFORE INSERT ON work_items WHEN NEW.kind='advance_run' BEGIN SELECT RAISE(ABORT,'p039_injected_failure'); END",
-        "CREATE TRIGGER p039_fault BEFORE UPDATE OF phase ON run_continuations WHEN NEW.phase='activated' BEGIN SELECT RAISE(ABORT,'p039_injected_failure'); END",
-        "CREATE TRIGGER p039_fault BEFORE INSERT ON run_continuation_commands BEGIN SELECT RAISE(ABORT,'p039_injected_failure'); END",
+    let identity = identity(&request, &intent, ACTIVATE);
+    for event in [
+        "INSERT ON run_continuation_inputs",
+        "INSERT ON runs",
+        "UPDATE OF installed ON run_continuation_inputs",
+        "INSERT ON work_items WHEN NEW.kind='advance_run'",
+        "UPDATE OF phase ON run_continuations WHEN NEW.phase='activated'",
+        "INSERT ON run_continuation_commands",
     ] {
-        sqlx::query(sqlx::AssertSqlSafe(sql)).execute(&pool).await.unwrap();
-        let error = c::activate_checked_command(&pool, &op.operation_id, op.version, &"d".repeat(64), &run, std::slice::from_ref(&input), &identity).await.unwrap_err();
+        let sql = format!("CREATE TRIGGER p039_fault BEFORE {event} BEGIN SELECT RAISE(ABORT,'p039_injected_failure'); END");
+        sqlx::query(sqlx::AssertSqlSafe(sql.clone())).execute(&pool).await.unwrap();
+        let inputs = std::slice::from_ref(&input);
+        let error = activate(&pool, &op, &run, &"d".repeat(64), inputs, &identity).await.unwrap_err();
         assert!(format!("{error:#}").contains("p039_injected_failure"), "{sql}: {error:#}");
         assert_uncommitted(&pool, &op).await;
-        sqlx::query("DROP TRIGGER p039_fault").execute(&pool).await.unwrap();
+        pg_test_support::execute!(&pool, "DROP TRIGGER p039_fault");
     }
-    c::activate_checked_command(
-        &pool,
-        &op.operation_id,
-        op.version,
-        &"d".repeat(64),
-        &run,
-        &[input],
-        &identity,
-    )
-    .await
-    .unwrap();
-    assert_eq!(
-        pg_test_support::scalar!(i64; &pool, "SELECT COUNT(*) FROM runs"),
-        2
-    );
+    activate(&pool, &op, &run, &"d".repeat(64), &[input], &identity).await.unwrap();
+    assert_eq!(count(&pool, RUNS).await, 2);
 }
 
 #[tokio::test]
 async fn lost_activation_response_replays_after_database_reopen_without_ttl_or_new_work() {
     let directory = tempfile::tempdir().unwrap();
-    let url = format!(
-        "{}",
-        directory.path().join("activation.db").display()
-    );
+    let url = directory.path().join("activation.db").display().to_string();
     let pool = open(&url).await;
     let (op, run, input) = prepared(&pool).await;
     let request = uuid::Uuid::new_v4().to_string();
     let intent = "e".repeat(64);
-    let identity = CommandIdentity {
-        caller_fingerprint: "operator",
-        caller_request_id: &request,
-        command: "runs.continuation_activate",
-        intent_sha256: &intent,
-    };
-    let committed = c::activate_checked_command(
-        &pool,
-        &op.operation_id,
-        op.version,
-        &"d".repeat(64),
-        &run,
-        std::slice::from_ref(&input),
-        &identity,
-    )
-    .await
-    .unwrap();
+    let identity = identity(&request, &intent, ACTIVATE);
+    let inputs = std::slice::from_ref(&input);
+    let committed = activate(&pool, &op, &run, &"d".repeat(64), inputs, &identity).await.unwrap();
     pool.close().await;
     let pool = open(&url).await;
     // Replay is permanent and precedes source/file validation; there is no TTL lookup.
-    let replay = c::activate_checked_command(
-        &pool,
-        &op.operation_id,
-        op.version,
-        "not-revalidated-on-replay",
-        &run,
-        &[],
-        &identity,
-    )
-    .await
-    .unwrap();
+    let replay = activate(&pool, &op, &run, REPLAY_HASH, &[], &identity).await.unwrap();
     assert_eq!(committed.operation, replay.operation);
     assert_eq!(committed.journal_id, replay.journal_id);
     assert_eq!(
@@ -222,28 +211,10 @@ async fn lost_activation_response_replays_after_database_reopen_without_ttl_or_n
         .unwrap()
         .unwrap();
     assert_eq!(original, committed);
+    assert_activated_once(&pool).await;
     assert_eq!(
-        pg_test_support::scalar!(i64; &pool, "SELECT COUNT(*) FROM runs"),
-        2
-    );
-    assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM work_items WHERE kind='advance_run'")
-            .fetch_one(&pool)
-            .await
-            .unwrap(),
+        count(&pool, "SELECT COUNT(*) FROM run_continuation_inputs WHERE installed=1").await,
         1
-    );
-    assert_eq!(
-        pg_test_support::scalar!(
-            i64;
-            &pool,
-            "SELECT COUNT(*) FROM run_continuation_inputs WHERE installed=1",
-        ),
-        1
-    );
-    assert_eq!(
-        pg_test_support::scalar!(String; &pool, "SELECT disposition FROM run_execution_fences"),
-        "historical"
     );
     pool.close().await;
 }
@@ -254,25 +225,9 @@ async fn projection_failure_after_activation_keeps_canonical_links_and_rebuild_i
     let (op, run, input) = prepared(&pool).await;
     let request = uuid::Uuid::new_v4().to_string();
     let intent = "e".repeat(64);
-    let identity = CommandIdentity {
-        caller_fingerprint: "operator",
-        caller_request_id: &request,
-        command: "runs.continuation_activate",
-        intent_sha256: &intent,
-    };
-    sqlx::query("CREATE TRIGGER p039_projection_failure BEFORE INSERT ON run_summaries BEGIN SELECT RAISE(ABORT,'p039_projection_unavailable'); END")
-        .execute(&pool).await.unwrap();
-    let accepted = c::activate_checked_command(
-        &pool,
-        &op.operation_id,
-        op.version,
-        &"d".repeat(64),
-        &run,
-        &[input],
-        &identity,
-    )
-    .await
-    .unwrap();
+    let identity = identity(&request, &intent, ACTIVATE);
+    pg_test_support::execute!(&pool, "CREATE TRIGGER p039_projection_failure BEFORE INSERT ON run_summaries BEGIN SELECT RAISE(ABORT,'p039_projection_unavailable'); END");
+    let accepted = activate(&pool, &op, &run, &"d".repeat(64), &[input], &identity).await.unwrap();
     let error = db::repos::projections::rebuild_run_summary(&pool, run.id)
         .await
         .unwrap_err();
@@ -281,16 +236,13 @@ async fn projection_failure_after_activation_keeps_canonical_links_and_rebuild_i
             .contains("projections.rebuild_run_summary did not commit: write_failed"),
         "{error:#}"
     );
-    let stale = db::repos::projections::find_run_projection(&pool, &run.id.to_string())
+    let run_id = run.id.to_string();
+    let stale = db::repos::projections::find_run_projection(&pool, &run_id)
         .await
         .unwrap()
         .unwrap();
     assert!(!stale.projection_present);
-    let incoming = c::links(&pool, &run.id.to_string())
-        .await
-        .unwrap()
-        .incoming
-        .unwrap();
+    let incoming = c::links(&pool, &run_id).await.unwrap().incoming.unwrap();
     let outgoing = c::links(&pool, &op.source_run_id)
         .await
         .unwrap()
@@ -298,45 +250,21 @@ async fn projection_failure_after_activation_keeps_canonical_links_and_rebuild_i
         .unwrap();
     assert_eq!(incoming.operation_id, op.operation_id);
     assert_eq!(incoming.phase, "activated");
-    assert_eq!(outgoing.successor_run_id, Some(run.id.to_string()));
+    assert_eq!(outgoing.successor_run_id, Some(run_id.clone()));
     pg_test_support::execute!(&pool, "DROP TRIGGER p039_projection_failure");
     db::repos::projections::rebuild_run_summary(&pool, run.id)
         .await
         .unwrap();
-    let fresh = db::repos::projections::find_run_projection(&pool, &run.id.to_string())
+    let fresh = db::repos::projections::find_run_projection(&pool, &run_id)
         .await
         .unwrap()
         .unwrap();
     assert!(fresh.projection_present);
     assert!(!fresh.projection_lag);
-    let replay = c::activate_checked_command(
-        &pool,
-        &op.operation_id,
-        op.version,
-        "not-revalidated-on-replay",
-        &run,
-        &[],
-        &identity,
-    )
-    .await
-    .unwrap();
+    let replay = activate(&pool, &op, &run, REPLAY_HASH, &[], &identity).await.unwrap();
     assert_eq!(accepted.operation, replay.operation);
     assert_eq!(accepted.journal_id, replay.journal_id);
-    assert_eq!(
-        pg_test_support::scalar!(i64; &pool, "SELECT COUNT(*) FROM runs"),
-        2
-    );
-    assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM work_items WHERE kind='advance_run'")
-            .fetch_one(&pool)
-            .await
-            .unwrap(),
-        1
-    );
-    assert_eq!(
-        pg_test_support::scalar!(String; &pool, "SELECT disposition FROM run_execution_fences"),
-        "historical"
-    );
+    assert_activated_once(&pool).await;
     pool.close().await;
 }
 
@@ -361,17 +289,7 @@ async fn concurrent_operators_with_new_keys_create_one_live_reservation() {
         let barrier = barrier.clone();
         let hash = hash.clone();
         tasks.push(tokio::spawn(async move {
-            let request = c::Reservation {
-                source_run_id: source.to_string(),
-                caller_fingerprint: caller.into(),
-                caller_request_id: uuid::Uuid::new_v4().to_string(),
-                intent_sha256: "a".repeat(64),
-                plan_ref: "ignored".into(),
-                plan_sha256: "b".repeat(64),
-                target_ref: "ignored".into(),
-                source_witness_sha256: hash.as_str()[7..].into(),
-                reason: "competing reservation".into(),
-            };
+            let request = reservation(source, caller, &hash.as_str()[7..], "competing reservation");
             barrier.wait().await;
             c::reserve_checked(&pool, &request, std::path::Path::new("/owned")).await
         }));
@@ -391,127 +309,68 @@ async fn concurrent_operators_with_new_keys_create_one_live_reservation() {
     }
     assert_eq!(accepted, 1);
     assert_eq!(
-        pg_test_support::scalar!(
-            i64;
-            &pool,
-            "SELECT COUNT(*) FROM run_continuations WHERE phase<>'aborted'",
-        ),
+        count(&pool, "SELECT COUNT(*) FROM run_continuations WHERE phase<>'aborted'").await,
         1
     );
-    assert_eq!(
-        pg_test_support::scalar!(i64; &pool, "SELECT COUNT(*) FROM run_execution_fences"),
-        1
-    );
-    assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM work_items WHERE status='pending'")
-            .fetch_one(&pool)
-            .await
-            .unwrap(),
-        1
-    );
-    assert_eq!(
-        pg_test_support::scalar!(i64; &pool, "SELECT COUNT(*) FROM runs"),
-        1
-    );
+    assert_eq!(count(&pool, "SELECT COUNT(*) FROM run_execution_fences").await, 1);
+    assert_eq!(count(&pool, "SELECT COUNT(*) FROM work_items WHERE status='pending'").await, 1);
+    assert_eq!(count(&pool, RUNS).await, 1);
 }
 
 #[tokio::test]
 async fn explicit_reconciliation_restores_only_settled_hash_bound_complete_material() {
     let pool = open("").await;
     let (op, _, _) = prepared(&pool).await;
+    let held_request = uuid::Uuid::new_v4().to_string();
+    let held_intent = "f".repeat(64);
     let held = c::reconcile_command(
         &pool,
         &op.operation_id,
         op.version,
         Some(domain::run_carry_forward_api::ContinuationReasonCode::EffectOutcomeUnknown),
-        &CommandIdentity {
-            caller_fingerprint: "operator",
-            caller_request_id: &uuid::Uuid::new_v4().to_string(),
-            command: "runs.continuation_reconcile",
-            intent_sha256: &"f".repeat(64),
-        },
+        &identity(&held_request, &held_intent, RECONCILE),
     )
     .await
     .unwrap();
     let version = held.operation.unwrap().version.get() as i64;
     let request = uuid::Uuid::new_v4().to_string();
     let intent = "e".repeat(64);
-    let identity = CommandIdentity {
-        caller_fingerprint: "operator",
-        caller_request_id: &request,
-        command: "runs.continuation_reconcile",
-        intent_sha256: &intent,
-    };
+    let identity = identity(&request, &intent, RECONCILE);
     let path = format!("/owned/{}/manifest.json", op.operation_id);
+    let (hash_a, hash_d) = ("a".repeat(64), "d".repeat(64));
     assert!(
-        c::reconcile_prepared_command(
-            &pool,
-            &op.operation_id,
-            version,
-            &path,
-            &"a".repeat(64),
-            &identity
-        )
-        .await
-        .is_err(),
+        reconcile(&pool, &op, version, &path, &hash_a, &identity)
+            .await
+            .is_err(),
         "file existence without the verified effect receipt is not authority"
     );
-    assert!(c::reconcile_prepared_command(
-        &pool,
-        &op.operation_id,
-        version,
-        "/unowned/manifest.json",
-        &"d".repeat(64),
-        &identity
-    )
-    .await
-    .is_err());
-    let restored = c::reconcile_prepared_command(
-        &pool,
-        &op.operation_id,
-        version,
-        &path,
-        &"d".repeat(64),
-        &identity,
-    )
-    .await
-    .unwrap();
+    assert!(
+        reconcile(&pool, &op, version, "/unowned/manifest.json", &hash_d, &identity)
+            .await
+            .is_err()
+    );
+    let restored = reconcile(&pool, &op, version, &path, &hash_d, &identity)
+        .await
+        .unwrap();
     assert_eq!(
         restored.operation.as_ref().unwrap().phase,
         domain::run_carry_forward_api::ContinuationPhase::Prepared
     );
-    let replay = c::reconcile_prepared_command(
-        &pool,
-        &op.operation_id,
-        version,
-        &path,
-        &"d".repeat(64),
-        &identity,
-    )
-    .await
-    .unwrap();
+    let replay = reconcile(&pool, &op, version, &path, &hash_d, &identity)
+        .await
+        .unwrap();
     assert_eq!(restored.operation, replay.operation);
     assert_eq!(restored.journal_id, replay.journal_id);
     let current = c::find(&pool, &op.operation_id).await.unwrap().unwrap();
     assert_eq!(current.manifest_ref.as_deref(), Some(path.as_str()));
     assert_eq!(current.generation, op.generation);
     assert!(!current.worker_claimed);
+    assert_eq!(count(&pool, RUNS).await, 1);
     assert_eq!(
-        pg_test_support::scalar!(i64; &pool, "SELECT COUNT(*) FROM runs"),
-        1
-    );
-    assert_eq!(
-        pg_test_support::scalar!(
-            i64;
-            &pool,
-            "SELECT COUNT(*) FROM work_items WHERE status IN ('pending','running')",
-        ),
+        count(&pool, "SELECT COUNT(*) FROM work_items WHERE status IN ('pending','running')").await,
         0
     );
-    assert_eq!(
-        pg_test_support::scalar!(String; &pool, "SELECT disposition FROM run_execution_fences"),
-        "reserved"
-    );
+    assert_eq!(disposition(&pool).await, "reserved");
 }
 
 #[cfg(test)]

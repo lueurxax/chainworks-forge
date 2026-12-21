@@ -48,6 +48,119 @@ async fn test_pool() -> sqlx::PgPool {
     pool
 }
 
+
+fn make_idea(
+    id: IdeaId,
+    title: String,
+    body: String,
+    created_at: chrono::DateTime<Utc>,
+) -> Idea {
+    Idea {
+        id,
+        title,
+        body,
+        workspace_root_path: None,
+        project_key: None,
+        status: IdeaStatus::Active,
+        created_at,
+        archived_at: None,
+    }
+}
+
+fn base_host_interruption(now: chrono::DateTime<Utc>) -> HostInterruptionEvent {
+    HostInterruptionEvent {
+        kind: HostInterruptionKind::SystemSleep,
+        started_at: now - Duration::seconds(60),
+        ended_at: Some(now),
+        monotonic_gap_ms: None,
+        wall_clock_gap_ms: Some(60_000),
+        details_json: Some(r#"{"source":"test"}"#.into()),
+    }
+}
+
+fn base_approval(
+    id: ApprovalId,
+    run_id: RunId,
+    stage_id: String,
+    requested_at: chrono::DateTime<Utc>,
+) -> Approval {
+    Approval {
+        id,
+        run_id,
+        stage_id,
+        decision: ApprovalDecision::Pending,
+        requested_at,
+        decided_at: None,
+        comment: None,
+        expires_at: None,
+    }
+}
+
+fn base_retry_cmd(run_id: RunId, stage_id: String) -> RetryStageCmd {
+    RetryStageCmd {
+        run_id,
+        stage_id,
+        agent_execution_id: None,
+        consume_quota_budget_now: false,
+        legacy_discovery_override_policy: None,
+        legacy_discovery_override_reason: None,
+        operator_instruction: None,
+        request_id: Some(uuid::Uuid::new_v4().to_string()),
+    }
+}
+
+fn base_session_lineage(
+    id: String,
+    run_id: String,
+    active_generation_id: Option<String>,
+    created_at: chrono::DateTime<Utc>,
+) -> SessionLineage {
+    SessionLineage {
+        id,
+        run_id,
+        agent_id: "claude_agent".into(),
+        lineage_id: String::new(),
+        session_reuse_scope: "same_agent_family_within_run".into(),
+        session_family_id: Some("claude_agent".into()),
+        active_generation_id,
+        created_at,
+        closed_at: None,
+    }
+}
+
+fn base_session_generation(
+    id: String,
+    lineage_id: String,
+    invocation_owner_key: String,
+    created_at: chrono::DateTime<Utc>,
+) -> SessionGeneration {
+    SessionGeneration {
+        id,
+        lineage_id,
+        generation: 1,
+        invocation_owner_key,
+        provider_session_id: None,
+        binding_fingerprint: "binding".into(),
+        rehydrated_from_checkpoint_artifact_id: None,
+        working_directory: "/tmp/workspace".into(),
+        workspace_mode: "read_only".into(),
+        runtime_provider: "claude".into(),
+        runtime_model: "default".into(),
+        status: SessionGenerationStatus::Active,
+        turn_count: 0,
+        estimated_input_tokens: 0,
+        latest_cached_input_tokens: None,
+        latest_output_tokens: None,
+        latest_model_context_window: None,
+        cumulative_prompt_tokens: 0,
+        cumulative_cost_cents: 0,
+        created_at,
+        last_activity_at: None,
+        ended_at: None,
+        end_reason: None,
+    }
+}
+
 fn make_run(run_id: RunId, idea_id: IdeaId) -> Run {
     Run {
         id: run_id,
@@ -274,16 +387,7 @@ async fn seed_active_fake_agents(pool: &sqlx::PgPool, count: usize) -> IdeaId {
     let now = Utc::now();
     ideas::insert(
         pool,
-        &Idea {
-            id: idea_id,
-            title: "P061 active fake agents".into(),
-            body: "latency pressure fixture".into(),
-            workspace_root_path: None,
-            project_key: None,
-            status: IdeaStatus::Active,
-            created_at: now,
-            archived_at: None,
-        },
+        &make_idea(idea_id, "P061 active fake agents".into(), "latency pressure fixture".into(), now),
     )
     .await
     .unwrap();
@@ -327,16 +431,7 @@ async fn insert_pending_approval(
     stages::insert(pool, &stage).await.unwrap();
     approvals::insert(
         pool,
-        &Approval {
-            id: approval_id,
-            run_id,
-            stage_id: stage_id.into(),
-            decision: ApprovalDecision::Pending,
-            requested_at: now,
-            decided_at: None,
-            comment: None,
-            expires_at: None,
-        },
+        &base_approval(approval_id, run_id, stage_id.into(), now),
     )
     .await
     .unwrap();
@@ -439,16 +534,7 @@ async fn approve_retry_cancel_p95_latency_stays_below_two_seconds_under_twenty_a
         let started = Instant::now();
         handler
             .handle(
-                Command::RetryStage(RetryStageCmd {
-                    run_id: retry_run_id,
-                    stage_id: retry_stage_id,
-                    agent_execution_id: None,
-                    consume_quota_budget_now: false,
-                    legacy_discovery_override_policy: None,
-                    legacy_discovery_override_reason: None,
-                    operator_instruction: None,
-                    request_id: Some(uuid::Uuid::new_v4().to_string()),
-                }),
+                Command::RetryStage(base_retry_cmd(retry_run_id, retry_stage_id)),
                 CallerContext::test_fixture(),
             )
             .await
@@ -571,16 +657,7 @@ async fn cancel_run_closes_journal_with_cancellation_settlement_and_scheduler_re
 
     ideas::insert(
         &pool,
-        &Idea {
-            id: idea_id,
-            title: "P061 cancel".into(),
-            body: "write coordination".into(),
-            workspace_root_path: None,
-            project_key: None,
-            status: IdeaStatus::Active,
-            created_at: Utc::now(),
-            archived_at: None,
-        },
+        &make_idea(idea_id, "P061 cancel".into(), "write coordination".into(), Utc::now()),
     )
     .await
     .unwrap();
@@ -686,16 +763,7 @@ async fn reset_session_closes_journal_with_repair_wake_and_scheduler_refresh() {
 
     ideas::insert(
         &pool,
-        &Idea {
-            id: idea_id,
-            title: "P061 reset".into(),
-            body: "write coordination".into(),
-            workspace_root_path: None,
-            project_key: None,
-            status: IdeaStatus::Active,
-            created_at: Utc::now(),
-            archived_at: None,
-        },
+        &make_idea(idea_id, "P061 reset".into(), "write coordination".into(), Utc::now()),
     )
     .await
     .unwrap();
@@ -770,16 +838,7 @@ async fn startup_repair_blocks_stale_running_stage_enqueues_wake_and_scheduler_r
 
     ideas::insert(
         &pool,
-        &Idea {
-            id: idea_id,
-            title: "P061 startup repair".into(),
-            body: "write coordination".into(),
-            workspace_root_path: None,
-            project_key: None,
-            status: IdeaStatus::Active,
-            created_at: Utc::now(),
-            archived_at: None,
-        },
+        &make_idea(idea_id, "P061 startup repair".into(), "write coordination".into(), Utc::now()),
     )
     .await
     .unwrap();
@@ -877,16 +936,7 @@ async fn startup_repair_readback_counts_requeued_invoke_backpressure() {
 
     ideas::insert(
         &pool,
-        &Idea {
-            id: idea_id,
-            title: "P061 startup recovery readback".into(),
-            body: "readback".into(),
-            workspace_root_path: None,
-            project_key: None,
-            status: IdeaStatus::Active,
-            created_at: Utc::now(),
-            archived_at: None,
-        },
+        &make_idea(idea_id, "P061 startup recovery readback".into(), "readback".into(), Utc::now()),
     )
     .await
     .unwrap();
@@ -967,16 +1017,7 @@ async fn startup_repair_requeues_abandoned_running_invoke_agent() {
 
     ideas::insert(
         &pool,
-        &Idea {
-            id: idea_id,
-            title: "P061 abandoned invoke".into(),
-            body: "restart recovery".into(),
-            workspace_root_path: None,
-            project_key: None,
-            status: IdeaStatus::Active,
-            created_at: Utc::now(),
-            archived_at: None,
-        },
+        &make_idea(idea_id, "P061 abandoned invoke".into(), "restart recovery".into(), Utc::now()),
     )
     .await
     .unwrap();
@@ -1045,16 +1086,7 @@ async fn startup_repair_requeues_stale_acp_startup_without_provider_session() {
 
     ideas::insert(
         &pool,
-        &Idea {
-            id: idea_id,
-            title: "P061 stale ACP startup".into(),
-            body: "restart recovery".into(),
-            workspace_root_path: None,
-            project_key: None,
-            status: IdeaStatus::Active,
-            created_at: now,
-            archived_at: None,
-        },
+        &make_idea(idea_id, "P061 stale ACP startup".into(), "restart recovery".into(), now),
     )
     .await
     .unwrap();
@@ -1070,46 +1102,15 @@ async fn startup_repair_requeues_stale_acp_startup_without_provider_session() {
     sessions::insert_lineage(
         &pool,
         &SessionLineage {
-            id: lineage_id.clone(),
-            run_id: run_id.to_string(),
-            agent_id: "claude_agent".into(),
             lineage_id: invocation_owner_key.into(),
-            session_reuse_scope: "same_agent_family_within_run".into(),
-            session_family_id: Some("claude_agent".into()),
-            active_generation_id: Some(generation_id.clone()),
-            created_at: stale_started_at,
-            closed_at: None,
+            ..base_session_lineage(lineage_id.clone(), run_id.to_string(), Some(generation_id.clone()), stale_started_at)
         },
     )
     .await
     .unwrap();
     sessions::insert_generation(
         &pool,
-        &SessionGeneration {
-            id: generation_id.clone(),
-            lineage_id: lineage_id.clone(),
-            generation: 1,
-            invocation_owner_key: invocation_owner_key.into(),
-            provider_session_id: None,
-            binding_fingerprint: "binding".into(),
-            rehydrated_from_checkpoint_artifact_id: None,
-            working_directory: "/tmp/workspace".into(),
-            workspace_mode: "read_only".into(),
-            runtime_provider: "claude".into(),
-            runtime_model: "default".into(),
-            status: SessionGenerationStatus::Active,
-            turn_count: 0,
-            estimated_input_tokens: 0,
-            latest_cached_input_tokens: None,
-            latest_output_tokens: None,
-            latest_model_context_window: None,
-            cumulative_prompt_tokens: 0,
-            cumulative_cost_cents: 0,
-            created_at: stale_started_at,
-            last_activity_at: None,
-            ended_at: None,
-            end_reason: None,
-        },
+        &base_session_generation(generation_id.clone(), lineage_id.clone(), invocation_owner_key.into(), stale_started_at),
     )
     .await
     .unwrap();
@@ -1208,16 +1209,7 @@ async fn startup_repair_preserves_xcode_acp_startup_until_modal_grace_expires() 
 
     ideas::insert(
         &pool,
-        &Idea {
-            id: idea_id,
-            title: "P061 xcode ACP startup grace".into(),
-            body: "restart recovery".into(),
-            workspace_root_path: None,
-            project_key: None,
-            status: IdeaStatus::Active,
-            created_at: now,
-            archived_at: None,
-        },
+        &make_idea(idea_id, "P061 xcode ACP startup grace".into(), "restart recovery".into(), now),
     )
     .await
     .unwrap();
@@ -1233,46 +1225,15 @@ async fn startup_repair_preserves_xcode_acp_startup_until_modal_grace_expires() 
     sessions::insert_lineage(
         &pool,
         &SessionLineage {
-            id: lineage_id.clone(),
-            run_id: run_id.to_string(),
-            agent_id: "claude_agent".into(),
             lineage_id: invocation_owner_key.into(),
-            session_reuse_scope: "same_agent_family_within_run".into(),
-            session_family_id: Some("claude_agent".into()),
-            active_generation_id: Some(generation_id.clone()),
-            created_at: stale_started_at,
-            closed_at: None,
+            ..base_session_lineage(lineage_id.clone(), run_id.to_string(), Some(generation_id.clone()), stale_started_at)
         },
     )
     .await
     .unwrap();
     sessions::insert_generation(
         &pool,
-        &SessionGeneration {
-            id: generation_id.clone(),
-            lineage_id: lineage_id.clone(),
-            generation: 1,
-            invocation_owner_key: invocation_owner_key.into(),
-            provider_session_id: None,
-            binding_fingerprint: "binding".into(),
-            rehydrated_from_checkpoint_artifact_id: None,
-            working_directory: "/tmp/workspace".into(),
-            workspace_mode: "read_only".into(),
-            runtime_provider: "claude".into(),
-            runtime_model: "default".into(),
-            status: SessionGenerationStatus::Active,
-            turn_count: 0,
-            estimated_input_tokens: 0,
-            latest_cached_input_tokens: None,
-            latest_output_tokens: None,
-            latest_model_context_window: None,
-            cumulative_prompt_tokens: 0,
-            cumulative_cost_cents: 0,
-            created_at: stale_started_at,
-            last_activity_at: None,
-            ended_at: None,
-            end_reason: None,
-        },
+        &base_session_generation(generation_id.clone(), lineage_id.clone(), invocation_owner_key.into(), stale_started_at),
     )
     .await
     .unwrap();
@@ -1351,16 +1312,7 @@ async fn startup_repair_preserves_xcode_pre_session_startup_until_modal_grace_ex
 
     ideas::insert(
         &pool,
-        &Idea {
-            id: idea_id,
-            title: "P061 xcode pre-session grace".into(),
-            body: "restart recovery".into(),
-            workspace_root_path: None,
-            project_key: None,
-            status: IdeaStatus::Active,
-            created_at: now,
-            archived_at: None,
-        },
+        &make_idea(idea_id, "P061 xcode pre-session grace".into(), "restart recovery".into(), now),
     )
     .await
     .unwrap();
@@ -1440,16 +1392,7 @@ async fn startup_repair_requeues_non_xcode_pre_session_startup_after_short_grace
 
     ideas::insert(
         &pool,
-        &Idea {
-            id: idea_id,
-            title: "P061 non-xcode pre-session".into(),
-            body: "restart recovery".into(),
-            workspace_root_path: None,
-            project_key: None,
-            status: IdeaStatus::Active,
-            created_at: now,
-            archived_at: None,
-        },
+        &make_idea(idea_id, "P061 non-xcode pre-session".into(), "restart recovery".into(), now),
     )
     .await
     .unwrap();
@@ -1521,16 +1464,7 @@ async fn retry_stage_capacity_refresh_clears_superseded_invoke_backpressure() {
 
     ideas::insert(
         &pool,
-        &Idea {
-            id: idea_id,
-            title: "P061 retry".into(),
-            body: "write coordination".into(),
-            workspace_root_path: None,
-            project_key: None,
-            status: IdeaStatus::Active,
-            created_at: Utc::now(),
-            archived_at: None,
-        },
+        &make_idea(idea_id, "P061 retry".into(), "write coordination".into(), Utc::now()),
     )
     .await
     .unwrap();
@@ -1583,16 +1517,7 @@ async fn retry_stage_capacity_refresh_clears_superseded_invoke_backpressure() {
     );
     let commanded = handler
         .handle(
-            Command::RetryStage(RetryStageCmd {
-                run_id,
-                stage_id: "implementation".into(),
-                agent_execution_id: None,
-                consume_quota_budget_now: false,
-                legacy_discovery_override_policy: None,
-                legacy_discovery_override_reason: None,
-                operator_instruction: None,
-                request_id: Some(uuid::Uuid::new_v4().to_string()),
-            }),
+            Command::RetryStage(base_retry_cmd(run_id, "implementation".into())),
             CallerContext::test_fixture(),
         )
         .await
@@ -1671,16 +1596,7 @@ async fn retry_stage_injected_crashes_roll_back_and_startup_repair_clears_stale_
 
         ideas::insert(
             &pool,
-            &Idea {
-                id: idea_id,
-                title: format!("P061 retry failpoint {failpoint}"),
-                body: "write coordination failure injection".into(),
-                workspace_root_path: None,
-                project_key: None,
-                status: IdeaStatus::Active,
-                created_at: Utc::now(),
-                archived_at: None,
-            },
+            &make_idea(idea_id, format!("P061 retry failpoint {failpoint}"), "write coordination failure injection".into(), Utc::now()),
         )
         .await
         .unwrap();
@@ -1725,16 +1641,7 @@ async fn retry_stage_injected_crashes_roll_back_and_startup_repair_clears_stale_
 
         let err = match handler
             .handle(
-                Command::RetryStage(RetryStageCmd {
-                    run_id,
-                    stage_id: "implementation".into(),
-                    agent_execution_id: None,
-                    consume_quota_budget_now: false,
-                    legacy_discovery_override_policy: None,
-                    legacy_discovery_override_reason: None,
-                    operator_instruction: None,
-                    request_id: Some(uuid::Uuid::new_v4().to_string()),
-                }),
+                Command::RetryStage(base_retry_cmd(run_id, "implementation".into())),
                 CallerContext::test_fixture(),
             )
             .await
@@ -1811,16 +1718,7 @@ async fn approve_and_reject_stage_close_journal_with_stage_mutation_and_schedule
 
     ideas::insert(
         &pool,
-        &Idea {
-            id: idea_id,
-            title: "P061 approvals".into(),
-            body: "write coordination".into(),
-            workspace_root_path: None,
-            project_key: None,
-            status: IdeaStatus::Active,
-            created_at: now,
-            archived_at: None,
-        },
+        &make_idea(idea_id, "P061 approvals".into(), "write coordination".into(), now),
     )
     .await
     .unwrap();
@@ -1836,16 +1734,7 @@ async fn approve_and_reject_stage_close_journal_with_stage_mutation_and_schedule
     stages::insert(&pool, &approve_stage).await.unwrap();
     approvals::insert(
         &pool,
-        &Approval {
-            id: approve_id,
-            run_id: approve_run_id,
-            stage_id: "approval".into(),
-            decision: ApprovalDecision::Pending,
-            requested_at: now,
-            decided_at: None,
-            comment: None,
-            expires_at: None,
-        },
+        &base_approval(approve_id, approve_run_id, "approval".into(), now),
     )
     .await
     .unwrap();
@@ -1855,16 +1744,7 @@ async fn approve_and_reject_stage_close_journal_with_stage_mutation_and_schedule
     stages::insert(&pool, &reject_stage).await.unwrap();
     approvals::insert(
         &pool,
-        &Approval {
-            id: reject_id,
-            run_id: reject_run_id,
-            stage_id: "rejection".into(),
-            decision: ApprovalDecision::Pending,
-            requested_at: now,
-            decided_at: None,
-            comment: None,
-            expires_at: None,
-        },
+        &base_approval(reject_id, reject_run_id, "rejection".into(), now),
     )
     .await
     .unwrap();
@@ -1961,14 +1841,9 @@ async fn start_run_closes_journal_with_run_wake_and_scheduler_refresh() {
     ideas::insert(
         &pool,
         &Idea {
-            id: idea_id,
-            title: "P061 start".into(),
-            body: "write coordination".into(),
-            workspace_root_path: None,
             project_key: Some("p061".into()),
             status: IdeaStatus::Draft,
-            created_at: now,
-            archived_at: None,
+            ..make_idea(idea_id, "P061 start".into(), "write coordination".into(), now)
         },
     )
     .await
@@ -2092,16 +1967,7 @@ async fn invoke_agent_claim_skips_provider_at_capacity_and_claims_next_eligible_
 
     ideas::insert(
         &pool,
-        &Idea {
-            id: idea_id,
-            title: "P061".into(),
-            body: "backpressure".into(),
-            workspace_root_path: None,
-            project_key: None,
-            status: IdeaStatus::Active,
-            created_at: Utc::now(),
-            archived_at: None,
-        },
+        &make_idea(idea_id, "P061".into(), "backpressure".into(), Utc::now()),
     )
     .await
     .unwrap();
@@ -2204,16 +2070,7 @@ async fn xcode_mcp_capacity_backpressure_is_reported_as_its_own_reason() {
 
     ideas::insert(
         &pool,
-        &Idea {
-            id: idea_id,
-            title: "P061".into(),
-            body: "xcode capacity reason".into(),
-            workspace_root_path: None,
-            project_key: None,
-            status: IdeaStatus::Active,
-            created_at: Utc::now(),
-            archived_at: None,
-        },
+        &make_idea(idea_id, "P061".into(), "xcode capacity reason".into(), Utc::now()),
     )
     .await
     .unwrap();
@@ -2290,16 +2147,7 @@ async fn invoke_agent_capacity_precheck_reports_when_all_pending_work_is_blocked
 
     ideas::insert(
         &pool,
-        &Idea {
-            id: idea_id,
-            title: "P061".into(),
-            body: "capacity precheck".into(),
-            workspace_root_path: None,
-            project_key: None,
-            status: IdeaStatus::Active,
-            created_at: Utc::now(),
-            archived_at: None,
-        },
+        &make_idea(idea_id, "P061".into(), "capacity precheck".into(), Utc::now()),
     )
     .await
     .unwrap();
@@ -2384,16 +2232,7 @@ async fn invoke_agent_claim_prefers_least_recently_served_run_within_candidate_w
 
     ideas::insert(
         &pool,
-        &Idea {
-            id: idea_id,
-            title: "P061 fairness".into(),
-            body: "least recently served run wins".into(),
-            workspace_root_path: None,
-            project_key: None,
-            status: IdeaStatus::Active,
-            created_at: now,
-            archived_at: None,
-        },
+        &make_idea(idea_id, "P061 fairness".into(), "least recently served run wins".into(), now),
     )
     .await
     .unwrap();
@@ -2558,16 +2397,7 @@ async fn host_interruption_records_epoch_cancels_execution_and_requeues_invoke_w
 
     ideas::insert(
         &pool,
-        &Idea {
-            id: idea_id,
-            title: "P061 host interruption".into(),
-            body: "host interruption retry".into(),
-            workspace_root_path: None,
-            project_key: None,
-            status: IdeaStatus::Active,
-            created_at: now,
-            archived_at: None,
-        },
+        &make_idea(idea_id, "P061 host interruption".into(), "host interruption retry".into(), now),
     )
     .await
     .unwrap();
@@ -2606,14 +2436,7 @@ async fn host_interruption_records_epoch_cancels_execution_and_requeues_invoke_w
         runtime_cleanup.clone(),
     );
     let summary = service
-        .record_and_requeue(HostInterruptionEvent {
-            kind: HostInterruptionKind::SystemSleep,
-            started_at: now - Duration::seconds(60),
-            ended_at: Some(now),
-            monotonic_gap_ms: None,
-            wall_clock_gap_ms: Some(60_000),
-            details_json: Some(r#"{"source":"test"}"#.into()),
-        })
+        .record_and_requeue(base_host_interruption(now))
         .await
         .unwrap();
 
@@ -2709,16 +2532,7 @@ async fn network_migration_records_epoch_without_cancelling_active_prompt() {
 
     ideas::insert(
         &pool,
-        &Idea {
-            id: idea_id,
-            title: "P061 network migration".into(),
-            body: "network migration should be non-disruptive".into(),
-            workspace_root_path: None,
-            project_key: None,
-            status: IdeaStatus::Active,
-            created_at: now,
-            archived_at: None,
-        },
+        &make_idea(idea_id, "P061 network migration".into(), "network migration should be non-disruptive".into(), now),
     )
     .await
     .unwrap();
@@ -2833,16 +2647,7 @@ async fn assert_host_interruption_fanout(fail_second_cleanup: bool) {
     let stage_id = StageExecutionId::new();
     ideas::insert(
         &pool,
-        &Idea {
-            id: idea_id,
-            title: "same-stage host recovery".into(),
-            body: "independent active prompts".into(),
-            workspace_root_path: None,
-            project_key: None,
-            status: IdeaStatus::Active,
-            created_at: now,
-            archived_at: None,
-        },
+        &make_idea(idea_id, "same-stage host recovery".into(), "independent active prompts".into(), now),
     )
     .await
     .unwrap();
@@ -2859,15 +2664,10 @@ async fn assert_host_interruption_fanout(fail_second_cleanup: bool) {
         sessions::insert_lineage(
             &pool,
             &SessionLineage {
-                id: lineage_id.clone(),
-                run_id: run_id.to_string(),
                 agent_id: format!("agent-{i}"),
                 lineage_id: lineage_id.clone(),
-                session_reuse_scope: "same_agent_family_within_run".into(),
                 session_family_id: Some(format!("agent-{i}")),
-                active_generation_id: Some(generation_id.clone()),
-                created_at: now,
-                closed_at: None,
+                ..base_session_lineage(lineage_id.clone(), run_id.to_string(), Some(generation_id.clone()), now)
             },
         )
         .await
@@ -2875,29 +2675,11 @@ async fn assert_host_interruption_fanout(fail_second_cleanup: bool) {
         sessions::insert_generation(
             &pool,
             &SessionGeneration {
-                id: generation_id.clone(),
-                lineage_id: lineage_id.clone(),
-                generation: 1,
-                invocation_owner_key: format!("owner-{i}"),
                 provider_session_id: Some(format!("provider-{i}")),
                 binding_fingerprint: "fixture".into(),
-                rehydrated_from_checkpoint_artifact_id: None,
                 working_directory: "/tmp".into(),
-                workspace_mode: "read_only".into(),
-                runtime_provider: "claude".into(),
-                runtime_model: "default".into(),
-                status: SessionGenerationStatus::Active,
                 turn_count: 1,
-                estimated_input_tokens: 0,
-                latest_cached_input_tokens: None,
-                latest_output_tokens: None,
-                latest_model_context_window: None,
-                cumulative_prompt_tokens: 0,
-                cumulative_cost_cents: 0,
-                created_at: now,
-                last_activity_at: None,
-                ended_at: None,
-                end_reason: None,
+                ..base_session_generation(generation_id.clone(), lineage_id.clone(), format!("owner-{i}"), now)
             },
         )
         .await
@@ -2963,12 +2745,10 @@ async fn assert_host_interruption_fanout(fail_second_cleanup: bool) {
     );
     let summary = service
         .record_and_requeue(HostInterruptionEvent {
-            kind: HostInterruptionKind::SystemSleep,
             started_at: now - Duration::seconds(40),
-            ended_at: Some(now),
-            monotonic_gap_ms: None,
             wall_clock_gap_ms: Some(40_000),
             details_json: None,
+            ..base_host_interruption(now)
         })
         .await
         .unwrap();
@@ -3057,16 +2837,7 @@ async fn host_interruption_late_output_from_superseded_attempt_cannot_promote_ov
 
     ideas::insert(
         &pool,
-        &Idea {
-            id: idea_id,
-            title: "P061 host late output".into(),
-            body: "host retry late output settlement".into(),
-            workspace_root_path: None,
-            project_key: None,
-            status: IdeaStatus::Active,
-            created_at: now,
-            archived_at: None,
-        },
+        &make_idea(idea_id, "P061 host late output".into(), "host retry late output settlement".into(), now),
     )
     .await
     .unwrap();
@@ -3128,14 +2899,7 @@ async fn host_interruption_late_output_from_superseded_attempt_cannot_promote_ov
 
     let service = HostInterruptionService::new(pool.clone(), WorkQueue::new(pool.clone()));
     let summary = service
-        .record_and_requeue(HostInterruptionEvent {
-            kind: HostInterruptionKind::SystemSleep,
-            started_at: now - Duration::seconds(60),
-            ended_at: Some(now),
-            monotonic_gap_ms: None,
-            wall_clock_gap_ms: Some(60_000),
-            details_json: Some(r#"{"source":"test"}"#.into()),
-        })
+        .record_and_requeue(base_host_interruption(now))
         .await
         .unwrap();
     assert_eq!(summary.retries_enqueued, 1);
@@ -3279,16 +3043,7 @@ async fn host_interruption_requires_runtime_cleanup_before_retry_enqueue() {
 
     ideas::insert(
         &pool,
-        &Idea {
-            id: idea_id,
-            title: "P061 host cleanup".into(),
-            body: "cleanup before retry".into(),
-            workspace_root_path: None,
-            project_key: None,
-            status: IdeaStatus::Active,
-            created_at: now,
-            archived_at: None,
-        },
+        &make_idea(idea_id, "P061 host cleanup".into(), "cleanup before retry".into(), now),
     )
     .await
     .unwrap();
@@ -3331,14 +3086,7 @@ async fn host_interruption_requires_runtime_cleanup_before_retry_enqueue() {
     );
 
     let summary = service
-        .record_and_requeue(HostInterruptionEvent {
-            kind: HostInterruptionKind::SystemSleep,
-            started_at: now - Duration::seconds(60),
-            ended_at: Some(now),
-            monotonic_gap_ms: None,
-            wall_clock_gap_ms: Some(60_000),
-            details_json: Some(r#"{"source":"test"}"#.into()),
-        })
+        .record_and_requeue(base_host_interruption(now))
         .await
         .expect("host interruption should record cleanup failure");
 
@@ -3401,16 +3149,7 @@ async fn host_interruption_retry_does_not_consume_provider_quota_budget() {
 
     ideas::insert(
         &pool,
-        &Idea {
-            id: idea_id,
-            title: "P061 host quota exemption".into(),
-            body: "host retry should not spend provider quota budget".into(),
-            workspace_root_path: None,
-            project_key: None,
-            status: IdeaStatus::Active,
-            created_at: now,
-            archived_at: None,
-        },
+        &make_idea(idea_id, "P061 host quota exemption".into(), "host retry should not spend provider quota budget".into(), now),
     )
     .await
     .unwrap();
@@ -3442,14 +3181,7 @@ async fn host_interruption_retry_does_not_consume_provider_quota_budget() {
 
     let service = HostInterruptionService::new(pool.clone(), WorkQueue::new(pool.clone()));
     let summary = service
-        .record_and_requeue(HostInterruptionEvent {
-            kind: HostInterruptionKind::SystemSleep,
-            started_at: now - Duration::seconds(60),
-            ended_at: Some(now),
-            monotonic_gap_ms: None,
-            wall_clock_gap_ms: Some(60_000),
-            details_json: Some(r#"{"source":"test"}"#.into()),
-        })
+        .record_and_requeue(base_host_interruption(now))
         .await
         .unwrap();
 
@@ -3486,16 +3218,7 @@ async fn transient_persistence_contention_requeues_running_work_without_failure_
 
     ideas::insert(
         &pool,
-        &Idea {
-            id: idea_id,
-            title: "P061 transient DB contention".into(),
-            body: "SQLITE_BUSY should reschedule work, not fail the run".into(),
-            workspace_root_path: None,
-            project_key: None,
-            status: IdeaStatus::Active,
-            created_at: now,
-            archived_at: None,
-        },
+        &make_idea(idea_id, "P061 transient DB contention".into(), "SQLITE_BUSY should reschedule work, not fail the run".into(), now),
     )
     .await
     .unwrap();
