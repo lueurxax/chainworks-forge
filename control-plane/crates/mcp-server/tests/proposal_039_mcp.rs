@@ -29,6 +29,14 @@ async fn server() -> (McpServer, sqlx::PgPool) {
     )
 }
 
+async fn stored_result_json(pool: &sqlx::PgPool, caller_request_id: &str) -> String {
+    pg_test_support::scalar!(
+        pool,
+        "SELECT result_json FROM run_continuation_commands WHERE caller_request_id=$1",
+        caller_request_id,
+    )
+}
+
 async fn call_json(mcp: &McpServer, name: &str, arguments: Value, p: &auth::Principal) -> Value {
     let response = mcp.handle_request(call(name, arguments), p).await;
     assert!(response.error.is_none(), "{name}: {:?}", response.error);
@@ -873,11 +881,7 @@ async fn p039_real_service_http_durable_denial_replay_stale_cas_and_queued_abort
             assert_eq!(denied["denial"]["code"], code);
             assert_eq!(denied["operation"]["phase"], op.phase);
             assert_eq!(denied["operation"]["version"], op.version);
-            let stored: String = pg_test_support::scalar!(
-                &pool,
-                "SELECT result_json FROM run_continuation_commands WHERE caller_request_id=$1",
-                args["caller_request_id"].as_str().unwrap(),
-            );
+            let stored = stored_result_json(&pool, args["caller_request_id"].as_str().unwrap()).await;
             assert_eq!(serde_json::from_str::<Value>(&stored).unwrap(), denied);
             let mut expected_replay = denied;
             expected_replay["status"] = json!("replayed");
@@ -908,11 +912,7 @@ async fn p039_real_service_http_durable_denial_replay_stale_cas_and_queued_abort
         assert_eq!(accepted["operation"]["version"], op.version + 2);
         assert!(accepted["operation"]["successor_run_id"].is_null());
         assert!(accepted["journal_id"].is_string());
-        let stored: String = pg_test_support::scalar!(
-            &pool,
-            "SELECT result_json FROM run_continuation_commands WHERE caller_request_id=$1",
-            args["caller_request_id"].as_str().unwrap(),
-        );
+        let stored = stored_result_json(&pool, args["caller_request_id"].as_str().unwrap()).await;
         assert_eq!(serde_json::from_str::<Value>(&stored).unwrap(), accepted);
         let mut expected_replay = accepted;
         expected_replay["status"] = json!("replayed");
@@ -1272,11 +1272,9 @@ mod activation_lost_ack {
             "code":"command_outcome_unknown","next_action":"replay_same_request"})
         );
         let committed = service.committed.lock().unwrap().clone().unwrap();
-        let stored: String = pg_test_support::scalar!(
-            &fixture.pool,
-            "SELECT result_json FROM run_continuation_commands WHERE caller_request_id=$1",
-            activation["caller_request_id"].as_str().unwrap(),
-        );
+        let stored =
+            stored_result_json(&fixture.pool, activation["caller_request_id"].as_str().unwrap())
+                .await;
         assert_eq!(serde_json::from_str::<Value>(&stored).unwrap(), committed);
         assert_eq!(
             committed["operation"]["successor_run_id"],
@@ -1321,11 +1319,8 @@ mod activation_lost_ack {
             assert_eq!(replay, expected);
             assert_eq!(durable_counts(&pool).await, (1, 1, 1, 2, 0));
         }
-        let reopened: String = pg_test_support::scalar!(
-            &pool,
-            "SELECT result_json FROM run_continuation_commands WHERE caller_request_id=$1",
-            activation["caller_request_id"].as_str().unwrap(),
-        );
+        let reopened =
+            stored_result_json(&pool, activation["caller_request_id"].as_str().unwrap()).await;
         assert_eq!(
             reopened, stored,
             "original receipt bytes must not be rewritten for replay"
