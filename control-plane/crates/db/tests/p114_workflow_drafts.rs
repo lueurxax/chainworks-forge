@@ -24,13 +24,51 @@ fn json_scope(paths: &[&str]) -> AmendmentScope {
         logical_item: None,
     }
 }
-fn replace(path: &str, value: Value) -> DraftOperation {
+fn json_op(op: &str, path: &str, value: Option<Value>) -> DraftOperation {
     DraftOperation::Json {
         output_name: "proposal_revision_summary".into(),
-        op: "replace".into(),
+        op: op.into(),
         path: path.into(),
-        value: Some(value),
+        value,
     }
+}
+
+fn replace(path: &str, value: Value) -> DraftOperation {
+    json_op("replace", path, Some(value))
+}
+
+macro_rules! assert_err_is {
+    ($result:expr, $ty:ty, $pat:pat) => {
+        assert!(matches!(
+            $result.unwrap_err().downcast_ref::<$ty>(),
+            Some($pat)
+        ));
+    };
+}
+
+async fn reopen_pool(url: &str) -> Result<sqlx::PgPool> {
+    let pool = crate::pg_fixture::open(url).await?;
+    register_shared_writer(&pool, Arc::new(DbWriter::new(pool.clone()))).await?;
+    Ok(pool)
+}
+
+async fn count_dispatches(pool: &sqlx::PgPool, run_id: RunId) -> Result<i64> {
+    Ok(sqlx::query_scalar(
+        "SELECT COUNT(*) FROM workflow_proposal_draft_dispatches WHERE run_id=$1",
+    )
+    .bind(run_id.to_string())
+    .fetch_one(pool)
+    .await?)
+}
+
+async fn set_claim_state(pool: &sqlx::PgPool, agent: &str, state: &str, closed: bool) -> Result<()> {
+    let sql = if closed {
+        "UPDATE artifact_source_generation_claims SET claim_state=$1,closed_at='now' WHERE agent_execution_id=$2"
+    } else {
+        "UPDATE artifact_source_generation_claims SET claim_state=$1 WHERE agent_execution_id=$2"
+    };
+    sqlx::query(sql).bind(state).bind(agent).execute(pool).await?;
+    Ok(())
 }
 
 async fn save_checks(f: &Fixture, draft_revision_id: &str, checks: Value) -> Result<()> {
@@ -139,10 +177,7 @@ async fn second_restart_keeps_original_source_child_and_reserved_budget() -> Res
     second.max_amendments = 2;
     issue_grant(&f.pool, &second).await?;
     second.defect_id = "third-attempt".into();
-    let exhausted = issue_grant(&f.pool, &second).await.unwrap_err();
-    assert!(exhausted
-        .downcast_ref::<DraftError>()
-        .is_some_and(|error| matches!(error, DraftError::Budget)));
+    assert_err_is!(issue_grant(&f.pool, &second).await, DraftError, DraftError::Budget);
     Ok(())
 }
 
@@ -190,13 +225,7 @@ async fn recovered_dispatch_applies_durable_response_under_current_claim_without
         child.draft_revision_id
     );
     assert!(!reserve_provider_send(&f.pool, &grant).await?);
-    let sends: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM workflow_proposal_draft_dispatches WHERE run_id=$1",
-    )
-    .bind(f.basis.run_id.to_string())
-    .fetch_one(&f.pool)
-    .await?;
-    assert_eq!(sends, 1);
+    assert_eq!(count_dispatches(&f.pool, f.basis.run_id).await?, 1);
     Ok(())
 }
 
@@ -264,8 +293,7 @@ async fn recovery_source_requires_current_claim_for_the_exact_work_item_and_inpu
             .await?
             .unwrap();
     assert_eq!(source.agent_execution_id, f.agent);
-    sqlx::query("UPDATE artifact_source_generation_claims SET claim_state='closed',closed_at='now' WHERE agent_execution_id=$1")
-        .bind(&current).execute(&f.pool).await?;
+    set_claim_state(&f.pool, &current, "closed", true).await?;
     assert!(outputs::interrupted_submission(
         &f.pool,
         f.basis.run_id,
@@ -325,8 +353,7 @@ async fn two_immutable_edits_replay_after_restart_and_private_publication_bounda
             .await?
             .is_none()
     );
-    let reopened = crate::pg_fixture::open(&url).await?;
-    register_shared_writer(&reopened, Arc::new(DbWriter::new(reopened.clone()))).await?;
+    let reopened = reopen_pool(&url).await?;
     assert_eq!(amend(&reopened, &req).await?, receipt);
     let mut altered = req.clone();
     altered.operations = vec![replace("/decision", json!("changed"))];
@@ -376,13 +403,7 @@ async fn distinct_rejected_amendments_spend_per_defect_and_overall_budget() -> R
     let f = Fixture::seed("").await?;
     let root = import_submission_with_budget(&f.pool, &f.basis, 4).await?;
     let mut request = f.grant(&root.draft_revision_id, json_scope(&["/decision"]));
-    assert!(matches!(
-        issue_grant(&f.pool, &request)
-            .await
-            .unwrap_err()
-            .downcast_ref::<DraftError>(),
-        Some(DraftError::Budget)
-    ));
+    assert_err_is!(issue_grant(&f.pool, &request).await, DraftError, DraftError::Budget);
     request.max_amendments = 4;
     for (defect, value) in [("format", "valid schema"), ("coverage", "valid coverage")] {
         let parent = f.tip().await?;
@@ -396,23 +417,15 @@ async fn distinct_rejected_amendments_spend_per_defect_and_overall_budget() -> R
             vec![replace("/items/1/status", json!("closed"))],
         );
         for _ in 0..3 {
-            assert!(matches!(
-                amend(&f.pool, &rejected)
-                    .await
-                    .unwrap_err()
-                    .downcast_ref::<outputs::OutputError>(),
-                Some(outputs::OutputError::Scope)
-            ));
+            assert_err_is!(amend(&f.pool, &rejected).await, outputs::OutputError, outputs::OutputError::Scope);
         }
         let mut conflicting_replay = rejected.clone();
         conflicting_replay.operations = vec![replace("/decision", json!("changed request"))];
-        assert!(matches!(
-            amend(&f.pool, &conflicting_replay)
-                .await
-                .unwrap_err()
-                .downcast_ref::<outputs::OutputError>(),
-            Some(outputs::OutputError::IdempotencyConflict)
-        ));
+        assert_err_is!(
+            amend(&f.pool, &conflicting_replay).await,
+            outputs::OutputError,
+            outputs::OutputError::IdempotencyConflict
+        );
         let valid = f.amendment(
             &parent,
             &grant,
@@ -424,24 +437,12 @@ async fn distinct_rejected_amendments_spend_per_defect_and_overall_budget() -> R
         assert!(child.outputs["proposal_revision_summary"].contains(value));
         if defect == "format" {
             request.parent_revision_id = child.draft_revision_id;
-            assert!(matches!(
-                issue_grant(&f.pool, &request)
-                    .await
-                    .unwrap_err()
-                    .downcast_ref::<DraftError>(),
-                Some(DraftError::Budget)
-            ));
+            assert_err_is!(issue_grant(&f.pool, &request).await, DraftError, DraftError::Budget);
         }
     }
     request.parent_revision_id = f.tip().await?.draft_revision_id;
     request.defect_id = "another-defect".into();
-    assert!(matches!(
-        issue_grant(&f.pool, &request)
-            .await
-            .unwrap_err()
-            .downcast_ref::<DraftError>(),
-        Some(DraftError::Budget)
-    ));
+    assert_err_is!(issue_grant(&f.pool, &request).await, DraftError, DraftError::Budget);
     Ok(())
 }
 
@@ -479,13 +480,7 @@ async fn rejected_provider_response_can_reconcile_and_reserve_second_grant_for_s
     assert!(reserve_provider_send(&f.pool, &second).await?);
     finish_provider_send(&f.pool, &second.grant_id, &json!({"status":"failed"})).await?;
     assert!(reconcile_provider_sends(&f.pool, &f.basis, &f.stage, &f.agent).await?);
-    assert!(matches!(
-        issue_provider_grant(&f.pool, &request)
-            .await
-            .unwrap_err()
-            .downcast_ref::<DraftError>(),
-        Some(DraftError::Budget)
-    ));
+    assert_err_is!(issue_provider_grant(&f.pool, &request).await, DraftError, DraftError::Budget);
     assert!(!reserve_provider_send(&f.pool, &first).await?);
     assert_eq!(
         summary(&f.pool, f.basis.run_id).await?["reserved_attempt_count"],
@@ -556,12 +551,7 @@ async fn logical_item_is_resolved_again_after_array_shift_and_protected_fields_s
         &grant,
         "shift",
         vec![
-            DraftOperation::Json {
-                output_name: "proposal_revision_summary".into(),
-                op: "remove".into(),
-                path: "/items/0".into(),
-                value: None,
-            },
+            json_op("remove", "/items/0", None),
             replace("/items/0/status", json!("closed")),
         ],
     );
@@ -580,13 +570,7 @@ async fn logical_item_is_resolved_again_after_array_shift_and_protected_fields_s
         "good",
         vec![replace("/items/0/status", json!("closed"))],
     );
-    assert!(matches!(
-        amend(&f.pool, &good)
-            .await
-            .unwrap_err()
-            .downcast_ref::<DraftError>(),
-        Some(DraftError::Budget)
-    ));
+    assert_err_is!(amend(&f.pool, &good).await, DraftError, DraftError::Budget);
     request.defect_id = "independent-status-defect".into();
     good.grant_id = issue_grant(&f.pool, &request).await?.grant_id;
     amend(&f.pool, &good).await?;
@@ -632,7 +616,7 @@ async fn stale_pass_generation_and_cancelled_claim_fail_before_disclosing_draft_
         .bind(f.basis.run_id.to_string())
         .execute(&f.pool)
         .await?;
-    sqlx::query("UPDATE artifact_source_generation_claims SET claim_state='closed' WHERE agent_execution_id=$1").bind(&f.agent).execute(&f.pool).await?;
+    set_claim_state(&f.pool, &f.agent, "closed", false).await?;
     assert!(f.tip().await.is_err());
     assert!(amend(
         &f.pool,
@@ -645,7 +629,7 @@ async fn stale_pass_generation_and_cancelled_claim_fail_before_disclosing_draft_
     )
     .await
     .is_err());
-    sqlx::query("UPDATE artifact_source_generation_claims SET claim_state='active' WHERE agent_execution_id=$1").bind(&f.agent).execute(&f.pool).await?;
+    set_claim_state(&f.pool, &f.agent, "active", false).await?;
     let changed = BTreeMap::from([("score_lift_backlog".into(), "changed pass".into())]);
     outputs::commit(
         &f.pool,
@@ -728,37 +712,12 @@ async fn sequential_array_ops_and_escaped_pointer_fields_preserve_other_outputs(
     )
     .await?;
     let operations = vec![
-        DraftOperation::Json {
-            output_name: "proposal_revision_summary".into(),
-            op: "test".into(),
-            path: "/items/0/status".into(),
-            value: Some(json!("open")),
-        },
+        json_op("test", "/items/0/status", Some(json!("open"))),
         replace("/items/0/status", json!("closed")),
-        DraftOperation::Json {
-            output_name: "proposal_revision_summary".into(),
-            op: "add".into(),
-            path: "/a~1b~0c".into(),
-            value: Some(json!(["one", "two"])),
-        },
-        DraftOperation::Json {
-            output_name: "proposal_revision_summary".into(),
-            op: "remove".into(),
-            path: "/a~1b~0c/0".into(),
-            value: None,
-        },
-        DraftOperation::Json {
-            output_name: "proposal_revision_summary".into(),
-            op: "add".into(),
-            path: "/a~1b~0c/-".into(),
-            value: Some(Value::Null),
-        },
-        DraftOperation::Json {
-            output_name: "proposal_revision_summary".into(),
-            op: "remove".into(),
-            path: "/decision".into(),
-            value: None,
-        },
+        json_op("add", "/a~1b~0c", Some(json!(["one", "two"]))),
+        json_op("remove", "/a~1b~0c/0", None),
+        json_op("add", "/a~1b~0c/-", Some(Value::Null)),
+        json_op("remove", "/decision", None),
     ];
     amend(&f.pool, &f.amendment(&root, &grant, "arrays", operations)).await?;
     let tip = f.tip().await?;
@@ -799,12 +758,7 @@ async fn ambiguous_markdown_and_failed_test_operation_leave_private_tip_unchange
         &grant,
         "failed-test",
         vec![
-            DraftOperation::Json {
-                output_name: "proposal_revision_summary".into(),
-                op: "test".into(),
-                path: "/decision".into(),
-                value: Some(json!("not-old")),
-            },
+            json_op("test", "/decision", Some(json!("not-old"))),
             replace("/decision", json!("bad")),
         ],
     );
@@ -924,8 +878,7 @@ async fn provider_send_fence_survives_restart_and_reports_redacted_attempts() ->
     )
     .await?;
     assert!(reserve_provider_send(&f.pool, &grant).await?);
-    let reopened = crate::pg_fixture::open(&url).await?;
-    register_shared_writer(&reopened, Arc::new(DbWriter::new(reopened.clone()))).await?;
+    let reopened = reopen_pool(&url).await?;
     assert!(!reserve_provider_send(&reopened, &grant).await?);
     let result =
         json!({"status":"failed","duration_ms":123,"usage":{"input_tokens":50,"output_tokens":7}});
@@ -940,13 +893,7 @@ async fn provider_send_fence_survives_restart_and_reports_redacted_attempts() ->
     let text = serde_json::to_string(&readback)?;
     assert!(!text.contains("old unique text"));
     assert!(!text.contains("source_issue_ids"));
-    let dispatches: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM workflow_proposal_draft_dispatches WHERE run_id=$1",
-    )
-    .bind(f.basis.run_id.to_string())
-    .fetch_one(&reopened)
-    .await?;
-    assert_eq!(dispatches, 1);
+    assert_eq!(count_dispatches(&reopened, f.basis.run_id).await?, 1);
     assert!(
         text.contains("123"),
         "redacted metrics retain measured provider duration"
@@ -1014,8 +961,7 @@ async fn new_stage_retry_requires_an_engine_bound_original_root() -> Result<()> 
         .bind(&f.agent)
         .execute(&f.pool)
         .await?;
-    sqlx::query("UPDATE artifact_source_generation_claims SET claim_state='closed',closed_at='now' WHERE agent_execution_id=$1")
-        .bind(&f.agent).execute(&f.pool).await?;
+    set_claim_state(&f.pool, &f.agent, "closed", true).await?;
     sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at,attempt_number) SELECT $1,run_id,stage_id,label,'running','later',attempt_number+1 FROM stage_executions WHERE id=$2")
         .bind(&stage).bind(&f.stage).execute(&f.pool).await?;
     sqlx::query("INSERT INTO agent_executions(id,stage_execution_id,owner_id,agent_id,provider,status,started_at) VALUES ($1,$2,$2,'proposal_writer','test','running','later')")
@@ -1025,23 +971,19 @@ async fn new_stage_retry_requires_an_engine_bound_original_root() -> Result<()> 
     sqlx::query("INSERT INTO artifact_source_generation_claims(run_id,owner_id,stage_execution_id,agent_execution_id,source_work_item_id,created_at,updated_at) VALUES ($1,$2,$2,$3,$3,'later','later')")
         .bind(f.basis.run_id.to_string()).bind(&stage).bind(&agent).execute(&f.pool).await?;
 
-    assert!(matches!(
-        selected_revision(&f.pool, &f.basis, &stage, &agent)
-            .await
-            .unwrap_err()
-            .downcast_ref::<outputs::OutputError>(),
-        Some(outputs::OutputError::Scope)
-    ));
+    assert_err_is!(
+        selected_revision(&f.pool, &f.basis, &stage, &agent).await,
+        outputs::OutputError,
+        outputs::OutputError::Scope
+    );
     let mut current = f.basis.clone();
     current.source_stage_execution_id = stage.clone();
     current.source_agent_execution_id = agent.clone();
-    assert!(matches!(
-        bind_retry_successor(&f.pool, &current, &f.agent)
-            .await
-            .unwrap_err()
-            .downcast_ref::<outputs::OutputError>(),
-        Some(outputs::OutputError::Scope)
-    ));
+    assert_err_is!(
+        bind_retry_successor(&f.pool, &current, &f.agent).await,
+        outputs::OutputError,
+        outputs::OutputError::Scope
+    );
     current.review_pass_id = "another-pass".into();
     assert!(bind_retry_successor(&f.pool, &current, &agent)
         .await?
@@ -1050,13 +992,11 @@ async fn new_stage_retry_requires_an_engine_bound_original_root() -> Result<()> 
     current
         .input_hashes
         .insert("score_lift_backlog".into(), "0".repeat(64));
-    assert!(matches!(
-        bind_retry_successor(&f.pool, &current, &agent)
-            .await
-            .unwrap_err()
-            .downcast_ref::<outputs::OutputError>(),
-        Some(outputs::OutputError::GenerationConflict)
-    ));
+    assert_err_is!(
+        bind_retry_successor(&f.pool, &current, &agent).await,
+        outputs::OutputError,
+        outputs::OutputError::GenerationConflict
+    );
     current.input_hashes = f.basis.input_hashes.clone();
     let tip = bind_retry_successor(&f.pool, &current, &agent)
         .await?
@@ -1089,22 +1029,13 @@ async fn new_stage_retry_requires_an_engine_bound_original_root() -> Result<()> 
         )
     };
     request.parent_revision_id = amend(&f.pool, &amendment).await?.draft_revision_id;
-    assert!(matches!(
-        issue_grant(&f.pool, &request)
-            .await
-            .unwrap_err()
-            .downcast_ref::<DraftError>(),
-        Some(DraftError::Budget)
-    ));
-    sqlx::query("UPDATE artifact_source_generation_claims SET claim_state='closed',closed_at='now' WHERE agent_execution_id=$1")
-        .bind(&agent).execute(&f.pool).await?;
-    assert!(matches!(
-        bound_retry_revision(&f.pool, f.basis.run_id, &stage, &agent)
-            .await
-            .unwrap_err()
-            .downcast_ref::<outputs::OutputError>(),
-        Some(outputs::OutputError::Scope)
-    ));
+    assert_err_is!(issue_grant(&f.pool, &request).await, DraftError, DraftError::Budget);
+    set_claim_state(&f.pool, &agent, "closed", true).await?;
+    assert_err_is!(
+        bound_retry_revision(&f.pool, f.basis.run_id, &stage, &agent).await,
+        outputs::OutputError,
+        outputs::OutputError::Scope
+    );
     Ok(())
 }
 
@@ -1121,7 +1052,7 @@ async fn engine_retry_links_original_source_and_current_settling_execution() -> 
         .bind(&f.agent)
         .execute(&f.pool)
         .await?;
-    sqlx::query("UPDATE artifact_source_generation_claims SET claim_state='closed',closed_at='now' WHERE agent_execution_id=$1").bind(&f.agent).execute(&f.pool).await?;
+    set_claim_state(&f.pool, &f.agent, "closed", true).await?;
     sqlx::query("INSERT INTO agent_executions(id,stage_execution_id,owner_id,agent_id,provider,status,started_at) VALUES ($1,$2,$3,'proposal_writer','test','running','now')").bind(&retry).bind(&f.stage).bind(&f.stage).execute(&f.pool).await?;
     let mut payload: Value = serde_json::from_str(
         &sqlx::query_scalar::<_, String>("SELECT payload_json FROM work_items WHERE id=$1")
@@ -1177,12 +1108,7 @@ async fn json_test_compares_numbers_mathematically_without_large_integer_roundin
         &f.grant(&root.draft_revision_id, json_scope(&["/decision"])),
     )
     .await?;
-    let test = |value| DraftOperation::Json {
-        output_name: "proposal_revision_summary".into(),
-        op: "test".into(),
-        path: "/decision".into(),
-        value: Some(value),
-    };
+    let test = |value| json_op("test", "/decision", Some(value));
     let rounded = f.amendment(
         &root,
         &grant,

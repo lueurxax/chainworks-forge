@@ -15,6 +15,130 @@ async fn test_pool() -> sqlx::PgPool {
         .expect("in-memory pool")
 }
 
+async fn load_effect(pool: &sqlx::PgPool, id: &SideEffectId) -> SideEffect {
+    db::repos::side_effects::find_by_id(pool, id)
+        .await
+        .unwrap()
+        .unwrap()
+}
+
+async fn start_effect(
+    pool: &sqlx::PgPool,
+    effect_id: &SideEffectId,
+    owner_instance_id: &str,
+    attempt_id: &SideEffectAttemptId,
+    now: chrono::DateTime<Utc>,
+    lease_secs: i64,
+) -> bool {
+    let params = ExecutorStartCasParams {
+        effect_id,
+        owner_instance_id,
+        attempt_id,
+        lease_acquired_at: now,
+        lease_expires_at: now + Duration::seconds(lease_secs),
+        deadline_at: None,
+        now,
+    };
+    executor_start_cas(pool, &params).await.unwrap()
+}
+
+fn settle_params<'a>(
+    effect_id: &'a SideEffectId,
+    owner_instance_id: &'a str,
+    settlement_attempt_id: &'a SideEffectAttemptId,
+    observed_lease_renewed_at: chrono::DateTime<Utc>,
+    settlement_txn_id: &'a str,
+    now: chrono::DateTime<Utc>,
+) -> ExecutorSettleCasParams<'a> {
+    ExecutorSettleCasParams {
+        effect_id,
+        owner_instance_id,
+        settlement_attempt_id,
+        observed_lease_renewed_at,
+        new_status: SideEffectStatus::Settled,
+        observed_evidence_summary_json: None,
+        settlement_txn_id,
+        last_error_kind: None,
+        last_error: None,
+        now,
+        settlement_source: "executor",
+        receipt_artifact_id: None,
+        decision_json: None,
+        decision_json_hash: None,
+        disposition_id: None,
+    }
+}
+
+fn reaper_params<'a>(
+    effect_id: &'a SideEffectId,
+    owner: &'a str,
+    loaded: &SideEffect,
+    now: chrono::DateTime<Utc>,
+    last_error: &'a str,
+) -> ReaperTransitionCasParams<'a> {
+    ReaperTransitionCasParams {
+        effect_id,
+        observed_status: SideEffectStatus::Executing,
+        observed_owner: Some(owner),
+        observed_lease_renewed_at: loaded.lease_renewed_at,
+        observed_updated_at: loaded.updated_at,
+        now,
+        last_error_kind: "lease_expired",
+        last_error,
+    }
+}
+
+fn decision_hash(decision: &str) -> String {
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+    let mut h = DefaultHasher::new();
+    decision.hash(&mut h);
+    format!("{:016x}", h.finish())
+}
+
+async fn apply_disposition(
+    pool: &sqlx::PgPool,
+    effect_id: &SideEffectId,
+    disposition_id: &str,
+    decision: &str,
+    hash: &str,
+    operator: &str,
+) -> DispositionOutcome {
+    db::repos::side_effects::apply_operator_disposition(
+        pool,
+        effect_id,
+        SideEffectStatus::Reconciled,
+        "mcp_operator",
+        disposition_id,
+        decision,
+        hash,
+        operator,
+        Utc::now(),
+    )
+    .await
+    .unwrap()
+}
+
+async fn insert_raw_effect(pool: &sqlx::PgPool, effect_kind: &str, status: &str) -> Result<(), sqlx::Error> {
+    let now = Utc::now().to_rfc3339();
+    sqlx::query(
+        r#"INSERT INTO side_effects
+           (id, run_id, stage_execution_id, effect_kind, target_key,
+            idempotency_key, idempotency_key_version, request_fingerprint,
+            request_fingerprint_version, status, external_write_attempted,
+            attempt_budget_remaining, created_at, updated_at)
+           VALUES ('x', 'r', 's', $1, 'key', 'idem', 1, 'fp', 1,
+                   $2, 0, 3, $3, $4)"#,
+    )
+    .bind(effect_kind)
+    .bind(status)
+    .bind(&now)
+    .bind(&now)
+    .execute(pool)
+    .await
+    .map(|_| ())
+}
+
 async fn insert_needs_reconciliation(pool: &sqlx::PgPool, base: &SideEffect) {
     let now = Utc::now();
     let mut e = base.clone();
@@ -100,20 +224,7 @@ async fn proposal_078_migration_additive_existing_tables_unaffected() {
 #[tokio::test]
 async fn proposal_078_check_constraint_rejects_unknown_effect_kind() {
     let pool = test_pool().await;
-    let now = Utc::now().to_rfc3339();
-    let result = sqlx::query(
-        r#"INSERT INTO side_effects
-           (id, run_id, stage_execution_id, effect_kind, target_key,
-            idempotency_key, idempotency_key_version, request_fingerprint,
-            request_fingerprint_version, status, external_write_attempted,
-            attempt_budget_remaining, created_at, updated_at)
-           VALUES ('x', 'r', 's', 'unknown_kind_xyz', 'key', 'idem', 1, 'fp', 1,
-                   'prepared', 0, 3, $1, $2)"#,
-    )
-    .bind(&now)
-    .bind(&now)
-    .execute(&pool)
-    .await;
+    let result = insert_raw_effect(&pool, "unknown_kind_xyz", "prepared").await;
     assert!(
         result.is_err(),
         "CHECK constraint must reject unknown effect_kind"
@@ -123,20 +234,7 @@ async fn proposal_078_check_constraint_rejects_unknown_effect_kind() {
 #[tokio::test]
 async fn proposal_078_check_constraint_rejects_unknown_status() {
     let pool = test_pool().await;
-    let now = Utc::now().to_rfc3339();
-    let result = sqlx::query(
-        r#"INSERT INTO side_effects
-           (id, run_id, stage_execution_id, effect_kind, target_key,
-            idempotency_key, idempotency_key_version, request_fingerprint,
-            request_fingerprint_version, status, external_write_attempted,
-            attempt_budget_remaining, created_at, updated_at)
-           VALUES ('x', 'r', 's', 'git_push', 'key', 'idem', 1, 'fp', 1,
-                   'invalid_status_xyz', 0, 3, $1, $2)"#,
-    )
-    .bind(&now)
-    .bind(&now)
-    .execute(&pool)
-    .await;
+    let result = insert_raw_effect(&pool, "git_push", "invalid_status_xyz").await;
     assert!(
         result.is_err(),
         "CHECK constraint must reject unknown status"
@@ -238,23 +336,10 @@ async fn proposal_078_executor_start_cas_prepared_to_executing() {
 
     let now = Utc::now();
     let attempt_id = SideEffectAttemptId::new();
-    let params = ExecutorStartCasParams {
-        effect_id: &eff.id,
-        owner_instance_id: "inst-1",
-        attempt_id: &attempt_id,
-        lease_acquired_at: now,
-        lease_expires_at: now + Duration::seconds(30),
-        deadline_at: None,
-        now,
-    };
-
-    let won = executor_start_cas(&pool, &params).await.unwrap();
+    let won = start_effect(&pool, &eff.id, "inst-1", &attempt_id, now, 30).await;
     assert!(won, "first executor_start_cas must succeed");
 
-    let loaded = db::repos::side_effects::find_by_id(&pool, &eff.id)
-        .await
-        .unwrap()
-        .unwrap();
+    let loaded = load_effect(&pool, &eff.id).await;
     assert_eq!(loaded.status, SideEffectStatus::Executing);
     assert_eq!(loaded.owner_instance_id.as_deref(), Some("inst-1"));
 }
@@ -277,27 +362,8 @@ async fn proposal_078_executor_start_cas_race_one_winner() {
     let attempt_a = SideEffectAttemptId::new();
     let attempt_b = SideEffectAttemptId::new();
 
-    let params_a = ExecutorStartCasParams {
-        effect_id: &eff.id,
-        owner_instance_id: "inst-a",
-        attempt_id: &attempt_a,
-        lease_acquired_at: now,
-        lease_expires_at: now + Duration::seconds(30),
-        deadline_at: None,
-        now,
-    };
-    let params_b = ExecutorStartCasParams {
-        effect_id: &eff.id,
-        owner_instance_id: "inst-b",
-        attempt_id: &attempt_b,
-        lease_acquired_at: now,
-        lease_expires_at: now + Duration::seconds(30),
-        deadline_at: None,
-        now,
-    };
-
-    let won_a = executor_start_cas(&pool, &params_a).await.unwrap();
-    let won_b = executor_start_cas(&pool, &params_b).await.unwrap();
+    let won_a = start_effect(&pool, &eff.id, "inst-a", &attempt_a, now, 30).await;
+    let won_b = start_effect(&pool, &eff.id, "inst-b", &attempt_b, now, 30).await;
 
     // Exactly one must win
     let winners = [won_a, won_b].into_iter().filter(|&w| w).count();
@@ -322,20 +388,10 @@ async fn proposal_078_external_write_attempted_at_most_once() {
     insert(&pool, &eff).await.unwrap();
 
     let now = Utc::now();
-    let expires = now + Duration::seconds(30);
     let attempt_id = SideEffectAttemptId::new();
 
     // Must be in executing state before mark_external_write_started is valid.
-    let start_params = ExecutorStartCasParams {
-        effect_id: &eff.id,
-        owner_instance_id: "inst-ext-write",
-        attempt_id: &attempt_id,
-        lease_acquired_at: now,
-        lease_expires_at: expires,
-        deadline_at: None,
-        now,
-    };
-    let started = executor_start_cas(&pool, &start_params).await.unwrap();
+    let started = start_effect(&pool, &eff.id, "inst-ext-write", &attempt_id, now, 30).await;
     assert!(
         started,
         "executor_start_cas must succeed before external write"
@@ -356,10 +412,7 @@ async fn proposal_078_external_write_attempted_at_most_once() {
         "second mark_external_write_started must fail — at most one write attempt allowed"
     );
 
-    let loaded = db::repos::side_effects::find_by_id(&pool, &eff.id)
-        .await
-        .unwrap()
-        .unwrap();
+    let loaded = load_effect(&pool, &eff.id).await;
     assert!(
         loaded.external_write_attempted,
         "external_write_attempted must be true"
@@ -407,44 +460,19 @@ async fn proposal_078_reaper_transition_cas_executing_to_needs_reconciliation() 
 
     let now = Utc::now();
     let attempt_id = SideEffectAttemptId::new();
-    let start_params = ExecutorStartCasParams {
-        effect_id: &eff.id,
-        owner_instance_id: "inst-reaper",
-        attempt_id: &attempt_id,
-        lease_acquired_at: now,
-        lease_expires_at: now - Duration::seconds(1), // expired
-        deadline_at: None,
-        now,
-    };
     // Start with an already-expired lease
-    executor_start_cas(&pool, &start_params).await.unwrap();
+    start_effect(&pool, &eff.id, "inst-reaper", &attempt_id, now, -1).await;
 
-    let loaded = db::repos::side_effects::find_by_id(&pool, &eff.id)
-        .await
-        .unwrap()
-        .unwrap();
+    let loaded = load_effect(&pool, &eff.id).await;
+    let params = reaper_params(&eff.id, "inst-reaper", &loaded, now, "watchdog: lease expired");
 
-    let reaper_params = ReaperTransitionCasParams {
-        effect_id: &eff.id,
-        observed_status: SideEffectStatus::Executing,
-        observed_owner: Some("inst-reaper"),
-        observed_lease_renewed_at: loaded.lease_renewed_at,
-        observed_updated_at: loaded.updated_at,
-        now,
-        last_error_kind: "lease_expired",
-        last_error: "watchdog: lease expired",
-    };
-
-    let transitioned = reaper_transition_cas(&pool, &reaper_params).await.unwrap();
+    let transitioned = reaper_transition_cas(&pool, &params).await.unwrap();
     assert!(
         transitioned,
         "reaper_transition_cas must succeed for expired lease"
     );
 
-    let after = db::repos::side_effects::find_by_id(&pool, &eff.id)
-        .await
-        .unwrap()
-        .unwrap();
+    let after = load_effect(&pool, &eff.id).await;
     assert_eq!(
         after.status,
         SideEffectStatus::NeedsReconciliation,
@@ -467,70 +495,34 @@ async fn proposal_078_reaper_and_executor_settle_are_mutually_exclusive() {
     insert(&pool, &eff).await.unwrap();
 
     let now = Utc::now();
-    let expires = now + Duration::seconds(30);
     let attempt_id = SideEffectAttemptId::new();
 
-    let start_params = ExecutorStartCasParams {
-        effect_id: &eff.id,
-        owner_instance_id: "inst-mutex",
-        attempt_id: &attempt_id,
-        lease_acquired_at: now,
-        lease_expires_at: expires,
-        deadline_at: None,
-        now,
-    };
-    let won = executor_start_cas(&pool, &start_params).await.unwrap();
+    let won = start_effect(&pool, &eff.id, "inst-mutex", &attempt_id, now, 30).await;
     assert!(won);
 
-    let loaded = db::repos::side_effects::find_by_id(&pool, &eff.id)
-        .await
-        .unwrap()
-        .unwrap();
-
-    let settle_params = ExecutorSettleCasParams {
-        effect_id: &eff.id,
-        owner_instance_id: "inst-mutex",
-        settlement_attempt_id: &attempt_id,
-        observed_lease_renewed_at: loaded.lease_renewed_at.unwrap(),
-        new_status: SideEffectStatus::Settled,
-        observed_evidence_summary_json: None,
-        settlement_txn_id: "txn-settle",
-        last_error_kind: None,
-        last_error: None,
+    let loaded = load_effect(&pool, &eff.id).await;
+    let settle = settle_params(
+        &eff.id,
+        "inst-mutex",
+        &attempt_id,
+        loaded.lease_renewed_at.unwrap(),
+        "txn-settle",
         now,
-        settlement_source: "executor",
-        receipt_artifact_id: None,
-        decision_json: None,
-        decision_json_hash: None,
-        disposition_id: None,
-    };
-
-    let reaper_params = ReaperTransitionCasParams {
-        effect_id: &eff.id,
-        observed_status: SideEffectStatus::Executing,
-        observed_owner: Some("inst-mutex"),
-        observed_lease_renewed_at: loaded.lease_renewed_at,
-        observed_updated_at: loaded.updated_at,
-        now,
-        last_error_kind: "lease_expired",
-        last_error: "watchdog: simulated race",
-    };
+    );
+    let reaper = reaper_params(&eff.id, "inst-mutex", &loaded, now, "watchdog: simulated race");
 
     // Apply settle first
-    let settled = executor_settle_cas(&pool, &settle_params).await.unwrap();
+    let settled = executor_settle_cas(&pool, &settle).await.unwrap();
     assert!(settled, "executor settle must succeed");
 
     // Reaper trying the same row must lose
-    let reaped = reaper_transition_cas(&pool, &reaper_params).await.unwrap();
+    let reaped = reaper_transition_cas(&pool, &reaper).await.unwrap();
     assert!(
         !reaped,
         "reaper_transition_cas must fail after executor already settled"
     );
 
-    let after = db::repos::side_effects::find_by_id(&pool, &eff.id)
-        .await
-        .unwrap()
-        .unwrap();
+    let after = load_effect(&pool, &eff.id).await;
     assert_eq!(
         after.status,
         SideEffectStatus::Settled,
@@ -553,67 +545,16 @@ async fn proposal_078_settle_blocks_second_settlement() {
     insert(&pool, &eff).await.unwrap();
 
     let now = Utc::now();
-    let expires = now + Duration::seconds(30);
     let attempt_id = SideEffectAttemptId::new();
+    start_effect(&pool, &eff.id, "inst-ds", &attempt_id, now, 30).await;
 
-    let start_params = ExecutorStartCasParams {
-        effect_id: &eff.id,
-        owner_instance_id: "inst-ds",
-        attempt_id: &attempt_id,
-        lease_acquired_at: now,
-        lease_expires_at: expires,
-        deadline_at: None,
-        now,
-    };
-    executor_start_cas(&pool, &start_params).await.unwrap();
-
-    let loaded = db::repos::side_effects::find_by_id(&pool, &eff.id)
-        .await
-        .unwrap()
-        .unwrap();
-
-    let p1_attempt = attempt_id.clone();
-    let p1_eff = eff.id.clone();
+    let loaded = load_effect(&pool, &eff.id).await;
     let lrn = loaded.lease_renewed_at.unwrap();
-    let settle1 = ExecutorSettleCasParams {
-        effect_id: &p1_eff,
-        owner_instance_id: "inst-ds",
-        settlement_attempt_id: &p1_attempt,
-        observed_lease_renewed_at: lrn,
-        new_status: SideEffectStatus::Settled,
-        observed_evidence_summary_json: None,
-        settlement_txn_id: "txn-1",
-        last_error_kind: None,
-        last_error: None,
-        now,
-        settlement_source: "executor",
-        receipt_artifact_id: None,
-        decision_json: None,
-        decision_json_hash: None,
-        disposition_id: None,
-    };
+    let settle1 = settle_params(&eff.id, "inst-ds", &attempt_id, lrn, "txn-1", now);
     let ok1 = executor_settle_cas(&pool, &settle1).await.unwrap();
     assert!(ok1, "first settle must succeed");
 
-    let p2_attempt = attempt_id.clone();
-    let p2_eff = eff.id.clone();
-    let settle2 = ExecutorSettleCasParams {
-        effect_id: &p2_eff,
-        owner_instance_id: "inst-ds",
-        settlement_attempt_id: &p2_attempt,
-        observed_lease_renewed_at: lrn,
-        new_status: SideEffectStatus::Settled,
-        observed_evidence_summary_json: None,
-        settlement_txn_id: "txn-2",
-        last_error_kind: None,
-        last_error: None,
-        now,
-        settlement_source: "executor",
-        receipt_artifact_id: None,
-        decision_json: None,
-        decision_json_hash: None,
-        disposition_id: None,
-    };
+    let settle2 = settle_params(&eff.id, "inst-ds", &attempt_id, lrn, "txn-2", now);
     let ok2 = executor_settle_cas(&pool, &settle2).await.unwrap();
     assert!(!ok2, "second settle must fail (settlement already exists)");
 }
@@ -634,44 +575,14 @@ async fn proposal_078_disposition_id_idempotency() {
     insert_needs_reconciliation(&pool, &eff).await;
 
     let decision = r#"{"verified": true, "note": "manual check"}"#;
-    let hash = format!("{:016x}", {
-        use std::collections::hash_map::DefaultHasher;
-        use std::hash::{Hash, Hasher};
-        let mut h = DefaultHasher::new();
-        decision.hash(&mut h);
-        h.finish()
-    });
+    let hash = decision_hash(decision);
 
     // First apply: should succeed
-    let outcome1 = db::repos::side_effects::apply_operator_disposition(
-        &pool,
-        &eff.id,
-        SideEffectStatus::Reconciled,
-        "mcp_operator",
-        "disp-abc-123",
-        decision,
-        &hash,
-        "operator-1",
-        Utc::now(),
-    )
-    .await
-    .unwrap();
+    let outcome1 = apply_disposition(&pool, &eff.id, "disp-abc-123", decision, &hash, "operator-1").await;
     assert_eq!(outcome1, DispositionOutcome::Applied);
 
     // Second apply with same id + same payload: idempotent success
-    let outcome2 = db::repos::side_effects::apply_operator_disposition(
-        &pool,
-        &eff.id,
-        SideEffectStatus::Reconciled,
-        "mcp_operator",
-        "disp-abc-123",
-        decision,
-        &hash,
-        "operator-1",
-        Utc::now(),
-    )
-    .await
-    .unwrap();
+    let outcome2 = apply_disposition(&pool, &eff.id, "disp-abc-123", decision, &hash, "operator-1").await;
     assert_eq!(
         outcome2,
         DispositionOutcome::AlreadyApplied,
@@ -694,55 +605,18 @@ async fn proposal_078_disposition_id_mismatch_rejected() {
     insert_needs_reconciliation(&pool, &eff).await;
 
     let decision1 = r#"{"verified": true}"#;
-    let hash1 = format!("{:016x}", {
-        use std::collections::hash_map::DefaultHasher;
-        use std::hash::{Hash, Hasher};
-        let mut h = DefaultHasher::new();
-        decision1.hash(&mut h);
-        h.finish()
-    });
-
-    db::repos::side_effects::apply_operator_disposition(
-        &pool,
-        &eff.id,
-        SideEffectStatus::Reconciled,
-        "mcp_operator",
-        "disp-shared-id",
-        decision1,
-        &hash1,
-        "op",
-        Utc::now(),
-    )
-    .await
-    .unwrap();
+    let hash1 = decision_hash(decision1);
+    apply_disposition(&pool, &eff.id, "disp-shared-id", decision1, &hash1, "op").await;
 
     // Now try to reuse disposition_id with different payload
     let decision2 = r#"{"verified": false, "changed": "payload"}"#;
-    let hash2 = format!("{:016x}", {
-        use std::collections::hash_map::DefaultHasher;
-        use std::hash::{Hash, Hasher};
-        let mut h = DefaultHasher::new();
-        decision2.hash(&mut h);
-        h.finish()
-    });
+    let hash2 = decision_hash(decision2);
 
     // Need a new effect in needs_reconciliation since first is now reconciled
     let eff2 = make_effect("disp-mm2", run_id, stage_id, EffectKind::GitPush, "mm2");
     insert_needs_reconciliation(&pool, &eff2).await;
 
-    let outcome = db::repos::side_effects::apply_operator_disposition(
-        &pool,
-        &eff2.id,
-        SideEffectStatus::Reconciled,
-        "mcp_operator",
-        "disp-shared-id",
-        decision2,
-        &hash2,
-        "op",
-        Utc::now(),
-    )
-    .await
-    .unwrap();
+    let outcome = apply_disposition(&pool, &eff2.id, "disp-shared-id", decision2, &hash2, "op").await;
 
     assert_eq!(
         outcome,
@@ -790,38 +664,14 @@ async fn proposal_078_disposition_id_cross_effect_replay_returns_payload_mismatc
     let eff_a = make_effect("cross-a", run_id, stage_id, EffectKind::GitCommit, "tgt-a");
     insert_needs_reconciliation(&pool, &eff_a).await;
     let decision_a = r#"{"schema_version":"side_effect_decision_v1","decision":"reconciled","operator_notes":"ok"}"#;
-    let outcome_a = db::repos::side_effects::apply_operator_disposition(
-        &pool,
-        &eff_a.id,
-        SideEffectStatus::Reconciled,
-        "mcp_operator",
-        "shared-disp-id",
-        decision_a,
-        hash,
-        "op",
-        Utc::now(),
-    )
-    .await
-    .unwrap();
+    let outcome_a = apply_disposition(&pool, &eff_a.id, "shared-disp-id", decision_a, hash, "op").await;
     assert_eq!(outcome_a, DispositionOutcome::Applied);
 
     // Effect B: attempt to reuse "shared-disp-id" — must NOT return AlreadyApplied.
     let eff_b = make_effect("cross-b", run_id, stage_id, EffectKind::GitPush, "tgt-b");
     insert_needs_reconciliation(&pool, &eff_b).await;
     let decision_b = r#"{"schema_version":"side_effect_decision_v1","decision":"reconciled","operator_notes":"same decision"}"#;
-    let outcome_b = db::repos::side_effects::apply_operator_disposition(
-        &pool,
-        &eff_b.id,
-        SideEffectStatus::Reconciled,
-        "mcp_operator",
-        "shared-disp-id",
-        decision_b,
-        hash,
-        "op",
-        Utc::now(),
-    )
-    .await
-    .unwrap();
+    let outcome_b = apply_disposition(&pool, &eff_b.id, "shared-disp-id", decision_b, hash, "op").await;
     assert_eq!(
         outcome_b,
         DispositionOutcome::PayloadMismatch,
