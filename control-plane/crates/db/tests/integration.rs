@@ -97,6 +97,85 @@ async fn insert_p051_test_agent_execution(pool: &sqlx::PgPool) -> AgentExecution
     execution.id
 }
 
+async fn load_xcode_obs(
+    pool: &sqlx::PgPool,
+    execution_id: AgentExecutionId,
+) -> XcodeRuntimeObservation {
+    let found = agent_executions::find_by_id(pool, execution_id)
+        .await
+        .unwrap()
+        .expect("execution should exist");
+    serde_json::from_str(
+        found
+            .actual_xcode_runtime_observation_json
+            .as_deref()
+            .expect("observation should be persisted"),
+    )
+    .unwrap()
+}
+
+async fn find_active_proj(
+    pool: &sqlx::PgPool,
+    run_id: RunId,
+) -> db::repos::projections::RunProjectionRow {
+    projections::list_active_projection(pool)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|r| r.id == run_id.to_string())
+        .expect("run missing from active projection")
+}
+
+async fn find_run_proj(
+    pool: &sqlx::PgPool,
+    run_id: RunId,
+) -> db::repos::projections::RunProjectionRow {
+    projections::find_run_projection(pool, &run_id.to_string())
+        .await
+        .unwrap()
+        .expect("run projection")
+}
+
+fn make_stage(
+    run_id: RunId,
+    stage_id: &str,
+    label: &str,
+    status: StageStatus,
+    settlement_kind: Option<StageSettlementKind>,
+) -> StageExecution {
+    let now = Utc::now();
+    StageExecution {
+        stage_id: stage_id.into(),
+        label: label.into(),
+        status,
+        settlement_kind: settlement_kind.clone(),
+        started_at: now,
+        completed_at: settlement_kind.map(|_| now),
+        ..crate::test_records::test_stage(run_id)
+    }
+}
+
+fn make_approval(
+    run_id: RunId,
+    stage_id: &str,
+    decision: ApprovalDecision,
+    requested_at: chrono::DateTime<Utc>,
+) -> Approval {
+    let decided_at = matches!(
+        decision,
+        ApprovalDecision::Granted | ApprovalDecision::Rejected
+    )
+    .then_some(requested_at);
+    Approval {
+        stage_id: stage_id.into(),
+        decision,
+        requested_at,
+        decided_at,
+        expires_at: None,
+        ..crate::test_records::test_approval(run_id)
+    }
+}
+
 fn spawned_broker_observation(lease_id: &str, prompt_cycle_index: i64) -> McpBrokerObservation {
     McpBrokerObservation {
         source: "xcode_mcp_broker".into(),
@@ -759,17 +838,7 @@ async fn proposal_051_xcode_runtime_observation_append_recovers_corrupt_json() {
     )
     .await;
 
-    let found = agent_executions::find_by_id(&pool, execution_id)
-        .await
-        .unwrap()
-        .unwrap();
-    let observation: XcodeRuntimeObservation = serde_json::from_str(
-        found
-            .actual_xcode_runtime_observation_json
-            .as_deref()
-            .unwrap(),
-    )
-    .unwrap();
+    let observation = load_xcode_obs(&pool, execution_id).await;
     assert_eq!(observation.version, 1);
     assert_eq!(observation.mcp_broker_observations.len(), 1);
     assert_eq!(observation.xcode_shim_events.len(), 1);
@@ -818,17 +887,7 @@ async fn proposal_051_xcode_runtime_observation_append_recovers_corrupt_json() {
     )
     .await;
 
-    let recovered = agent_executions::find_by_id(&pool, execution_id)
-        .await
-        .unwrap()
-        .unwrap();
-    let recovered_observation: XcodeRuntimeObservation = serde_json::from_str(
-        recovered
-            .actual_xcode_runtime_observation_json
-            .as_deref()
-            .unwrap(),
-    )
-    .unwrap();
+    let recovered_observation = load_xcode_obs(&pool, execution_id).await;
     assert_eq!(recovered_observation.xcode_host_executor_events.len(), 1);
     assert_eq!(recovered_observation.mcp_broker_observations.len(), 1);
     assert_eq!(
@@ -893,17 +952,7 @@ async fn proposal_051_xcode_runtime_observation_append_serializes_parallel_write
         handle.await.unwrap().unwrap();
     }
 
-    let execution = agent_executions::find_by_id(&pool, execution_id)
-        .await
-        .unwrap()
-        .expect("execution should exist");
-    let observation: XcodeRuntimeObservation = serde_json::from_str(
-        execution
-            .actual_xcode_runtime_observation_json
-            .as_deref()
-            .expect("observation should be persisted"),
-    )
-    .unwrap();
+    let observation = load_xcode_obs(&pool, execution_id).await;
     assert_eq!(observation.mcp_broker_observations.len(), writer_count);
     assert!(!observation.storage.truncated);
     assert_eq!(observation.storage.total_events_dropped, 0);
@@ -926,17 +975,7 @@ async fn proposal_051_xcode_runtime_observation_append_enforces_event_and_byte_b
         .await;
     }
 
-    let found = agent_executions::find_by_id(&pool, execution_id)
-        .await
-        .unwrap()
-        .unwrap();
-    let observation: XcodeRuntimeObservation = serde_json::from_str(
-        found
-            .actual_xcode_runtime_observation_json
-            .as_deref()
-            .unwrap(),
-    )
-    .unwrap();
+    let observation = load_xcode_obs(&pool, execution_id).await;
     assert_eq!(
         observation.total_event_count(),
         XCODE_RUNTIME_OBSERVATION_MAX_EVENTS
@@ -998,28 +1037,28 @@ async fn stage_projection_validation_flag_is_attempt_scoped() {
     runs::insert(&pool, &run).await.unwrap();
 
     let failed_attempt = StageExecution {
-        stage_id: "proposal_review".into(),
-        label: "Proposal review".into(),
-        status: StageStatus::Failed,
-        settlement_kind: Some(StageSettlementKind::Failed),
-        started_at: Utc::now(),
-        completed_at: Some(Utc::now()),
         owner_agent: Some("reviewer".into()),
         provider: Some("claude".into()),
-        ..crate::test_records::test_stage(run.id)
+        ..make_stage(
+            run.id,
+            "proposal_review",
+            "Proposal review",
+            StageStatus::Failed,
+            Some(StageSettlementKind::Failed),
+        )
     };
     let successful_retry = StageExecution {
-        stage_id: "proposal_review".into(),
-        label: "Proposal review".into(),
-        status: StageStatus::Completed,
         iteration: 2,
         attempt_number: 2,
-        settlement_kind: Some(StageSettlementKind::Completed),
-        started_at: Utc::now(),
-        completed_at: Some(Utc::now()),
         owner_agent: Some("reviewer".into()),
         provider: Some("claude".into()),
-        ..crate::test_records::test_stage(run.id)
+        ..make_stage(
+            run.id,
+            "proposal_review",
+            "Proposal review",
+            StageStatus::Completed,
+            Some(StageSettlementKind::Completed),
+        )
     };
     stages::insert(&pool, &failed_attempt).await.unwrap();
     stages::insert(&pool, &successful_retry).await.unwrap();
@@ -1198,24 +1237,20 @@ async fn test_projection_parity_after_rebuild() {
     runs::insert(&pool, &run).await.unwrap();
 
     // Insert one completed stage and one failed stage.
-    let completed_stage = StageExecution {
-        stage_id: "stage_a".into(),
-        label: "Stage A".into(),
-        status: StageStatus::Completed,
-        settlement_kind: Some(domain::stage::StageSettlementKind::Completed),
-        started_at: Utc::now(),
-        completed_at: Some(Utc::now()),
-        ..crate::test_records::test_stage(run.id)
-    };
-    let failed_stage = StageExecution {
-        stage_id: "stage_b".into(),
-        label: "Stage B".into(),
-        status: StageStatus::Failed,
-        settlement_kind: Some(domain::stage::StageSettlementKind::Failed),
-        started_at: Utc::now(),
-        completed_at: Some(Utc::now()),
-        ..crate::test_records::test_stage(run.id)
-    };
+    let completed_stage = make_stage(
+        run.id,
+        "stage_a",
+        "Stage A",
+        StageStatus::Completed,
+        Some(StageSettlementKind::Completed),
+    );
+    let failed_stage = make_stage(
+        run.id,
+        "stage_b",
+        "Stage B",
+        StageStatus::Failed,
+        Some(StageSettlementKind::Failed),
+    );
     stages::insert(&pool, &completed_stage).await.unwrap();
     stages::insert(&pool, &failed_stage).await.unwrap();
 
@@ -1225,11 +1260,7 @@ async fn test_projection_parity_after_rebuild() {
         .unwrap();
 
     // Query via projection layer and verify counts match canonical state.
-    let projection_rows = projections::list_active_projection(&pool).await.unwrap();
-    let row = projection_rows
-        .iter()
-        .find(|r| r.id == run.id.to_string())
-        .expect("run missing from projection layer after rebuild");
+    let row = find_active_proj(&pool, run.id).await;
 
     assert_eq!(
         row.status,
@@ -1321,17 +1352,13 @@ fn projection_rebuild_survives_small_runtime_stack() {
                 .unwrap();
             runtime.block_on(async {
                 let pool = test_pool().await;
-                register_test_shared_writer(&pool).await;
                 let run_id = insert_p017_run(&pool).await;
 
                 projections::rebuild_all_for_run(&pool, run_id)
                     .await
                     .unwrap();
 
-                let projection = projections::find_run_projection(&pool, &run_id.to_string())
-                    .await
-                    .unwrap()
-                    .expect("run projection");
+                let projection = find_run_proj(&pool, run_id).await;
                 assert_eq!(projection.id, run_id.to_string());
                 assert!(projection.projection_present);
             });
@@ -1363,11 +1390,7 @@ async fn test_projection_status_uses_canonical_run_when_summary_lags() {
         .await
         .unwrap();
 
-    let active = projections::list_active_projection(&pool).await.unwrap();
-    let active_row = active
-        .iter()
-        .find(|row| row.id == run.id.to_string())
-        .expect("active projection row");
+    let active_row = find_active_proj(&pool, run.id).await;
     assert_eq!(active_row.status, "blocked");
     assert!(active_row.projection_lag);
 
@@ -1377,10 +1400,7 @@ async fn test_projection_status_uses_canonical_run_when_summary_lags() {
     assert_eq!(by_idea[0].status, "blocked");
     assert!(by_idea[0].projection_lag);
 
-    let found = projections::find_run_projection(&pool, &run.id.to_string())
-        .await
-        .unwrap()
-        .expect("run projection");
+    let found = find_run_proj(&pool, run.id).await;
     assert_eq!(found.status, "blocked");
     assert!(found.projection_lag);
 
@@ -1423,14 +1443,7 @@ async fn test_projection_pending_approvals_uses_canonical_approvals_when_summary
     runs::insert(&pool, &run).await.unwrap();
 
     let requested_at = Utc::now();
-    let approval = Approval {
-        stage_id: "manual_gate".into(),
-        decision: ApprovalDecision::Requested,
-        requested_at,
-        decided_at: None,
-        expires_at: None,
-        ..crate::test_records::test_approval(run.id)
-    };
+    let approval = make_approval(run.id, "manual_gate", ApprovalDecision::Requested, requested_at);
     approvals::insert(&pool, &approval).await.unwrap();
     projections::rebuild_all_for_run(&pool, run.id)
         .await
@@ -1446,11 +1459,7 @@ async fn test_projection_pending_approvals_uses_canonical_approvals_when_summary
     .await
     .unwrap();
 
-    let active = projections::list_active_projection(&pool).await.unwrap();
-    let active_row = active
-        .iter()
-        .find(|row| row.id == run.id.to_string())
-        .expect("active projection row");
+    let active_row = find_active_proj(&pool, run.id).await;
     assert_eq!(active_row.pending_approvals, 0);
     assert!(active_row.projection_lag);
 
@@ -1460,10 +1469,7 @@ async fn test_projection_pending_approvals_uses_canonical_approvals_when_summary
     assert_eq!(by_idea[0].pending_approvals, 0);
     assert!(by_idea[0].projection_lag);
 
-    let found = projections::find_run_projection(&pool, &run.id.to_string())
-        .await
-        .unwrap()
-        .expect("run projection");
+    let found = find_run_proj(&pool, run.id).await;
     assert_eq!(found.pending_approvals, 0);
     assert!(found.projection_lag);
 }
@@ -1474,14 +1480,12 @@ async fn cancelled_run_pending_approval_is_not_actionable_in_projection_or_inbox
 
     let run_id = insert_p017_run(&pool).await;
     let requested_at = Utc::now();
-    let approval = Approval {
-        stage_id: "manual_release".into(),
-        decision: ApprovalDecision::Requested,
+    let approval = make_approval(
+        run_id,
+        "manual_release",
+        ApprovalDecision::Requested,
         requested_at,
-        decided_at: None,
-        expires_at: None,
-        ..crate::test_records::test_approval(run_id)
-    };
+    );
     approvals::insert(&pool, &approval).await.unwrap();
     runs::mark_cancelled(&pool, run_id, requested_at)
         .await
@@ -1491,10 +1495,7 @@ async fn cancelled_run_pending_approval_is_not_actionable_in_projection_or_inbox
         .await
         .unwrap();
 
-    let found = projections::find_run_projection(&pool, &run_id.to_string())
-        .await
-        .unwrap()
-        .expect("cancelled run projection");
+    let found = find_run_proj(&pool, run_id).await;
     assert_eq!(found.status, "cancelled");
     assert_eq!(
         found.pending_approvals, 0,
@@ -1560,13 +1561,13 @@ async fn test_file_backed_sqlite_durability_across_restart() {
 
         let stage = StageExecution {
             id: stage_id,
-            stage_id: "build".into(),
-            label: "Build".into(),
-            status: StageStatus::Completed,
-            settlement_kind: Some(StageSettlementKind::Completed),
-            started_at: Utc::now(),
-            completed_at: Some(Utc::now()),
-            ..crate::test_records::test_stage(run_id)
+            ..make_stage(
+                run_id,
+                "build",
+                "Build",
+                StageStatus::Completed,
+                Some(StageSettlementKind::Completed),
+            )
         };
         stages::insert(&pool, &stage).await.unwrap();
 
@@ -1622,11 +1623,7 @@ async fn test_file_backed_sqlite_durability_across_restart() {
         assert_eq!(run_artifacts[0].name, "report.json");
 
         // Projections survive and report correct values
-        let proj_rows = projections::list_active_projection(&pool).await.unwrap();
-        let proj = proj_rows
-            .iter()
-            .find(|r| r.id == run_id.to_string())
-            .expect("run projection must survive restart");
+        let proj = find_active_proj(&pool, run_id).await;
         assert_eq!(proj.total_stages, 1);
         assert_eq!(proj.completed_stages, 1);
         // Verify artifact survives via artifact projection
@@ -1686,19 +1683,7 @@ async fn test_projection_parity_matches_canonical_repo_values() {
     ];
 
     for (sid, status, kind) in stage_specs {
-        let s = StageExecution {
-            stage_id: (*sid).to_string(),
-            label: sid.to_uppercase(),
-            status: status.clone(),
-            settlement_kind: kind.clone(),
-            started_at: Utc::now(),
-            completed_at: if kind.is_some() {
-                Some(Utc::now())
-            } else {
-                None
-            },
-            ..crate::test_records::test_stage(run_id)
-        };
+        let s = make_stage(run_id, sid, &sid.to_uppercase(), status.clone(), kind.clone());
         stages::insert(&pool, &s).await.unwrap();
     }
 
@@ -1725,11 +1710,7 @@ async fn test_projection_parity_matches_canonical_repo_values() {
     let canonical_stages = stages::list_by_run(&pool, run_id).await.unwrap();
     let canonical_artifacts = artifacts::list_by_run(&pool, run_id).await.unwrap();
 
-    let proj_rows = projections::list_active_projection(&pool).await.unwrap();
-    let proj = proj_rows
-        .iter()
-        .find(|r| r.id == run_id.to_string())
-        .expect("run must appear in projection after rebuild");
+    let proj = find_active_proj(&pool, run_id).await;
 
     assert_eq!(
         proj.total_stages as usize,
@@ -1816,11 +1797,7 @@ async fn test_projection_list_before_rebuild_returns_run_with_zero_counts() {
     runs::insert(&pool, &run).await.unwrap();
 
     // No rebuild — projection layer should still surface the run via LEFT JOIN.
-    let rows = projections::list_active_projection(&pool).await.unwrap();
-    let row = rows
-        .iter()
-        .find(|r| r.id == run.id.to_string())
-        .expect("run must appear in projection list even before first rebuild");
+    let row = find_active_proj(&pool, run.id).await;
 
     assert_eq!(row.total_stages, 0);
     assert_eq!(row.completed_stages, 0);
@@ -1870,10 +1847,7 @@ async fn run_projection_derives_cancellation_settlement_summary_from_canonical_l
     projections::rebuild_all_for_run(&pool, run.id)
         .await
         .unwrap();
-    let found = projections::find_run_projection(&pool, &run.id.to_string())
-        .await
-        .unwrap()
-        .expect("run projection");
+    let found = find_run_proj(&pool, run.id).await;
 
     assert_eq!(
         found.cancellation_settlement_summary.as_deref(),
@@ -1968,21 +1942,7 @@ async fn test_approval_inbox_projection_parity_vs_canonical() {
         ("gate_expired", ApprovalDecision::Expired),
     ];
     for (stage_id, decision) in specs {
-        let a = Approval {
-            stage_id: (*stage_id).to_string(),
-            decision: decision.clone(),
-            requested_at: now,
-            decided_at: if matches!(
-                decision,
-                ApprovalDecision::Granted | ApprovalDecision::Rejected
-            ) {
-                Some(now)
-            } else {
-                None
-            },
-            expires_at: None,
-            ..crate::test_records::test_approval(run_id)
-        };
+        let a = make_approval(run_id, stage_id, decision.clone(), now);
         approvals::insert(&pool, &a).await.unwrap();
     }
 

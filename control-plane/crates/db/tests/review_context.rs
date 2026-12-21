@@ -58,6 +58,38 @@ fn assert_integrity_err(error: anyhow::Error) {
     );
 }
 
+macro_rules! assert_err_is {
+    ($expr:expr, $pat:pat $(,)?) => {{
+        let error = $expr.await.unwrap_err();
+        assert!(matches!(error.downcast_ref(), Some($pat)), "{error:?}");
+    }};
+}
+
+fn temp_url(file: &str) -> Result<(tempfile::TempDir, String)> {
+    let dir = tempfile::tempdir()?;
+    let url = format!("{}", dir.path().join(file).display());
+    Ok((dir, url))
+}
+
+async fn deny_source(
+    f: &Fixture,
+    recipient: &db::repos::review_source_access::Recipient,
+    source_name: &str,
+) -> Result<()> {
+    use db::repos::review_source_access::{self as access, PolicyRule};
+    access::configure(
+        &f.pool,
+        f.run,
+        0,
+        &[PolicyRule {
+            recipient: recipient.clone(),
+            source_name: source_name.into(),
+            allowed: false,
+        }],
+    )
+    .await
+}
+
 impl Fixture {
     async fn seed(url: &str) -> Result<Self> {
         let pool = crate::pg_fixture::registered(url).await?;
@@ -251,17 +283,34 @@ impl Fixture {
         }
     }
 
+    async fn seeded_plan(&self, pass: &str) -> Result<ReviewerScopePlan> {
+        let proposal = self.publish("proposal_current", "proposal", None).await?;
+        self.plan(pass, proposal).await
+    }
+
+    async fn seeded_scoped(&self, pass: &str) -> Result<ReviewerScopePlan> {
+        let plan = self.seeded_plan(pass).await?;
+        self.scope(&plan).await?;
+        Ok(plan)
+    }
+
+    async fn publish_decision(
+        &self,
+        decision: &ReviewItemDecisionV1,
+    ) -> Result<SourceReference> {
+        self.publish(
+            "reviewer_output",
+            &json!({"review_item_decisions":[decision]}).to_string(),
+            Some(&decision.issuer),
+        )
+        .await
+    }
+
     async fn deliver(
         &self,
         decision: &ReviewItemDecisionV1,
     ) -> Result<(DecisionReceipt, SourceReference)> {
-        let source = self
-            .publish(
-                "reviewer_output",
-                &json!({"review_item_decisions":[decision]}).to_string(),
-                Some(&decision.issuer),
-            )
-            .await?;
+        let source = self.publish_decision(decision).await?;
         Ok((self.accept(decision, &source).await?, source))
     }
 
@@ -287,11 +336,7 @@ impl Fixture {
 #[tokio::test]
 async fn review_context_merged_criteria_cas_replay_reopen_and_restart() -> Result<()> {
     use CriterionStatus::{Open, Verified};
-    let dir = tempfile::tempdir()?;
-    let url = format!(
-        "{}",
-        dir.path().join("review.db").display()
-    );
+    let (_dir, url) = temp_url("review.db")?;
     let mut f = Fixture::seed(&url).await?;
     // Coverage is durable even before reviewer assignments exist.
     let mut tx = f.pool.begin().await?;
@@ -341,18 +386,15 @@ async fn review_context_merged_criteria_cas_replay_reopen_and_restart() -> Resul
     );
     let mut changed = fixed.clone();
     changed.criterion_results[0].status = Open;
-    assert!(matches!(
-        f.accept(&changed, &publication)
-            .await
-            .unwrap_err()
-            .downcast_ref(),
-        Some(ReviewContextError::ReplayConflict)
-    ));
+    assert_err_is!(
+        f.accept(&changed, &publication),
+        ReviewContextError::ReplayConflict
+    );
     let stale = f.decision(&plan, 1, "stale-cas", Some("b"), &[("c0", Open)]);
-    assert!(matches!(
-        f.deliver(&stale).await.unwrap_err().downcast_ref(),
-        Some(ReviewContextError::PreviousDecisionConflict)
-    ));
+    assert_err_is!(
+        f.deliver(&stale),
+        ReviewContextError::PreviousDecisionConflict
+    );
     let negative = f.decision(
         &plan,
         1,
@@ -498,27 +540,21 @@ async fn review_context_missing_owners_wrong_sources_and_changed_item_revision_f
         None,
         &[("c0", CriterionStatus::Verified)],
     );
-    assert!(matches!(
-        f.deliver(&decision).await.unwrap_err().downcast_ref(),
-        Some(ReviewContextError::UnauthorizedIssuer)
-    ));
+    assert_err_is!(
+        f.deliver(&decision),
+        ReviewContextError::UnauthorizedIssuer
+    );
     let mut changed = plan.clone();
     changed.review_pass_id = "R3".into();
     changed.items[0].criteria[0].required = false;
-    assert!(matches!(
-        f.scope(&changed).await.unwrap_err().downcast_ref(),
-        Some(ReviewContextError::RevisionConflict)
-    ));
+    assert_err_is!(f.scope(&changed), ReviewContextError::RevisionConflict);
     changed.items[0].item_revision = 2;
     changed.items[0].previous_item_revision = Some(1);
     f.scope(&changed).await?;
     let mut wrong = changed.clone();
     wrong.review_pass_id = "R4".into();
     wrong.reviewed_proposal.source_sha256 = "0".repeat(64);
-    assert!(matches!(
-        f.scope(&wrong).await.unwrap_err().downcast_ref(),
-        Some(ReviewContextError::IntegrityMismatch)
-    ));
+    assert_err_is!(f.scope(&wrong), ReviewContextError::IntegrityMismatch);
     let later = f.publish("unrelated", "independent", None).await?;
     let mut projected = plan.reviewed_proposal.clone();
     projected.producing_generation = later.producing_generation;
@@ -533,8 +569,7 @@ async fn review_context_missing_owners_wrong_sources_and_changed_item_revision_f
 #[tokio::test]
 async fn review_context_claim_policy_evidence_and_event_transaction_are_enforced() -> Result<()> {
     let f = Fixture::seed("").await?;
-    let proposal = f.publish("proposal_current", "proposal", None).await?;
-    let mut plan = f.plan("R2", proposal).await?;
+    let mut plan = f.seeded_plan("R2").await?;
     plan.items[0].criteria.truncate(1);
     plan.assignments.truncate(1);
     plan.assignments[0].owners = vec![f.owners[0].clone()];
@@ -546,13 +581,7 @@ async fn review_context_claim_policy_evidence_and_event_transaction_are_enforced
         None,
         &[("c0", CriterionStatus::Verified)],
     );
-    let publication = f
-        .publish(
-            "reviewer_output",
-            &json!({"review_item_decisions":[decision]}).to_string(),
-            Some(&decision.issuer),
-        )
-        .await?;
+    let publication = f.publish_decision(&decision).await?;
     let DecisionIssuer::Reviewer { agent_execution_id } = &f.owners[0] else {
         unreachable!()
     };
@@ -560,13 +589,10 @@ async fn review_context_claim_policy_evidence_and_event_transaction_are_enforced
         .bind(agent_execution_id)
         .execute(&f.pool)
         .await?;
-    assert!(matches!(
-        f.accept(&decision, &publication)
-            .await
-            .unwrap_err()
-            .downcast_ref(),
-        Some(ReviewContextError::UnauthorizedIssuer)
-    ));
+    assert_err_is!(
+        f.accept(&decision, &publication),
+        ReviewContextError::UnauthorizedIssuer
+    );
     let payload = json!({"p058_claimed":{"agent_execution_id":agent_execution_id}});
     sqlx::query("INSERT INTO work_items(id,kind,payload_json,status,run_id,stage_id,created_at,scheduled_at) VALUES ($1,'invoke_agent',$2,'running',$3,'review','now','now')")
         .bind(agent_execution_id).bind(payload.to_string()).bind(f.run.to_string()).execute(&f.pool).await?;
@@ -593,10 +619,10 @@ async fn review_context_claim_policy_evidence_and_event_transaction_are_enforced
         &[("c0", CriterionStatus::Open)],
     );
     no_evidence.criterion_results[0].evidence.clear();
-    assert!(matches!(
-        f.deliver(&no_evidence).await.unwrap_err().downcast_ref(),
-        Some(ReviewContextError::Invalid("criterion result"))
-    ));
+    assert_err_is!(
+        f.deliver(&no_evidence),
+        ReviewContextError::Invalid("criterion result")
+    );
 
     let policy_result = f
         .publish(
@@ -636,9 +662,7 @@ async fn assert_invalid_fragment_rolls_back(
     expected_error: &str,
 ) -> Result<()> {
     let f = Fixture::seed("").await?;
-    let proposal = f.publish("proposal_current", "proposal", None).await?;
-    let plan = f.plan("R2", proposal).await?;
-    f.scope(&plan).await?;
+    let plan = f.seeded_scoped("R2").await?;
     let source = f.publish("invalid_evidence", body, None).await?;
     let mut decision = f.decision(
         &plan,
@@ -648,13 +672,7 @@ async fn assert_invalid_fragment_rolls_back(
         &[("c0", CriterionStatus::Verified)],
     );
     decision.criterion_results[0].evidence = vec![EvidenceReference { source, selector }];
-    let publication = f
-        .publish(
-            "reviewer_output",
-            &json!({"review_item_decisions":[decision]}).to_string(),
-            Some(&decision.issuer),
-        )
-        .await?;
+    let publication = f.publish_decision(&decision).await?;
     let before = f.read().await?;
     let mut tx = f.pool.begin().await?;
     reviews::record_author_answers_tx(&mut tx, f.run, "source-R1", &["merged".into()]).await?;
@@ -769,36 +787,25 @@ async fn review_context_admission_requires_fresh_system_release_proof() -> Resul
     use db::repos::review_context_admission as admission;
     let f = Fixture::seed("").await?;
     assert_eq!(admission::readback(&f.pool).await?.revision, 0);
-    assert!(matches!(
-        admission::check_admission(&f.pool, Some(1))
-            .await
-            .unwrap_err()
-            .downcast_ref(),
-        Some(admission::AdmissionError::Closed)
-    ));
+    assert_err_is!(
+        admission::check_admission(&f.pool, Some(1)),
+        admission::AdmissionError::Closed
+    );
     admission::check_admission(&f.pool, None).await?;
-    assert!(matches!(
-        admission::check_admission(&f.pool, Some(2))
-            .await
-            .unwrap_err()
-            .downcast_ref(),
-        Some(admission::AdmissionError::UnsupportedVersion)
-    ));
-    let proposal = f.publish("proposal_current", "proposal", None).await?;
-    let plan = f.plan("R2", proposal).await?;
-    f.scope(&plan).await?;
+    assert_err_is!(
+        admission::check_admission(&f.pool, Some(2)),
+        admission::AdmissionError::UnsupportedVersion
+    );
+    let plan = f.seeded_scoped("R2").await?;
     let projection = shadow_projection(&f, &plan);
     let shadow = record_shadow(&f, "shadow-R2", &projection, &projection, true).await?;
     assert_eq!((&*shadow.status, &*shadow.decision), ("pass", "release"));
     assert!(!admission::readback(&f.pool).await?.enabled);
     let forged = release_proof(&f, &shadow, Some(&f.owners[0])).await?;
-    assert!(matches!(
-        admission::enable_admission(&f.pool, shadow.admission_revision, &forged)
-            .await
-            .unwrap_err()
-            .downcast_ref(),
-        Some(admission::AdmissionError::InvalidProof)
-    ));
+    assert_err_is!(
+        admission::enable_admission(&f.pool, shadow.admission_revision, &forged),
+        admission::AdmissionError::InvalidProof
+    );
     let proof = release_proof(&f, &shadow, None).await?;
     let enabled = admission::enable_admission(&f.pool, shadow.admission_revision, &proof).await?;
     assert!(enabled.enabled);
@@ -814,22 +821,16 @@ async fn review_context_admission_requires_fresh_system_release_proof() -> Resul
     assert_eq!(admission::readback(&f.pool).await?, enabled);
     let mut changed = projection.clone();
     changed["blocker_count"] = json!(1);
-    assert!(matches!(
-        record_shadow(&f, "shadow-R2", &projection, &changed, true)
-            .await
-            .unwrap_err()
-            .downcast_ref(),
-        Some(admission::AdmissionError::ReplayConflict)
-    ));
+    assert_err_is!(
+        record_shadow(&f, "shadow-R2", &projection, &changed, true),
+        admission::AdmissionError::ReplayConflict
+    );
     assert_eq!(admission::readback(&f.pool).await?, enabled);
     let mut stale = f.pool.begin().await?;
-    assert!(matches!(
-        admission::enable_admission_tx(&mut stale, 0, &proof)
-            .await
-            .unwrap_err()
-            .downcast_ref(),
-        Some(admission::AdmissionError::RevisionConflict)
-    ));
+    assert_err_is!(
+        admission::enable_admission_tx(&mut stale, 0, &proof),
+        admission::AdmissionError::RevisionConflict
+    );
     stale.rollback().await?;
     let disabled = admission::disable_admission(&f.pool, "operator_close").await?;
     assert!(!disabled.enabled);
@@ -837,13 +838,10 @@ async fn review_context_admission_requires_fresh_system_release_proof() -> Resul
         admission::disable_admission(&f.pool, "operator_close").await?,
         disabled
     );
-    assert!(matches!(
-        admission::check_admission(&f.pool, Some(1))
-            .await
-            .unwrap_err()
-            .downcast_ref(),
-        Some(admission::AdmissionError::Closed)
-    ));
+    assert_err_is!(
+        admission::check_admission(&f.pool, Some(1)),
+        admission::AdmissionError::Closed
+    );
     Ok(())
 }
 
@@ -851,11 +849,7 @@ async fn review_context_admission_requires_fresh_system_release_proof() -> Resul
 async fn review_context_admission_mismatch_closes_enrollment_preserving_frozen_data() -> Result<()>
 {
     use db::repos::review_context_admission as admission;
-    let dir = tempfile::tempdir()?;
-    let url = format!(
-        "{}",
-        dir.path().join("admission.db").display()
-    );
+    let (_dir, url) = temp_url("admission.db")?;
     let mut f = Fixture::seed(&url).await?;
     let frozen=json!({"execution":{"review_context_contract_version":1,"artifact_transport":"versioned_api"}}).to_string();
     sqlx::query("UPDATE runs SET workflow_snapshot_json=$1 WHERE id=$2")
@@ -863,9 +857,7 @@ async fn review_context_admission_mismatch_closes_enrollment_preserving_frozen_d
         .bind(f.run.to_string())
         .execute(&f.pool)
         .await?;
-    let proposal = f.publish("proposal_current", "proposal", None).await?;
-    let plan = f.plan("R2", proposal).await?;
-    f.scope(&plan).await?;
+    let plan = f.seeded_scoped("R2").await?;
     let before = f.read().await?;
     let projection = shadow_projection(&f, &plan);
     let shadow = record_shadow(&f, "shadow-R2", &projection, &projection, true).await?;
@@ -912,13 +904,10 @@ async fn review_context_admission_mismatch_closes_enrollment_preserving_frozen_d
         Some(failed)
     );
     let mut tx = f.pool.begin().await?;
-    assert!(matches!(
-        admission::enable_admission_tx(&mut tx, closed.revision, &proof)
-            .await
-            .unwrap_err()
-            .downcast_ref(),
-        Some(admission::AdmissionError::InvalidProof)
-    ));
+    assert_err_is!(
+        admission::enable_admission_tx(&mut tx, closed.revision, &proof),
+        admission::AdmissionError::InvalidProof
+    );
     tx.rollback().await?;
     // A standalone access failure also closes an otherwise equal projection.
     let denied = record_shadow(&f, "shadow-R4", &projection, &projection, false).await?;
@@ -929,11 +918,7 @@ async fn review_context_admission_mismatch_closes_enrollment_preserving_frozen_d
 
 #[tokio::test]
 async fn review_context_same_issue_and_decision_ids_in_two_runs_remain_isolated() -> Result<()> {
-    let directory = tempfile::tempdir()?;
-    let url = format!(
-        "{}",
-        directory.path().join("isolated.db").display()
-    );
+    let (_directory, url) = temp_url("isolated.db")?;
     let first = Fixture::seed(&url).await?;
     let second = Fixture::seed(&url).await?;
     let first_proposal = first
@@ -1027,48 +1012,15 @@ async fn review_measurements_replay_preserves_calls_and_bounded_delivery_percent
     assert_eq!(usage["output_tokens"], 5);
     assert_eq!(usage["timed_calls"], 1);
     assert_eq!(usage["cached_input_reported_calls"], 0);
+    let observe = |id: &str, start: Option<i64>, duration: i64, outcome: &str| {
+        observe_delivery(&f.pool, f.run, &f.stage, id, start, duration, outcome)
+    };
     for duration in 1..=260 {
-        observe_delivery(
-            &f.pool,
-            f.run,
-            &f.stage,
-            &format!("release-{duration}"),
-            Some(0),
-            duration,
-            "released",
-        )
-        .await?;
+        observe(&format!("release-{duration}"), Some(0), duration, "released").await?;
     }
-    observe_delivery(
-        &f.pool,
-        f.run,
-        &f.stage,
-        "release-1",
-        Some(0),
-        1,
-        "released",
-    )
-    .await?;
-    observe_delivery(
-        &f.pool,
-        f.run,
-        &f.stage,
-        "release-260",
-        Some(0),
-        260,
-        "released",
-    )
-    .await?;
-    observe_delivery(
-        &f.pool,
-        f.run,
-        &f.stage,
-        "denied",
-        Some(260),
-        380,
-        "release_hold",
-    )
-    .await?;
+    observe("release-1", Some(0), 1, "released").await?;
+    observe("release-260", Some(0), 260, "released").await?;
+    observe("denied", Some(260), 380, "release_hold").await?;
     let distribution = db::repos::review_context::readback_json(&f.pool, f.run).await?
         ["delivery_distribution"]
         .clone();
@@ -1081,8 +1033,7 @@ async fn review_measurements_replay_preserves_calls_and_bounded_delivery_percent
 #[tokio::test]
 async fn accepted_list_index_tracks_scope_acceptance_and_rolls_back() -> Result<()> {
     let f=Fixture::seed("").await?;
-    let proposal=f.publish("proposal_current","proposal",None).await?;
-    let plan=f.plan("list-pass",proposal).await?;
+    let plan=f.seeded_plan("list-pass").await?;
     let exists:bool=sqlx::query_scalar("SELECT to_regclass('forge.review_storage_accepted_items') IS NOT NULL").fetch_one(&f.pool).await?;
     assert!(exists,"accepted-only list index is required independently of FTS");
     f.scope(&plan).await?;
@@ -1093,10 +1044,9 @@ async fn accepted_list_index_tracks_scope_acceptance_and_rolls_back() -> Result<
 
 #[tokio::test]
 async fn mandatory_list_is_indexed_authorized_and_tracks_accepted_status_without_fts() -> Result<()> {
-    use db::{repos::review_source_access::{self as access,PolicyRule},review_storage::accepted_list::{self,ListRequest}};
+    use db::review_storage::accepted_list::{self,ListRequest};
     let f=Fixture::seed("").await?;
-    let proposal=f.publish("proposal_current","proposal",None).await?;
-    let mut plan=f.plan("list-pass",proposal).await?;
+    let mut plan=f.seeded_plan("list-pass").await?;
     let secret=f.publish("list_secret",r#"{"issues":["one","two","three"]}"#,None).await?;
     let mut item=plan.items[0].clone();item.item_id="secret".into();
     for criterion in &mut item.criteria {
@@ -1107,7 +1057,7 @@ async fn mandatory_list_is_indexed_authorized_and_tracks_accepted_status_without
     plan.assignments.extend(assignments);plan.items.push(item);
     f.scope(&plan).await?;
     let bob=principal(&f, "bob");
-    access::configure(&f.pool,f.run,0,&[PolicyRule{recipient:bob.clone(),source_name:"list_secret".into(),allowed:false}]).await?;
+    deny_source(&f, &bob, "list_secret").await?;
     let request=ListRequest{scope:Some("source-R1".into()),review_pass_id:Some("list-pass".into()),generation:Some(1),status:None,limit:1,after:None};
     let page=accepted_list::list(&f.pool,&bob,&request).await?;
     assert_eq!(page.items.len(),1);assert_eq!(page.items[0].item.item_id,"merged");assert!(page.next_after.is_none(),"denied rows must not create visible pagination");
@@ -1154,8 +1104,7 @@ async fn rebuild_memberships(f: &Fixture) -> Result<()> {
 async fn mandatory_list_migration_rebuilds_accepted_provenance_and_status() -> Result<()> {
     use db::{review_storage::accepted_list::{self,ListRequest}};
     let f=Fixture::seed("").await?;
-    let proposal=f.publish("proposal_current","proposal",None).await?;
-    let plan=f.plan("upgrade-pass",proposal).await?;f.scope(&plan).await?;
+    let plan=f.seeded_scoped("upgrade-pass").await?;
     let decision=f.decision(&plan,0,"upgrade-open",None,&[("c0",CriterionStatus::Open)]);
     f.deliver(&decision).await?;
     let reader=principal(&f, "reader");
@@ -1175,10 +1124,9 @@ async fn mandatory_list_migration_rebuilds_accepted_provenance_and_status() -> R
 
 #[tokio::test]
 async fn mandatory_list_aggregate_inherits_canonical_decision_status_and_sources() -> Result<()> {
-    use db::{repos::review_source_access::{self as access,PolicyRule},review_storage::accepted_list::{self,ListRequest}};
+    use db::review_storage::accepted_list::{self,ListRequest};
     let f=Fixture::seed("").await?;
-    let proposal=f.publish("proposal_current","proposal",None).await?;
-    let plan=f.plan("reviewed",proposal).await?;f.scope(&plan).await?;
+    let plan=f.seeded_scoped("reviewed").await?;
     let mut publications=Vec::new();
     for (owner,criteria) in [(0,vec![("c0",CriterionStatus::Verified)]),(1,vec![("c0",CriterionStatus::Verified),("c1",CriterionStatus::Verified)]),(2,vec![("c2",CriterionStatus::Verified)])] {
         let decision=f.decision(&plan,owner,&format!("verified-{owner}"),None,&criteria);
@@ -1199,7 +1147,7 @@ async fn mandatory_list_aggregate_inherits_canonical_decision_status_and_sources
     let rebuilt=accepted_list::list(&f.pool,&reader,&request).await?;
     assert_eq!(rebuilt.items.len(),1,"aggregate status must survive index backfill");
     for source in &publications{assert!(rebuilt.items[0].sources.contains(source),"rebuilt status provenance missing");}
-    access::configure(&f.pool,f.run,0,&[PolicyRule{recipient:reader.clone(),source_name:publications[0].name.clone(),allowed:false}]).await?;
+    deny_source(&f, &reader, &publications[0].name).await?;
     assert!(accepted_list::list(&f.pool,&reader,&request).await?.items.is_empty());
     Ok(())
 }
@@ -1271,9 +1219,7 @@ async fn normalized_list_shared_revision_keeps_membership_authority_and_status()
         review_storage::accepted_list::{self, ListRequest},
     };
     let f = Fixture::seed("").await?;
-    let proposal = f.publish("proposal_current", "proposal", None).await?;
-    let mut plan = f.plan("pass-00", proposal).await?;
-    f.scope(&plan).await?;
+    let mut plan = f.seeded_scoped("pass-00").await?;
     let secret = f
         .publish("private_proposal", "private proposal", None)
         .await?;
@@ -1296,17 +1242,7 @@ async fn normalized_list_shared_revision_keeps_membership_authority_and_status()
     assert_ne!(page.items[0].sources, page.items[1].sources);
     assert_eq!(page.items[0].status, "unverified");
     assert_eq!(page.items[1].status, "open");
-    access::configure(
-        &f.pool,
-        f.run,
-        0,
-        &[PolicyRule {
-            recipient: reader.clone(),
-            source_name: "private_proposal".into(),
-            allowed: false,
-        }],
-    )
-    .await?;
+    deny_source(&f, &reader, "private_proposal").await?;
     let page = accepted_list::list(&f.pool, &reader, &request).await?;
     assert_eq!(
         page.items.len(),
@@ -1359,9 +1295,7 @@ async fn normalized_list_shared_sources_preserve_authorization_walk_limits() -> 
 async fn normalized_list_repeated_revision_keeps_each_membership_digest() -> Result<()> {
     use db::review_storage::accepted_list::{self, ListRequest};
     let f = Fixture::seed("").await?;
-    let proposal = f.publish("proposal_current", "proposal", None).await?;
-    let mut plan = f.plan("pass-00", proposal).await?;
-    f.scope(&plan).await?;
+    let mut plan = f.seeded_scoped("pass-00").await?;
     plan.review_pass_id = "pass-01".into();
     f.scope(&plan).await?;
     sqlx::query(
@@ -1393,11 +1327,9 @@ async fn normalized_list_rechecks_policy_after_materializing_repeated_membership
         writer::begin_repository_transaction,
     };
     use std::time::Duration;
-    let temp = tempfile::tempdir()?;
-    let path = temp.path().join("list.sqlite");
-    let f = Fixture::seed(&format!("{}", path.display())).await?;
-    let proposal = f.publish("proposal_current", "proposal", None).await?;
-    let mut plan = f.plan("pass-00", proposal).await?;
+    let (_temp, url) = temp_url("list.sqlite")?;
+    let f = Fixture::seed(&url).await?;
+    let mut plan = f.seeded_plan("pass-00").await?;
     for pass in 0..12 {
         plan.review_pass_id = format!("pass-{pass:02}");
         f.scope(&plan).await?;
@@ -1520,13 +1452,7 @@ async fn normalized_list_holds_original_source_bytes_through_decision_upserts() 
         .items
         .is_empty());
     let decision = f.decision(&plan, 0, "update", None, &[("c0", CriterionStatus::Open)]);
-    let source = f
-        .publish(
-            "reviewer_output",
-            &json!({"review_item_decisions":[decision]}).to_string(),
-            Some(&decision.issuer),
-        )
-        .await?;
+    let source = f.publish_decision(&decision).await?;
     assert!(f
         .accept(&decision, &source)
         .await
@@ -1569,9 +1495,7 @@ async fn normalized_list_holds_original_source_bytes_through_decision_upserts() 
 async fn normalized_list_verifies_valid_pending_row_before_replacing_decision_sources() -> Result<()>
 {
     let f = Fixture::seed("").await?;
-    let proposal = f.publish("proposal_current", "proposal", None).await?;
-    let plan = f.plan("membership", proposal).await?;
-    f.scope(&plan).await?;
+    let plan = f.seeded_scoped("membership").await?;
     sqlx::query("UPDATE review_storage_accepted_items SET legacy_item_json=$1,revision_sha256=NULL")
         .bind(serde_json::to_string(&plan.items[0])?)
         .execute(&f.pool)
@@ -1597,8 +1521,7 @@ async fn normalized_list_checks_current_recipient_before_revision_integrity() ->
         },
     };
     let f = Fixture::seed("").await?;
-    let proposal = f.publish("proposal_current", "proposal", None).await?;
-    let mut plan = f.plan("membership", proposal).await?;
+    let mut plan = f.seeded_plan("membership").await?;
     plan.assignments.clear();
     f.scope(&plan).await?;
     let denied = principal(&f, "denied");
@@ -1614,17 +1537,7 @@ async fn normalized_list_checks_current_recipient_before_revision_integrity() ->
             .len(),
         1
     );
-    access::configure(
-        &f.pool,
-        f.run,
-        0,
-        &[PolicyRule {
-            recipient: denied.clone(),
-            source_name: "review_sources".into(),
-            allowed: false,
-        }],
-    )
-    .await?;
+    deny_source(&f, &denied, "review_sources").await?;
     let original_source = plan.items[0].criteria[0].sources[0].source.clone();
     sqlx::query("UPDATE workflow_output_versions SET sha256=(SELECT sha256 FROM workflow_output_versions WHERE name='proposal_current') WHERE name='review_sources'")
         .execute(&f.pool).await?;
@@ -1675,11 +1588,7 @@ async fn normalized_list_checks_current_recipient_before_revision_integrity() ->
 async fn normalized_list_cas_failure_rolls_back_cursor_and_competing_workers_hold_missing_target(
 ) -> Result<()> {
     use reviews::accepted_list_normalization::step;
-    let dir = tempfile::tempdir()?;
-    let url = format!(
-        "{}",
-        dir.path().join("list.sqlite").display()
-    );
+    let (_dir, url) = temp_url("list.sqlite")?;
     let f = Fixture::seed(&url).await?;
     let proposal = f.publish("proposal_current", "proposal", None).await?;
     let a = f.plan("membership", proposal.clone()).await?;
@@ -1689,7 +1598,7 @@ async fn normalized_list_cas_failure_rolls_back_cursor_and_competing_workers_hol
     b.assignments.clear();
     f.scope(&a).await?;
     f.scope(&b).await?;
-    sqlx::query("UPDATE review_storage_accepted_items AS a SET legacy_item_json=(SELECT r.payload_json FROM review_item_revisions r WHERE r.run_id=a.run_id AND r.source_review_pass_id=a.source_review_pass_id AND r.item_id=a.item_id AND r.item_revision=a.item_revision),revision_sha256=NULL").execute(&f.pool).await?;
+    restore_legacy_memberships(&f.pool).await?;
     sqlx::query("DELETE FROM review_item_revisions WHERE source_review_pass_id='source-R2'")
         .execute(&f.pool)
         .await?;
@@ -1747,8 +1656,7 @@ async fn normalized_list_rejects_non_utf8_and_retains_malformed_body_and_unrecog
 }
 
 async fn two_members_with_open_decisions(f: &Fixture) -> Result<ReviewerScopePlan> {
-    let proposal = f.publish("proposal_current", "proposal", None).await?;
-    let mut plan = f.plan("membership", proposal).await?;
+    let mut plan = f.seeded_plan("membership").await?;
     let mut sibling = plan.items[0].clone();
     sibling.item_id = "sibling".into();
     for mut assignment in plan.assignments.clone() {
@@ -1776,11 +1684,7 @@ async fn restore_legacy_memberships(pool: &PgPool) -> Result<()> {
 #[tokio::test]
 async fn normalized_list_damaged_publication_retains_original_and_restart_reaches_later_row(
 ) -> Result<()> {
-    let dir = tempfile::tempdir()?;
-    let url = format!(
-        "{}",
-        dir.path().join("list.sqlite").display()
-    );
+    let (_dir, url) = temp_url("list.sqlite")?;
     let f = Fixture::seed(&url).await?;
     two_members_with_open_decisions(&f).await?;
     restore_legacy_memberships(&f.pool).await?;
