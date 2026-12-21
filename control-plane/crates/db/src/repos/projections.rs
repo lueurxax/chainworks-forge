@@ -254,18 +254,10 @@ pub struct StageSummaryRow {
     pub projection_lag: bool,
 }
 
-/// List all runs (active and terminal) via the projection layer.
-///
-/// Primary table is `runs`; `run_summaries` is LEFT-JOINed so that runs whose
-/// projection hasn't been rebuilt yet are still returned (with zero counts).
-/// Status is sourced from canonical `runs`; summary lag is exposed separately.
-/// Used by `runs.list` MCP tool — returns all runs so operators have full history.
-pub async fn list_all_projection(pool: &PgPool) -> Result<Vec<RunProjectionRow>> {
-    if let Some(owner) = postgres::owner(pool).await? {
-        return postgres::read(&owner, postgres::Selection::All).await;
-    }
-    let rows = sqlx::query(
-        r#"WITH live_approvals AS (
+macro_rules! run_projection_sql {
+    ($where_clause:literal) => {
+        concat!(
+            r#"WITH live_approvals AS (
              SELECT a.run_id, COUNT(*) AS count
              FROM approvals a
              JOIN runs ar ON ar.id = a.run_id
@@ -303,7 +295,25 @@ pub async fn list_all_projection(pool: &PgPool) -> Result<Vec<RunProjectionRow>>
            FROM runs r
            LEFT JOIN run_summaries rs ON rs.run_id = r.id
            LEFT JOIN live_approvals la ON la.run_id = r.id
-           ORDER BY r.started_at DESC"#,
+           "#,
+            $where_clause,
+            "ORDER BY r.started_at DESC"
+        )
+    };
+}
+
+/// List all runs (active and terminal) via the projection layer.
+///
+/// Primary table is `runs`; `run_summaries` is LEFT-JOINed so that runs whose
+/// projection hasn't been rebuilt yet are still returned (with zero counts).
+/// Status is sourced from canonical `runs`; summary lag is exposed separately.
+/// Used by `runs.list` MCP tool — returns all runs so operators have full history.
+pub async fn list_all_projection(pool: &PgPool) -> Result<Vec<RunProjectionRow>> {
+    if let Some(owner) = postgres::owner(pool).await? {
+        return postgres::read(&owner, postgres::Selection::All).await;
+    }
+    let rows = sqlx::query(
+        run_projection_sql!(""),
     )
     .fetch_all(pool)
     .await?;
@@ -365,46 +375,7 @@ pub async fn list_active_with_wait(pool: &PgPool, wait_us: &mut u64) -> Result<V
         return postgres::read_timed(&owner, postgres::Selection::Active, wait_us).await;
     }
     let rows = sqlx::query(
-        r#"WITH live_approvals AS (
-             SELECT a.run_id, COUNT(*) AS count
-             FROM approvals a
-             JOIN runs ar ON ar.id = a.run_id
-             WHERE a.decision IN ('pending', 'requested')
-               AND ar.status NOT IN ('completed', 'failed', 'cancelled')
-             GROUP BY a.run_id
-           )
-           SELECT r.id, r.idea_id,
-                  COALESCE(rs.workflow_id, r.workflow_id) AS workflow_id,
-                  COALESCE(rs.workflow_title, r.workflow_title) AS workflow_title,
-                  COALESCE(rs.workspace_root, r.workspace_root) AS workspace_root,
-                  COALESCE(rs.artifact_root, r.artifact_root) AS artifact_root,
-                  r.started_at,
-                  COALESCE(rs.completed_at, r.completed_at) AS completed_at,
-                  COALESCE(rs.cancellation_requested_at, r.cancellation_requested_at) AS cancellation_requested_at,
-                  COALESCE(rs.cancellation_settled_at, r.cancellation_settled_at) AS cancellation_settled_at,
-                  rs.cancellation_settlement_summary,
-                  rs.implementation_completion_json,
-                  rs.closeout_readiness_summary_json,
-                  r.status,
-                  COALESCE(rs.total_stages, 0) AS total_stages,
-                  COALESCE(rs.completed_stages, 0) AS completed_stages,
-                  COALESCE(rs.failed_stages, 0) AS failed_stages,
-                  COALESCE(la.count, 0) AS pending_approvals,
-                  COALESCE(rs.chainworks_meta_root, r.chainworks_meta_root) AS chainworks_meta_root,
-                  CASE WHEN rs.run_id IS NULL THEN 0 ELSE 1 END AS projection_present,
-                  rs.updated_at AS projection_updated_at,
-                  CASE WHEN rs.run_id IS NULL
-                            OR EXISTS (SELECT 1 FROM projection_invalidation_log pi
-                                  WHERE pi.projection_name = 'run_summaries' AND pi.source_name = 'runs'
-                                    AND pi.primary_key = r.id AND pi.is_consumed = 0)
-                            OR rs.status != r.status
-                            OR COALESCE(rs.pending_approvals, 0) != COALESCE(la.count, 0)
-                       THEN 1 ELSE 0 END AS projection_lag
-           FROM runs r
-           LEFT JOIN run_summaries rs ON rs.run_id = r.id
-           LEFT JOIN live_approvals la ON la.run_id = r.id
-           WHERE r.status NOT IN ('completed', 'failed', 'cancelled')
-           ORDER BY r.started_at DESC"#,
+        run_projection_sql!("WHERE r.status NOT IN ('completed', 'failed', 'cancelled') "),
     )
     .fetch_all(pool)
     .await?;
@@ -421,46 +392,7 @@ pub async fn list_by_idea_projection(
         return postgres::read(&owner, postgres::Selection::Idea(idea_id)).await;
     }
     let rows = sqlx::query(
-        r#"WITH live_approvals AS (
-             SELECT a.run_id, COUNT(*) AS count
-             FROM approvals a
-             JOIN runs ar ON ar.id = a.run_id
-             WHERE a.decision IN ('pending', 'requested')
-               AND ar.status NOT IN ('completed', 'failed', 'cancelled')
-             GROUP BY a.run_id
-           )
-           SELECT r.id, r.idea_id,
-                  COALESCE(rs.workflow_id, r.workflow_id) AS workflow_id,
-                  COALESCE(rs.workflow_title, r.workflow_title) AS workflow_title,
-                  COALESCE(rs.workspace_root, r.workspace_root) AS workspace_root,
-                  COALESCE(rs.artifact_root, r.artifact_root) AS artifact_root,
-                  r.started_at,
-                  COALESCE(rs.completed_at, r.completed_at) AS completed_at,
-                  COALESCE(rs.cancellation_requested_at, r.cancellation_requested_at) AS cancellation_requested_at,
-                  COALESCE(rs.cancellation_settled_at, r.cancellation_settled_at) AS cancellation_settled_at,
-                  rs.cancellation_settlement_summary,
-                  rs.implementation_completion_json,
-                  rs.closeout_readiness_summary_json,
-                  r.status,
-                  COALESCE(rs.total_stages, 0) AS total_stages,
-                  COALESCE(rs.completed_stages, 0) AS completed_stages,
-                  COALESCE(rs.failed_stages, 0) AS failed_stages,
-                  COALESCE(la.count, 0) AS pending_approvals,
-                  COALESCE(rs.chainworks_meta_root, r.chainworks_meta_root) AS chainworks_meta_root,
-                  CASE WHEN rs.run_id IS NULL THEN 0 ELSE 1 END AS projection_present,
-                  rs.updated_at AS projection_updated_at,
-                  CASE WHEN rs.run_id IS NULL
-                            OR EXISTS (SELECT 1 FROM projection_invalidation_log pi
-                                  WHERE pi.projection_name = 'run_summaries' AND pi.source_name = 'runs'
-                                    AND pi.primary_key = r.id AND pi.is_consumed = 0)
-                            OR rs.status != r.status
-                            OR COALESCE(rs.pending_approvals, 0) != COALESCE(la.count, 0)
-                       THEN 1 ELSE 0 END AS projection_lag
-           FROM runs r
-           LEFT JOIN run_summaries rs ON rs.run_id = r.id
-           LEFT JOIN live_approvals la ON la.run_id = r.id
-           WHERE r.idea_id = $1
-           ORDER BY r.started_at DESC"#,
+        run_projection_sql!("WHERE r.idea_id = $1 "),
     )
     .bind(idea_id)
     .fetch_all(pool)

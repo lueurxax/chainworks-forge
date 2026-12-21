@@ -67,13 +67,15 @@ pub struct AuditEntry<'a> {
 /// Returns `(stored_payload, original_sha256_hex, diagnostic_truncated)`.
 /// - If `raw` fits within 16 KiB, returns `(raw.to_string(), sha256(raw), false)`.
 /// - Otherwise returns a compact JSON truncation envelope and `true`.
+// boundary-no-op: K7 dedup of sha256_hex and delimiter validation loops; no auth or policy change.
+fn sha256_hex(input: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(input.as_bytes());
+    bytes_to_hex(&hasher.finalize())
+}
+
 pub fn build_envelope(raw: &str) -> (String, String, bool) {
-    use sha2::{Digest, Sha256};
-    let original_sha256 = {
-        let mut h = Sha256::new();
-        h.update(raw.as_bytes());
-        format!("{:x}", h.finalize())
-    };
+    let original_sha256 = sha256_hex(raw);
     if raw.len() <= MAX_PAYLOAD_BYTES {
         (raw.to_string(), original_sha256, false)
     } else {
@@ -218,9 +220,7 @@ fn compute_row_hash(entry: &AuditEntry<'_>, payload_sha256: &str, prev_hash: &st
         entry.created_at_ms,
         prev_hash,
     );
-    let mut hasher = Sha256::new();
-    hasher.update(canonical.as_bytes());
-    bytes_to_hex(&hasher.finalize())
+    sha256_hex(&canonical)
 }
 
 /// Fetch the most recent row_hash from `audit_log` inside the given transaction.
@@ -265,61 +265,46 @@ fn validate_and_digest(entry: &AuditEntry<'_>) -> Result<String> {
     // SEC-P081-001: Validate every free-text field that participates in
     // compute_row_hash. Enum-constrained fields are also checked here so that
     // a future relaxation of DB constraints cannot silently reopen the gap.
-    assert_no_delimiter("id", entry.id)?;
-    assert_no_delimiter("request_id", entry.request_id)?;
-    assert_no_delimiter("event_type", entry.event_type)?;
-    assert_no_delimiter("transport", entry.transport)?;
-    assert_no_delimiter("action_attempted", entry.action_attempted)?;
-    assert_no_delimiter("decision", entry.decision)?;
-    assert_no_delimiter("boundary_policy_mode", entry.boundary_policy_mode)?;
-    assert_no_delimiter("fixture_version", entry.fixture_version)?;
-    assert_no_delimiter("payload", entry.payload)?;
-    if let Some(v) = entry.principal_id {
-        assert_no_delimiter("principal_id", v)?;
+    for (field, value) in [
+        ("id", entry.id),
+        ("request_id", entry.request_id),
+        ("event_type", entry.event_type),
+        ("transport", entry.transport),
+        ("action_attempted", entry.action_attempted),
+        ("decision", entry.decision),
+        ("boundary_policy_mode", entry.boundary_policy_mode),
+        ("fixture_version", entry.fixture_version),
+        ("payload", entry.payload),
+    ] {
+        assert_no_delimiter(field, value)?;
     }
-    if let Some(v) = entry.principal_class {
-        assert_no_delimiter("principal_class", v)?;
-    }
-    if let Some(v) = entry.caller_class {
-        assert_no_delimiter("caller_class", v)?;
-    }
-    if let Some(v) = entry.token_id {
-        assert_no_delimiter("token_id", v)?;
-    }
-    if let Some(v) = entry.denial_reason_code {
-        assert_no_delimiter("denial_reason_code", v)?;
-    }
-    if let Some(v) = entry.row_id {
-        assert_no_delimiter("row_id", v)?;
-    }
-    if let Some(v) = entry.env_gate_state {
-        assert_no_delimiter("env_gate_state", v)?;
-    }
-    if let Some(v) = entry.source_ip_hash_or_local_process_id {
-        assert_no_delimiter("source_ip_hash_or_local_process_id", v)?;
+    for (field, value) in [
+        ("principal_id", entry.principal_id),
+        ("principal_class", entry.principal_class),
+        ("caller_class", entry.caller_class),
+        ("token_id", entry.token_id),
+        ("denial_reason_code", entry.denial_reason_code),
+        ("row_id", entry.row_id),
+        ("env_gate_state", entry.env_gate_state),
+        (
+            "source_ip_hash_or_local_process_id",
+            entry.source_ip_hash_or_local_process_id,
+        ),
+    ] {
+        if let Some(v) = value {
+            assert_no_delimiter(field, v)?;
+        }
     }
 
     // SEC-P081-004/M003: Compute payload_sha256 exclusively from bytes — never trust a
     // caller-supplied digest. For truncated entries, hash the original pre-truncation
     // bytes when supplied; otherwise hash the stored truncation envelope.
-    let computed_payload_sha256: String = if entry.diagnostic_truncated {
-        match entry.original_payload_bytes {
-            Some(raw) => {
-                let mut h = Sha256::new();
-                h.update(raw.as_bytes());
-                format!("{:x}", h.finalize())
-            }
-            None => {
-                let mut h = Sha256::new();
-                h.update(entry.payload.as_bytes());
-                format!("{:x}", h.finalize())
-            }
-        }
+    let digest_source = if entry.diagnostic_truncated {
+        entry.original_payload_bytes.unwrap_or(entry.payload)
     } else {
-        let mut h = Sha256::new();
-        h.update(entry.payload.as_bytes());
-        format!("{:x}", h.finalize())
+        entry.payload
     };
+    let computed_payload_sha256 = sha256_hex(digest_source);
 
     Ok(computed_payload_sha256)
 }
@@ -584,9 +569,7 @@ fn compute_row_hash_for_verification(row: &VerifiableAuditRow) -> String {
         // bytes in append_tx and is part of the tamper-evidenced canonical string itself.
         row.payload_sha256.clone()
     } else {
-        let mut h = Sha256::new();
-        h.update(row.payload.as_bytes());
-        format!("{:x}", h.finalize())
+        sha256_hex(&row.payload)
     };
     let prev_hash_str = row.prev_hash.as_deref().unwrap_or("");
     // checkpoint_id is excluded for the same reason as in compute_row_hash:
@@ -617,9 +600,7 @@ fn compute_row_hash_for_verification(row: &VerifiableAuditRow) -> String {
         row.created_at_ms,
         prev_hash_str,
     );
-    let mut hasher = Sha256::new();
-    hasher.update(canonical.as_bytes());
-    bytes_to_hex(&hasher.finalize())
+    sha256_hex(&canonical)
 }
 
 /// Write a checkpoint covering any unchecked audit_log rows, even if fewer
