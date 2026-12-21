@@ -6973,10 +6973,7 @@ impl CommandHandler {
                 c.run_id,
                 run.status
             );
-            command_journal::fail_entry_tx(&mut tx, &journal.id, Utc::now(), &error.to_string())
-                .await?;
-            tx.commit().await?;
-            db::pool::log_write_transaction("command.ConsumeProviderQuotaHold", tx_started);
+            fail_journal_and_commit_tx(tx, &journal.id, &error.to_string(), "command.ConsumeProviderQuotaHold", tx_started).await?;
             return Err(error);
         }
 
@@ -6999,10 +6996,7 @@ impl CommandHandler {
                 c.stage_id,
                 latest_stage.status
             );
-            command_journal::fail_entry_tx(&mut tx, &journal.id, Utc::now(), &error.to_string())
-                .await?;
-            tx.commit().await?;
-            db::pool::log_write_transaction("command.ConsumeProviderQuotaHold", tx_started);
+            fail_journal_and_commit_tx(tx, &journal.id, &error.to_string(), "command.ConsumeProviderQuotaHold", tx_started).await?;
             return Err(error);
         }
 
@@ -7037,10 +7031,7 @@ impl CommandHandler {
                 c.run_id,
                 c.stage_id
             );
-            command_journal::fail_entry_tx(&mut tx, &journal.id, Utc::now(), &error.to_string())
-                .await?;
-            tx.commit().await?;
-            db::pool::log_write_transaction("command.ConsumeProviderQuotaHold", tx_started);
+            fail_journal_and_commit_tx(tx, &journal.id, &error.to_string(), "command.ConsumeProviderQuotaHold", tx_started).await?;
             return Err(error);
         }
 
@@ -7071,10 +7062,7 @@ impl CommandHandler {
                 c.run_id,
                 c.stage_id
             );
-            command_journal::fail_entry_tx(&mut tx, &journal.id, Utc::now(), &error.to_string())
-                .await?;
-            tx.commit().await?;
-            db::pool::log_write_transaction("command.ConsumeProviderQuotaHold", tx_started);
+            fail_journal_and_commit_tx(tx, &journal.id, &error.to_string(), "command.ConsumeProviderQuotaHold", tx_started).await?;
             return Err(error);
         }
 
@@ -8410,19 +8398,10 @@ impl CommandHandler {
 
         match insert_result {
             Err(e) => {
-                command_idempotency::fail_lease_tx(
-                    &mut tx,
-                    principal_id,
-                    &c.request_id,
-                    p083_active_gen,
-                    "provider_cancellation_intents_insert_failed",
-                )
-                .await
-                .ok();
-                command_journal::fail_entry_tx(&mut tx, &journal.id, Utc::now(), &e.to_string())
-                    .await?;
-                tx.commit().await?;
-                db::pool::log_write_transaction("command.ShutdownProviderSession", tx_started);
+                fail_lease_journal_and_commit_tx(
+                    tx, principal_id, &c.request_id, p083_active_gen, "provider_cancellation_intents_insert_failed",
+                    &journal.id, &e.to_string(), "command.ShutdownProviderSession", tx_started,
+                ).await?;
                 return Err(e.into());
             }
             Ok(None) => {
@@ -8435,16 +8414,10 @@ impl CommandHandler {
                     c.provider_session_id,
                     cancellation_epoch
                 );
-                command_idempotency::fail_lease_tx(
-                    &mut tx,
-                    principal_id,
-                    &c.request_id,
-                    p083_active_gen,
-                    "cancellation_epoch_collision",
-                )
-                .await
-                .ok();
-                fail_journal_and_commit_tx(tx, &journal.id, &col_err.to_string(), "command.ShutdownProviderSession", tx_started).await?;
+                fail_lease_journal_and_commit_tx(
+                    tx, principal_id, &c.request_id, p083_active_gen, "cancellation_epoch_collision",
+                    &journal.id, &col_err.to_string(), "command.ShutdownProviderSession", tx_started,
+                ).await?;
                 return Err(col_err);
             }
             Ok(_) => {}
@@ -8497,19 +8470,10 @@ INSERT INTO shutdown_signal_side_effects (signal_effect_id,provider_session_id,s
             .execute(&mut **tx)
             .await
             {
-                command_idempotency::fail_lease_tx(
-                    &mut tx,
-                    principal_id,
-                    &c.request_id,
-                    p083_active_gen,
-                    "shutdown_signal_planned_graceful_insert_failed",
-                )
-                .await
-                .ok();
-                command_journal::fail_entry_tx(&mut tx, &journal.id, Utc::now(), &e.to_string())
-                    .await?;
-                tx.commit().await?;
-                db::pool::log_write_transaction("command.ShutdownProviderSession", tx_started);
+                fail_lease_journal_and_commit_tx(
+                    tx, principal_id, &c.request_id, p083_active_gen, "shutdown_signal_planned_graceful_insert_failed",
+                    &journal.id, &e.to_string(), "command.ShutdownProviderSession", tx_started,
+                ).await?;
                 return Err(e.into());
             }
             if let Err(e) = sqlx::query(
@@ -8529,19 +8493,10 @@ INSERT INTO shutdown_signal_side_effects (signal_effect_id,provider_session_id,s
             .execute(&mut **tx)
             .await
             {
-                command_idempotency::fail_lease_tx(
-                    &mut tx,
-                    principal_id,
-                    &c.request_id,
-                    p083_active_gen,
-                    "shutdown_signal_planned_kill_insert_failed",
-                )
-                .await
-                .ok();
-                command_journal::fail_entry_tx(&mut tx, &journal.id, Utc::now(), &e.to_string())
-                    .await?;
-                tx.commit().await?;
-                db::pool::log_write_transaction("command.ShutdownProviderSession", tx_started);
+                fail_lease_journal_and_commit_tx(
+                    tx, principal_id, &c.request_id, p083_active_gen, "shutdown_signal_planned_kill_insert_failed",
+                    &journal.id, &e.to_string(), "command.ShutdownProviderSession", tx_started,
+                ).await?;
                 return Err(e.into());
             }
             tracing::debug!(
@@ -8569,19 +8524,10 @@ INSERT INTO shutdown_signal_side_effects (signal_effect_id,provider_session_id,s
             .execute(&mut **tx)
             .await
             {
-                command_idempotency::fail_lease_tx(
-                    &mut tx,
-                    principal_id,
-                    &c.request_id,
-                    p083_active_gen,
-                    "held_intent_update_failed",
-                )
-                .await
-                .ok();
-                command_journal::fail_entry_tx(&mut tx, &journal.id, Utc::now(), &e.to_string())
-                    .await?;
-                tx.commit().await?;
-                db::pool::log_write_transaction("command.ShutdownProviderSession", tx_started);
+                fail_lease_journal_and_commit_tx(
+                    tx, principal_id, &c.request_id, p083_active_gen, "held_intent_update_failed",
+                    &journal.id, &e.to_string(), "command.ShutdownProviderSession", tx_started,
+                ).await?;
                 return Err(e.into());
             }
             if let Err(e) = sqlx::query(
@@ -8592,19 +8538,10 @@ INSERT INTO shutdown_signal_side_effects (signal_effect_id,provider_session_id,s
             .execute(&mut **tx)
             .await
             {
-                command_idempotency::fail_lease_tx(
-                    &mut tx,
-                    principal_id,
-                    &c.request_id,
-                    p083_active_gen,
-                    "process_fate_update_failed",
-                )
-                .await
-                .ok();
-                command_journal::fail_entry_tx(&mut tx, &journal.id, Utc::now(), &e.to_string())
-                    .await?;
-                tx.commit().await?;
-                db::pool::log_write_transaction("command.ShutdownProviderSession", tx_started);
+                fail_lease_journal_and_commit_tx(
+                    tx, principal_id, &c.request_id, p083_active_gen, "process_fate_update_failed",
+                    &journal.id, &e.to_string(), "command.ShutdownProviderSession", tx_started,
+                ).await?;
                 return Err(e.into());
             }
             let held_outcome = serde_json::json!({
@@ -8625,16 +8562,10 @@ INSERT INTO shutdown_signal_side_effects (signal_effect_id,provider_session_id,s
             .await
             {
                 Err(e) => {
-                    command_idempotency::fail_lease_tx(
-                        &mut tx,
-                        principal_id,
-                        &c.request_id,
-                        p083_active_gen,
-                        "commit_tx_failed",
-                    )
-                    .await
-                    .ok();
-                    fail_journal_and_commit_tx(tx, &journal.id, &e.to_string(), "command.ShutdownProviderSession", tx_started).await?;
+                    fail_lease_journal_and_commit_tx(
+                        tx, principal_id, &c.request_id, p083_active_gen, "commit_tx_failed",
+                        &journal.id, &e.to_string(), "command.ShutdownProviderSession", tx_started,
+                    ).await?;
                     return Err(e);
                 }
                 Ok(false) => {
@@ -8684,19 +8615,10 @@ INSERT INTO shutdown_signal_side_effects (signal_effect_id,provider_session_id,s
         .await;
         match commit_result {
             Err(e) => {
-                command_idempotency::fail_lease_tx(
-                    &mut tx,
-                    principal_id,
-                    &c.request_id,
-                    p083_active_gen,
-                    "commit_tx_failed",
-                )
-                .await
-                .ok();
-                command_journal::fail_entry_tx(&mut tx, &journal.id, Utc::now(), &e.to_string())
-                    .await?;
-                tx.commit().await?;
-                db::pool::log_write_transaction("command.ShutdownProviderSession", tx_started);
+                fail_lease_journal_and_commit_tx(
+                    tx, principal_id, &c.request_id, p083_active_gen, "commit_tx_failed",
+                    &journal.id, &e.to_string(), "command.ShutdownProviderSession", tx_started,
+                ).await?;
                 return Err(e);
             }
             Ok(false) => {
@@ -8928,19 +8850,10 @@ SELECT * FROM changed UNION ALL SELECT * FROM added"#,
         .await;
 
         if let Err(e) = upsert_result {
-            command_idempotency::fail_lease_tx(
-                &mut tx,
-                principal_id,
-                &c.request_id,
-                p083_active_gen,
-                "enforcement_mode_upsert_failed",
-            )
-            .await
-            .ok();
-            command_journal::fail_entry_tx(&mut tx, &journal.id, Utc::now(), &e.to_string())
-                .await?;
-            tx.commit().await?;
-            db::pool::log_write_transaction("command.P083RollbackExecution", tx_started);
+            fail_lease_journal_and_commit_tx(
+                tx, principal_id, &c.request_id, p083_active_gen, "enforcement_mode_upsert_failed",
+                &journal.id, &e.to_string(), "command.P083RollbackExecution", tx_started,
+            ).await?;
             return Err(e.into());
         }
 
@@ -8962,19 +8875,10 @@ SELECT * FROM changed UNION ALL SELECT * FROM added"#,
         .await;
 
         if let Err(e) = insert_result {
-            command_idempotency::fail_lease_tx(
-                &mut tx,
-                principal_id,
-                &c.request_id,
-                p083_active_gen,
-                "rollback_audit_insert_failed",
-            )
-            .await
-            .ok();
-            command_journal::fail_entry_tx(&mut tx, &journal.id, Utc::now(), &e.to_string())
-                .await?;
-            tx.commit().await?;
-            db::pool::log_write_transaction("command.P083RollbackExecution", tx_started);
+            fail_lease_journal_and_commit_tx(
+                tx, principal_id, &c.request_id, p083_active_gen, "rollback_audit_insert_failed",
+                &journal.id, &e.to_string(), "command.P083RollbackExecution", tx_started,
+            ).await?;
             return Err(e.into());
         }
 
@@ -8995,19 +8899,10 @@ SELECT * FROM changed UNION ALL SELECT * FROM added"#,
         .await;
         match commit_result {
             Err(e) => {
-                command_idempotency::fail_lease_tx(
-                    &mut tx,
-                    principal_id,
-                    &c.request_id,
-                    p083_active_gen,
-                    "commit_tx_failed",
-                )
-                .await
-                .ok();
-                command_journal::fail_entry_tx(&mut tx, &journal.id, Utc::now(), &e.to_string())
-                    .await?;
-                tx.commit().await?;
-                db::pool::log_write_transaction("command.P083RollbackExecution", tx_started);
+                fail_lease_journal_and_commit_tx(
+                    tx, principal_id, &c.request_id, p083_active_gen, "commit_tx_failed",
+                    &journal.id, &e.to_string(), "command.P083RollbackExecution", tx_started,
+                ).await?;
                 return Err(e);
             }
             Ok(false) => {
@@ -9190,16 +9085,10 @@ SELECT * FROM changed UNION ALL SELECT * FROM added"#,
         if current_mode == "disabled" && c.target_mode == "enforce" {
             let transition_label = "disabled_to_enforce_denied";
             db::metrics::record_p083_enforcement_mode_transition(transition_label, &current_mode);
-            command_idempotency::fail_lease_tx(
-                &mut tx,
-                principal_id,
-                &c.request_id,
-                p083_active_gen,
-                "disabled_to_enforce_denied",
-            )
-            .await
-            .ok();
-            fail_journal_and_commit_tx(tx, &journal.id, "ENFORCEMENT_TRANSITION_DENIED: disabled to enforce is not valid; transition through permissive first", "command.P083SetEnforcementMode", tx_started).await?;
+            fail_lease_journal_and_commit_tx(
+                tx, principal_id, &c.request_id, p083_active_gen, "disabled_to_enforce_denied",
+                &journal.id, "ENFORCEMENT_TRANSITION_DENIED: disabled to enforce is not valid; transition through permissive first", "command.P083SetEnforcementMode", tx_started,
+            ).await?;
             anyhow::bail!(
                 "ENFORCEMENT_TRANSITION_DENIED: cannot transition directly from disabled to enforce; use permissive first"
             );
@@ -9222,19 +9111,10 @@ SELECT * FROM changed UNION ALL SELECT * FROM added"#,
         .await;
 
         if let Err(e) = insert_result {
-            command_idempotency::fail_lease_tx(
-                &mut tx,
-                principal_id,
-                &c.request_id,
-                p083_active_gen,
-                "transition_journal_insert_failed",
-            )
-            .await
-            .ok();
-            command_journal::fail_entry_tx(&mut tx, &journal.id, Utc::now(), &e.to_string())
-                .await?;
-            tx.commit().await?;
-            db::pool::log_write_transaction("command.P083SetEnforcementMode", tx_started);
+            fail_lease_journal_and_commit_tx(
+                tx, principal_id, &c.request_id, p083_active_gen, "transition_journal_insert_failed",
+                &journal.id, &e.to_string(), "command.P083SetEnforcementMode", tx_started,
+            ).await?;
             return Err(e.into());
         }
 
@@ -9288,19 +9168,10 @@ SELECT * FROM changed UNION ALL SELECT * FROM added"#,
         .await;
         match commit_result {
             Err(e) => {
-                command_idempotency::fail_lease_tx(
-                    &mut tx,
-                    principal_id,
-                    &c.request_id,
-                    p083_active_gen,
-                    "commit_tx_failed",
-                )
-                .await
-                .ok();
-                command_journal::fail_entry_tx(&mut tx, &journal.id, Utc::now(), &e.to_string())
-                    .await?;
-                tx.commit().await?;
-                db::pool::log_write_transaction("command.P083SetEnforcementMode", tx_started);
+                fail_lease_journal_and_commit_tx(
+                    tx, principal_id, &c.request_id, p083_active_gen, "commit_tx_failed",
+                    &journal.id, &e.to_string(), "command.P083SetEnforcementMode", tx_started,
+                ).await?;
                 return Err(e);
             }
             Ok(false) => {
@@ -9447,16 +9318,10 @@ SELECT * FROM changed UNION ALL SELECT * FROM added"#,
             Some(r) => r,
             None => {
                 let error = anyhow!("RUN_NOT_FOUND: run {} does not exist", c.run_id);
-                command_idempotency::fail_lease_tx(
-                    &mut tx,
-                    principal_id,
-                    &c.request_id,
-                    active_gen,
-                    "run_not_found",
-                )
-                .await
-                .ok();
-                fail_journal_and_commit_tx(tx, &journal.id, &error.to_string(), "command.RetryRun", tx_started).await?;
+                fail_lease_journal_and_commit_tx(
+                    tx, principal_id, &c.request_id, active_gen, "run_not_found",
+                    &journal.id, &error.to_string(), "command.RetryRun", tx_started,
+                ).await?;
                 return Err(error);
             }
         };
@@ -9467,19 +9332,10 @@ SELECT * FROM changed UNION ALL SELECT * FROM added"#,
                 c.run_id,
                 run.status
             );
-            command_idempotency::fail_lease_tx(
-                &mut tx,
-                principal_id,
-                &c.request_id,
-                active_gen,
-                "run_terminal",
-            )
-            .await
-            .ok();
-            command_journal::fail_entry_tx(&mut tx, &journal.id, Utc::now(), &error.to_string())
-                .await?;
-            tx.commit().await?;
-            db::pool::log_write_transaction("command.RetryRun", tx_started);
+            fail_lease_journal_and_commit_tx(
+                tx, principal_id, &c.request_id, active_gen, "run_terminal",
+                &journal.id, &error.to_string(), "command.RetryRun", tx_started,
+            ).await?;
             return Err(error);
         }
 
@@ -9533,19 +9389,10 @@ SELECT * FROM changed UNION ALL SELECT * FROM added"#,
         .await;
         match commit_result {
             Err(e) => {
-                command_idempotency::fail_lease_tx(
-                    &mut tx,
-                    principal_id,
-                    &c.request_id,
-                    active_gen,
-                    "commit_tx_failed",
-                )
-                .await
-                .ok();
-                command_journal::fail_entry_tx(&mut tx, &journal.id, Utc::now(), &e.to_string())
-                    .await?;
-                tx.commit().await?;
-                db::pool::log_write_transaction("command.RetryRun", tx_started);
+                fail_lease_journal_and_commit_tx(
+                    tx, principal_id, &c.request_id, active_gen, "commit_tx_failed",
+                    &journal.id, &e.to_string(), "command.RetryRun", tx_started,
+                ).await?;
                 return Err(e);
             }
             Ok(false) => {
@@ -9728,16 +9575,10 @@ SELECT * FROM changed UNION ALL SELECT * FROM added"#,
                     "EFFECT_NOT_FOUND: side effect {} does not exist",
                     c.effect_id
                 );
-                command_idempotency::fail_lease_tx(
-                    &mut tx,
-                    principal_id,
-                    &c.request_id,
-                    active_gen,
-                    "effect_not_found",
-                )
-                .await
-                .ok();
-                fail_journal_and_commit_tx(tx, &journal.id, &error.to_string(), "command.ForceReconcileSideEffect", tx_started).await?;
+                fail_lease_journal_and_commit_tx(
+                    tx, principal_id, &c.request_id, active_gen, "effect_not_found",
+                    &journal.id, &error.to_string(), "command.ForceReconcileSideEffect", tx_started,
+                ).await?;
                 return Err(error);
             }
         };
@@ -9775,19 +9616,10 @@ SELECT * FROM changed UNION ALL SELECT * FROM added"#,
                 c.effect_id,
                 effect.status
             );
-            command_idempotency::fail_lease_tx(
-                &mut tx,
-                principal_id,
-                &c.request_id,
-                active_gen,
-                "effect_terminal",
-            )
-            .await
-            .ok();
-            command_journal::fail_entry_tx(&mut tx, &journal.id, Utc::now(), &error.to_string())
-                .await?;
-            tx.commit().await?;
-            db::pool::log_write_transaction("command.ForceReconcileSideEffect", tx_started);
+            fail_lease_journal_and_commit_tx(
+                tx, principal_id, &c.request_id, active_gen, "effect_terminal",
+                &journal.id, &error.to_string(), "command.ForceReconcileSideEffect", tx_started,
+            ).await?;
             return Err(error);
         }
 
@@ -9817,16 +9649,10 @@ SELECT * FROM changed UNION ALL SELECT * FROM added"#,
                     "DISPOSITION_PAYLOAD_MISMATCH: request_id {} already used for effect {} with different decision_json",
                     c.request_id, c.effect_id
                 );
-                command_idempotency::fail_lease_tx(
-                    &mut tx,
-                    principal_id,
-                    &c.request_id,
-                    active_gen,
-                    "disposition_payload_mismatch",
-                )
-                .await
-                .ok();
-                fail_journal_and_commit_tx(tx, &journal.id, &error.to_string(), "command.ForceReconcileSideEffect", tx_started).await?;
+                fail_lease_journal_and_commit_tx(
+                    tx, principal_id, &c.request_id, active_gen, "disposition_payload_mismatch",
+                    &journal.id, &error.to_string(), "command.ForceReconcileSideEffect", tx_started,
+                ).await?;
                 return Err(error);
             }
             db::repos::side_effects::DispositionOutcome::NotApplicable => {
@@ -9834,16 +9660,10 @@ SELECT * FROM changed UNION ALL SELECT * FROM added"#,
                     "EFFECT_NOT_RECONCILABLE: side effect {} is not in a reconcilable state",
                     c.effect_id
                 );
-                command_idempotency::fail_lease_tx(
-                    &mut tx,
-                    principal_id,
-                    &c.request_id,
-                    active_gen,
-                    "effect_not_reconcilable",
-                )
-                .await
-                .ok();
-                fail_journal_and_commit_tx(tx, &journal.id, &error.to_string(), "command.ForceReconcileSideEffect", tx_started).await?;
+                fail_lease_journal_and_commit_tx(
+                    tx, principal_id, &c.request_id, active_gen, "effect_not_reconcilable",
+                    &journal.id, &error.to_string(), "command.ForceReconcileSideEffect", tx_started,
+                ).await?;
                 return Err(error);
             }
         }
@@ -9864,19 +9684,10 @@ SELECT * FROM changed UNION ALL SELECT * FROM added"#,
         .await;
         match commit_result {
             Err(e) => {
-                command_idempotency::fail_lease_tx(
-                    &mut tx,
-                    principal_id,
-                    &c.request_id,
-                    active_gen,
-                    "commit_tx_failed",
-                )
-                .await
-                .ok();
-                command_journal::fail_entry_tx(&mut tx, &journal.id, Utc::now(), &e.to_string())
-                    .await?;
-                tx.commit().await?;
-                db::pool::log_write_transaction("command.ForceReconcileSideEffect", tx_started);
+                fail_lease_journal_and_commit_tx(
+                    tx, principal_id, &c.request_id, active_gen, "commit_tx_failed",
+                    &journal.id, &e.to_string(), "command.ForceReconcileSideEffect", tx_started,
+                ).await?;
                 return Err(e);
             }
             Ok(false) => {
@@ -10066,19 +9877,10 @@ SELECT * FROM changed UNION ALL SELECT * FROM added"#,
                 c.provider_session_id,
                 c.cancellation_epoch
             );
-            command_idempotency::fail_lease_tx(
-                &mut tx,
-                principal_id,
-                &c.request_id,
-                active_gen,
-                "held_intent_not_found",
-            )
-            .await
-            .ok();
-            command_journal::fail_entry_tx(&mut tx, &journal.id, Utc::now(), &error.to_string())
-                .await?;
-            tx.commit().await?;
-            db::pool::log_write_transaction("command.MarkProviderSessionProcessAbsent", tx_started);
+            fail_lease_journal_and_commit_tx(
+                tx, principal_id, &c.request_id, active_gen, "held_intent_not_found",
+                &journal.id, &error.to_string(), "command.MarkProviderSessionProcessAbsent", tx_started,
+            ).await?;
             return Err(error);
         }
 
@@ -10638,6 +10440,24 @@ async fn fail_journal_and_operator_tx(
     tx.commit().await?;
     db::pool::log_write_transaction(tx_label, tx_started);
     Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn fail_lease_journal_and_commit_tx(
+    mut tx: db::writer::QueuedTransaction,
+    principal_id: &str,
+    request_id: &str,
+    active_gen: i64,
+    failure_code: &str,
+    journal_id: &str,
+    error: &str,
+    tx_label: &str,
+    tx_started: Instant,
+) -> Result<()> {
+    command_idempotency::fail_lease_tx(&mut tx, principal_id, request_id, active_gen, failure_code)
+        .await
+        .ok();
+    fail_journal_and_commit_tx(tx, journal_id, error, tx_label, tx_started).await
 }
 
 async fn fail_journal_and_commit_tx(
