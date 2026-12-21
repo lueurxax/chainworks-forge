@@ -4194,18 +4194,7 @@ impl CommandHandler {
                                 existing.failure_code.as_deref().unwrap_or("unknown")
                             );
                         } else if existing.lease_state == "pending" {
-                            let expires_at_dt =
-                                chrono::DateTime::parse_from_rfc3339(&existing.expires_at)
-                                    .map(|e| e.with_timezone(&Utc))
-                                    .unwrap_or_else(|_| now);
-                            if expires_at_dt > now {
-                                let retry_after = (expires_at_dt - now).num_seconds().max(1);
-                                anyhow::bail!(
-                                    "IDEMPOTENCY_IN_FLIGHT: retry already in progress for request_id {}, retry_after_seconds={}",
-                                    retry_req_id_str, retry_after
-                                );
-                            }
-                            // Expired pending — fall through to acquire.
+                            ensure_pending_lease_expired(&existing.expires_at, now, "retry", &retry_req_id_str)?;
                         }
                     }
                     if let Some(canonical) = leases.committed {
@@ -4320,18 +4309,7 @@ impl CommandHandler {
                                 failure_code
                             );
                         } else if existing.lease_state == "pending" {
-                            let expires_at_dt =
-                                chrono::DateTime::parse_from_rfc3339(&existing.expires_at)
-                                    .map(|e| e.with_timezone(&Utc))
-                                    .unwrap_or_else(|_| now);
-                            if expires_at_dt > now {
-                                let retry_after = (expires_at_dt - now).num_seconds().max(1);
-                                anyhow::bail!(
-                                    "IDEMPOTENCY_IN_FLIGHT: retry already in progress for request_id {}, retry_after_seconds={}",
-                                    req_id, retry_after
-                                );
-                            }
-                            // Expired pending — will be reacquired via reacquire_expired_tx in transaction.
+                            ensure_pending_lease_expired(&existing.expires_at, now, "retry", &req_id)?;
                         }
                     }
                     // Same-intent alias: check if a different request_id already committed this retry.
@@ -5584,21 +5562,7 @@ impl CommandHandler {
                                 failure_code
                             );
                         } else if existing.lease_state == "pending" {
-                            // Per recovery_rules.pending_not_expired: if the pending lease has not
-                            // expired, return in-flight with retry_after_seconds. If expired, fall
-                            // through so the transaction can reacquire it.
-                            let expires_at_dt =
-                                chrono::DateTime::parse_from_rfc3339(&existing.expires_at)
-                                    .map(|e| e.with_timezone(&Utc))
-                                    .unwrap_or_else(|_| now);
-                            if expires_at_dt > now {
-                                let retry_after = (expires_at_dt - now).num_seconds().max(1);
-                                anyhow::bail!(
-                                    "IDEMPOTENCY_IN_FLIGHT: cancel already in progress for request_id {}, retry_after_seconds={}",
-                                    req_id, retry_after
-                                );
-                            }
-                            // Expired pending — fall through; reacquire_expired_tx handles it in the transaction.
+                            ensure_pending_lease_expired(&existing.expires_at, now, "cancel", &req_id)?;
                         }
                     }
                     // Same-intent alias: check if a different request_id already committed this cancel.
@@ -6304,18 +6268,7 @@ impl CommandHandler {
                                 failure_code
                             );
                         } else if existing.lease_state == "pending" {
-                            let expires_at_dt =
-                                chrono::DateTime::parse_from_rfc3339(&existing.expires_at)
-                                    .map(|e| e.with_timezone(&Utc))
-                                    .unwrap_or_else(|_| now);
-                            if expires_at_dt > now {
-                                let retry_after = (expires_at_dt - now).num_seconds().max(1);
-                                anyhow::bail!(
-                                    "IDEMPOTENCY_IN_FLIGHT: approval resolution already in progress for request_id {}, retry_after_seconds={}",
-                                    req_id, retry_after
-                                );
-                            }
-                            // Expired pending — fall through; reacquire_expired_tx handles it.
+                            ensure_pending_lease_expired(&existing.expires_at, now, "approval resolution", &req_id)?;
                         }
                     }
                     // Same-intent alias: check if a different request_id already committed this resolution.
@@ -8452,42 +8405,9 @@ impl CommandHandler {
                     request_id = %c.request_id,
                     "P083 ShutdownProviderSession: replaying committed lease"
                 );
-                let outcome = existing.outcome_json.as_deref().ok_or_else(|| {
-                    tracing::error!(
-                        request_id = %c.request_id,
-                        "IDEMPOTENCY_REPLAY_CORRUPT: committed provider_session.shutdown lease missing outcome_json"
-                    );
-                    anyhow::anyhow!(
-                        "IDEMPOTENCY_REPLAY_CORRUPT: committed lease for request_id {} missing outcome_json",
-                        c.request_id
-                    )
-                })?;
-                let v: serde_json::Value = serde_json::from_str(outcome).map_err(|e| {
-                    tracing::error!(
-                        request_id = %c.request_id,
-                        error = %e,
-                        "IDEMPOTENCY_REPLAY_CORRUPT: committed provider_session.shutdown outcome_json unparsable"
-                    );
-                    anyhow::anyhow!(
-                        "IDEMPOTENCY_REPLAY_CORRUPT: outcome_json for request_id {} is not valid JSON",
-                        c.request_id
-                    )
-                })?;
-                let cancellation_epoch = v
-                    .get("cancellation_epoch")
-                    .and_then(|e| e.as_i64())
-                    .ok_or_else(|| anyhow::anyhow!(
-                        "IDEMPOTENCY_REPLAY_CORRUPT: outcome_json for request_id {} missing cancellation_epoch",
-                        c.request_id
-                    ))?;
-                let replayed_journal_id = v
-                    .get("journal_id")
-                    .and_then(|j| j.as_str())
-                    .ok_or_else(|| anyhow::anyhow!(
-                        "IDEMPOTENCY_REPLAY_CORRUPT: outcome_json for request_id {} missing journal_id",
-                        c.request_id
-                    ))?
-                    .to_string();
+                let v = parse_idempotency_outcome_json(existing.outcome_json.as_deref(), "provider_session.shutdown", "request_id", &c.request_id, false, false)?;
+                let cancellation_epoch = idempotency_outcome_i64(&v, "cancellation_epoch", "request_id", &c.request_id, false)?;
+                let replayed_journal_id = idempotency_outcome_str(&v, "journal_id", "request_id", &c.request_id, false)?;
                 // SEC-HIGH-003: preserve held identity state on replay.
                 let held = v.get("held").and_then(|h| h.as_bool()).unwrap_or(false);
                 if held {
@@ -8512,17 +8432,7 @@ impl CommandHandler {
                     dispatched_count: 0, // Replay: original dispatch already occurred
                 });
             } else if existing.lease_state == "pending" {
-                let expires_at_dt = chrono::DateTime::parse_from_rfc3339(&existing.expires_at)
-                    .map(|e| e.with_timezone(&Utc))
-                    .unwrap_or_else(|_| Utc::now());
-                if expires_at_dt > Utc::now() {
-                    let retry_after = (expires_at_dt - Utc::now()).num_seconds().max(1);
-                    anyhow::bail!(
-                        "IDEMPOTENCY_IN_FLIGHT: shutdown already in progress for request_id {}, retry_after_seconds={}",
-                        c.request_id, retry_after
-                    );
-                }
-                // Expired pending — fall through; reacquire_expired_tx handles it in the transaction.
+                ensure_pending_lease_expired(&existing.expires_at, Utc::now(), "shutdown", &c.request_id)?;
             }
         }
 
@@ -8546,45 +8456,9 @@ impl CommandHandler {
                     &canonical.request_id,
                 )
                 .await?;
-                let outcome = canonical.outcome_json.as_deref().ok_or_else(|| {
-                    tracing::error!(
-                        request_id = %c.request_id,
-                        canonical_request_id = %canonical.request_id,
-                        "IDEMPOTENCY_REPLAY_CORRUPT: canonical provider_session.shutdown lease missing outcome_json"
-                    );
-                    anyhow::anyhow!(
-                        "IDEMPOTENCY_REPLAY_CORRUPT: canonical lease for intent_hash {} missing outcome_json",
-                        intent_hash
-                    )
-                })?;
-                let outcome_v: serde_json::Value =
-                    serde_json::from_str(outcome).map_err(|e| {
-                        tracing::error!(
-                            request_id = %c.request_id,
-                            canonical_request_id = %canonical.request_id,
-                            error = %e,
-                            "IDEMPOTENCY_REPLAY_CORRUPT: canonical provider_session.shutdown outcome_json unparsable"
-                        );
-                        anyhow::anyhow!(
-                            "IDEMPOTENCY_REPLAY_CORRUPT: canonical outcome_json for intent_hash {} is not valid JSON",
-                            intent_hash
-                        )
-                    })?;
-                let cancellation_epoch = outcome_v
-                    .get("cancellation_epoch")
-                    .and_then(|e| e.as_i64())
-                    .ok_or_else(|| anyhow::anyhow!(
-                        "IDEMPOTENCY_REPLAY_CORRUPT: canonical outcome_json for intent_hash {} missing cancellation_epoch",
-                        intent_hash
-                    ))?;
-                let replayed_journal_id = outcome_v
-                    .get("journal_id")
-                    .and_then(|j| j.as_str())
-                    .ok_or_else(|| anyhow::anyhow!(
-                        "IDEMPOTENCY_REPLAY_CORRUPT: canonical outcome_json for intent_hash {} missing journal_id",
-                        intent_hash
-                    ))?
-                    .to_string();
+                let outcome_v = parse_idempotency_outcome_json(canonical.outcome_json.as_deref(), "provider_session.shutdown", "intent_hash", &intent_hash, true, false)?;
+                let cancellation_epoch = idempotency_outcome_i64(&outcome_v, "cancellation_epoch", "intent_hash", &intent_hash, true)?;
+                let replayed_journal_id = idempotency_outcome_str(&outcome_v, "journal_id", "intent_hash", &intent_hash, true)?;
                 tracing::info!(
                     request_id = %c.request_id,
                     canonical_request_id = %canonical.request_id,
@@ -8995,19 +8869,14 @@ INSERT INTO shutdown_signal_side_effects (signal_effect_id,provider_session_id,s
                     return Err(e);
                 }
                 Ok(false) => {
-                    command_journal::fail_entry_tx(
-                        &mut tx,
+                    return Err(fail_journal_on_idempotency_cas_failure(
+                        tx,
                         &journal.id,
-                        Utc::now(),
-                        "IDEMPOTENCY_COMMIT_CAS_FAILED",
+                        &c.request_id,
+                        "command.ShutdownProviderSession",
+                        tx_started,
                     )
-                    .await?;
-                    tx.commit().await?;
-                    db::pool::log_write_transaction("command.ShutdownProviderSession", tx_started);
-                    anyhow::bail!(
-                        "IDEMPOTENCY_COMMIT_CAS_FAILED: lease for request_id {} was not in pending state",
-                        c.request_id
-                    );
+                    .await);
                 }
                 Ok(true) => {}
             }
@@ -9062,20 +8931,14 @@ INSERT INTO shutdown_signal_side_effects (signal_effect_id,provider_session_id,s
                 return Err(e);
             }
             Ok(false) => {
-                // CAS update matched 0 rows: lease was abandoned or changed state concurrently.
-                command_journal::fail_entry_tx(
-                    &mut tx,
+                return Err(fail_journal_on_idempotency_cas_failure(
+                    tx,
                     &journal.id,
-                    Utc::now(),
-                    "IDEMPOTENCY_COMMIT_CAS_FAILED",
+                    &c.request_id,
+                    "command.ShutdownProviderSession",
+                    tx_started,
                 )
-                .await?;
-                tx.commit().await?;
-                db::pool::log_write_transaction("command.ShutdownProviderSession", tx_started);
-                anyhow::bail!(
-                    "IDEMPOTENCY_COMMIT_CAS_FAILED: lease for request_id {} was not in pending state",
-                    c.request_id
-                );
+                .await);
             }
             Ok(true) => {}
         }
@@ -9177,61 +9040,16 @@ INSERT INTO shutdown_signal_side_effects (signal_effect_id,provider_session_id,s
                 tracing::info!(request_id = %c.request_id, "P083 RollbackExecution: replaying committed lease");
                 // Replay from stored outcome_json — both mode and journal_id must be byte-for-byte
                 // identical to the original committed response per command_idempotency_contract_v1.
-                let outcome = existing.outcome_json.as_deref().ok_or_else(|| {
-                    tracing::error!(
-                        request_id = %c.request_id,
-                        "IDEMPOTENCY_REPLAY_CORRUPT: committed p083.rollback_execution lease missing outcome_json"
-                    );
-                    anyhow::anyhow!(
-                        "IDEMPOTENCY_REPLAY_CORRUPT: committed lease for request_id {} missing outcome_json",
-                        c.request_id
-                    )
-                })?;
-                let outcome_v: serde_json::Value = serde_json::from_str(outcome).map_err(|e| {
-                    tracing::error!(
-                        request_id = %c.request_id,
-                        error = %e,
-                        "IDEMPOTENCY_REPLAY_CORRUPT: committed p083.rollback_execution outcome_json unparsable"
-                    );
-                    anyhow::anyhow!(
-                        "IDEMPOTENCY_REPLAY_CORRUPT: outcome_json for request_id {} is not valid JSON",
-                        c.request_id
-                    )
-                })?;
-                let rollback_mode = outcome_v
-                    .get("target_enforcement_mode")
-                    .or_else(|| outcome_v.get("rollback_mode"))
-                    .and_then(|m| m.as_str())
-                    .ok_or_else(|| anyhow::anyhow!(
-                        "IDEMPOTENCY_REPLAY_CORRUPT: outcome_json for request_id {} missing target_enforcement_mode",
-                        c.request_id
-                    ))?
-                    .to_string();
-                let replayed_journal_id = outcome_v
-                    .get("journal_id")
-                    .and_then(|j| j.as_str())
-                    .ok_or_else(|| anyhow::anyhow!(
-                        "IDEMPOTENCY_REPLAY_CORRUPT: outcome_json for request_id {} missing journal_id",
-                        c.request_id
-                    ))?
-                    .to_string();
+                let outcome_v = parse_idempotency_outcome_json(existing.outcome_json.as_deref(), "p083.rollback_execution", "request_id", &c.request_id, false, false)?;
+                let rollback_mode = idempotency_outcome_str_or(&outcome_v, "target_enforcement_mode", "rollback_mode", "request_id", &c.request_id, false)?;
+                let replayed_journal_id = idempotency_outcome_str(&outcome_v, "journal_id", "request_id", &c.request_id, false)?;
                 return Ok(CommandResult::P083RollbackExecutionScheduled {
                     rollback_mode,
                     journal_id: replayed_journal_id,
                     idempotency_request_id: c.request_id.clone(),
                 });
             } else if existing.lease_state == "pending" {
-                let expires_at_dt = chrono::DateTime::parse_from_rfc3339(&existing.expires_at)
-                    .map(|e| e.with_timezone(&Utc))
-                    .unwrap_or_else(|_| Utc::now());
-                if expires_at_dt > Utc::now() {
-                    let retry_after = (expires_at_dt - Utc::now()).num_seconds().max(1);
-                    anyhow::bail!(
-                        "IDEMPOTENCY_IN_FLIGHT: rollback already in progress for request_id {}, retry_after_seconds={}",
-                        c.request_id, retry_after
-                    );
-                }
-                // Expired pending — fall through; reacquire_expired_tx handles it in the transaction.
+                ensure_pending_lease_expired(&existing.expires_at, Utc::now(), "rollback", &c.request_id)?;
             }
         }
 
@@ -9254,47 +9072,9 @@ INSERT INTO shutdown_signal_side_effects (signal_effect_id,provider_session_id,s
                     &canonical.request_id,
                 )
                 .await?;
-                let outcome = canonical.outcome_json.as_deref().ok_or_else(|| {
-                    tracing::error!(
-                        request_id = %c.request_id,
-                        canonical_request_id = %canonical.request_id,
-                        "IDEMPOTENCY_REPLAY_CORRUPT: canonical p083.rollback_execution lease missing outcome_json"
-                    );
-                    anyhow::anyhow!(
-                        "IDEMPOTENCY_REPLAY_CORRUPT: canonical lease for intent_hash {} missing outcome_json",
-                        intent_hash
-                    )
-                })?;
-                let outcome_v: serde_json::Value =
-                    serde_json::from_str(outcome).map_err(|e| {
-                        tracing::error!(
-                            request_id = %c.request_id,
-                            canonical_request_id = %canonical.request_id,
-                            error = %e,
-                            "IDEMPOTENCY_REPLAY_CORRUPT: canonical p083.rollback_execution outcome_json unparsable"
-                        );
-                        anyhow::anyhow!(
-                            "IDEMPOTENCY_REPLAY_CORRUPT: canonical outcome_json for intent_hash {} is not valid JSON",
-                            intent_hash
-                        )
-                    })?;
-                let rollback_mode = outcome_v
-                    .get("target_enforcement_mode")
-                    .or_else(|| outcome_v.get("rollback_mode"))
-                    .and_then(|m| m.as_str())
-                    .ok_or_else(|| anyhow::anyhow!(
-                        "IDEMPOTENCY_REPLAY_CORRUPT: canonical outcome_json for intent_hash {} missing target_enforcement_mode",
-                        intent_hash
-                    ))?
-                    .to_string();
-                let replayed_journal_id = outcome_v
-                    .get("journal_id")
-                    .and_then(|j| j.as_str())
-                    .ok_or_else(|| anyhow::anyhow!(
-                        "IDEMPOTENCY_REPLAY_CORRUPT: canonical outcome_json for intent_hash {} missing journal_id",
-                        intent_hash
-                    ))?
-                    .to_string();
+                let outcome_v = parse_idempotency_outcome_json(canonical.outcome_json.as_deref(), "p083.rollback_execution", "intent_hash", &intent_hash, true, false)?;
+                let rollback_mode = idempotency_outcome_str_or(&outcome_v, "target_enforcement_mode", "rollback_mode", "intent_hash", &intent_hash, true)?;
+                let replayed_journal_id = idempotency_outcome_str(&outcome_v, "journal_id", "intent_hash", &intent_hash, true)?;
                 tracing::info!(
                     request_id = %c.request_id,
                     canonical_request_id = %canonical.request_id,
@@ -9462,19 +9242,14 @@ SELECT * FROM changed UNION ALL SELECT * FROM added"#,
                 return Err(e);
             }
             Ok(false) => {
-                command_journal::fail_entry_tx(
-                    &mut tx,
+                return Err(fail_journal_on_idempotency_cas_failure(
+                    tx,
                     &journal.id,
-                    Utc::now(),
-                    "IDEMPOTENCY_COMMIT_CAS_FAILED",
+                    &c.request_id,
+                    "command.P083RollbackExecution",
+                    tx_started,
                 )
-                .await?;
-                tx.commit().await?;
-                db::pool::log_write_transaction("command.P083RollbackExecution", tx_started);
-                anyhow::bail!(
-                    "IDEMPOTENCY_COMMIT_CAS_FAILED: lease for request_id {} was not in pending state",
-                    c.request_id
-                );
+                .await);
             }
             Ok(true) => {}
         }
@@ -9539,61 +9314,16 @@ SELECT * FROM changed UNION ALL SELECT * FROM added"#,
                 tracing::info!(request_id = %c.request_id, "P083 SetEnforcementMode: replaying committed lease");
                 // Replay from stored outcome_json — enforcement_mode and journal_id must be
                 // byte-for-byte identical per command_idempotency_contract_v1.
-                let outcome = existing.outcome_json.as_deref().ok_or_else(|| {
-                    tracing::error!(
-                        request_id = %c.request_id,
-                        "IDEMPOTENCY_REPLAY_CORRUPT: committed p083.set_enforcement_mode lease missing outcome_json"
-                    );
-                    anyhow::anyhow!(
-                        "IDEMPOTENCY_REPLAY_CORRUPT: committed lease for request_id {} missing outcome_json",
-                        c.request_id
-                    )
-                })?;
-                let outcome_v: serde_json::Value = serde_json::from_str(outcome).map_err(|e| {
-                    tracing::error!(
-                        request_id = %c.request_id,
-                        error = %e,
-                        "IDEMPOTENCY_REPLAY_CORRUPT: committed p083.set_enforcement_mode outcome_json unparsable"
-                    );
-                    anyhow::anyhow!(
-                        "IDEMPOTENCY_REPLAY_CORRUPT: outcome_json for request_id {} is not valid JSON",
-                        c.request_id
-                    )
-                })?;
-                let enforcement_mode = outcome_v
-                    .get("target_mode")
-                    .or_else(|| outcome_v.get("enforcement_mode"))
-                    .and_then(|m| m.as_str())
-                    .ok_or_else(|| anyhow::anyhow!(
-                        "IDEMPOTENCY_REPLAY_CORRUPT: outcome_json for request_id {} missing target_mode",
-                        c.request_id
-                    ))?
-                    .to_string();
-                let replayed_journal_id = outcome_v
-                    .get("journal_id")
-                    .and_then(|j| j.as_str())
-                    .ok_or_else(|| anyhow::anyhow!(
-                        "IDEMPOTENCY_REPLAY_CORRUPT: outcome_json for request_id {} missing journal_id",
-                        c.request_id
-                    ))?
-                    .to_string();
+                let outcome_v = parse_idempotency_outcome_json(existing.outcome_json.as_deref(), "p083.set_enforcement_mode", "request_id", &c.request_id, false, false)?;
+                let enforcement_mode = idempotency_outcome_str_or(&outcome_v, "target_mode", "enforcement_mode", "request_id", &c.request_id, false)?;
+                let replayed_journal_id = idempotency_outcome_str(&outcome_v, "journal_id", "request_id", &c.request_id, false)?;
                 return Ok(CommandResult::P083EnforcementModeSet {
                     enforcement_mode,
                     journal_id: replayed_journal_id,
                     idempotency_request_id: c.request_id.clone(),
                 });
             } else if existing.lease_state == "pending" {
-                let expires_at_dt = chrono::DateTime::parse_from_rfc3339(&existing.expires_at)
-                    .map(|e| e.with_timezone(&Utc))
-                    .unwrap_or_else(|_| Utc::now());
-                if expires_at_dt > Utc::now() {
-                    let retry_after = (expires_at_dt - Utc::now()).num_seconds().max(1);
-                    anyhow::bail!(
-                        "IDEMPOTENCY_IN_FLIGHT: mode change already in progress for request_id {}, retry_after_seconds={}",
-                        c.request_id, retry_after
-                    );
-                }
-                // Expired pending — fall through; reacquire_expired_tx handles it in the transaction.
+                ensure_pending_lease_expired(&existing.expires_at, Utc::now(), "mode change", &c.request_id)?;
             }
         }
 
@@ -9616,47 +9346,9 @@ SELECT * FROM changed UNION ALL SELECT * FROM added"#,
                     &canonical.request_id,
                 )
                 .await?;
-                let outcome = canonical.outcome_json.as_deref().ok_or_else(|| {
-                    tracing::error!(
-                        request_id = %c.request_id,
-                        canonical_request_id = %canonical.request_id,
-                        "IDEMPOTENCY_REPLAY_CORRUPT: canonical p083.set_enforcement_mode lease missing outcome_json"
-                    );
-                    anyhow::anyhow!(
-                        "IDEMPOTENCY_REPLAY_CORRUPT: canonical lease for intent_hash {} missing outcome_json",
-                        intent_hash
-                    )
-                })?;
-                let outcome_v: serde_json::Value =
-                    serde_json::from_str(outcome).map_err(|e| {
-                        tracing::error!(
-                            request_id = %c.request_id,
-                            canonical_request_id = %canonical.request_id,
-                            error = %e,
-                            "IDEMPOTENCY_REPLAY_CORRUPT: canonical p083.set_enforcement_mode outcome_json unparsable"
-                        );
-                        anyhow::anyhow!(
-                            "IDEMPOTENCY_REPLAY_CORRUPT: canonical outcome_json for intent_hash {} is not valid JSON",
-                            intent_hash
-                        )
-                    })?;
-                let enforcement_mode = outcome_v
-                    .get("target_mode")
-                    .or_else(|| outcome_v.get("enforcement_mode"))
-                    .and_then(|m| m.as_str())
-                    .ok_or_else(|| anyhow::anyhow!(
-                        "IDEMPOTENCY_REPLAY_CORRUPT: canonical outcome_json for intent_hash {} missing target_mode",
-                        intent_hash
-                    ))?
-                    .to_string();
-                let replayed_journal_id = outcome_v
-                    .get("journal_id")
-                    .and_then(|j| j.as_str())
-                    .ok_or_else(|| anyhow::anyhow!(
-                        "IDEMPOTENCY_REPLAY_CORRUPT: canonical outcome_json for intent_hash {} missing journal_id",
-                        intent_hash
-                    ))?
-                    .to_string();
+                let outcome_v = parse_idempotency_outcome_json(canonical.outcome_json.as_deref(), "p083.set_enforcement_mode", "intent_hash", &intent_hash, true, false)?;
+                let enforcement_mode = idempotency_outcome_str_or(&outcome_v, "target_mode", "enforcement_mode", "intent_hash", &intent_hash, true)?;
+                let replayed_journal_id = idempotency_outcome_str(&outcome_v, "journal_id", "intent_hash", &intent_hash, true)?;
                 tracing::info!(
                     request_id = %c.request_id,
                     canonical_request_id = %canonical.request_id,
@@ -9851,19 +9543,14 @@ SELECT * FROM changed UNION ALL SELECT * FROM added"#,
                 return Err(e);
             }
             Ok(false) => {
-                command_journal::fail_entry_tx(
-                    &mut tx,
+                return Err(fail_journal_on_idempotency_cas_failure(
+                    tx,
                     &journal.id,
-                    Utc::now(),
-                    "IDEMPOTENCY_COMMIT_CAS_FAILED",
+                    &c.request_id,
+                    "command.P083SetEnforcementMode",
+                    tx_started,
                 )
-                .await?;
-                tx.commit().await?;
-                db::pool::log_write_transaction("command.P083SetEnforcementMode", tx_started);
-                anyhow::bail!(
-                    "IDEMPOTENCY_COMMIT_CAS_FAILED: lease for request_id {} was not in pending state",
-                    c.request_id
-                );
+                .await);
             }
             Ok(true) => {}
         }
@@ -9908,43 +9595,15 @@ SELECT * FROM changed UNION ALL SELECT * FROM added"#,
             }
             if existing.lease_state == "committed" {
                 tracing::info!(request_id = %c.request_id, "RetryRun: replaying committed lease");
-                let outcome = existing.outcome_json.as_deref().ok_or_else(|| {
-                    anyhow::anyhow!(
-                        "IDEMPOTENCY_REPLAY_CORRUPT: committed runs.retry lease for request_id {} missing outcome_json",
-                        c.request_id
-                    )
-                })?;
-                let outcome_v: serde_json::Value = serde_json::from_str(outcome).map_err(|e| {
-                    anyhow::anyhow!(
-                        "IDEMPOTENCY_REPLAY_CORRUPT: outcome_json for request_id {} is not valid JSON: {}",
-                        c.request_id, e
-                    )
-                })?;
-                let replayed_journal_id = outcome_v
-                    .get("journal_id")
-                    .and_then(|j| j.as_str())
-                    .ok_or_else(|| anyhow::anyhow!(
-                        "IDEMPOTENCY_REPLAY_CORRUPT: outcome_json for request_id {} missing journal_id",
-                        c.request_id
-                    ))?
-                    .to_string();
+                let outcome_v = parse_idempotency_outcome_json(existing.outcome_json.as_deref(), "runs.retry", "request_id", &c.request_id, false, true)?;
+                let replayed_journal_id = idempotency_outcome_str(&outcome_v, "journal_id", "request_id", &c.request_id, false)?;
                 return Ok(CommandResult::RunRetried {
                     run_id: c.run_id,
                     journal_id: replayed_journal_id,
                     idempotency_request_id: c.request_id,
                 });
             } else if existing.lease_state == "pending" {
-                let expires_at_dt = chrono::DateTime::parse_from_rfc3339(&existing.expires_at)
-                    .map(|e| e.with_timezone(&Utc))
-                    .unwrap_or_else(|_| Utc::now());
-                if expires_at_dt > Utc::now() {
-                    let retry_after = (expires_at_dt - Utc::now()).num_seconds().max(1);
-                    anyhow::bail!(
-                        "IDEMPOTENCY_IN_FLIGHT: retry already in progress for request_id {}, retry_after_seconds={}",
-                        c.request_id, retry_after
-                    );
-                }
-                // Expired pending — fall through; reacquire_expired_tx handles it in the transaction.
+                ensure_pending_lease_expired(&existing.expires_at, Utc::now(), "retry", &c.request_id)?;
             }
         }
 
@@ -9967,26 +9626,8 @@ SELECT * FROM changed UNION ALL SELECT * FROM added"#,
                     &canonical.request_id,
                 )
                 .await?;
-                let outcome = canonical.outcome_json.as_deref().ok_or_else(|| {
-                    anyhow::anyhow!(
-                        "IDEMPOTENCY_REPLAY_CORRUPT: canonical runs.retry lease for intent_hash {} missing outcome_json",
-                        intent_hash
-                    )
-                })?;
-                let outcome_v: serde_json::Value = serde_json::from_str(outcome).map_err(|e| {
-                    anyhow::anyhow!(
-                        "IDEMPOTENCY_REPLAY_CORRUPT: canonical outcome_json for intent_hash {} is not valid JSON: {}",
-                        intent_hash, e
-                    )
-                })?;
-                let replayed_journal_id = outcome_v
-                    .get("journal_id")
-                    .and_then(|j| j.as_str())
-                    .ok_or_else(|| anyhow::anyhow!(
-                        "IDEMPOTENCY_REPLAY_CORRUPT: canonical outcome_json for intent_hash {} missing journal_id",
-                        intent_hash
-                    ))?
-                    .to_string();
+                let outcome_v = parse_idempotency_outcome_json(canonical.outcome_json.as_deref(), "runs.retry", "intent_hash", &intent_hash, true, true)?;
+                let replayed_journal_id = idempotency_outcome_str(&outcome_v, "journal_id", "intent_hash", &intent_hash, true)?;
                 tracing::info!(
                     request_id = %c.request_id,
                     canonical_request_id = %canonical.request_id,
@@ -10155,19 +9796,14 @@ SELECT * FROM changed UNION ALL SELECT * FROM added"#,
                 return Err(e);
             }
             Ok(false) => {
-                command_journal::fail_entry_tx(
-                    &mut tx,
+                return Err(fail_journal_on_idempotency_cas_failure(
+                    tx,
                     &journal.id,
-                    Utc::now(),
-                    "IDEMPOTENCY_COMMIT_CAS_FAILED",
+                    &c.request_id,
+                    "command.RetryRun",
+                    tx_started,
                 )
-                .await?;
-                tx.commit().await?;
-                db::pool::log_write_transaction("command.RetryRun", tx_started);
-                anyhow::bail!(
-                    "IDEMPOTENCY_COMMIT_CAS_FAILED: lease for request_id {} was not in pending state",
-                    c.request_id
-                );
+                .await);
             }
             Ok(true) => {}
         }
@@ -10244,42 +9880,15 @@ SELECT * FROM changed UNION ALL SELECT * FROM added"#,
             }
             if existing.lease_state == "committed" {
                 tracing::info!(request_id = %c.request_id, "ForceReconcileSideEffect: replaying committed lease");
-                let outcome = existing.outcome_json.as_deref().ok_or_else(|| {
-                    anyhow::anyhow!(
-                        "IDEMPOTENCY_REPLAY_CORRUPT: committed side_effects.force_reconcile lease for request_id {} missing outcome_json",
-                        c.request_id
-                    )
-                })?;
-                let outcome_v: serde_json::Value = serde_json::from_str(outcome).map_err(|e| {
-                    anyhow::anyhow!(
-                        "IDEMPOTENCY_REPLAY_CORRUPT: outcome_json for request_id {} is not valid JSON: {}",
-                        c.request_id, e
-                    )
-                })?;
-                let replayed_journal_id = outcome_v
-                    .get("journal_id")
-                    .and_then(|j| j.as_str())
-                    .ok_or_else(|| anyhow::anyhow!(
-                        "IDEMPOTENCY_REPLAY_CORRUPT: outcome_json for request_id {} missing journal_id",
-                        c.request_id
-                    ))?
-                    .to_string();
+                let outcome_v = parse_idempotency_outcome_json(existing.outcome_json.as_deref(), "side_effects.force_reconcile", "request_id", &c.request_id, false, true)?;
+                let replayed_journal_id = idempotency_outcome_str(&outcome_v, "journal_id", "request_id", &c.request_id, false)?;
                 return Ok(CommandResult::SideEffectForceReconciled {
                     effect_id: c.effect_id,
                     journal_id: replayed_journal_id,
                     idempotency_request_id: c.request_id,
                 });
             } else if existing.lease_state == "pending" {
-                let expires_at_dt = chrono::DateTime::parse_from_rfc3339(&existing.expires_at)
-                    .map(|e| e.with_timezone(&Utc))
-                    .unwrap_or_else(|_| Utc::now());
-                if expires_at_dt > Utc::now() {
-                    let retry_after = (expires_at_dt - Utc::now()).num_seconds().max(1);
-                    anyhow::bail!(
-                        "IDEMPOTENCY_IN_FLIGHT: force_reconcile already in progress for request_id {}, retry_after_seconds={}",
-                        c.request_id, retry_after
-                    );
-                }
+                ensure_pending_lease_expired(&existing.expires_at, Utc::now(), "force_reconcile", &c.request_id)?;
             }
         }
 
@@ -10301,26 +9910,8 @@ SELECT * FROM changed UNION ALL SELECT * FROM added"#,
                     &canonical.request_id,
                 )
                 .await?;
-                let outcome = canonical.outcome_json.as_deref().ok_or_else(|| {
-                    anyhow::anyhow!(
-                        "IDEMPOTENCY_REPLAY_CORRUPT: canonical side_effects.force_reconcile lease for intent_hash {} missing outcome_json",
-                        intent_hash
-                    )
-                })?;
-                let outcome_v: serde_json::Value = serde_json::from_str(outcome).map_err(|e| {
-                    anyhow::anyhow!(
-                        "IDEMPOTENCY_REPLAY_CORRUPT: canonical outcome_json for intent_hash {} is not valid JSON: {}",
-                        intent_hash, e
-                    )
-                })?;
-                let replayed_journal_id = outcome_v
-                    .get("journal_id")
-                    .and_then(|j| j.as_str())
-                    .ok_or_else(|| anyhow::anyhow!(
-                        "IDEMPOTENCY_REPLAY_CORRUPT: canonical outcome_json for intent_hash {} missing journal_id",
-                        intent_hash
-                    ))?
-                    .to_string();
+                let outcome_v = parse_idempotency_outcome_json(canonical.outcome_json.as_deref(), "side_effects.force_reconcile", "intent_hash", &intent_hash, true, true)?;
+                let replayed_journal_id = idempotency_outcome_str(&outcome_v, "journal_id", "intent_hash", &intent_hash, true)?;
                 tracing::info!(
                     request_id = %c.request_id,
                     canonical_request_id = %canonical.request_id,
@@ -10560,19 +10151,14 @@ SELECT * FROM changed UNION ALL SELECT * FROM added"#,
                 return Err(e);
             }
             Ok(false) => {
-                command_journal::fail_entry_tx(
-                    &mut tx,
+                return Err(fail_journal_on_idempotency_cas_failure(
+                    tx,
                     &journal.id,
-                    Utc::now(),
-                    "IDEMPOTENCY_COMMIT_CAS_FAILED",
+                    &c.request_id,
+                    "command.ForceReconcileSideEffect",
+                    tx_started,
                 )
-                .await?;
-                tx.commit().await?;
-                db::pool::log_write_transaction("command.ForceReconcileSideEffect", tx_started);
-                anyhow::bail!(
-                    "IDEMPOTENCY_COMMIT_CAS_FAILED: lease for request_id {} was not in pending state",
-                    c.request_id
-                );
+                .await);
             }
             Ok(true) => {}
         }
@@ -10646,42 +10232,9 @@ SELECT * FROM changed UNION ALL SELECT * FROM added"#,
                 );
             }
             if existing.lease_state == "committed" {
-                let outcome = existing.outcome_json.as_deref().ok_or_else(|| {
-                    tracing::error!(
-                        request_id = %c.request_id,
-                        "IDEMPOTENCY_REPLAY_CORRUPT: committed mark_process_absent lease missing outcome_json"
-                    );
-                    anyhow::anyhow!(
-                        "IDEMPOTENCY_REPLAY_CORRUPT: committed lease for request_id {} missing outcome_json",
-                        c.request_id
-                    )
-                })?;
-                let v: serde_json::Value = serde_json::from_str(outcome).map_err(|e| {
-                    tracing::error!(
-                        request_id = %c.request_id,
-                        error = %e,
-                        "IDEMPOTENCY_REPLAY_CORRUPT: committed mark_process_absent outcome_json unparsable"
-                    );
-                    anyhow::anyhow!(
-                        "IDEMPOTENCY_REPLAY_CORRUPT: outcome_json for request_id {} is not valid JSON",
-                        c.request_id
-                    )
-                })?;
-                let cancellation_epoch = v
-                    .get("cancellation_epoch")
-                    .and_then(|e| e.as_i64())
-                    .ok_or_else(|| anyhow::anyhow!(
-                        "IDEMPOTENCY_REPLAY_CORRUPT: outcome_json for request_id {} missing cancellation_epoch",
-                        c.request_id
-                    ))?;
-                let replayed_journal_id = v
-                    .get("journal_id")
-                    .and_then(|j| j.as_str())
-                    .ok_or_else(|| anyhow::anyhow!(
-                        "IDEMPOTENCY_REPLAY_CORRUPT: outcome_json for request_id {} missing journal_id",
-                        c.request_id
-                    ))?
-                    .to_string();
+                let v = parse_idempotency_outcome_json(existing.outcome_json.as_deref(), "mark_process_absent", "request_id", &c.request_id, false, false)?;
+                let cancellation_epoch = idempotency_outcome_i64(&v, "cancellation_epoch", "request_id", &c.request_id, false)?;
+                let replayed_journal_id = idempotency_outcome_str(&v, "journal_id", "request_id", &c.request_id, false)?;
                 return Ok(CommandResult::ProviderSessionMarkedAbsent {
                     provider_session_id: c.provider_session_id.clone(),
                     cancellation_epoch,
@@ -10689,17 +10242,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added"#,
                     idempotency_request_id: c.request_id.clone(),
                 });
             } else if existing.lease_state == "pending" {
-                let expires_at_dt = chrono::DateTime::parse_from_rfc3339(&existing.expires_at)
-                    .map(|e| e.with_timezone(&Utc))
-                    .unwrap_or_else(|_| Utc::now());
-                if expires_at_dt > Utc::now() {
-                    let retry_after = (expires_at_dt - Utc::now()).num_seconds().max(1);
-                    anyhow::bail!(
-                        "IDEMPOTENCY_IN_FLIGHT: mark_process_absent already in progress for request_id {}, retry_after_seconds={}",
-                        c.request_id, retry_after
-                    );
-                }
-                // Expired pending — fall through; reacquire_expired_tx handles it in the transaction.
+                ensure_pending_lease_expired(&existing.expires_at, Utc::now(), "mark_process_absent", &c.request_id)?;
             }
         }
 
@@ -10722,45 +10265,9 @@ SELECT * FROM changed UNION ALL SELECT * FROM added"#,
                     &canonical.request_id,
                 )
                 .await?;
-                let outcome = canonical.outcome_json.as_deref().ok_or_else(|| {
-                    tracing::error!(
-                        request_id = %c.request_id,
-                        canonical_request_id = %canonical.request_id,
-                        "IDEMPOTENCY_REPLAY_CORRUPT: canonical mark_process_absent lease missing outcome_json"
-                    );
-                    anyhow::anyhow!(
-                        "IDEMPOTENCY_REPLAY_CORRUPT: canonical lease for intent_hash {} missing outcome_json",
-                        intent_hash
-                    )
-                })?;
-                let outcome_v: serde_json::Value =
-                    serde_json::from_str(outcome).map_err(|e| {
-                        tracing::error!(
-                            request_id = %c.request_id,
-                            canonical_request_id = %canonical.request_id,
-                            error = %e,
-                            "IDEMPOTENCY_REPLAY_CORRUPT: canonical mark_process_absent outcome_json unparsable"
-                        );
-                        anyhow::anyhow!(
-                            "IDEMPOTENCY_REPLAY_CORRUPT: canonical outcome_json for intent_hash {} is not valid JSON",
-                            intent_hash
-                        )
-                    })?;
-                let cancellation_epoch = outcome_v
-                    .get("cancellation_epoch")
-                    .and_then(|e| e.as_i64())
-                    .ok_or_else(|| anyhow::anyhow!(
-                        "IDEMPOTENCY_REPLAY_CORRUPT: canonical outcome_json for intent_hash {} missing cancellation_epoch",
-                        intent_hash
-                    ))?;
-                let replayed_journal_id = outcome_v
-                    .get("journal_id")
-                    .and_then(|j| j.as_str())
-                    .ok_or_else(|| anyhow::anyhow!(
-                        "IDEMPOTENCY_REPLAY_CORRUPT: canonical outcome_json for intent_hash {} missing journal_id",
-                        intent_hash
-                    ))?
-                    .to_string();
+                let outcome_v = parse_idempotency_outcome_json(canonical.outcome_json.as_deref(), "mark_process_absent", "intent_hash", &intent_hash, true, false)?;
+                let cancellation_epoch = idempotency_outcome_i64(&outcome_v, "cancellation_epoch", "intent_hash", &intent_hash, true)?;
+                let replayed_journal_id = idempotency_outcome_str(&outcome_v, "journal_id", "intent_hash", &intent_hash, true)?;
                 tracing::info!(
                     request_id = %c.request_id,
                     canonical_request_id = %canonical.request_id,
@@ -10881,22 +10388,14 @@ SELECT * FROM changed UNION ALL SELECT * FROM added"#,
                 return Err(e);
             }
             Ok(false) => {
-                command_journal::fail_entry_tx(
-                    &mut tx,
+                return Err(fail_journal_on_idempotency_cas_failure(
+                    tx,
                     &journal.id,
-                    Utc::now(),
-                    "IDEMPOTENCY_COMMIT_CAS_FAILED",
-                )
-                .await?;
-                tx.commit().await?;
-                db::pool::log_write_transaction(
+                    &c.request_id,
                     "command.MarkProviderSessionProcessAbsent",
                     tx_started,
-                );
-                anyhow::bail!(
-                    "IDEMPOTENCY_COMMIT_CAS_FAILED: lease for request_id {} was not in pending state",
-                    c.request_id
-                );
+                )
+                .await);
             }
             Ok(true) => {}
         }
@@ -11235,6 +10734,186 @@ fn validate_accepted_risk_lineage(c: &SettleProposalGateCmd) -> Result<()> {
         }
     }
     Ok(())
+}
+
+
+// boundary-no-op: internal idempotency replay/lease/CAS helpers preserving exact wire/error/tx semantics.
+fn ensure_pending_lease_expired(
+    expires_at: &str,
+    now: DateTime<Utc>,
+    in_flight_label: &str,
+    request_id: &str,
+) -> Result<()> {
+    let expires_at_dt = chrono::DateTime::parse_from_rfc3339(expires_at)
+        .map(|e| e.with_timezone(&Utc))
+        .unwrap_or(now);
+    if expires_at_dt > now {
+        let retry_after = (expires_at_dt - now).num_seconds().max(1);
+        anyhow::bail!(
+            "IDEMPOTENCY_IN_FLIGHT: {} already in progress for request_id {}, retry_after_seconds={}",
+            in_flight_label,
+            request_id,
+            retry_after
+        );
+    }
+    Ok(())
+}
+
+fn parse_idempotency_outcome_json(
+    outcome_json: Option<&str>,
+    command_label: &str,
+    key_label: &str,
+    key_value: &str,
+    is_canonical: bool,
+    include_cmd_in_missing_err: bool,
+) -> Result<serde_json::Value> {
+    let lease_kind = if is_canonical { "canonical" } else { "committed" };
+    let outcome = outcome_json.ok_or_else(|| {
+        if !include_cmd_in_missing_err {
+            tracing::error!(
+                key_label = key_label,
+                key = %key_value,
+                "IDEMPOTENCY_REPLAY_CORRUPT: {} {} lease missing outcome_json",
+                lease_kind,
+                command_label
+            );
+            anyhow::anyhow!(
+                "IDEMPOTENCY_REPLAY_CORRUPT: {} lease for {} {} missing outcome_json",
+                lease_kind,
+                key_label,
+                key_value
+            )
+        } else {
+            anyhow::anyhow!(
+                "IDEMPOTENCY_REPLAY_CORRUPT: {} {} lease for {} {} missing outcome_json",
+                lease_kind,
+                command_label,
+                key_label,
+                key_value
+            )
+        }
+    })?;
+    serde_json::from_str(outcome).map_err(|e| {
+        if include_cmd_in_missing_err {
+            anyhow::anyhow!(
+                "IDEMPOTENCY_REPLAY_CORRUPT: {}outcome_json for {} {} is not valid JSON: {}",
+                if is_canonical { "canonical " } else { "" },
+                key_label,
+                key_value,
+                e
+            )
+        } else {
+            tracing::error!(
+                key_label = key_label,
+                key = %key_value,
+                error = %e,
+                "IDEMPOTENCY_REPLAY_CORRUPT: {} {} outcome_json unparsable",
+                lease_kind,
+                command_label
+            );
+            anyhow::anyhow!(
+                "IDEMPOTENCY_REPLAY_CORRUPT: {}outcome_json for {} {} is not valid JSON",
+                if is_canonical { "canonical " } else { "" },
+                key_label,
+                key_value
+            )
+        }
+    })
+}
+
+fn idempotency_outcome_str(
+    value: &serde_json::Value,
+    field: &str,
+    key_label: &str,
+    key_value: &str,
+    is_canonical: bool,
+) -> Result<String> {
+    value
+        .get(field)
+        .and_then(|v| v.as_str())
+        .map(str::to_string)
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "IDEMPOTENCY_REPLAY_CORRUPT: {}outcome_json for {} {} missing {}",
+                if is_canonical { "canonical " } else { "" },
+                key_label,
+                key_value,
+                field
+            )
+        })
+}
+
+
+fn idempotency_outcome_str_or(
+    value: &serde_json::Value,
+    primary_field: &str,
+    fallback_field: &str,
+    key_label: &str,
+    key_value: &str,
+    is_canonical: bool,
+) -> Result<String> {
+    value
+        .get(primary_field)
+        .or_else(|| value.get(fallback_field))
+        .and_then(|v| v.as_str())
+        .map(str::to_string)
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "IDEMPOTENCY_REPLAY_CORRUPT: {}outcome_json for {} {} missing {}",
+                if is_canonical { "canonical " } else { "" },
+                key_label,
+                key_value,
+                primary_field
+            )
+        })
+}
+
+fn idempotency_outcome_i64(
+    value: &serde_json::Value,
+    field: &str,
+    key_label: &str,
+    key_value: &str,
+    is_canonical: bool,
+) -> Result<i64> {
+    value
+        .get(field)
+        .and_then(|v| v.as_i64())
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "IDEMPOTENCY_REPLAY_CORRUPT: {}outcome_json for {} {} missing {}",
+                if is_canonical { "canonical " } else { "" },
+                key_label,
+                key_value,
+                field
+            )
+        })
+}
+
+async fn fail_journal_on_idempotency_cas_failure(
+    mut tx: sqlx::Transaction<'_, sqlx::Postgres>,
+    journal_id: &str,
+    request_id: &str,
+    tx_label: &str,
+    tx_started: Instant,
+) -> anyhow::Error {
+    if let Err(err) = command_journal::fail_entry_tx(
+        &mut tx,
+        journal_id,
+        Utc::now(),
+        "IDEMPOTENCY_COMMIT_CAS_FAILED",
+    )
+    .await
+    {
+        return err;
+    }
+    if let Err(err) = tx.commit().await {
+        return err.into();
+    }
+    db::pool::log_write_transaction(tx_label, tx_started);
+    anyhow::anyhow!(
+        "IDEMPOTENCY_COMMIT_CAS_FAILED: lease for request_id {} was not in pending state",
+        request_id
+    )
 }
 
 #[cfg(test)]
