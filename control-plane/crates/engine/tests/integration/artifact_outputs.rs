@@ -87,7 +87,7 @@ impl acp::adapters::AcpAdapter for P057Adapter {
             transcript_text: Some(self.transcript.into()),
             provider_session_id: Some(self.session_id.into()),
             session_generation_id: req.session_generation_id,
-            ..acp::ExecutionResult::new(AgentExecutionId::new(), self.status)
+            ..acp::ExecutionResult::new(AgentExecutionId::new(), self.status.clone())
         })
     }
 }

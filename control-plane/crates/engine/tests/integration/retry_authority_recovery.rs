@@ -1601,7 +1601,7 @@ async fn seed_p092_stranded_retry_payload_case(
 async fn single_p092_event(
     pool: &sqlx::PgPool,
     run_id: RunId,
-) -> db::repos::retry_payload_recovery_events::RetryPayloadRecoveryEvent {
+) -> domain::retry_authority::RetryPayloadRecoveryEvent {
     let events = retry_payload_recovery_events::list_by_run(pool, run_id)
         .await
         .unwrap();

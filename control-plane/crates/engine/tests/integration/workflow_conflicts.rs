@@ -251,7 +251,7 @@ async fn proposal_017_operator_conflict_resolution_instruction_creates_retry_bin
 #[tokio::test]
 async fn proposal_017_conflict_instruction_validation_rejects_before_state_mutation() {
     let pool = test_pool().await;
-    let (run_id, _completed_stage_id, conflict, _current_state_id, transition_id) =
+    let (run_id, _completed_stage_id, conflict, current_state_id, transition_id) =
         seed_exhausted_impl_loop_conflict(&pool, None).await;
 
     let handler = make_command_handler(pool.clone());
