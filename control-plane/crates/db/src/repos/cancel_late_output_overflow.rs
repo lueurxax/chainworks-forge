@@ -106,65 +106,23 @@ pub async fn record_overflow_latch(
     dropped_message_count: i64,
     dropped_byte_count: i64,
 ) -> Result<()> {
-    let overflow_id = Uuid::new_v4().to_string();
-    let now = Utc::now().to_rfc3339();
-
-    // INSERT OR IGNORE: idempotent across restarts — same latch key is silent no-op.
-    let mut command_tx=crate::writer::begin_repository_transaction(pool,"cancel_late_output_overflow.record_overflow_latch").await?;
-    sqlx::query(
-        r#"WITH proposed AS MATERIALIZED (
-    SELECT ($1)::text AS overflow_id, ($2)::text AS scope, ($3)::text AS run_id, ($4)::text AS provider_session_id, ($5)::bigint AS cancellation_epoch, ($6)::text AS overflow_kind, ($7)::bigint AS dropped_message_count, ($8)::bigint AS dropped_byte_count, (1)::bigint AS projection_mutation_blocked, ($9)::text AS latched_at, ($9)::text AS updated_at
-)
-INSERT INTO cancel_late_output_overflow (overflow_id,scope,run_id,provider_session_id,cancellation_epoch,overflow_kind,dropped_message_count,dropped_byte_count,projection_mutation_blocked,latched_at,updated_at)
-    SELECT excluded.overflow_id,excluded.scope,excluded.run_id,excluded.provider_session_id,excluded.cancellation_epoch,excluded.overflow_kind,excluded.dropped_message_count,excluded.dropped_byte_count,excluded.projection_mutation_blocked,excluded.latched_at,excluded.updated_at FROM proposed excluded
-    WHERE NOT EXISTS (SELECT 1 FROM cancel_late_output_overflow WHERE cancel_late_output_overflow.overflow_id=excluded.overflow_id OR (
-        cancel_late_output_overflow.scope=excluded.scope
-        AND cancel_late_output_overflow.normalized_run_id=lower(trim(coalesce(excluded.run_id,'')))
-        AND cancel_late_output_overflow.normalized_provider_session_id=lower(trim(coalesce(excluded.provider_session_id,'')))
-        AND cancel_late_output_overflow.cancellation_epoch=excluded.cancellation_epoch
-        AND cancel_late_output_overflow.overflow_kind=excluded.overflow_kind))"#,
+    let mut command_tx = crate::writer::begin_repository_transaction(
+        pool,
+        "cancel_late_output_overflow.record_overflow_latch",
     )
-    .bind(&overflow_id)
-    .bind(scope)
-    .bind(run_id)
-    .bind(provider_session_id)
-    .bind(cancellation_epoch)
-    .bind(overflow_kind)
-    .bind(dropped_message_count)
-    .bind(dropped_byte_count)
-    .bind(&now)
-    .execute(&mut **command_tx)
-    .await
-    .context("cancel_late_output_overflow: INSERT OR IGNORE")?;
-
-    // UPDATE counter columns on existing row (restart may add more late outputs).
-    sqlx::query(
-        r#"UPDATE cancel_late_output_overflow
-           SET dropped_message_count = dropped_message_count + $1,
-               dropped_byte_count    = dropped_byte_count    + $2,
-               projection_mutation_blocked = 1,
-               updated_at = $3
-           WHERE scope = $4
-             AND LOWER(TRIM(COALESCE(run_id, ''))) = LOWER(TRIM(COALESCE($5, '')))
-             AND LOWER(TRIM(COALESCE(provider_session_id, ''))) = LOWER(TRIM(COALESCE($6, '')))
-             AND cancellation_epoch = $7
-             AND overflow_kind = $8
-             AND overflow_id <> $9"#,
+    .await?;
+    record_overflow_latch_tx(
+        &mut command_tx,
+        scope,
+        run_id,
+        provider_session_id,
+        cancellation_epoch,
+        overflow_kind,
+        dropped_message_count,
+        dropped_byte_count,
     )
-    .bind(dropped_message_count)
-    .bind(dropped_byte_count)
-    .bind(&now)
-    .bind(scope)
-    .bind(run_id)
-    .bind(provider_session_id)
-    .bind(cancellation_epoch)
-    .bind(overflow_kind)
-    .bind(&overflow_id)
-    .execute(&mut **command_tx)
-    .await
-    .context("cancel_late_output_overflow: UPDATE counters")?;
+    .await?;
     command_tx.commit().await?;
-
     Ok(())
 }
 
@@ -357,6 +315,23 @@ fn map_overflow_row(row: sqlx::postgres::PgRow) -> CancelLateOutputOverflowRow {
 
 /// Find all cancel_late_output_overflow rows for a run by run_id.
 /// Used for GraphQL/MCP readback per post_cancel_late_output_contract_v1.
+macro_rules! select_overflow {
+    ($where_clause:literal) => {
+        concat!(
+            "SELECT overflow_id, scope, run_id, provider_session_id,
+                    cancellation_epoch, overflow_kind, dropped_message_count,
+                    dropped_byte_count, quarantine_uri, reservation_release_state,
+                    projection_mutation_blocked, normalized_run_id,
+                    normalized_provider_session_id, latched_at
+             FROM cancel_late_output_overflow ",
+            $where_clause,
+            " ORDER BY latched_at"
+        )
+    };
+}
+
+/// Find all cancel_late_output_overflow rows for a run by run_id.
+/// Used for GraphQL/MCP readback per post_cancel_late_output_contract_v1.
 pub async fn find_by_run_id(
     pool: &PgPool,
     run_id: &str,
@@ -364,20 +339,11 @@ pub async fn find_by_run_id(
     if let Some(reader) = crate::session_store::reader::Reader::operator(pool).await? {
         return reader.overflows(run_id).await;
     }
-    let rows = sqlx::query(
-        r#"SELECT overflow_id, scope, run_id, provider_session_id,
-                  cancellation_epoch, overflow_kind, dropped_message_count,
-                  dropped_byte_count, quarantine_uri, reservation_release_state,
-                  projection_mutation_blocked, normalized_run_id,
-                  normalized_provider_session_id, latched_at
-           FROM cancel_late_output_overflow
-           WHERE run_id = $1
-           ORDER BY latched_at"#,
-    )
-    .bind(run_id)
-    .fetch_all(pool)
-    .await
-    .context("cancel_late_output_overflow: find_by_run_id")?;
+    let rows = sqlx::query(select_overflow!("WHERE run_id = $1"))
+        .bind(run_id)
+        .fetch_all(pool)
+        .await
+        .context("cancel_late_output_overflow: find_by_run_id")?;
     Ok(rows.into_iter().map(map_overflow_row).collect())
 }
 
@@ -387,20 +353,11 @@ pub async fn find_by_provider_session_id(
     pool: &PgPool,
     provider_session_id: &str,
 ) -> Result<Vec<CancelLateOutputOverflowRow>> {
-    let rows = sqlx::query(
-        r#"SELECT overflow_id, scope, run_id, provider_session_id,
-                  cancellation_epoch, overflow_kind, dropped_message_count,
-                  dropped_byte_count, quarantine_uri, reservation_release_state,
-                  projection_mutation_blocked, normalized_run_id,
-                  normalized_provider_session_id, latched_at
-           FROM cancel_late_output_overflow
-           WHERE provider_session_id = $1
-           ORDER BY latched_at"#,
-    )
-    .bind(provider_session_id)
-    .fetch_all(pool)
-    .await
-    .context("cancel_late_output_overflow: find_by_provider_session_id")?;
+    let rows = sqlx::query(select_overflow!("WHERE provider_session_id = $1"))
+        .bind(provider_session_id)
+        .fetch_all(pool)
+        .await
+        .context("cancel_late_output_overflow: find_by_provider_session_id")?;
     Ok(rows.into_iter().map(map_overflow_row).collect())
 }
 

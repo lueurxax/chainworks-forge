@@ -57,6 +57,18 @@ pub struct HistoricalQuotaResetCandidate {
     pub retry_after: DateTime<Utc>,
 }
 
+macro_rules! select_ledger {
+    ($clause:literal) => {
+        concat!(
+            "SELECT id, run_id, stage_execution_id, agent_execution_id, failure_kind,
+                    owner_kind, owner_id, retry_after, normal_budget_consumed, early_retry_journal_id,
+                    idempotency_key, state, created_at, updated_at
+             FROM agent_retry_budget_ledger ",
+            $clause
+        )
+    };
+}
+
 pub async fn upsert_quota_failure(
     pool: &PgPool,
     run_id: RunId,
@@ -158,11 +170,7 @@ pub async fn find_by_idempotency_key_tx(
     idempotency_key: &str,
 ) -> Result<AgentRetryBudgetLedgerRow> {
     let row = sqlx::query(
-        r#"SELECT id, run_id, stage_execution_id, agent_execution_id, failure_kind,
-                  owner_kind, owner_id, retry_after, normal_budget_consumed, early_retry_journal_id,
-                  idempotency_key, state, created_at, updated_at
-           FROM agent_retry_budget_ledger
-           WHERE idempotency_key = $1"#,
+        select_ledger!("WHERE idempotency_key = $1"),
     )
     .bind(idempotency_key)
     .fetch_one(&mut **tx)
@@ -191,12 +199,7 @@ pub async fn list_quota_for_owner_tx(
     owner_id: &str,
 ) -> Result<Vec<AgentRetryBudgetLedgerRow>> {
     let rows = sqlx::query(
-        r#"SELECT id, run_id, stage_execution_id, agent_execution_id, failure_kind,
-                  owner_kind, owner_id, retry_after, normal_budget_consumed, early_retry_journal_id,
-                  idempotency_key, state, created_at, updated_at
-           FROM agent_retry_budget_ledger
-           WHERE run_id = $1 AND owner_kind = $2 AND owner_id = $3 AND failure_kind = $4
-           ORDER BY created_at ASC"#,
+        select_ledger!("WHERE run_id = $1 AND owner_kind = $2 AND owner_id = $3 AND failure_kind = $4 ORDER BY created_at ASC"),
     )
     .bind(run_id.to_string())
     .bind(owner_kind.to_string())
@@ -596,37 +599,14 @@ pub async fn consume_active_provider_family_quota_for_retry_target_tx(
         return Ok(None);
     }
 
-    let updated = sqlx::query(
-        r#"UPDATE agent_retry_budget_ledger
-           SET normal_budget_consumed = 1,
-               early_retry_journal_id = COALESCE(early_retry_journal_id, $1),
-               state = 'early_retry_consumed',
-               updated_at = $2
-           WHERE failure_kind = $3
-             AND normal_budget_consumed = 0
-             AND state = 'waiting_for_reset'
-             AND retry_after IS NOT NULL
-             AND retry_after > $2
-             AND agent_execution_id IN (
-               SELECT id FROM agent_executions
-               WHERE COALESCE(provider_family, provider) = $4
-                 AND (
-                   model IS NULL
-                   OR trim(model) = ''
-                   OR $5::text IS NULL
-                   OR trim($5) = ''
-                   OR lower(model) = lower($5)
-                 )
-             )"#,
+    let updated = consume_active_provider_family_quota_for_operator_override_tx(
+        tx,
+        provider_family,
+        model,
+        now,
+        &source_command_journal_id,
     )
-    .bind(&source_command_journal_id)
-    .bind(now.to_rfc3339())
-    .bind(AgentFailureKind::ProviderQuota.to_string())
-    .bind(provider_family)
-    .bind(model)
-    .execute(&mut **tx)
-    .await?
-    .rows_affected();
+    .await?;
 
     if updated == 0 {
         return Ok(None);
@@ -685,11 +665,7 @@ pub async fn find_by_id_tx(
     ledger_id: &str,
 ) -> Result<AgentRetryBudgetLedgerRow> {
     let row = sqlx::query(
-        r#"SELECT id, run_id, stage_execution_id, agent_execution_id, failure_kind,
-                  owner_kind, owner_id, retry_after, normal_budget_consumed, early_retry_journal_id,
-                  idempotency_key, state, created_at, updated_at
-           FROM agent_retry_budget_ledger
-           WHERE id = $1"#,
+        select_ledger!("WHERE id = $1"),
     )
     .bind(ledger_id)
     .fetch_one(&mut **tx)
