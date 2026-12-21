@@ -1,3 +1,38 @@
+fn stw_completed_run(
+    run_id: RunId,
+    idea_id: IdeaId,
+    completed_at: chrono::DateTime<Utc>,
+    workflow_snapshot_json: &str,
+) -> Run {
+    let mut run = make_run(run_id, idea_id, RunStatus::Completed);
+    run.workflow_family = Some("mvp_live".into());
+    run.project_key = Some("crypto-savings".into());
+    run.risk_class = Some("high".into());
+    run.stack = Some("swiftui".into());
+    run.workflow_snapshot_hash = Some("a".repeat(64));
+    run.catalog_snapshot_hash = Some("b".repeat(64));
+    run.workflow_snapshot_json = Some(workflow_snapshot_json.into());
+    run.catalog_snapshot_json = Some(r#"{"agents":[]}"#.into());
+    run.completed_at = Some(completed_at);
+    run
+}
+
+async fn stw_seed_ten_runs(pool: &sqlx::PgPool, duration_secs: i64) -> IdeaId {
+    let idea_id = IdeaId::new();
+    ideas::insert(pool, &make_idea(idea_id)).await.unwrap();
+    let completed_at = Utc::now();
+    for idx in 0..10 {
+        insert_steward_completed_run(
+            pool,
+            idea_id,
+            completed_at - chrono::Duration::seconds(idx),
+            duration_secs,
+        )
+        .await;
+    }
+    idea_id
+}
+
 #[tokio::test]
 async fn steward_pipeline_tests_persists_analysis_and_deterministic_artifacts() {
     let pool = test_pool().await;
@@ -6,16 +41,12 @@ async fn steward_pipeline_tests_persists_analysis_and_deterministic_artifacts() 
     let completed_at = Utc::now();
 
     for idx in 0..10 {
-        let mut run = make_run(RunId::new(), idea_id, RunStatus::Completed);
-        run.workflow_family = Some("mvp_live".into());
-        run.project_key = Some("crypto-savings".into());
-        run.risk_class = Some("high".into());
-        run.stack = Some("swiftui".into());
-        run.workflow_snapshot_hash = Some("a".repeat(64));
-        run.catalog_snapshot_hash = Some("b".repeat(64));
-        run.workflow_snapshot_json = Some(r#"{"workflow":{"id":"mvp_live"}}"#.into());
-        run.catalog_snapshot_json = Some(r#"{"agents":[]}"#.into());
-        run.completed_at = Some(completed_at - chrono::Duration::seconds(idx));
+        let run = stw_completed_run(
+            RunId::new(),
+            idea_id,
+            completed_at - chrono::Duration::seconds(idx),
+            r#"{"workflow":{"id":"mvp_live"}}"#,
+        );
         runs::insert(&pool, &run).await.unwrap();
     }
 
@@ -98,16 +129,7 @@ async fn steward_pipeline_tests_persists_failed_analysis_when_deterministic_slic
     ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
 
     let completed_at = Utc::now();
-    let mut run = make_run(RunId::new(), idea_id, RunStatus::Completed);
-    run.workflow_family = Some("mvp_live".into());
-    run.project_key = Some("crypto-savings".into());
-    run.risk_class = Some("high".into());
-    run.stack = Some("swiftui".into());
-    run.workflow_snapshot_hash = Some("a".repeat(64));
-    run.catalog_snapshot_hash = Some("b".repeat(64));
-    run.workflow_snapshot_json = Some("{not-json".into());
-    run.catalog_snapshot_json = Some(r#"{"agents":[]}"#.into());
-    run.completed_at = Some(completed_at);
+    let run = stw_completed_run(RunId::new(), idea_id, completed_at, "{not-json");
     runs::insert(&pool, &run).await.unwrap();
 
     let result = engine::steward::run_steward_analysis(
@@ -216,15 +238,11 @@ async fn steward_metrics_tests_use_domain_decisions_and_frozen_stage_families() 
 
     let run_id = RunId::new();
     let completed_at = Utc::now();
-    let mut run = make_run(run_id, idea_id, RunStatus::Completed);
-    run.workflow_family = Some("mvp_live".into());
-    run.project_key = Some("crypto-savings".into());
-    run.risk_class = Some("high".into());
-    run.stack = Some("swiftui".into());
-    run.workflow_snapshot_hash = Some("a".repeat(64));
-    run.catalog_snapshot_hash = Some("b".repeat(64));
-    run.workflow_snapshot_json = Some(
-        serde_json::json!({
+    let mut run = stw_completed_run(
+        run_id,
+        idea_id,
+        completed_at,
+        &serde_json::json!({
             "workflow": {"id": "mvp_live"},
             "states": {
                 "alpha": {"label": "Proposal drafting", "owner": "writer"},
@@ -234,9 +252,7 @@ async fn steward_metrics_tests_use_domain_decisions_and_frozen_stage_families() 
         })
         .to_string(),
     );
-    run.catalog_snapshot_json = Some(r#"{"agents":[]}"#.into());
     run.started_at = completed_at - chrono::Duration::seconds(100);
-    run.completed_at = Some(completed_at);
     runs::insert(&pool, &run).await.unwrap();
 
     let mut granted = make_approval(run_id, "approval", ApprovalDecision::Granted);
@@ -360,18 +376,7 @@ impl engine::steward::service::StewardAgentExecutor for FakeStewardAgentExecutor
 #[tokio::test]
 async fn steward_pipeline_tests_runs_optional_catalog_lanes_after_inputs_exist() {
     let pool = test_pool().await;
-    let idea_id = IdeaId::new();
-    ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-    let completed_at = Utc::now();
-    for idx in 0..10 {
-        insert_steward_completed_run(
-            &pool,
-            idea_id,
-            completed_at - chrono::Duration::seconds(idx),
-            120,
-        )
-        .await;
-    }
+    let _idea_id = stw_seed_ten_runs(&pool, 120).await;
 
     let artifact_base = tempfile::tempdir().unwrap();
     let runtime_inputs = steward_test_runtime_inputs();
@@ -403,18 +408,7 @@ async fn steward_executor_tests_work_item_runs_active_catalog_agents_through_acp
     use acp::AcpRuntimeManager;
 
     let pool = test_pool().await;
-    let idea_id = IdeaId::new();
-    ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-    let completed_at = Utc::now();
-    for idx in 0..10 {
-        insert_steward_completed_run(
-            &pool,
-            idea_id,
-            completed_at - chrono::Duration::seconds(idx),
-            120,
-        )
-        .await;
-    }
+    let _idea_id = stw_seed_ten_runs(&pool, 120).await;
 
     let temp = tempfile::tempdir().unwrap();
     let temp_root = std::fs::canonicalize(temp.path()).unwrap();

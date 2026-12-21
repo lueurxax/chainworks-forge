@@ -1,3 +1,106 @@
+#[cfg(unix)]
+struct PsNamedFixtureAdapter(&'static str, acp::adapters::claude::ClaudeAgentAdapter);
+
+#[cfg(unix)]
+#[async_trait::async_trait]
+impl acp::adapters::AcpAdapter for PsNamedFixtureAdapter {
+    fn provider_name(&self) -> &str {
+        self.0
+    }
+    fn prepare_launch_spec(
+        &self,
+        req: &acp::ExecutionRequest,
+        guard: &mut acp::adapters::LaunchResourceGuard,
+    ) -> anyhow::Result<acp::adapters::AcpLaunchSpec> {
+        self.1.prepare_launch_spec(req, guard)
+    }
+    fn prepare_session_new_spec(
+        &self,
+        req: &acp::ExecutionRequest,
+    ) -> anyhow::Result<acp::adapters::AcpSessionNewSpec> {
+        self.1.prepare_session_new_spec(req)
+    }
+}
+
+#[cfg(unix)]
+fn ps_named_acp_manager(
+    provider_name: &'static str,
+    script: &std::path::Path,
+) -> Arc<acp::AcpRuntimeManager> {
+    Arc::new(acp::AcpRuntimeManager::new_with_adapters(vec![Arc::new(
+        PsNamedFixtureAdapter(
+            provider_name,
+            acp::adapters::claude::ClaudeAgentAdapter::new_with_binary(script.to_str().unwrap()),
+        ),
+    )]))
+}
+
+async fn ps_enqueue_invoke(
+    work_queue: &WorkQueue,
+    run_id: RunId,
+    stage_id: &str,
+    stage_exec_id: StageExecutionId,
+    agent_id: &str,
+    provider: &str,
+    extra: serde_json::Value,
+) {
+    let mut payload = serde_json::json!({
+        "run_id": run_id.to_string(),
+        "stage_id": stage_id,
+        "stage_execution_id": stage_exec_id.to_string(),
+        "agent_id": agent_id,
+        "provider": provider,
+    });
+    if let (Some(dst), Some(src)) = (payload.as_object_mut(), extra.as_object()) {
+        for (k, v) in src {
+            dst.insert(k.clone(), v.clone());
+        }
+    }
+    work_queue
+        .enqueue(
+            db::work_item::WorkItemKind::InvokeAgent,
+            Some(run_id),
+            Some(stage_id.into()),
+            payload,
+        )
+        .await
+        .unwrap();
+}
+
+async fn ps_seed_run_stage(
+    pool: &sqlx::PgPool,
+    workspace_root: &str,
+    artifact_root: &str,
+    stage_id: &str,
+) -> (IdeaId, RunId, StageExecutionId) {
+    let (idea_id, run_id, stage_exec_id) = new_stage_ids();
+    ideas::insert(pool, &make_idea(idea_id)).await.unwrap();
+    let mut run = make_run(run_id, idea_id, RunStatus::Running);
+    run.workspace_root = workspace_root.to_owned();
+    run.artifact_root = artifact_root.to_owned();
+    runs::insert(pool, &run).await.unwrap();
+    let mut stage = make_stage(stage_exec_id, run_id, StageStatus::Running);
+    stage.stage_id = stage_id.into();
+    stages::insert(pool, &stage).await.unwrap();
+    (idea_id, run_id, stage_exec_id)
+}
+
+async fn ps_session_gen_for_key(
+    pool: &sqlx::PgPool,
+    run_id: RunId,
+    lineage_key: &str,
+) -> (domain::session::SessionLineage, domain::session::SessionGeneration) {
+    let lineage = sessions::find_lineage_by_run_and_key(pool, &run_id.to_string(), lineage_key)
+        .await
+        .unwrap()
+        .expect("lineage should exist");
+    let generation = sessions::find_active_generation(pool, &lineage.id)
+        .await
+        .unwrap()
+        .expect("active generation should exist");
+    (lineage, generation)
+}
+
 #[tokio::test]
 async fn mcp_resolution_persistence_tests() {
     use acp::AcpRuntimeManager;
@@ -27,35 +130,29 @@ mcp:
         "fixture registry should resolve xcode to a broker intent"
     );
 
-    let (idea_id, run_id, stage_exec_id) = new_stage_ids();
-    ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-    let mut run = make_run(run_id, idea_id, RunStatus::Running);
-    run.workspace_root = tmp.path().to_string_lossy().into_owned();
-    run.artifact_root = tmp.path().join("artifacts").to_string_lossy().into_owned();
-    runs::insert(&pool, &run).await.unwrap();
-    let mut stage = make_stage(stage_exec_id, run_id, StageStatus::Running);
-    stage.stage_id = "mcp_stage".into();
-    stages::insert(&pool, &stage).await.unwrap();
+    let (_idea_id, run_id, stage_exec_id) = ps_seed_run_stage(
+        &pool,
+        &tmp.path().to_string_lossy(),
+        &tmp.path().join("artifacts").to_string_lossy(),
+        "mcp_stage",
+    )
+    .await;
 
     let (work_queue, executor) = executor_and_queue(&pool, Arc::new(AcpRuntimeManager::new()));
-    work_queue
-        .enqueue(
-            db::work_item::WorkItemKind::InvokeAgent,
-            Some(run_id),
-            Some("mcp_stage".into()),
-            serde_json::json!({
-                "run_id": run_id.to_string(),
-                "stage_id": "mcp_stage",
-                "stage_execution_id": stage_exec_id.to_string(),
-                "agent_id": "mcp-agent",
-                "provider": "claude",
-                "session_reuse_scope": serde_json::Value::Null,
-                "backend_profile_id": "codex_with_missing_mcp",
-                "requested_mcp_server_ids": ["missing-extension"]
-            }),
-        )
-        .await
-        .unwrap();
+    ps_enqueue_invoke(
+        &work_queue,
+        run_id,
+        "mcp_stage",
+        stage_exec_id,
+        "mcp-agent",
+        "claude",
+        serde_json::json!({
+            "session_reuse_scope": serde_json::Value::Null,
+            "backend_profile_id": "codex_with_missing_mcp",
+            "requested_mcp_server_ids": ["missing-extension"]
+        }),
+    )
+    .await;
 
     let processed = executor.process_next_item().await.unwrap();
     if let Some(previous_registry) = previous_registry {
@@ -144,15 +241,13 @@ mcp:
     let previous_registry = std::env::var("CHAINWORKS_CODEX_CONFIG_PATH").ok();
     std::env::set_var("CHAINWORKS_CODEX_CONFIG_PATH", &registry_path);
 
-    let (idea_id, run_id, stage_exec_id) = new_stage_ids();
-    ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-    let mut run = make_run(run_id, idea_id, RunStatus::Running);
-    run.workspace_root = tmp.path().to_string_lossy().into_owned();
-    run.artifact_root = tmp.path().join("artifacts").to_string_lossy().into_owned();
-    runs::insert(&pool, &run).await.unwrap();
-    let mut stage = make_stage(stage_exec_id, run_id, StageStatus::Running);
-    stage.stage_id = "xcode_stage".into();
-    stages::insert(&pool, &stage).await.unwrap();
+    let (_idea_id, run_id, stage_exec_id) = ps_seed_run_stage(
+        &pool,
+        &tmp.path().to_string_lossy(),
+        &tmp.path().join("artifacts").to_string_lossy(),
+        "xcode_stage",
+    )
+    .await;
 
     let events = event_bus::new_bus(64);
     let mut event_rx = events.subscribe();
@@ -169,25 +264,21 @@ mcp:
         acp,
         events.clone(),
     );
-    work_queue
-        .enqueue(
-            db::work_item::WorkItemKind::InvokeAgent,
-            Some(run_id),
-            Some("xcode_stage".into()),
-            serde_json::json!({
-                "run_id": run_id.to_string(),
-                "stage_id": "xcode_stage",
-                "stage_execution_id": stage_exec_id.to_string(),
-                "agent_id": "xcode-agent",
-                "provider": "claude",
-                "backend_profile_id": "xcode_profile",
-                "session_reuse_scope": "same_agent_family_within_run",
-                "session_family_id": "xcode_profile",
-                "requested_mcp_server_ids": ["xcode"]
-            }),
-        )
-        .await
-        .unwrap();
+    ps_enqueue_invoke(
+        &work_queue,
+        run_id,
+        "xcode_stage",
+        stage_exec_id,
+        "xcode-agent",
+        "claude",
+        serde_json::json!({
+            "backend_profile_id": "xcode_profile",
+            "session_reuse_scope": "same_agent_family_within_run",
+            "session_family_id": "xcode_profile",
+            "requested_mcp_server_ids": ["xcode"]
+        }),
+    )
+    .await;
 
     let result = process_due_item(&executor).await;
     if let Some(previous_registry) = previous_registry {
@@ -433,23 +524,19 @@ sys.exit(0)
     let (work_queue, executor) = executor_and_queue(&pool, acp);
 
     // Enqueue a fully-populated InvokeAgent work item.
-    work_queue
-        .enqueue(
-            db::work_item::WorkItemKind::InvokeAgent,
-            Some(run_id),
-            Some("build_stage".into()),
-            serde_json::json!({
-                "run_id": run_id.to_string(),
-                "stage_id": "build_stage",
-                "stage_execution_id": stage_exec_id.to_string(),
-                "agent_id": "fixture-agent",
-                "provider": "claude",
-                "session_reuse_scope": serde_json::Value::Null,
-                "legacy_broad_discovery_policy": "workflow_opt_in",
-            }),
-        )
-        .await
-        .unwrap();
+    ps_enqueue_invoke(
+        &work_queue,
+        run_id,
+        "build_stage",
+        stage_exec_id,
+        "fixture-agent",
+        "claude",
+        serde_json::json!({
+            "session_reuse_scope": serde_json::Value::Null,
+            "legacy_broad_discovery_policy": "workflow_opt_in",
+        }),
+    )
+    .await;
 
     // Process the work item through the real executor path.
     let processed = process_due_item(&executor).await.unwrap();
@@ -518,40 +605,29 @@ async fn test_invoke_agent_startup_error_marks_agent_execution_failed() {
     let tmp = tempfile::tempdir().unwrap();
     let workspace_root = tmp.path().to_string_lossy().into_owned();
 
-    let (idea_id, run_id, stage_exec_id) = new_stage_ids();
-
-    ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-    let mut run = make_run(run_id, idea_id, RunStatus::Running);
-    run.workspace_root = workspace_root.clone();
-    run.artifact_root = workspace_root.clone();
-    runs::insert(&pool, &run).await.unwrap();
-
-    let mut stage = make_stage(stage_exec_id, run_id, StageStatus::Running);
-    stage.stage_id = "startup_stage".into();
-    stage.label = "Startup Stage".into();
-    stages::insert(&pool, &stage).await.unwrap();
+    let (run_id, stage_exec_id) = seed_workspace_stage(
+        &pool,
+        &workspace_root,
+        ("wf-test", "Test Workflow"),
+        ("startup_stage", "Startup Stage"),
+    )
+    .await;
 
     let (work_queue, executor) = executor_and_queue(
         &pool,
         Arc::new(AcpRuntimeManager::new_with_adapters(vec![])),
     );
 
-    work_queue
-        .enqueue(
-            db::work_item::WorkItemKind::InvokeAgent,
-            Some(run_id),
-            Some("startup_stage".into()),
-            serde_json::json!({
-                "run_id": run_id.to_string(),
-                "stage_id": "startup_stage",
-                "stage_execution_id": stage_exec_id.to_string(),
-                "agent_id": "startup-agent",
-                "provider": "missing-provider",
-                "session_reuse_scope": serde_json::Value::Null,
-            }),
-        )
-        .await
-        .unwrap();
+    ps_enqueue_invoke(
+        &work_queue,
+        run_id,
+        "startup_stage",
+        stage_exec_id,
+        "startup-agent",
+        "missing-provider",
+        serde_json::json!({ "session_reuse_scope": serde_json::Value::Null }),
+    )
+    .await;
 
     let err = process_due_item(&executor)
         .await
@@ -649,61 +725,45 @@ sys.exit(0)
 
     let (work_queue, executor) = executor_and_queue(&pool, acp.clone());
 
-    work_queue
-        .enqueue(
-            db::work_item::WorkItemKind::InvokeAgent,
-            Some(run_id),
-            Some("reuse_stage_1".into()),
-            serde_json::json!({
-                "run_id": run_id.to_string(),
-                "stage_id": "reuse_stage_1",
-                "stage_execution_id": stage_one_id.to_string(),
-                "agent_id": "reuse-agent",
-                "provider": "claude",
-                "prompt": "reuse turn",
-                "legacy_broad_discovery_policy": "workflow_opt_in",
-                "session_reuse_scope": "same_agent_family_within_run",
-                "session_family_id": "proposal-loop",
-            }),
-        )
-        .await
-        .unwrap();
+    ps_enqueue_invoke(
+        &work_queue,
+        run_id,
+        "reuse_stage_1",
+        stage_one_id,
+        "reuse-agent",
+        "claude",
+        serde_json::json!({
+            "prompt": "reuse turn",
+            "legacy_broad_discovery_policy": "workflow_opt_in",
+            "session_reuse_scope": "same_agent_family_within_run",
+            "session_family_id": "proposal-loop",
+        }),
+    )
+    .await;
     assert!(process_due_item(&executor).await.unwrap());
 
-    let lineage =
-        sessions::find_lineage_by_run_and_key(&pool, &run_id.to_string(), "proposal-loop")
-            .await
-            .unwrap()
-            .expect("lineage should exist after first turn");
-    let generation = sessions::find_active_generation(&pool, &lineage.id)
-        .await
-        .unwrap()
-        .expect("active generation should exist after first turn");
+    let (lineage, generation) = ps_session_gen_for_key(&pool, run_id, "proposal-loop").await;
     assert_eq!(generation.turn_count, 1);
     assert_eq!(
         generation.provider_session_id.as_deref(),
         Some("reuse-engine-session")
     );
 
-    work_queue
-        .enqueue(
-            db::work_item::WorkItemKind::InvokeAgent,
-            Some(run_id),
-            Some("reuse_stage_2".into()),
-            serde_json::json!({
-                "run_id": run_id.to_string(),
-                "stage_id": "reuse_stage_2",
-                "stage_execution_id": stage_two_id.to_string(),
-                "agent_id": "reuse-agent",
-                "provider": "claude",
-                "prompt": "reuse turn",
-                "legacy_broad_discovery_policy": "workflow_opt_in",
-                "session_reuse_scope": "same_agent_family_within_run",
-                "session_family_id": "proposal-loop",
-            }),
-        )
-        .await
-        .unwrap();
+    ps_enqueue_invoke(
+        &work_queue,
+        run_id,
+        "reuse_stage_2",
+        stage_two_id,
+        "reuse-agent",
+        "claude",
+        serde_json::json!({
+            "prompt": "reuse turn",
+            "legacy_broad_discovery_policy": "workflow_opt_in",
+            "session_reuse_scope": "same_agent_family_within_run",
+            "session_family_id": "proposal-loop",
+        }),
+    )
+    .await;
     for _ in 0..8 {
         let daemon_artifacts = artifacts::list_by_run(&pool, run_id).await.unwrap();
         if daemon_artifacts
@@ -809,58 +869,25 @@ if msg and msg.get("method") == "session/prompt":
         f.write("2")
     sys.exit(3)
 "#;
-    use acp::adapters::{AcpAdapter, AcpLaunchSpec, AcpSessionNewSpec, LaunchResourceGuard};
-    struct NamedAdapter(&'static str, acp::adapters::claude::ClaudeAgentAdapter);
-    #[async_trait::async_trait]
-    impl AcpAdapter for NamedAdapter {
-        fn provider_name(&self) -> &str {
-            self.0
-        }
-        fn prepare_launch_spec(
-            &self,
-            req: &acp::ExecutionRequest,
-            guard: &mut LaunchResourceGuard,
-        ) -> anyhow::Result<AcpLaunchSpec> {
-            self.1.prepare_launch_spec(req, guard)
-        }
-        fn prepare_session_new_spec(
-            &self,
-            req: &acp::ExecutionRequest,
-        ) -> anyhow::Result<AcpSessionNewSpec> {
-            self.1.prepare_session_new_spec(req)
-        }
-    }
     acp_session::write_script(&script, peer);
     let adapter_name = if family == "fixture" {
         provider
     } else {
         family
     };
-    let acp = Arc::new(acp::AcpRuntimeManager::new_with_adapters(vec![Arc::new(
-        NamedAdapter(
-            adapter_name,
-            acp::adapters::claude::ClaudeAgentAdapter::new_with_binary(script.to_str().unwrap()),
-        ),
-    )]));
-    let (idea_id, run_id, stage_id) = new_stage_ids();
-    ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-    let mut run = make_run(run_id, idea_id, RunStatus::Running);
-    run.workspace_root = tmp.path().to_string_lossy().into_owned();
-    run.artifact_root = run.workspace_root.clone();
-    runs::insert(&pool, &run).await.unwrap();
-    let mut stage = make_stage(stage_id, run_id, StageStatus::Running);
-    stage.stage_id = "advisory_repair".into();
-    stages::insert(&pool, &stage).await.unwrap();
+    let acp = ps_named_acp_manager(adapter_name, &script);
+    let ws = tmp.path().to_string_lossy();
+    let (_idea_id, run_id, stage_id) = ps_seed_run_stage(&pool, &ws, &ws, "advisory_repair").await;
     let output_path = tmp.path().join(".chainworks/summary.json");
     let (queue, executor) = executor_and_queue(&pool, acp);
     queue
         .enqueue(
             WorkItemKind::InvokeAgent,
             Some(run_id),
-            Some(stage.stage_id.clone()),
+            Some("advisory_repair".into()),
             serde_json::json!({
                 "run_id": run_id.to_string(),
-                "stage_id": stage.stage_id,
+                "stage_id": "advisory_repair",
                 "stage_execution_id": stage_id.to_string(),
                 "agent_id": agent_id,
                 "provider": provider,
@@ -975,12 +1002,6 @@ async fn p111_antigravity_invalid_output_preserves_family_and_skips_repair() {
 
 #[cfg(unix)]
 async fn check_output_contract_repair(provider: &str, adapter_family: &'static str) {
-    use acp::adapters::{
-        claude::ClaudeAgentAdapter, AcpAdapter, AcpLaunchSpec, AcpSessionNewSpec,
-        LaunchResourceGuard,
-    };
-    use acp::AcpRuntimeManager;
-
     assert_eq!(adapter_family, "antigravity");
 
     let tmp = tempfile::tempdir().unwrap();
@@ -1028,48 +1049,10 @@ sys.exit(0)
         ),
     );
 
-    struct NamedRepairFixtureAdapter {
-        provider_name: &'static str,
-        inner: ClaudeAgentAdapter,
-    }
+    let acp = ps_named_acp_manager(adapter_family, &script);
 
-    #[async_trait::async_trait]
-    impl AcpAdapter for NamedRepairFixtureAdapter {
-        fn provider_name(&self) -> &str {
-            self.provider_name
-        }
-
-        fn prepare_launch_spec(
-            &self,
-            req: &acp::ExecutionRequest,
-            resources: &mut LaunchResourceGuard,
-        ) -> anyhow::Result<AcpLaunchSpec> {
-            self.inner.prepare_launch_spec(req, resources)
-        }
-
-        fn prepare_session_new_spec(
-            &self,
-            req: &acp::ExecutionRequest,
-        ) -> anyhow::Result<AcpSessionNewSpec> {
-            self.inner.prepare_session_new_spec(req)
-        }
-    }
-
-    let fixture_adapter = Arc::new(NamedRepairFixtureAdapter {
-        provider_name: adapter_family,
-        inner: ClaudeAgentAdapter::new_with_binary(script.to_str().unwrap()),
-    }) as Arc<dyn acp::adapters::AcpAdapter>;
-    let acp = Arc::new(AcpRuntimeManager::new_with_adapters(vec![fixture_adapter]));
-
-    let (idea_id, run_id, stage_exec_id) = new_stage_ids();
-    ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-    let mut run = make_run(run_id, idea_id, RunStatus::Running);
-    run.workspace_root = workspace_root.clone();
-    run.artifact_root = workspace_root.clone();
-    runs::insert(&pool, &run).await.unwrap();
-    let mut stage = make_stage(stage_exec_id, run_id, StageStatus::Running);
-    stage.stage_id = "contract_repair_stage".into();
-    stages::insert(&pool, &stage).await.unwrap();
+    let (_idea_id, run_id, stage_exec_id) =
+        ps_seed_run_stage(&pool, &workspace_root, &workspace_root, "contract_repair_stage").await;
 
     let (work_queue, executor) = executor_and_queue(&pool, acp.clone());
 
@@ -1222,36 +1205,24 @@ impl BudgetTurn {
 
         let (work_queue, executor) = executor_and_queue(pool, acp);
 
-        work_queue
-            .enqueue(
-                db::work_item::WorkItemKind::InvokeAgent,
-                Some(run_id),
-                Some(stage_id.into()),
-                serde_json::json!({
-                    "run_id": run_id.to_string(),
-                    "stage_id": stage_id,
-                    "stage_execution_id": stage_exec_id.to_string(),
-                    "agent_id": "budget-agent",
-                    "provider": "claude",
-                    "prompt": prompt,
-                    "declared_outputs": acp_session::output_contract(meta_root, output, "turn"),
-                    "session_reuse_scope": "same_agent_family_within_run",
-                    "session_family_id": "proposal-loop",
-                }),
-            )
-            .await
-            .unwrap();
+        ps_enqueue_invoke(
+            &work_queue,
+            run_id,
+            stage_id,
+            stage_exec_id,
+            "budget-agent",
+            "claude",
+            serde_json::json!({
+                "prompt": prompt,
+                "declared_outputs": acp_session::output_contract(meta_root, output, "turn"),
+                "session_reuse_scope": "same_agent_family_within_run",
+                "session_family_id": "proposal-loop",
+            }),
+        )
+        .await;
         assert!(process_due_item(&executor).await.unwrap());
 
-        let lineage =
-            sessions::find_lineage_by_run_and_key(pool, &run_id.to_string(), "proposal-loop")
-                .await
-                .unwrap()
-                .expect("lineage should exist after first turn");
-        let generation = sessions::find_active_generation(pool, &lineage.id)
-            .await
-            .unwrap()
-            .expect("active generation should exist after first turn");
+        let (_lineage, generation) = ps_session_gen_for_key(pool, run_id, "proposal-loop").await;
         Self {
             run_id,
             stage_exec_id,
@@ -1643,37 +1614,26 @@ sys.exit(0)
 
     let (work_queue, executor) = executor_and_queue(&pool, acp);
 
-    work_queue
-        .enqueue(
-            db::work_item::WorkItemKind::InvokeAgent,
-            Some(run_id),
-            Some("reuse_stage".into()),
-            serde_json::json!({
-                "run_id": run_id.to_string(),
-                "stage_id": "reuse_stage",
-                "stage_execution_id": stage_exec_id.to_string(),
-                "agent_id": "reuse-agent",
-                "provider": "claude",
-                "prompt": "fallback after missing live handle",
-                "legacy_broad_discovery_policy": "workflow_opt_in",
-                "session_reuse_scope": "same_agent_family_within_run",
-                "session_family_id": "proposal-loop",
-            }),
-        )
-        .await
-        .unwrap();
+    ps_enqueue_invoke(
+        &work_queue,
+        run_id,
+        "reuse_stage",
+        stage_exec_id,
+        "reuse-agent",
+        "claude",
+        serde_json::json!({
+            "prompt": "fallback after missing live handle",
+            "legacy_broad_discovery_policy": "workflow_opt_in",
+            "session_reuse_scope": "same_agent_family_within_run",
+            "session_family_id": "proposal-loop",
+        }),
+    )
+    .await;
 
     assert!(process_due_item(&executor).await.unwrap());
 
-    let updated_lineage =
-        sessions::find_lineage_by_run_and_key(&pool, &run_id.to_string(), "proposal-loop")
-            .await
-            .unwrap()
-            .expect("lineage should still exist");
-    let active_generation = sessions::find_active_generation(&pool, &updated_lineage.id)
-        .await
-        .unwrap()
-        .expect("a fresh active generation should exist");
+    let (_updated_lineage, active_generation) =
+        ps_session_gen_for_key(&pool, run_id, "proposal-loop").await;
     assert_ne!(active_generation.id, "generation-1");
 
     let executions = agent_executions::find_by_stage(&pool, stage_exec_id)
@@ -1798,36 +1758,25 @@ sys.exit(0)
 
     let (work_queue, executor) = executor_and_queue(&pool, acp);
 
-    work_queue
-        .enqueue(
-            db::work_item::WorkItemKind::InvokeAgent,
-            Some(run_id),
-            Some("resume_stage".into()),
-            serde_json::json!({
-                "run_id": run_id.to_string(),
-                "stage_id": "resume_stage",
-                "stage_execution_id": stage_exec_id.to_string(),
-                "agent_id": "resume-agent",
-                "provider": "claude",
-                "prompt": "resume from checkpoint",
-                "session_reuse_scope": "same_agent_family_within_run",
-                "session_family_id": "proposal-loop",
-            }),
-        )
-        .await
-        .unwrap();
+    ps_enqueue_invoke(
+        &work_queue,
+        run_id,
+        "resume_stage",
+        stage_exec_id,
+        "resume-agent",
+        "claude",
+        serde_json::json!({
+            "prompt": "resume from checkpoint",
+            "session_reuse_scope": "same_agent_family_within_run",
+            "session_family_id": "proposal-loop",
+        }),
+    )
+    .await;
 
     assert!(process_due_item(&executor).await.unwrap());
 
-    let updated_lineage =
-        sessions::find_lineage_by_run_and_key(&pool, &run_id.to_string(), "proposal-loop")
-            .await
-            .unwrap()
-            .expect("lineage should still exist");
-    let active_generation = sessions::find_active_generation(&pool, &updated_lineage.id)
-        .await
-        .unwrap()
-        .expect("a resumed active generation should exist");
+    let (_updated_lineage, active_generation) =
+        ps_session_gen_for_key(&pool, run_id, "proposal-loop").await;
     assert_eq!(
         active_generation
             .rehydrated_from_checkpoint_artifact_id
