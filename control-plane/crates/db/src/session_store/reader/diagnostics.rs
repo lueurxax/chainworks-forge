@@ -38,6 +38,10 @@ pub struct Metadata {
     pub effects: bool,
 }
 
+fn decode_rows<T: DeserializeOwned>(rows: Vec<String>) -> Result<Vec<T>> {
+    rows.iter().map(|row| Ok(serde_json::from_str(row)?)).collect()
+}
+
 impl Reader {
     pub(crate) async fn operator(pool: &PgPool) -> Result<Option<Self>> {
         let Some(store) = operator_owner(pool).await? else {
@@ -118,9 +122,7 @@ impl Reader {
         .bind(run)
         .fetch_all(&mut *self.tx)
         .await?;
-        rows.iter()
-            .map(|row| Ok(serde_json::from_str(row)?))
-            .collect()
+        decode_rows(rows)
     }
 
     pub(crate) async fn completion_receipts(
@@ -134,9 +136,7 @@ impl Reader {
             .bind(canonical)
             .fetch_all(&mut *self.tx)
             .await?;
-        rows.iter()
-            .map(|row| Ok(serde_json::from_str(row)?))
-            .collect()
+        decode_rows(rows)
     }
 
     pub(crate) async fn terminal(mut self, run: &str) -> Result<Option<serde_json::Value>> {
@@ -180,8 +180,6 @@ impl Reader {
         .bind(run)
         .fetch_all(&mut *self.tx)
         .await?;
-        rows.iter()
-            .map(|row| Ok(serde_json::from_str(row)?))
-            .collect()
+        decode_rows(rows)
     }
 }

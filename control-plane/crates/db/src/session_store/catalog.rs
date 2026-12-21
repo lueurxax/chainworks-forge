@@ -44,17 +44,15 @@ pub(super) fn keys(table: &str) -> &'static str {
     }
 }
 
-pub(super) async fn read_pg(conn: &mut PgConnection, store_id: &str) -> Result<Data> {
+async fn read_tables(
+    conn: &mut PgConnection,
+    store_id: &str,
+    tables: &[&str],
+    query_for: impl Fn(&str) -> String,
+) -> Result<Data> {
     let mut data = Data::new();
-    for &table in TABLES {
-        let order = match table {
-            "provider_sessions" => r#"provider_session_id COLLATE "C""#,
-            "provider_cancellation_intents" => {
-                r#"provider_session_id COLLATE "C",cancellation_epoch"#
-            }
-            _ => r#"id COLLATE "C""#,
-        };
-        let query = format!("SELECT (to_jsonb(t)-'store_id')::text FROM public.{table} t WHERE store_id=$1 ORDER BY {order}");
+    for &table in tables {
+        let query = query_for(table);
         let rows: Vec<String> = sqlx::query_scalar(AssertSqlSafe(query))
             .bind(store_id)
             .fetch_all(&mut *conn)
@@ -69,13 +67,26 @@ pub(super) async fn read_pg(conn: &mut PgConnection, store_id: &str) -> Result<D
     Ok(data)
 }
 
+pub(super) async fn read_pg(conn: &mut PgConnection, store_id: &str) -> Result<Data> {
+    read_tables(conn, store_id, TABLES, |table| {
+        let order = match table {
+            "provider_sessions" => r#"provider_session_id COLLATE "C""#,
+            "provider_cancellation_intents" => {
+                r#"provider_session_id COLLATE "C",cancellation_epoch"#
+            }
+            _ => r#"id COLLATE "C""#,
+        };
+        format!("SELECT (to_jsonb(t)-'store_id')::text FROM public.{table} t WHERE store_id=$1 ORDER BY {order}")
+    })
+    .await
+}
+
 pub(super) async fn insert_pg(conn: &mut PgConnection, store_id: &str, data: &Data) -> Result<()> {
     insert_tables(conn, store_id, data, TABLES).await
 }
 
 pub(super) async fn read_execution_pg(conn: &mut PgConnection, store_id: &str) -> Result<Data> {
-    let mut data = Data::new();
-    for &table in EXECUTION_TABLES {
+    read_tables(conn, store_id, EXECUTION_TABLES, |table| {
         let order = match table {
             "run_progress" => r#"run_id COLLATE "C""#,
             "work_item_completions" => r#"work_item_id COLLATE "C",attempt_count"#,
@@ -84,22 +95,12 @@ pub(super) async fn read_execution_pg(conn: &mut PgConnection, store_id: &str) -
         // Project only receipt metadata. A future payload column must never
         // enter a cold archive implicitly through row serialization.
         let fields = columns(table);
-        let query = format!(
+        format!(
             "SELECT TO_JSONB(r)::TEXT FROM
                 (SELECT {fields} FROM public.{table} WHERE store_id=$1) r ORDER BY {order}"
-        );
-        let rows: Vec<String> = sqlx::query_scalar(AssertSqlSafe(query))
-            .bind(store_id)
-            .fetch_all(&mut *conn)
-            .await?;
-        data.insert(
-            table.to_owned(),
-            rows.iter()
-                .map(|row| serde_json::from_str(row))
-                .collect::<Result<_, _>>()?,
-        );
-    }
-    Ok(data)
+        )
+    })
+    .await
 }
 
 pub(super) async fn insert_execution_pg(

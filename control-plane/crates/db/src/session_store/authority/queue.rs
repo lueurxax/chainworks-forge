@@ -6,7 +6,7 @@ use chrono::{DateTime, Utc};
 use sqlx::{Row, PgPool};
 
 use crate::repos::work_items::{
-    indexable_due_timestamp, parse_work_item_row, pending_timestamp, DUE_METADATA_PAGE_SIZE,
+    indexable_due_timestamp, pending_timestamp, DUE_METADATA_PAGE_SIZE,
     MAX_CONCURRENT_ADVANCE_RUNS,
 };
 use crate::review_storage::{bounded, StorageError, REMOTE_DEADLINE};
@@ -125,22 +125,7 @@ pub(crate) async fn invokes(
     .context("execution_queue_payload_unavailable")?;
     bounded(pg.commit()).await?;
     ensure!(rows.len() == ids.len(), "invoke_selection_changed");
-    rows.into_iter()
-        .map(|row| {
-            parse_work_item_row(
-                row.try_get("id")?,
-                row.try_get("kind")?,
-                row.try_get("payload_json")?,
-                row.try_get("status")?,
-                row.try_get("run_id")?,
-                row.try_get("stage_id")?,
-                row.try_get("created_at")?,
-                row.try_get("scheduled_at")?,
-                row.try_get("attempt_count")?,
-                row.try_get("last_error")?,
-            )
-        })
-        .collect()
+    rows.into_iter().map(super::advance::decode).collect()
 }
 
 pub(crate) type Permit = (i64, String, String, String, String, i64);
