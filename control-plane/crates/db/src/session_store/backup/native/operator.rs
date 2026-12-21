@@ -160,27 +160,31 @@ pub(in crate::session_store) fn approvals(items: &[Value], guards: &[Value]) -> 
 /// A cold owner has no in-memory command map. Look up only the original
 /// request, after verifying the whole durable receipt graph in one snapshot.
 /// Absence does not grant permission to resubmit an external action.
-pub(crate) fn reconcile(
+pub(super) fn validate_operator_request<'a>(
+    caller: &domain::commands::CallerContext,
+    request_id: Option<&'a str>,
+    missing_err: &str,
+    forbidden_err: &str,
+) -> Result<&'a str> {
+    ensure!(
+        caller.principal_class == domain::commands::PrincipalClass::Operator
+            && !caller.principal_id.is_empty(),
+        "{forbidden_err}"
+    );
+    crate::session_store::authority::native::operator::validate_request_id(
+        request_id,
+        missing_err,
+        "invalid_operator_request_id",
+    )
+}
+
+pub(super) fn find_committed_outcome(
     guards: &[Value],
     caller: &domain::commands::CallerContext,
-    c: &domain::commands::ResolveApprovalCmd,
-) -> Result<Option<crate::repos::command_journal::RestoredApproval>> {
-    use domain::commands::{ApprovalResolutionDecision, PrincipalClass};
-    ensure!(
-        caller.principal_class == PrincipalClass::Operator && !caller.principal_id.is_empty(),
-        "forbidden: ResolveApproval requires operator principal"
-    );
-    let request = c
-        .request_id
-        .as_deref()
-        .context("missing_operator_request_id")?;
-    let key = uuid::Uuid::parse_str(request)?;
-    ensure!(
-        key.get_version_num() == 4
-            && key.get_variant() == uuid::Variant::RFC4122
-            && key.to_string() == request,
-        "invalid_operator_request_id"
-    );
+    request: &str,
+    command: &str,
+    expected_intent: Option<&str>,
+) -> Result<Option<Value>> {
     let mut found = None;
     for row in guards {
         let lease = &row["facts"];
@@ -194,31 +198,52 @@ pub(crate) fn reconcile(
         if row["relation"] != "control_command_idempotency" || lease["lease_state"] == "abandoned" {
             continue;
         }
+        let intent_ok = expected_intent.map_or(true, |intent| lease["intent_hash"] == intent);
         ensure!(
-            found.is_none() && lease["command"] == "approvals.resolve",
+            found.is_none() && lease["command"] == command && intent_ok,
             "REQUEST_INTENT_MISMATCH"
         );
         ensure!(
             lease["lease_state"] == "committed",
             "operator_outcome_not_committed"
         );
-        let o: Outcome = serde_json::from_value(data(lease, "outcome_json")?)?;
-        let expected = match c.decision {
-            ApprovalResolutionDecision::Approved => "approve",
-            ApprovalResolutionDecision::Rejected => "reject",
-        };
-        ensure!(
-            o.request_id == request
-                && o.approval_id == c.approval_id.to_string()
-                && o.decision == expected
-                && o.run_id == c.run_id.to_string()
-                && o.stage_id == c.stage_id,
-            "REQUEST_INTENT_MISMATCH"
-        );
-        found = Some(crate::repos::command_journal::RestoredApproval {
-            journal_id: o.journal_id,
-            advance_work_item_id: o.advance_work_item_id,
-        });
+        found = Some(data(lease, "outcome_json")?);
     }
     Ok(found)
+}
+
+pub(crate) fn reconcile(
+    guards: &[Value],
+    caller: &domain::commands::CallerContext,
+    c: &domain::commands::ResolveApprovalCmd,
+) -> Result<Option<crate::repos::command_journal::RestoredApproval>> {
+    use domain::commands::ApprovalResolutionDecision;
+    let request = validate_operator_request(
+        caller,
+        c.request_id.as_deref(),
+        "missing_operator_request_id",
+        "forbidden: ResolveApproval requires operator principal",
+    )?;
+    let Some(outcome) =
+        find_committed_outcome(guards, caller, request, "approvals.resolve", None)?
+    else {
+        return Ok(None);
+    };
+    let o: Outcome = serde_json::from_value(outcome)?;
+    let expected = match c.decision {
+        ApprovalResolutionDecision::Approved => "approve",
+        ApprovalResolutionDecision::Rejected => "reject",
+    };
+    ensure!(
+        o.request_id == request
+            && o.approval_id == c.approval_id.to_string()
+            && o.decision == expected
+            && o.run_id == c.run_id.to_string()
+            && o.stage_id == c.stage_id,
+        "REQUEST_INTENT_MISMATCH"
+    );
+    Ok(Some(crate::repos::command_journal::RestoredApproval {
+        journal_id: o.journal_id,
+        advance_work_item_id: o.advance_work_item_id,
+    }))
 }

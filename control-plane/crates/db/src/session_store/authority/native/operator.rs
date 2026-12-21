@@ -162,6 +162,23 @@ pub(super) async fn reserve(
     Ok(())
 }
 
+pub(in crate::session_store) fn validate_request_id<'a>(
+    request_id: Option<&'a str>,
+    missing: &str,
+    invalid: &str,
+) -> Result<&'a str> {
+    use anyhow::Context;
+    let request = request_id.with_context(|| missing.to_owned())?;
+    let key = uuid::Uuid::parse_str(request)?;
+    ensure!(
+        key.get_version_num() == 4
+            && key.get_variant() == uuid::Variant::RFC4122
+            && key.to_string() == request,
+        "{invalid}"
+    );
+    Ok(request)
+}
+
 pub(super) struct Receipt<'a> {
     pub caller: &'a CallerContext,
     pub journal_id: &'a str,
