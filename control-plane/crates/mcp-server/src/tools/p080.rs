@@ -1,3 +1,4 @@
+// boundary-no-op: K8 deduplicates p080 test fixtures and graphql-server helper boilerplate only; no boundary contract changes.
 /// P080 Continuous Stale Execution Reconciliation — MCP tool handlers.
 ///
 /// Three tools are registered:
@@ -2507,6 +2508,55 @@ fn p080_error_detail(
 mod tests {
     use super::*;
 
+    async fn test_pool() -> sqlx::PgPool {
+        crate::pg_fixture::registered("")
+            .await
+            .expect("in-memory pool")
+    }
+
+    async fn seeded_pool() -> sqlx::PgPool {
+        let pool = test_pool().await;
+        db::repos::p080::seed_rollout_control_if_absent(&pool)
+            .await
+            .unwrap();
+        pool
+    }
+
+    fn operator() -> auth::Principal {
+        auth::Principal::new("test-operator", auth::PrincipalClass::Operator)
+    }
+
+    async fn set_rollout_control_row(
+        pool: &sqlx::PgPool,
+        class: &str,
+        enabled: i64,
+        phase: &str,
+        generation: i64,
+        reason: &str,
+    ) {
+        sqlx::query(
+            "WITH proposed AS MATERIALIZED (
+    SELECT ($1)::text AS class, ($2)::bigint AS enabled, ($3)::text AS phase, ($4)::bigint AS generation, ('2026-01-01T00:00:00Z')::text AS updated_at, ('system')::text AS updated_by_principal_id, ($5)::text AS reason
+), changed AS (
+    UPDATE p080_rollout_control_v1 SET enabled=excluded.enabled, phase=excluded.phase, generation=excluded.generation, updated_at=excluded.updated_at, updated_by_principal_id=excluded.updated_by_principal_id, reason=excluded.reason
+    FROM proposed excluded WHERE (p080_rollout_control_v1.class=excluded.class) RETURNING 1
+), added AS (
+    INSERT INTO p080_rollout_control_v1 (class,enabled,phase,generation,updated_at,updated_by_principal_id,reason)
+    SELECT excluded.class,excluded.enabled,excluded.phase,excluded.generation,excluded.updated_at,excluded.updated_by_principal_id,excluded.reason FROM proposed excluded
+    WHERE NOT EXISTS (SELECT 1 FROM p080_rollout_control_v1 WHERE (p080_rollout_control_v1.class=excluded.class)) RETURNING 1
+)
+SELECT * FROM changed UNION ALL SELECT * FROM added",
+        )
+        .bind(class)
+        .bind(enabled)
+        .bind(phase)
+        .bind(generation)
+        .bind(reason)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+
     fn p080_test_predicate_hash(run_id: &str, stage_id: &str, work_item_id: &str) -> String {
         use sha2::{Digest, Sha256};
         let digest = Sha256::digest(format!(
@@ -2525,11 +2575,9 @@ mod tests {
     /// per proposal line 610.
     #[tokio::test]
     async fn p080_missing_live_disable_row_returns_live_disabled() {
-        let pool = crate::pg_fixture::registered("")
-            .await
-            .expect("in-memory pool");
+        let pool = test_pool().await;
         // Note: no seed — live_disable row intentionally absent.
-        let principal = auth::Principal::new("test-operator", auth::PrincipalClass::Operator);
+        let principal = operator();
 
         // diagnostics.get: provide valid schema_version to reach the live_disable check.
         let diag = execute(
@@ -2627,9 +2675,7 @@ mod tests {
     /// Deleted live_disable row after initial seeding → must still fail closed.
     #[tokio::test]
     async fn p080_deleted_live_disable_row_fails_closed() {
-        let pool = crate::pg_fixture::registered("")
-            .await
-            .expect("in-memory pool");
+        let pool = test_pool().await;
         // Seed then delete the live_disable row to simulate runtime deletion.
         db::repos::p080::seed_rollout_control_if_absent(&pool)
             .await
@@ -2639,7 +2685,7 @@ mod tests {
             .await
             .unwrap();
 
-        let principal = auth::Principal::new("test-operator", auth::PrincipalClass::Operator);
+        let principal = operator();
         let result = execute(
             "p080.diagnostics.get.v1",
             serde_json::json!({"schema_version": "p080_diagnostics_get_request_v1"}),
@@ -2659,15 +2705,13 @@ mod tests {
     /// reached. Without seeding, live_disable is absent → live_disabled (different code).
     #[tokio::test]
     async fn p080_diagnostics_get_returns_rollout_disabled_in_phase_0() {
-        let pool = crate::pg_fixture::registered("")
-            .await
-            .expect("in-memory pool");
+        let pool = test_pool().await;
         // Seed all rollout control rows (live_disable disabled by default).
         // detection_only is also seeded as disabled — this is Phase 0.
         db::repos::p080::seed_rollout_control_if_absent(&pool)
             .await
             .unwrap();
-        let principal = auth::Principal::new("test-operator", auth::PrincipalClass::Operator);
+        let principal = operator();
         let result = execute(
             "p080.diagnostics.get.v1",
             serde_json::json!({"schema_version": "p080_diagnostics_get_request_v1"}),
@@ -2684,31 +2728,14 @@ mod tests {
     /// When detection_only is enabled, diagnostics.get returns an empty page (no stale rows).
     #[tokio::test]
     async fn p080_diagnostics_get_returns_empty_page_when_detection_only_enabled() {
-        let pool = crate::pg_fixture::registered("")
-            .await
-            .expect("in-memory pool");
+        let pool = test_pool().await;
         // Seed all classes including live_disable (disabled) first.
         db::repos::p080::seed_rollout_control_if_absent(&pool)
             .await
             .unwrap();
         // Then enable detection_only.
-        sqlx::query(
-            "WITH proposed AS MATERIALIZED (
-    SELECT ('detection_only')::text AS class, (1)::bigint AS enabled, ('phase_1')::text AS phase, (1)::bigint AS generation, ('2026-01-01T00:00:00Z')::text AS updated_at, ('system')::text AS updated_by_principal_id, ('startup_seed')::text AS reason
-), changed AS (
-    UPDATE p080_rollout_control_v1 SET enabled=excluded.enabled, phase=excluded.phase, generation=excluded.generation, updated_at=excluded.updated_at, updated_by_principal_id=excluded.updated_by_principal_id, reason=excluded.reason
-    FROM proposed excluded WHERE (p080_rollout_control_v1.class=excluded.class) RETURNING 1
-), added AS (
-    INSERT INTO p080_rollout_control_v1 (class,enabled,phase,generation,updated_at,updated_by_principal_id,reason)
-    SELECT excluded.class,excluded.enabled,excluded.phase,excluded.generation,excluded.updated_at,excluded.updated_by_principal_id,excluded.reason FROM proposed excluded
-    WHERE NOT EXISTS (SELECT 1 FROM p080_rollout_control_v1 WHERE (p080_rollout_control_v1.class=excluded.class)) RETURNING 1
-)
-SELECT * FROM changed UNION ALL SELECT * FROM added",
-        )
-        .execute(&pool)
-        .await
-        .unwrap();
-        let principal = auth::Principal::new("test-operator", auth::PrincipalClass::Operator);
+        set_rollout_control_row(&pool, "detection_only", 1, "phase_1", 1, "startup_seed").await;
+        let principal = operator();
         let result = execute(
             "p080.diagnostics.get.v1",
             serde_json::json!({"schema_version": "p080_diagnostics_get_request_v1"}),
@@ -2731,29 +2758,9 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
     /// request_total_count=true returns exact count; false/absent returns null.
     #[tokio::test]
     async fn p080_diagnostics_get_total_count_honors_request_flag() {
-        let pool = crate::pg_fixture::registered("")
-            .await
-            .expect("in-memory pool");
-        db::repos::p080::seed_rollout_control_if_absent(&pool)
-            .await
-            .unwrap();
-        sqlx::query(
-            "WITH proposed AS MATERIALIZED (
-    SELECT ('detection_only')::text AS class, (1)::bigint AS enabled, ('phase_1')::text AS phase, (1)::bigint AS generation, ('2026-01-01T00:00:00Z')::text AS updated_at, ('system')::text AS updated_by_principal_id, ('startup_seed')::text AS reason
-), changed AS (
-    UPDATE p080_rollout_control_v1 SET enabled=excluded.enabled, phase=excluded.phase, generation=excluded.generation, updated_at=excluded.updated_at, updated_by_principal_id=excluded.updated_by_principal_id, reason=excluded.reason
-    FROM proposed excluded WHERE (p080_rollout_control_v1.class=excluded.class) RETURNING 1
-), added AS (
-    INSERT INTO p080_rollout_control_v1 (class,enabled,phase,generation,updated_at,updated_by_principal_id,reason)
-    SELECT excluded.class,excluded.enabled,excluded.phase,excluded.generation,excluded.updated_at,excluded.updated_by_principal_id,excluded.reason FROM proposed excluded
-    WHERE NOT EXISTS (SELECT 1 FROM p080_rollout_control_v1 WHERE (p080_rollout_control_v1.class=excluded.class)) RETURNING 1
-)
-SELECT * FROM changed UNION ALL SELECT * FROM added",
-        )
-        .execute(&pool)
-        .await
-        .unwrap();
-        let principal = auth::Principal::new("test-operator", auth::PrincipalClass::Operator);
+        let pool = seeded_pool().await;
+        set_rollout_control_row(&pool, "detection_only", 1, "phase_1", 1, "startup_seed").await;
+        let principal = operator();
 
         // request_total_count absent → null
         let r1 = execute(
@@ -2802,31 +2809,14 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
     /// or modify rows in p080_readback_heartbeats_v1, even when detection_only is enabled.
     #[tokio::test]
     async fn p080_diagnostics_get_is_read_only() {
-        let pool = crate::pg_fixture::registered("")
-            .await
-            .expect("in-memory pool");
+        let pool = test_pool().await;
 
         // Seed all classes including live_disable (disabled) first.
         db::repos::p080::seed_rollout_control_if_absent(&pool)
             .await
             .unwrap();
         // Enable detection_only rollout control — this previously triggered writes.
-        sqlx::query(
-            "WITH proposed AS MATERIALIZED (
-    SELECT ('detection_only')::text AS class, (1)::bigint AS enabled, ('phase_1')::text AS phase, (1)::bigint AS generation, ('2026-01-01T00:00:00Z')::text AS updated_at, ('system')::text AS updated_by_principal_id, ('startup_seed')::text AS reason
-), changed AS (
-    UPDATE p080_rollout_control_v1 SET enabled=excluded.enabled, phase=excluded.phase, generation=excluded.generation, updated_at=excluded.updated_at, updated_by_principal_id=excluded.updated_by_principal_id, reason=excluded.reason
-    FROM proposed excluded WHERE (p080_rollout_control_v1.class=excluded.class) RETURNING 1
-), added AS (
-    INSERT INTO p080_rollout_control_v1 (class,enabled,phase,generation,updated_at,updated_by_principal_id,reason)
-    SELECT excluded.class,excluded.enabled,excluded.phase,excluded.generation,excluded.updated_at,excluded.updated_by_principal_id,excluded.reason FROM proposed excluded
-    WHERE NOT EXISTS (SELECT 1 FROM p080_rollout_control_v1 WHERE (p080_rollout_control_v1.class=excluded.class)) RETURNING 1
-)
-SELECT * FROM changed UNION ALL SELECT * FROM added",
-        )
-        .execute(&pool)
-        .await
-        .unwrap();
+        set_rollout_control_row(&pool, "detection_only", 1, "phase_1", 1, "startup_seed").await;
 
         // Pre-seed a readback row with projection_generation=1.
         let now_str = chrono::Utc::now().to_rfc3339();
@@ -2841,7 +2831,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
         .await
         .unwrap();
 
-        let principal = auth::Principal::new("test-operator", auth::PrincipalClass::Operator);
+        let principal = operator();
         let result = execute(
             "p080.diagnostics.get.v1",
             serde_json::json!({"schema_version": "p080_diagnostics_get_request_v1"}),
@@ -2865,14 +2855,12 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
 
     #[tokio::test]
     async fn p080_schema_version_required_returns_error() {
-        let pool = crate::pg_fixture::registered("")
-            .await
-            .expect("in-memory pool");
+        let pool = test_pool().await;
         // Seed live_disable as disabled so tests reach schema validation.
         db::repos::p080::seed_rollout_control_if_absent(&pool)
             .await
             .unwrap();
-        let principal = auth::Principal::new("test-operator", auth::PrincipalClass::Operator);
+        let principal = operator();
 
         // Missing schema_version on diagnostics.get must return unsupported_version.
         let diag = execute(
@@ -2907,12 +2895,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
 
     #[tokio::test]
     async fn p080_reconcile_diagnose_only_returns_diagnosed() {
-        let pool = crate::pg_fixture::registered("")
-            .await
-            .expect("in-memory pool");
-        db::repos::p080::seed_rollout_control_if_absent(&pool)
-            .await
-            .unwrap();
+        let pool = seeded_pool().await;
         // DEFECT-5 fix: diagnose_only now respects the detection_only rollout gate,
         // so the test must promote detection_only to enabled before exercising the
         // success path.
@@ -2925,7 +2908,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
         )
         .await
         .unwrap();
-        let principal = auth::Principal::new("test-operator", auth::PrincipalClass::Operator);
+        let principal = operator();
         let result = execute(
             "p080.reconcile.request.v1",
             serde_json::json!({
@@ -2951,14 +2934,12 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
     /// returning rollout_disabled with class_disabled disablement detail.
     #[tokio::test]
     async fn p080_reconcile_diagnose_only_gated_by_detection_only() {
-        let pool = crate::pg_fixture::registered("")
-            .await
-            .expect("in-memory pool");
+        let pool = test_pool().await;
         // Seeded rollout control leaves detection_only=disabled by default.
         db::repos::p080::seed_rollout_control_if_absent(&pool)
             .await
             .unwrap();
-        let principal = auth::Principal::new("test-operator", auth::PrincipalClass::Operator);
+        let principal = operator();
         let result = execute(
             "p080.reconcile.request.v1",
             serde_json::json!({
@@ -2993,14 +2974,12 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
     /// Phase 1: repair_if_safe always returns action_disabled_in_phase regardless of rollout.
     #[tokio::test]
     async fn p080_reconcile_repair_if_safe_returns_rollout_disabled() {
-        let pool = crate::pg_fixture::registered("")
-            .await
-            .expect("in-memory pool");
+        let pool = test_pool().await;
         // Seed live_disable (disabled) so dispatch proceeds past the kill switch.
         db::repos::p080::seed_rollout_control_if_absent(&pool)
             .await
             .unwrap();
-        let principal = auth::Principal::new("test-operator", auth::PrincipalClass::Operator);
+        let principal = operator();
         let result = execute(
             "p080.reconcile.request.v1",
             serde_json::json!({
@@ -3027,13 +3006,8 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
 
     #[tokio::test]
     async fn p080_diagnose_only_rejects_dedup_key() {
-        let pool = crate::pg_fixture::registered("")
-            .await
-            .expect("in-memory pool");
-        db::repos::p080::seed_rollout_control_if_absent(&pool)
-            .await
-            .unwrap();
-        let principal = auth::Principal::new("test-operator", auth::PrincipalClass::Operator);
+        let pool = seeded_pool().await;
+        let principal = operator();
         let result = execute(
             "p080.reconcile.request.v1",
             serde_json::json!({
@@ -3058,13 +3032,8 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
 
     #[tokio::test]
     async fn p080_clear_permanent_hold_returns_action_disabled() {
-        let pool = crate::pg_fixture::registered("")
-            .await
-            .expect("in-memory pool");
-        db::repos::p080::seed_rollout_control_if_absent(&pool)
-            .await
-            .unwrap();
-        let principal = auth::Principal::new("test-operator", auth::PrincipalClass::Operator);
+        let pool = seeded_pool().await;
+        let principal = operator();
         let result = execute(
             "p080.clear_permanent_hold.v1",
             serde_json::json!({
@@ -3088,12 +3057,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
 
     #[tokio::test]
     async fn p080_clear_permanent_hold_rechecks_principal_locally() {
-        let pool = crate::pg_fixture::registered("")
-            .await
-            .expect("in-memory pool");
-        db::repos::p080::seed_rollout_control_if_absent(&pool)
-            .await
-            .unwrap();
+        let pool = seeded_pool().await;
         let principal =
             auth::Principal::new("test-readonly", auth::PrincipalClass::ReadOnlyOperator);
         let result = execute(
@@ -3126,9 +3090,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
     /// diagnose_only must redact a readback containing a bearer token.
     #[tokio::test]
     async fn p080_diagnose_only_redacts_bearer_token_in_readback() {
-        let pool = crate::pg_fixture::registered("")
-            .await
-            .expect("in-memory pool");
+        let pool = test_pool().await;
         // Seed live_disable (disabled) so dispatch proceeds.
         db::repos::p080::seed_rollout_control_if_absent(&pool)
             .await
@@ -3177,7 +3139,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
         .await
         .unwrap();
 
-        let principal = auth::Principal::new("test-operator", auth::PrincipalClass::Operator);
+        let principal = operator();
         let result = execute(
             "p080.reconcile.request.v1",
             serde_json::json!({
@@ -3207,12 +3169,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
     /// diagnose_only must strip forbidden keys not in the allow-list.
     #[tokio::test]
     async fn p080_diagnose_only_strips_forbidden_keys() {
-        let pool = crate::pg_fixture::registered("")
-            .await
-            .expect("in-memory pool");
-        db::repos::p080::seed_rollout_control_if_absent(&pool)
-            .await
-            .unwrap();
+        let pool = seeded_pool().await;
         // DEFECT-5 fix: diagnose_only now requires detection_only=enabled.
         db::repos::p080::set_rollout_control(
             &pool,
@@ -3258,7 +3215,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
         .await
         .unwrap();
 
-        let principal = auth::Principal::new("test-operator", auth::PrincipalClass::Operator);
+        let principal = operator();
         let result = execute(
             "p080.reconcile.request.v1",
             serde_json::json!({
@@ -3289,12 +3246,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
 
     #[tokio::test]
     async fn p080_diagnose_only_preserves_public_safe_hash_and_repair_key() {
-        let pool = crate::pg_fixture::registered("")
-            .await
-            .expect("in-memory pool");
-        db::repos::p080::seed_rollout_control_if_absent(&pool)
-            .await
-            .unwrap();
+        let pool = seeded_pool().await;
         db::repos::p080::set_rollout_control(
             &pool,
             "detection_only",
@@ -3340,7 +3292,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
         .await
         .unwrap();
 
-        let principal = auth::Principal::new("test-operator", auth::PrincipalClass::Operator);
+        let principal = operator();
         let result = execute(
             "p080.reconcile.request.v1",
             serde_json::json!({
@@ -3373,28 +3325,8 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
     /// any non-scalar value in an allowed field triggers a tamper-detected sentinel.
     #[tokio::test]
     async fn p080_diagnostics_get_rejects_nested_object_in_allowed_field() {
-        let pool = crate::pg_fixture::registered("")
-            .await
-            .expect("in-memory pool");
-        db::repos::p080::seed_rollout_control_if_absent(&pool)
-            .await
-            .unwrap();
-        sqlx::query(
-            "WITH proposed AS MATERIALIZED (
-    SELECT ('detection_only')::text AS class, (1)::bigint AS enabled, ('phase_1')::text AS phase, (1)::bigint AS generation, ('2026-01-01T00:00:00Z')::text AS updated_at, ('system')::text AS updated_by_principal_id, ('operator_change')::text AS reason
-), changed AS (
-    UPDATE p080_rollout_control_v1 SET enabled=excluded.enabled, phase=excluded.phase, generation=excluded.generation, updated_at=excluded.updated_at, updated_by_principal_id=excluded.updated_by_principal_id, reason=excluded.reason
-    FROM proposed excluded WHERE (p080_rollout_control_v1.class=excluded.class) RETURNING 1
-), added AS (
-    INSERT INTO p080_rollout_control_v1 (class,enabled,phase,generation,updated_at,updated_by_principal_id,reason)
-    SELECT excluded.class,excluded.enabled,excluded.phase,excluded.generation,excluded.updated_at,excluded.updated_by_principal_id,excluded.reason FROM proposed excluded
-    WHERE NOT EXISTS (SELECT 1 FROM p080_rollout_control_v1 WHERE (p080_rollout_control_v1.class=excluded.class)) RETURNING 1
-)
-SELECT * FROM changed UNION ALL SELECT * FROM added",
-        )
-        .execute(&pool)
-        .await
-        .unwrap();
+        let pool = seeded_pool().await;
+        set_rollout_control_row(&pool, "detection_only", 1, "phase_1", 1, "operator_change").await;
 
         let now_str = chrono::Utc::now().to_rfc3339();
         // Inject a tampered row: operator_message holds an Object (not a string).
@@ -3427,7 +3359,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
         .await
         .unwrap();
 
-        let principal = auth::Principal::new("test-operator", auth::PrincipalClass::Operator);
+        let principal = operator();
         let result = execute(
             "p080.diagnostics.get.v1",
             serde_json::json!({"schema_version": "p080_diagnostics_get_request_v1"}),
@@ -3469,30 +3401,13 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
     /// whose run_scope includes the target run_id.
     #[tokio::test]
     async fn p080_read_only_operator_can_call_diagnose_only() {
-        let pool = crate::pg_fixture::registered("")
-            .await
-            .expect("in-memory pool");
+        let pool = test_pool().await;
         // Seed all rollout control rows (including live_disable as disabled).
         db::repos::p080::seed_rollout_control_if_absent(&pool)
             .await
             .unwrap();
         // Also enable detection_only so diagnostics route proceeds.
-        sqlx::query(
-            "WITH proposed AS MATERIALIZED (
-    SELECT ('detection_only')::text AS class, (1)::bigint AS enabled, ('phase_1')::text AS phase, (1)::bigint AS generation, ('2026-01-01T00:00:00Z')::text AS updated_at, ('system')::text AS updated_by_principal_id, ('startup_seed')::text AS reason
-), changed AS (
-    UPDATE p080_rollout_control_v1 SET enabled=excluded.enabled, phase=excluded.phase, generation=excluded.generation, updated_at=excluded.updated_at, updated_by_principal_id=excluded.updated_by_principal_id, reason=excluded.reason
-    FROM proposed excluded WHERE (p080_rollout_control_v1.class=excluded.class) RETURNING 1
-), added AS (
-    INSERT INTO p080_rollout_control_v1 (class,enabled,phase,generation,updated_at,updated_by_principal_id,reason)
-    SELECT excluded.class,excluded.enabled,excluded.phase,excluded.generation,excluded.updated_at,excluded.updated_by_principal_id,excluded.reason FROM proposed excluded
-    WHERE NOT EXISTS (SELECT 1 FROM p080_rollout_control_v1 WHERE (p080_rollout_control_v1.class=excluded.class)) RETURNING 1
-)
-SELECT * FROM changed UNION ALL SELECT * FROM added",
-        )
-        .execute(&pool)
-        .await
-        .unwrap();
+        set_rollout_control_row(&pool, "detection_only", 1, "phase_1", 1, "startup_seed").await;
         // Scoped principal: run_scope includes the target run_id (SEC-P080-001).
         let mut principal =
             auth::Principal::new("ro-operator", auth::PrincipalClass::ReadOnlyOperator);
@@ -3522,9 +3437,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
     /// phase check — auth precedence fix (DEFECT-2).
     #[tokio::test]
     async fn p080_read_only_operator_rejected_for_repair_if_safe() {
-        let pool = crate::pg_fixture::registered("")
-            .await
-            .expect("in-memory pool");
+        let pool = test_pool().await;
         // Seed live_disable (disabled) so dispatch proceeds to auth check.
         db::repos::p080::seed_rollout_control_if_absent(&pool)
             .await
@@ -3560,9 +3473,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
     /// error code returned to an action-unauthorized caller.
     #[tokio::test]
     async fn p080_read_only_operator_cannot_infer_live_disable_state() {
-        let pool = crate::pg_fixture::registered("")
-            .await
-            .expect("in-memory pool");
+        let pool = test_pool().await;
         // Seed rollout control, then enable live_disable (active kill switch).
         db::repos::p080::seed_rollout_control_if_absent(&pool)
             .await
@@ -3605,12 +3516,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
     /// live_disabled — live_disable state must not leak before run_scope is verified.
     #[tokio::test]
     async fn p080_scoped_read_only_operator_diagnose_only_unauthorized_run_id_hides_live_disable() {
-        let pool = crate::pg_fixture::registered("")
-            .await
-            .expect("in-memory pool");
-        db::repos::p080::seed_rollout_control_if_absent(&pool)
-            .await
-            .unwrap();
+        let pool = seeded_pool().await;
         // Enable live_disable (global kill-switch) — unauthorized callers must NOT learn this.
         sqlx::query("UPDATE p080_rollout_control_v1 SET enabled = 1 WHERE class = 'live_disable'")
             .execute(&pool)
@@ -3656,12 +3562,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
     #[tokio::test]
     async fn p080_scoped_read_only_operator_diagnose_only_unauthorized_run_id_hides_detection_state(
     ) {
-        let pool = crate::pg_fixture::registered("")
-            .await
-            .expect("in-memory pool");
-        db::repos::p080::seed_rollout_control_if_absent(&pool)
-            .await
-            .unwrap();
+        let pool = seeded_pool().await;
         // detection_only is seeded as disabled; live_disable is disabled too.
         // Unauthorized callers must not infer detection_only state.
 
@@ -3705,12 +3606,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
     /// diagnose_only with missing target.run_id must return invalid_field.
     #[tokio::test]
     async fn p080_diagnose_only_missing_run_id_returns_invalid_field() {
-        let pool = crate::pg_fixture::registered("")
-            .await
-            .expect("in-memory pool");
-        db::repos::p080::seed_rollout_control_if_absent(&pool)
-            .await
-            .unwrap();
+        let pool = seeded_pool().await;
         // DEFECT-5 fix: enable detection_only so the field-validation path is reached.
         db::repos::p080::set_rollout_control(
             &pool,
@@ -3721,7 +3617,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
         )
         .await
         .unwrap();
-        let principal = auth::Principal::new("test-operator", auth::PrincipalClass::Operator);
+        let principal = operator();
         let result = execute(
             "p080.reconcile.request.v1",
             serde_json::json!({
@@ -3745,12 +3641,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
     /// diagnose_only with unknown stale_class must return invalid_field.
     #[tokio::test]
     async fn p080_diagnose_only_unknown_stale_class_returns_invalid_field() {
-        let pool = crate::pg_fixture::registered("")
-            .await
-            .expect("in-memory pool");
-        db::repos::p080::seed_rollout_control_if_absent(&pool)
-            .await
-            .unwrap();
+        let pool = seeded_pool().await;
         // DEFECT-5 fix: enable detection_only so the field-validation path is reached.
         db::repos::p080::set_rollout_control(
             &pool,
@@ -3761,7 +3652,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
         )
         .await
         .unwrap();
-        let principal = auth::Principal::new("test-operator", auth::PrincipalClass::Operator);
+        let principal = operator();
         let result = execute(
             "p080.reconcile.request.v1",
             serde_json::json!({
@@ -3788,14 +3679,12 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
     /// Phase 1: repair_if_safe returns action_disabled_in_phase even when rollout disabled.
     #[tokio::test]
     async fn p080_repair_if_safe_rollout_disabled_returns_rollout_disabled() {
-        let pool = crate::pg_fixture::registered("")
-            .await
-            .expect("in-memory pool");
+        let pool = test_pool().await;
         // Seed with enabled=0 (default).
         db::repos::p080::seed_rollout_control_if_absent(&pool)
             .await
             .unwrap();
-        let principal = auth::Principal::new("test-operator", auth::PrincipalClass::Operator);
+        let principal = operator();
         let result = execute(
             "p080.reconcile.request.v1",
             serde_json::json!({
@@ -3830,25 +3719,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
         phase: &str,
         generation: i64,
     ) {
-        sqlx::query(
-            "WITH proposed AS MATERIALIZED (
-    SELECT ($1)::text AS class, (1)::bigint AS enabled, ($2)::text AS phase, ($3)::bigint AS generation, ('2026-01-01T00:00:00Z')::text AS updated_at, ('system')::text AS updated_by_principal_id, ('operator_change')::text AS reason
-), changed AS (
-    UPDATE p080_rollout_control_v1 SET enabled=excluded.enabled, phase=excluded.phase, generation=excluded.generation, updated_at=excluded.updated_at, updated_by_principal_id=excluded.updated_by_principal_id, reason=excluded.reason
-    FROM proposed excluded WHERE (p080_rollout_control_v1.class=excluded.class) RETURNING 1
-), added AS (
-    INSERT INTO p080_rollout_control_v1 (class,enabled,phase,generation,updated_at,updated_by_principal_id,reason)
-    SELECT excluded.class,excluded.enabled,excluded.phase,excluded.generation,excluded.updated_at,excluded.updated_by_principal_id,excluded.reason FROM proposed excluded
-    WHERE NOT EXISTS (SELECT 1 FROM p080_rollout_control_v1 WHERE (p080_rollout_control_v1.class=excluded.class)) RETURNING 1
-)
-SELECT * FROM changed UNION ALL SELECT * FROM added",
-        )
-        .bind(class)
-        .bind(phase)
-        .bind(generation)
-        .execute(pool)
-        .await
-        .unwrap();
+        set_rollout_control_row(pool, class, 1, phase, generation, "operator_change").await;
     }
 
     async fn insert_stale_readback(
@@ -3995,17 +3866,12 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
 
     #[tokio::test]
     async fn p080_diagnostics_get_cursor_pages_forward() {
-        let pool = crate::pg_fixture::registered("")
-            .await
-            .expect("in-memory pool");
-        db::repos::p080::seed_rollout_control_if_absent(&pool)
-            .await
-            .unwrap();
+        let pool = seeded_pool().await;
         enable_rollout_class(&pool, "detection_only").await;
         insert_stale_readback(&pool, "run-page-01", "stage-page-01", "wi-page-01").await;
         insert_stale_readback(&pool, "run-page-02", "stage-page-02", "wi-page-02").await;
 
-        let principal = auth::Principal::new("test-operator", auth::PrincipalClass::Operator);
+        let principal = operator();
         let first = execute(
             "p080.diagnostics.get.v1",
             serde_json::json!({
@@ -4050,15 +3916,10 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
     /// (cursor_reason: malformed replaces the prior unsupported_cursor_version vocabulary)
     #[tokio::test]
     async fn p080_diagnostics_get_rejects_malformed_cursor() {
-        let pool = crate::pg_fixture::registered("")
-            .await
-            .expect("in-memory pool");
-        db::repos::p080::seed_rollout_control_if_absent(&pool)
-            .await
-            .unwrap();
+        let pool = seeded_pool().await;
         enable_rollout_class(&pool, "detection_only").await;
 
-        let principal = auth::Principal::new("test-operator", auth::PrincipalClass::Operator);
+        let principal = operator();
         let result = execute(
             "p080.diagnostics.get.v1",
             serde_json::json!({
@@ -4081,12 +3942,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
     async fn p080_diagnostics_get_rejects_cross_surface_cursor_with_filter_changed() {
         use base64::engine::general_purpose::URL_SAFE_NO_PAD;
         use base64::Engine;
-        let pool = crate::pg_fixture::registered("")
-            .await
-            .expect("in-memory pool");
-        db::repos::p080::seed_rollout_control_if_absent(&pool)
-            .await
-            .unwrap();
+        let pool = seeded_pool().await;
         enable_rollout_class(&pool, "detection_only").await;
 
         // Build a cursor with cursor_scope="graphql" (wrong surface).
@@ -4101,7 +3957,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
         });
         let cross_surface_cursor = URL_SAFE_NO_PAD.encode(payload.to_string().as_bytes());
 
-        let principal = auth::Principal::new("test-operator", auth::PrincipalClass::Operator);
+        let principal = operator();
         let result = execute(
             "p080.diagnostics.get.v1",
             serde_json::json!({
@@ -4127,12 +3983,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
     async fn p080_diagnostics_get_rejects_wrong_tool_cursor_with_filter_changed() {
         use base64::engine::general_purpose::URL_SAFE_NO_PAD;
         use base64::Engine;
-        let pool = crate::pg_fixture::registered("")
-            .await
-            .expect("in-memory pool");
-        db::repos::p080::seed_rollout_control_if_absent(&pool)
-            .await
-            .unwrap();
+        let pool = seeded_pool().await;
         enable_rollout_class(&pool, "detection_only").await;
 
         // Build a cursor with wrong tool_name.
@@ -4147,7 +3998,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
         });
         let wrong_tool_cursor = URL_SAFE_NO_PAD.encode(payload.to_string().as_bytes());
 
-        let principal = auth::Principal::new("test-operator", auth::PrincipalClass::Operator);
+        let principal = operator();
         let result = execute(
             "p080.diagnostics.get.v1",
             serde_json::json!({
@@ -4173,9 +4024,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
     /// settles as race_aborted rather than a phase-denial.
     #[tokio::test]
     async fn p080_repair_if_safe_rollout_enabled_stale_returns_diagnosed() {
-        let pool = crate::pg_fixture::registered("")
-            .await
-            .expect("in-memory pool");
+        let pool = test_pool().await;
         // Seed all classes including live_disable (disabled) first.
         db::repos::p080::seed_rollout_control_if_absent(&pool)
             .await
@@ -4184,7 +4033,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
         enable_rollout_class(&pool, "detection_only").await;
         insert_stale_readback(&pool, "run-p2-02", "stage-p2-02", "wi-p2-02").await;
 
-        let principal = auth::Principal::new("test-operator", auth::PrincipalClass::Operator);
+        let principal = operator();
         let result = execute(
             "p080.reconcile.request.v1",
             serde_json::json!({
@@ -4210,29 +4059,9 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
 
     #[tokio::test]
     async fn p080_repair_if_safe_phase2_requeues_acp_startup_stale() {
-        let pool = crate::pg_fixture::registered("")
-            .await
-            .expect("in-memory pool");
-        db::repos::p080::seed_rollout_control_if_absent(&pool)
-            .await
-            .unwrap();
+        let pool = seeded_pool().await;
         enable_rollout_class(&pool, "detection_only").await;
-        sqlx::query(
-            "WITH proposed AS MATERIALIZED (
-    SELECT ('acp_startup_stale')::text AS class, (1)::bigint AS enabled, ('phase_2')::text AS phase, (2)::bigint AS generation, ('2026-01-01T00:00:00Z')::text AS updated_at, ('system')::text AS updated_by_principal_id, ('phase_promotion')::text AS reason
-), changed AS (
-    UPDATE p080_rollout_control_v1 SET enabled=excluded.enabled, phase=excluded.phase, generation=excluded.generation, updated_at=excluded.updated_at, updated_by_principal_id=excluded.updated_by_principal_id, reason=excluded.reason
-    FROM proposed excluded WHERE (p080_rollout_control_v1.class=excluded.class) RETURNING 1
-), added AS (
-    INSERT INTO p080_rollout_control_v1 (class,enabled,phase,generation,updated_at,updated_by_principal_id,reason)
-    SELECT excluded.class,excluded.enabled,excluded.phase,excluded.generation,excluded.updated_at,excluded.updated_by_principal_id,excluded.reason FROM proposed excluded
-    WHERE NOT EXISTS (SELECT 1 FROM p080_rollout_control_v1 WHERE (p080_rollout_control_v1.class=excluded.class)) RETURNING 1
-)
-SELECT * FROM changed UNION ALL SELECT * FROM added",
-        )
-        .execute(&pool)
-        .await
-        .unwrap();
+        set_rollout_control_row(&pool, "acp_startup_stale", 1, "phase_2", 2, "phase_promotion").await;
 
         let now = chrono::Utc::now().to_rfc3339();
         sqlx::query(
@@ -4296,7 +4125,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
         )
         .await;
 
-        let principal = auth::Principal::new("test-operator", auth::PrincipalClass::Operator);
+        let principal = operator();
         let result = execute(
             "p080.reconcile.request.v1",
             serde_json::json!({
@@ -4406,17 +4235,12 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
     /// response before it can mutate the already-repaired work item again.
     #[tokio::test]
     async fn p080_repair_if_safe_dedup_replay_returns_same_response() {
-        let pool = crate::pg_fixture::registered("")
-            .await
-            .expect("in-memory pool");
-        db::repos::p080::seed_rollout_control_if_absent(&pool)
-            .await
-            .unwrap();
+        let pool = seeded_pool().await;
         enable_rollout_class_with_phase(&pool, "acp_startup_stale", "phase_2", 2).await;
         enable_rollout_class(&pool, "detection_only").await;
         insert_running_invoke_agent_for_repair(&pool, "run-p2-03", "stage-p2-03", "wi-p2-03").await;
 
-        let principal = auth::Principal::new("test-operator", auth::PrincipalClass::Operator);
+        let principal = operator();
         let req = serde_json::json!({
             "schema_version": "p080_reconcile_request_v1",
             "target": {
@@ -4455,12 +4279,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
 
     #[tokio::test]
     async fn p080_diagnose_only_populates_repair_predicate_hash_for_stale_row() {
-        let pool = crate::pg_fixture::registered("")
-            .await
-            .expect("in-memory pool");
-        db::repos::p080::seed_rollout_control_if_absent(&pool)
-            .await
-            .unwrap();
+        let pool = seeded_pool().await;
         enable_rollout_class(&pool, "detection_only").await;
         insert_running_invoke_agent_for_repair_class(
             &pool,
@@ -4471,7 +4290,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
         )
         .await;
 
-        let principal = auth::Principal::new("test-operator", auth::PrincipalClass::Operator);
+        let principal = operator();
         let result = execute(
             "p080.reconcile.request.v1",
             serde_json::json!({
@@ -4510,12 +4329,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
 
     #[tokio::test]
     async fn p080_repair_if_safe_scheduler_ownership_drift_requeues_in_phase3() {
-        let pool = crate::pg_fixture::registered("")
-            .await
-            .expect("in-memory pool");
-        db::repos::p080::seed_rollout_control_if_absent(&pool)
-            .await
-            .unwrap();
+        let pool = seeded_pool().await;
         enable_rollout_class_with_phase(&pool, "scheduler_ownership_drift", "phase_3", 3).await;
         enable_rollout_class(&pool, "detection_only").await;
         insert_running_invoke_agent_for_repair_class(
@@ -4527,7 +4341,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
         )
         .await;
 
-        let principal = auth::Principal::new("test-operator", auth::PrincipalClass::Operator);
+        let principal = operator();
         let predicate_hash = db::repos::p080::compute_repair_predicate_hash(
             &pool,
             "run-sched-01",
@@ -4599,12 +4413,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
 
     #[tokio::test]
     async fn p080_repair_if_safe_scheduler_ownership_drift_phase2_rejects_before_mutation() {
-        let pool = crate::pg_fixture::registered("")
-            .await
-            .expect("in-memory pool");
-        db::repos::p080::seed_rollout_control_if_absent(&pool)
-            .await
-            .unwrap();
+        let pool = seeded_pool().await;
         enable_rollout_class_with_phase(&pool, "scheduler_ownership_drift", "phase_2", 2).await;
         enable_rollout_class(&pool, "detection_only").await;
         insert_running_invoke_agent_for_repair_class(
@@ -4616,7 +4425,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
         )
         .await;
 
-        let principal = auth::Principal::new("test-operator", auth::PrincipalClass::Operator);
+        let principal = operator();
         let result = execute(
             "p080.reconcile.request.v1",
             serde_json::json!({
@@ -4658,12 +4467,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
 
     #[tokio::test]
     async fn p080_repair_if_safe_predicate_hash_changes_when_work_item_witness_changes() {
-        let pool = crate::pg_fixture::registered("")
-            .await
-            .expect("in-memory pool");
-        db::repos::p080::seed_rollout_control_if_absent(&pool)
-            .await
-            .unwrap();
+        let pool = seeded_pool().await;
         enable_rollout_class_with_phase(&pool, "scheduler_ownership_drift", "phase_3", 3).await;
         enable_rollout_class(&pool, "detection_only").await;
         insert_running_invoke_agent_for_repair_class(
@@ -4690,7 +4494,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
         .await
         .unwrap();
 
-        let principal = auth::Principal::new("test-operator", auth::PrincipalClass::Operator);
+        let principal = operator();
         let result = execute(
             "p080.reconcile.request.v1",
             serde_json::json!({
@@ -4726,18 +4530,13 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
 
     #[tokio::test]
     async fn p080_repair_if_safe_dedup_conflict_returns_idempotency_conflict() {
-        let pool = crate::pg_fixture::registered("")
-            .await
-            .expect("in-memory pool");
-        db::repos::p080::seed_rollout_control_if_absent(&pool)
-            .await
-            .unwrap();
+        let pool = seeded_pool().await;
         enable_rollout_class_with_phase(&pool, "acp_startup_stale", "phase_2", 2).await;
         enable_rollout_class(&pool, "detection_only").await;
         insert_running_invoke_agent_for_repair(&pool, "run-fp-01", "stage-fp-01", "wi-fp-01").await;
         insert_running_invoke_agent_for_repair(&pool, "run-fp-02", "stage-fp-02", "wi-fp-02").await;
 
-        let principal = auth::Principal::new("test-operator", auth::PrincipalClass::Operator);
+        let principal = operator();
         let dedup_key = "dedup-fp-conflict-01";
         let first = execute(
             "p080.reconcile.request.v1",
@@ -4793,12 +4592,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
 
     #[tokio::test]
     async fn p080_repair_if_safe_expected_predicate_hash_mismatch_rejects_before_mutation() {
-        let pool = crate::pg_fixture::registered("")
-            .await
-            .expect("in-memory pool");
-        db::repos::p080::seed_rollout_control_if_absent(&pool)
-            .await
-            .unwrap();
+        let pool = seeded_pool().await;
         enable_rollout_class_with_phase(&pool, "acp_startup_stale", "phase_2", 2).await;
         enable_rollout_class(&pool, "detection_only").await;
         insert_running_invoke_agent_for_repair(
@@ -4809,7 +4603,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
         )
         .await;
 
-        let principal = auth::Principal::new("test-operator", auth::PrincipalClass::Operator);
+        let principal = operator();
         let wrong_hash = p080_test_predicate_hash(
             "run-predicate-01",
             "stage-predicate-01",
@@ -4865,18 +4659,13 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
     /// when the class is enabled. Fingerprint-conflict behavior (idempotency_conflict) is Phase 2+ only.
     #[tokio::test]
     async fn p080_dedup_repair_phase1_returns_rollout_disabled() {
-        let pool = crate::pg_fixture::registered("")
-            .await
-            .expect("in-memory pool");
-        db::repos::p080::seed_rollout_control_if_absent(&pool)
-            .await
-            .unwrap();
+        let pool = seeded_pool().await;
         enable_rollout_class_with_phase(&pool, "acp_startup_stale", "phase_1", 1).await;
         enable_rollout_class(&pool, "detection_only").await;
         insert_stale_readback(&pool, "run-fp-01", "stage-fp-01", "wi-fp-01").await;
         insert_stale_readback(&pool, "run-fp-02", "stage-fp-02", "wi-fp-02").await;
 
-        let principal = auth::Principal::new("test-operator", auth::PrincipalClass::Operator);
+        let principal = operator();
         let dedup_key = "dedup-fp-conflict-01";
 
         // Phase 1: every repair_if_safe returns action_disabled_in_phase.
@@ -4930,18 +4719,13 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
     /// is Phase 2+ behavior and is NOT tested here.
     #[tokio::test]
     async fn p080_repair_if_safe_phase1_rollout_disabled_before_dedup_replay() {
-        let pool = crate::pg_fixture::registered("")
-            .await
-            .expect("in-memory pool");
-        db::repos::p080::seed_rollout_control_if_absent(&pool)
-            .await
-            .unwrap();
+        let pool = seeded_pool().await;
         enable_rollout_class_with_phase(&pool, "acp_startup_stale", "phase_1", 1).await;
         enable_rollout_class(&pool, "detection_only").await;
         insert_stale_readback(&pool, "run-fp-01", "stage-fp-01", "wi-fp-01").await;
         insert_stale_readback(&pool, "run-fp-02", "stage-fp-02", "wi-fp-02").await;
 
-        let principal = auth::Principal::new("test-operator", auth::PrincipalClass::Operator);
+        let principal = operator();
         let dedup_key = "dedup-fp-conflict-01";
 
         // Phase 1: every repair_if_safe returns rollout_disabled.
@@ -4995,30 +4779,13 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
     /// fence_check/generation-mismatch conflict behavior is Phase 2+ only.
     #[tokio::test]
     async fn p080_repair_if_safe_phase1_rollout_disabled_before_fence_check() {
-        let pool = crate::pg_fixture::registered("")
-            .await
-            .expect("in-memory pool");
+        let pool = test_pool().await;
         enable_rollout_class_with_phase(&pool, "acp_startup_stale", "phase_1", 1).await;
         enable_rollout_class(&pool, "detection_only").await;
-        sqlx::query(
-            "WITH proposed AS MATERIALIZED (
-    SELECT ('live_disable')::text AS class, (0)::bigint AS enabled, ('phase_0')::text AS phase, (1)::bigint AS generation, ('2026-01-01T00:00:00Z')::text AS updated_at, ('system')::text AS updated_by_principal_id, ('startup_seed')::text AS reason
-), changed AS (
-    UPDATE p080_rollout_control_v1 SET enabled=excluded.enabled, phase=excluded.phase, generation=excluded.generation, updated_at=excluded.updated_at, updated_by_principal_id=excluded.updated_by_principal_id, reason=excluded.reason
-    FROM proposed excluded WHERE (p080_rollout_control_v1.class=excluded.class) RETURNING 1
-), added AS (
-    INSERT INTO p080_rollout_control_v1 (class,enabled,phase,generation,updated_at,updated_by_principal_id,reason)
-    SELECT excluded.class,excluded.enabled,excluded.phase,excluded.generation,excluded.updated_at,excluded.updated_by_principal_id,excluded.reason FROM proposed excluded
-    WHERE NOT EXISTS (SELECT 1 FROM p080_rollout_control_v1 WHERE (p080_rollout_control_v1.class=excluded.class)) RETURNING 1
-)
-SELECT * FROM changed UNION ALL SELECT * FROM added",
-        )
-        .execute(&pool)
-        .await
-        .unwrap();
+        set_rollout_control_row(&pool, "live_disable", 0, "phase_0", 1, "startup_seed").await;
         insert_stale_readback(&pool, "run-ld-01", "stage-ld-01", "wi-ld-01").await;
 
-        let principal = auth::Principal::new("test-operator", auth::PrincipalClass::Operator);
+        let principal = operator();
         let dedup_key = "dedup-ld-fence-01";
 
         let first = execute(
@@ -5078,12 +4845,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
     /// proceed past the scope check and return an empty page.
     #[tokio::test]
     async fn sec_p080_med_001_read_only_operator_scoped_diagnostics_get_proceeds() {
-        let pool = crate::pg_fixture::registered("")
-            .await
-            .expect("in-memory pool");
-        db::repos::p080::seed_rollout_control_if_absent(&pool)
-            .await
-            .unwrap();
+        let pool = seeded_pool().await;
         enable_rollout_class(&pool, "detection_only").await;
         // Scoped principal: run_scope includes the target run_id.
         let mut principal = auth::Principal::new("ro-test", auth::PrincipalClass::ReadOnlyOperator);
@@ -5107,12 +4869,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
     /// whether a run_id filter is supplied — SEC-P080-001 fail-closed behavior.
     #[tokio::test]
     async fn sec_p080_high_001_read_only_operator_unscoped_diagnostics_get_rejected() {
-        let pool = crate::pg_fixture::registered("")
-            .await
-            .expect("in-memory pool");
-        db::repos::p080::seed_rollout_control_if_absent(&pool)
-            .await
-            .unwrap();
+        let pool = seeded_pool().await;
         enable_rollout_class(&pool, "detection_only").await;
         let principal = auth::Principal::new("ro-test", auth::PrincipalClass::ReadOnlyOperator);
         // With run_id: still rejected — no run_scope configured.
@@ -5144,12 +4901,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
 
     #[tokio::test]
     async fn p080_diagnostics_get_rejects_unknown_top_level_field() {
-        let pool = crate::pg_fixture::registered("")
-            .await
-            .expect("in-memory pool");
-        db::repos::p080::seed_rollout_control_if_absent(&pool)
-            .await
-            .unwrap();
+        let pool = seeded_pool().await;
         enable_rollout_class(&pool, "detection_only").await;
         let principal = auth::Principal::new("op", auth::PrincipalClass::Operator);
         let result = execute(
@@ -5172,12 +4924,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
 
     #[tokio::test]
     async fn p080_reconcile_request_rejects_unknown_top_level_field() {
-        let pool = crate::pg_fixture::registered("")
-            .await
-            .expect("in-memory pool");
-        db::repos::p080::seed_rollout_control_if_absent(&pool)
-            .await
-            .unwrap();
+        let pool = seeded_pool().await;
         let principal = auth::Principal::new("op", auth::PrincipalClass::Operator);
         let result = execute(
             "p080.reconcile.request.v1",
@@ -5206,12 +4953,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
 
     #[tokio::test]
     async fn p080_diagnostics_get_rejects_unknown_nested_filter_field() {
-        let pool = crate::pg_fixture::registered("")
-            .await
-            .expect("in-memory pool");
-        db::repos::p080::seed_rollout_control_if_absent(&pool)
-            .await
-            .unwrap();
+        let pool = seeded_pool().await;
         enable_rollout_class(&pool, "detection_only").await;
         let principal = auth::Principal::new("op", auth::PrincipalClass::Operator);
 
@@ -5236,12 +4978,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
 
     #[tokio::test]
     async fn p080_reconcile_request_rejects_unknown_nested_target_field() {
-        let pool = crate::pg_fixture::registered("")
-            .await
-            .expect("in-memory pool");
-        db::repos::p080::seed_rollout_control_if_absent(&pool)
-            .await
-            .unwrap();
+        let pool = seeded_pool().await;
         let principal = auth::Principal::new("op", auth::PrincipalClass::Operator);
 
         let result = execute(
@@ -5269,12 +5006,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
 
     #[tokio::test]
     async fn p080_diagnostics_get_rejects_invalid_filter_instead_of_broadening() {
-        let pool = crate::pg_fixture::registered("")
-            .await
-            .expect("in-memory pool");
-        db::repos::p080::seed_rollout_control_if_absent(&pool)
-            .await
-            .unwrap();
+        let pool = seeded_pool().await;
         enable_rollout_class(&pool, "detection_only").await;
         let principal = auth::Principal::new("op", auth::PrincipalClass::Operator);
 
