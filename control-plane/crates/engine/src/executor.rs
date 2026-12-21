@@ -9464,6 +9464,149 @@ impl BackgroundExecutor {
         .await
     }
 
+    async fn mark_duplicate_prompt_prevented(&self, continuation_id: &str) -> Result<()> {
+        update_continuation_status(
+            &self.pool,
+            continuation_id,
+            "needs_continuation_reconciliation",
+            Some("duplicate_prompt_prevented"),
+        )
+        .await
+    }
+
+    async fn refresh_continuation_heartbeat(
+        &self,
+        continuation_id: &str,
+        worker_pid: i64,
+        daemon_generation_id: &str,
+    ) -> Result<()> {
+        db::repos::agent_work_continuations::refresh_supervised_worker_heartbeat(
+            &self.pool,
+            continuation_id,
+            worker_pid,
+            daemon_generation_id,
+        )
+        .await?;
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build_p086_execution_request(
+        run_id: RunId,
+        stage_execution_id: &str,
+        continuation_id: &str,
+        stage_id_prefix: &str,
+        provider: &str,
+        model: Option<String>,
+        workspace_root: &str,
+        prompt: String,
+        worktree_root: Option<String>,
+        keep_session_alive: bool,
+        reuse_existing_session: bool,
+        session_generation_id: &str,
+        provider_session_id: Option<String>,
+        chainworks_meta_root: Option<String>,
+        input_manifest: Option<acp::input_context::InputManifest>,
+    ) -> acp::ExecutionRequest {
+        acp::ExecutionRequest {
+            agent_execution_id: None,
+            run_id,
+            stage_execution_id: Some(stage_execution_id.to_string()),
+            stage_id: format!(
+                "{stage_id_prefix}_{}",
+                &continuation_id[..8.min(continuation_id.len())]
+            ),
+            attempt_number: 1,
+            agent_id: "code_writer".to_string(),
+            provider: provider.to_string(),
+            model,
+            effort: None,
+            workspace_root: workspace_root.to_string(),
+            prompt,
+            worktree_write_enabled: worktree_root.is_some(),
+            worktree_root,
+            worktree_strategy: None,
+            expected_output_paths: Vec::new(),
+            expected_outputs: Vec::new(),
+            keep_session_alive,
+            reuse_existing_session,
+            session_generation_id: Some(session_generation_id.to_string()),
+            provider_session_id,
+            provider_runtime_home: None,
+            mcp_servers: Vec::new(),
+            chainworks_meta_root,
+            legacy_broad_discovery_policy:
+                domain::discovery::LegacyBroadDiscoveryPolicy::Disabled,
+            xcode_shim_injection_signal: false,
+            requires_xcode_host_execution: false,
+            owner_kind: "stage_execution".to_string(),
+            owner_id: Some(stage_execution_id.to_string()),
+            origin_stage_id: None,
+            origin_stage_execution_id: None,
+            mediation_record_id: None,
+            toolchain_home: None,
+            toolchain_go_scope_enabled: false,
+            approved_metadata_root: None,
+            p079_repair_canonical_paths: None,
+            input_manifest,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn settle_or_update_repair_event(
+        &self,
+        attempt_id: &str,
+        lease_key: Option<&str>,
+        status: &str,
+        category: &str,
+        action: &str,
+        final_settlement: Option<&str>,
+        lease_result: &str,
+        ts: &str,
+        settle_err_msg: &'static str,
+        update_err_msg: &'static str,
+    ) {
+        if let Some(lease_key) = lease_key {
+            if let Err(e) = ocr_repo::settle_terminal_event_and_lease(
+                &self.pool,
+                attempt_id,
+                lease_key,
+                status,
+                category,
+                action,
+                final_settlement,
+                lease_result,
+                ts,
+            )
+            .await
+            {
+                error!(
+                    repair_attempt_id = %attempt_id,
+                    lease_key = %lease_key,
+                    status = status,
+                    error = %e,
+                    "{}", settle_err_msg
+                );
+            }
+        } else if let Err(e) = ocr_repo::update_repair_event_status(
+            &self.pool,
+            attempt_id,
+            status,
+            category,
+            action,
+            final_settlement,
+            ts,
+        )
+        .await
+        {
+            error!(
+                repair_attempt_id = %attempt_id,
+                error = %e,
+                "{}", update_err_msg
+            );
+        }
+    }
+
     async fn run_continuation_worker(&self, continuation_id: &str) -> anyhow::Result<()> {
         use db::repos::agent_work_continuations::{
             claim_for_continuation_worker, find_by_id, find_continuation_execution_context,
@@ -9508,13 +9651,7 @@ impl BackgroundExecutor {
                 status = cont.status,
                 "ProcessContinuation: prompt already sent; refusing duplicate provider send"
             );
-            update_continuation_status(
-                &self.pool,
-                continuation_id,
-                "needs_continuation_reconciliation",
-                Some("duplicate_prompt_prevented"),
-            )
-            .await?;
+            self.mark_duplicate_prompt_prevented(continuation_id).await?;
             self.reconcile_p086_continuation_from_evidence(&cont, "duplicate_prompt_prevented")
                 .await?;
             return Ok(());
@@ -9730,13 +9867,7 @@ impl BackgroundExecutor {
                     status = row.status,
                     "ProcessContinuation: prompt already sent before claim; refusing duplicate provider send"
                 );
-                update_continuation_status(
-                    &self.pool,
-                    continuation_id,
-                    "needs_continuation_reconciliation",
-                    Some("duplicate_prompt_prevented"),
-                )
-                .await?;
+                self.mark_duplicate_prompt_prevented(continuation_id).await?;
                 self.reconcile_p086_continuation_from_evidence(
                     row.as_ref(),
                     "duplicate_prompt_prevented",
@@ -9762,13 +9893,7 @@ impl BackgroundExecutor {
             ctx.provider_session_id.as_deref(),
         )
         .await?;
-        db::repos::agent_work_continuations::refresh_supervised_worker_heartbeat(
-            &self.pool,
-            continuation_id,
-            worker_pid,
-            &daemon_generation_id,
-        )
-        .await?;
+        self.refresh_continuation_heartbeat(continuation_id, worker_pid, &daemon_generation_id).await?;
 
         if is_provider_session_resurrection {
             return Box::pin(async move {
@@ -9835,48 +9960,13 @@ impl BackgroundExecutor {
                 Some(&provider_session_id),
                 canonical_worktree_root,
             );
-            let mut attach_request = acp::ExecutionRequest {
-                agent_execution_id: None,
-                run_id,
-                stage_execution_id: Some(cont.stage_execution_id.clone()),
-                stage_id: format!(
-                    "resurrection_attach_{}",
-                    &continuation_id[..8.min(continuation_id.len())]
-                ),
-                attempt_number: 1,
-                agent_id: "code_writer".to_string(),
-                provider: provider.clone(),
-                model: model.clone(),
-                effort: None,
-                workspace_root: workspace_root.clone(),
-                prompt: continuation_prompt.clone(),
-                worktree_root: worktree_root.clone(),
-                worktree_write_enabled: worktree_root.is_some(),
-                worktree_strategy: None,
-                expected_output_paths: Vec::new(),
-                expected_outputs: Vec::new(),
-                keep_session_alive: true,
-                reuse_existing_session: false,
-                session_generation_id: Some(session_generation_id.clone()),
-                provider_session_id: Some(provider_session_id.clone()),
-                provider_runtime_home: None,
-                mcp_servers: Vec::new(),
-                chainworks_meta_root: ctx.chainworks_meta_root.clone(),
-                legacy_broad_discovery_policy:
-                    domain::discovery::LegacyBroadDiscoveryPolicy::Disabled,
-                xcode_shim_injection_signal: false,
-                requires_xcode_host_execution: false,
-                owner_kind: "stage_execution".to_string(),
-                owner_id: Some(cont.stage_execution_id.clone()),
-                origin_stage_id: None,
-                origin_stage_execution_id: None,
-                mediation_record_id: None,
-                toolchain_home: None,
-                toolchain_go_scope_enabled: false,
-                approved_metadata_root: None,
-                p079_repair_canonical_paths: None,
-                input_manifest: continuation_inputs.manifest.clone(),
-            };
+            let mut attach_request = Self::build_p086_execution_request(
+                run_id, &cont.stage_execution_id, continuation_id, "resurrection_attach",
+                &provider, model.clone(), &workspace_root, continuation_prompt.clone(),
+                worktree_root.clone(), true, false, &session_generation_id,
+                Some(provider_session_id.clone()), ctx.chainworks_meta_root.clone(),
+                continuation_inputs.manifest.clone(),
+            );
             let attach_result = match acp::input_context::bind_request_manifest(&mut attach_request)
             {
                 Ok(()) => {
@@ -10299,13 +10389,7 @@ impl BackgroundExecutor {
             )
             .await?;
             update_continuation_status(&self.pool, continuation_id, "running", None).await?;
-            db::repos::agent_work_continuations::refresh_supervised_worker_heartbeat(
-                &self.pool,
-                continuation_id,
-                worker_pid,
-                &daemon_generation_id,
-            )
-            .await?;
+            self.refresh_continuation_heartbeat(continuation_id, worker_pid, &daemon_generation_id).await?;
 
             if self
                 .hold_continuation_for_source_access(&run, &cont, &stage_id, &provider, model.as_deref(), worktree_root.as_deref())
@@ -10334,13 +10418,7 @@ impl BackgroundExecutor {
                     Some("prompt_timeout"),
                 )
                 .await?;
-                update_continuation_status(
-                    &self.pool,
-                    continuation_id,
-                    "needs_continuation_reconciliation",
-                    Some("duplicate_prompt_prevented"),
-                )
-                .await?;
+                self.mark_duplicate_prompt_prevented(continuation_id).await?;
                 return Ok(());
             }
 
@@ -10384,57 +10462,16 @@ impl BackgroundExecutor {
                 1,
             )
             .await?;
-            db::repos::agent_work_continuations::refresh_supervised_worker_heartbeat(
-                &self.pool,
-                continuation_id,
-                worker_pid,
-                &daemon_generation_id,
-            )
-            .await?;
+            self.refresh_continuation_heartbeat(continuation_id, worker_pid, &daemon_generation_id).await?;
 
             let exec_result = self
-                .execute_measured_continuation(&cont, &continuation_inputs, acp::ExecutionRequest {
-                    agent_execution_id: None,
-                    run_id,
-                    stage_execution_id: Some(cont.stage_execution_id.clone()),
-                    stage_id: format!(
-                        "continuation_{}",
-                        &continuation_id[..8.min(continuation_id.len())]
-                    ),
-                    attempt_number: 1,
-                    agent_id: "code_writer".to_string(),
-                    provider: provider.clone(),
-                    model: model.clone(),
-                    effort: None,
-                    workspace_root: workspace_root.clone(),
-                    prompt: continuation_prompt,
-                    worktree_root: worktree_root.clone(),
-                    worktree_write_enabled: worktree_root.is_some(),
-                    worktree_strategy: None,
-                    expected_output_paths: Vec::new(),
-                    expected_outputs: Vec::new(),
-                    keep_session_alive: false,
-                    reuse_existing_session: true,
-                    session_generation_id: Some(session_generation_id.clone()),
-                    provider_session_id: Some(provider_session_id.clone()),
-                    provider_runtime_home: None,
-                    mcp_servers: Vec::new(),
-                    chainworks_meta_root: ctx.chainworks_meta_root,
-                    legacy_broad_discovery_policy:
-                        domain::discovery::LegacyBroadDiscoveryPolicy::Disabled,
-                    xcode_shim_injection_signal: false,
-                    requires_xcode_host_execution: false,
-                    owner_kind: "stage_execution".to_string(),
-                    owner_id: Some(cont.stage_execution_id.clone()),
-                    origin_stage_id: None,
-                    origin_stage_execution_id: None,
-                    mediation_record_id: None,
-                    toolchain_home: None,
-                    toolchain_go_scope_enabled: false,
-                    approved_metadata_root: None,
-                    p079_repair_canonical_paths: None,
-                    input_manifest: continuation_inputs.manifest.clone(),
-                })
+                .execute_measured_continuation(&cont, &continuation_inputs, Self::build_p086_execution_request(
+                    run_id, &cont.stage_execution_id, continuation_id, "continuation",
+                    &provider, model.clone(), &workspace_root, continuation_prompt,
+                    worktree_root.clone(), false, true, &session_generation_id,
+                    Some(provider_session_id.clone()), ctx.chainworks_meta_root,
+                    continuation_inputs.manifest.clone(),
+                ))
                 .await;
             let _ = self.acp.close_session(&session_generation_id).await;
             let settling_at = chrono::Utc::now().to_rfc3339();
@@ -10825,13 +10862,7 @@ impl BackgroundExecutor {
 
         // 10. Transition starting → running.
         update_continuation_status(&self.pool, continuation_id, "running", None).await?;
-        db::repos::agent_work_continuations::refresh_supervised_worker_heartbeat(
-            &self.pool,
-            continuation_id,
-            worker_pid,
-            &daemon_generation_id,
-        )
-        .await?;
+        self.refresh_continuation_heartbeat(continuation_id, worker_pid, &daemon_generation_id).await?;
 
         if self
             .hold_continuation_for_source_access(&run, &cont, &stage_id, &provider, model.as_deref(), worktree_root.as_deref())
@@ -10857,13 +10888,7 @@ impl BackgroundExecutor {
                 continuation_id,
                 "ProcessContinuation: provider_send ledger row already exists; refusing duplicate provider send"
             );
-            update_continuation_status(
-                &self.pool,
-                continuation_id,
-                "needs_continuation_reconciliation",
-                Some("duplicate_prompt_prevented"),
-            )
-            .await?;
+            self.mark_duplicate_prompt_prevented(continuation_id).await?;
             return Ok(());
         }
 
@@ -10881,13 +10906,7 @@ impl BackgroundExecutor {
 
         // 12. Durable prompt_sent transition before ACP call — prevents duplicate sends on replay.
         update_continuation_status(&self.pool, continuation_id, "prompt_sent", None).await?;
-        db::repos::agent_work_continuations::refresh_supervised_worker_heartbeat(
-            &self.pool,
-            continuation_id,
-            worker_pid,
-            &daemon_generation_id,
-        )
-        .await?;
+        self.refresh_continuation_heartbeat(continuation_id, worker_pid, &daemon_generation_id).await?;
 
         // 13. Build the canonical P086 mode-reset continuation prompt.
         let continuation_prompt = Self::p086_continuation_prompt(
@@ -10904,48 +10923,13 @@ impl BackgroundExecutor {
             .unwrap_or_else(|_| RunId::new());
 
         let exec_result = self
-            .execute_measured_continuation(&cont, &continuation_inputs, acp::ExecutionRequest {
-                agent_execution_id: None,
-                run_id,
-                stage_execution_id: Some(cont.stage_execution_id.clone()),
-                stage_id: format!(
-                    "continuation_{}",
-                    &continuation_id[..8.min(continuation_id.len())]
-                ),
-                attempt_number: 1,
-                agent_id: "code_writer".to_string(),
-                provider: provider.clone(),
-                model: model.clone(),
-                effort: None,
-                workspace_root: workspace_root.clone(),
-                prompt: continuation_prompt,
-                worktree_root: worktree_root.clone(),
-                worktree_write_enabled: worktree_root.is_some(),
-                worktree_strategy: None,
-                expected_output_paths: Vec::new(),
-                expected_outputs: Vec::new(),
-                keep_session_alive: true,
-                reuse_existing_session: true,
-                session_generation_id: Some(session_generation_id.clone()),
-                provider_session_id: ctx.provider_session_id.clone(),
-                provider_runtime_home: None,
-                mcp_servers: Vec::new(),
-                chainworks_meta_root: ctx.chainworks_meta_root,
-                legacy_broad_discovery_policy:
-                    domain::discovery::LegacyBroadDiscoveryPolicy::Disabled,
-                xcode_shim_injection_signal: false,
-                requires_xcode_host_execution: false,
-                owner_kind: "stage_execution".to_string(),
-                owner_id: Some(cont.stage_execution_id.clone()),
-                origin_stage_id: None,
-                origin_stage_execution_id: None,
-                mediation_record_id: None,
-                toolchain_home: None,
-                toolchain_go_scope_enabled: false,
-                approved_metadata_root: None,
-                p079_repair_canonical_paths: None,
-                input_manifest: continuation_inputs.manifest.clone(),
-            })
+            .execute_measured_continuation(&cont, &continuation_inputs, Self::build_p086_execution_request(
+                run_id, &cont.stage_execution_id, continuation_id, "continuation",
+                &provider, model.clone(), &workspace_root, continuation_prompt,
+                worktree_root.clone(), true, true, &session_generation_id,
+                ctx.provider_session_id.clone(), ctx.chainworks_meta_root,
+                continuation_inputs.manifest.clone(),
+            ))
             .await;
 
         // 15. Settle the continuation based on the ACP outcome.
@@ -15403,39 +15387,19 @@ impl BackgroundExecutor {
                                                 let cancel_ts = chrono::Utc::now().to_rfc3339();
                                                 if let Some(ref attempt_id) = p079_repair_attempt_id
                                                 {
-                                                    if let Some(ref lease_key) =
-                                                        p079_repair_lease_key
-                                                    {
-                                                        if let Err(e) = ocr_repo::settle_terminal_event_and_lease(
-                                                    &self.pool, attempt_id, lease_key,
-                                                    term_status, term_category,
-                                                    term_action, None,
-                                                    lease_result, &cancel_ts,
-                                                ).await {
-                                                    error!(
-                                                        repair_attempt_id = %attempt_id,
-                                                        error = %e,
-                                                        "P079: failed to settle ineligible repair event"
-                                                    );
-                                                }
-                                                    } else if let Err(e) =
-                                                        ocr_repo::update_repair_event_status(
-                                                            &self.pool,
-                                                            attempt_id,
-                                                            term_status,
-                                                            term_category,
-                                                            term_action,
-                                                            None,
-                                                            &cancel_ts,
-                                                        )
-                                                        .await
-                                                    {
-                                                        error!(
-                                                            repair_attempt_id = %attempt_id,
-                                                            error = %e,
-                                                            "P079: failed to update ineligible repair event"
-                                                        );
-                                                    }
+                                                    self.settle_or_update_repair_event(
+                                                        attempt_id,
+                                                        p079_repair_lease_key.as_deref(),
+                                                        term_status,
+                                                        term_category,
+                                                        term_action,
+                                                        None,
+                                                        lease_result,
+                                                        &cancel_ts,
+                                                        "P079: failed to settle ineligible repair event",
+                                                        "P079: failed to update ineligible repair event",
+                                                    )
+                                                    .await;
                                                 }
                                                 break 'p079_repair_dispatch;
                                             }
@@ -15461,40 +15425,19 @@ impl BackgroundExecutor {
                                                 let skip_ts = chrono::Utc::now().to_rfc3339();
                                                 if let Some(ref attempt_id) = p079_repair_attempt_id
                                                 {
-                                                    if let Some(ref lease_key) =
-                                                        p079_repair_lease_key
-                                                    {
-                                                        if let Err(e) = ocr_repo::settle_terminal_event_and_lease(
-                                                    &self.pool, attempt_id, lease_key,
-                                                    "skipped", "skipped",
-                                                    "manual_investigation",
-                                                    Some("blocked_provider_mode_mismatch"),
-                                                    "skipped_ineligible", &skip_ts,
-                                                ).await {
-                                                    error!(
-                                                        repair_attempt_id = %attempt_id,
-                                                        error = %e,
-                                                        "P079: failed to settle junie_mismatch_risk skip"
-                                                    );
-                                                }
-                                                    } else if let Err(e) =
-                                                        ocr_repo::update_repair_event_status(
-                                                            &self.pool,
-                                                            attempt_id,
-                                                            "skipped",
-                                                            "skipped",
-                                                            "manual_investigation",
-                                                            Some("blocked_provider_mode_mismatch"),
-                                                            &skip_ts,
-                                                        )
-                                                        .await
-                                                    {
-                                                        error!(
-                                                            repair_attempt_id = %attempt_id,
-                                                            error = %e,
-                                                            "P079: failed to update junie_mismatch_risk skip"
-                                                        );
-                                                    }
+                                                    self.settle_or_update_repair_event(
+                                                        attempt_id,
+                                                        p079_repair_lease_key.as_deref(),
+                                                        "skipped",
+                                                        "skipped",
+                                                        "manual_investigation",
+                                                        Some("blocked_provider_mode_mismatch"),
+                                                        "skipped_ineligible",
+                                                        &skip_ts,
+                                                        "P079: failed to settle junie_mismatch_risk skip",
+                                                        "P079: failed to update junie_mismatch_risk skip",
+                                                    )
+                                                    .await;
                                                 }
                                                 break 'p079_repair_dispatch;
                                             }
@@ -15520,42 +15463,19 @@ impl BackgroundExecutor {
                                                 if let Some(ref attempt_id) = p079_repair_attempt_id
                                                 {
                                                     let skip_ts = chrono::Utc::now().to_rfc3339();
-                                                    if let Some(ref lease_key) =
-                                                        p079_repair_lease_key
-                                                    {
-                                                        if let Err(e) = ocr_repo::settle_terminal_event_and_lease(
-                                                    &self.pool, attempt_id, lease_key,
-                                                    "skipped", "skipped",
-                                                    "manual_investigation",
-                                                    None,
-                                                    "skipped_ineligible", &skip_ts,
-                                                ).await {
-                                                    error!(
-                                                        repair_attempt_id = %attempt_id,
-                                                        error = %e,
-                                                        "P079 advisory fail-closed: settlement error; \
-                                                         lease may remain reserved until TTL sweep"
-                                                    );
-                                                }
-                                                    } else if let Err(e) =
-                                                        ocr_repo::update_repair_event_status(
-                                                            &self.pool,
-                                                            attempt_id,
-                                                            "skipped",
-                                                            "skipped",
-                                                            "manual_investigation",
-                                                            None,
-                                                            &skip_ts,
-                                                        )
-                                                        .await
-                                                    {
-                                                        error!(
-                                                            repair_attempt_id = %attempt_id,
-                                                            error = %e,
-                                                            "P079 advisory fail-closed: event status update \
-                                                             error; event may remain in_progress until TTL sweep"
-                                                        );
-                                                    }
+                                                    self.settle_or_update_repair_event(
+                                                        attempt_id,
+                                                        p079_repair_lease_key.as_deref(),
+                                                        "skipped",
+                                                        "skipped",
+                                                        "manual_investigation",
+                                                        None,
+                                                        "skipped_ineligible",
+                                                        &skip_ts,
+                                                        "P079 advisory fail-closed: settlement error; lease may remain reserved until TTL sweep",
+                                                        "P079 advisory fail-closed: event status update error; event may remain in_progress until TTL sweep",
+                                                    )
+                                                    .await;
                                                 }
                                                 break 'p079_repair_dispatch;
                                             }
@@ -16453,52 +16373,30 @@ impl BackgroundExecutor {
                                                         }
                                                         // DEFECT-004 fix: atomically settle terminal status
                                                         // and lease in a single transaction.
-                                                        if p079_repair_lease_inserted {
-                                                            if let Some(ref lease_key) =
-                                                                p079_repair_lease_key
-                                                            {
-                                                                if let Err(e) = ocr_repo::settle_terminal_event_and_lease(
-                                                            &self.pool, attempt_id, lease_key,
-                                                            p079_status, p079_status, recommended_action,
-                                                            Some(p079_final_settlement), lease_result,
-                                                            &p079_now,
-                                                        ).await {
-                                                            error!(
-                                                                repair_attempt_id = %attempt_id,
-                                                                lease_key = %lease_key,
-                                                                p079_status = p079_status,
-                                                                error = %e,
-                                                                "P079 failed to atomically settle terminal event and lease"
-                                                            );
-                                                        }
-                                                            } else {
-                                                                // Lease key missing; fall back to non-atomic status update.
-                                                                if let Err(e) = ocr_repo::update_repair_event_status(
-                                                            &self.pool, attempt_id,
-                                                            p079_status, p079_status, recommended_action,
-                                                            Some(p079_final_settlement), &p079_now,
-                                                        ).await {
-                                                            error!(
-                                                                repair_attempt_id = %attempt_id,
-                                                                error = %e,
-                                                                "P079 failed to update repair event status (no lease key)"
-                                                            );
-                                                        }
-                                                            }
+                                                        let (lease_key, update_err_msg) = if p079_repair_lease_inserted {
+                                                            (
+                                                                p079_repair_lease_key.as_deref(),
+                                                                "P079 failed to update repair event status (no lease key)",
+                                                            )
                                                         } else {
-                                                            // Lease was not inserted; just update status.
-                                                            if let Err(e) = ocr_repo::update_repair_event_status(
-                                                        &self.pool, attempt_id,
-                                                        p079_status, p079_status, recommended_action,
-                                                        Some(p079_final_settlement), &p079_now,
-                                                    ).await {
-                                                        error!(
-                                                            repair_attempt_id = %attempt_id,
-                                                            error = %e,
-                                                            "P079 failed to update repair event status (no lease inserted)"
-                                                        );
-                                                    }
-                                                        }
+                                                            (
+                                                                None,
+                                                                "P079 failed to update repair event status (no lease inserted)",
+                                                            )
+                                                        };
+                                                        self.settle_or_update_repair_event(
+                                                            attempt_id,
+                                                            lease_key,
+                                                            p079_status,
+                                                            p079_status,
+                                                            recommended_action,
+                                                            Some(p079_final_settlement),
+                                                            lease_result,
+                                                            &p079_now,
+                                                            "P079 failed to atomically settle terminal event and lease",
+                                                            update_err_msg,
+                                                        )
+                                                        .await;
                                                     }
                                                     if p088_completion_eligible {
                                                         self.record_code_writer_completion_event(
@@ -18357,79 +18255,15 @@ impl BackgroundExecutor {
                     manifest
                 }
                 Err(error) => {
-                    let error_str = sanitize_release_error(&error.to_string());
-                    let release_result = ReleaseResult {
-                        git_manifest: None,
-                        git_receipt: None,
-                        bundle_manifest: None,
-                        upload_receipt: None,
-                        succeeded: false,
-                        failure_stage: Some("git_commit".to_string()),
-                        failure_reason: Some(error_str.clone()),
-                    };
-                    let delivery_artifact = self
-                        .prepare_delivery_receipt_artifact_if_absent(
-                            &run,
-                            &delivery_config,
-                            &release_result,
-                            &idea_title,
-                            None,
-                            &stage_id,
-                            &provider,
-                            model.clone(),
+                    return Err(self
+                        .settle_release_step_failure(
+                            &run, &delivery_config, &idea_title, &stage_id, stage_execution_id,
+                            agent_exec_id, &agent_id, &provider, model.clone(), &commit_lease,
+                            None, None, None, "git_commit", "executor.release_git_commit_failure",
+                            "git_commit_failed", "Release git_commit step failed",
+                            now, chrono::Utc::now(), error,
                         )
-                        .await?;
-                    let mut tx = self
-                        .begin_executor_transaction(
-                            "executor.release_git_commit_failure",
-                            format!(
-                                "executor.release_git_commit_failure:{}:{}",
-                                stage_execution_id, commit_lease.effect_id
-                            ),
-                        )
-                        .await?;
-                    if let Some(artifact) = delivery_artifact.as_ref() {
-                        artifacts::insert_tx(&mut tx, artifact).await?;
-                    }
-                    let fail_params = db::repos::side_effects::ExecutorFailCasParams {
-                        effect_id: &commit_lease.effect_id,
-                        owner_instance_id: &commit_lease.owner_instance_id,
-                        attempt_id: &commit_lease.attempt_id,
-                        observed_lease_renewed_at: commit_lease.lease_renewed_at,
-                        last_error_kind: "git_commit_failed",
-                        last_error: &error_str,
-                        now: chrono::Utc::now(),
-                    };
-                    agent_executions::update_completed_tx(
-                        &mut tx,
-                        agent_exec_id,
-                        AgentStatus::Failed,
-                        now,
-                    )
-                    .await?;
-                    stages::settle_tx(
-                        &mut tx,
-                        stage_execution_id,
-                        domain::stage::StageSettlementKind::Failed,
-                        now,
-                    )
-                    .await?;
-                    db::repos::side_effects::executor_fail_cas_tx(&mut tx, &fail_params).await?;
-                    tx.commit().await?;
-                    if let Some(artifact) = delivery_artifact {
-                        self.emit_artifact_created(run_id, artifact.id);
-                        info!(run_id = %run_id, receipt_path = %artifact.file_path, "delivery receipt persisted");
-                    }
-                    self.emit_runtime_status_changed(run_id, stage_id.clone(), agent_id.clone(), provider.clone(), "session_failed".to_string());
-                    self.emit_stage_status_changed(run_id, stage_execution_id, domain::stage::StageStatus::Failed);
-                    projections::rebuild_all_for_run(&self.pool, run_id).await?;
-                    info!(
-                        run_id = %run_id,
-                        stage_id = %stage_id,
-                        error = %error,
-                        "Release git_commit step failed"
-                    );
-                    return Err(error);
+                        .await?);
                 }
             };
 
@@ -18583,80 +18417,15 @@ impl BackgroundExecutor {
                     return Ok(());
                 }
                 Err(error) => {
-                    let error_str = sanitize_release_error(&error.to_string());
-                    let release_result = ReleaseResult {
-                        git_manifest: Some(commit_manifest),
-                        git_receipt: None,
-                        bundle_manifest: None,
-                        upload_receipt: None,
-                        succeeded: false,
-                        failure_stage: Some("git_push".to_string()),
-                        failure_reason: Some(error_str.clone()),
-                    };
-                    let delivery_artifact = self
-                        .prepare_delivery_receipt_artifact_if_absent(
-                            &run,
-                            &delivery_config,
-                            &release_result,
-                            &idea_title,
-                            None,
-                            &stage_id,
-                            &provider,
-                            model.clone(),
+                    return Err(self
+                        .settle_release_step_failure(
+                            &run, &delivery_config, &idea_title, &stage_id, stage_execution_id,
+                            agent_exec_id, &agent_id, &provider, model.clone(), &push_lease,
+                            Some(commit_manifest), None, None, "git_push", "executor.release_git_push_failure",
+                            "git_push_failed", "Release git step failed",
+                            now, now, error,
                         )
-                        .await?;
-                    let mut tx = self
-                        .begin_executor_transaction(
-                            "executor.release_git_push_failure",
-                            format!(
-                                "executor.release_git_push_failure:{}:{}",
-                                stage_execution_id, push_lease.effect_id
-                            ),
-                        )
-                        .await?;
-                    if let Some(artifact) = delivery_artifact.as_ref() {
-                        artifacts::insert_tx(&mut tx, artifact).await?;
-                    }
-                    let fail_params = db::repos::side_effects::ExecutorFailCasParams {
-                        effect_id: &push_lease.effect_id,
-                        owner_instance_id: &push_lease.owner_instance_id,
-                        attempt_id: &push_lease.attempt_id,
-                        observed_lease_renewed_at: push_lease.lease_renewed_at,
-                        last_error_kind: "git_push_failed",
-                        last_error: &error_str,
-                        now,
-                    };
-                    agent_executions::update_completed_tx(
-                        &mut tx,
-                        agent_exec_id,
-                        AgentStatus::Failed,
-                        now,
-                    )
-                    .await?;
-                    stages::settle_tx(
-                        &mut tx,
-                        stage_execution_id,
-                        domain::stage::StageSettlementKind::Failed,
-                        now,
-                    )
-                    .await?;
-                    db::repos::side_effects::executor_fail_cas_tx(&mut tx, &fail_params).await?;
-                    tx.commit().await?;
-                    if let Some(artifact) = delivery_artifact {
-                        self.emit_artifact_created(run_id, artifact.id);
-                        info!(run_id = %run_id, receipt_path = %artifact.file_path, "delivery receipt persisted");
-                    }
-
-                    self.emit_runtime_status_changed(run_id, stage_id.clone(), agent_id.clone(), provider.clone(), "session_failed".to_string());
-                    self.emit_stage_status_changed(run_id, stage_execution_id, domain::stage::StageStatus::Failed);
-                    projections::rebuild_all_for_run(&self.pool, run_id).await?;
-                    info!(
-                        run_id = %run_id,
-                        stage_id = %stage_id,
-                        error = %error,
-                        "Release git step failed"
-                    );
-                    return Err(error);
+                        .await?);
                 }
             }
         } else {
@@ -18805,79 +18574,16 @@ impl BackgroundExecutor {
                     bundle_manifest
                 }
                 Err(error) => {
-                    let error_str = sanitize_release_error(&error.to_string());
-                    let release_result = ReleaseResult {
-                        git_manifest: Some(release_manifest.clone()),
-                        git_receipt: Some(git_receipt.clone()),
-                        bundle_manifest: None,
-                        upload_receipt: None,
-                        succeeded: false,
-                        failure_stage: Some("build_archive".to_string()),
-                        failure_reason: Some(error_str.clone()),
-                    };
-                    let delivery_artifact = self
-                        .prepare_delivery_receipt_artifact_if_absent(
-                            &run,
-                            &delivery_config,
-                            &release_result,
-                            &idea_title,
-                            None,
-                            &stage_id,
-                            &provider,
-                            model.clone(),
+                    return Err(self
+                        .settle_release_step_failure(
+                            &run, &delivery_config, &idea_title, &stage_id, stage_execution_id,
+                            agent_exec_id, &agent_id, &provider, model.clone(), &build_lease,
+                            Some(release_manifest.clone()), Some(git_receipt.clone()), None,
+                            "build_archive", "executor.release_build_archive_failure",
+                            "build_archive_failed", "Release build_archive step failed",
+                            now, now, error,
                         )
-                        .await?;
-                    let mut tx = self
-                        .begin_executor_transaction(
-                            "executor.release_build_archive_failure",
-                            format!(
-                                "executor.release_build_archive_failure:{}:{}",
-                                stage_execution_id, build_lease.effect_id
-                            ),
-                        )
-                        .await?;
-                    if let Some(artifact) = delivery_artifact.as_ref() {
-                        artifacts::insert_tx(&mut tx, artifact).await?;
-                    }
-                    let fail_params = db::repos::side_effects::ExecutorFailCasParams {
-                        effect_id: &build_lease.effect_id,
-                        owner_instance_id: &build_lease.owner_instance_id,
-                        attempt_id: &build_lease.attempt_id,
-                        observed_lease_renewed_at: build_lease.lease_renewed_at,
-                        last_error_kind: "build_archive_failed",
-                        last_error: &error_str,
-                        now,
-                    };
-                    agent_executions::update_completed_tx(
-                        &mut tx,
-                        agent_exec_id,
-                        AgentStatus::Failed,
-                        now,
-                    )
-                    .await?;
-                    stages::settle_tx(
-                        &mut tx,
-                        stage_execution_id,
-                        domain::stage::StageSettlementKind::Failed,
-                        now,
-                    )
-                    .await?;
-                    db::repos::side_effects::executor_fail_cas_tx(&mut tx, &fail_params).await?;
-                    tx.commit().await?;
-                    if let Some(artifact) = delivery_artifact {
-                        self.emit_artifact_created(run_id, artifact.id);
-                        info!(run_id = %run_id, receipt_path = %artifact.file_path, "delivery receipt persisted");
-                    }
-                    self.emit_runtime_status_changed(run_id, stage_id.clone(), agent_id.clone(), provider.clone(), "session_failed".to_string());
-                    self.emit_stage_status_changed(run_id, stage_execution_id, domain::stage::StageStatus::Failed);
-                    projections::rebuild_all_for_run(&self.pool, run_id).await?;
-                    info!(
-                        run_id = %run_id,
-                        stage_id = %stage_id,
-                        error = %error,
-                        "Release build_archive step failed"
-                    );
-                    return Err(error);
+                        .await?);
                 }
             };
 
@@ -19081,82 +18787,116 @@ impl BackgroundExecutor {
                     return Ok(());
                 }
                 Err(error) => {
-                    let error_str = sanitize_release_error(&error.to_string());
-                    let release_result = ReleaseResult {
-                        git_manifest: Some(release_manifest),
-                        git_receipt: Some(git_receipt),
-                        bundle_manifest: Some(bundle_manifest),
-                        upload_receipt: None,
-                        succeeded: false,
-                        failure_stage: Some("connect_upload".to_string()),
-                        failure_reason: Some(error_str.clone()),
-                    };
-                    let delivery_artifact = self
-                        .prepare_delivery_receipt_artifact_if_absent(
-                            &run,
-                            &delivery_config,
-                            &release_result,
-                            &idea_title,
-                            None,
-                            &stage_id,
-                            &provider,
-                            model.clone(),
+                    return Err(self
+                        .settle_release_step_failure(
+                            &run, &delivery_config, &idea_title, &stage_id, stage_execution_id,
+                            agent_exec_id, &agent_id, &provider, model.clone(), &connect_lease,
+                            Some(release_manifest), Some(git_receipt), Some(bundle_manifest),
+                            "connect_upload", "executor.release_connect_upload_failure",
+                            "connect_upload_failed", "Release connect_upload step failed",
+                            now, now, error,
                         )
-                        .await?;
-                    let mut tx = self
-                        .begin_executor_transaction(
-                            "executor.release_connect_upload_failure",
-                            format!(
-                                "executor.release_connect_upload_failure:{}:{}",
-                                stage_execution_id, connect_lease.effect_id
-                            ),
-                        )
-                        .await?;
-                    if let Some(artifact) = delivery_artifact.as_ref() {
-                        artifacts::insert_tx(&mut tx, artifact).await?;
-                    }
-                    let fail_params = db::repos::side_effects::ExecutorFailCasParams {
-                        effect_id: &connect_lease.effect_id,
-                        owner_instance_id: &connect_lease.owner_instance_id,
-                        attempt_id: &connect_lease.attempt_id,
-                        observed_lease_renewed_at: connect_lease.lease_renewed_at,
-                        last_error_kind: "connect_upload_failed",
-                        last_error: &error_str,
-                        now,
-                    };
-                    agent_executions::update_completed_tx(
-                        &mut tx,
-                        agent_exec_id,
-                        AgentStatus::Failed,
-                        now,
-                    )
-                    .await?;
-                    stages::settle_tx(
-                        &mut tx,
-                        stage_execution_id,
-                        domain::stage::StageSettlementKind::Failed,
-                        now,
-                    )
-                    .await?;
-                    db::repos::side_effects::executor_fail_cas_tx(&mut tx, &fail_params).await?;
-                    tx.commit().await?;
-                    if let Some(artifact) = delivery_artifact {
-                        self.emit_artifact_created(run_id, artifact.id);
-                        info!(run_id = %run_id, receipt_path = %artifact.file_path, "delivery receipt persisted");
-                    }
-                    self.emit_runtime_status_changed(run_id, stage_id.clone(), agent_id.clone(), provider.clone(), "session_failed".to_string());
-                    self.emit_stage_status_changed(run_id, stage_execution_id, domain::stage::StageStatus::Failed);
-                    projections::rebuild_all_for_run(&self.pool, run_id).await?;
-                    info!(
-                        run_id = %run_id,
-                        stage_id = %stage_id,
-                        error = %error,
-                        "Release connect_upload step failed"
-                    );
-                    return Err(error);
+                        .await?);
                 }
             }
         }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn settle_release_step_failure(
+        &self,
+        run: &domain::run::Run,
+        delivery_config: &DeliveryConfiguration,
+        idea_title: &str,
+        stage_id: &str,
+        stage_execution_id: domain::ids::StageExecutionId,
+        agent_exec_id: domain::ids::AgentExecutionId,
+        agent_id: &str,
+        provider: &str,
+        model: Option<String>,
+        lease: &crate::side_effects::ExecutorLease,
+        git_manifest: Option<ReleaseManifest>,
+        git_receipt: Option<GitPushReceipt>,
+        bundle_manifest: Option<crate::release::connect::ReleaseBundleManifest>,
+        failure_stage: &str,
+        tx_op: &'static str,
+        last_error_kind: &str,
+        log_msg: &'static str,
+        now: chrono::DateTime<chrono::Utc>,
+        fail_now: chrono::DateTime<chrono::Utc>,
+        error: anyhow::Error,
+    ) -> Result<anyhow::Error> {
+        // boundary-no-op: internal executor release-failure settlement helper; no wire/auth boundary change.
+        let error_str = sanitize_release_error(&error.to_string());
+        let release_result = ReleaseResult {
+            git_manifest,
+            git_receipt,
+            bundle_manifest,
+            upload_receipt: None,
+            succeeded: false,
+            failure_stage: Some(failure_stage.to_string()),
+            failure_reason: Some(error_str.clone()),
+        };
+        let delivery_artifact = self
+            .prepare_delivery_receipt_artifact_if_absent(
+                run,
+                delivery_config,
+                &release_result,
+                idea_title,
+                None,
+                stage_id,
+                provider,
+                model,
+            )
+            .await?;
+        let mut tx = self
+            .begin_executor_transaction(
+                tx_op,
+                format!("{tx_op}:{}:{}", stage_execution_id, lease.effect_id),
+            )
+            .await?;
+        if let Some(artifact) = delivery_artifact.as_ref() {
+            artifacts::insert_tx(&mut tx, artifact).await?;
+        }
+        let fail_params = db::repos::side_effects::ExecutorFailCasParams {
+            effect_id: &lease.effect_id,
+            owner_instance_id: &lease.owner_instance_id,
+            attempt_id: &lease.attempt_id,
+            observed_lease_renewed_at: lease.lease_renewed_at,
+            last_error_kind,
+            last_error: &error_str,
+            now: fail_now,
+        };
+        agent_executions::update_completed_tx(&mut tx, agent_exec_id, AgentStatus::Failed, now)
+            .await?;
+        stages::settle_tx(
+            &mut tx,
+            stage_execution_id,
+            domain::stage::StageSettlementKind::Failed,
+            now,
+        )
+        .await?;
+        db::repos::side_effects::executor_fail_cas_tx(&mut tx, &fail_params).await?;
+        tx.commit().await?;
+        if let Some(artifact) = delivery_artifact {
+            self.emit_artifact_created(run.id, artifact.id);
+            info!(run_id = %run.id, receipt_path = %artifact.file_path, "delivery receipt persisted");
+        }
+        self.emit_runtime_status_changed(
+            run.id,
+            stage_id.to_string(),
+            agent_id.to_string(),
+            provider.to_string(),
+            "session_failed".to_string(),
+        );
+        self.emit_stage_status_changed(
+            run.id,
+            stage_execution_id,
+            domain::stage::StageStatus::Failed,
+        );
+        projections::rebuild_all_for_run(&self.pool, run.id).await?;
+        info!(run_id = %run.id, stage_id = %stage_id, error = %error, "{}", log_msg);
+        Ok(error)
     }
 
     async fn fail_release_agent_precondition(
