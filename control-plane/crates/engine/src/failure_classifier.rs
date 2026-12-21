@@ -42,6 +42,7 @@ pub struct RuntimeFailureClassification {
     pub supervision_classification: Option<String>,
 }
 
+// boundary-no-op: internal failure classification helper refactor; no wire/auth boundary change.
 fn simple(
     failure_kind: AgentFailureKind,
     operator_action_hint: OperatorActionHint,
