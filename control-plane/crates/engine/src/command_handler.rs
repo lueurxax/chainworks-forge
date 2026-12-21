@@ -3472,7 +3472,7 @@ impl CommandHandler {
                     Ok(json) => Some(json),
                     Err(error) => {
                         let message = format!("review_routing_json: {error}");
-                        if let Some(mut tx) = reservation.take() {
+                        if let Some(tx) = reservation.take() {
                             fail_journal_and_commit_tx(tx, &journal.id, &message, "command.StartRun", tx_started).await?;
                         } else {
                             self.record_failed_command_transaction(
@@ -10622,7 +10622,7 @@ fn idempotency_outcome_i64(
 
 #[allow(clippy::too_many_arguments)]
 async fn fail_journal_and_operator_tx(
-    mut tx: sqlx::Transaction<'_, sqlx::Postgres>,
+    mut tx: db::writer::QueuedTransaction,
     journal_id: &str,
     error: &str,
     principal_id: &str,
@@ -10641,7 +10641,7 @@ async fn fail_journal_and_operator_tx(
 }
 
 async fn fail_journal_and_commit_tx(
-    mut tx: sqlx::Transaction<'_, sqlx::Postgres>,
+    mut tx: db::writer::QueuedTransaction,
     journal_id: &str,
     error: &str,
     tx_label: &str,
@@ -10654,7 +10654,7 @@ async fn fail_journal_and_commit_tx(
 }
 
 async fn fail_journal_on_idempotency_cas_failure(
-    mut tx: sqlx::Transaction<'_, sqlx::Postgres>,
+    mut tx: db::writer::QueuedTransaction,
     journal_id: &str,
     request_id: &str,
     tx_label: &str,
