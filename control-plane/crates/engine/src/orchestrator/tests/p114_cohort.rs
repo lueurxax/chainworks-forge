@@ -133,6 +133,14 @@ fn assert_cohort(
 
 /// Removing the operation's generation pin, or re-resolving a native pointer
 /// between reads, must yield mixed hashes or an error and fail this proof.
+fn test_orchestrator(pool: &sqlx::PgPool) -> Orchestrator {
+    Orchestrator::new(
+        pool.clone(),
+        crate::event_bus::new_bus(8),
+        crate::work_queue::WorkQueue::new(pool.clone()),
+    )
+}
+
 #[tokio::test]
 async fn p114_actual_review_inputs_keep_three_outputs_across_api_and_file_publication(
 ) -> anyhow::Result<()> {
@@ -277,11 +285,7 @@ async fn p114_condition_keeps_one_generation_across_concurrent_publication() -> 
     .await?;
     let mut plan = test_plan();
     plan.versioned_outputs = true;
-    let orchestrator = Orchestrator::new(
-        pool.clone(),
-        crate::event_bus::new_bus(8),
-        crate::work_queue::WorkQueue::new(pool.clone()),
-    );
+    let orchestrator = test_orchestrator(&pool);
     let got_first = std::sync::Arc::new(tokio::sync::Notify::new());
     let next_generation = std::sync::Arc::new(tokio::sync::Notify::new());
     let condition =
@@ -358,11 +362,7 @@ async fn p114_native_cohort_reads_hold_until_pointer_recovery_and_preserve_pinne
 
     let mut plan = test_plan();
     plan.versioned_outputs = true;
-    let orchestrator = Orchestrator::new(
-        pool.clone(),
-        crate::event_bus::new_bus(8),
-        crate::work_queue::WorkQueue::new(pool.clone()),
-    );
+    let orchestrator = test_orchestrator(&pool);
     let condition =
         "proposal_revision_summary.state == 'old' and proposal_feedback_coverage.state == 'old'";
     let read = std::sync::Arc::new(tokio::sync::Notify::new());
@@ -520,11 +520,7 @@ async fn p117_right_operand_requires_readable_record_and_field() -> anyhow::Resu
     let fixture = ReaderFixture::new(false).await?;
     let run = &fixture.run;
     let pool = &fixture.pool;
-    let orchestrator = Orchestrator::new(
-        pool.clone(),
-        crate::event_bus::new_bus(8),
-        crate::work_queue::WorkQueue::new(pool.clone()),
-    );
+    let orchestrator = test_orchestrator(&pool);
     let mut plan = test_plan();
     plan.versioned_outputs = true;
     let candidate = workflow::plan::CompiledTransition {
@@ -597,11 +593,7 @@ async fn p117_branch_uses_one_frontier_for_operator_override_and_accepted_record
     sqlx::query("INSERT INTO artifact_contract_overrides(override_id,run_id,contract_id,override_type,from_status,to_status,reason,owner,expires_at_stage,journal_id,created_at)
         VALUES ('frontier',$1,'blocker_boundary_status_v1','status','prior','first','test','operator','done','journal',$2)")
         .bind(run.to_string()).bind(Utc::now()).execute(pool).await?;
-    let orchestrator = Orchestrator::new(
-        pool.clone(),
-        crate::event_bus::new_bus(8),
-        crate::work_queue::WorkQueue::new(pool.clone()),
-    );
+    let orchestrator = test_orchestrator(&pool);
     let first = std::sync::Arc::new(tokio::sync::Notify::new());
     let done = std::sync::Arc::new(tokio::sync::Notify::new());
     let evaluate = crate::workflow_records::PAUSE_AFTER_COHORT_READ.scope(
@@ -657,11 +649,7 @@ async fn p117_approval_rejection_and_new_grant_follow_their_own_gate_attempts() 
         root.join("examples/agents/agents.yaml").to_str().unwrap(),
     )?;
     let gate = "state_6_implementation_approval";
-    let orchestrator = Orchestrator::new(
-        pool.clone(),
-        crate::event_bus::new_bus(8),
-        crate::work_queue::WorkQueue::new(pool.clone()),
-    );
+    let orchestrator = test_orchestrator(&pool);
     let mut ids = Vec::new();
     for (attempt, decision) in [(1, "rejected"), (2, "granted")] {
         sqlx::query("UPDATE runs SET current_state=$1, workflow_snapshot_json=$2 WHERE id=$3")

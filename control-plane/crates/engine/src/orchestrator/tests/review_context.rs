@@ -405,15 +405,19 @@ async fn review_context_retained_source_unrecoverable_holds_and_never_replaces_c
     }
 }
 
+fn test_orchestrator(pool: &sqlx::PgPool) -> Orchestrator {
+    Orchestrator::new(
+        pool.clone(),
+        crate::event_bus::new_bus(8),
+        WorkQueue::new(pool.clone()),
+    )
+}
+
 #[tokio::test]
 async fn review_context_ordinary_enqueue_pins_all_seven_inputs_and_no_stale_split() {
     let (pool, run, plan, stage, _) = fixture().await;
     publish(&pool,run.id,stage.id,"old-split",BTreeMap::from([("proposal_decomposition_plan".into(),json!({"requires_split":true,"split_candidates":[{"candidate_id":"stale","reason":"Old reason"}]}).to_string())])).await;
-    let orchestrator = Orchestrator::new(
-        pool.clone(),
-        crate::event_bus::new_bus(8),
-        WorkQueue::new(pool.clone()),
-    );
+    let orchestrator = test_orchestrator(&pool);
     let task = &plan.states["state_5_proposal_refined"].tasks[0];
     orchestrator
         .enqueue_invoke_agent(run.id, &stage, task, "Writer", 0, 1, &plan, &run, None)
@@ -465,11 +469,7 @@ async fn review_context_missing_run_state_holds_before_any_enqueue() {
         .execute(&pool)
         .await
         .unwrap();
-    let orchestrator = Orchestrator::new(
-        pool.clone(),
-        crate::event_bus::new_bus(8),
-        WorkQueue::new(pool.clone()),
-    );
+    let orchestrator = test_orchestrator(&pool);
     let task = &plan.states["state_5_proposal_refined"].tasks[0];
     orchestrator
         .enqueue_invoke_agent(run.id, &stage, task, "Writer", 0, 1, &plan, &run, None)
@@ -525,11 +525,7 @@ async fn review_context_split_enqueue_and_restart_preserve_candidate_reason() {
     )
     .await
     .unwrap();
-    let orchestrator = Orchestrator::new(
-        pool.clone(),
-        crate::event_bus::new_bus(8),
-        WorkQueue::new(pool.clone()),
-    );
+    let orchestrator = test_orchestrator(&pool);
     let task = &plan.states["state_5_proposal_refined"].tasks[0];
     orchestrator
         .enqueue_invoke_agent(run.id, &stage, task, "Writer", 0, 1, &plan, &run, None)
@@ -807,11 +803,7 @@ async fn review_context_normative_missing_branch_input_holds_with_passing_scores
     )
     .await
     .unwrap();
-    let orchestrator = Orchestrator::new(
-        pool.clone(),
-        crate::event_bus::new_bus(8),
-        WorkQueue::new(pool.clone()),
-    );
+    let orchestrator = test_orchestrator(&pool);
     orchestrator
         .enqueue_invoke_agent(
             run.id,
@@ -873,11 +865,7 @@ async fn review_context_same_name_change_after_enqueue_stops_resume() {
 #[tokio::test]
 async fn review_context_enqueue_frontier_survives_claim_and_unrelated_publications() {
     let (pool, run, plan, stage, _) = fixture().await;
-    let orchestrator = Orchestrator::new(
-        pool.clone(),
-        crate::event_bus::new_bus(8),
-        WorkQueue::new(pool.clone()),
-    );
+    let orchestrator = test_orchestrator(&pool);
     let task = &plan.states["state_5_proposal_refined"].tasks[0];
     orchestrator
         .enqueue_invoke_agent(run.id, &stage, task, "Writer", 0, 1, &plan, &run, None)
@@ -1116,11 +1104,7 @@ async fn p117_unopted_stock_writer_receives_conditional_input_from_exact_transit
     .unwrap();
     publish(&pool,run.id,source_id,"substituted-split",BTreeMap::from([("proposal_decomposition_plan".into(),json!({"requires_split":true,"split_candidates":[{"candidate_id":"substituted","reason":"Unaccepted changed reason"}]}).to_string())])).await;
 
-    let orchestrator = Orchestrator::new(
-        pool.clone(),
-        crate::event_bus::new_bus(8),
-        WorkQueue::new(pool.clone()),
-    );
+    let orchestrator = test_orchestrator(&pool);
     orchestrator
         .enqueue_invoke_agent(
             run.id,
