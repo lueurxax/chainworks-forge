@@ -453,15 +453,7 @@ pub async fn execute_with_readback_config(
             serde_json::Value::Array(rows) => rows.as_mut_slice(),
             other => std::slice::from_mut(other),
         };
-        for row in rows {
-            if let Some(id) = row["id"].as_str().and_then(|s| s.parse::<RunId>().ok()) {
-                let fields =
-                    super::run_continuations::compact_fields(pool, id, principal, config).await?;
-                if let Some(object) = row.as_object_mut() {
-                    object.extend(fields.as_object().expect("compact object").clone());
-                }
-            }
-        }
+        super::run_continuations::attach_compact_rows(pool, rows, principal, config).await?;
     }
     Ok(value)
 }

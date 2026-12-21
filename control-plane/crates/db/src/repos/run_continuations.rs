@@ -56,7 +56,7 @@ pub async fn find(pool: &PgPool, operation_id: &str) -> Result<Option<Continuati
     )
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Default, Serialize)]
 pub struct ContinuationLinks {
     pub incoming: Option<Continuation>,
     pub outgoing: Option<Continuation>,
@@ -65,21 +65,59 @@ pub struct ContinuationLinks {
 /// Direction, not timestamp, is authority. An aborted outgoing operation remains
 /// addressable by ID but does not hide this run's activated incoming lineage.
 pub async fn links(pool: &PgPool, run_id: &str) -> Result<ContinuationLinks> {
+    links_by_run(pool, &[run_id.to_owned()])
+        .await?
+        .remove(run_id)
+        .context("missing continuation readback")
+}
+
+/// Resolve both directions from one authenticated snapshot. Restrict results
+/// to the requested keys even if a link also names a run outside this page.
+pub async fn links_by_run(
+    pool: &PgPool,
+    ids: &[String],
+) -> Result<std::collections::HashMap<String, ContinuationLinks>> {
+    let mut result = std::collections::HashMap::with_capacity(ids.len());
+    if ids.is_empty() {
+        return Ok(result);
+    }
     let mut tx = crate::session_store::reader::Reader::continuation_snapshot(pool).await?;
-    let incoming = sqlx::query_as(
-        "SELECT *, worker_claimed=1 AS claimed_flag FROM run_continuations WHERE successor_run_id=$1 AND phase='activated'",
-    )
-    .bind(run_id)
-    .fetch_optional(&mut *tx)
-    .await?;
-    let outgoing = sqlx::query_as(
-        "SELECT *, worker_claimed=1 AS claimed_flag FROM run_continuations WHERE source_run_id=$1 AND phase<>'aborted'",
-    )
-    .bind(run_id)
-    .fetch_optional(&mut *tx)
-    .await?;
+    for chunk in ids.chunks(64) {
+        let mut keys = Vec::with_capacity(chunk.len());
+        for id in chunk {
+            if !result.contains_key(id) {
+                result.insert(id.clone(), ContinuationLinks::default());
+                keys.push(id.as_str());
+            }
+        }
+        if keys.is_empty() {
+            continue;
+        }
+        let operations: Vec<Continuation> = sqlx::query_as(
+            "SELECT *, worker_claimed=1 AS claimed_flag FROM run_continuations
+             WHERE (source_run_id=ANY($1::text[]) AND phase<>'aborted')
+                OR (successor_run_id=ANY($1::text[]) AND phase='activated')",
+        )
+        .bind(&keys)
+        .fetch_all(&mut *tx)
+        .await?;
+        for op in operations {
+            if op.phase == "activated" {
+                if let Some(id) = op.successor_run_id.as_deref().filter(|id| keys.contains(id)) {
+                    let links = result.get_mut(id).context("missing continuation successor")?;
+                    ensure!(links.incoming.is_none(), "ambiguous incoming continuation");
+                    links.incoming = Some(op.clone());
+                }
+            }
+            if keys.contains(&op.source_run_id.as_str()) {
+                let links = result.get_mut(&op.source_run_id).context("missing continuation source")?;
+                ensure!(links.outgoing.is_none(), "ambiguous outgoing continuation");
+                links.outgoing = Some(op);
+            }
+        }
+    }
     tx.commit().await?;
-    Ok(ContinuationLinks { incoming, outgoing })
+    Ok(result)
 }
 
 pub async fn check_source_guard(pool: &PgPool, run_id: &str) -> Result<()> {

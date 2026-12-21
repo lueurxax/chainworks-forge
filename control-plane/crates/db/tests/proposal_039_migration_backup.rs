@@ -127,6 +127,12 @@ async fn continuation_guards_survive_saturated_readers_and_keep_the_store_bounda
         .bind(&source).execute(&owner).await?;
     let held = (pg_fixture::occupy(&owner).await?, pg_fixture::occupy(&other).await?);
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        let page = [source.clone(), "unrelated".to_owned(), source.clone()];
+        let links = run_continuations::links_by_run(&owner, &page).await?;
+        assert_eq!(links.len(), 2);
+        assert!(links["unrelated"].outgoing.is_none());
+        assert_eq!(links[&source].outgoing.as_ref().unwrap().operation_id, "reserved");
+        assert!(run_continuations::links_by_run(&other, &page).await?[&source].outgoing.is_none());
         let op = run_continuations::links(&owner, &source).await?.outgoing.unwrap();
         assert_eq!(op.operation_id, "reserved");
         assert!(!op.worker_claimed);

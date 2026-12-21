@@ -236,11 +236,12 @@ async fn proposal_058_artifact_projection_populates_source_generation_fields() {
     let pool = test_pool().await;
     let (run_id, stage_execution_id, agent_execution_id, _) = seed_execution(&pool).await;
     let artifact_id = ArtifactId::new();
+    let body = format!("{:<128}", r#"{"status":"PASS"}"#);
     artifacts::insert(&pool, &Artifact {
         id: artifact_id, stage_id: "state_1".into(), agent_id: "code_writer".into(),
         name: "prepush_review_report".into(), contract_id: "prepush_review_v1".into(),
-        file_path: "/tmp/artifacts/prepush.json".into(), checksum_sha256: Some("sha256".into()),
-        size_bytes: Some(128), provider: "claude".into(), model: Some("sonnet".into()),
+        file_path: "/tmp/artifacts/prepush.json".into(), checksum_sha256: Some(db::evidence_spool::sha256_hex(body.as_bytes())),
+        size_bytes: Some(body.len() as i64), provider: "claude".into(), model: Some("sonnet".into()),
         ..crate::test_records::test_artifact(run_id)
     }).await.unwrap();
     db::repos::projections::rebuild_all_for_run(&pool, run_id).await.unwrap();
@@ -255,9 +256,10 @@ async fn proposal_058_artifact_projection_populates_source_generation_fields() {
         output_settlement: AgentOutputSettlement::ValidOutputsFromCompletedExecution, partial: false, warnings: vec![],
     }).await.unwrap();
     let data = query_json(&make_schema(pool), format!(
-        r#"{{ artifacts(runId: "{run_id}") {{ artifactGenerationId sourceAgentExecutionId sourceStageExecutionId sourceSessionGenerationId sourceWorkItemId supersedesArtifactGenerationId outputSettlement sourceGenerationVerified }} }}"#
+        r#"{{ artifacts(runId: "{run_id}") {{ id artifactGenerationId sourceAgentExecutionId sourceStageExecutionId sourceSessionGenerationId sourceWorkItemId supersedesArtifactGenerationId outputSettlement sourceGenerationVerified }} }}"#
     )).await;
-    let a = &data["artifacts"][0];
+    let a = data["artifacts"].as_array().unwrap().iter()
+        .find(|a| a["id"] == artifact_id.to_string()).expect("visible artifact generation");
     assert_eq!(a["artifactGenerationId"], "generation-1");
     assert_eq!(a["sourceAgentExecutionId"], agent_execution_id.to_string());
     assert_eq!(a["sourceStageExecutionId"], stage_execution_id.to_string());

@@ -486,6 +486,14 @@ runs through publication after the last command effect. Each P window
 records request and page timings in `list-intervals.json`. Overlapping
 checks contribute their elapsed critical path to response time.
 
+For `runs.list` and the runs resource, [continuation readback](../../control-plane/crates/engine/src/run_carry_forward/readback.rs)
+filters the page by run scope before querying either direction of a link.
+It reads up to 64 keys per query in one read-only owner snapshot, checks
+visibility of both endpoints and attaches the same compact fields as the
+detail request in the original row order. The snapshot requires a matching
+store, digest, revision and confirmed frontier, synchronous commit, a primary
+server and a clear quarantine check.
+
 After measurement, the [shutdown exercise](../../scripts/review-storage-shutdown.py)
 waits for two in-flight tasks per run and complete receipts for prior
 advances. It checks rejection before acceptance, observes the stopped

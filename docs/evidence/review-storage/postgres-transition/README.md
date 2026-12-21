@@ -21,6 +21,7 @@ the original measurements. The gate uses the committed reference directly.
 | [95](trial-95.md) | HOLD | Stopped on the bounded read check before load. Follow-up changed the lease lookup and tested store isolation. |
 | [96](trial-96.md) | Stopped | 875 passing test executions. Installation, normalization and both recovery checks passed. The owner stopped the pre-merge load before the first window completed. |
 | [97](trial-97.md) | HOLD | Eight behavior groups failed after integration. Load did not start. |
+| [98](trial-98.md) | HOLD | All windows collected. Subscription mismatch interrupted verification. Independent replay found list, publication and effect regressions. |
 
 The [trial 94 values](numeric-94.json),
 [phase breakdown](phases-94.json), [queue measurements](advance-94.json)

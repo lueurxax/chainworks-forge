@@ -426,7 +426,7 @@ def observation(directory, home, stamp, trial, raw):
     binding = read(meta)
     timing = OBSERVER["timeline"](binding)
     observed = OBSERVER["capture_digest"](stream, binding, {}, directory)
-    require(binding["scope"] == label and binding["events"] == OBSERVER["EVENTS"]
+    require(binding["scope"] == label and binding["events"] == OBSERVER["events_for"](label)
             and binding["source_sha256"] == trial["source_sha256"]
             and binding["declaration_sha256"] == DECLARATION
             and binding["binary_sha256"] == binding["end_binary_sha256"] == stamp["binary_sha256"]
