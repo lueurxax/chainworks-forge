@@ -10,6 +10,168 @@ async fn scoped(pool:&PgPool,owner:&cold::Owner)->Result<PgPool> {
     ).await?)
 }
 
+async fn open_live(pool: &PgPool, owner: &cold::Owner, root: &std::path::Path) -> Result<Execution> {
+    Execution::open(scoped(pool, owner).await?, owner, root).await
+}
+
+async fn insert_guards(pool: &PgPool, store: &str, rows: &[(&str, &str, serde_json::Value)]) -> Result<()> {
+    for (relation, identity, facts) in rows {
+        sqlx::query(
+            "INSERT INTO public.publication_guards(store_id,relation,identity,facts) VALUES($1,$2,$3,$4::jsonb)",
+        )
+        .bind(store)
+        .bind(*relation)
+        .bind(*identity)
+        .bind(facts.to_string())
+        .execute(pool)
+        .await?;
+    }
+    Ok(())
+}
+
+async fn expect_restore_err(
+    target: &PgPool,
+    owner: &cold::Owner,
+    bytes: &[u8],
+    backup: &std::path::Path,
+    dest: &std::path::Path,
+    msg: &str,
+) -> anyhow::Error {
+    cold::restore(target, owner, &sha256_hex(bytes), bytes, backup, dest).await.expect_err(msg)
+}
+
+async fn setup_pair(source: &PgPool, target: &PgPool) -> Result<(tempfile::TempDir, std::path::PathBuf, std::path::PathBuf, cold::Owner)> {
+    review_storage::initialize_backend(source).await?;
+    review_storage::initialize_backend(target).await?;
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let objects = root.join("objects");
+    tokio::fs::create_dir(&objects).await?;
+    let owner = cold::Owner::fresh(uuid::Uuid::new_v4())?;
+    Execution::initialize(source, &owner).await?;
+    Ok((dir, root, objects, owner))
+}
+
+async fn seal_and_recover(
+    source: &PgPool,
+    target: &PgPool,
+    owner: &cold::Owner,
+    live: Execution,
+    objects: &std::path::Path,
+    archive_dir: &std::path::Path,
+    restored: &std::path::Path,
+) -> Result<Execution> {
+    let session = review_storage::backend::BackupSession { pool: source.clone(), native: false };
+    let history = cold::Archive::new(archive_dir, owner)?;
+    let head = history.seal(&session, objects, None).await?;
+    let witness = live.recovery_witness().await?;
+    drop(live);
+    source.close().await;
+    history.recover(target, restored, &head, &witness).await?;
+    open_live(target, owner, restored).await
+}
+
+struct SeededRun {
+    idea: domain::idea::Idea,
+    run: domain::run::Run,
+    caller: domain::commands::CallerContext,
+    journal: String,
+    payload: String,
+    workflow: String,
+    catalog: String,
+    events: Vec<crate::repos::workflow_conflicts::WorkflowConflictMetricEvent>,
+    capacity: domain::provider::InvokeAgentCapacityConfig,
+    at: chrono::DateTime<chrono::Utc>,
+}
+
+impl SeededRun {
+    fn start<'a>(&'a self, permit: &'a crate::review_storage::search::admission::StartPermit) -> crate::repos::runs::Start<'a> {
+        crate::repos::runs::Start {
+            permit,
+            run: &self.run,
+            idea: &self.idea,
+            caller: &self.caller,
+            journal_id: &self.journal,
+            payload_json: &self.payload,
+            created_at: self.at,
+            capacity: &self.capacity,
+            metrics: &self.events,
+        }
+    }
+}
+
+async fn seed_idea_and_run(
+    live: &Execution,
+    objects: &std::path::Path,
+    initial_state: &str,
+    workflow: String,
+    catalog: String,
+) -> Result<SeededRun> {
+    use crate::repos::{ideas::Creation, workflow_conflicts as metrics};
+    use domain::commands::{CallerContext, Command, CreateIdeaCmd, PrincipalClass, StartRunCmd};
+    use domain::{idea::{Idea, IdeaStatus}, run::Run};
+    let at = chrono::Utc::now();
+    let idea = Idea {
+        id: domain::ids::IdeaId::new(),
+        title: "One".into(),
+        body: "Immutable seed".into(),
+        workspace_root_path: None,
+        project_key: None,
+        status: IdeaStatus::Draft,
+        created_at: at,
+        archived_at: None,
+    };
+    let create = serde_json::to_string(&Command::CreateIdea(CreateIdeaCmd {
+        title: idea.title.clone(),
+        body: idea.body.clone(),
+        workspace_root_path: None,
+        project_key: None,
+    }))?;
+    live.create_idea(&Creation {
+        idea: &idea,
+        caller: &CallerContext::mcp("operator", &PrincipalClass::Operator, "ideas.create"),
+        journal_id: &uuid::Uuid::new_v4().to_string(),
+        payload_json: &create,
+        created_at: at,
+    })
+    .await?;
+    let id = domain::ids::RunId::new();
+    let run: Run = serde_json::from_value(json!({
+        "id": id, "idea_id": idea.id, "status": "pending", "workflow_id": "wf",
+        "workflow_title": "Workflow", "workspace_root": objects,
+        "artifact_root": objects.join("artifacts"), "started_at": at,
+        "project_key": "untagged", "current_state": initial_state,
+        "workflow_yaml_path": "frozen.yaml", "agent_catalog_yaml_path": "agents.yaml",
+        "chainworks_meta_root": objects.join(".chainworks/runs").join(id.to_string()),
+        "workflow_snapshot_json": workflow, "workflow_snapshot_hash": sha256_hex(workflow.as_bytes()),
+        "catalog_snapshot_json": catalog, "catalog_snapshot_hash": sha256_hex(catalog.as_bytes()),
+    }))?;
+    let cmd = Command::StartRun(StartRunCmd {
+        idea_id: idea.id, workflow_id: "wf".into(), workflow_title: "Workflow".into(),
+        workspace_root: run.workspace_root.clone(), artifact_root: run.artifact_root.clone(),
+        workflow_yaml_path: "frozen.yaml".into(), agent_catalog_yaml_path: "agents.yaml".into(),
+        delivery_configuration_json: None, review_routing_json: None,
+        rollout_contract_preflight_policy_json: None, closeout_readiness_mode: None,
+    });
+    let payload = serde_json::to_string(&cmd)?;
+    let mut caller = CallerContext::mcp("operator", &PrincipalClass::Operator, "runs.start");
+    caller.mcp_idempotency_key = Some(uuid::Uuid::new_v4().to_string());
+    caller.mcp_idempotency_request_hash = Some(sha256_hex(payload.as_bytes()));
+    let events = vec![
+        metrics::phase_c_validation_outcome_event(id, "pass", "compile", at),
+        metrics::phase_c_lead_inventory_external_catalog_event(
+            Some(&id.to_string()), "zero_active_externals", "waive_warning_window", Some("agents.yaml"), at,
+        ),
+    ];
+    let seeded = SeededRun {
+        idea, run, caller, journal: uuid::Uuid::new_v4().to_string(), payload,
+        workflow, catalog, events, capacity: domain::provider::InvokeAgentCapacityConfig::default(), at,
+    };
+    let permit = crate::review_storage::search::admission::StartPermit::isolated(&live.store).await?;
+    live.start_run(&seeded.start(&permit)).await?;
+    Ok(seeded)
+}
+
 #[tokio::test]
 #[ignore = "requires explicit isolated PostgreSQL fixture"]
 async fn fresh_postgres_start_requires_explicit_creation_and_persistent_identity() -> Result<()> {
@@ -28,7 +190,7 @@ async fn fresh_postgres_start_requires_explicit_creation_and_persistent_identity
         assert!(Execution::open(scoped(target,&owner).await?,&owner, &root)
             .await
             .is_err());
-        let first = Execution::open(scoped(source,&owner).await?,&owner, &root).await?;
+        let first = open_live(source, &owner, &root).await?;
         assert!(first.active_runs().await?.is_empty());
         // Queue the witness behind an actual uncommitted frontier change.
         // Its snapshot must include the change that released the barrier.
@@ -80,7 +242,7 @@ async fn fresh_postgres_start_requires_explicit_creation_and_persistent_identity
         // The witness included the concurrent token change, but taking a
         // witness cannot silently re-authorize a writer with the old token.
         assert!(first.create_idea(&creation).await.is_err());
-        let first = Execution::open(scoped(source,&owner).await?, &owner, &root).await?;
+        let first = open_live(source, &owner, &root).await?;
         first.create_idea(&creation).await?;
         assert!(first.create_idea(&creation).await.is_err());
         assert_eq!(first.visible_ideas(None,false,"reader",|_|true).await?.len(),1);
@@ -123,7 +285,7 @@ async fn fresh_postgres_start_requires_explicit_creation_and_persistent_identity
         let head = history.seal(&session,&objects,None).await?;
         let witness = first.recovery_witness().await?;
         history.recover(target,&restored,&head,&witness).await?;
-        let recovered = Execution::open(scoped(target,&owner).await?,&owner, &restored).await?;
+        let recovered = open_live(target, &owner, &restored).await?;
         assert_eq!(recovered.admission().await?, disabled);
         assert!(recovered.disable_admission(disabled.revision, Target::Placement).await?);
         assert!(recovered.create_idea(&creation).await.is_err());
@@ -146,20 +308,18 @@ async fn fresh_postgres_start_requires_explicit_creation_and_persistent_identity
                 'singleton',1,'revision',$2::bigint,'search_enabled',1))";
         sqlx::query(stray).bind(owner.id()).bind(disabled.revision+1).execute(target).await?;
         assert!(recovered.recovery_witness().await.is_err(), "issued a witness for an ungranted search");
-        assert!(Execution::open(scoped(target,&owner).await?,&owner, &restored).await.is_err());
+        assert!(open_live(target, &owner, &restored).await.is_err());
         sqlx::query("DELETE FROM public.publication_guards WHERE store_id=$1
             AND relation='review_storage_admission'").bind(owner.id()).execute(target).await?;
         assert!(recovered.recovery_witness().await.is_ok());
         sqlx::query("DELETE FROM public.publication_guards WHERE store_id=$1
             AND relation='control_review_storage_admission'").bind(owner.id()).execute(target).await?;
-        assert!(Execution::open(scoped(target,&owner).await?,&owner, &restored).await.is_err());
+        assert!(open_live(target, &owner, &restored).await.is_err());
         sqlx::query("UPDATE public.session_stores SET import_sha256=repeat('a',64)")
             .execute(source)
             .await?;
         assert!(first.active_runs().await.is_err());
-        assert!(Execution::open(scoped(source,&owner).await?,&owner, &root)
-            .await
-            .is_err());
+        assert!(open_live(source, &owner, &root).await.is_err());
         Ok(())
     })
     .await
@@ -177,7 +337,7 @@ async fn published(pg:&PgPool,owner:&cold::Owner,run:&str)->Result<()> {
     let policy = json!({"run_id":run,"version":7,"rules_json":rules});
     let state =
         json!({"id":run,"idea_id":"idea","status":"waiting_approval","current_state":"review"});
-    for (relation, identity, facts) in [
+    let guards = [
         ("runs", run, state.clone()),
         ("control_runs", run, state),
         (
@@ -192,15 +352,8 @@ async fn published(pg:&PgPool,owner:&cold::Owner,run:&str)->Result<()> {
             run,
             json!({"run_id":run,"epoch":1,"backend":"postgresql_v1","state":"active"}),
         ),
-    ] {
-        sqlx::query("INSERT INTO public.publication_guards VALUES($1,$2,$3,$4::jsonb)")
-            .bind(store)
-            .bind(relation)
-            .bind(identity)
-            .bind(facts.to_string())
-            .execute(pg)
-            .await?;
-    }
+    ];
+    insert_guards(pg, store, &guards).await?;
     let body = b"ready";
     let hash = sha256_hex(body);
     let scope = format!("workflow-output:{run}/proposal_review_a");
@@ -314,16 +467,7 @@ async fn cold_publication_restores_pinned_bytes_and_denials_without_any_local_da
             let guard = rows.iter_mut().find(|r| r["relation"] == relation).unwrap();
             guard["facts"][field] = unexpected.into();
             let bytes = serde_json::to_vec(&corrupted)?;
-            let err = cold::restore(
-                target,
-                &owner,
-                &sha256_hex(&bytes),
-                &bytes,
-                &backup,
-                &destination,
-            )
-            .await
-            .expect_err("replaced control guard");
+            let err = expect_restore_err(target, &owner, &bytes, &backup, &destination, "replaced control guard").await;
             assert_eq!(err.to_string(), "cold_control_guard_mismatch");
         }
         let mut tampered: serde_json::Value = serde_json::from_slice(&sealed)?;
@@ -332,16 +476,7 @@ async fn cold_publication_restores_pinned_bytes_and_denials_without_any_local_da
             .unwrap()
             .retain(|r| r["relation"] != "control_review_source_access_policies");
         let changed = serde_json::to_vec(&tampered)?;
-        assert!(cold::restore(
-            target,
-            &owner,
-            &sha256_hex(&changed),
-            &changed,
-            &backup,
-            &destination
-        )
-        .await
-        .is_err());
+        let _ = expect_restore_err(target, &owner, &changed, &backup, &destination, "missing policy").await;
         let count = |pg: PgPool| async move {
             sqlx::query_scalar::<_, i64>(
                 "SELECT (SELECT COUNT(*) FROM public.session_stores)
@@ -359,16 +494,7 @@ async fn cold_publication_restores_pinned_bytes_and_denials_without_any_local_da
             let mut corrupted: serde_json::Value = serde_json::from_slice(&sealed)?;
             corrupted["execution"]["tables"]["workflow_output_generations"][0][field] = replacement;
             let bytes = serde_json::to_vec(&corrupted)?;
-            let err = cold::restore(
-                target,
-                &owner,
-                &sha256_hex(&bytes),
-                &bytes,
-                &backup,
-                &destination,
-            )
-            .await
-            .expect_err("rehashed generation substitution");
+            let err = expect_restore_err(target, &owner, &bytes, &backup, &destination, "rehashed generation substitution").await;
             assert_eq!(err.to_string(), "publication_generation_mismatch");
             assert_eq!(count(target.clone()).await?, 0);
         }
@@ -448,7 +574,7 @@ async fn cold_archive_rejects_an_old_grant_a_missing_link_and_a_conflicting_writ
             pool: source.clone(),
             native: false,
         };
-        let live = Execution::open(scoped(source,&owner).await?,&owner, &objects).await?;
+        let live = Execution::open(scoped(source, &owner).await?, &owner, &objects).await?;
         let id = run.parse()?;
         let allow = PolicyRule {
             recipient: Recipient::Principal {
@@ -641,31 +767,16 @@ async fn cold_pending_invocation_preserves_the_generation_before_a_retry() -> Re
     use domain::ids::AgentExecutionId;
     for name in ["proposal_review_alpha","ordinary_report"] {
     isolated_databases(async |source,target| {
-        review_storage::initialize_backend(source).await?;
-        review_storage::initialize_backend(target).await?;
-        let dir=tempfile::tempdir()?;
-        let root=dir.path().canonicalize()?;
-        let owner=cold::Owner::fresh(uuid::Uuid::new_v4())?;
-        Execution::initialize(source,&owner).await?;
-        let first=Execution::open(scoped(source,&owner).await?,&owner,&root).await?;
-        let agent=AgentExecutionId::new();
-        let now=chrono::Utc::now();
+        let (_dir, root, objects, owner) = setup_pair(source, target).await?;
+        let first = open_live(source, &owner, &root).await?;
+        let agent = AgentExecutionId::new();
+        let now = chrono::Utc::now();
         use crate::repos::audit_log::tests::make_entry as record;
 
         first.append_audit(&record("authorized","review")).await?;
         assert!(first.checkpoint_audit().await?);
         let audit=first.audit_health().await?;
         assert_eq!(audit.latest_checkpoint_seq,Some(1));
-        let at=now;
-        let objects=root.join("objects");
-        tokio::fs::create_dir(&objects).await?;
-        let idea=Idea{id:domain::ids::IdeaId::new(),title:"One".into(),body:"Immutable seed".into(),
-            workspace_root_path:None,project_key:None,status:IdeaStatus::Draft,created_at:at,archived_at:None};
-        let create=serde_json::to_string(&Command::CreateIdea(CreateIdeaCmd{
-            title:idea.title.clone(),body:idea.body.clone(),workspace_root_path:None,project_key:None}))?;
-        first.create_idea(&Creation{idea:&idea,caller:&CallerContext::mcp("operator",&PrincipalClass::Operator,"ideas.create"),
-            journal_id:&uuid::Uuid::new_v4().to_string(),payload_json:&create,created_at:at}).await?;
-        let id=domain::ids::RunId::new();
         let workflow=json!({"schema_version":1,
             "workflow":{"id":"wf","name":"Workflow","execution":{"artifact_transport":"versioned_api"}},
             "initial_state":"review","states":{"review":{"owner":"author","label":"Review",
@@ -677,29 +788,9 @@ async fn cold_pending_invocation_preserves_the_generation_before_a_retry() -> Re
                 "permission_profile":"LOCAL","lead_resolution_contract":"LeadResolutionContract"}],
             "permission_profiles":{"LOCAL":{"filesystem":{"read":[],"write":[]}}},
             "contracts":{"LeadResolutionContract":{"format":"json"}},"artifacts":{(name):"reviews/result.json"}}).to_string();
-        let run:Run=serde_json::from_value(json!({"id":id,"idea_id":idea.id,"status":"pending","workflow_id":"wf",
-            "workflow_title":"Workflow","workspace_root":objects,"artifact_root":objects.join("artifacts"),
-            "started_at":at,"project_key":"untagged","current_state":"review","workflow_yaml_path":"frozen.yaml",
-            "agent_catalog_yaml_path":"agents.yaml","chainworks_meta_root":objects.join(".chainworks/runs").join(id.to_string()),
-            "workflow_snapshot_json":workflow,"workflow_snapshot_hash":sha256_hex(workflow.as_bytes()),
-            "catalog_snapshot_json":catalog,"catalog_snapshot_hash":sha256_hex(catalog.as_bytes())}))?;
-        let cmd=Command::StartRun(StartRunCmd{
-            idea_id:idea.id,workflow_id:"wf".into(),workflow_title:"Workflow".into(),workspace_root:run.workspace_root.clone(),
-            artifact_root:run.artifact_root.clone(),workflow_yaml_path:"frozen.yaml".into(),agent_catalog_yaml_path:"agents.yaml".into(),
-            delivery_configuration_json:None,review_routing_json:None,rollout_contract_preflight_policy_json:None,closeout_readiness_mode:None});
-        let payload=serde_json::to_string(&cmd)?;
-        let mut caller=CallerContext::mcp("operator",&PrincipalClass::Operator,"runs.start");
-        caller.mcp_idempotency_key=Some(uuid::Uuid::new_v4().to_string());
-        caller.mcp_idempotency_request_hash=Some(sha256_hex(payload.as_bytes()));
-        let journal=uuid::Uuid::new_v4().to_string();
-        let events=vec![metrics::phase_c_validation_outcome_event(id,"pass","compile",at),
-            metrics::phase_c_lead_inventory_external_catalog_event(Some(&id.to_string()),"zero_active_externals","waive_warning_window",Some("agents.yaml"),at)];
-        let capacity=domain::provider::InvokeAgentCapacityConfig::default();
-        let permit=crate::review_storage::search::admission::StartPermit::isolated(&first.store).await?;
-        let request=Start{permit:&permit,run:&run,idea:&idea,caller:&caller,journal_id:&journal,payload_json:&payload,created_at:at,capacity:&capacity,metrics:&events};
-        first.start_run(&request).await?;
-        let idea=idea.id;
-        let run=id;
+        let seeded = seed_idea_and_run(&first, &objects, "review", workflow, catalog).await?;
+        let idea = seeded.idea.id;
+        let run = seeded.run.id;
         let claims=crate::writer::owner::AdvanceClaims::default();
         let AdvanceBatch::Claimed(mut batch)=first.claim_advances(&claims,||false).await? else {
             anyhow::bail!("missing first task advance")
@@ -781,16 +872,8 @@ async fn cold_pending_invocation_preserves_the_generation_before_a_retry() -> Re
             disposition:Some("fresh"),reset_reason:None,reuse_reason:"fresh",at:now};
         first.bind_claimed_session(&key,Some("provisional"),Some(&policy)).await?;
         assert!(first.retry_invoke_before_settlement(&item.id,agent,now,"before commit").await?);
-        let session=review_storage::backend::BackupSession{pool:source.clone(),native:false};
-        let archive=root.join("archive");
-        let history=cold::Archive::new(&archive,&owner)?;
-        let head=history.seal(&session,&objects,None).await?;
-        let witness=first.recovery_witness().await?;
-        drop(first);
-        source.close().await;
-        let restored=root.join("restored");
-        history.recover(target,&restored,&head,&witness).await?;
-        let second=Execution::open(scoped(target,&owner).await?,&owner,&restored).await?;
+        let restored = root.join("restored");
+        let second = seal_and_recover(source, target, &owner, first, &objects, &root.join("archive"), &restored).await?;
         let recovered=second.audit_health().await?;
         assert_eq!(recovered.latest_checkpoint_hash,audit.latest_checkpoint_hash);
         assert_eq!(recovered.row_count,1);
@@ -820,12 +903,12 @@ async fn cold_pending_invocation_preserves_the_generation_before_a_retry() -> Re
         sqlx::query("UPDATE public.work_items SET payload_json=$2 WHERE store_id=$1 AND id=$3")
             .bind(owner.id()).bind(base.to_string()).bind(&item.id).execute(target).await?;
         assert!(second.recovery_witness().await.is_err(),"a stale queue claim must not be sealed");
-        assert!(Execution::open(scoped(target,&owner).await?,&owner,&restored).await.is_err());
+        assert!(open_live(target, &owner, &restored).await.is_err());
         // Restore the exact current lease after the corruption check.
         sqlx::query("UPDATE public.work_items SET payload_json=$2 WHERE store_id=$1 AND id=$3")
             .bind(owner.id()).bind(&current.payload_json).bind(&item.id).execute(target).await?;
         drop(second);
-        let exec=Execution::open(scoped(target,&owner).await?,&owner,&restored).await?;
+        let exec = open_live(target, &owner, &restored).await?;
         use crate::repos::review_source_access::{Recipient,SourceProvenance,PolicyRule};
         use crate::repos::workflow_outputs::{CommitOutputs,native::Settlement};
         use domain::agent::{AgentExecutionRuntimeReceiptRecord,AgentOutputSettlement};
@@ -856,7 +939,7 @@ async fn cold_pending_invocation_preserves_the_generation_before_a_retry() -> Re
         exec.submit_response(&current,&grant,&req).await.context("private response on restored lease")?;
         let _=exec.recovery_witness().await?;
         drop(exec);
-        let exec=Execution::open(scoped(target,&owner).await?,&owner,&restored).await?;
+        let exec = open_live(target, &owner, &restored).await?;
         exec.submit_response(&current,&grant,&req).await.context("same submission")?;
         assert!(exec.publish_response(&stale,&grant,&req,terminal()).await.is_err());
         let mut wrong=grant.clone();
@@ -865,7 +948,7 @@ async fn cold_pending_invocation_preserves_the_generation_before_a_retry() -> Re
         assert_eq!(exec.work_for_run(run).await?.len(),2);
         exec.publish_response(&current,&grant,&req,terminal()).await.context("first publication")?;
         drop(exec);
-        let exec=Execution::open(scoped(target,&owner).await?,&owner,&restored).await?;
+        let exec = open_live(target, &owner, &restored).await?;
         exec.publish_response(&current,&grant,&req,terminal()).await.context("reconcile lost result")?;
         let changed=std::collections::BTreeMap::from([(name.to_owned(),"changed".to_owned())]);
         let different=CommitOutputs{outputs:&changed,..req};
@@ -1016,15 +1099,8 @@ async fn cold_grant_recovers_the_original_command_and_denies_an_unrelated_advanc
         ids::{ApprovalId, RunId, StageExecutionId},
     };
     isolated_databases(async |source,target| {
-        review_storage::initialize_backend(source).await?;
-        review_storage::initialize_backend(target).await?;
-        let dir=tempfile::tempdir()?;
-        let root=dir.path().canonicalize()?;
-        let objects=root.join("objects");
-        tokio::fs::create_dir(&objects).await?;
-        let owner=cold::Owner::fresh(uuid::Uuid::new_v4())?;
-        Execution::initialize(source,&owner).await?;
-        let first=Execution::open(scoped(source,&owner).await?,&owner,&objects).await?;
+        let (_dir, root, objects, owner) = setup_pair(source, target).await?;
+        let first = open_live(source, &owner, &objects).await?;
         let run=RunId::new();
         let stage=StageExecutionId::new();
         let approval=ApprovalId::new();
@@ -1041,18 +1117,19 @@ async fn cold_grant_recovers_the_original_command_and_denies_an_unrelated_advanc
             "stage_type":"manual_gate","iteration":1,"attempt_number":1,"rowid":1,"started_at":at});
         let pending=json!({"id":approval,"run_id":run,"stage_id":"review","decision":"requested",
            "decided_at":null,"requested_at":at,"rowid":1});
-        for (relation,id,facts) in [
-            ("ideas","idea".into(),json!({"id":"idea","title":"Review","body":"Idea"})),
-            ("review_source_access_policies",run.to_string(),json!({"run_id":run,"version":0,"rules_json":null})),
-            ("runs",run.to_string(),state.clone()),("control_runs",run.to_string(),state),
-            ("control_run_snapshots",run.to_string(),snapshot),
-            ("stage_executions",stage.to_string(),attempt.clone()),("control_stage_executions",stage.to_string(),attempt),
-            ("approvals",approval.to_string(),pending.clone()),("control_approvals",approval.to_string(),pending),
-            ("workflow_gate_approval_attempts",approval.to_string(),json!({"approval_id":approval,"stage_execution_id":stage}))
-        ] {
-            sqlx::query("INSERT INTO public.publication_guards(store_id,relation,identity,facts) VALUES($1,$2,$3,$4::jsonb)")
-              .bind(owner.id()).bind(relation).bind(&id).bind(facts.to_string()).execute(source).await?;
-        }
+        let run_key = run.to_string();
+        let stage_key = stage.to_string();
+        let approval_key = approval.to_string();
+        let guards = [
+            ("ideas","idea",json!({"id":"idea","title":"Review","body":"Idea"})),
+            ("review_source_access_policies",&run_key,json!({"run_id":run,"version":0,"rules_json":null})),
+            ("runs",&run_key,state.clone()),("control_runs",&run_key,state),
+            ("control_run_snapshots",&run_key,snapshot),
+            ("stage_executions",&stage_key,attempt.clone()),("control_stage_executions",&stage_key,attempt),
+            ("approvals",&approval_key,pending.clone()),("control_approvals",&approval_key,pending),
+            ("workflow_gate_approval_attempts",&approval_key,json!({"approval_id":approval,"stage_execution_id":stage}))
+        ];
+        insert_guards(source, owner.id(), &guards).await?;
         let request=uuid::Uuid::new_v4().to_string();
         let mut caller=CallerContext::graphql("approver",&PrincipalClass::Operator,"approveApproval");
         caller.request_id=Some(request.clone());
@@ -1073,16 +1150,8 @@ async fn cold_grant_recovers_the_original_command_and_denies_an_unrelated_advanc
             run_status='running' WHERE store_id=$1 AND run_id=$2 AND revision=applied_revision RETURNING revision")
             .bind(owner.id()).bind(run.to_string()).fetch_one(source).await?;
         assert!(first.checkpoint_audit().await?);
-        let session=review_storage::backend::BackupSession{pool:source.clone(),native:false};
-        let archive=root.join("archive");
-        let history=cold::Archive::new(&archive,&owner)?;
-        let head=history.seal(&session,&objects,None).await?;
-        let witness=first.recovery_witness().await?;
-        drop(first);
-        source.close().await;
-        let restored=root.join("restored");
-        history.recover(target,&restored,&head,&witness).await?;
-        let second=Execution::open(scoped(target,&owner).await?,&owner,&restored).await?;
+        let restored = root.join("restored");
+        let second = seal_and_recover(source, target, &owner, first, &objects, &root.join("archive"), &restored).await?;
         let saved=second.reconcile_approval(&caller,&command).await?.context("missing restored grant")?;
         assert_eq!(saved.journal_id,journal);
         assert_eq!(saved.advance_work_item_id.as_deref(),Some(work_id.as_str()));
@@ -1107,7 +1176,7 @@ async fn cold_grant_recovers_the_original_command_and_denies_an_unrelated_advanc
         assert_eq!(published,(pending,pending,true),"admission preceded progress recovery");
         sqlx::query("UPDATE public.work_items SET payload_json='{}' WHERE store_id=$1 AND id=$2")
             .bind(owner.id()).bind(&work_id).execute(target).await?;
-        assert!(Execution::open(scoped(target,&owner).await?,&owner,&restored).await.is_err(),"cold start admitted a substituted approval continuation");
+        assert!(open_live(target, &owner, &restored).await.is_err(),"cold start admitted a substituted approval continuation");
         Ok(())
     }).await
 }
@@ -1121,15 +1190,8 @@ async fn cold_retry_denies_substituted_target_and_requires_a_durable_ledger() ->
         ids::{RunId, StageExecutionId},
     };
     isolated_databases(async |source,target| {
-        review_storage::initialize_backend(source).await?;
-        review_storage::initialize_backend(target).await?;
-        let dir=tempfile::tempdir()?;
-        let root=dir.path().canonicalize()?;
-        let objects=root.join("objects");
-        tokio::fs::create_dir(&objects).await?;
-        let owner=cold::Owner::fresh(uuid::Uuid::new_v4())?;
-        Execution::initialize(source,&owner).await?;
-        let first=Execution::open(scoped(source,&owner).await?,&owner,&objects).await?;
+        let (_dir, root, objects, owner) = setup_pair(source, target).await?;
+        let first = open_live(source, &owner, &objects).await?;
         let run=RunId::new();
         let stage=StageExecutionId::new();
         let at=chrono::Utc::now();
@@ -1160,16 +1222,17 @@ async fn cold_retry_denies_substituted_target_and_requires_a_durable_ledger() ->
         row["label"]=json!("Manual");
         row["started_at"]=json!(at);
         row["settlement_kind"]=json!("failed");
-        for (relation,id,facts) in [
-            ("ideas",idea.to_string(),json!({"id":idea,"title":"Review","body":"Idea"})),
-            ("review_source_access_policies",run.to_string(),json!({"run_id":run,"version":0,"rules_json":null})),
-            ("runs",run.to_string(),compact),("control_runs",run.to_string(),state),
-            ("control_run_snapshots",run.to_string(),snapshot),
-            ("stage_executions",stage.to_string(),attempt),("control_stage_executions",stage.to_string(),row),
-        ] {
-            sqlx::query("INSERT INTO public.publication_guards(store_id,relation,identity,facts) VALUES($1,$2,$3,$4::jsonb)")
-              .bind(owner.id()).bind(relation).bind(&id).bind(facts.to_string()).execute(source).await?;
-        }
+        let idea_key = idea.to_string();
+        let run_key = run.to_string();
+        let stage_key = stage.to_string();
+        let guards = [
+            ("ideas",&idea_key,json!({"id":idea,"title":"Review","body":"Idea"})),
+            ("review_source_access_policies",&run_key,json!({"run_id":run,"version":0,"rules_json":null})),
+            ("runs",&run_key,compact),("control_runs",&run_key,state),
+            ("control_run_snapshots",&run_key,snapshot),
+            ("stage_executions",&stage_key,attempt),("control_stage_executions",&stage_key,row),
+        ];
+        insert_guards(source, owner.id(), &guards).await?;
         let request=uuid::Uuid::new_v4().to_string();
         let mut caller=CallerContext::graphql("operator",&PrincipalClass::Operator,"retryStage");
         caller.request_id=Some(request.clone());
@@ -1199,16 +1262,8 @@ async fn cold_retry_denies_substituted_target_and_requires_a_durable_ledger() ->
         let saved=first.retry_manual(&args).await?;
         assert!(first.retry_manual(&args).await.is_err());
         let work_id=saved.work_id;
-        let session=review_storage::backend::BackupSession{pool:source.clone(),native:false};
-        let archive=root.join("archive");
-        let history=cold::Archive::new(&archive,&owner)?;
-        let head=history.seal(&session,&objects,None).await?;
-        let witness=first.recovery_witness().await?;
-        drop(first);
-        source.close().await;
-        let restored=root.join("restored");
-        history.recover(target,&restored,&head,&witness).await?;
-        let second=Execution::open(scoped(target,&owner).await?,&owner,&restored).await?;
+        let restored = root.join("restored");
+        let second = seal_and_recover(source, target, &owner, first, &objects, &root.join("archive"), &restored).await?;
         let work=second.work_for_run(run).await?;
         assert_eq!(work.len(),1);
         assert_eq!(work[0].id,work_id);
@@ -1276,7 +1331,7 @@ async fn cold_retry_denies_substituted_target_and_requires_a_durable_ledger() ->
         claims.remove(prepared.claim().owner.key());
         drop(prepared);
         drop(second);
-        let reopened=Execution::open(scoped(target,&owner).await?,&owner,&restored).await?;
+        let reopened = open_live(target, &owner, &restored).await?;
         assert!(matches!(reopened.claim_advances(&claims,||false).await?,AdvanceBatch::Empty));
         assert_eq!(reopened.run(run).await?.unwrap().status,domain::run::RunStatus::WaitingApproval);
         assert_eq!(reopened.approvals(run).await?.len(),1);
@@ -1287,7 +1342,7 @@ async fn cold_retry_denies_substituted_target_and_requires_a_durable_ledger() ->
           WHERE store_id=$1 AND identity=$2 AND relation IN ('control_retry_stage_execution_authorities','retry_stage_execution_authorities')")
           .bind(owner.id()).bind(&id).bind(stage.to_string()).execute(target).await?;
         assert_eq!(changed.rows_affected(),2);
-        assert!(Execution::open(scoped(target,&owner).await?,&owner,&restored).await.is_err(),"cold start admitted a substituted retry target");
+        assert!(open_live(target, &owner, &restored).await.is_err(),"cold start admitted a substituted retry target");
         Ok(())
     }).await
 }
@@ -1295,32 +1350,11 @@ async fn cold_retry_denies_substituted_target_and_requires_a_durable_ledger() ->
 #[tokio::test]
 #[ignore = "requires explicit isolated PostgreSQL fixture"]
 async fn cold_start_keeps_the_frozen_seed_and_the_original_advance() -> Result<()> {
-    use crate::{
-        repos::{ideas::Creation, runs::Start, workflow_conflicts as metrics},
-        session_store::{AdvanceBatch, Execution},
-    };
-    use domain::{
-        commands::{CallerContext, Command, CreateIdeaCmd, PrincipalClass, StartRunCmd},
-        idea::{Idea, IdeaStatus},
-        run::Run,
-    };
+    use crate::session_store::{AdvanceBatch, Execution};
+    use domain::commands::{CallerContext, Command, PrincipalClass};
     isolated_databases(async |source,target| {
-        review_storage::initialize_backend(source).await?;
-        review_storage::initialize_backend(target).await?;
-        let root=tempfile::tempdir()?;
-        let objects=root.path().canonicalize()?.join("origin");
-        tokio::fs::create_dir(&objects).await?;
-        let owner=cold::Owner::fresh(uuid::Uuid::new_v4())?;
-        Execution::initialize(source,&owner).await?;
-        let live=Execution::open(scoped(source,&owner).await?,&owner,&objects).await?;
-        let at=chrono::Utc::now();
-        let idea=Idea{id:domain::ids::IdeaId::new(),title:"One".into(),body:"Immutable seed".into(),
-            workspace_root_path:None,project_key:None,status:IdeaStatus::Draft,created_at:at,archived_at:None};
-        let create=serde_json::to_string(&Command::CreateIdea(CreateIdeaCmd{
-            title:idea.title.clone(),body:idea.body.clone(),workspace_root_path:None,project_key:None}))?;
-        live.create_idea(&Creation{idea:&idea,caller:&CallerContext::mcp("operator",&PrincipalClass::Operator,"ideas.create"),
-            journal_id:&uuid::Uuid::new_v4().to_string(),payload_json:&create,created_at:at}).await?;
-        let id=domain::ids::RunId::new();
+        let (_dir, root, objects, owner) = setup_pair(source, target).await?;
+        let live = open_live(source, &owner, &objects).await?;
         let workflow=json!({"schema_version":1,
             "workflow":{"id":"wf","name":"Workflow","execution":{"artifact_transport":"versioned_api"}},
             "initial_state":"approve","states":{"approve":{"type":"manual_gate","label":"Grant","owner":"lead",
@@ -1331,43 +1365,19 @@ async fn cold_start_keeps_the_frozen_seed_and_the_original_advance() -> Result<(
                 "permission_profile":"LOCAL","lead_resolution_contract":"LeadResolutionContract"}],
             "permission_profiles":{"LOCAL":{"filesystem":{"read":[],"write":[]}}},
             "contracts":{"LeadResolutionContract":{"format":"json"}},"artifacts":{}}).to_string();
-        let run:Run=serde_json::from_value(json!({"id":id,"idea_id":idea.id,"status":"pending","workflow_id":"wf",
-            "workflow_title":"Workflow","workspace_root":objects,"artifact_root":objects.join("artifacts"),
-            "started_at":at,"project_key":"untagged","current_state":"approve","workflow_yaml_path":"frozen.yaml",
-            "agent_catalog_yaml_path":"agents.yaml","chainworks_meta_root":objects.join(".chainworks/runs").join(id.to_string()),
-            "workflow_snapshot_json":workflow,"workflow_snapshot_hash":sha256_hex(workflow.as_bytes()),
-            "catalog_snapshot_json":catalog,"catalog_snapshot_hash":sha256_hex(catalog.as_bytes())}))?;
-        let cmd=Command::StartRun(StartRunCmd{
-            idea_id:idea.id,workflow_id:"wf".into(),workflow_title:"Workflow".into(),workspace_root:run.workspace_root.clone(),
-            artifact_root:run.artifact_root.clone(),workflow_yaml_path:"frozen.yaml".into(),agent_catalog_yaml_path:"agents.yaml".into(),
-            delivery_configuration_json:None,review_routing_json:None,rollout_contract_preflight_policy_json:None,closeout_readiness_mode:None});
-        let payload=serde_json::to_string(&cmd)?;
-        let mut caller=CallerContext::mcp("operator",&PrincipalClass::Operator,"runs.start");
-        caller.mcp_idempotency_key=Some(uuid::Uuid::new_v4().to_string());
-        caller.mcp_idempotency_request_hash=Some(sha256_hex(payload.as_bytes()));
-        let journal=uuid::Uuid::new_v4().to_string();
-        let events=vec![metrics::phase_c_validation_outcome_event(id,"pass","compile",at),
-            metrics::phase_c_lead_inventory_external_catalog_event(Some(&id.to_string()),"zero_active_externals","waive_warning_window",Some("agents.yaml"),at)];
-        let capacity=domain::provider::InvokeAgentCapacityConfig::default();
-        let permit=crate::review_storage::search::admission::StartPermit::isolated(&live.store).await?;
-        let request=Start{permit:&permit,run:&run,idea:&idea,caller:&caller,journal_id:&journal,payload_json:&payload,created_at:at,capacity:&capacity,metrics:&events};
-        live.start_run(&request).await?;
+        let seeded = seed_idea_and_run(&live, &objects, "approve", workflow, catalog).await?;
+        let id = seeded.run.id;
+        let at = seeded.at;
+        let workflow = &seeded.workflow;
+        let catalog = &seeded.catalog;
+        let capacity = &seeded.capacity;
         let (baseline,generation)=live.record_clock_baseline("boot",420,at).await?;
         assert_eq!(generation,1);
         assert!(live.record_clock_baseline("boot",-1,at).await.is_err());
         let work=live.work_for_run(id).await?;
         assert_eq!(work.len(),1);
-        let session=review_storage::backend::BackupSession{pool:source.clone(),native:false};
-        let directory=root.path().canonicalize()?.join("archive");
-        let archive=cold::Archive::new(&directory,&owner)?;
-        let head=archive.seal(&session,&objects,None).await?;
-        let witness=live.recovery_witness().await?;
-        drop(live);
-        drop(session);
-        source.close().await;
-        let restored=root.path().canonicalize()?.join("restored");
-        archive.recover(target,&restored,&head,&witness).await?;
-        let second=Execution::open(scoped(target,&owner).await?,&owner,&restored).await?;
+        let restored = root.join("restored");
+        let second = seal_and_recover(source, target, &owner, live, &objects, &root.join("archive"), &restored).await?;
         assert_eq!(second.active_runs().await?.len(),1);
         assert_eq!(second.current_clock_baseline().await?, Some(baseline));
         let (new_clock,generation)=second.record_clock_baseline("boot",421,chrono::Utc::now()).await?;
@@ -1375,11 +1385,12 @@ async fn cold_start_keeps_the_frozen_seed_and_the_original_advance() -> Result<(
         assert_eq!(second.current_clock_baseline().await?, Some(new_clock.clone()));
         sqlx::query("UPDATE public.execution_clock_baselines SET monotonic_ms=422
                        WHERE store_id=$1 AND sample_id=$2").bind(owner.id()).bind(&new_clock).execute(target).await?;
-        assert!(Execution::open(scoped(target,&owner).await?,&owner,&restored).await.is_err(),
+        assert!(open_live(target, &owner, &restored).await.is_err(),
             "a different measurement retained an earlier receipt");
         sqlx::query("UPDATE public.execution_clock_baselines SET monotonic_ms=421
                        WHERE store_id=$1 AND sample_id=$2").bind(owner.id()).bind(&new_clock).execute(target).await?;
-        assert!(second.start_run(&request).await.is_err());
+        let permit=crate::review_storage::search::admission::StartPermit::isolated(&second.store).await?;
+        assert!(second.start_run(&seeded.start(&permit)).await.is_err());
         let saved=second.run(id).await?.unwrap();
         assert_eq!(saved.workflow_snapshot_json.as_deref(),Some(workflow.as_str()));
         assert_eq!(saved.catalog_snapshot_json.as_deref(),Some(catalog.as_str()));
@@ -1445,7 +1456,7 @@ async fn cold_start_keeps_the_frozen_seed_and_the_original_advance() -> Result<(
         claims.remove(prepared.claim().owner.key());
         drop(prepared);
         drop(second);
-        let reopened = Execution::open(scoped(target,&owner).await?,&owner, &restored).await?;
+        let reopened = open_live(target, &owner, &restored).await?;
         assert_eq!(reopened.run(id).await?.unwrap().status, domain::run::RunStatus::WaitingApproval);
         assert!(matches!(reopened.claim_advances(&claims, || false).await?, AdvanceBatch::Empty));
         let grant_id = uuid::Uuid::new_v4().to_string();
@@ -1460,8 +1471,8 @@ async fn cold_start_keeps_the_frozen_seed_and_the_original_advance() -> Result<(
         let now=chrono::Utc::now();
         let grant=crate::repos::command_journal::ApprovalGrant{
             command:&command,caller:&approver,journal_id:&grant_id,payload_json:&decision,
-            created_at:now,at:now,intent_hash:&intent,workflow:&workflow,catalog:&catalog,
-            catalog_path:Some("agents.yaml"),policy_mode:"enforce",fixture_version:"fixture",capacity:&capacity};
+            created_at:now,at:now,intent_hash:&intent,workflow,catalog,
+            catalog_path:Some("agents.yaml"),policy_mode:"enforce",fixture_version:"fixture",capacity};
         let granted=reopened.grant_manual(&grant).await?;
         assert_eq!(granted.stage, stage.id);
         let receipt=reopened.reconcile_approval(&approver,&command).await?.unwrap();
@@ -1519,7 +1530,7 @@ async fn cold_start_keeps_the_frozen_seed_and_the_original_advance() -> Result<(
         sqlx::query("INSERT INTO public.publication_guards(store_id,relation,identity,facts)
               VALUES ($1,'control_workflow_transition_cursors',$2,$3::jsonb)")
             .bind(owner.id()).bind(&key).bind(&removed).execute(target).await?;
-        let next=Execution::open(scoped(target,&owner).await?,&owner, &restored).await?;
+        let next = open_live(target, &owner, &restored).await?;
         assert_eq!(next.reconcile_approval(&approver,&command).await?.unwrap().advance_work_item_id,
             Some(granted.work_id.clone()));
         let AdvanceBatch::Claimed(mut batch)=next.claim_advances(&claims,||false).await? else {
@@ -1548,7 +1559,7 @@ async fn cold_start_keeps_the_frozen_seed_and_the_original_advance() -> Result<(
         claims.remove(end.claim().owner.key());
         drop(end);
         drop(next);
-        let done=Execution::open(scoped(target,&owner).await?,&owner, &restored).await?;
+        let done = open_live(target, &owner, &restored).await?;
         assert!(done.active_runs().await?.is_empty());
         assert_eq!(done.run(id).await?.unwrap().status,domain::run::RunStatus::Completed);
         assert!(done.pending_inbox().await?.is_empty());
@@ -1572,7 +1583,7 @@ async fn cold_start_keeps_the_frozen_seed_and_the_original_advance() -> Result<(
         drop(done);
         sqlx::query("UPDATE public.work_items SET payload_json='{}' WHERE store_id=$1 AND id=$2")
             .bind(owner.id()).bind(&work[0].id).execute(target).await?;
-        assert!(Execution::open(scoped(target,&owner).await?,&owner,&restored).await.is_err(),"a substituted start was admitted");
+        assert!(open_live(target, &owner, &restored).await.is_err(),"a substituted start was admitted");
         Ok(())
     }).await
 }

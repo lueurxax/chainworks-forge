@@ -63,10 +63,7 @@ impl Fixture {
         let pg = crate::pg_fixture::server().await?;
         crate::review_storage::verify_backend(&pg).await?;
         let root = tempfile::tempdir()?;
-        let url = format!(
-            "{}",
-            root.path().join("control.sqlite").display()
-        );
+        let url = root.path().join("control").display().to_string();
         let db = connect(&url).await?;
         sqlx::raw_sql("INSERT INTO ideas(id,title,body,created_at) VALUES('51edc008-4770-4043-8852-3d30a9e33e20','title','test','2026-12-14T01:00:00Z');
           INSERT INTO runs(id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at,current_state,closeout_readiness_mode) VALUES('51edc008-4770-4043-8852-3d30a9e33e21','51edc008-4770-4043-8852-3d30a9e33e20','running','wf','wf','unused','unused','2026-12-14T01:00:00Z','review','enforcement');
@@ -167,6 +164,29 @@ impl Fixture {
         Ok(())
     }
 
+    async fn reopen(&mut self) -> Result<()> {
+        shutdown(&self.db).await;
+        self.db = connect(&self.url).await?;
+        crate::pg_fixture::require_owner(&self.db, self.pg.clone()).await
+    }
+
+    async fn acquire_conns(&self, start: u32) -> Result<Vec<sqlx::pool::PoolConnection<sqlx::Postgres>>> {
+        let mut held = Vec::new();
+        for _ in start..self.db.options().get_max_connections() {
+            held.push(self.db.acquire().await?);
+        }
+        Ok(held)
+    }
+
+    async fn progress_json(&self) -> Result<String> {
+        Ok(sqlx::query_scalar(
+            "SELECT to_jsonb(p)::text FROM public.run_progress p WHERE store_id=$1",
+        )
+        .bind(&self.id)
+        .fetch_one(&self.pg)
+        .await?)
+    }
+
     async fn claim(&self) -> Result<PreparedAdvanceClaim> {
         let claims = AdvanceClaims::default();
         let NoninvokeClaimPrefix::Advance(mut items) =
@@ -214,10 +234,7 @@ async fn one_commit_for_cursor_state_progress_and_dispatch_without_local_connect
 {
     let mut f = Fixture::new().await?;
     let (parent, claim, permit) = f.claim().await?.into_parts();
-    let mut readers = Vec::new();
-    for _ in 1..f.db.options().get_max_connections() {
-        readers.push(f.db.acquire().await?);
-    }
+    let readers = f.acquire_conns(1).await?;
     let lock = f.db.begin().await?;
     let child=tokio::time::timeout(Duration::from_secs(2),claim.owner.scope(with_parent(&parent,async {
         let id = f.basis().await?.commit(&f.db,&f.run,&f.cursor).await?.id;
@@ -233,9 +250,7 @@ async fn one_commit_for_cursor_state_progress_and_dispatch_without_local_connect
     drop(permit);
     lock.rollback().await?;
     drop(readers);
-    shutdown(&f.db).await;
-    f.db = connect(&f.url).await?;
-    crate::pg_fixture::require_owner(&f.db, f.pg.clone()).await?;
+    f.reopen().await?;
     f.published(&child).await?;
     f.close().await
 }
@@ -347,9 +362,7 @@ async fn targeted_retry_seals_writer_inputs_and_closes_authority_before_successo
         .bind(&f.id).bind(&commit.id).fetch_one(&f.pg).await?;
     assert_eq!(stamps, (3, 1));
     drop(permit);
-    shutdown(&f.db).await;
-    f.db = connect(&f.url).await?;
-    crate::pg_fixture::require_owner(&f.db, f.pg.clone()).await?;
+    f.reopen().await?;
     f.published(&commit.id).await?;
     let packet: String =
         sqlx::query_scalar("SELECT evidence_packet_json FROM stage_executions WHERE id=$1")
@@ -409,9 +422,7 @@ async fn pending_export() -> Result<(Fixture, WorkItem, WorkItem)> {
             ))
             .await?
     );
-    shutdown(&f.db).await;
-    f.db = connect(&f.url).await?;
-    crate::pg_fixture::require_owner(&f.db, f.pg.clone()).await?;
+    f.reopen().await?;
     let child = work_items::find_by_id(&f.db, &commit.id).await?.unwrap();
     Ok((f, child, sibling))
 }
@@ -474,15 +485,9 @@ async fn export_io_failure_keeps_original_barrier_and_retries_after_restart() ->
             .await?
     );
     drop(claim);
-    shutdown(&f.db).await;
     std::fs::remove_dir(&state)?;
-    f.db = connect(&f.url).await?;
-    crate::pg_fixture::require_owner(&f.db, f.pg.clone()).await?;
-    let revision: String =
-        sqlx::query_scalar("SELECT to_jsonb(p)::text FROM public.run_progress p WHERE store_id=$1")
-            .bind(&f.id)
-            .fetch_one(&f.pg)
-            .await?;
+    f.reopen().await?;
+    let revision = f.progress_json().await?;
     assert_eq!(revision, f.initial_progress, "progress bypassed export");
     sqlx::query("UPDATE public.work_items SET scheduled_at=created_at WHERE store_id=$1 AND id=$2")
         .bind(&f.id)
@@ -533,11 +538,7 @@ async fn export_obligation_survives_restart_before_processing_the_child() -> Res
     let body: Value = serde_json::from_str(&child.payload_json)?;
     assert_eq!(body["effects"], true);
     assert_eq!(body["seal"], seal(&get(&f.db).unwrap(), &body)?);
-    let initial: String =
-        sqlx::query_scalar("SELECT to_jsonb(p)::text FROM public.run_progress p WHERE store_id=$1")
-            .bind(&f.id)
-            .fetch_one(&f.pg)
-            .await?;
+    let initial = f.progress_json().await?;
     let (selected, claim, permit) = f.claim().await?.into_parts();
     assert_eq!(selected.id, child.id, "sibling bypassed export");
     assert_eq!(initial, f.initial_progress);
@@ -596,9 +597,7 @@ async fn export_obligation_survives_restart_before_processing_the_child() -> Res
     payload["seal"] = seal(&get(&f.db).unwrap(), &payload)?.into();
     original["payload_json"] = json!(payload.to_string());
     assert!(continuation::verify_cursors(&f.id,&guards,&changed).is_err());
-    shutdown(&f.db).await;
-    f.db = connect(&f.url).await?;
-    crate::pg_fixture::require_owner(&f.db, f.pg.clone()).await?;
+    f.reopen().await?;
     sqlx::query("UPDATE public.work_items SET scheduled_at='2099-01-01T00:00:00Z' WHERE store_id=$1 AND id=$2")
         .bind(&f.id).bind(&selected.id).execute(&f.pg).await?;
     let blocked =
@@ -781,10 +780,7 @@ async fn manual_gate_commit_is_visible_but_decision_waits_for_exact_revision() -
         comment: None,
     };
     let store = get(&f.db).unwrap();
-    let mut held = Vec::new();
-    for _ in 0..f.db.options().get_max_connections() {
-        held.push(f.db.acquire().await?);
-    }
+    let held = f.acquire_conns(0).await?;
     let gate = claim.owner.scope(with_parent(&parent, async {
         stages::insert(&f.db, &stage).await?;
         stages::enter_claimed_gate(&f.db, &f.run, &stage, &approval).await
@@ -848,10 +844,7 @@ async fn bare_end_commits_run_stage_and_checkpoint_before_projection_delivery() 
     let (parent, claim, permit) = f.claim().await?.into_parts();
     let stage = next_attempt(&f).await?;
     let at = Utc::now();
-    let mut held = Vec::new();
-    for _ in 0..f.db.options().get_max_connections() {
-        held.push(f.db.acquire().await?);
-    }
+    let held = f.acquire_conns(0).await?;
     tokio::time::timeout(Duration::from_secs(2), claim.owner.scope(with_parent(&parent,async {
         let mut stale=f.run.clone();
         stale.current_state=Some("replaced".into());
@@ -876,9 +869,7 @@ async fn bare_end_commits_run_stage_and_checkpoint_before_projection_delivery() 
     }))).await??;
     drop(held);
     drop(permit);
-    shutdown(&f.db).await;
-    f.db = connect(&f.url).await?;
-    crate::pg_fixture::require_owner(&f.db, f.pg.clone()).await?;
+    f.reopen().await?;
     session_store::flush_execution(&f.db).await?;
     let run = runs::find_by_id(&f.db, f.run.id).await?.unwrap();
     assert_eq!(run.status, RunStatus::Completed);
@@ -936,10 +927,7 @@ async fn advance_stage_commits_survive_restart_without_local_writer() -> Result<
     let (parent, claim, permit) = f.claim().await?.into_parts();
     let stage = next_attempt(&f).await?;
     let at = Utc::now();
-    let mut readers = Vec::new();
-    for _ in 1..f.db.options().get_max_connections() {
-        readers.push(f.db.acquire().await?);
-    }
+    let readers = f.acquire_conns(1).await?;
     let lock = f.db.begin().await?;
     tokio::time::timeout(
         Duration::from_secs(2),
@@ -984,9 +972,7 @@ async fn advance_stage_commits_survive_restart_without_local_writer() -> Result<
     drop(permit);
     lock.rollback().await?;
     drop(readers);
-    shutdown(&f.db).await;
-    f.db = connect(&f.url).await?;
-    crate::pg_fixture::require_owner(&f.db, f.pg.clone()).await?;
+    f.reopen().await?;
     let mut tx = f.db.begin().await?;
     let replayed = stages::find_by_id_tx(&mut tx, stage.id)
         .await?
@@ -1073,10 +1059,7 @@ async fn versioned_checkpoint_closes_projection_with_claim_while_local_pool_is_u
         let mut f = Fixture::provision(false, false, true).await?;
         let (parent, claim, permit) = f.claim().await?.into_parts();
         let mut stage = next_attempt(&f).await?;
-        let mut held = Vec::new();
-        for _ in 0..f.db.options().get_max_connections() {
-            held.push(f.db.acquire().await?);
-        }
+        let held = f.acquire_conns(0).await?;
         let expected = if manual {
             "waiting_approval"
         } else {
@@ -1138,9 +1121,7 @@ async fn versioned_checkpoint_closes_projection_with_claim_while_local_pool_is_u
         }))).await??;
         drop(held);
         drop(permit);
-        shutdown(&f.db).await;
-        f.db = connect(&f.url).await?;
-        crate::pg_fixture::require_owner(&f.db, f.pg.clone()).await?;
+        f.reopen().await?;
         session_store::flush_execution(&f.db).await?;
         let local:(String,String,i64,i64)=sqlx::query_as(
             "SELECT r.status,s.status,r.pending_approvals,(SELECT COUNT(*) FROM approval_inbox WHERE run_id=r.run_id)
@@ -1170,10 +1151,7 @@ async fn startup_readback_uses_the_frozen_run_without_claiming_progress() -> Res
     let mut f = Fixture::provision(false, false, true).await?;
     let run = f.run.id;
     let key = run.to_string();
-    let mut held = Vec::new();
-    for _ in 0..f.db.options().get_max_connections() {
-        held.push(f.db.acquire().await?);
-    }
+    let held = f.acquire_conns(0).await?;
     let progress = || async {
         sqlx::query_as::<_,(i64,i64)>("SELECT revision,applied_revision FROM public.run_progress WHERE store_id=$1 AND run_id=$2")
             .bind(&f.id).bind(&key).fetch_optional(&f.pg).await
@@ -1199,9 +1177,7 @@ async fn startup_readback_uses_the_frozen_run_without_claiming_progress() -> Res
         .context("missing startup summary")?;
     assert!(!image.projection_lag);
     drop(held);
-    shutdown(&f.db).await;
-    f.db = connect(&f.url).await?;
-    crate::pg_fixture::require_owner(&f.db, f.pg.clone()).await?;
+    f.reopen().await?;
     session_store::flush_execution(&f.db).await?;
     let count: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM run_summaries s JOIN run_state_projections p USING(run_id)
@@ -1221,10 +1197,7 @@ async fn ordinary_progress_materializes_and_acknowledges_only_its_revision() -> 
     let run = f.run.id;
     let key = run.to_string();
     let owner = session_store::get(&f.db).unwrap();
-    let mut held = Vec::new();
-    for _ in 0..f.db.options().get_max_connections() {
-        held.push(f.db.acquire().await?);
-    }
+    let held = f.acquire_conns(0).await?;
     let before: i64 = sqlx::query_scalar(
         "SELECT revision FROM public.run_progress WHERE store_id=$1 AND run_id=$2",
     )
@@ -1268,9 +1241,7 @@ async fn ordinary_progress_materializes_and_acknowledges_only_its_revision() -> 
         "a stale revision must not replace the visible projection"
     );
     drop(held);
-    shutdown(&f.db).await;
-    f.db = connect(&f.url).await?;
-    crate::pg_fixture::require_owner(&f.db, f.pg.clone()).await?;
+    f.reopen().await?;
     let reloaded: i64 = sqlx::query_scalar(
         "SELECT applied_revision FROM public.run_progress WHERE store_id=$1 AND run_id=$2",
     )
@@ -1308,10 +1279,7 @@ async fn manual_grant_commits_operator_receipts_and_wake_without_a_local_connect
         comment: None,
     };
     let writer = writer::shared_writer_for(&f.db).await.unwrap();
-    let mut held = Vec::new();
-    for _ in 0..f.db.options().get_max_connections() {
-        held.push(f.db.acquire().await?);
-    }
+    let held = f.acquire_conns(0).await?;
     claim
         .owner
         .scope(with_parent(&parent, async {
@@ -1438,9 +1406,7 @@ async fn manual_grant_commits_operator_receipts_and_wake_without_a_local_connect
     assert!(!matches!(writer.grant_manual(&grant).await, Ok(Some(_))));
     assert_eq!(count().await?, 4);
     drop(held);
-    shutdown(&f.db).await;
-    f.db = connect(&f.url).await?;
-    crate::pg_fixture::require_owner(&f.db, f.pg.clone()).await?;
+    f.reopen().await?;
     session_store::flush_execution(&f.db).await?;
     let saved:(String,String,i64,String,String,String)=sqlx::query_as(
         "SELECT r.status,a.decision,s.pending_approvals,j.result_status,l.lease_state,a.comment
@@ -1483,10 +1449,7 @@ async fn versioned_artifacts_keep_their_stage_and_pin_across_a_progress_commit()
             .execute(&mut **tx).await?;
     }
     tx.commit().await?;
-    let mut held = Vec::new();
-    for _ in 0..f.db.options().get_max_connections() {
-        held.push(f.db.acquire().await?);
-    }
+    let held = f.acquire_conns(0).await?;
     // Paired delivery assigns its change position at commit. A publisher
     // must not insert the third artifact between taking the two-row snapshot
     // and assigning that position. A different run can still publish.

@@ -15,6 +15,20 @@ struct Fixture {
     store: String,
 }
 
+fn network_migration_epoch() -> crate::repos::scheduler::HostInterruptionEpoch {
+    let now = chrono::Utc::now();
+    crate::repos::scheduler::HostInterruptionEpoch {
+        id: uuid::Uuid::new_v4().to_string(),
+        kind: "network_migration".to_owned(),
+        started_at: now,
+        ended_at: Some(now),
+        monotonic_gap_ms: None,
+        wall_clock_gap_ms: None,
+        details_json: Some(r#"{"source":"network_path_change"}"#.into()),
+        created_at: now,
+    }
+}
+
 async fn repository(url: &str) -> Result<PgPool> {
     crate::pg_fixture::registered(url).await
 }
@@ -68,6 +82,14 @@ impl Fixture {
             .bind(&self.store)
             .execute(&self.pg)
             .await?;
+        Ok(())
+    }
+    async fn restore_and_reopen(&mut self, snapshot: &backup::Snapshot) -> Result<()> {
+        self.stop().await;
+        self.remove_namespace().await?;
+        restore(&self.pg, snapshot).await?;
+        restore(&self.pg, snapshot).await?;
+        self.db = repository(&self.url).await?;
         Ok(())
     }
     async fn check(&self) -> Result<()> {
@@ -155,11 +177,7 @@ async fn principal_history_survives_cold_restore_and_restart_without_agent_grant
         .iter()
         .any(|r| r["policy_version"] == 5 && r["sources_json"] == "[]"));
     let snapshot = verify(&f.pg, &f.store, &bytes, &sha256_hex(&bytes)).await?;
-    f.stop().await;
-    f.remove_namespace().await?;
-    restore(&f.pg, &snapshot).await?;
-    restore(&f.pg, &snapshot).await?;
-    f.db = repository(&f.url).await?;
+    f.restore_and_reopen(&snapshot).await?;
     let (restored, missing) = read(&mut *f.pg.acquire().await?, &f.store).await?;
     assert!(missing.is_empty());
     assert_eq!(&restored[PRINCIPAL_ADMISSIONS], rows);
@@ -305,17 +323,7 @@ async fn operator_restore_verifies_owner_after_controller_restart() -> Result<()
     let window = recovery::begin_backup(&f.db, &path).await?;
     recovery::complete_backup(&f.db, &window).await?;
     // The host can report a path change between the sealed cut and a crash.
-    let now = chrono::Utc::now();
-    let observation = crate::repos::scheduler::HostInterruptionEpoch {
-        id: uuid::Uuid::new_v4().to_string(),
-        kind: "network_migration".to_owned(),
-        started_at: now,
-        ended_at: Some(now),
-        monotonic_gap_ms: None,
-        wall_clock_gap_ms: None,
-        details_json: Some(r#"{"source":"network_path_change"}"#.into()),
-        created_at: now,
-    };
+    let observation = network_migration_epoch();
     writer::shared_writer_for(&f.db)
         .await
         .unwrap()
@@ -376,17 +384,7 @@ async fn operator_restore_verifies_owner_after_controller_restart() -> Result<()
         }
         reached = tokio::time::timeout(std::time::Duration::from_secs(8),barrier.entered()) => reached?,
     }
-    let now = chrono::Utc::now();
-    let event = crate::repos::scheduler::HostInterruptionEpoch {
-        id: uuid::Uuid::new_v4().to_string(),
-        kind: "network_migration".to_owned(),
-        started_at: now,
-        ended_at: Some(now),
-        monotonic_gap_ms: None,
-        wall_clock_gap_ms: None,
-        details_json: Some(r#"{"source":"network_path_change"}"#.into()),
-        created_at: now,
-    };
+    let event = network_migration_epoch();
     let mut write = Box::pin(crate::repos::scheduler::insert_host_interruption_epoch(
         &f.db, &event,
     ));
@@ -465,11 +463,7 @@ async fn postgres_cold_restore_includes_queue_and_publication_and_rejects_diverg
     session_store::flush_execution(&f.db).await?;
     let bytes = capture(&f.pg, &f.store).await?;
     let snapshot = verify(&f.pg, &f.store, &bytes, &sha256_hex(&bytes)).await?;
-    f.stop().await;
-    f.remove_namespace().await?;
-    restore(&f.pg, &snapshot).await?;
-    restore(&f.pg, &snapshot).await?;
-    f.db = repository(&f.url).await?;
+    f.restore_and_reopen(&snapshot).await?;
     f.check().await?;
     let trigger = crate::repos::steward::post_run_trigger_config(&f.db).await?;
     assert_eq!(trigger, (true, 7));

@@ -43,6 +43,18 @@ impl Fixture {
         }
         self.pool.close().await;
     }
+    async fn reopen(&mut self) -> Result<()> {
+        self.close().await;
+        self.pool = connect(&self.url, &self.pg).await?;
+        Ok(())
+    }
+    async fn exhaust_pool(&self) -> Result<Vec<sqlx::pool::PoolConnection<sqlx::Postgres>>> {
+        let mut held = Vec::new();
+        for _ in 0..self.pool.options().get_max_connections() {
+            held.push(self.pool.acquire().await?);
+        }
+        Ok(held)
+    }
     async fn finish(&self) -> Result<()> {
         self.close().await;
         self.pg.close().await;
@@ -133,8 +145,7 @@ async fn restart_after_owner_commit_requires_no_projection_consumer() -> Result<
     f.command().await?;
     assert_eq!(f.remote().await?, (4, 1));
     for _ in 0..2 {
-        f.close().await;
-        f.pool = connect(&f.url, &f.pg).await?;
+        f.reopen().await?;
         let exact:i64=sqlx::query_scalar("SELECT COUNT(*) FROM command_journal c
             JOIN approvals a USING(run_id)
             WHERE c.id='51edc008-4770-4043-8852-3d30a9e33e23' AND c.payload_json=jsonb_build_object('v',2)::text AND EXISTS(SELECT 1 FROM work_items WHERE kind='advance_run' AND run_id=c.run_id) AND a.decision='granted'").fetch_one(&f.pool).await?;
@@ -155,10 +166,7 @@ async fn rolled_back_intent_does_not_hold_or_hide_a_later_commit() -> Result<()>
        ROLLBACK TO tentative; RELEASE tentative;").execute(&mut **tx).await?;
     tx.commit().await?;
     assert!(!get(&f.pool).unwrap().authority.pending());
-    let mut held = Vec::new();
-    for _ in 0..f.pool.options().get_max_connections() {
-        held.push(f.pool.acquire().await?);
-    }
+    let held = f.exhaust_pool().await?;
     let pg =
         tokio::time::timeout(std::time::Duration::from_secs(2), native::begin(&f.pool)).await??;
     drop(pg);
@@ -229,8 +237,7 @@ async fn aborted_replace_restores_text_binary_and_deleted_row() -> Result<()> {
         } else {
             drop(tx);
         }
-        f.close().await;
-        f.pool = connect(&f.url, &f.pg).await?;
+        f.reopen().await?;
         let rows: Vec<(String, Vec<u8>)> =
             sqlx::query_as(sqlx::AssertSqlSafe(format!("SELECT summary,data FROM {table} ORDER BY k")))
                 .fetch_all(&f.pool)
@@ -548,10 +555,7 @@ async fn native_audit_keeps_checkpoint_and_budgets_off_the_local_writer() -> Res
     let mut tx = writer::begin_repository_transaction(&f.pool, "command.ResolveApproval").await?;
     audit::append_tx(&mut tx, &record("second-lexically", "begin")).await?;
     tx.commit().await?;
-    let mut held = Vec::new();
-    for _ in 0..f.pool.options().get_max_connections() {
-        held.push(f.pool.acquire().await?);
-    }
+    let held = f.exhaust_pool().await?;
     tokio::time::timeout(std::time::Duration::from_secs(4), async {
         let mut row = record("first-lexically", "event");
         row.payload = r#"{"note":"этап"}"#;
@@ -585,8 +589,7 @@ async fn native_audit_keeps_checkpoint_and_budgets_off_the_local_writer() -> Res
     })
     .await??;
     drop(held);
-    f.close().await;
-    f.pool = connect(&f.url, &f.pg).await?;
+    f.reopen().await?;
     let local: (String, String, i64) = sqlx::query_as(
         "SELECT covered_start_id,covered_end_id,covered_row_count
        FROM audit_log_checkpoints WHERE checkpoint_seq=1",
@@ -601,10 +604,7 @@ async fn native_audit_keeps_checkpoint_and_budgets_off_the_local_writer() -> Res
         audit::verify_latest_checkpoint(&f.pool).await,
         AuditIntegrityState::Verified
     );
-    let mut held = Vec::new();
-    for _ in 0..f.pool.options().get_max_connections() {
-        held.push(f.pool.acquire().await?);
-    }
+    let held = f.exhaust_pool().await?;
     tokio::time::timeout(std::time::Duration::from_secs(4), async {
         assert_eq!(
             audit::delete_old_rows(&f.pool).await?,
@@ -627,8 +627,7 @@ async fn native_audit_keeps_checkpoint_and_budgets_off_the_local_writer() -> Res
     })
     .await??;
     drop(held);
-    f.close().await;
-    f.pool = connect(&f.url, &f.pg).await?;
+    f.reopen().await?;
     let retained: (i64, i64) = sqlx::query_as(
         "SELECT count(*),(SELECT count(*) FROM audit_log_checkpoints) FROM audit_log",
     )
@@ -706,10 +705,7 @@ async fn policy_revocation_orders_release_and_recovery_without_local_connections
         allowed: false,
         ..rule
     }];
-    let mut held = Vec::new();
-    for _ in 0..f.pool.options().get_max_connections() {
-        held.push(f.pool.acquire().await?);
-    }
+    let held = f.exhaust_pool().await?;
     let before = get(&f.pool).unwrap().execution_confirmed();
     tokio::time::timeout(std::time::Duration::from_secs(4),async{
         assert_eq!(configure(&f.pool,run,0,&grant).await?,1);
@@ -741,8 +737,7 @@ async fn policy_revocation_orders_release_and_recovery_without_local_connections
         anyhow::Ok(())
     }).await??;
     drop(held);
-    f.close().await;
-    f.pool = connect(&f.url, &f.pg).await?;
+    f.reopen().await?;
     let local: (i64, String) = sqlx::query_as(
         "SELECT version,rules_json FROM review_source_access_policies WHERE run_id=$1",
     )
