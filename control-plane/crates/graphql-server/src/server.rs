@@ -147,48 +147,14 @@ fn p081_redaction_from_error(err: &async_graphql::ServerError) -> Option<async_g
     let row_id = graphql_value_string(extensions.get("rowId"));
     let caller_class = graphql_value_string(extensions.get("callerClass"));
     let mut object = async_graphql::indexmap::IndexMap::new();
-    object.insert(
-        async_graphql::Name::new("path"),
-        async_graphql::Value::List(
-            err.path
-                .iter()
-                .map(|segment| async_graphql::Value::String(path_segment_string(segment)))
-                .collect(),
-        ),
-    );
-    object.insert(
-        async_graphql::Name::new("reasonCode"),
-        async_graphql::Value::String(reason_code.clone()),
-    );
-    if let Some(row_id) = row_id.clone() {
-        object.insert(
-            async_graphql::Name::new("rowId"),
-            async_graphql::Value::String(row_id),
-        );
-    }
-    object.insert(
-        async_graphql::Name::new("redactionMode"),
-        async_graphql::Value::String("drop_resource".into()),
-    );
-    if let Some(caller_class) = caller_class.clone() {
-        object.insert(
-            async_graphql::Name::new("callerClass"),
-            async_graphql::Value::String(caller_class),
-        );
-    }
-    object.insert(
-        async_graphql::Name::new("redactionId"),
-        async_graphql::Value::String(p081_redaction_id(
-            err.path
-                .iter()
-                .map(path_segment_string)
-                .collect::<Vec<_>>()
-                .join(".")
-                .as_str(),
-            &reason_code,
-            row_id.as_deref(),
-        )),
-    );
+    let mut ins = |k: &str, v: async_graphql::Value| { object.insert(async_graphql::Name::new(k), v); };
+    let path_str = err.path.iter().map(path_segment_string).collect::<Vec<_>>();
+    ins("path", async_graphql::Value::List(path_str.iter().cloned().map(async_graphql::Value::String).collect()));
+    ins("reasonCode", async_graphql::Value::String(reason_code.clone()));
+    if let Some(ref rid) = row_id { ins("rowId", async_graphql::Value::String(rid.clone())); }
+    ins("redactionMode", async_graphql::Value::String("drop_resource".into()));
+    if let Some(ref cc) = caller_class { ins("callerClass", async_graphql::Value::String(cc.clone())); }
+    ins("redactionId", async_graphql::Value::String(p081_redaction_id(&path_str.join("."), &reason_code, row_id.as_deref())));
     Some(async_graphql::Value::Object(object))
 }
 
@@ -537,6 +503,16 @@ pub(crate) fn build_router_with_live_principal_source(
 mod tests {
     use super::*;
     use crate::test_fixtures::pool::test_pool;
+    use crate::test_fixtures::run::make_idea;
+
+    fn make_run(id: RunId, idea_id: IdeaId) -> Run {
+        Run {
+            id,
+            status: RunStatus::Ready,
+            artifact_root: "/tmp/art".into(),
+            ..crate::test_records::test_run(idea_id)
+        }
+    }
 
     use axum::body::{to_bytes, Body};
     use axum::http::{Request, StatusCode};
@@ -565,124 +541,47 @@ mod tests {
         auth::PrincipalTable::load_or_bootstrap(&path).unwrap()
     }
 
-    fn test_reporter() -> LifecycleReporter {
-        LifecycleReporter::new(0, "test-sha", event_bus::new_bus(16))
-    }
-
+    fn test_reporter() -> LifecycleReporter { LifecycleReporter::new(0, "test-sha", event_bus::new_bus(16)) }
     fn test_reporter_in_state(state: DaemonLifecycleState) -> LifecycleReporter {
-        let reporter = test_reporter();
-        reporter.set_state(state);
-        reporter
+        let r = test_reporter();
+        r.set_state(state);
+        r
     }
-
     fn make_command_handler(pool: sqlx::PgPool) -> Arc<CommandHandler> {
-        let events = event_bus::new_bus(64);
-        let work_queue = WorkQueue::new(pool.clone());
-        Arc::new(CommandHandler::new(pool, events, work_queue))
+        Arc::new(CommandHandler::new(pool.clone(), event_bus::new_bus(64), WorkQueue::new(pool)))
     }
-
     async fn seed_approval_run(pool: &sqlx::PgPool) -> (RunId, Approval) {
-        let idea_id = IdeaId::new();
-        let run_id = RunId::new();
-        ideas::insert(
-            pool,
-            &Idea {
-                id: idea_id,
-                title: "GraphQL route idea".into(),
-                ..crate::test_records::test_idea()
-            },
-        )
-        .await
-        .unwrap();
-        runs::insert(
-            pool,
-            &Run {
-                id: run_id,
-                status: RunStatus::Ready,
-                artifact_root: "/tmp/art".into(),
-                ..crate::test_records::test_run(idea_id)
-            },
-        )
-        .await
-        .unwrap();
-        stages::insert(
-            pool,
-            &StageExecution {
-                stage_id: "state_6".to_string(),
-                label: "state_6".to_string(),
-                status: StageStatus::WaitingApproval,
-                iteration: 0,
-                stage_type: Some("manual_gate".into()),
-                ..crate::test_records::test_stage(run_id)
-            },
-        )
-        .await
-        .unwrap();
+        let (idea_id, run_id) = (IdeaId::new(), RunId::new());
+        ideas::insert(pool, &Idea { id: idea_id, title: "GraphQL route idea".into(), ..crate::test_records::test_idea() }).await.unwrap();
+        runs::insert(pool, &Run { id: run_id, status: RunStatus::Ready, artifact_root: "/tmp/art".into(), ..crate::test_records::test_run(idea_id) }).await.unwrap();
+        stages::insert(pool, &StageExecution { stage_id: "state_6".into(), label: "state_6".into(), status: StageStatus::WaitingApproval, iteration: 0, stage_type: Some("manual_gate".into()), ..crate::test_records::test_stage(run_id) }).await.unwrap();
         let approval = make_approval(run_id, "state_6");
         approvals::insert(pool, &approval).await.unwrap();
         (run_id, approval)
     }
-
     fn make_approval(run_id: RunId, stage_id: &str) -> Approval {
-        Approval {
-            stage_id: stage_id.to_string(),
-            ..crate::test_records::test_approval(run_id)
-        }
+        Approval { stage_id: stage_id.to_string(), ..crate::test_records::test_approval(run_id) }
     }
-
-    fn graphql_app(
-        pool: sqlx::PgPool,
-        principal_table: auth::PrincipalTable,
-        live_source: Option<auth::LivePrincipalSource>,
-    ) -> Router {
-        let schema = crate::schema::build_schema(
-            pool.clone(),
-            make_command_handler(pool),
-            event_bus::new_bus(64),
-            principal_table.clone(),
-            test_reporter(),
-        );
+    fn graphql_app(pool: sqlx::PgPool, principal_table: auth::PrincipalTable, live_source: Option<auth::LivePrincipalSource>) -> Router {
+        let schema = crate::schema::build_schema(pool.clone(), make_command_handler(pool), event_bus::new_bus(64), principal_table.clone(), test_reporter());
         match live_source {
-            Some(live) => build_router_with_live_principal_source(
-                schema,
-                Router::new(),
-                principal_table,
-                live,
-                test_reporter(),
-            ),
+            Some(live) => build_router_with_live_principal_source(schema, Router::new(), principal_table, live, test_reporter()),
             None => build_router(schema, Router::new(), principal_table, test_reporter()),
         }
     }
-
-    async fn post_graphql(
-        app: &Router,
-        bearer: Option<&str>,
-        query: &str,
-    ) -> (StatusCode, serde_json::Value) {
-        let mut req = Request::builder()
-            .method("POST")
-            .uri("/graphql")
-            .header("content-type", "application/json");
-        if let Some(tok) = bearer {
-            req = req.header("authorization", format!("Bearer {tok}"));
-        }
-        let body = serde_json::json!({ "query": query }).to_string();
-        let response = app
-            .clone()
-            .oneshot(req.body(Body::from(body)).unwrap())
-            .await
-            .unwrap();
+    async fn post_graphql(app: &Router, bearer: Option<&str>, query: &str) -> (StatusCode, serde_json::Value) {
+        let mut req = Request::builder().method("POST").uri("/graphql").header("content-type", "application/json");
+        if let Some(tok) = bearer { req = req.header("authorization", format!("Bearer {tok}")); }
+        let response = app.clone().oneshot(req.body(Body::from(serde_json::json!({ "query": query }).to_string())).unwrap()).await.unwrap();
         let status = response.status();
         let bytes = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
-        let json = serde_json::from_slice(&bytes).unwrap_or_default();
-        (status, json)
+        (status, serde_json::from_slice(&bytes).unwrap_or_default())
     }
-
     fn approve_approval_mutation(approval_id: ApprovalId) -> String {
-        let key = uuid::Uuid::new_v4();
-        format!(
-            "mutation ApproveApproval {{ approveApproval(approvalId: \"{approval_id}\", requestId: \"{key}\") {{ approval {{ id }} journalId }} }}"
-        )
+        format!("mutation ApproveApproval {{ approveApproval(approvalId: \"{approval_id}\", requestId: \"{}\") {{ approval {{ id }} journalId }} }}", uuid::Uuid::new_v4())
+    }
+    fn principal_from_data(data: &async_graphql::Data) -> &auth::Principal {
+        data.get(&std::any::TypeId::of::<auth::Principal>()).and_then(|b| b.downcast_ref::<auth::Principal>()).unwrap()
     }
 
     #[tokio::test]
@@ -878,17 +777,9 @@ mod tests {
 
     #[tokio::test]
     async fn test_graphql_ws_accepts_valid_connection_init_token() {
-        let data = connection_init_data(
-            serde_json::json!({"Authorization": format!("Bearer {TEST_OPERATOR_TOKEN}")}),
-            auth::PrincipalTable::test_fixture(),
-        )
-        .await
-        .expect("valid WS token must produce connection data");
-        let principal = data
-            .get(&std::any::TypeId::of::<auth::Principal>())
-            .and_then(|boxed| boxed.downcast_ref::<auth::Principal>())
-            .unwrap();
-        assert_eq!(principal.id, "test-operator");
+        let data = connection_init_data(serde_json::json!({"Authorization": format!("Bearer {TEST_OPERATOR_TOKEN}")}), auth::PrincipalTable::test_fixture())
+            .await.expect("valid WS token must produce connection data");
+        assert_eq!(principal_from_data(&data).id, "test-operator");
     }
 
     #[tokio::test]
@@ -896,25 +787,14 @@ mod tests {
         let token = TEST_OPERATOR_TOKEN;
         let live_source = auth::LivePrincipalSource::new(auth::PrincipalTable::test_fixture());
         let payload = serde_json::json!({"Authorization": format!("Bearer {token}")});
-
-        let data = connection_init_data_with_live_source(payload.clone(), live_source.clone())
-            .await
-            .expect("initial live token must be accepted");
-        let principal = data
-            .get(&std::any::TypeId::of::<auth::Principal>())
-            .and_then(|boxed| boxed.downcast_ref::<auth::Principal>())
-            .unwrap();
-        assert_eq!(principal.id, "test-operator");
-
+        let data = connection_init_data_with_live_source(payload.clone(), live_source.clone()).await.expect("initial live token must be accepted");
+        assert_eq!(principal_from_data(&data).id, "test-operator");
         for (next_table, expected_msg) in [
             (auth::PrincipalTable::test_fixture_disabled_token(token, "test-operator"), "UNAUTHORIZED"),
             (auth::PrincipalTable::test_fixture_with_class(token, "test-operator", auth::PrincipalClass::Observer), "FORBIDDEN"),
         ] {
             live_source.update(next_table);
-            let err = connection_init_data_with_live_source(payload.clone(), live_source.clone())
-                .await
-                .unwrap_err();
-            assert_eq!(err.message, expected_msg);
+            assert_eq!(connection_init_data_with_live_source(payload.clone(), live_source.clone()).await.unwrap_err().message, expected_msg);
         }
     }
 
@@ -942,125 +822,6 @@ mod tests {
     fn proposal_081_websocket_policy_reload_close_contract_is_explicit() {
         assert_eq!(GRAPHQL_WS_POLICY_RELOAD_CLOSE_CODE, 4408);
         assert_eq!(GRAPHQL_WS_POLICY_RELOAD_CLOSE_REASON, "POLICY_RELOAD");
-    }
-
-    async fn test_pool() -> sqlx::PgPool {
-        let pool = crate::pg_fixture::open("")
-            .await
-            .expect("isolated PostgreSQL owner");
-        let writer = std::sync::Arc::new(db::writer::DbWriter::new(pool.clone()));
-        db::writer::register_shared_writer(&pool, writer)
-            .await
-            .expect("register shared DbWriter for test pool");
-        pool
-    }
-
-    fn make_command_handler(pool: sqlx::PgPool) -> Arc<CommandHandler> {
-        let events = event_bus::new_bus(64);
-        let work_queue = WorkQueue::new(pool.clone());
-        Arc::new(CommandHandler::new(pool, events, work_queue))
-    }
-
-    fn make_idea(id: IdeaId) -> Idea {
-        Idea {
-            id,
-            title: "GraphQL route idea".into(),
-            body: "body".into(),
-            workspace_root_path: None,
-            project_key: None,
-            status: IdeaStatus::Active,
-            created_at: chrono::Utc::now(),
-            archived_at: None,
-        }
-    }
-
-    fn make_run(id: RunId, idea_id: IdeaId) -> Run {
-        Run {
-            id,
-            idea_id,
-            status: RunStatus::Ready,
-            workflow_id: "wf".into(),
-            workflow_title: "Workflow".into(),
-            workspace_root: "/tmp/ws".into(),
-            artifact_root: "/tmp/art".into(),
-            started_at: chrono::Utc::now(),
-            completed_at: None,
-            cancellation_requested_at: None,
-            cancellation_settled_at: None,
-            cancellation_settlement_log: None,
-            current_state: None,
-            workflow_yaml_path: None,
-            agent_catalog_yaml_path: None,
-            worktree_root: None,
-            base_branch: None,
-            base_revision: None,
-            target_branch: None,
-            delivery_configuration_json: None,
-            delivery_preflight_json: None,
-            workflow_family: None,
-            project_key: None,
-            risk_class: None,
-            stack: None,
-            workflow_snapshot_hash: None,
-            catalog_snapshot_hash: None,
-            workflow_snapshot_json: None,
-            catalog_snapshot_json: None,
-            drift_detected_at: None,
-            drift_details_json: None,
-            chainworks_meta_root: None,
-            review_routing_json: None,
-            closeout_readiness_mode: None,
-        }
-    }
-
-    fn make_manual_gate_stage(run_id: RunId, stage_id: &str) -> StageExecution {
-        StageExecution {
-            id: StageExecutionId::new(),
-            run_id,
-            stage_id: stage_id.to_string(),
-            label: stage_id.to_string(),
-            status: StageStatus::WaitingApproval,
-            iteration: 0,
-            attempt_number: 1,
-            settlement_kind: None,
-            started_at: chrono::Utc::now(),
-            completed_at: None,
-            owner_agent: None,
-            provider: None,
-            model: None,
-            stage_type: Some("manual_gate".into()),
-            validation_failure_json: None,
-            evidence_packet_json: None,
-            recovery_snapshot_json: None,
-            retry_reason: None,
-        }
-    }
-
-    fn make_approval(run_id: RunId, stage_id: &str) -> Approval {
-        Approval {
-            id: ApprovalId::new(),
-            run_id,
-            stage_id: stage_id.to_string(),
-            decision: ApprovalDecision::Pending,
-            requested_at: chrono::Utc::now(),
-            decided_at: None,
-            comment: None,
-            expires_at: None,
-        }
-    }
-
-    fn approve_approval_mutation(approval_id: ApprovalId) -> String {
-        let key = uuid::Uuid::new_v4();
-        format!(
-            r#"
-            mutation ApproveApproval {{
-              approveApproval(approvalId: "{approval_id}", requestId: "{key}") {{
-                approval {{ id }}
-                journalId
-              }}
-            }}
-            "#
-        )
     }
 
     // ── Proposal 042 §5.2 health/ready probe tests ────────────────────

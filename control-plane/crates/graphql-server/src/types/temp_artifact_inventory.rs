@@ -65,66 +65,38 @@ impl TryFrom<TempArtifactInventoryPayload> for GqlTempArtifactInventory {
     type Error = ();
 
     fn try_from(p: TempArtifactInventoryPayload) -> Result<Self, ()> {
-        if p.schema_version != TEMP_ARTIFACT_INVENTORY_SCHEMA_VERSION {
-            return Err(());
-        }
+        if p.schema_version != TEMP_ARTIFACT_INVENTORY_SCHEMA_VERSION { return Err(()); }
+        let lim = p.limits_applied;
         let limits_applied = GqlTempArtifactLimitsApplied {
-            limit: p.limits_applied.limit,
-            timeout_ms: p.limits_applied.timeout_ms,
-            scan_deadline_at: p
-                .limits_applied
-                .scan_deadline_at
-                .as_deref()
-                .map(parse_output_datetime)
-                .transpose()?,
-            queue_wait_ms: i32::try_from(p.limits_applied.queue_wait_ms).map_err(|_| ())?,
+            limit: lim.limit, timeout_ms: lim.timeout_ms,
+            scan_deadline_at: lim.scan_deadline_at.as_deref().map(parse_output_datetime).transpose()?,
+            queue_wait_ms: i32::try_from(lim.queue_wait_ms).map_err(|_| ())?,
         };
-        let summary = GqlTempArtifactSummary::try_from(p.summary)?;
-        let rows = p
-            .rows
-            .into_iter()
-            .map(GqlTempArtifactRow::try_from)
-            .collect::<Result<Vec<_>, ()>>()?;
-        let errors = p
-            .errors
-            .into_iter()
-            .map(GqlTempArtifactError::from)
-            .collect();
-        let dry_run = p.dry_run.map(GqlTempArtifactDryRun::try_from).transpose()?;
-        let mutation_guard = GqlTempArtifactMutationGuard::try_from(p.mutation_guard)?;
-
         Ok(Self {
-            schema_version: p.schema_version,
-            status: p.status.into(),
-            enabled_state: p.enabled_state.into(),
-            mode: p.mode.into(),
+            schema_version: p.schema_version, status: p.status.into(),
+            enabled_state: p.enabled_state.into(), mode: p.mode.into(),
             disabled_reason_code: p.disabled_reason_code,
             generated_at: parse_output_datetime(&p.generated_at)?,
             limits_applied,
-            summary,
-            rows,
-            errors,
-            dry_run,
-            mutation_guard,
+            summary: GqlTempArtifactSummary::try_from(p.summary)?,
+            rows: p.rows.into_iter().map(GqlTempArtifactRow::try_from).collect::<Result<Vec<_>, ()>>()?,
+            errors: p.errors.into_iter().map(GqlTempArtifactError::from).collect(),
+            dry_run: p.dry_run.map(GqlTempArtifactDryRun::try_from).transpose()?,
+            mutation_guard: GqlTempArtifactMutationGuard::try_from(p.mutation_guard)?,
         })
     }
 }
 
 impl TryFrom<TempArtifactSummary> for GqlTempArtifactSummary {
     type Error = ();
-
     fn try_from(s: TempArtifactSummary) -> Result<Self, ()> {
+        let i = |n: usize| i32::try_from(n).map_err(|_| ());
         Ok(Self {
-            artifact_tree_count: i32::try_from(s.artifact_tree_count).map_err(|_| ())?,
-            estimated_bytes: GqlByteCountString(s.estimated_bytes.0),
-            active_or_recent_count: i32::try_from(s.active_or_recent_count).map_err(|_| ())?,
-            terminal_candidate_count: i32::try_from(s.terminal_candidate_count).map_err(|_| ())?,
-            orphan_candidate_count: i32::try_from(s.orphan_candidate_count).map_err(|_| ())?,
-            legacy_unmanaged_count: i32::try_from(s.legacy_unmanaged_count).map_err(|_| ())?,
-            scan_error_count: i32::try_from(s.scan_error_count).map_err(|_| ())?,
-            dry_run_candidate_count: i32::try_from(s.dry_run_candidate_count).map_err(|_| ())?,
-            truncated: s.truncated,
-            queue_wait_ms: i32::try_from(s.queue_wait_ms).map_err(|_| ())?,
+            artifact_tree_count: i(s.artifact_tree_count)?, estimated_bytes: GqlByteCountString(s.estimated_bytes.0),
+            active_or_recent_count: i(s.active_or_recent_count)?, terminal_candidate_count: i(s.terminal_candidate_count)?,
+            orphan_candidate_count: i(s.orphan_candidate_count)?, legacy_unmanaged_count: i(s.legacy_unmanaged_count)?,
+            scan_error_count: i(s.scan_error_count)?, dry_run_candidate_count: i(s.dry_run_candidate_count)?,
+            truncated: s.truncated, queue_wait_ms: i32::try_from(s.queue_wait_ms).map_err(|_| ())?,
         })
     }
 }
@@ -564,41 +536,22 @@ mod tests {
     }
 
     #[test]
-    fn p089_gql_byte_count_string_accepts_zero() {
-        assert!(validate_byte_count_string("0").is_ok());
-    }
-
+    fn p089_gql_byte_count_string_accepts_zero() { assert!(validate_byte_count_string("0").is_ok()); }
     #[test]
-    fn p089_gql_byte_count_string_accepts_positive() {
-        assert!(validate_byte_count_string("12345").is_ok());
-    }
-
+    fn p089_gql_byte_count_string_accepts_positive() { assert!(validate_byte_count_string("12345").is_ok()); }
     #[test]
-    fn p089_gql_byte_count_string_accepts_over_2gb() {
-        assert!(validate_byte_count_string("3000000000").is_ok());
-    }
-
+    fn p089_gql_byte_count_string_accepts_over_2gb() { assert!(validate_byte_count_string("3000000000").is_ok()); }
     #[test]
-    fn p089_gql_byte_count_string_rejects_empty() {
-        assert!(validate_byte_count_string("").is_err());
-    }
-
+    fn p089_gql_byte_count_string_rejects_empty() { assert!(validate_byte_count_string("").is_err()); }
     #[test]
-    fn p089_gql_byte_count_string_rejects_negative() {
-        assert!(validate_byte_count_string("-1").is_err());
-    }
-
+    fn p089_gql_byte_count_string_rejects_negative() { assert!(validate_byte_count_string("-1").is_err()); }
     #[test]
     fn p089_gql_byte_count_string_rejects_non_decimal() {
         assert!(validate_byte_count_string("1.5").is_err());
         assert!(validate_byte_count_string("1e9").is_err());
     }
-
     #[test]
-    fn p089_gql_byte_count_string_rejects_leading_zero() {
-        assert!(validate_byte_count_string("01").is_err());
-    }
-
+    fn p089_gql_byte_count_string_rejects_leading_zero() { assert!(validate_byte_count_string("01").is_err()); }
     #[test]
     fn p089_gql_disabled_inventory_has_correct_status() {
         let inv = build_disabled_inventory(true);
@@ -607,30 +560,25 @@ mod tests {
         assert_eq!(inv.enabled_state, GqlEnabledState::Disabled);
         assert_eq!(inv.mode, GqlInventoryMode::Disabled);
         assert!(inv.disabled_reason_code.is_some());
-        assert!(inv.rows.is_empty());
-        assert!(inv.errors.is_empty());
+        assert!(inv.rows.is_empty() && inv.errors.is_empty());
     }
-
     #[test]
     fn p089_gql_mode_is_distinct_from_enabled_state_for_hidden_readback() {
         let inv = from_canonical_json(&canonical_empty_json());
         assert_eq!(inv.enabled_state, GqlEnabledState::Enabled);
         assert_eq!(inv.mode, GqlInventoryMode::HiddenReadback);
     }
-
     #[test]
     fn p089_gql_mode_operator_visible_decodes_distinctly_from_hidden_readback() {
         let mut raw = canonical_empty_json();
         raw["mode"] = serde_json::json!("operator_visible");
         let inv = from_canonical_json(&raw);
         assert_eq!(inv.mode, GqlInventoryMode::OperatorVisible);
-
         raw["mode"] = serde_json::json!("hidden_readback");
         let inv2 = from_canonical_json(&raw);
         assert_eq!(inv2.mode, GqlInventoryMode::HiddenReadback);
         assert_ne!(inv.mode, inv2.mode);
     }
-
     #[test]
     fn p089_gql_missing_mode_field_defaults_to_disabled_fail_closed() {
         let mut raw = canonical_empty_json();
@@ -639,45 +587,24 @@ mod tests {
         assert_eq!(inv.status, GqlInventoryStatus::Error);
         assert_eq!(inv.enabled_state, GqlEnabledState::Unknown);
     }
-
     #[test]
     fn p089_gql_disabled_inventory_mutation_guard_no_delete() {
-        let inv = build_disabled_inventory(true);
-        assert!(inv.mutation_guard.no_delete);
-        assert!(inv.mutation_guard.no_prune);
-        assert!(inv.mutation_guard.no_chmod);
-        assert!(inv.mutation_guard.no_persist);
-        assert!(inv.mutation_guard.no_retry);
+        let g = build_disabled_inventory(true).mutation_guard;
+        assert!(g.no_delete && g.no_prune && g.no_chmod && g.no_persist && g.no_retry);
     }
-
     #[test]
-    fn p089_gql_include_dry_run_false_gives_null() {
-        assert!(build_disabled_inventory(false).dry_run.is_none());
-    }
-
+    fn p089_gql_include_dry_run_false_gives_null() { assert!(build_disabled_inventory(false).dry_run.is_none()); }
     #[test]
     fn p089_gql_include_dry_run_true_includes_dry_run() {
-        let inv = build_disabled_inventory(true);
-        assert_eq!(
-            inv.dry_run.unwrap().schema_version,
-            "temp_artifact_dry_run_v1"
-        );
+        assert_eq!(build_disabled_inventory(true).dry_run.unwrap().schema_version, "temp_artifact_dry_run_v1");
     }
-
     #[test]
-    fn p089_gql_summary_estimated_bytes_is_zero_string() {
-        assert_eq!(
-            build_disabled_inventory(false).summary.estimated_bytes.0,
-            "0"
-        );
-    }
-
+    fn p089_gql_summary_estimated_bytes_is_zero_string() { assert_eq!(build_disabled_inventory(false).summary.estimated_bytes.0, "0"); }
     #[test]
     fn p089_gql_mode_defaults_to_disabled() {
         std::env::remove_var("CHAINWORKS_TEMP_ARTIFACT_INVENTORY_MODE");
         assert_eq!(current_inventory_mode(), InventoryMode::Disabled);
     }
-
     #[test]
     fn p089_gql_canonical_rows_and_errors_are_typed_losslessly() {
         let mut raw = canonical_empty_json();
@@ -698,41 +625,19 @@ mod tests {
         row["owner_inference"] = serde_json::json!("manifest");
         row["partial_errors"] = serde_json::json!(["size_estimation_failed"]);
         raw["rows"] = serde_json::json!([row]);
-        raw["errors"] = serde_json::json!([{
-            "code": "size_estimation_failed", "message": "<redacted>", "root_kind": "run_meta_root", "phase": null
-        }]);
-
+        raw["errors"] = serde_json::json!([{"code": "size_estimation_failed", "message": "<redacted>", "root_kind": "run_meta_root", "phase": null}]);
         let projected = from_canonical_json(&raw);
         assert_eq!(projected.rows.len(), 1);
         assert_eq!(projected.rows[0].estimated_size_bytes.0, "3000000000");
-        assert_eq!(
-            projected.rows[0].artifact_kind.as_deref(),
-            Some("run_output")
-        );
-        assert_eq!(
-            projected.rows[0].partial_errors,
-            vec!["size_estimation_failed"]
-        );
+        assert_eq!(projected.rows[0].artifact_kind.as_deref(), Some("run_output"));
+        assert_eq!(projected.rows[0].partial_errors, vec!["size_estimation_failed"]);
         assert_eq!(projected.rows[0].root_kind, GqlRootKind::RunMetaRoot);
-        assert_eq!(
-            projected.rows[0].lifecycle_classification,
-            GqlLifecycleClassification::ActiveOrRecent
-        );
-        assert_eq!(
-            projected.rows[0].dry_run_recommendation,
-            Some(GqlDryRunRecommendation::WouldKeepActive)
-        );
+        assert_eq!(projected.rows[0].lifecycle_classification, GqlLifecycleClassification::ActiveOrRecent);
+        assert_eq!(projected.rows[0].dry_run_recommendation, Some(GqlDryRunRecommendation::WouldKeepActive));
         assert_eq!(projected.errors.len(), 1);
-        assert_eq!(
-            projected.errors[0].code,
-            GqlInventoryErrorCode::SizeEstimationFailed
-        );
-        assert_eq!(
-            projected.errors[0].root_kind,
-            Some(GqlRootKind::RunMetaRoot)
-        );
+        assert_eq!(projected.errors[0].code, GqlInventoryErrorCode::SizeEstimationFailed);
+        assert_eq!(projected.errors[0].root_kind, Some(GqlRootKind::RunMetaRoot));
     }
-
     #[test]
     fn p089_gql_unrecognized_root_kind_falls_back_to_unknown() {
         let mut raw = canonical_empty_json();
@@ -741,69 +646,47 @@ mod tests {
         row["lifecycle_classification"] = serde_json::json!("some_future_classification");
         row["dry_run_recommendation"] = serde_json::json!("some_future_recommendation");
         raw["rows"] = serde_json::json!([row]);
-        raw["errors"] = serde_json::json!([{
-            "code": "some_future_error_code", "message": "<redacted>", "root_kind": null, "phase": null
-        }]);
-        let projected = from_canonical_json(&raw);
-        assert_eq!(projected.rows[0].root_kind, GqlRootKind::Unknown);
-        assert_eq!(
-            projected.rows[0].lifecycle_classification,
-            GqlLifecycleClassification::Unknown
-        );
-        assert_eq!(
-            projected.rows[0].dry_run_recommendation,
-            Some(GqlDryRunRecommendation::Unknown)
-        );
-        assert_eq!(projected.errors[0].code, GqlInventoryErrorCode::Unknown);
+        raw["errors"] = serde_json::json!([{"code": "some_future_error_code", "message": "<redacted>", "root_kind": null, "phase": null}]);
+        let p = from_canonical_json(&raw);
+        assert_eq!(p.rows[0].root_kind, GqlRootKind::Unknown);
+        assert_eq!(p.rows[0].lifecycle_classification, GqlLifecycleClassification::Unknown);
+        assert_eq!(p.rows[0].dry_run_recommendation, Some(GqlDryRunRecommendation::Unknown));
+        assert_eq!(p.errors[0].code, GqlInventoryErrorCode::Unknown);
     }
-
     #[test]
     fn p089_gql_missing_dry_run_recommendation_is_none_not_unknown() {
         let mut raw = canonical_empty_json();
         raw["rows"] = serde_json::json!([canonical_row_json()]);
-        assert_eq!(
-            from_canonical_json(&raw).rows[0].dry_run_recommendation,
-            None
-        );
+        assert_eq!(from_canonical_json(&raw).rows[0].dry_run_recommendation, None);
     }
-
     #[test]
     fn p089_gql_from_canonical_json_fails_closed_on_malformed_summary_byte_count() {
         let mut raw = canonical_empty_json();
         raw["summary"]["estimated_bytes"] = serde_json::json!("-5");
-        let projected = from_canonical_json(&raw);
-        assert_eq!(projected.status, GqlInventoryStatus::Error);
-        assert!(projected.rows.is_empty());
-        assert_eq!(projected.errors.len(), 1);
-        assert_eq!(
-            projected.errors[0].code,
-            GqlInventoryErrorCode::InternalError
-        );
+        let p = from_canonical_json(&raw);
+        assert_eq!(p.status, GqlInventoryStatus::Error);
+        assert!(p.rows.is_empty());
+        assert_eq!(p.errors.len(), 1);
+        assert_eq!(p.errors[0].code, GqlInventoryErrorCode::InternalError);
     }
-
     #[test]
     fn p089_gql_from_canonical_json_fails_closed_on_malformed_row_byte_count() {
         let mut raw = canonical_empty_json();
         let mut row = canonical_row_json();
         row["estimated_size_bytes"] = serde_json::json!("01");
         raw["rows"] = serde_json::json!([row]);
-        let projected = from_canonical_json(&raw);
-        assert_eq!(projected.status, GqlInventoryStatus::Error);
-        assert!(projected.rows.is_empty());
+        let p = from_canonical_json(&raw);
+        assert_eq!(p.status, GqlInventoryStatus::Error);
+        assert!(p.rows.is_empty());
     }
-
     #[test]
     fn p089_gql_from_canonical_json_rejects_missing_required_byte_count() {
         let mut raw = canonical_empty_json();
-        raw["summary"]
-            .as_object_mut()
-            .unwrap()
-            .remove("estimated_bytes");
-        let projected = from_canonical_json(&raw);
-        assert_eq!(projected.status, GqlInventoryStatus::Error);
-        assert_eq!(projected.summary.estimated_bytes.0, "0");
+        raw["summary"].as_object_mut().unwrap().remove("estimated_bytes");
+        let p = from_canonical_json(&raw);
+        assert_eq!(p.status, GqlInventoryStatus::Error);
+        assert_eq!(p.summary.estimated_bytes.0, "0");
     }
-
     #[test]
     fn p089_gql_from_canonical_json_normalizes_output_datetimes_to_utc() {
         let mut raw = canonical_empty_json();
@@ -813,29 +696,18 @@ mod tests {
         row["generated_at"] = serde_json::json!("2026-01-01T02:30:00+02:30");
         row["last_touched_at"] = serde_json::json!("2026-01-01T02:29:00+02:30");
         raw["rows"] = serde_json::json!([row]);
-
-        let projected = from_canonical_json(&raw);
-        assert_eq!(projected.status, GqlInventoryStatus::Complete);
-        assert_eq!(projected.generated_at.0, "2026-01-01T00:00:00Z");
-        assert_eq!(
-            projected.limits_applied.scan_deadline_at.unwrap().0,
-            "2026-01-01T00:00:05Z"
-        );
-        assert_eq!(
-            projected.rows[0].last_touched_at.as_ref().unwrap().0,
-            "2025-12-31T23:59:00Z"
-        );
+        let p = from_canonical_json(&raw);
+        assert_eq!(p.status, GqlInventoryStatus::Complete);
+        assert_eq!(p.generated_at.0, "2026-01-01T00:00:00Z");
+        assert_eq!(p.limits_applied.scan_deadline_at.unwrap().0, "2026-01-01T00:00:05Z");
+        assert_eq!(p.rows[0].last_touched_at.as_ref().unwrap().0, "2025-12-31T23:59:00Z");
     }
-
     #[test]
     fn p089_gql_from_canonical_json_rejects_malformed_required_datetime() {
         let mut raw = canonical_empty_json();
         raw["generated_at"] = serde_json::json!("not-a-timestamp");
-        let projected = from_canonical_json(&raw);
-        assert_eq!(projected.status, GqlInventoryStatus::Error);
-        assert_eq!(
-            projected.errors[0].code,
-            GqlInventoryErrorCode::InternalError
-        );
+        let p = from_canonical_json(&raw);
+        assert_eq!(p.status, GqlInventoryStatus::Error);
+        assert_eq!(p.errors[0].code, GqlInventoryErrorCode::InternalError);
     }
 }

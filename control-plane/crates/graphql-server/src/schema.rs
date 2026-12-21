@@ -16,8 +16,6 @@ use db::repos::{
     code_writer_completion_receipts, projections, rollout_contract_checks, runs,
     sessions as session_repo, steward as steward_repo, workflow_conflicts,
 };
-#[cfg(test)]
-use db::repos::ideas;
 use db::writer::DbWriterHeartbeat;
 use domain::commands::{
     ApprovalResolutionDecision, CallerContext, CancelRunCmd, Command, ForceReconcileSideEffectCmd,
@@ -165,192 +163,8 @@ pub fn attach_p081_collected_redactions(
     }
 }
 
-pub fn build_schema(
-    pool: PgPool,
-    cmd_handler: Arc<CommandHandler>,
-    events: EventSender,
-    principal_table: auth::PrincipalTable,
-    reporter: LifecycleReporter,
-) -> AppSchema {
-    build_schema_inner(
-        pool,
-        cmd_handler,
-        events,
-        principal_table,
-        reporter,
-        None,
-        Some(embedded_shadow_boundary_policy()),
-    )
-}
-
-pub fn build_schema_with_storage_writer(
-    pool: PgPool,
-    cmd_handler: Arc<CommandHandler>,
-    events: EventSender,
-    principal_table: auth::PrincipalTable,
-    reporter: LifecycleReporter,
-    storage_writer_heartbeat: Arc<DbWriterHeartbeat>,
-) -> AppSchema {
-    build_schema_inner(
-        pool,
-        cmd_handler,
-        events,
-        principal_table,
-        reporter,
-        Some(storage_writer_heartbeat),
-        Some(embedded_shadow_boundary_policy()),
-    )
-}
-
-/// P081 Phase 3: build the schema with a shared BoundaryPolicy service injected so
-/// mutation_allowed and query guards can consult the daemon-level policy decision.
-pub fn build_schema_with_storage_writer_and_boundary_policy(
-    pool: PgPool,
-    cmd_handler: Arc<CommandHandler>,
-    events: EventSender,
-    principal_table: auth::PrincipalTable,
-    reporter: LifecycleReporter,
-    storage_writer_heartbeat: Arc<DbWriterHeartbeat>,
-    boundary_policy: Arc<auth::boundary::BoundaryPolicy>,
-) -> AppSchema {
-    build_schema_inner(
-        pool,
-        cmd_handler,
-        events,
-        principal_table,
-        reporter,
-        Some(storage_writer_heartbeat),
-        Some(boundary_policy),
-    )
-}
-
-pub fn build_schema_with_storage_writer_boundary_policy_and_handle(
-    pool: PgPool,
-    cmd_handler: Arc<CommandHandler>,
-    events: EventSender,
-    principal_table: auth::PrincipalTable,
-    reporter: LifecycleReporter,
-    storage_writer_heartbeat: Arc<DbWriterHeartbeat>,
-    boundary_policy: Arc<auth::boundary::BoundaryPolicy>,
-) -> (AppSchema, P046LivePrincipalHandle) {
-    build_schema_with_continuation_readback(
-        pool,
-        cmd_handler,
-        events,
-        principal_table,
-        reporter,
-        storage_writer_heartbeat,
-        boundary_policy,
-        Default::default(),
-    )
-}
-
-pub fn build_schema_with_continuation_readback(
-    pool: PgPool,
-    cmd_handler: Arc<CommandHandler>,
-    events: EventSender,
-    principal_table: auth::PrincipalTable,
-    reporter: LifecycleReporter,
-    storage_writer_heartbeat: Arc<DbWriterHeartbeat>,
-    boundary_policy: Arc<auth::boundary::BoundaryPolicy>,
-    continuation_readback: engine::run_carry_forward::readback::ReadbackConfig,
-) -> (AppSchema, P046LivePrincipalHandle) {
-    let p046 = default_p046_config();
-    let live_handle = P046LivePrincipalHandle::new(principal_table.clone());
-    let schema = build_schema_inner_with_readback_config(
-        pool,
-        cmd_handler,
-        events,
-        principal_table,
-        reporter,
-        Some(storage_writer_heartbeat),
-        Some(boundary_policy),
-        p046,
-        live_handle.clone(),
-        continuation_readback,
-    );
-    (schema, live_handle)
-}
-
-fn build_schema_inner(
-    pool: PgPool,
-    cmd_handler: Arc<CommandHandler>,
-    events: EventSender,
-    principal_table: auth::PrincipalTable,
-    reporter: LifecycleReporter,
-    storage_writer_heartbeat: Option<Arc<DbWriterHeartbeat>>,
-    boundary_policy: Option<Arc<auth::boundary::BoundaryPolicy>>,
-) -> AppSchema {
-    let p046 = default_p046_config();
-    build_schema_inner_with_p046(
-        pool,
-        cmd_handler,
-        events,
-        principal_table,
-        reporter,
-        storage_writer_heartbeat,
-        boundary_policy,
-        p046,
-    )
-}
-
-fn default_p046_config() -> P046Config {
-    P046Config {
-        enabled: true,
-        subscription_channel_capacity: 64,
-    }
-}
-
-fn build_schema_inner_with_p046(
-    pool: PgPool,
-    cmd_handler: Arc<CommandHandler>,
-    events: EventSender,
-    principal_table: auth::PrincipalTable,
-    reporter: LifecycleReporter,
-    storage_writer_heartbeat: Option<Arc<DbWriterHeartbeat>>,
-    boundary_policy: Option<Arc<auth::boundary::BoundaryPolicy>>,
-    p046: P046Config,
-) -> AppSchema {
-    let live_handle = P046LivePrincipalHandle::new(principal_table.clone());
-    build_schema_inner_with_p046_and_handle(
-        pool,
-        cmd_handler,
-        events,
-        principal_table,
-        reporter,
-        storage_writer_heartbeat,
-        boundary_policy,
-        p046,
-        live_handle,
-    )
-}
-
-fn build_schema_inner_with_p046_and_handle(
-    pool: PgPool,
-    cmd_handler: Arc<CommandHandler>,
-    events: EventSender,
-    principal_table: auth::PrincipalTable,
-    reporter: LifecycleReporter,
-    storage_writer_heartbeat: Option<Arc<DbWriterHeartbeat>>,
-    boundary_policy: Option<Arc<auth::boundary::BoundaryPolicy>>,
-    p046: P046Config,
-    live_handle: P046LivePrincipalHandle,
-) -> AppSchema {
-    build_schema_inner_with_readback_config(
-        pool,
-        cmd_handler,
-        events,
-        principal_table,
-        reporter,
-        storage_writer_heartbeat,
-        boundary_policy,
-        p046,
-        live_handle,
-        Default::default(),
-    )
-}
-
-fn build_schema_inner_with_readback_config(
+#[allow(clippy::too_many_arguments)]
+fn build_schema_opts(
     pool: PgPool,
     cmd_handler: Arc<CommandHandler>,
     events: EventSender,
@@ -362,108 +176,118 @@ fn build_schema_inner_with_readback_config(
     live_handle: P046LivePrincipalHandle,
     continuation_readback: engine::run_carry_forward::readback::ReadbackConfig,
 ) -> AppSchema {
-    // P046 reset mutation guard: record that the schema was built without any
-    // resetSession/equivalent mutation. This counter is incremented once per schema
-    // construction to prove the guard is active. It must remain zero for "fail" labels.
+    // P046 reset mutation guard: incremented once per schema build when enabled.
     if p046.enabled {
-        db::metrics::increment_counter_with_label(
-            "session_graphql_reset_mutation_guard_total",
-            "pass",
-        );
+        db::metrics::increment_counter_with_label("session_graphql_reset_mutation_guard_total", "pass");
     }
     let mut builder = Schema::build(QueryRoot, MutationRoot, SubscriptionRoot)
-        .data(pool)
-        .data(cmd_handler)
-        .data(events)
-        .data(principal_table)
-        .data(live_handle)
-        .data(reporter)
-        .data(p046)
-        .data(continuation_readback);
-    if let Some(heartbeat) = storage_writer_heartbeat {
-        builder = builder.data(heartbeat);
-    }
-    if let Some(policy) = boundary_policy {
-        builder = builder.data(policy);
-    }
+        .data(pool).data(cmd_handler).data(events).data(principal_table)
+        .data(live_handle).data(reporter).data(p046).data(continuation_readback);
+    if let Some(heartbeat) = storage_writer_heartbeat { builder = builder.data(heartbeat); }
+    if let Some(policy) = boundary_policy { builder = builder.data(policy); }
     builder.finish()
 }
 
-pub fn build_schema_with_session_observability(
-    pool: PgPool,
-    cmd_handler: Arc<CommandHandler>,
-    events: EventSender,
-    principal_table: auth::PrincipalTable,
-    reporter: LifecycleReporter,
-) -> AppSchema {
-    build_schema_inner_with_p046(
-        pool,
-        cmd_handler,
-        events,
-        principal_table,
-        reporter,
-        None,
-        Some(embedded_shadow_boundary_policy()),
-        P046Config {
-            enabled: true,
-            subscription_channel_capacity: 64,
-        },
-    )
-}
-
-/// Build a P046 schema and return the live principal handle so callers can drive
-/// revocation tests by updating the handle after the schema is constructed.
-pub fn build_schema_with_session_observability_and_live_handle(
-    pool: PgPool,
-    cmd_handler: Arc<CommandHandler>,
-    events: EventSender,
-    principal_table: auth::PrincipalTable,
-    reporter: LifecycleReporter,
-) -> (AppSchema, P046LivePrincipalHandle) {
-    let live_handle = P046LivePrincipalHandle::new(principal_table.clone());
-    let schema = build_schema_inner_with_p046_and_handle(
-        pool,
-        cmd_handler,
-        events,
-        principal_table,
-        reporter,
-        None,
-        Some(embedded_shadow_boundary_policy()),
-        P046Config {
-            enabled: true,
-            subscription_channel_capacity: 64,
-        },
-        live_handle.clone(),
-    );
-    (schema, live_handle)
-}
-
-/// Build a schema with an explicit P046Config — used in tests to set a smaller
-/// subscription channel capacity for slow-consumer disconnect testing.
-pub fn build_schema_with_p046_config(
-    pool: PgPool,
-    cmd_handler: Arc<CommandHandler>,
-    events: EventSender,
-    principal_table: auth::PrincipalTable,
-    reporter: LifecycleReporter,
-    p046: P046Config,
-) -> AppSchema {
-    build_schema_inner_with_p046(
-        pool,
-        cmd_handler,
-        events,
-        principal_table,
-        reporter,
-        None,
-        Some(embedded_shadow_boundary_policy()),
-        p046,
-    )
+fn default_p046_config() -> P046Config {
+    P046Config { enabled: true, subscription_channel_capacity: 64 }
 }
 
 fn embedded_shadow_boundary_policy() -> Arc<auth::boundary::BoundaryPolicy> {
     Arc::new(
         auth::boundary::BoundaryPolicy::from_embedded_with_mode(auth::boundary::PolicyMode::Shadow)
             .expect("embedded P081 boundary fixture must be valid"),
+    )
+}
+
+pub fn build_schema(
+    pool: PgPool, cmd_handler: Arc<CommandHandler>, events: EventSender,
+    principal_table: auth::PrincipalTable, reporter: LifecycleReporter,
+) -> AppSchema {
+    build_schema_with_p046_config(pool, cmd_handler, events, principal_table, reporter, default_p046_config())
+}
+
+pub fn build_schema_with_storage_writer(
+    pool: PgPool, cmd_handler: Arc<CommandHandler>, events: EventSender,
+    principal_table: auth::PrincipalTable, reporter: LifecycleReporter,
+    storage_writer_heartbeat: Arc<DbWriterHeartbeat>,
+) -> AppSchema {
+    build_schema_with_storage_writer_and_boundary_policy(
+        pool, cmd_handler, events, principal_table, reporter,
+        storage_writer_heartbeat, embedded_shadow_boundary_policy(),
+    )
+}
+
+/// P081 Phase 3: build the schema with a shared BoundaryPolicy service injected.
+pub fn build_schema_with_storage_writer_and_boundary_policy(
+    pool: PgPool, cmd_handler: Arc<CommandHandler>, events: EventSender,
+    principal_table: auth::PrincipalTable, reporter: LifecycleReporter,
+    storage_writer_heartbeat: Arc<DbWriterHeartbeat>,
+    boundary_policy: Arc<auth::boundary::BoundaryPolicy>,
+) -> AppSchema {
+    build_schema_with_storage_writer_boundary_policy_and_handle(
+        pool, cmd_handler, events, principal_table, reporter,
+        storage_writer_heartbeat, boundary_policy,
+    ).0
+}
+
+pub fn build_schema_with_storage_writer_boundary_policy_and_handle(
+    pool: PgPool, cmd_handler: Arc<CommandHandler>, events: EventSender,
+    principal_table: auth::PrincipalTable, reporter: LifecycleReporter,
+    storage_writer_heartbeat: Arc<DbWriterHeartbeat>,
+    boundary_policy: Arc<auth::boundary::BoundaryPolicy>,
+) -> (AppSchema, P046LivePrincipalHandle) {
+    build_schema_with_continuation_readback(
+        pool, cmd_handler, events, principal_table, reporter,
+        storage_writer_heartbeat, boundary_policy, Default::default(),
+    )
+}
+
+pub fn build_schema_with_continuation_readback(
+    pool: PgPool, cmd_handler: Arc<CommandHandler>, events: EventSender,
+    principal_table: auth::PrincipalTable, reporter: LifecycleReporter,
+    storage_writer_heartbeat: Arc<DbWriterHeartbeat>,
+    boundary_policy: Arc<auth::boundary::BoundaryPolicy>,
+    continuation_readback: engine::run_carry_forward::readback::ReadbackConfig,
+) -> (AppSchema, P046LivePrincipalHandle) {
+    let live_handle = P046LivePrincipalHandle::new(principal_table.clone());
+    let schema = build_schema_opts(
+        pool, cmd_handler, events, principal_table, reporter,
+        Some(storage_writer_heartbeat), Some(boundary_policy),
+        default_p046_config(), live_handle.clone(), continuation_readback,
+    );
+    (schema, live_handle)
+}
+
+pub fn build_schema_with_session_observability(
+    pool: PgPool, cmd_handler: Arc<CommandHandler>, events: EventSender,
+    principal_table: auth::PrincipalTable, reporter: LifecycleReporter,
+) -> AppSchema {
+    build_schema_with_session_observability_and_live_handle(pool, cmd_handler, events, principal_table, reporter).0
+}
+
+/// Build a P046 schema and return the live principal handle for revocation tests.
+pub fn build_schema_with_session_observability_and_live_handle(
+    pool: PgPool, cmd_handler: Arc<CommandHandler>, events: EventSender,
+    principal_table: auth::PrincipalTable, reporter: LifecycleReporter,
+) -> (AppSchema, P046LivePrincipalHandle) {
+    let live_handle = P046LivePrincipalHandle::new(principal_table.clone());
+    let schema = build_schema_opts(
+        pool, cmd_handler, events, principal_table, reporter,
+        None, Some(embedded_shadow_boundary_policy()),
+        default_p046_config(), live_handle.clone(), Default::default(),
+    );
+    (schema, live_handle)
+}
+
+/// Build a schema with an explicit P046Config (e.g. smaller channel capacity in tests).
+pub fn build_schema_with_p046_config(
+    pool: PgPool, cmd_handler: Arc<CommandHandler>, events: EventSender,
+    principal_table: auth::PrincipalTable, reporter: LifecycleReporter, p046: P046Config,
+) -> AppSchema {
+    let live_handle = P046LivePrincipalHandle::new(principal_table.clone());
+    build_schema_opts(
+        pool, cmd_handler, events, principal_table, reporter,
+        None, Some(embedded_shadow_boundary_policy()), p046, live_handle, Default::default(),
     )
 }
 
@@ -495,6 +319,112 @@ fn session_event_type_metric_label(event_type: &domain::session::SessionEventTyp
 //   session_graphql_query_duration_seconds   → db::metrics::record_p046_query_duration
 //   session_status_subscription_emit_lag_seconds → db::metrics::record_p046_emit_lag
 //   session_graphql_observability_query_success_rate → incremented inside record_p046_query_duration
+
+fn p046_validate_first(first: i32, max: i64) -> Result<i64> {
+    let limit = first as i64;
+    if limit > max { return Err(Error::new("first exceeds maximum allowed value")); }
+    if limit < 1 { return Err(Error::new("first must be at least 1")); }
+    Ok(limit)
+}
+
+fn p046_record_ok(label: &str, start: std::time::Instant) {
+    db::metrics::increment_counter_with_label("session_graphql_query_total", &format!("{label}:ok"));
+    db::metrics::record_p046_query_duration(label, start.elapsed().as_millis() as u64);
+}
+
+fn p046_record_unavailable(label: &str, start: std::time::Instant) {
+    db::metrics::increment_counter_with_label("session_graphql_query_total", &format!("{label}:db_unavailable"));
+    db::metrics::record_p046_query_duration(label, start.elapsed().as_millis() as u64);
+}
+
+fn parse_id<T: std::str::FromStr<Err = uuid::Error>>(id: &ID) -> Result<T> {
+    id.as_str().parse().map_err(|e: uuid::Error| Error::new(e.to_string()))
+}
+
+fn require_principal<'a>(ctx: &'a Context<'_>) -> Result<&'a auth::Principal> {
+    ctx.data::<auth::Principal>().map_err(|_| Error::new("unauthorized"))
+}
+
+async fn work_item_queue_counts(pool: &PgPool, column: &str, id_str: &str) -> Result<(i64, i64, i64, i64, i64, i64)> {
+    let query = match column {
+        "run_id" => "SELECT status, COUNT(*) AS cnt FROM work_items WHERE run_id = $1 GROUP BY status",
+        "stage_id" => "SELECT status, COUNT(*) AS cnt FROM work_items WHERE stage_id = $1 GROUP BY status",
+        _ => return Err(Error::new(format!("unsupported work_items queue column: {column}"))),
+    };
+    let rows = sqlx::query(query).bind(id_str).fetch_all(pool).await.map_err(|e| Error::new(e.to_string()))?;
+    let (mut pending, mut running, mut completed, mut failed, mut cancelled) = (0i64, 0i64, 0i64, 0i64, 0i64);
+    for row in &rows {
+        let status: String = row.get("status");
+        let cnt: i64 = row.get("cnt");
+        match status.as_str() {
+            "pending" => pending = cnt, "running" => running = cnt,
+            "completed" => completed = cnt, "failed" => failed = cnt,
+            "cancelled" => cancelled = cnt, _ => {}
+        }
+    }
+    Ok((pending, running, completed, failed, cancelled, pending + running + completed + failed + cancelled))
+}
+
+async fn record_attach_receipt_audit(
+    pool: &PgPool, principal_id: &str, principal_class: &str,
+    continuation_id: &str, run_id: &str, outcome: &str, denial_reason: Option<&str>,
+) {
+    let _ = db::repos::p086_resurrection_raw_receipts::record_access_audit(
+        pool,
+        &db::repos::p086_resurrection_raw_receipts::ReceiptAccessAuditRow {
+            id: uuid::Uuid::new_v4().to_string(),
+            principal_id: principal_id.to_string(),
+            principal_class: principal_class.to_string(),
+            continuation_id: continuation_id.to_string(),
+            run_id: run_id.to_string(),
+            requested_at: chrono::Utc::now().to_rfc3339(),
+            source_channel: "graphql".to_string(),
+            outcome: outcome.to_string(),
+            denial_reason: denial_reason.map(str::to_string),
+        },
+    ).await;
+}
+
+fn p080_diagnostics_item(row: &db::repos::p080::ReadbackHeartbeatRow) -> crate::types::p080::GqlP080DiagnosticsItem {
+    crate::types::p080::GqlP080DiagnosticsItem {
+        readback: p080_readback_from_db_row(row),
+        last_repair_event_id: row.last_repair_event_id.as_deref().map(ID::from),
+        last_event_at: chrono::DateTime::parse_from_rfc3339(&row.projection_updated_at)
+            .map(|t| t.with_timezone(&chrono::Utc)).ok(),
+        recurrence_epoch: row.recurrence_epoch as i32,
+    }
+}
+
+fn p080_removed_readback(
+    run_id: &str, stage_id: &str, work_item_id: &str, stale_class: &str,
+    projection_updated_at: chrono::DateTime<chrono::Utc>,
+) -> crate::types::p080::GqlP080Readback {
+    use crate::types::p080::*;
+    GqlP080Readback {
+        schema_version: "p080_readback_v1".to_string(),
+        run_id: ID(db::repos::p080::sanitize_identifier_for_output(run_id)),
+        stage_id: ID(db::repos::p080::sanitize_identifier_for_output(stage_id)),
+        work_item_id: ID(db::repos::p080::sanitize_identifier_for_output(work_item_id)),
+        stale_class: GqlP080StaleClass::from(db::repos::p080::sanitize_stale_class_for_output(stale_class)),
+        running_truth: GqlP080RunningTruth::Unknown, repair_action: GqlP080RepairAction::None,
+        hold_reason: GqlP080HoldReason::None, hold_age_seconds: None, next_retry_or_backoff_time: None,
+        projection_updated_at, projection_integrity: GqlP080ProjectionIntegrity::Stale,
+        executor_reregistration_state: GqlP080ExecutorReregistrationState::Missing,
+        rollout_disablement: GqlP080RolloutDisablement::None,
+        side_effect_status: GqlP080SideEffectStatus::NotApplicable,
+        operator_message: String::new(), evidence_marker_hash: None, repair_idempotency_key: None,
+    }
+}
+
+fn resolve_live_credential(ctx: &Context<'_>, principal_id: &str) -> Result<P046LiveCredential> {
+    ctx.data_opt::<P046LiveCredential>().cloned().or_else(|| {
+        ctx.data::<auth::PrincipalTable>().ok().and_then(|table| {
+            auth::principal_token_fingerprint_by_id(table, principal_id).map(|token_fingerprint| {
+                P046LiveCredential { principal_id: principal_id.to_string(), token_fingerprint }
+            })
+        })
+    }).ok_or_else(|| Error::new("unauthorized"))
+}
 
 fn p046_database_error(error: anyhow::Error) -> Error {
     warn!("p046 db error: {error:#}");
@@ -643,58 +573,21 @@ async fn write_graphql_deny_audit_impl(
 }
 
 async fn write_graphql_legacy_deny_audit(
-    ctx: &Context<'_>,
-    principal: &auth::Principal,
-    transport: &str,
-    action_attempted: &str,
-    reason_code: &str,
-    row_id: Option<&str>,
-    caller_class_str: &str,
-    policy: &auth::boundary::BoundaryPolicy,
+    ctx: &Context<'_>, principal: &auth::Principal, transport: &str, action_attempted: &str,
+    reason_code: &str, row_id: Option<&str>, caller_class_str: &str, policy: &auth::boundary::BoundaryPolicy,
 ) {
     if let Ok(pool) = ctx.data::<PgPool>() {
-        let _ = write_graphql_deny_audit_impl(
-            pool,
-            ctx,
-            principal,
-            transport,
-            action_attempted,
-            reason_code,
-            row_id,
-            caller_class_str,
-            policy,
-            true,
-        )
-        .await;
+        let _ = write_graphql_deny_audit_impl(pool, ctx, principal, transport, action_attempted, reason_code, row_id, caller_class_str, policy, true).await;
     }
 }
 
-/// P081: Write a durable deny audit row to audit_log.
-/// Fail-closed: if the audit write fails, the caller receives E_AUDIT_UNAVAILABLE.
+/// P081: Write a durable deny audit row to audit_log (fail-closed with E_AUDIT_UNAVAILABLE).
 async fn write_graphql_deny_audit(
-    pool: &PgPool,
-    ctx: &Context<'_>,
-    principal: &auth::Principal,
-    transport: &str,
-    action_attempted: &str,
-    reason_code: &str,
-    row_id: Option<&str>,
-    caller_class_str: &str,
+    pool: &PgPool, ctx: &Context<'_>, principal: &auth::Principal, transport: &str,
+    action_attempted: &str, reason_code: &str, row_id: Option<&str>, caller_class_str: &str,
     policy: &auth::boundary::BoundaryPolicy,
 ) -> async_graphql::Result<()> {
-    write_graphql_deny_audit_impl(
-        pool,
-        ctx,
-        principal,
-        transport,
-        action_attempted,
-        reason_code,
-        row_id,
-        caller_class_str,
-        policy,
-        false,
-    )
-    .await
+    write_graphql_deny_audit_impl(pool, ctx, principal, transport, action_attempted, reason_code, row_id, caller_class_str, policy, false).await
 }
 
 async fn boundary_runtime_readback_json(
@@ -2177,85 +2070,17 @@ impl QueryRoot {
     /// Work-queue counts for all items associated with a run.
     async fn run_queue_summary(&self, ctx: &Context<'_>, run_id: ID) -> Result<GqlRunQueueSummary> {
         require_operator_read(ctx).await?;
-        let pool = ctx.data::<PgPool>()?;
-        let run_id_str = run_id.as_str();
-        let rows = sqlx::query(
-            r#"SELECT status, COUNT(*) AS cnt FROM work_items WHERE run_id = $1 GROUP BY status"#,
-        )
-        .bind(run_id_str)
-        .fetch_all(pool)
-        .await
-        .map_err(|e| Error::new(e.to_string()))?;
-        let mut pending = 0i64;
-        let mut running = 0i64;
-        let mut completed = 0i64;
-        let mut failed = 0i64;
-        let mut cancelled = 0i64;
-        for row in &rows {
-            let status: String = row.get("status");
-            let cnt: i64 = row.get("cnt");
-            match status.as_str() {
-                "pending" => pending = cnt,
-                "running" => running = cnt,
-                "completed" => completed = cnt,
-                "failed" => failed = cnt,
-                "cancelled" => cancelled = cnt,
-                _ => {}
-            }
-        }
-        Ok(GqlRunQueueSummary {
-            run_id: run_id.clone(),
-            pending,
-            running,
-            completed,
-            failed,
-            cancelled,
-            total: pending + running + completed + failed + cancelled,
-        })
+        let (pending, running, completed, failed, cancelled, total) =
+            work_item_queue_counts(ctx.data::<PgPool>()?, "run_id", run_id.as_str()).await?;
+        Ok(GqlRunQueueSummary { run_id, pending, running, completed, failed, cancelled, total })
     }
 
     /// Work-queue counts for all items associated with a stage execution.
-    async fn stage_queue_summary(
-        &self,
-        ctx: &Context<'_>,
-        stage_execution_id: ID,
-    ) -> Result<GqlStageQueueSummary> {
+    async fn stage_queue_summary(&self, ctx: &Context<'_>, stage_execution_id: ID) -> Result<GqlStageQueueSummary> {
         require_operator_read(ctx).await?;
-        let pool = ctx.data::<PgPool>()?;
-        let stage_id_str = stage_execution_id.as_str();
-        let rows = sqlx::query(
-            r#"SELECT status, COUNT(*) AS cnt FROM work_items WHERE stage_id = $1 GROUP BY status"#,
-        )
-        .bind(stage_id_str)
-        .fetch_all(pool)
-        .await
-        .map_err(|e| Error::new(e.to_string()))?;
-        let mut pending = 0i64;
-        let mut running = 0i64;
-        let mut completed = 0i64;
-        let mut failed = 0i64;
-        let mut cancelled = 0i64;
-        for row in &rows {
-            let status: String = row.get("status");
-            let cnt: i64 = row.get("cnt");
-            match status.as_str() {
-                "pending" => pending = cnt,
-                "running" => running = cnt,
-                "completed" => completed = cnt,
-                "failed" => failed = cnt,
-                "cancelled" => cancelled = cnt,
-                _ => {}
-            }
-        }
-        Ok(GqlStageQueueSummary {
-            stage_execution_id: stage_execution_id.clone(),
-            pending,
-            running,
-            completed,
-            failed,
-            cancelled,
-            total: pending + running + completed + failed + cancelled,
-        })
+        let (pending, running, completed, failed, cancelled, total) =
+            work_item_queue_counts(ctx.data::<PgPool>()?, "stage_id", stage_execution_id.as_str()).await?;
+        Ok(GqlStageQueueSummary { stage_execution_id, pending, running, completed, failed, cancelled, total })
     }
 
     async fn stage(&self, ctx: &Context<'_>, id: ID) -> Result<Option<GqlStageExecution>> {
@@ -2564,160 +2389,68 @@ impl QueryRoot {
     ) -> Result<GqlSessionLineageConnection> {
         require_session_observability(ctx).await?; // boundary-no-op: shared resolver guard
         let pool = ctx.data::<PgPool>()?.clone();
-        let resolver_deadline = p046_resolver_deadline();
-        let resolver_start = std::time::Instant::now();
-        let limit = first as i64;
-        if limit > SESSION_LINEAGES_MAX_FIRST {
-            return Err(Error::new("first exceeds maximum allowed value"));
-        }
-        if limit < 1 {
-            return Err(Error::new("first must be at least 1"));
-        }
+        let (deadline, start) = (p046_resolver_deadline(), std::time::Instant::now());
+        let limit = p046_validate_first(first, SESSION_LINEAGES_MAX_FIRST)?;
         let run_id_str = run_id.as_str().to_string();
         if let Some(ref c) = after {
-            match db::repos::sessions::decode_session_lineage_cursor(c) {
-                Some((cursor_run_id, _, _, _, _)) if cursor_run_id == run_id_str => {}
-                Some(_) => return Err(Error::new("invalid cursor")), // wrong run
-                None => return Err(Error::new("invalid cursor")),
+            if !matches!(db::repos::sessions::decode_session_lineage_cursor(c), Some((cid, _, _, _, _)) if cid == run_id_str) {
+                return Err(Error::new("invalid cursor"));
             }
         }
-        let after_clone = after.clone();
         // P046 resource-scoped authorization: bind operator read to the owning run.
-        match p046_check_run_accessible(ctx, &pool, &run_id_str, resolver_deadline).await? {
-            Some(()) => {}
-            None => return Err(Error::new("not found")),
+        if p046_check_run_accessible(ctx, &pool, &run_id_str, deadline).await?.is_none() {
+            return Err(Error::new("not found"));
         }
-        let page = p046_retry_db("sessionLineages", resolver_deadline, || {
-            let pool = pool.clone();
-            let run_id_str = run_id_str.clone();
-            let after = after_clone.clone();
-            async move {
-                session_repo::list_lineages_for_run_paginated(
-                    &pool,
-                    &run_id_str,
-                    limit,
-                    after.as_deref(),
-                )
-                .await
-            }
-        })
-        .await
-        .map_err(p046_database_error)?;
-        // Load per-lineage stats (generation_count, latest_event_at, active_generation_status)
-        // scoped to the returned page's lineage IDs only — this bounds the DB work to the
-        // current page rather than scanning all lineages in the run.
+        let page = p046_retry_db("sessionLineages", deadline, || {
+            let (pool, rid, after) = (pool.clone(), run_id_str.clone(), after.clone());
+            async move { session_repo::list_lineages_for_run_paginated(&pool, &rid, limit, after.as_deref()).await }
+        }).await.map_err(p046_database_error)?;
+        // Load per-lineage stats scoped to the returned page's lineage IDs only.
         let page_lineage_ids: Vec<String> = page.items.iter().map(|l| l.id.clone()).collect();
-        let stats = match p046_retry_db("sessionLineages", resolver_deadline, || {
-            let pool = pool.clone();
-            let ids = page_lineage_ids.clone();
+        let stats = p046_retry_db("sessionLineages", deadline, || {
+            let (pool, ids) = (pool.clone(), page_lineage_ids.clone());
             async move { session_repo::aggregate_lineage_stats_for_page(&pool, &ids).await }
-        })
-        .await
-        {
-            Ok(s) => Some(s),
-            Err(e) => {
-                warn!("p046 sessionLineages stats error: {e:#}");
-                return Err(Error::new("db_unavailable"));
-            }
-        };
-        db::metrics::increment_counter_with_label(
-            "session_graphql_query_total",
-            "sessionLineages:ok",
-        );
-        db::metrics::record_p046_query_duration(
-            "sessionLineages",
-            resolver_start.elapsed().as_millis() as u64,
-        );
-        Ok(GqlSessionLineageConnection::from_page_with_stats(
-            page,
-            stats.as_ref(),
-        ))
+        }).await.map_err(|e| { warn!("p046 sessionLineages stats error: {e:#}"); Error::new("db_unavailable") })?;
+        p046_record_ok("sessionLineages", start);
+        Ok(GqlSessionLineageConnection::from_page_with_stats(page, Some(&stats)))
     }
 
     #[graphql(visible = "crate::types::session::p046_visible")]
-    async fn session_lineage(
-        &self,
-        ctx: &Context<'_>,
-        id: ID,
-    ) -> Result<Option<GqlSessionLineage>> {
+    async fn session_lineage(&self, ctx: &Context<'_>, id: ID) -> Result<Option<GqlSessionLineage>> {
         require_session_observability(ctx).await?;
         let pool = ctx.data::<PgPool>()?.clone();
-        let resolver_deadline = p046_resolver_deadline();
-        let resolver_start = std::time::Instant::now();
+        let (deadline, start) = (p046_resolver_deadline(), std::time::Instant::now());
         let id_str = id.as_str().to_string();
         // Resolve owning run first; not-found-or-not-visible behavior
-        let owner = p046_retry_db("sessionLineage", resolver_deadline, || {
-            let pool = pool.clone();
-            let id_str = id_str.clone();
+        let Some(owner_run_id_str) = p046_retry_db("sessionLineage", deadline, || {
+            let (pool, id_str) = (pool.clone(), id_str.clone());
             async move { session_repo::find_lineage_owner_run(&pool, &id_str).await }
-        })
-        .await
-        .map_err(p046_database_error)?;
-        let owner_run_id_str = match owner {
-            None => return Ok(None),
-            Some(r) => r,
-        };
+        }).await.map_err(p046_database_error)? else { return Ok(None); };
         // P046 resource-scoped authorization: bind operator read to the owning run.
-        match p046_check_run_accessible(ctx, &pool, &owner_run_id_str, resolver_deadline).await? {
-            Some(()) => {}
-            None => return Ok(None),
+        if p046_check_run_accessible(ctx, &pool, &owner_run_id_str, deadline).await?.is_none() {
+            return Ok(None);
         }
-        let lineage = match p046_retry_db("sessionLineage", resolver_deadline, || {
-            let pool = pool.clone();
-            let id_str = id_str.clone();
+        let Some(lineage) = p046_retry_db("sessionLineage", deadline, || {
+            let (pool, id_str) = (pool.clone(), id_str.clone());
             async move { session_repo::find_lineage_by_id(&pool, &id_str).await }
-        })
-        .await
-        .map_err(p046_database_error)?
-        {
-            None => return Ok(None),
-            Some(l) => l,
-        };
+        }).await.map_err(p046_database_error)? else { return Ok(None); };
         // Load stats and activeGeneration for the resolved single lineage.
-        let stats = match p046_retry_db("sessionLineage", resolver_deadline, || {
-            let pool = pool.clone();
-            let id_str = id_str.clone();
+        let stats = p046_retry_db("sessionLineage", deadline, || {
+            let (pool, id_str) = (pool.clone(), id_str.clone());
             async move { session_repo::aggregate_lineage_stats_for_lineage(&pool, &id_str).await }
-        })
-        .await
-        {
-            Ok(s) => s,
-            Err(e) => {
-                warn!("p046 sessionLineage stats error: {e:#}");
-                return Err(Error::new("db_unavailable"));
-            }
-        };
+        }).await.map_err(|e| { warn!("p046 sessionLineage stats error: {e:#}"); Error::new("db_unavailable") })?;
         let active_gen = if lineage.active_generation_id.is_some() {
-            let run_id_for_ref = lineage.run_id.clone();
-            let lid = lineage.id.clone();
-            match p046_retry_db("sessionLineage", resolver_deadline, || {
-                let pool = pool.clone();
-                let lid = lid.clone();
+            let (run_id_for_ref, lid) = (lineage.run_id.clone(), lineage.id.clone());
+            p046_retry_db("sessionLineage", deadline, || {
+                let (pool, lid) = (pool.clone(), lid.clone());
                 async move { session_repo::find_active_generation(&pool, &lid).await }
-            })
-            .await
-            {
-                Ok(gen) => gen.map(|g| {
-                    crate::types::session::GqlSessionGeneration::from_domain(g, &run_id_for_ref)
-                }),
-                Err(e) => {
-                    warn!("p046 sessionLineage activeGeneration error: {e:#}");
-                    return Err(Error::new("db_unavailable"));
-                }
-            }
-        } else {
-            None
-        };
+            }).await
+            .map(|gen| gen.map(|g| crate::types::session::GqlSessionGeneration::from_domain(g, &run_id_for_ref)))
+            .map_err(|e| { warn!("p046 sessionLineage activeGeneration error: {e:#}"); Error::new("db_unavailable") })?
+        } else { None };
         let mut gql = GqlSessionLineage::from_lineage_with_stats(lineage, stats.as_ref());
         gql.active_generation = active_gen;
-        db::metrics::increment_counter_with_label(
-            "session_graphql_query_total",
-            "sessionLineage:ok",
-        );
-        db::metrics::record_p046_query_duration(
-            "sessionLineage",
-            resolver_start.elapsed().as_millis() as u64,
-        );
+        p046_record_ok("sessionLineage", start);
         Ok(Some(gql))
     }
 
@@ -2730,87 +2463,30 @@ impl QueryRoot {
         after: Option<String>,
     ) -> Result<GqlSessionGenerationConnection> {
         require_session_observability(ctx).await?;
-        let pool = ctx.data::<PgPool>()?;
-        let resolver_deadline = p046_resolver_deadline();
-        let resolver_start = std::time::Instant::now();
-        let limit = first as i64;
-        if limit > SESSION_GENERATIONS_MAX_FIRST {
-            return Err(Error::new("first exceeds maximum allowed value"));
-        }
-        if limit < 1 {
-            return Err(Error::new("first must be at least 1"));
-        }
+        let pool = ctx.data::<PgPool>()?.clone();
+        let (deadline, start) = (p046_resolver_deadline(), std::time::Instant::now());
+        let limit = p046_validate_first(first, SESSION_GENERATIONS_MAX_FIRST)?;
         let lineage_id_str = lineage_id.as_str().to_string();
         if let Some(ref c) = after {
-            match db::repos::sessions::decode_session_generation_cursor(c) {
-                Some((cursor_lid, _, _, _)) if cursor_lid == lineage_id_str => {}
-                Some(_) => return Err(Error::new("invalid cursor")), // mismatched filter
-                None => return Err(Error::new("invalid cursor")),
+            if !matches!(db::repos::sessions::decode_session_generation_cursor(c), Some((cid, _, _, _)) if cid == lineage_id_str) {
+                return Err(Error::new("invalid cursor"));
             }
         }
-        let pool = pool.clone();
-        let after_clone = after.clone();
+        let empty = || Ok(GqlSessionGenerationConnection::from_page(
+            db::repos::sessions::SessionGenerationPage { items: vec![], has_next_page: false, start_cursor: None, end_cursor: None },
+            "",
+        ));
         // Resolve owning run for resource-scoped authorization (not-found-or-not-visible).
-        let run_id = match p046_retry_db("sessionGenerations", resolver_deadline, || {
-            let pool = pool.clone();
-            let lineage_id_str = lineage_id_str.clone();
-            async move { session_repo::find_lineage_owner_run(&pool, &lineage_id_str).await }
-        })
-        .await
-        .map_err(p046_database_error)?
-        {
-            Some(r) => r,
-            None => {
-                return Ok(GqlSessionGenerationConnection::from_page(
-                    db::repos::sessions::SessionGenerationPage {
-                        items: vec![],
-                        has_next_page: false,
-                        start_cursor: None,
-                        end_cursor: None,
-                    },
-                    "",
-                ));
-            }
-        };
-        // P046 resource-scoped authorization: bind operator read to the owning run.
-        match p046_check_run_accessible(ctx, &pool, &run_id, resolver_deadline).await? {
-            Some(()) => {}
-            None => {
-                return Ok(GqlSessionGenerationConnection::from_page(
-                    db::repos::sessions::SessionGenerationPage {
-                        items: vec![],
-                        has_next_page: false,
-                        start_cursor: None,
-                        end_cursor: None,
-                    },
-                    "",
-                ));
-            }
-        }
-        let page = p046_retry_db("sessionGenerations", resolver_deadline, || {
-            let pool = pool.clone();
-            let lineage_id_str = lineage_id_str.clone();
-            let after = after_clone.clone();
-            async move {
-                session_repo::list_generations_for_lineage_paginated(
-                    &pool,
-                    &lineage_id_str,
-                    limit,
-                    after.as_deref(),
-                )
-                .await
-            }
-        })
-        .await
-        .map_err(p046_database_error)?;
-        db::metrics::increment_counter_with_label(
-            "session_graphql_query_total",
-            "sessionGenerations:ok",
-        );
-        db::metrics::record_p046_query_duration(
-            "sessionGenerations",
-            resolver_start.elapsed().as_millis() as u64,
-        );
+        let Some(run_id) = p046_retry_db("sessionGenerations", deadline, || {
+            let (pool, lid) = (pool.clone(), lineage_id_str.clone());
+            async move { session_repo::find_lineage_owner_run(&pool, &lid).await }
+        }).await.map_err(p046_database_error)? else { return empty(); };
+        if p046_check_run_accessible(ctx, &pool, &run_id, deadline).await?.is_none() { return empty(); }
+        let page = p046_retry_db("sessionGenerations", deadline, || {
+            let (pool, lid, after) = (pool.clone(), lineage_id_str.clone(), after.clone());
+            async move { session_repo::list_generations_for_lineage_paginated(&pool, &lid, limit, after.as_deref()).await }
+        }).await.map_err(p046_database_error)?;
+        p046_record_ok("sessionGenerations", start);
         Ok(GqlSessionGenerationConnection::from_page(page, &run_id))
     }
 
@@ -2824,234 +2500,105 @@ impl QueryRoot {
         after: Option<String>,
     ) -> Result<GqlSessionEventConnection> {
         require_session_observability(ctx).await?;
-        let pool = ctx.data::<PgPool>()?;
-        let resolver_deadline = p046_resolver_deadline();
-        let resolver_start = std::time::Instant::now();
-        let limit = first as i64;
-        if limit > SESSION_EVENTS_MAX_FIRST {
-            return Err(Error::new("first exceeds maximum allowed value"));
-        }
-        if limit < 1 {
-            return Err(Error::new("first must be at least 1"));
-        }
+        let pool = ctx.data::<PgPool>()?.clone();
+        let (deadline, start) = (p046_resolver_deadline(), std::time::Instant::now());
+        let limit = p046_validate_first(first, SESSION_EVENTS_MAX_FIRST)?;
         let lineage_id_str = lineage_id.as_str().to_string();
         let gen_filter = generation_id.as_deref().map(|id| id.as_str().to_string());
         if let Some(ref c) = after {
             let expected_gen = gen_filter.as_deref().unwrap_or("");
-            match db::repos::sessions::decode_session_cursor(c) {
-                Some((cursor_lid, cursor_gen, _, _))
-                    if cursor_lid == lineage_id_str && cursor_gen == expected_gen => {}
-                Some(_) => return Err(Error::new("invalid cursor")), // mismatched lineage or gen filter
-                None => return Err(Error::new("invalid cursor")),
+            if !matches!(db::repos::sessions::decode_session_cursor(c), Some((clid, cgen, _, _)) if clid == lineage_id_str && cgen == expected_gen) {
+                return Err(Error::new("invalid cursor"));
             }
         }
-        let pool = pool.clone();
-        let after_clone = after.clone();
-        // Resolve owning run for resource-scoped authorization (not-found-or-not-visible).
-        let owner_run_id = p046_retry_db("sessionEvents", resolver_deadline, || {
-            let pool = pool.clone();
-            let lineage_id_str = lineage_id_str.clone();
-            async move { session_repo::find_lineage_owner_run(&pool, &lineage_id_str).await }
-        })
-        .await
-        .map_err(p046_database_error)?;
-        let empty_page = || db::repos::sessions::SessionEventPage {
-            items: vec![],
-            has_next_page: false,
-            start_cursor: None,
-            end_cursor: None,
+        let empty = || Ok(GqlSessionEventConnection::from_page(db::repos::sessions::SessionEventPage {
+            items: vec![], has_next_page: false, start_cursor: None, end_cursor: None,
             gen_id_filter: gen_filter.as_deref().unwrap_or("").to_string(),
-        };
-        match owner_run_id {
-            None => {
-                return Ok(GqlSessionEventConnection::from_page(empty_page()));
-            }
-            Some(rid) => {
-                // P046 resource-scoped authorization: bind operator read to the owning run.
-                match p046_check_run_accessible(ctx, &pool, &rid, resolver_deadline).await? {
-                    Some(()) => {}
-                    None => {
-                        return Ok(GqlSessionEventConnection::from_page(empty_page()));
-                    }
-                }
-            }
-        }
+        }));
+        // Resolve owning run for resource-scoped authorization (not-found-or-not-visible).
+        let Some(rid) = p046_retry_db("sessionEvents", deadline, || {
+            let (pool, lid) = (pool.clone(), lineage_id_str.clone());
+            async move { session_repo::find_lineage_owner_run(&pool, &lid).await }
+        }).await.map_err(p046_database_error)? else { return empty(); };
+        if p046_check_run_accessible(ctx, &pool, &rid, deadline).await?.is_none() { return empty(); }
         // Validate generationId belongs to the authorized lineage before reading events.
-        // Proposal requirement: "verify generationId belongs to that lineage before returning
-        // events. A generationId from another lineage returns not-found-or-not-visible."
         if let Some(ref gen_id) = gen_filter {
-            let pool_for_check = pool.clone();
-            let gen_id_for_check = gen_id.clone();
-            let lineage_id_for_check = lineage_id_str.clone();
-            let gen_belongs = p046_retry_db("sessionEvents", resolver_deadline, move || {
-                let pool = pool_for_check.clone();
-                let gen_id = gen_id_for_check.clone();
-                let lineage_id = lineage_id_for_check.clone();
+            let (p, gid, lid) = (pool.clone(), gen_id.clone(), lineage_id_str.clone());
+            let gen_belongs = p046_retry_db("sessionEvents", deadline, move || {
+                let (pool, gen_id, lineage_id) = (p.clone(), gid.clone(), lid.clone());
                 async move {
-                    let result =
-                        session_repo::find_generation_with_lineage_owner(&pool, &gen_id).await?;
+                    let result = session_repo::find_generation_with_lineage_owner(&pool, &gen_id).await?;
                     Ok(matches!(result, Some((ref g, _)) if g.lineage_id == lineage_id))
                 }
-            })
-            .await
-            .map_err(p046_database_error)?;
-
-            if !gen_belongs {
-                return Ok(GqlSessionEventConnection::from_page(empty_page()));
-            }
+            }).await.map_err(p046_database_error)?;
+            if !gen_belongs { return empty(); }
         }
-
-        let page = p046_retry_db("sessionEvents", resolver_deadline, || {
-            let pool = pool.clone();
-            let lineage_id_str = lineage_id_str.clone();
-            let gen_filter = gen_filter.clone();
-            let after = after_clone.clone();
-            async move {
-                session_repo::list_events_paginated(
-                    &pool,
-                    &lineage_id_str,
-                    gen_filter.as_deref(),
-                    limit,
-                    after.as_deref(),
-                )
-                .await
-            }
-        })
-        .await
-        .map_err(p046_database_error)?;
-        db::metrics::increment_counter_with_label(
-            "session_graphql_query_total",
-            "sessionEvents:ok",
-        );
-        db::metrics::record_p046_query_duration(
-            "sessionEvents",
-            resolver_start.elapsed().as_millis() as u64,
-        );
+        let page = p046_retry_db("sessionEvents", deadline, || {
+            let (pool, lid, gf, after) = (pool.clone(), lineage_id_str.clone(), gen_filter.clone(), after.clone());
+            async move { session_repo::list_events_paginated(&pool, &lid, gf.as_deref(), limit, after.as_deref()).await }
+        }).await.map_err(p046_database_error)?;
+        p046_record_ok("sessionEvents", start);
         Ok(GqlSessionEventConnection::from_page(page))
     }
 
     #[graphql(visible = "crate::types::session::p046_visible")]
-    async fn session_kpi_summary(
-        &self,
-        ctx: &Context<'_>,
-        run_id: ID,
-    ) -> Result<GqlSessionKpiSummary> {
+    async fn session_kpi_summary(&self, ctx: &Context<'_>, run_id: ID) -> Result<GqlSessionKpiSummary> {
         require_session_observability(ctx).await?;
         let pool = ctx.data::<PgPool>()?.clone();
-        let resolver_deadline = p046_resolver_deadline();
-        let resolver_start = std::time::Instant::now();
+        let (deadline, start) = (p046_resolver_deadline(), std::time::Instant::now());
         let run_id_str = run_id.as_str().to_string();
-        // P046 resource-scoped authorization: bind operator read to the owning run.
-        match p046_check_run_accessible(ctx, &pool, &run_id_str, resolver_deadline).await? {
-            Some(()) => {}
-            None => return Err(Error::new("not found")),
+        if p046_check_run_accessible(ctx, &pool, &run_id_str, deadline).await?.is_none() {
+            return Err(Error::new("not found"));
         }
-        let kpi = p046_retry_db("sessionKpiSummary", resolver_deadline, || {
-            let pool = pool.clone();
-            let run_id_str = run_id_str.clone();
-            async move { session_repo::aggregate_kpis_for_run(&pool, &run_id_str).await }
-        })
-        .await
-        .map_err(p046_database_error)?;
-        db::metrics::increment_counter_with_label(
-            "session_graphql_query_total",
-            "sessionKpiSummary:ok",
-        );
-        db::metrics::record_p046_query_duration(
-            "sessionKpiSummary",
-            resolver_start.elapsed().as_millis() as u64,
-        );
+        let kpi = p046_retry_db("sessionKpiSummary", deadline, || {
+            let (pool, rid) = (pool.clone(), run_id_str.clone());
+            async move { session_repo::aggregate_kpis_for_run(&pool, &rid).await }
+        }).await.map_err(p046_database_error)?;
+        p046_record_ok("sessionKpiSummary", start);
         Ok(GqlSessionKpiSummary {
-            run_id: run_id_str,
-            lineage_count: kpi.lineage_count,
-            generation_count: kpi.generation_count,
-            active_generation_count: kpi.active_generation_count,
-            closed_generation_count: kpi.closed_generation_count,
-            reset_generation_count: kpi.reset_generation_count,
-            invalidated_generation_count: kpi.invalidated_generation_count,
-            reuse_event_count: kpi.reuse_event_count,
-            operator_reset_event_count: kpi.operator_reset_event_count,
-            total_turn_count: kpi.total_turn_count,
-            total_prompt_tokens: kpi.total_prompt_tokens,
-            total_cost_cents: kpi.total_cost_cents,
-            latest_activity_at: kpi.latest_activity_at.map(|t| t.to_rfc3339()),
+            run_id: run_id_str, lineage_count: kpi.lineage_count, generation_count: kpi.generation_count,
+            active_generation_count: kpi.active_generation_count, closed_generation_count: kpi.closed_generation_count,
+            reset_generation_count: kpi.reset_generation_count, invalidated_generation_count: kpi.invalidated_generation_count,
+            reuse_event_count: kpi.reuse_event_count, operator_reset_event_count: kpi.operator_reset_event_count,
+            total_turn_count: kpi.total_turn_count, total_prompt_tokens: kpi.total_prompt_tokens,
+            total_cost_cents: kpi.total_cost_cents, latest_activity_at: kpi.latest_activity_at.map(|t| t.to_rfc3339()),
             stale_active_generation_count: kpi.stale_active_generation_count,
         })
     }
 
     #[graphql(visible = "crate::types::session::p046_visible")]
-    async fn session_health(
-        &self,
-        ctx: &Context<'_>,
-        run_id: ID,
-    ) -> Result<GqlSessionHealthReport> {
+    async fn session_health(&self, ctx: &Context<'_>, run_id: ID) -> Result<GqlSessionHealthReport> {
         require_session_observability(ctx).await?;
         let pool = ctx.data::<PgPool>()?.clone();
-        let resolver_deadline = p046_resolver_deadline();
-        let resolver_start = std::time::Instant::now();
+        let (deadline, start) = (p046_resolver_deadline(), std::time::Instant::now());
         let run_id_str = run_id.as_str().to_string();
-        // P046 resource-scoped authorization: bind operator read to the owning run.
-        // For sessionHealth, transient db failure during access check returns UNKNOWN/transient_db_unavailable
-        // rather than propagating a resolver error (same contract as aggregate read exhaustion).
-        match p046_check_run_accessible(ctx, &pool, &run_id_str, resolver_deadline).await {
+        // Transient db failure during access check returns UNKNOWN/transient_db_unavailable.
+        match p046_check_run_accessible(ctx, &pool, &run_id_str, deadline).await {
             Ok(Some(())) => {}
             Ok(None) => return Err(Error::new("not found")),
             Err(e) if e.message == "db_unavailable" => {
-                db::metrics::increment_counter_with_label(
-                    "session_graphql_query_total",
-                    "sessionHealth:db_unavailable",
-                );
-                db::metrics::record_p046_query_duration(
-                    "sessionHealth",
-                    resolver_start.elapsed().as_millis() as u64,
-                );
+                p046_record_unavailable("sessionHealth", start);
                 return Ok(transient_db_unavailable_health(&run_id_str));
             }
             Err(e) => return Err(e),
         }
-        // P046: use pinned retry policy.
-        // Transient sqlite exhaustion returns UNKNOWN/transient_db_unavailable health (not an error).
-        // Non-transient errors (data-shape corruption, schema mismatch) propagate as resolver errors.
-        match p046_retry_db("sessionHealth", resolver_deadline, || {
-            let pool = pool.clone();
-            let run_id_str = run_id_str.clone();
-            async move { session_repo::load_health_data_for_run(&pool, &run_id_str).await }
-        })
-        .await
-        {
+        // Transient sqlite exhaustion returns UNKNOWN/transient_db_unavailable; non-transient errors propagate.
+        match p046_retry_db("sessionHealth", deadline, || {
+            let (pool, rid) = (pool.clone(), run_id_str.clone());
+            async move { session_repo::load_health_data_for_run(&pool, &rid).await }
+        }).await {
             Ok(data) => {
-                let run_is_terminal = data.run_is_terminal;
-                let report = crate::types::session::compute_session_health(
-                    &data,
-                    &run_id_str,
-                    run_is_terminal,
-                );
-                db::metrics::increment_counter_with_label(
-                    "session_graphql_query_total",
-                    "sessionHealth:ok",
-                );
-                db::metrics::record_p046_query_duration(
-                    "sessionHealth",
-                    resolver_start.elapsed().as_millis() as u64,
-                );
+                let report = crate::types::session::compute_session_health(&data, &run_id_str, data.run_is_terminal);
+                p046_record_ok("sessionHealth", start);
                 Ok(report)
             }
+            Err(e) if e.to_string().starts_with("transient_db_unavailable") => {
+                p046_record_unavailable("sessionHealth", start);
+                Ok(transient_db_unavailable_health(&run_id_str))
+            }
             Err(e) => {
-                let msg = e.to_string();
-                if msg.starts_with("transient_db_unavailable") {
-                    db::metrics::increment_counter_with_label(
-                        "session_graphql_query_total",
-                        "sessionHealth:db_unavailable",
-                    );
-                    db::metrics::record_p046_query_duration(
-                        "sessionHealth",
-                        resolver_start.elapsed().as_millis() as u64,
-                    );
-                    Ok(transient_db_unavailable_health(&run_id_str))
-                } else {
-                    warn!("p046 sessionHealth non-transient error for run {run_id_str}: {e:#}");
-                    Err(Error::new("session health data unavailable"))
-                }
+                warn!("p046 sessionHealth non-transient error for run {run_id_str}: {e:#}");
+                Err(Error::new("session health data unavailable"))
             }
         }
     }
@@ -3180,36 +2727,14 @@ impl QueryRoot {
         let actual_run = p086_resurrection_raw_receipts::continuation_run_id(pool, cont_id)
             .await
             .map_err(|e| Error::new(e.to_string()))?;
-        let Some(run) = crate::review_context::attach_receipt_run(
-            actual_run.as_deref(), req_run_id, principal,
-        ) else {
-            let audit_id = uuid::Uuid::new_v4().to_string();
-            let now = chrono::Utc::now().to_rfc3339();
+        let Some(run) = crate::review_context::attach_receipt_run(actual_run.as_deref(), req_run_id, principal) else {
             let principal_class = match principal.class {
                 auth::PrincipalClass::Operator => "operator",
-                auth::PrincipalClass::Observer | auth::PrincipalClass::ReadOnlyOperator => {
-                    "observer"
-                }
+                auth::PrincipalClass::Observer | auth::PrincipalClass::ReadOnlyOperator => "observer",
                 auth::PrincipalClass::Agent => "agent",
             };
-            let _ = p086_resurrection_raw_receipts::record_access_audit(
-                pool,
-                &p086_resurrection_raw_receipts::ReceiptAccessAuditRow {
-                    id: audit_id,
-                    principal_id: principal.id.clone(),
-                    principal_class: principal_class.to_string(),
-                    continuation_id: cont_id.to_string(),
-                    run_id: req_run_id.to_string(),
-                    requested_at: now,
-                    source_channel: "graphql".to_string(),
-                    outcome: "denied".to_string(),
-                    denial_reason: Some("wrong_run_or_not_found".to_string()),
-                },
-            )
-            .await;
-            return Err(Error::new(
-                "auth_failure: run_id does not match or not found",
-            ));
+            record_attach_receipt_audit(pool, &principal.id, principal_class, cont_id, req_run_id, "denied", Some("wrong_run_or_not_found")).await;
+            return Err(Error::new("auth_failure: run_id does not match or not found"));
         };
 
         use crate::review_context::AttachReceiptView;
@@ -3218,67 +2743,24 @@ impl QueryRoot {
             .map_err(|e| Error::new(e.to_string()))?;
         match view {
             AttachReceiptView::Detail(raw) if principal.class == auth::PrincipalClass::Operator => {
-                let audit_id = uuid::Uuid::new_v4().to_string();
-                let now = chrono::Utc::now().to_rfc3339();
-                let (receipt_json, outcome) = match raw {
-                    Some(row) => (Some(row), "raw_read"),
-                    None => (None, "denied"),
+                let (receipt_json, outcome, denial) = match raw {
+                    Some(row) => (Some(row), "raw_read", None),
+                    None => (None, "denied", Some("receipt_not_found")),
                 };
-                let _ = p086_resurrection_raw_receipts::record_access_audit(
-                    pool,
-                    &p086_resurrection_raw_receipts::ReceiptAccessAuditRow {
-                        id: audit_id,
-                        principal_id: principal.id.clone(),
-                        principal_class: "operator".to_string(),
-                        continuation_id: cont_id.to_string(),
-                        run_id: actual_run.as_deref().unwrap_or("").to_string(),
-                        requested_at: now,
-                        source_channel: "graphql".to_string(),
-                        outcome: outcome.to_string(),
-                        denial_reason: if outcome == "denied" {
-                            Some("receipt_not_found".to_string())
-                        } else {
-                            None
-                        },
-                    },
-                )
-                .await;
+                record_attach_receipt_audit(pool, &principal.id, "operator", cont_id, actual_run.as_deref().unwrap_or(""), outcome, denial).await;
                 Ok(serde_json::to_value(GqlAttachReceiptOperator {
-                    continuation_id: cont_id.to_string(),
-                    access_level: "raw".to_string(),
-                    receipt_json,
-                })
-                .unwrap_or_default())
+                    continuation_id: cont_id.to_string(), access_level: "raw".to_string(), receipt_json,
+                }).unwrap_or_default())
             }
             AttachReceiptView::Detail(raw) => {
-                let redacted_json = raw.as_ref().map(|row| {
-                    let v: serde_json::Value =
-                        serde_json::from_str(row).unwrap_or_default();
+                let redacted_receipt_json = raw.as_ref().map(|row| {
+                    let v: serde_json::Value = serde_json::from_str(row).unwrap_or_default();
                     serde_json::to_string(&reviewer_redact_receipt_gql(&v)).unwrap_or_default()
                 });
-                let audit_id = uuid::Uuid::new_v4().to_string();
-                let now = chrono::Utc::now().to_rfc3339();
-                let _ = p086_resurrection_raw_receipts::record_access_audit(
-                    pool,
-                    &p086_resurrection_raw_receipts::ReceiptAccessAuditRow {
-                        id: audit_id,
-                        principal_id: principal.id.clone(),
-                        principal_class: "observer".to_string(),
-                        continuation_id: cont_id.to_string(),
-                        run_id: req_run_id.to_string(),
-                        requested_at: now,
-                        source_channel: "graphql".to_string(),
-                        outcome: "reviewer_projection".to_string(),
-                        denial_reason: None,
-                    },
-                )
-                .await;
+                record_attach_receipt_audit(pool, &principal.id, "observer", cont_id, req_run_id, "reviewer_projection", None).await;
                 Ok(serde_json::to_value(GqlAttachReceiptReviewer {
-                    continuation_id: cont_id.to_string(),
-                    access_level: "reviewer_redacted".to_string(),
-                    redacted_receipt_json: redacted_json,
-                })
-                .unwrap_or_default())
+                    continuation_id: cont_id.to_string(), access_level: "reviewer_redacted".to_string(), redacted_receipt_json,
+                }).unwrap_or_default())
             }
             AttachReceiptView::StatusOnly => {
                 let phase = sqlx::query(
@@ -3391,33 +2873,14 @@ impl QueryRoot {
         let edges: Vec<crate::types::p080::GqlP080DiagnosticsEdge> = rows
             .iter()
             .map(|row| {
-                let readback = p080_readback_from_db_row(row);
-                let last_event_at =
-                    chrono::DateTime::parse_from_rfc3339(&row.projection_updated_at)
-                        .map(|t| t.with_timezone(&chrono::Utc))
-                        .ok();
-                let item = crate::types::p080::GqlP080DiagnosticsItem {
-                    readback,
-                    last_repair_event_id: row.last_repair_event_id.as_deref().map(ID::from),
-                    last_event_at,
-                    recurrence_epoch: row.recurrence_epoch as i32,
-                };
-                // Each edge cursor encodes the ordering tuple of its own row so the
-                // client can continue from any edge. The last edge's cursor is used as
-                // the connection's end_cursor.
                 let row_keyset = db::repos::p080::KeysetAfter {
                     projection_updated_at: row.projection_updated_at.clone(),
-                    run_id: row.run_id.clone(),
-                    stage_id: row.stage_id.clone(),
-                    work_item_id: row.work_item_id.clone(),
+                    run_id: row.run_id.clone(), stage_id: row.stage_id.clone(), work_item_id: row.work_item_id.clone(),
                 };
-                let cursor = encode_p080_page_cursor(
-                    &row_keyset,
-                    &filter_hash,
-                    current_projection_generation,
-                    include_recent_repaired_flag,
-                );
-                crate::types::p080::GqlP080DiagnosticsEdge { cursor, node: item }
+                crate::types::p080::GqlP080DiagnosticsEdge {
+                    cursor: encode_p080_page_cursor(&row_keyset, &filter_hash, current_projection_generation, include_recent_repaired_flag),
+                    node: p080_diagnostics_item(row),
+                }
             })
             .collect();
         let end_cursor = edges.last().map(|edge| edge.cursor.clone());
@@ -3545,180 +3008,59 @@ fn reviewer_redact_receipt_gql(raw: &serde_json::Value) -> serde_json::Value {
 
 // ── P080 GraphQL helpers ─────────────────────────────────────────────────────
 
-async fn require_p080_graphql_diagnostics_read(
-    ctx: &Context<'_>,
-    subscription: bool,
-) -> Result<()> {
-    let principal = ctx
-        .data::<auth::Principal>()
-        .map_err(|_| Error::new("unauthorized"))?
-        .clone();
+async fn require_p080_graphql_diagnostics_read(ctx: &Context<'_>, subscription: bool) -> Result<()> {
+    let p080_err = |msg, code| p080_gql_error(msg, code, None, "p080_diagnostics_get_request_v1");
+    let principal = require_principal(ctx)?.clone();
+    let transport = if subscription { "graphql_subscription" } else { "graphql_query" };
+    let has_cap = |p: &auth::Principal| p.tool_capabilities.contains(&domain::CapabilityToolId::P080DiagnosticsGet);
 
     if principal.class == auth::PrincipalClass::ReadOnlyOperator {
         let caller_class = auth::derive_caller_class(&principal);
-        record_p081_caller_class_diagnostics(
-            &principal,
-            &caller_class,
-            if subscription {
-                "graphql_subscription"
-            } else {
-                "graphql_query"
-            },
-        );
-        if principal
-            .tool_capabilities
-            .contains(&domain::CapabilityToolId::P080DiagnosticsGet)
-        {
-            // SEC-HIGH-002: fail CLOSED for ReadOnlyOperator when graphql stanza is absent.
-            // Require Some(true) — None (missing stanza) and Some(false) both deny.
-            // This prevents an MCP-only diagnostic token from crossing into GraphQL
-            // diagnostics simply because no graphql surface policy stanza was written.
-            let table = ctx.data::<auth::PrincipalTable>().map_err(|_| {
-                p080_gql_error(
-                    "p080:diagnostics unauthenticated",
-                    "unauthenticated",
-                    None,
-                    "p080_diagnostics_get_request_v1",
-                )
-            })?;
-            let surface_allowed = if subscription {
-                auth::is_subscription_allowed_by_surface_policy(table, &principal.id) == Some(true)
-            } else {
-                auth::is_query_allowed_by_surface_policy(table, &principal.id) == Some(true)
-            };
-            if !surface_allowed {
-                return Err(p080_gql_error(
-                    "p080:diagnostics graphql surface policy not explicitly allowed for read_only_operator",
-                    "unauthorized_missing_capability",
-                    None,
-                    "p080_diagnostics_get_request_v1",
-                ));
-            }
-            // SEC-P080-GQL-001: evaluate BoundaryPolicy for ReadOnlyOperator so that
-            // enforce-mode deny decisions and deny audits apply consistently with the
-            // standard require_operator_read/require_subscription_read paths.
-            // In shadow and legacy_passthrough modes, the surface policy check above
-            // is treated as sufficient authorization evidence (no legacy-Operator guard).
-            if let Ok(policy) = ctx.data::<Arc<auth::boundary::BoundaryPolicy>>() {
-                let transport = if subscription {
-                    "graphql_subscription"
-                } else {
-                    "graphql_query"
-                };
-                let started = std::time::Instant::now();
-                let decision = policy.evaluate(caller_class.as_str(), transport, Some("p080.read"));
-                let elapsed = started.elapsed();
-                db::metrics::record_p081_boundary_decision_latency(
-                    transport,
-                    caller_class.as_str(),
-                    policy.mode().as_str(),
-                    elapsed,
-                );
-                match decision {
-                    auth::boundary::PolicyDecision::Allow { row_id } => {
-                        db::metrics::record_p081_boundary_decision(
-                            transport,
-                            row_id.as_deref(),
-                            caller_class.as_str(),
-                            "p080.read",
-                            "allow",
-                            None,
-                            policy.mode().as_str(),
-                        );
+        record_p081_caller_class_diagnostics(&principal, &caller_class, transport);
+        if !has_cap(&principal) {
+            return Err(p080_err("p080:diagnostics capability required for P080 GraphQL diagnostics", "unauthorized_missing_capability"));
+        }
+        // SEC-HIGH-002: fail CLOSED for ReadOnlyOperator when graphql stanza is absent.
+        let table = ctx.data::<auth::PrincipalTable>().map_err(|_| p080_err("p080:diagnostics unauthenticated", "unauthenticated"))?;
+        let surface_allowed = if subscription {
+            auth::is_subscription_allowed_by_surface_policy(table, &principal.id) == Some(true)
+        } else {
+            auth::is_query_allowed_by_surface_policy(table, &principal.id) == Some(true)
+        };
+        if !surface_allowed {
+            return Err(p080_err("p080:diagnostics graphql surface policy not explicitly allowed for read_only_operator", "unauthorized_missing_capability"));
+        }
+        // SEC-P080-GQL-001: evaluate BoundaryPolicy for ReadOnlyOperator.
+        if let Ok(policy) = ctx.data::<Arc<auth::boundary::BoundaryPolicy>>() {
+            let started = std::time::Instant::now();
+            let decision = policy.evaluate(caller_class.as_str(), transport, Some("p080.read"));
+            db::metrics::record_p081_boundary_decision_latency(transport, caller_class.as_str(), policy.mode().as_str(), started.elapsed());
+            match decision {
+                auth::boundary::PolicyDecision::Allow { row_id } => {
+                    db::metrics::record_p081_boundary_decision(transport, row_id.as_deref(), caller_class.as_str(), "p080.read", "allow", None, policy.mode().as_str());
+                }
+                auth::boundary::PolicyDecision::Deny { reason_code, row_id, .. } => {
+                    db::metrics::record_p081_boundary_decision(transport, row_id.as_deref(), caller_class.as_str(), "p080.read", "deny", Some(reason_code.as_str()), policy.mode().as_str());
+                    if let Ok(pool) = ctx.data::<PgPool>() {
+                        write_graphql_deny_audit(pool, ctx, &principal, transport, "p080.read", &reason_code, row_id.as_deref(), caller_class.as_str(), &policy).await?;
                     }
-                    auth::boundary::PolicyDecision::Deny {
-                        reason_code,
-                        row_id,
-                        ..
-                    } => {
-                        db::metrics::record_p081_boundary_decision(
-                            transport,
-                            row_id.as_deref(),
-                            caller_class.as_str(),
-                            "p080.read",
-                            "deny",
-                            Some(reason_code.as_str()),
-                            policy.mode().as_str(),
-                        );
-                        if let Ok(pool) = ctx.data::<PgPool>() {
-                            write_graphql_deny_audit(
-                                pool,
-                                ctx,
-                                &principal,
-                                transport,
-                                "p080.read",
-                                &reason_code,
-                                row_id.as_deref(),
-                                caller_class.as_str(),
-                                &policy,
-                            )
-                            .await?;
-                        }
-                        return Err(p080_gql_error(
-                            "p080:diagnostics boundary policy denied for read_only_operator",
-                            "unauthorized_missing_capability",
-                            None,
-                            "p080_diagnostics_get_request_v1",
-                        ));
-                    }
-                    auth::boundary::PolicyDecision::Shadow { matched_decision } => {
-                        // Shadow mode: log the matrix decision, do not enforce.
-                        if let auth::boundary::PolicyDecision::Deny {
-                            reason_code,
-                            row_id,
-                            ..
-                        } = *matched_decision
-                        {
-                            db::metrics::record_p081_boundary_decision(
-                                transport,
-                                row_id.as_deref(),
-                                caller_class.as_str(),
-                                "p080.read",
-                                "shadow_deny",
-                                Some(reason_code.as_str()),
-                                policy.mode().as_str(),
-                            );
-                        }
-                    }
-                    auth::boundary::PolicyDecision::LegacyPassthrough => {
-                        // Legacy mode: surface policy + capability check is sufficient.
+                    return Err(p080_err("p080:diagnostics boundary policy denied for read_only_operator", "unauthorized_missing_capability"));
+                }
+                auth::boundary::PolicyDecision::Shadow { matched_decision } => {
+                    if let auth::boundary::PolicyDecision::Deny { reason_code, row_id, .. } = *matched_decision {
+                        db::metrics::record_p081_boundary_decision(transport, row_id.as_deref(), caller_class.as_str(), "p080.read", "shadow_deny", Some(reason_code.as_str()), policy.mode().as_str());
                     }
                 }
+                auth::boundary::PolicyDecision::LegacyPassthrough => {}
             }
-            return Ok(());
         }
-        return Err(p080_gql_error(
-            "p080:diagnostics capability required for P080 GraphQL diagnostics",
-            "unauthorized_missing_capability",
-            None,
-            "p080_diagnostics_get_request_v1",
-        ));
+        return Ok(());
     }
 
-    if subscription {
-        require_subscription_read(ctx).await?;
-    } else {
-        require_operator_read(ctx).await?;
-    }
-
-    let principal = ctx.data::<auth::Principal>().map_err(|_| {
-        p080_gql_error(
-            "p080:diagnostics unauthenticated",
-            "unauthenticated",
-            None,
-            "p080_diagnostics_get_request_v1",
-        )
-    })?;
-    if !principal
-        .tool_capabilities
-        .contains(&domain::CapabilityToolId::P080DiagnosticsGet)
-    {
-        return Err(p080_gql_error(
-            "p080:diagnostics capability required for P080 GraphQL diagnostics",
-            "unauthorized_missing_capability",
-            None,
-            "p080_diagnostics_get_request_v1",
-        ));
+    if subscription { require_subscription_read(ctx).await?; } else { require_operator_read(ctx).await?; }
+    let principal = ctx.data::<auth::Principal>().map_err(|_| p080_err("p080:diagnostics unauthenticated", "unauthenticated"))?;
+    if !has_cap(principal) {
+        return Err(p080_err("p080:diagnostics capability required for P080 GraphQL diagnostics", "unauthorized_missing_capability"));
     }
     Ok(())
 }
@@ -3746,32 +3088,18 @@ fn p080_gql_error(
 
 /// Full-fidelity P080 GraphQL error builder with all approved extension fields.
 fn p080_gql_error_full(
-    message: &str,
-    code: &str,
-    rollout_disablement: Option<&str>,
-    schema_version: &str,
-    retry_after_seconds: Option<i64>,
-    cursor_reason: Option<&str>,
+    message: &str, code: &str, rollout_disablement: Option<&str>,
+    schema_version: &str, retry_after_seconds: Option<i64>, cursor_reason: Option<&str>,
 ) -> async_graphql::Error {
-    let rd = rollout_disablement.map(|s| s.to_string());
-    let sv = schema_version.to_string();
-    let code_str = code.to_string();
-    let ras = retry_after_seconds;
-    let cr = cursor_reason.map(|s| s.to_string());
+    let (rd, sv, code_str, cr) = (
+        rollout_disablement.map(str::to_string), schema_version.to_string(),
+        code.to_string(), cursor_reason.map(str::to_string),
+    );
     async_graphql::Error::new(message).extend_with(move |_, ext| {
         ext.set("code", code_str.as_str());
-        match ras {
-            Some(v) => ext.set("retryAfterSeconds", v),
-            None => ext.set("retryAfterSeconds", async_graphql::Value::Null),
-        }
-        match &cr {
-            Some(v) => ext.set("cursorReason", v.as_str()),
-            None => ext.set("cursorReason", async_graphql::Value::Null),
-        }
-        match &rd {
-            Some(v) => ext.set("rolloutDisablement", v.as_str()),
-            None => ext.set("rolloutDisablement", async_graphql::Value::Null),
-        }
+        ext.set("retryAfterSeconds", retry_after_seconds.map(async_graphql::Value::from).unwrap_or(async_graphql::Value::Null));
+        ext.set("cursorReason", cr.as_deref().map(async_graphql::Value::from).unwrap_or(async_graphql::Value::Null));
+        ext.set("rolloutDisablement", rd.as_deref().map(async_graphql::Value::from).unwrap_or(async_graphql::Value::Null));
         ext.set("schemaVersion", sv.as_str());
     })
 }
@@ -3786,74 +3114,35 @@ fn p080_gql_error_full(
 /// opaque error code — raw DB error text never appears in the GraphQL response.
 /// All errors include the full P080 extension vocabulary (code, retryAfterSeconds,
 /// cursorReason, rolloutDisablement, schemaVersion).
-async fn p080_check_graphql_gate(pool: &PgPool) -> async_graphql::Result<()> {
+async fn p080_check_rollout_flag(
+    pool: &PgPool, flag: &str, deny_if_enabled: bool,
+    absent_msg: &str, bad_msg: &str, code: &str, disablement: &str,
+) -> async_graphql::Result<()> {
     const SCHEMA_VER: &str = "p080_diagnostics_get_request_v1";
-
-    let live_disable = db::repos::p080::get_rollout_control(pool, "live_disable")
-        .await
-        .map_err(|e| {
-            warn!(error = %e, "p080_rollout_gate: failed to read live_disable row");
-            p080_gql_error(
-                "p080_rollout_gate: internal error reading rollout state",
-                "internal_error",
-                None,
-                SCHEMA_VER,
-            )
-        })?;
-
-    match live_disable {
-        None => {
-            return Err(p080_gql_error(
-                "p080_live_disabled: rollout-control live_disable row absent (fail-closed)",
-                "live_disabled",
-                Some("live_disabled"),
-                SCHEMA_VER,
-            ));
-        }
-        Some(row) if row.enabled => {
-            return Err(p080_gql_error(
-                "p080_live_disabled: P080 diagnostics are currently live-disabled",
-                "live_disabled",
-                Some("live_disabled"),
-                SCHEMA_VER,
-            ));
-        }
-        _ => {}
+    let row = db::repos::p080::get_rollout_control(pool, flag).await.map_err(|e| {
+        warn!(error = %e, flag, "p080_rollout_gate: failed to read rollout control row");
+        p080_gql_error("p080_rollout_gate: internal error reading rollout state", "internal_error", None, SCHEMA_VER)
+    })?;
+    match row {
+        None => Err(p080_gql_error(absent_msg, code, Some(disablement), SCHEMA_VER)),
+        Some(r) if r.enabled == deny_if_enabled => Err(p080_gql_error(bad_msg, code, Some(disablement), SCHEMA_VER)),
+        _ => Ok(()),
     }
+}
 
-    let detection_only = db::repos::p080::get_rollout_control(pool, "detection_only")
-        .await
-        .map_err(|e| {
-            warn!(error = %e, "p080_rollout_gate: failed to read detection_only row");
-            p080_gql_error(
-                "p080_rollout_gate: internal error reading rollout state",
-                "internal_error",
-                None,
-                SCHEMA_VER,
-            )
-        })?;
-
-    match detection_only {
-        None => {
-            return Err(p080_gql_error(
-                "p080_not_active: rollout-control detection_only row absent (fail-closed)",
-                "rollout_disabled",
-                Some("class_disabled"),
-                SCHEMA_VER,
-            ));
-        }
-        Some(row) if !row.enabled => {
-            return Err(p080_gql_error(
-                "p080_not_active: P080 detection is not yet enabled (detection_only gate is off)",
-                "rollout_disabled",
-                Some("class_disabled"),
-                SCHEMA_VER,
-            ));
-        }
-        _ => {}
-    }
-
-    Ok(())
+async fn p080_check_graphql_gate(pool: &PgPool) -> async_graphql::Result<()> {
+    p080_check_rollout_flag(
+        pool, "live_disable", true,
+        "p080_live_disabled: rollout-control live_disable row absent (fail-closed)",
+        "p080_live_disabled: P080 diagnostics are currently live-disabled",
+        "live_disabled", "live_disabled",
+    ).await?;
+    p080_check_rollout_flag(
+        pool, "detection_only", false,
+        "p080_not_active: rollout-control detection_only row absent (fail-closed)",
+        "p080_not_active: P080 detection is not yet enabled (detection_only gate is off)",
+        "rollout_disabled", "class_disabled",
+    ).await
 }
 
 fn p080_gql_db_error(err: anyhow::Error) -> async_graphql::Error {
@@ -3888,33 +3177,20 @@ fn p080_gql_filter_to_db(
     filter: &Option<crate::types::p080::GqlP080DiagnosticsFilter>,
 ) -> async_graphql::Result<db::repos::p080::ReadbackFilter> {
     use crate::types::p080::*;
-    let stale_class_to_str = |sc: GqlP080StaleClass| -> &'static str {
-        match sc {
-            GqlP080StaleClass::Useful => "useful",
-            GqlP080StaleClass::WarmupPending => "warmup_pending",
-            GqlP080StaleClass::AcpStartupStale => "acp_startup_stale",
-            GqlP080StaleClass::AcpPromptStale => "acp_prompt_stale",
-            GqlP080StaleClass::SchedulerOwnershipDrift => "scheduler_ownership_drift",
-            GqlP080StaleClass::HelperOrphanDrift => "helper_orphan_drift",
-            GqlP080StaleClass::ReleaseSideEffectDrift => "release_side_effect_drift",
-            GqlP080StaleClass::AmbiguousOwner => "ambiguous_owner",
-            GqlP080StaleClass::Unknown => "unknown",
-        }
+    let stale_class_to_str = |sc: GqlP080StaleClass| match sc {
+        GqlP080StaleClass::Useful => "useful", GqlP080StaleClass::WarmupPending => "warmup_pending",
+        GqlP080StaleClass::AcpStartupStale => "acp_startup_stale", GqlP080StaleClass::AcpPromptStale => "acp_prompt_stale",
+        GqlP080StaleClass::SchedulerOwnershipDrift => "scheduler_ownership_drift", GqlP080StaleClass::HelperOrphanDrift => "helper_orphan_drift",
+        GqlP080StaleClass::ReleaseSideEffectDrift => "release_side_effect_drift", GqlP080StaleClass::AmbiguousOwner => "ambiguous_owner",
+        GqlP080StaleClass::Unknown => "unknown",
     };
-    let hold_reason_to_str = |hr: GqlP080HoldReason| -> &'static str {
-        match hr {
-            GqlP080HoldReason::None => "none",
-            GqlP080HoldReason::CooldownActive => "cooldown_active",
-            GqlP080HoldReason::PermanentHoldActive => "permanent_hold_active",
-            GqlP080HoldReason::AmbiguousOwner => "ambiguous_owner",
-            GqlP080HoldReason::SideEffectDriftUnsafe => "side_effect_drift_unsafe",
-            GqlP080HoldReason::DependencyReadFailure => "dependency_read_failure",
-            GqlP080HoldReason::GatewaySaturated => "gateway_saturated",
-            GqlP080HoldReason::LiveDisable => "live_disable",
-            GqlP080HoldReason::WarmupPending => "warmup_pending",
-            GqlP080HoldReason::RolloutDisabled => "rollout_disabled",
-            GqlP080HoldReason::Unknown => "unknown",
-        }
+    let hold_reason_to_str = |hr: GqlP080HoldReason| match hr {
+        GqlP080HoldReason::None => "none", GqlP080HoldReason::CooldownActive => "cooldown_active",
+        GqlP080HoldReason::PermanentHoldActive => "permanent_hold_active", GqlP080HoldReason::AmbiguousOwner => "ambiguous_owner",
+        GqlP080HoldReason::SideEffectDriftUnsafe => "side_effect_drift_unsafe", GqlP080HoldReason::DependencyReadFailure => "dependency_read_failure",
+        GqlP080HoldReason::GatewaySaturated => "gateway_saturated", GqlP080HoldReason::LiveDisable => "live_disable",
+        GqlP080HoldReason::WarmupPending => "warmup_pending", GqlP080HoldReason::RolloutDisabled => "rollout_disabled",
+        GqlP080HoldReason::Unknown => "unknown",
     };
     let invalid_field = |field: &'static str| -> async_graphql::Error {
         async_graphql::Error::new(format!(
@@ -3959,121 +3235,65 @@ fn p080_gql_filter_to_db(
     }
 }
 
-fn p080_readback_from_db_row(
-    row: &db::repos::p080::ReadbackHeartbeatRow,
-) -> crate::types::p080::GqlP080Readback {
+fn p080_readback_from_db_row(row: &db::repos::p080::ReadbackHeartbeatRow) -> crate::types::p080::GqlP080Readback {
     use crate::types::p080::*;
-    // Apply egress redaction before extracting any field values.
-    // This strips forbidden keys, rejects non-scalar values, and redacts
-    // secret-pattern strings on every field — matching the MCP output gate.
     let raw: serde_json::Value = serde_json::from_str(&row.readback_json).unwrap_or_default();
     let rb = db::repos::p080::redact_readback_json(raw);
-    // SEC-P080-MED-001: if the sanitizer detected a tampered row, force TamperDetected
-    // regardless of what the DB row's projection_integrity field says.
     let sanitizer_detected_tamper = rb["projection_integrity"].as_str() == Some("tamper_detected");
     let projection_updated_at = chrono::DateTime::parse_from_rfc3339(&row.projection_updated_at)
-        .map(|t| t.with_timezone(&chrono::Utc))
-        .unwrap_or_else(|_| chrono::Utc::now());
+        .map(|t| t.with_timezone(&chrono::Utc)).unwrap_or_else(|_| chrono::Utc::now());
+    let safe_run_id = db::repos::p080::sanitize_identifier_for_output(&row.run_id);
+    let safe_stage_id = db::repos::p080::sanitize_identifier_for_output(&row.stage_id);
+    let safe_work_item_id = db::repos::p080::sanitize_identifier_for_output(&row.work_item_id);
+    let stale_class = GqlP080StaleClass::from(db::repos::p080::sanitize_stale_class_for_output(&row.stale_class));
 
     // Audit defect 4: unknown schema_version must mark row as stale/rebuilt, never silently default.
-    // The only accepted version is "p080_readback_v1". Any other value (missing or future)
-    // results in a projection_integrity=Stale sentinel row rather than partial decode.
     let schema_version = rb["schema_version"].as_str().unwrap_or("");
     if schema_version != "p080_readback_v1" {
-        // SEC-MED-001: sanitize raw DB column values before emitting on GraphQL lane.
-        let safe_run_id = db::repos::p080::sanitize_identifier_for_output(&row.run_id);
-        let safe_stage_id = db::repos::p080::sanitize_identifier_for_output(&row.stage_id);
-        let safe_work_item_id = db::repos::p080::sanitize_identifier_for_output(&row.work_item_id);
-        let safe_stale_class = db::repos::p080::sanitize_stale_class_for_output(&row.stale_class);
         return GqlP080Readback {
             schema_version: "p080_readback_v1".to_string(),
-            run_id: ID::from(safe_run_id.as_str()),
-            stage_id: ID::from(safe_stage_id.as_str()),
-            work_item_id: ID::from(safe_work_item_id.as_str()),
-            stale_class: GqlP080StaleClass::from(safe_stale_class),
-            running_truth: GqlP080RunningTruth::Unknown,
-            repair_action: GqlP080RepairAction::None,
-            hold_reason: GqlP080HoldReason::Unknown,
-            hold_age_seconds: None,
-            next_retry_or_backoff_time: None,
-            projection_updated_at,
-            projection_integrity: GqlP080ProjectionIntegrity::Stale,
+            run_id: ID::from(safe_run_id.as_str()), stage_id: ID::from(safe_stage_id.as_str()),
+            work_item_id: ID::from(safe_work_item_id.as_str()), stale_class,
+            running_truth: GqlP080RunningTruth::Unknown, repair_action: GqlP080RepairAction::None,
+            hold_reason: GqlP080HoldReason::Unknown, hold_age_seconds: None, next_retry_or_backoff_time: None,
+            projection_updated_at, projection_integrity: GqlP080ProjectionIntegrity::Stale,
             executor_reregistration_state: GqlP080ExecutorReregistrationState::Missing,
             rollout_disablement: GqlP080RolloutDisablement::None,
             side_effect_status: GqlP080SideEffectStatus::Unknown,
             operator_message: "[stale: unknown schema_version — rebuilt required]".to_string(),
-            evidence_marker_hash: None,
-            repair_idempotency_key: None,
+            evidence_marker_hash: None, repair_idempotency_key: None,
         };
     }
 
-    // SEC-MED-001: sanitize raw DB column values on the normal output path too.
-    let safe_run_id = db::repos::p080::sanitize_identifier_for_output(&row.run_id);
-    let safe_stage_id = db::repos::p080::sanitize_identifier_for_output(&row.stage_id);
-    let safe_work_item_id = db::repos::p080::sanitize_identifier_for_output(&row.work_item_id);
-    let safe_stale_class = db::repos::p080::sanitize_stale_class_for_output(&row.stale_class);
-
-    // Decode closed v1 enums. Unknown on any of these is a decode failure per
-    // proposal lines 447 and 453 — downgrade projection_integrity to Stale below.
-    let stale_class = GqlP080StaleClass::from(safe_stale_class);
-    let running_truth =
-        GqlP080RunningTruth::from(rb["running_truth"].as_str().unwrap_or("unknown"));
+    let running_truth = GqlP080RunningTruth::from(rb["running_truth"].as_str().unwrap_or("unknown"));
     let hold_reason = GqlP080HoldReason::from(rb["hold_reason"].as_str().unwrap_or("none"));
-    let side_effect_status = GqlP080SideEffectStatus::from(
-        rb["side_effect_status"]
-            .as_str()
-            .unwrap_or("not_applicable"),
-    );
-
-    // If any closed v1 enum decoded to Unknown, force projection_integrity=Stale.
-    // Unknown on a v1 row means the DB contains a value this binary does not recognise,
-    // so partial data must not be returned as if it were valid (proposal §6 enum contract).
+    let side_effect_status = GqlP080SideEffectStatus::from(rb["side_effect_status"].as_str().unwrap_or("not_applicable"));
     let closed_enum_unknown = matches!(stale_class, GqlP080StaleClass::Unknown)
         || matches!(running_truth, GqlP080RunningTruth::Unknown)
         || matches!(hold_reason, GqlP080HoldReason::Unknown)
         || matches!(side_effect_status, GqlP080SideEffectStatus::Unknown);
-
     let projection_integrity = if sanitizer_detected_tamper {
         GqlP080ProjectionIntegrity::TamperDetected
     } else if closed_enum_unknown {
-        warn!(
-            run_id = %row.run_id,
-            stage_id = %row.stage_id,
-            "p080: closed v1 enum decoded to Unknown; downgrading projection_integrity to Stale"
-        );
+        warn!(run_id = %row.run_id, stage_id = %row.stage_id, "p080: closed v1 enum decoded to Unknown; downgrading projection_integrity to Stale");
         GqlP080ProjectionIntegrity::Stale
     } else {
-        GqlP080ProjectionIntegrity::try_from(row.projection_integrity.as_str())
-            .unwrap_or(GqlP080ProjectionIntegrity::Stale)
+        GqlP080ProjectionIntegrity::try_from(row.projection_integrity.as_str()).unwrap_or(GqlP080ProjectionIntegrity::Stale)
     };
 
     GqlP080Readback {
         schema_version: schema_version.to_string(),
-        run_id: ID::from(safe_run_id.as_str()),
-        stage_id: ID::from(safe_stage_id.as_str()),
-        work_item_id: ID::from(safe_work_item_id.as_str()),
-        stale_class,
-        running_truth,
-        repair_action: rb["repair_action"]
-            .as_str()
-            .and_then(|s| GqlP080RepairAction::try_from(s).ok())
-            .unwrap_or(GqlP080RepairAction::None),
-        hold_reason,
-        hold_age_seconds: rb["hold_age_seconds"].as_i64().map(|n| n as i32),
-        next_retry_or_backoff_time: rb["next_retry_or_backoff_time"]
-            .as_str()
-            .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
-            .map(|t| t.with_timezone(&chrono::Utc)),
-        projection_updated_at,
-        projection_integrity,
-        executor_reregistration_state: rb["executor_reregistration_state"]
-            .as_str()
-            .and_then(|s| GqlP080ExecutorReregistrationState::try_from(s).ok())
-            .unwrap_or(GqlP080ExecutorReregistrationState::Missing),
-        rollout_disablement: rb["rollout_disablement"]
-            .as_str()
-            .and_then(|s| GqlP080RolloutDisablement::try_from(s).ok())
-            .unwrap_or(GqlP080RolloutDisablement::None),
+        run_id: ID::from(safe_run_id.as_str()), stage_id: ID::from(safe_stage_id.as_str()),
+        work_item_id: ID::from(safe_work_item_id.as_str()), stale_class, running_truth,
+        repair_action: rb["repair_action"].as_str().and_then(|s| GqlP080RepairAction::try_from(s).ok()).unwrap_or(GqlP080RepairAction::None),
+        hold_reason, hold_age_seconds: rb["hold_age_seconds"].as_i64().map(|n| n as i32),
+        next_retry_or_backoff_time: rb["next_retry_or_backoff_time"].as_str()
+            .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok()).map(|t| t.with_timezone(&chrono::Utc)),
+        projection_updated_at, projection_integrity,
+        executor_reregistration_state: rb["executor_reregistration_state"].as_str()
+            .and_then(|s| GqlP080ExecutorReregistrationState::try_from(s).ok()).unwrap_or(GqlP080ExecutorReregistrationState::Missing),
+        rollout_disablement: rb["rollout_disablement"].as_str()
+            .and_then(|s| GqlP080RolloutDisablement::try_from(s).ok()).unwrap_or(GqlP080RolloutDisablement::None),
         side_effect_status,
         operator_message: rb["operator_message"].as_str().unwrap_or("").to_string(),
         evidence_marker_hash: rb["evidence_marker_hash"].as_str().map(String::from),
@@ -4089,25 +3309,17 @@ const P080_GQL_TOOL_NAME: &str = "graphql.p080_diagnostics";
 /// cross-surface cursor replay even when filter values match (P080-SEC-MED-001).
 /// `include_recent_repaired` is included so a cursor issued with one value cannot
 /// be replayed against a query using the other value.
-fn compute_p080_gql_filter_hash(
-    filter: &db::repos::p080::ReadbackFilter,
-    include_recent_repaired: bool,
-) -> String {
+fn compute_p080_gql_filter_hash(filter: &db::repos::p080::ReadbackFilter, include_recent_repaired: bool) -> String {
     let mut h = Sha256::new();
-    h.update(P080_GQL_CURSOR_SCOPE.as_bytes());
-    h.update(b"\x00");
-    h.update(P080_GQL_TOOL_NAME.as_bytes());
-    h.update(b"\x00");
-    h.update(filter.run_id.as_deref().unwrap_or("").as_bytes());
-    h.update(b"\x00");
-    h.update(filter.stage_id.as_deref().unwrap_or("").as_bytes());
-    h.update(b"\x00");
-    h.update(filter.work_item_id.as_deref().unwrap_or("").as_bytes());
-    h.update(b"\x00");
-    h.update(filter.stale_class.as_deref().unwrap_or("").as_bytes());
-    h.update(b"\x00");
-    h.update(filter.hold_reason.as_deref().unwrap_or("").as_bytes());
-    h.update(b"\x00");
+    for field in [
+        P080_GQL_CURSOR_SCOPE, P080_GQL_TOOL_NAME,
+        filter.run_id.as_deref().unwrap_or(""), filter.stage_id.as_deref().unwrap_or(""),
+        filter.work_item_id.as_deref().unwrap_or(""), filter.stale_class.as_deref().unwrap_or(""),
+        filter.hold_reason.as_deref().unwrap_or(""),
+    ] {
+        h.update(field.as_bytes());
+        h.update(b"\x00");
+    }
     h.update(if include_recent_repaired { b"1" } else { b"0" });
     format!("{:x}", h.finalize())
 }
@@ -4439,23 +3651,15 @@ pub struct GqlXcodeBrokerHealthSnapshot {
 impl From<domain::lifecycle::XcodeBrokerHealthSnapshot> for GqlXcodeBrokerHealthSnapshot {
     fn from(s: domain::lifecycle::XcodeBrokerHealthSnapshot) -> Self {
         Self {
-            state: s.state.into(),
-            reason_code: s.reason_code,
+            state: s.state.into(), reason_code: s.reason_code,
             can_acquire_new_xcode_leases: s.can_acquire_new_xcode_leases,
-            active_lease_count: s.active_lease_count as i32,
-            initialize_queue_depth: s.initialize_queue_depth as i32,
-            last_transition_at: s.last_transition_at,
-            operator_message: s.operator_message,
-            pool_id: s.pool_id,
-            active_leases: s.active_leases as i32,
-            queued_leases: s.queued_leases as i32,
-            max_active_leases: s.max_active_leases as i32,
-            max_queued_leases: s.max_queued_leases as i32,
-            broker_disabled: s.broker_disabled,
-            backend_available: s.backend_available,
+            active_lease_count: s.active_lease_count as i32, initialize_queue_depth: s.initialize_queue_depth as i32,
+            last_transition_at: s.last_transition_at, operator_message: s.operator_message, pool_id: s.pool_id,
+            active_leases: s.active_leases as i32, queued_leases: s.queued_leases as i32,
+            max_active_leases: s.max_active_leases as i32, max_queued_leases: s.max_queued_leases as i32,
+            broker_disabled: s.broker_disabled, backend_available: s.backend_available,
             observation_persistence_failures: s.observation_persistence_failures as i32,
-            stale_lease_count: s.stale_lease_count as i32,
-            backend_session_count: s.backend_session_count as i32,
+            stale_lease_count: s.stale_lease_count as i32, backend_session_count: s.backend_session_count as i32,
             helper_cleanup_reaped_leases_total: s.helper_cleanup_reaped_leases_total as i32,
         }
     }
@@ -4465,24 +3669,13 @@ impl From<DaemonStatus> for GqlDaemonStatus {
     fn from(s: DaemonStatus) -> Self {
         let json = serde_json::to_string(&s).unwrap_or_else(|_| "{}".to_string());
         Self {
-            state: s.state.into(),
-            schema_version: s.schema_version as i32,
-            binary_schema_version: s.binary_schema_version as i32,
-            build_sha: s.build_sha,
-            started_at: s.started_at.map(|t| t.to_rfc3339()),
-            last_state_change_at: s.last_state_change_at.to_rfc3339(),
-            restart_count_since_boot: s.restart_count_since_boot as i32,
-            pid: s.pid as i32,
-            degraded: s
-                .degraded
-                .into_iter()
-                .map(GqlDegradedReason::from)
-                .collect(),
+            state: s.state.into(), schema_version: s.schema_version as i32,
+            binary_schema_version: s.binary_schema_version as i32, build_sha: s.build_sha,
+            started_at: s.started_at.map(|t| t.to_rfc3339()), last_state_change_at: s.last_state_change_at.to_rfc3339(),
+            restart_count_since_boot: s.restart_count_since_boot as i32, pid: s.pid as i32,
+            degraded: s.degraded.into_iter().map(GqlDegradedReason::from).collect(),
             failure: s.failure.map(GqlFailureReason::from),
-            xcode_broker_health: s
-                .xcode_broker_health
-                .map(GqlXcodeBrokerHealthSnapshot::from),
-            json,
+            xcode_broker_health: s.xcode_broker_health.map(GqlXcodeBrokerHealthSnapshot::from), json,
         }
     }
 }
@@ -4598,121 +3791,68 @@ fn side_effect_operator_next_action(status: &domain::side_effect::SideEffectStat
     .to_string()
 }
 
-async fn enrich_run_with_p091_retry_authority(
-    pool: &PgPool,
-    run_id: RunId,
-    run: &mut GqlRun,
-) -> Result<()> {
+async fn enrich_run_with_p091_retry_authority(pool: &PgPool, run_id: RunId, run: &mut GqlRun) -> Result<()> {
     let history = db::repos::retry_stage_execution_authorities::list_by_run(pool, run_id).await?;
-    let p092_events =
-        db::repos::retry_payload_recovery_events::latest_by_authority_for_run(pool, run_id).await?;
-    let mut history_json: Vec<_> = history
-        .iter()
-        .map(|authority| {
-            let mut value = serde_json::json!({
-                "id": authority.id,
-                "run_id": authority.run_id.to_string(),
-                "stage_id": authority.stage_id,
-                "target_stage_execution_id": authority.target_stage_execution_id.to_string(),
-                "entry_kind": authority.entry_kind.to_string(),
-                "source_command_journal_id": authority.source_command_journal_id,
-                "source_retry_work_item_id": authority.source_retry_work_item_id,
-                "source_invoke_work_item_id": authority.source_invoke_work_item_id,
-                "source_agent_execution_id": authority.source_agent_execution_id,
-                "authority_state": authority.authority_state.to_string(),
-                "created_at": authority.created_at.to_rfc3339(),
-                "updated_at": authority.updated_at.to_rfc3339(),
-                "terminal_reason": authority.terminal_reason,
-            });
-            if let Some(event) = p092_events.get(&authority.id) {
-                value["retry_payload_recovery"] = event.readback_json();
-            }
-            value
-        })
-        .collect();
-    for event in db::repos::retry_payload_recovery_events::list_by_run(pool, run_id).await? {
-        if event.retry_authority_id.is_none() {
+    let p092_events = db::repos::retry_payload_recovery_events::latest_by_authority_for_run(pool, run_id).await?;
+    let attach_recovery = |mut v: serde_json::Value, id: &str| {
+        if let Some(ev) = p092_events.get(id) { v["retry_payload_recovery"] = ev.readback_json(); }
+        v
+    };
+    let mut history_json: Vec<_> = history.iter().map(|a| attach_recovery(serde_json::json!({
+        "id": a.id, "run_id": a.run_id.to_string(), "stage_id": a.stage_id,
+        "target_stage_execution_id": a.target_stage_execution_id.to_string(),
+        "entry_kind": a.entry_kind.to_string(), "source_command_journal_id": a.source_command_journal_id,
+        "source_retry_work_item_id": a.source_retry_work_item_id, "source_invoke_work_item_id": a.source_invoke_work_item_id,
+        "source_agent_execution_id": a.source_agent_execution_id, "authority_state": a.authority_state.to_string(),
+        "created_at": a.created_at.to_rfc3339(), "updated_at": a.updated_at.to_rfc3339(), "terminal_reason": a.terminal_reason,
+    }), &a.id)).collect();
+    for ev in db::repos::retry_payload_recovery_events::list_by_run(pool, run_id).await? {
+        if ev.retry_authority_id.is_none() {
             history_json.push(serde_json::json!({
-                "schema_version": "retry_payload_recovery_history_v1",
-                "authority_state": "missing_authority",
-                "run_id": event.run_id.to_string(),
-                "source_invoke_work_item_id": event.invoke_work_item_id,
-                "retry_payload_recovery": event.readback_json(),
+                "schema_version": "retry_payload_recovery_history_v1", "authority_state": "missing_authority",
+                "run_id": ev.run_id.to_string(), "source_invoke_work_item_id": ev.invoke_work_item_id,
+                "retry_payload_recovery": ev.readback_json(),
             }));
         }
     }
-    run.retry_authority_json = history
-        .iter()
-        .find(|authority| authority.authority_state.to_string() == "active")
-        .map(|authority| {
-            let mut value = serde_json::json!({
-                "id": authority.id,
-                "stage_id": authority.stage_id,
-                "target_stage_execution_id": authority.target_stage_execution_id.to_string(),
-                "entry_kind": authority.entry_kind.to_string(),
-                "authority_state": authority.authority_state.to_string(),
-                "terminal_reason": authority.terminal_reason,
-            });
-            if let Some(event) = p092_events.get(&authority.id) {
-                value["retry_payload_recovery"] = event.readback_json();
-            }
-            Json(value)
-        });
+    run.retry_authority_json = history.iter().find(|a| a.authority_state.to_string() == "active").map(|a| {
+        Json(attach_recovery(serde_json::json!({
+            "id": a.id, "stage_id": a.stage_id, "target_stage_execution_id": a.target_stage_execution_id.to_string(),
+            "entry_kind": a.entry_kind.to_string(), "authority_state": a.authority_state.to_string(),
+            "terminal_reason": a.terminal_reason,
+        }), &a.id))
+    });
     run.retry_authority_history_json = Some(Json(serde_json::Value::Array(history_json)));
-    run.p091_orphan_repair_readback_json =
-        Some(Json(p091_orphan_repair_readback(pool, run_id).await?));
+    run.p091_orphan_repair_readback_json = Some(Json(p091_orphan_repair_readback(pool, run_id).await?));
     Ok(())
 }
 
-async fn p091_orphan_repair_readback(
-    pool: &PgPool,
-    run_id: RunId,
-) -> Result<serde_json::Value> {
+async fn p091_orphan_repair_readback(pool: &PgPool, run_id: RunId) -> Result<serde_json::Value> {
     let row = sqlx::query(
         r#"SELECT mode, disabled, candidates_total, excluded_total,
                   would_repair_total, repaired_total, disabled_total,
                   bounded_samples_json, created_at
            FROM p091_orphan_repair_passes
            WHERE run_id IS NULL OR run_id = $1
-           ORDER BY created_at DESC
-           LIMIT 1"#,
-    )
-    .bind(run_id.to_string())
-    .fetch_optional(pool)
-    .await?;
+           ORDER BY created_at DESC LIMIT 1"#,
+    ).bind(run_id.to_string()).fetch_optional(pool).await?;
     let disabled_by_env = std::env::var("CHAINWORKS_P091_DISABLE_STARTUP_ORPHAN_REPAIR")
-        .map(|value| matches!(value.as_str(), "1" | "true" | "TRUE" | "yes" | "YES"))
-        .unwrap_or(false);
+        .map(|v| matches!(v.as_str(), "1" | "true" | "TRUE" | "yes" | "YES")).unwrap_or(false);
     let configured_mode = std::env::var("CHAINWORKS_P091_STARTUP_ORPHAN_REPAIR_MODE")
         .unwrap_or_else(|_| "diagnostic".to_string());
-    if let Some(row) = row {
-        let samples_raw: Option<String> = row.get("bounded_samples_json");
-        let samples = samples_raw
-            .as_deref()
-            .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
+    let latest_pass = row.map(|r| {
+        let samples = r.get::<Option<String>, _>("bounded_samples_json")
+            .as_deref().and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
             .unwrap_or_else(|| serde_json::json!([]));
-        Ok(serde_json::json!({
-            "configured_mode": configured_mode,
-            "operator_disabled": disabled_by_env,
-            "latest_pass": {
-                "mode": row.get::<String, _>("mode"),
-                "disabled": row.get::<i64, _>("disabled") != 0,
-                "candidates_total": row.get::<i64, _>("candidates_total"),
-                "excluded_total": row.get::<i64, _>("excluded_total"),
-                "would_repair_total": row.get::<i64, _>("would_repair_total"),
-                "repaired_total": row.get::<i64, _>("repaired_total"),
-                "disabled_total": row.get::<i64, _>("disabled_total"),
-                "bounded_samples": samples,
-                "created_at": row.get::<String, _>("created_at"),
-            }
-        }))
-    } else {
-        Ok(serde_json::json!({
-            "configured_mode": configured_mode,
-            "operator_disabled": disabled_by_env,
-            "latest_pass": null,
-        }))
-    }
+        serde_json::json!({
+            "mode": r.get::<String, _>("mode"), "disabled": r.get::<i64, _>("disabled") != 0,
+            "candidates_total": r.get::<i64, _>("candidates_total"), "excluded_total": r.get::<i64, _>("excluded_total"),
+            "would_repair_total": r.get::<i64, _>("would_repair_total"), "repaired_total": r.get::<i64, _>("repaired_total"),
+            "disabled_total": r.get::<i64, _>("disabled_total"), "bounded_samples": samples,
+            "created_at": r.get::<String, _>("created_at"),
+        })
+    });
+    Ok(serde_json::json!({ "configured_mode": configured_mode, "operator_disabled": disabled_by_env, "latest_pass": latest_pass }))
 }
 
 async fn side_effect_readback_json(pool: &PgPool, run_id: RunId, principal: &auth::Principal) -> Result<Option<serde_json::Value>> {
@@ -4764,174 +3904,96 @@ async fn side_effect_readback_json(pool: &PgPool, run_id: RunId, principal: &aut
     })))
 }
 
-async fn proposal_064_command_readback(
-    pool: &PgPool,
-    run_id: RunId,
-    command_types: &[&str],
-) -> Result<serde_json::Value> {
-    if command_types.is_empty() {
-        return Ok(serde_json::json!({
-            "latest_commands": [],
-            "pending_commands": [],
-        }));
-    }
+fn row_str(row: &sqlx::postgres::PgRow, col: &str) -> Option<String> { row.try_get::<String, _>(col).ok() }
+fn row_opt_str(row: &sqlx::postgres::PgRow, col: &str) -> Option<String> { row.try_get::<Option<String>, _>(col).ok().flatten() }
+fn row_opt_i64(row: &sqlx::postgres::PgRow, col: &str) -> Option<i64> { row.try_get::<Option<i64>, _>(col).ok().flatten() }
+fn row_bool(row: &sqlx::postgres::PgRow, col: &str) -> bool { row.try_get::<i64, _>(col).unwrap_or_default() != 0 }
 
+async fn proposal_064_command_readback(pool: &PgPool, run_id: RunId, command_types: &[&str]) -> Result<serde_json::Value> {
+    if command_types.is_empty() {
+        return Ok(serde_json::json!({ "latest_commands": [], "pending_commands": [] }));
+    }
     let mut builder = QueryBuilder::<Postgres>::new(
         "SELECT id, command_type, result_status, created_at, completed_at, caller_surface, caller_principal_id, caller_tool \
          FROM command_journal WHERE run_id = ",
     );
-    builder.push_bind(run_id.to_string());
-    builder.push(" AND command_type IN (");
-    {
-        let mut separated = builder.separated(", ");
-        for command_type in command_types {
-            separated.push_bind(*command_type);
-        }
-    }
-    builder.push(") ORDER BY created_at DESC LIMIT 8");
+    builder.push_bind(run_id.to_string()).push(" AND command_type IN (");
+    let mut sep = builder.separated(", ");
+    for ct in command_types { sep.push_bind(*ct); }
+    sep.push_unseparated(") ORDER BY created_at DESC LIMIT 8");
     let rows = builder.build().fetch_all(pool).await?;
-    let commands = rows
-        .iter()
-        .map(|row| {
-            serde_json::json!({
-                "id": row.try_get::<String, _>("id").ok(),
-                "command_type": row.try_get::<String, _>("command_type").ok(),
-                "result_status": row.try_get::<String, _>("result_status").ok(),
-                "created_at": row.try_get::<String, _>("created_at").ok(),
-                "completed_at": row.try_get::<Option<String>, _>("completed_at").ok().flatten(),
-                "caller_surface": row.try_get::<Option<String>, _>("caller_surface").ok().flatten(),
-                "caller_principal_id": row.try_get::<Option<String>, _>("caller_principal_id").ok().flatten(),
-                "caller_tool": row.try_get::<Option<String>, _>("caller_tool").ok().flatten(),
-            })
-        })
-        .collect::<Vec<_>>();
-    let pending = commands
-        .iter()
-        .filter(|command| command["result_status"] == "pending")
-        .cloned()
-        .collect::<Vec<_>>();
-    Ok(serde_json::json!({
-        "latest_commands": commands,
-        "pending_commands": pending,
-    }))
+    let commands: Vec<_> = rows.iter().map(|r| serde_json::json!({
+        "id": row_str(r, "id"), "command_type": row_str(r, "command_type"),
+        "result_status": row_str(r, "result_status"), "created_at": row_str(r, "created_at"),
+        "completed_at": row_opt_str(r, "completed_at"), "caller_surface": row_opt_str(r, "caller_surface"),
+        "caller_principal_id": row_opt_str(r, "caller_principal_id"), "caller_tool": row_opt_str(r, "caller_tool"),
+    })).collect();
+    let pending: Vec<_> = commands.iter().filter(|c| c["result_status"] == "pending").cloned().collect();
+    Ok(serde_json::json!({ "latest_commands": commands, "pending_commands": pending }))
 }
 
-async fn proposal_064_main_sync_readback(
-    pool: &PgPool,
-    run_id: RunId,
-) -> Result<serde_json::Value> {
+async fn proposal_064_main_sync_readback(pool: &PgPool, run_id: RunId) -> Result<serde_json::Value> {
+    let rid = run_id.to_string();
     let latest_attempt = sqlx::query(
-        "SELECT id, idempotency_key, trigger_reason, status, barrier_id, conflict_count, resolver_work_item_id, error_message, requested_by_stage_id, requested_by_work_item_id, created_at, started_at, completed_at FROM main_sync_attempts WHERE run_id = $1 ORDER BY created_at DESC LIMIT 1",
-    )
-    .bind(run_id.to_string())
-    .fetch_optional(pool)
-    .await?;
+        "SELECT id, idempotency_key, trigger_reason, status, barrier_id, conflict_count, resolver_work_item_id, error_message, requested_by_stage_id, requested_by_work_item_id, created_at, started_at, completed_at          FROM main_sync_attempts WHERE run_id = $1 ORDER BY created_at DESC LIMIT 1",
+    ).bind(&rid).fetch_optional(pool).await?;
     let barrier = sqlx::query(
-        "SELECT id, owner_id, owner_kind, status, reason, acquired_at, heartbeat_at, expires_at, released_at FROM worktree_mutation_barriers WHERE run_id = $1 AND status IN ('pending', 'active') ORDER BY created_at DESC LIMIT 1",
-    )
-    .bind(run_id.to_string())
-    .fetch_optional(pool)
-    .await?;
+        "SELECT id, owner_id, owner_kind, status, reason, acquired_at, heartbeat_at, expires_at, released_at          FROM worktree_mutation_barriers WHERE run_id = $1 AND status IN ('pending', 'active') ORDER BY created_at DESC LIMIT 1",
+    ).bind(&rid).fetch_optional(pool).await?;
     let active_consumers = sqlx::query(
-        "SELECT id, worktree_resource_key, owner_id, worktree_access_mode, owner_kind, reason, acquired_at, expires_at, heartbeat_at FROM background_leases WHERE run_id = $1 AND worktree_resource_key IS NOT NULL AND released_at IS NULL ORDER BY acquired_at DESC LIMIT 16",
-    )
-    .bind(run_id.to_string())
-    .fetch_all(pool)
-    .await?;
-    let command_readback = proposal_064_command_readback(
-        pool,
-        run_id,
-        &[
-            "MainSyncRequest",
-            "MainSyncRetry",
-            "MainSyncSetRunOverride",
-            "MainSyncRepairState",
-            "MainSyncRecordRecoveryDecision",
-        ],
-    )
-    .await?;
-
+        "SELECT id, worktree_resource_key, owner_id, worktree_access_mode, owner_kind, reason, acquired_at, expires_at, heartbeat_at          FROM background_leases WHERE run_id = $1 AND worktree_resource_key IS NOT NULL AND released_at IS NULL ORDER BY acquired_at DESC LIMIT 16",
+    ).bind(&rid).fetch_all(pool).await?;
+    let commands = proposal_064_command_readback(pool, run_id, &[
+        "MainSyncRequest", "MainSyncRetry", "MainSyncSetRunOverride", "MainSyncRepairState", "MainSyncRecordRecoveryDecision",
+    ]).await?;
     Ok(serde_json::json!({
-        "schema_version": "p064_main_sync_readback_v1",
-        "mode": "off",
-        "operator_tools_enabled": false,
-        "latest_attempt": latest_attempt.map(|row| serde_json::json!({
-            "id": row.try_get::<String, _>("id").ok(),
-            "idempotency_key": row.try_get::<String, _>("idempotency_key").ok(),
-            "trigger_reason": row.try_get::<String, _>("trigger_reason").ok(),
-            "status": row.try_get::<String, _>("status").ok(),
-            "barrier_id": row.try_get::<Option<String>, _>("barrier_id").ok().flatten(),
-            "conflict_count": row.try_get::<Option<i64>, _>("conflict_count").ok().flatten(),
-            "resolver_work_item_id": row.try_get::<Option<String>, _>("resolver_work_item_id").ok().flatten(),
-            "error_message": row.try_get::<Option<String>, _>("error_message").ok().flatten(),
-            "requested_by_stage_id": row.try_get::<Option<String>, _>("requested_by_stage_id").ok().flatten(),
-            "requested_by_work_item_id": row.try_get::<Option<String>, _>("requested_by_work_item_id").ok().flatten(),
-            "created_at": row.try_get::<String, _>("created_at").ok(),
-            "started_at": row.try_get::<Option<String>, _>("started_at").ok().flatten(),
-            "completed_at": row.try_get::<Option<String>, _>("completed_at").ok().flatten(),
+        "schema_version": "p064_main_sync_readback_v1", "mode": "off", "operator_tools_enabled": false,
+        "latest_attempt": latest_attempt.as_ref().map(|r| serde_json::json!({
+            "id": row_str(r, "id"), "idempotency_key": row_str(r, "idempotency_key"),
+            "trigger_reason": row_str(r, "trigger_reason"), "status": row_str(r, "status"),
+            "barrier_id": row_opt_str(r, "barrier_id"), "conflict_count": row_opt_i64(r, "conflict_count"),
+            "resolver_work_item_id": row_opt_str(r, "resolver_work_item_id"), "error_message": row_opt_str(r, "error_message"),
+            "requested_by_stage_id": row_opt_str(r, "requested_by_stage_id"),
+            "requested_by_work_item_id": row_opt_str(r, "requested_by_work_item_id"),
+            "created_at": row_str(r, "created_at"), "started_at": row_opt_str(r, "started_at"),
+            "completed_at": row_opt_str(r, "completed_at"),
         })),
-        "active_barrier": barrier.map(|row| serde_json::json!({
-            "id": row.try_get::<String, _>("id").ok(),
-            "owner_id": row.try_get::<String, _>("owner_id").ok(),
-            "owner_kind": row.try_get::<String, _>("owner_kind").ok(),
-            "status": row.try_get::<String, _>("status").ok(),
-            "reason": row.try_get::<String, _>("reason").ok(),
-            "acquired_at": row.try_get::<Option<String>, _>("acquired_at").ok().flatten(),
-            "heartbeat_at": row.try_get::<Option<String>, _>("heartbeat_at").ok().flatten(),
-            "expires_at": row.try_get::<String, _>("expires_at").ok(),
-            "released_at": row.try_get::<Option<String>, _>("released_at").ok().flatten(),
+        "active_barrier": barrier.as_ref().map(|r| serde_json::json!({
+            "id": row_str(r, "id"), "owner_id": row_str(r, "owner_id"), "owner_kind": row_str(r, "owner_kind"),
+            "status": row_str(r, "status"), "reason": row_str(r, "reason"),
+            "acquired_at": row_opt_str(r, "acquired_at"), "heartbeat_at": row_opt_str(r, "heartbeat_at"),
+            "expires_at": row_str(r, "expires_at"), "released_at": row_opt_str(r, "released_at"),
         })),
-        "active_consumers": active_consumers.into_iter().map(|row| serde_json::json!({
-            "lease_id": row.try_get::<String, _>("id").ok(),
-            "resource_key": row.try_get::<String, _>("worktree_resource_key").ok(),
-            "owner_id": row.try_get::<String, _>("owner_id").ok(),
-            "access_mode": row.try_get::<Option<String>, _>("worktree_access_mode").ok().flatten(),
-            "owner_kind": row.try_get::<Option<String>, _>("owner_kind").ok().flatten(),
-            "reason": row.try_get::<Option<String>, _>("reason").ok().flatten(),
-            "acquired_at": row.try_get::<String, _>("acquired_at").ok(),
-            "expires_at": row.try_get::<String, _>("expires_at").ok(),
-            "heartbeat_at": row.try_get::<Option<String>, _>("heartbeat_at").ok().flatten(),
+        "active_consumers": active_consumers.iter().map(|r| serde_json::json!({
+            "lease_id": row_str(r, "id"), "resource_key": row_str(r, "worktree_resource_key"),
+            "owner_id": row_str(r, "owner_id"), "access_mode": row_opt_str(r, "worktree_access_mode"),
+            "owner_kind": row_opt_str(r, "owner_kind"), "reason": row_opt_str(r, "reason"),
+            "acquired_at": row_str(r, "acquired_at"), "expires_at": row_str(r, "expires_at"),
+            "heartbeat_at": row_opt_str(r, "heartbeat_at"),
         })).collect::<Vec<_>>(),
-        "commands": command_readback,
+        "commands": commands,
     }))
 }
 
-async fn proposal_064_knowledge_capsule_readback(
-    pool: &PgPool,
-    run_id: RunId,
-) -> Result<serde_json::Value> {
+async fn proposal_064_knowledge_capsule_readback(pool: &PgPool, run_id: RunId) -> Result<serde_json::Value> {
     let attachments = sqlx::query(
-        "SELECT a.id, a.capsule_id, a.match_rule, a.attachment_reason, a.injected, a.injected_byte_count, a.injected_token_count, a.truncated, a.stale_main, a.ignored, a.ignored_reason, a.created_at, c.source_run_id, c.source_proposal_id, c.source_status, c.status AS capsule_status FROM run_knowledge_capsule_attachments a JOIN run_knowledge_capsules c ON c.id = a.capsule_id WHERE a.target_run_id = $1 ORDER BY a.created_at DESC LIMIT 16",
-    )
-    .bind(run_id.to_string())
-    .fetch_all(pool)
-    .await?;
-    let command_readback =
-        proposal_064_command_readback(pool, run_id, &["KnowledgeCapsuleIgnore"]).await?;
-
+        "SELECT a.id, a.capsule_id, a.match_rule, a.attachment_reason, a.injected, a.injected_byte_count, a.injected_token_count, a.truncated, a.stale_main, a.ignored, a.ignored_reason, a.created_at, c.source_run_id, c.source_proposal_id, c.source_status, c.status AS capsule_status          FROM run_knowledge_capsule_attachments a JOIN run_knowledge_capsules c ON c.id = a.capsule_id          WHERE a.target_run_id = $1 ORDER BY a.created_at DESC LIMIT 16",
+    ).bind(run_id.to_string()).fetch_all(pool).await?;
+    let commands = proposal_064_command_readback(pool, run_id, &["KnowledgeCapsuleIgnore"]).await?;
     Ok(serde_json::json!({
-        "schema_version": "p064_knowledge_capsule_readback_v1",
-        "mode": "off",
-        "operator_tools_enabled": false,
-        "attached_capsules": attachments.into_iter().map(|row| serde_json::json!({
-            "attachment_id": row.try_get::<String, _>("id").ok(),
-            "capsule_id": row.try_get::<String, _>("capsule_id").ok(),
-            "source_run_id": row.try_get::<String, _>("source_run_id").ok(),
-            "source_proposal_id": row.try_get::<Option<String>, _>("source_proposal_id").ok().flatten(),
-            "source_status": row.try_get::<String, _>("source_status").ok(),
-            "capsule_status": row.try_get::<String, _>("capsule_status").ok(),
-            "match_rule": row.try_get::<String, _>("match_rule").ok(),
-            "attachment_reason": row.try_get::<String, _>("attachment_reason").ok(),
-            "injected": row.try_get::<i64, _>("injected").unwrap_or_default() != 0,
-            "injected_byte_count": row.try_get::<Option<i64>, _>("injected_byte_count").ok().flatten(),
-            "injected_token_count": row.try_get::<Option<i64>, _>("injected_token_count").ok().flatten(),
-            "truncated": row.try_get::<i64, _>("truncated").unwrap_or_default() != 0,
-            "stale_main": row.try_get::<i64, _>("stale_main").unwrap_or_default() != 0,
-            "ignored": row.try_get::<i64, _>("ignored").unwrap_or_default() != 0,
-            "ignored_reason": row.try_get::<Option<String>, _>("ignored_reason").ok().flatten(),
-            "created_at": row.try_get::<String, _>("created_at").ok(),
+        "schema_version": "p064_knowledge_capsule_readback_v1", "mode": "off", "operator_tools_enabled": false,
+        "attached_capsules": attachments.iter().map(|r| serde_json::json!({
+            "attachment_id": row_str(r, "id"), "capsule_id": row_str(r, "capsule_id"),
+            "source_run_id": row_str(r, "source_run_id"), "source_proposal_id": row_opt_str(r, "source_proposal_id"),
+            "source_status": row_str(r, "source_status"), "capsule_status": row_str(r, "capsule_status"),
+            "match_rule": row_str(r, "match_rule"), "attachment_reason": row_str(r, "attachment_reason"),
+            "injected": row_bool(r, "injected"), "injected_byte_count": row_opt_i64(r, "injected_byte_count"),
+            "injected_token_count": row_opt_i64(r, "injected_token_count"),
+            "truncated": row_bool(r, "truncated"), "stale_main": row_bool(r, "stale_main"),
+            "ignored": row_bool(r, "ignored"), "ignored_reason": row_opt_str(r, "ignored_reason"),
+            "created_at": row_str(r, "created_at"),
         })).collect::<Vec<_>>(),
-        "commands": command_readback,
+        "commands": commands,
     }))
 }
 
@@ -5228,70 +4290,30 @@ async fn run_p083_command<T>(
 
 pub struct MutationRoot;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum MutationName {
-    /// P072: Converged approval mutation by approval_id.
-    ApproveApproval,
-    /// P072: Converged rejection mutation by approval_id.
-    RejectApproval,
-    /// P083 R70: Unified approval resolver surface.
-    ApprovalsResolve,
-    /// P083: Cancel a run through the lifecycle authority.
-    RunsCancel,
-    /// P083: Graceful shutdown of a provider session.
-    ProviderSessionShutdown,
-    /// P083: Rollback execution to permissive or disabled mode.
-    P083RollbackExecution,
-    /// P083: Set execution-truth enforcement mode.
-    P083SetEnforcementMode,
-    /// P083: Re-queue AdvanceRun for a stalled or failed run.
-    RetryRun,
-    /// P083: Retry a stage by authoritative stage execution id.
-    StagesRetry,
-    /// P083: Force-reconcile a pending side effect.
-    SideEffectsForceReconcile,
-    /// P083: Operator confirms provider process is absent for identity-ambiguous hold.
-    P083MarkProviderSessionProcessAbsent,
+macro_rules! mutation_names {
+    ($($variant:ident => ($gql:literal, $cap:ident)),* $(,)?) => {
+        #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+        pub enum MutationName { $($variant,)* }
+        impl MutationName {
+            fn graphql_name(self) -> &'static str { match self { $(Self::$variant => $gql,)* } }
+        }
+        pub fn capability_id_for(mutation: MutationName) -> domain::CapabilityToolId {
+            match mutation { $(MutationName::$variant => domain::CapabilityToolId::$cap,)* }
+        }
+    };
 }
-
-impl MutationName {
-    fn graphql_name(self) -> &'static str {
-        match self {
-            MutationName::ApproveApproval => "approveApproval",
-            MutationName::RejectApproval => "rejectApproval",
-            MutationName::ApprovalsResolve => "approvalsResolve",
-            MutationName::RunsCancel => "runsCancel",
-            MutationName::ProviderSessionShutdown => "providerSessionShutdown",
-            MutationName::P083RollbackExecution => "p083RollbackExecution",
-            MutationName::P083SetEnforcementMode => "p083SetEnforcementMode",
-            MutationName::RetryRun => "runsRetry",
-            MutationName::StagesRetry => "stagesRetry",
-            MutationName::SideEffectsForceReconcile => "sideEffectsForceReconcile",
-            MutationName::P083MarkProviderSessionProcessAbsent => {
-                "p083MarkProviderSessionProcessAbsent"
-            }
-        }
-    }
-}
-
-pub fn capability_id_for(mutation: MutationName) -> domain::CapabilityToolId {
-    match mutation {
-        MutationName::ApproveApproval
-        | MutationName::RejectApproval
-        | MutationName::ApprovalsResolve => domain::CapabilityToolId::ApprovalsResolve,
-        MutationName::ProviderSessionShutdown => domain::CapabilityToolId::ProviderSessionShutdown,
-        MutationName::RunsCancel => domain::CapabilityToolId::RunsCancel,
-        MutationName::P083RollbackExecution => domain::CapabilityToolId::P083RollbackExecution,
-        MutationName::P083SetEnforcementMode => domain::CapabilityToolId::P083SetEnforcementMode,
-        MutationName::RetryRun => domain::CapabilityToolId::RetryRun,
-        MutationName::StagesRetry => domain::CapabilityToolId::StagesRetry,
-        MutationName::SideEffectsForceReconcile => {
-            domain::CapabilityToolId::SideEffectsForceReconcile
-        }
-        MutationName::P083MarkProviderSessionProcessAbsent => {
-            domain::CapabilityToolId::ProviderSessionMarkProcessAbsent
-        }
-    }
+mutation_names! {
+    ApproveApproval => ("approveApproval", ApprovalsResolve),
+    RejectApproval => ("rejectApproval", ApprovalsResolve),
+    ApprovalsResolve => ("approvalsResolve", ApprovalsResolve),
+    RunsCancel => ("runsCancel", RunsCancel),
+    ProviderSessionShutdown => ("providerSessionShutdown", ProviderSessionShutdown),
+    P083RollbackExecution => ("p083RollbackExecution", P083RollbackExecution),
+    P083SetEnforcementMode => ("p083SetEnforcementMode", P083SetEnforcementMode),
+    RetryRun => ("runsRetry", RetryRun),
+    StagesRetry => ("stagesRetry", StagesRetry),
+    SideEffectsForceReconcile => ("sideEffectsForceReconcile", SideEffectsForceReconcile),
+    P083MarkProviderSessionProcessAbsent => ("p083MarkProviderSessionProcessAbsent", ProviderSessionMarkProcessAbsent),
 }
 
 async fn mutation_allowed(
@@ -5614,55 +4636,29 @@ fn p083_process_start_identity_from_os(pid: i64) -> Option<String> {
 /// All emitted code values are lowercase snake_case per P083LifecycleDenialCode::as_str().
 /// Logs the full error server-side but only exposes the denial code to callers.
 fn p083_command_error(mutation_name: &str, message: &str) -> Error {
-    // Map SCREAMING_SNAKE_CASE sentinel strings emitted by command handlers to bounded
-    // P083LifecycleDenialCode values. Keep in sync with the MCP tool denial_code enum.
-    let code: &str = if message.contains("PROVIDER_SESSION_NOT_FOUND") {
-        "provider_session_not_found"
-    } else if message.contains("IDEMPOTENCY_IN_FLIGHT") {
-        "idempotency_in_flight"
-    } else if message.contains("identity_ambiguous")
-        || message.contains("IDENTITY_AMBIGUOUS_NOT_FOUND")
-    {
-        "identity_ambiguous"
-    } else if message.contains("REQUEST_INTENT_MISMATCH") {
-        "request_intent_mismatch"
-    } else if message.contains("MALFORMED_REQUEST_ID") {
-        "malformed_request_id"
-    } else if message.contains("IDEMPOTENCY_REPLAY_CORRUPT") {
-        "idempotency_replay_corrupt"
-    } else if message.contains("IDEMPOTENCY_TERMINAL_FAILURE") {
-        "idempotency_terminal_failure"
-    } else if message.contains("APPROVAL_NOT_ACTIONABLE")
-        || message.contains("approval_not_actionable")
-    {
-        "approval_not_actionable"
-    } else if message.contains("cannot be retried")
-        || message.contains("cannot be targeted-retried")
-        || message.contains("STAGE_NOT_RETRYABLE")
-    {
-        "stage_not_retryable"
-    } else if message.contains("requires_effect_reconciliation")
-        || message.contains("SIDE_EFFECT_NOT_RECONCILABLE")
-    {
-        "side_effect_not_reconcilable"
-    } else if message.contains("ENFORCEMENT_MODE_TRANSITION_DENIED") {
-        "enforcement_mode_transition_denied"
-    } else if message.contains("RUN_NOT_FOUND") {
-        "run_not_found"
-    } else if message.contains("p083_operator_required")
-        || message.contains("P083_OPERATOR_REQUIRED")
-    {
-        "p083_operator_required"
-    } else if message.contains("operator_required") || message.contains("OPERATOR_REQUIRED") {
-        "operator_required"
-    } else {
-        tracing::error!(
-            mutation = mutation_name,
-            error = message,
-            "P083 command error"
-        );
-        "internal"
-    };
+    const CODE_MAP: &[(&[&str], &str)] = &[
+        (&["PROVIDER_SESSION_NOT_FOUND"], "provider_session_not_found"),
+        (&["IDEMPOTENCY_IN_FLIGHT"], "idempotency_in_flight"),
+        (&["identity_ambiguous", "IDENTITY_AMBIGUOUS_NOT_FOUND"], "identity_ambiguous"),
+        (&["REQUEST_INTENT_MISMATCH"], "request_intent_mismatch"),
+        (&["MALFORMED_REQUEST_ID"], "malformed_request_id"),
+        (&["IDEMPOTENCY_REPLAY_CORRUPT"], "idempotency_replay_corrupt"),
+        (&["IDEMPOTENCY_TERMINAL_FAILURE"], "idempotency_terminal_failure"),
+        (&["APPROVAL_NOT_ACTIONABLE", "approval_not_actionable"], "approval_not_actionable"),
+        (&["cannot be retried", "cannot be targeted-retried", "STAGE_NOT_RETRYABLE"], "stage_not_retryable"),
+        (&["requires_effect_reconciliation", "SIDE_EFFECT_NOT_RECONCILABLE"], "side_effect_not_reconcilable"),
+        (&["ENFORCEMENT_MODE_TRANSITION_DENIED"], "enforcement_mode_transition_denied"),
+        (&["RUN_NOT_FOUND"], "run_not_found"),
+        (&["p083_operator_required", "P083_OPERATOR_REQUIRED"], "p083_operator_required"),
+        (&["operator_required", "OPERATOR_REQUIRED"], "operator_required"),
+    ];
+    let code = CODE_MAP.iter()
+        .find(|(patterns, _)| patterns.iter().any(|p| message.contains(p)))
+        .map(|(_, c)| *c)
+        .unwrap_or_else(|| {
+            tracing::error!(mutation = mutation_name, error = message, "P083 command error");
+            "internal"
+        });
     Error::new(code).extend_with(|_, ext| {
         ext.set("code", code);
         if mutation_name == "sideEffectsForceReconcile"
@@ -5786,7 +4782,7 @@ async fn resolve_approval(
         .map_err(|e: uuid::Error| Error::new(e.to_string()))?;
 
     // Server-resolve run_id and stage_id from the approval record.
-    let approval = approvals::find_by_id(pool, aid)
+    let approval = db::repos::command_journal::approval(pool, aid)
         .await?
         .ok_or_else(|| Error::new(format!("Approval {aid} not found")))?;
 
@@ -5805,7 +4801,7 @@ async fn resolve_approval(
         Ok(commanded) => {
             let jid = ID::from(commanded.journal_id);
             // Re-fetch for authoritative readback.
-            let updated = approvals::find_by_id(pool, aid)
+            let updated = db::repos::command_journal::approval(pool, aid)
                 .await?
                 .ok_or_else(|| Error::new("Approval not found after update"))?;
             Ok(ApprovalsResolveSuccess {
@@ -5817,7 +4813,7 @@ async fn resolve_approval(
         Err(e) => {
             if let Some((journal_id, conflict_result_code)) = approval_resolution_conflict_code(&e)
             {
-                let current = approvals::find_by_id(pool, aid)
+                let current = db::repos::command_journal::approval(pool, aid)
                     .await?
                     .ok_or_else(|| Error::new(format!("Approval {aid} not found")))?;
                 Ok(ApprovalsResolveSuccess {
@@ -5852,616 +4848,216 @@ async fn resolve_approval(
 
 #[Object]
 impl MutationRoot {
-    /// P072/P083: Approve a stage approval by approval_id. The resolver
-    /// server-resolves run_id and stage_id from the approval record
-    /// before constructing ResolveApprovalCmd.
-    /// P083: request_id is a required lowercase UUIDv4 (CallerRequestId per
-    /// command_idempotency_contract_v1). TTL=300s.
+    /// P072/P083: Approve a stage approval by approval_id.
+    /// P083: request_id is a required lowercase UUIDv4 (CallerRequestId, TTL=300s).
     async fn approve_approval(
-        &self,
-        ctx: &Context<'_>,
-        approval_id: ID,
-        comment: Option<String>,
-        request_id: String,
+        &self, ctx: &Context<'_>, approval_id: ID, comment: Option<String>, request_id: String,
     ) -> Result<ApproveApprovalPayload> {
-        let pool = ctx.data::<PgPool>()?;
-        let cmd_handler = ctx.data::<Arc<CommandHandler>>()?;
-
-        let principal = ctx
-            .data::<auth::Principal>()
-            .map_err(|_| async_graphql::Error::new("unauthorized: no principal in context"))?
-            .clone();
-
-        mutation_allowed(ctx, &principal, MutationName::ApproveApproval).await?;
-
-        // P083: Validate request_id as lowercase UUIDv4 (caller_request_id_v1).
-        validate_caller_request_id_graphql(&request_id)?;
-
-        let caller = graphql_caller_with_request_id(ctx, &principal, "approveApproval");
-        // Capture http_request_id for error attribution before caller is consumed.
-        let http_request_id = caller.request_id.clone();
-
-        tracing::debug!(request_id = %request_id, approval_id = %*approval_id, "approveApproval request_id received");
-
-        let aid: domain::ids::ApprovalId = approval_id
-            .parse()
-            .map_err(|e: uuid::Error| Error::new(e.to_string()))?;
-
-        // Server-resolve run_id and stage_id from the approval record.
-        let approval = db::repos::command_journal::approval(pool, aid)
-            .await?
-            .ok_or_else(|| Error::new(format!("Approval {aid} not found")))?;
-
-        let cmd = Command::ResolveApproval(ResolveApprovalCmd {
-            approval_id: aid,
-            decision: ApprovalResolutionDecision::Approved,
-            rationale: comment,
-            run_id: approval.run_id,
-            stage_id: approval.stage_id.clone(),
-            idempotency_key: None,
-            request_id: Some(request_id.clone()),
-        });
-
-        let result = cmd_handler.handle(cmd, caller).await;
-        match result {
-            Ok(commanded) => {
-                let jid = ID::from(commanded.journal_id);
-                // Re-fetch for authoritative readback.
-                let updated = db::repos::command_journal::approval(pool, aid)
-                    .await?
-                    .ok_or_else(|| Error::new("Approval not found after update"))?;
-                Ok(ApproveApprovalPayload {
-                    approval: GqlApproval::from(updated),
-                    journal_id: jid,
-                    conflict_result_code: None,
-                })
-            }
-            Err(e) => {
-                if let Some((journal_id, conflict_result_code)) =
-                    approval_resolution_conflict_code(&e)
-                {
-                    let current = db::repos::command_journal::approval(pool, aid)
-                        .await?
-                        .ok_or_else(|| Error::new(format!("Approval {aid} not found")))?;
-                    Ok(ApproveApprovalPayload {
-                        approval: GqlApproval::from(current),
-                        journal_id,
-                        conflict_result_code: Some(conflict_result_code),
-                    })
-                } else if e.to_string().contains("IDEMPOTENCY_CONFLICT") {
-                    // P083: same request_id with a different intent hash.
-                    Err(idempotency_conflict_gql_error(&http_request_id))
-                } else {
-                    // Log full error chain server-side; expose only INTERNAL + request_id.
-                    tracing::error!(error = %e, request_id = %request_id, "approveApproval: internal command error");
-                    let mut gql_err = Error::new("INTERNAL");
-                    gql_err = gql_err.extend_with(|_, ext| ext.set("code", "INTERNAL"));
-                    gql_err =
-                        gql_err.extend_with(|_, ext| ext.set("requestId", request_id.clone()));
-                    Err(gql_err)
-                }
-            }
-        }
+        resolve_approval(ctx, approval_id, comment, request_id, MutationName::ApproveApproval, ApprovalResolutionDecision::Approved)
+            .await.map(|r| ApproveApprovalPayload { approval: r.approval, journal_id: r.journal_id, conflict_result_code: r.conflict_result_code })
     }
 
     /// P072/P083: Reject a stage approval by approval_id with a required reason.
-    /// P083: request_id is a required lowercase UUIDv4 (CallerRequestId per
-    /// command_idempotency_contract_v1). TTL=300s.
+    /// P083: request_id is a required lowercase UUIDv4 (CallerRequestId, TTL=300s).
     async fn reject_approval(
-        &self,
-        ctx: &Context<'_>,
-        approval_id: ID,
-        reason: String,
-        request_id: String,
+        &self, ctx: &Context<'_>, approval_id: ID, reason: String, request_id: String,
     ) -> Result<RejectApprovalPayload> {
-        let pool = ctx.data::<PgPool>()?;
-        let cmd_handler = ctx.data::<Arc<CommandHandler>>()?;
-
-        let principal = ctx
-            .data::<auth::Principal>()
-            .map_err(|_| async_graphql::Error::new("unauthorized: no principal in context"))?
-            .clone();
-
-        mutation_allowed(ctx, &principal, MutationName::RejectApproval).await?;
-
-        // P083: Validate request_id as lowercase UUIDv4 (caller_request_id_v1).
-        validate_caller_request_id_graphql(&request_id)?;
-
-        tracing::debug!(request_id = %request_id, approval_id = %*approval_id, "rejectApproval request_id received");
-
-        let caller = graphql_caller_with_request_id(ctx, &principal, "rejectApproval");
-        let http_request_id = caller.request_id.clone();
-
-        let aid: domain::ids::ApprovalId = approval_id
-            .parse()
-            .map_err(|e: uuid::Error| Error::new(e.to_string()))?;
-
-        // Server-resolve run_id and stage_id from the approval record.
-        let approval = db::repos::command_journal::approval(pool, aid)
-            .await?
-            .ok_or_else(|| Error::new(format!("Approval {aid} not found")))?;
-
-        let cmd = Command::ResolveApproval(ResolveApprovalCmd {
-            approval_id: aid,
-            decision: ApprovalResolutionDecision::Rejected,
-            rationale: Some(reason),
-            run_id: approval.run_id,
-            stage_id: approval.stage_id.clone(),
-            idempotency_key: None,
-            request_id: Some(request_id.clone()),
-        });
-
-        let result = cmd_handler.handle(cmd, caller).await;
-        match result {
-            Ok(commanded) => {
-                let jid = ID::from(commanded.journal_id);
-                let updated = db::repos::command_journal::approval(pool, aid)
-                    .await?
-                    .ok_or_else(|| Error::new("Approval not found after update"))?;
-                Ok(RejectApprovalPayload {
-                    approval: GqlApproval::from(updated),
-                    journal_id: jid,
-                    conflict_result_code: None,
-                })
-            }
-            Err(e) => {
-                if let Some((journal_id, conflict_result_code)) =
-                    approval_resolution_conflict_code(&e)
-                {
-                    let current = db::repos::command_journal::approval(pool, aid)
-                        .await?
-                        .ok_or_else(|| Error::new(format!("Approval {aid} not found")))?;
-                    Ok(RejectApprovalPayload {
-                        approval: GqlApproval::from(current),
-                        journal_id,
-                        conflict_result_code: Some(conflict_result_code),
-                    })
-                } else if e.to_string().contains("IDEMPOTENCY_CONFLICT") {
-                    // P083: same request_id with a different intent hash.
-                    Err(idempotency_conflict_gql_error(&http_request_id))
-                } else {
-                    tracing::error!(error = %e, request_id = %request_id, "rejectApproval: internal command error");
-                    let mut gql_err = Error::new("INTERNAL");
-                    gql_err = gql_err.extend_with(|_, ext| ext.set("code", "INTERNAL"));
-                    gql_err =
-                        gql_err.extend_with(|_, ext| ext.set("requestId", request_id.clone()));
-                    Err(gql_err)
-                }
-            }
-        }
+        resolve_approval(ctx, approval_id, Some(reason), request_id, MutationName::RejectApproval, ApprovalResolutionDecision::Rejected)
+            .await.map(|r| RejectApprovalPayload { approval: r.approval, journal_id: r.journal_id, conflict_result_code: r.conflict_result_code })
     }
 
-    /// P083 R70: Unified approval resolver. `approve` and `reject` route through
-    /// the durable `approvals.resolve` command path.
+    /// P083 R70: Unified approval resolver routing through durable `approvals.resolve`.
     async fn approvals_resolve(
-        &self,
-        ctx: &Context<'_>,
-        approval_id: ID,
-        resolution: ApprovalResolution,
-        caller_request_id: CallerRequestId,
-        comment: Option<String>,
+        &self, ctx: &Context<'_>, approval_id: ID, resolution: ApprovalResolution,
+        caller_request_id: CallerRequestId, comment: Option<String>,
     ) -> Result<ApprovalsResolvePayload> {
-        let pool = ctx.data::<PgPool>()?;
-        let cmd_handler = ctx.data::<Arc<CommandHandler>>()?;
-        let caller_request_id = caller_request_id.to_string();
-
-        let principal = ctx
-            .data::<auth::Principal>()
-            .map_err(|_| async_graphql::Error::new("unauthorized: no principal in context"))?
-            .clone();
-
-        mutation_allowed(ctx, &principal, MutationName::ApprovalsResolve).await?;
-        validate_caller_request_id_graphql(&caller_request_id)?;
-
-        let caller = graphql_caller_with_request_id(ctx, &principal, "approvalsResolve");
-        let http_request_id = caller.request_id.clone();
-
-        let aid: domain::ids::ApprovalId = approval_id
-            .parse()
-            .map_err(|e: uuid::Error| Error::new(e.to_string()))?;
-        let approval = db::repos::command_journal::approval(pool, aid)
-            .await?
-            .ok_or_else(|| Error::new(format!("Approval {aid} not found")))?;
-
         let decision = match resolution {
             ApprovalResolution::Approve => ApprovalResolutionDecision::Approved,
             ApprovalResolution::Reject => ApprovalResolutionDecision::Rejected,
         };
-
-        let cmd = Command::ResolveApproval(ResolveApprovalCmd {
-            approval_id: aid,
-            decision,
-            rationale: comment,
-            run_id: approval.run_id,
-            stage_id: approval.stage_id.clone(),
-            idempotency_key: None,
-            request_id: Some(caller_request_id.clone()),
-        });
-
-        let result = cmd_handler.handle(cmd, caller).await;
-        match result {
-            Ok(commanded) => {
-                let jid = ID::from(commanded.journal_id);
-                let updated = db::repos::command_journal::approval(pool, aid)
-                    .await?
-                    .ok_or_else(|| Error::new("Approval not found after update"))?;
-                Ok(ApprovalsResolvePayload::Success(ApprovalsResolveSuccess {
-                    approval: GqlApproval::from(updated),
-                    journal_id: jid,
-                    conflict_result_code: None,
-                }))
-            }
-            Err(e) => {
-                if let Some((journal_id, conflict_result_code)) =
-                    approval_resolution_conflict_code(&e)
-                {
-                    let current = db::repos::command_journal::approval(pool, aid)
-                        .await?
-                        .ok_or_else(|| Error::new(format!("Approval {aid} not found")))?;
-                    Ok(ApprovalsResolvePayload::Success(ApprovalsResolveSuccess {
-                        approval: GqlApproval::from(current),
-                        journal_id,
-                        conflict_result_code: Some(conflict_result_code),
-                    }))
-                } else if e.to_string().contains("IDEMPOTENCY_CONFLICT") {
-                    Err(idempotency_conflict_gql_error(&http_request_id))
-                } else {
-                    tracing::error!(error = %e, request_id = %caller_request_id, "approvalsResolve: internal command error");
-                    let mut gql_err = Error::new("INTERNAL");
-                    gql_err = gql_err.extend_with(|_, ext| ext.set("code", "INTERNAL"));
-                    gql_err = gql_err
-                        .extend_with(|_, ext| ext.set("requestId", caller_request_id.clone()));
-                    Err(gql_err)
-                }
-            }
-        }
+        resolve_approval(ctx, approval_id, comment, caller_request_id.to_string(), MutationName::ApprovalsResolve, decision)
+            .await.map(ApprovalsResolvePayload::Success)
     }
 
     /// P083: Cancel a run through the lifecycle authority.
-    /// Requires Operator principal. caller_request_id is a CallerRequestId (lowercase UUIDv4).
-    async fn runs_cancel(
-        &self,
-        ctx: &Context<'_>,
-        run_id: ID,
-        caller_request_id: CallerRequestId,
-    ) -> Result<GqlRunsCancelPayload> {
+    async fn runs_cancel(&self, ctx: &Context<'_>, run_id: ID, caller_request_id: CallerRequestId) -> Result<GqlRunsCancelPayload> {
         dispatch_p083_mutation(
-            ctx,
-            MutationName::RunsCancel,
-            &caller_request_id,
-            |req_id| {
-                let run_id_parsed: RunId = run_id
-                    .as_str()
-                    .parse()
-                    .map_err(|e: uuid::Error| Error::new(e.to_string()))?;
-                Ok(Command::CancelRun(CancelRunCmd {
-                    run_id: run_id_parsed,
-                    request_id: Some(req_id.to_string()),
-                }))
-            },
+            ctx, MutationName::RunsCancel, &caller_request_id,
+            |req_id| Ok(Command::CancelRun(CancelRunCmd { run_id: parse_id(&run_id)?, request_id: Some(req_id.to_string()) })),
             |res, journal_id, request_id| match res {
-                engine::command_handler::CommandResult::RunCancelled { run_id } => {
-                    Some(GqlRunsCancelPayload::Success(GqlRunsCancelSuccess {
-                        run_id: run_id.to_string(),
-                        cancellation_epoch: None,
-                        journal_id,
-                        request_id,
-                    }))
-                }
+                engine::command_handler::CommandResult::RunCancelled { run_id } => Some(GqlRunsCancelPayload::Success(
+                    GqlRunsCancelSuccess { run_id: run_id.to_string(), cancellation_epoch: None, journal_id, request_id },
+                )),
                 _ => None,
             },
-        )
-        .await
+        ).await
     }
 
     /// P083: Initiate graceful shutdown of a provider session.
-    /// Requires Operator principal. caller_request_id is a CallerRequestId (lowercase UUIDv4)
-    /// used by command_idempotency_contract_v1 for replay-safe deduplication.
     async fn provider_session_shutdown(
-        &self,
-        ctx: &Context<'_>,
-        provider_session_id: String,
-        caller_request_id: CallerRequestId,
+        &self, ctx: &Context<'_>, provider_session_id: String, caller_request_id: CallerRequestId,
     ) -> Result<GqlP083ProviderSessionShutdownPayload> {
+        use engine::command_handler::CommandResult::{ProviderSessionShutdownHeld, ProviderSessionShutdownRecorded};
         dispatch_p083_mutation(
-            ctx,
-            MutationName::ProviderSessionShutdown,
-            &caller_request_id,
-            |req_id| {
-                Ok(Command::ShutdownProviderSession(ShutdownProviderSessionCmd {
-                    provider_session_id,
-                    request_id: req_id.to_string(),
-                    reason: "operator_requested_provider_session_shutdown".to_string(),
-                }))
-            },
+            ctx, MutationName::ProviderSessionShutdown, &caller_request_id,
+            |req_id| Ok(Command::ShutdownProviderSession(ShutdownProviderSessionCmd {
+                provider_session_id, request_id: req_id.to_string(),
+                reason: "operator_requested_provider_session_shutdown".to_string(),
+            })),
             |res, _, _| match res {
-                engine::command_handler::CommandResult::ProviderSessionShutdownRecorded {
-                    provider_session_id,
-                    journal_id,
-                    idempotency_request_id,
-                    cancellation_epoch,
-                    dispatched_count,
-                } => Some(GqlP083ProviderSessionShutdownPayload::Success(
-                    GqlP083ProviderSessionShutdownSuccess {
-                        scheduled: dispatched_count > 0,
-                        provider_session_id,
-                        cancellation_epoch,
-                        journal_id,
-                        request_id: idempotency_request_id,
-                        operator_next_step_code: None,
-                    },
-                )),
-                engine::command_handler::CommandResult::ProviderSessionShutdownHeld {
-                    provider_session_id,
-                    journal_id,
-                    idempotency_request_id,
-                    cancellation_epoch,
-                    operator_next_step_code,
-                } => Some(GqlP083ProviderSessionShutdownPayload::Success(
-                    GqlP083ProviderSessionShutdownSuccess {
-                        scheduled: false,
-                        provider_session_id,
-                        cancellation_epoch,
-                        journal_id,
-                        request_id: idempotency_request_id,
-                        operator_next_step_code: Some(operator_next_step_code),
-                    },
-                )),
+                ProviderSessionShutdownRecorded { provider_session_id, journal_id, idempotency_request_id, cancellation_epoch, dispatched_count } =>
+                    Some(GqlP083ProviderSessionShutdownPayload::Success(GqlP083ProviderSessionShutdownSuccess {
+                        scheduled: dispatched_count > 0, provider_session_id, cancellation_epoch,
+                        journal_id, request_id: idempotency_request_id, operator_next_step_code: None,
+                    })),
+                ProviderSessionShutdownHeld { provider_session_id, journal_id, idempotency_request_id, cancellation_epoch, operator_next_step_code } =>
+                    Some(GqlP083ProviderSessionShutdownPayload::Success(GqlP083ProviderSessionShutdownSuccess {
+                        scheduled: false, provider_session_id, cancellation_epoch,
+                        journal_id, request_id: idempotency_request_id, operator_next_step_code: Some(operator_next_step_code),
+                    })),
                 _ => None,
             },
-        )
-        .await
+        ).await
     }
 
     /// P083: Roll back to permissive or disabled enforcement mode.
-    /// Requires Operator principal. request_id is a CallerRequestId (lowercase UUIDv4).
     async fn p083_rollback_execution(
-        &self,
-        ctx: &Context<'_>,
-        target_enforcement_mode: GqlP083RollbackTargetMode,
-        caller_request_id: CallerRequestId,
+        &self, ctx: &Context<'_>, target_enforcement_mode: GqlP083RollbackTargetMode, caller_request_id: CallerRequestId,
     ) -> Result<GqlP083RollbackExecutionPayload> {
         dispatch_p083_mutation(
-            ctx,
-            MutationName::P083RollbackExecution,
-            &caller_request_id,
-            |req_id| {
-                Ok(Command::P083RollbackExecution(P083RollbackExecutionCmd {
-                    request_id: req_id.to_string(),
-                    target_enforcement_mode: target_enforcement_mode.as_str().to_string(),
-                    reason: "operator_requested_p083_rollback".to_string(),
-                }))
-            },
+            ctx, MutationName::P083RollbackExecution, &caller_request_id,
+            |req_id| Ok(Command::P083RollbackExecution(P083RollbackExecutionCmd {
+                request_id: req_id.to_string(), target_enforcement_mode: target_enforcement_mode.as_str().to_string(),
+                reason: "operator_requested_p083_rollback".to_string(),
+            })),
             |res, _, _| match res {
-                engine::command_handler::CommandResult::P083RollbackExecutionScheduled {
-                    rollback_mode,
-                    journal_id,
-                    idempotency_request_id,
-                } => Some(GqlP083RollbackExecutionPayload::Success(
-                    GqlP083RollbackExecutionSuccess {
-                        committed: true,
-                        target_enforcement_mode: rollback_mode,
-                        journal_id,
-                        request_id: idempotency_request_id,
-                    },
-                )),
+                engine::command_handler::CommandResult::P083RollbackExecutionScheduled { rollback_mode, journal_id, idempotency_request_id } =>
+                    Some(GqlP083RollbackExecutionPayload::Success(GqlP083RollbackExecutionSuccess {
+                        committed: true, target_enforcement_mode: rollback_mode, journal_id, request_id: idempotency_request_id,
+                    })),
                 _ => None,
             },
-        )
-        .await
+        ).await
     }
 
     /// P083: Set execution-truth enforcement mode (disabled/permissive/enforce).
-    /// Requires Operator principal. request_id is a CallerRequestId (lowercase UUIDv4).
     async fn p083_set_enforcement_mode(
-        &self,
-        ctx: &Context<'_>,
-        target_mode: GqlP083EnforcementMode,
-        caller_request_id: CallerRequestId,
+        &self, ctx: &Context<'_>, target_mode: GqlP083EnforcementMode, caller_request_id: CallerRequestId,
     ) -> Result<GqlP083SetEnforcementModePayload> {
         dispatch_p083_mutation(
-            ctx,
-            MutationName::P083SetEnforcementMode,
-            &caller_request_id,
-            |req_id| {
-                Ok(Command::P083SetEnforcementMode(P083SetEnforcementModeCmd {
-                    request_id: req_id.to_string(),
-                    target_mode: target_mode.as_str().to_string(),
-                    reason: "operator_requested_p083_enforcement_mode_change".to_string(),
-                }))
-            },
+            ctx, MutationName::P083SetEnforcementMode, &caller_request_id,
+            |req_id| Ok(Command::P083SetEnforcementMode(P083SetEnforcementModeCmd {
+                request_id: req_id.to_string(), target_mode: target_mode.as_str().to_string(),
+                reason: "operator_requested_p083_enforcement_mode_change".to_string(),
+            })),
             |res, _, _| match res {
-                engine::command_handler::CommandResult::P083EnforcementModeSet {
-                    enforcement_mode,
-                    journal_id,
-                    idempotency_request_id,
-                } => Some(GqlP083SetEnforcementModePayload::Success(
-                    GqlP083SetEnforcementModeSuccess {
-                        committed: true,
-                        enforcement_mode,
-                        journal_id,
-                        request_id: idempotency_request_id,
-                    },
-                )),
+                engine::command_handler::CommandResult::P083EnforcementModeSet { enforcement_mode, journal_id, idempotency_request_id } =>
+                    Some(GqlP083SetEnforcementModePayload::Success(GqlP083SetEnforcementModeSuccess {
+                        committed: true, enforcement_mode, journal_id, request_id: idempotency_request_id,
+                    })),
                 _ => None,
             },
-        )
-        .await
+        ).await
     }
 
     /// P083: Re-queue an AdvanceRun work item for a run that has failed or stalled.
-    /// Requires Operator principal. caller_request_id is a CallerRequestId (lowercase UUIDv4).
-    async fn runs_retry(
-        &self,
-        ctx: &Context<'_>,
-        run_id: ID,
-        caller_request_id: CallerRequestId,
-    ) -> Result<GqlRetryRunPayload> {
+    async fn runs_retry(&self, ctx: &Context<'_>, run_id: ID, caller_request_id: CallerRequestId) -> Result<GqlRetryRunPayload> {
         dispatch_p083_mutation(
-            ctx,
-            MutationName::RetryRun,
-            &caller_request_id,
-            |req_id| {
-                let run_id_parsed: RunId = run_id
-                    .as_str()
-                    .parse()
-                    .map_err(|e: uuid::Error| Error::new(e.to_string()))?;
-                Ok(Command::RetryRun(RetryRunCmd {
-                    run_id: run_id_parsed,
-                    request_id: req_id.to_string(),
-                }))
-            },
+            ctx, MutationName::RetryRun, &caller_request_id,
+            |req_id| Ok(Command::RetryRun(RetryRunCmd { run_id: parse_id(&run_id)?, request_id: req_id.to_string() })),
             |res, _, _| match res {
-                engine::command_handler::CommandResult::RunRetried {
-                    run_id,
-                    journal_id,
-                    idempotency_request_id,
-                } => Some(GqlRetryRunPayload::Success(GqlRetryRunSuccess {
-                    queued: true,
-                    run_id: run_id.to_string(),
-                    journal_id,
-                    request_id: idempotency_request_id,
-                })),
+                engine::command_handler::CommandResult::RunRetried { run_id, journal_id, idempotency_request_id } =>
+                    Some(GqlRetryRunPayload::Success(GqlRetryRunSuccess {
+                        queued: true, run_id: run_id.to_string(), journal_id, request_id: idempotency_request_id,
+                    })),
                 _ => None,
             },
-        )
-        .await
+        ).await
     }
 
     /// P083: Retry a stage by authoritative stage execution id.
-    /// Requires Operator principal. caller_request_id is a CallerRequestId (lowercase UUIDv4).
-    async fn stages_retry(
-        &self,
-        ctx: &Context<'_>,
-        stage_execution_id: ID,
-        caller_request_id: CallerRequestId,
-    ) -> Result<GqlStagesRetryPayload> {
+    async fn stages_retry(&self, ctx: &Context<'_>, stage_execution_id: ID, caller_request_id: CallerRequestId) -> Result<GqlStagesRetryPayload> {
         let pool = ctx.data::<PgPool>()?;
-        let (cmd_handler, request_id, caller) =
-            authorize_p083_mutation(ctx, MutationName::StagesRetry, &caller_request_id).await?;
-        let stage_execution_id_parsed: domain::ids::StageExecutionId = stage_execution_id
-            .as_str()
-            .parse()
-            .map_err(|e: uuid::Error| Error::new(e.to_string()))?;
-        let stage = db::repos::command_journal::retry_target(pool, stage_execution_id_parsed)
-            .await?
+        let (cmd_handler, request_id, caller) = authorize_p083_mutation(ctx, MutationName::StagesRetry, &caller_request_id).await?;
+        let stage_execution_id_parsed: domain::ids::StageExecutionId = parse_id(&stage_execution_id)?;
+        let stage = db::repos::command_journal::retry_target(pool, stage_execution_id_parsed).await?
             .ok_or_else(|| Error::new(format!("Stage execution {} not found", stage_execution_id.as_str())))?;
         let cmd = Command::RetryStage(RetryStageCmd {
-            run_id: stage.run_id,
-            stage_id: stage.stage_id,
-            consume_quota_budget_now: false,
-            agent_execution_id: None,
-            legacy_discovery_override_policy: None,
-            legacy_discovery_override_reason: None,
-            operator_instruction: None,
+            run_id: stage.run_id, stage_id: stage.stage_id, consume_quota_budget_now: false,
+            agent_execution_id: None, legacy_discovery_override_policy: None,
+            legacy_discovery_override_reason: None, operator_instruction: None,
             request_id: Some(request_id.clone()),
         });
-        run_p083_command(
-            &cmd_handler,
-            cmd,
-            caller,
-            request_id,
-            MutationName::StagesRetry,
-            |res, journal_id, req_id| match res {
-                engine::command_handler::CommandResult::StageRetryScheduled { stage_id, .. } => {
-                    Some(GqlStagesRetryPayload::Success(GqlStagesRetrySuccess {
-                        stage_execution_id: stage_execution_id.to_string(),
-                        stage_id,
-                        journal_id,
-                        request_id: req_id,
-                    }))
-                }
-                _ => None,
-            },
-        )
-        .await
+        run_p083_command(&cmd_handler, cmd, caller, request_id, MutationName::StagesRetry, |res, journal_id, req_id| match res {
+            engine::command_handler::CommandResult::StageRetryScheduled { stage_id, .. } =>
+                Some(GqlStagesRetryPayload::Success(GqlStagesRetrySuccess {
+                    stage_execution_id: stage_execution_id.to_string(), stage_id, journal_id, request_id: req_id,
+                })),
+            _ => None,
+        }).await
     }
 
     /// P083: Force-reconcile a side effect through the lifecycle authority.
-    /// Requires Operator principal. caller_request_id is a CallerRequestId (lowercase UUIDv4).
     async fn side_effects_force_reconcile(
-        &self,
-        ctx: &Context<'_>,
-        side_effect_id: ID,
-        decision_json: String,
-        caller_request_id: CallerRequestId,
+        &self, ctx: &Context<'_>, side_effect_id: ID, decision_json: String, caller_request_id: CallerRequestId,
     ) -> Result<GqlSideEffectsForceReconcilePayload> {
         dispatch_p083_mutation(
-            ctx,
-            MutationName::SideEffectsForceReconcile,
-            &caller_request_id,
-            |req_id| {
-                Ok(Command::ForceReconcileSideEffect(ForceReconcileSideEffectCmd {
-                    effect_id: side_effect_id.to_string(),
-                    request_id: req_id.to_string(),
-                    decision_json,
-                }))
-            },
+            ctx, MutationName::SideEffectsForceReconcile, &caller_request_id,
+            |req_id| Ok(Command::ForceReconcileSideEffect(ForceReconcileSideEffectCmd {
+                effect_id: side_effect_id.to_string(), request_id: req_id.to_string(), decision_json,
+            })),
             |res, _, _| match res {
-                engine::command_handler::CommandResult::SideEffectForceReconciled {
-                    effect_id,
-                    journal_id,
-                    idempotency_request_id,
-                } => Some(GqlSideEffectsForceReconcilePayload::Success(
-                    GqlSideEffectsForceReconcileSuccess {
-                        side_effect_id: effect_id,
-                        journal_id,
-                        request_id: idempotency_request_id,
-                    },
-                )),
+                engine::command_handler::CommandResult::SideEffectForceReconciled { effect_id, journal_id, idempotency_request_id } =>
+                    Some(GqlSideEffectsForceReconcilePayload::Success(GqlSideEffectsForceReconcileSuccess {
+                        side_effect_id: effect_id, journal_id, request_id: idempotency_request_id,
+                    })),
                 _ => None,
             },
-        )
-        .await
+        ).await
     }
 
     /// P083: Operator confirms provider process is absent for identity-ambiguous hold.
-    /// Requires Operator principal. request_id is a CallerRequestId (lowercase UUIDv4).
-    /// Per manual_process_identity_check_ui_v1: clears the identity hold so shutdown
-    /// settlement can resume without automatic process identity verification.
     async fn p083_mark_provider_session_process_absent(
-        &self,
-        ctx: &Context<'_>,
-        provider_session_id: String,
-        cancellation_epoch: i64,
-        caller_request_id: CallerRequestId,
+        &self, ctx: &Context<'_>, provider_session_id: String, cancellation_epoch: i64, caller_request_id: CallerRequestId,
     ) -> Result<GqlP083MarkProcessAbsentPayload> {
         dispatch_p083_mutation(
-            ctx,
-            MutationName::P083MarkProviderSessionProcessAbsent,
-            &caller_request_id,
-            |req_id| {
-                Ok(Command::MarkProviderSessionProcessAbsent(
-                    MarkProviderSessionProcessAbsentCmd {
-                        provider_session_id,
-                        cancellation_epoch,
-                        request_id: req_id.to_string(),
-                    },
-                ))
-            },
+            ctx, MutationName::P083MarkProviderSessionProcessAbsent, &caller_request_id,
+            |req_id| Ok(Command::MarkProviderSessionProcessAbsent(MarkProviderSessionProcessAbsentCmd {
+                provider_session_id, cancellation_epoch, request_id: req_id.to_string(),
+            })),
             |res, _, _| match res {
-                engine::command_handler::CommandResult::ProviderSessionMarkedAbsent {
-                    provider_session_id,
-                    cancellation_epoch,
-                    journal_id,
-                    idempotency_request_id,
-                } => Some(GqlP083MarkProcessAbsentPayload::Success(
-                    GqlP083MarkProcessAbsentSuccess {
-                        marked_absent: true,
-                        provider_session_id,
-                        cancellation_epoch,
-                        journal_id,
-                        request_id: idempotency_request_id,
-                    },
-                )),
+                engine::command_handler::CommandResult::ProviderSessionMarkedAbsent { provider_session_id, cancellation_epoch, journal_id, idempotency_request_id } =>
+                    Some(GqlP083MarkProcessAbsentPayload::Success(GqlP083MarkProcessAbsentSuccess {
+                        marked_absent: true, provider_session_id, cancellation_epoch, journal_id, request_id: idempotency_request_id,
+                    })),
                 _ => None,
             },
-        )
-        .await
+        ).await
     }
 }
 
 pub struct SubscriptionRoot;
+
+async fn approval_subscription(
+    ctx: &Context<'_>,
+    resolved: bool,
+) -> Result<impl async_graphql::futures_util::Stream<Item = Result<Option<GqlApproval>>>> {
+    require_subscription_read(ctx).await?;
+    let pool = ctx.data::<PgPool>()?.clone();
+    let rx = ctx.data::<EventSender>()?.subscribe();
+    Ok(BroadcastStream::new(rx).filter_map(move |msg| {
+        let pool = pool.clone();
+        async move {
+            let approval_id = match (resolved, msg.ok()?) {
+                (false, DomainEvent::ApprovalRequested { approval_id, .. })
+                | (true, DomainEvent::ApprovalResolved { approval_id, .. }) => approval_id,
+                _ => return None,
+            };
+            let approval = approvals::find_by_id(&pool, approval_id).await.ok()??;
+            Some(Ok(Some(GqlApproval::from(approval))))
+        }
+    }))
+}
 
 #[Subscription]
 impl SubscriptionRoot {
@@ -6581,55 +5177,15 @@ impl SubscriptionRoot {
     }
 
     async fn approval_requested(
-        &self,
-        ctx: &Context<'_>,
+        &self, ctx: &Context<'_>,
     ) -> Result<impl async_graphql::futures_util::Stream<Item = Result<Option<GqlApproval>>>> {
-        require_subscription_read(ctx).await?;
-
-        let pool = ctx.data::<PgPool>()?.clone();
-        let events = ctx.data::<EventSender>()?.clone();
-
-        let rx = events.subscribe();
-        Ok(BroadcastStream::new(rx).filter_map(move |msg| {
-            let pool = pool.clone();
-            let fut = async move {
-                let event = msg.ok()?;
-                match event {
-                    DomainEvent::ApprovalRequested { approval_id, .. } => {
-                        let approval = approvals::find_by_id(&pool, approval_id).await.ok()??;
-                        Some(Ok(Some(GqlApproval::from(approval))))
-                    }
-                    _ => None,
-                }
-            };
-            fut
-        }))
+        approval_subscription(ctx, false).await
     }
 
     async fn approval_resolved(
-        &self,
-        ctx: &Context<'_>,
+        &self, ctx: &Context<'_>,
     ) -> Result<impl async_graphql::futures_util::Stream<Item = Result<Option<GqlApproval>>>> {
-        require_subscription_read(ctx).await?;
-
-        let pool = ctx.data::<PgPool>()?.clone();
-        let events = ctx.data::<EventSender>()?.clone();
-
-        let rx = events.subscribe();
-        Ok(BroadcastStream::new(rx).filter_map(move |msg| {
-            let pool = pool.clone();
-            let fut = async move {
-                let event = msg.ok()?;
-                match event {
-                    DomainEvent::ApprovalResolved { approval_id, .. } => {
-                        let approval = approvals::find_by_id(&pool, approval_id).await.ok()??;
-                        Some(Ok(Some(GqlApproval::from(approval))))
-                    }
-                    _ => None,
-                }
-            };
-            fut
-        }))
+        approval_subscription(ctx, true).await
     }
 
     /// Live stream of ACP runtime/session lifecycle events.
@@ -6824,337 +5380,147 @@ impl SubscriptionRoot {
 
     #[graphql(visible = "crate::types::session::p046_visible")]
     async fn session_status_changed(
-        &self,
-        ctx: &Context<'_>,
-        run_id: ID,
-    ) -> Result<impl async_graphql::futures_util::Stream<Item = Result<GqlSessionStatusChangedEvent>>>
-    {
-        // P046-SEC-L3: check operator class AND subscription surface policy at startup,
-        // matching the per-emission recheck policy so the gate is symmetric.
-        let principal = ctx
-            .data::<auth::Principal>()
-            .map_err(|_| Error::new("unauthorized"))?;
-        if principal.class != auth::PrincipalClass::Operator {
+        &self, ctx: &Context<'_>, run_id: ID,
+    ) -> Result<impl async_graphql::futures_util::Stream<Item = Result<GqlSessionStatusChangedEvent>>> {
+        // P046-SEC-L3: check operator class AND subscription surface policy at startup.
+        let principal = require_principal(ctx)?;
+        if principal.class != auth::PrincipalClass::Operator { return Err(Error::new("forbidden")); }
+        if auth::is_subscription_allowed_by_principal_surface_policy(principal) == Some(false) {
             return Err(Error::new("forbidden"));
-        }
-        if let Some(allowed) = auth::is_subscription_allowed_by_principal_surface_policy(principal)
-        {
-            if !allowed {
-                return Err(Error::new("forbidden"));
-            }
         }
         let p046 = ctx.data::<P046Config>()?;
         if !p046.enabled {
-            db::metrics::increment_counter_with_label(
-                "session_graphql_disabled_schema_guard_total",
-                "graphql_external:blocked",
-            );
+            db::metrics::increment_counter_with_label("session_graphql_disabled_schema_guard_total", "graphql_external:blocked");
             return Err(Error::new("session observability is not enabled"));
         }
-
         let run_id_str = run_id.as_str().to_string();
-        let filter_run_id: RunId = run_id_str
-            .parse()
-            .map_err(|_| Error::new("invalid run id"))?;
-
+        let filter_run_id: RunId = run_id_str.parse().map_err(|_| Error::new("invalid run id"))?;
         let pool = ctx.data::<PgPool>()?.clone();
         let events = ctx.data::<EventSender>()?.clone();
-        // Use the live handle for per-emission auth so revocation in the underlying
-        // table is observed without waiting for daemon restart.
         let live_principal_handle = ctx.data::<P046LivePrincipalHandle>()?.clone();
-        let principal = ctx.data::<auth::Principal>()?;
-        let principal_id = principal.id.clone();
-        let live_credential = ctx
-            .data_opt::<P046LiveCredential>()
-            .cloned()
-            .or_else(|| {
-                ctx.data::<auth::PrincipalTable>().ok().and_then(|table| {
-                    auth::principal_token_fingerprint_by_id(table, &principal_id).map(
-                        |token_fingerprint| P046LiveCredential {
-                            principal_id: principal_id.clone(),
-                            token_fingerprint,
-                        },
-                    )
-                })
-            })
-            .ok_or_else(|| Error::new("unauthorized"))?;
-        // Optional test-only shutdown signal: when the watch sender is dropped (or sends true),
-        // the subscription performs the same graceful-shutdown drain as RecvError::Closed.
-        let shutdown_rx: Option<tokio::sync::watch::Receiver<bool>> = ctx
-            .data::<tokio::sync::watch::Receiver<bool>>()
-            .ok()
-            .cloned();
-
-        // P046 resource-scoped authorization: bind operator subscription to the owning run.
-        let run_id_for_auth = filter_run_id.to_string();
-        let sub_deadline = p046_resolver_deadline();
-        match p046_check_run_accessible(ctx, &pool, &run_id_for_auth, sub_deadline).await? {
-            Some(()) => {}
-            None => return Err(Error::new("not found")),
+        let live_credential = resolve_live_credential(ctx, &principal.id)?;
+        let shutdown_rx = ctx.data::<tokio::sync::watch::Receiver<bool>>().ok().cloned();
+        if p046_check_run_accessible(ctx, &pool, &filter_run_id.to_string(), p046_resolver_deadline()).await?.is_none() {
+            return Err(Error::new("not found"));
         }
 
-        let channel_capacity = p046.subscription_channel_capacity;
-        let (tx, rx) =
-            tokio::sync::mpsc::channel::<Result<GqlSessionStatusChangedEvent>>(channel_capacity);
-
+        let (tx, rx) = tokio::sync::mpsc::channel::<Result<GqlSessionStatusChangedEvent>>(p046.subscription_channel_capacity);
         tokio::spawn(async move {
             let mut broadcast_rx = events.subscribe();
             let mut shutdown_rx = shutdown_rx;
             let mut consecutive_failures: u32 = 0;
-            // resync_pending: lag/overflow detected; try to send resync before next event.
-            let mut resync_pending = false;
-            // resync_sent: a resync was successfully enqueued; suppress further resyncs
-            // until a successful non-resync payload clears this (at-most-once contract).
-            let mut resync_sent = false;
+            let (mut resync_pending, mut resync_sent) = (false, false);
             let mut queue_full_since: Option<tokio::time::Instant> = None;
             let mut last_emitted_event_id: Option<String> = None;
+            let record_slow_disconnect = |reason: &str| {
+                db::metrics::increment_counter_with_label("session_status_subscription_slow_consumer_disconnect_total", reason);
+                let _ = tx.try_send(Err(Error::new("slow_consumer_disconnected")));
+            };
+            let auth_ok_or_fail = || async {
+                if !live_principal_handle.auth_ok_for_credential(&live_credential).await {
+                    let _ = tx.try_send(Err(Error::new("authorization_recheck_failed")));
+                    return false;
+                }
+                true
+            };
+            let graceful_resync_and_exit = || async {
+                if auth_ok_or_fail().await {
+                    let _ = tx.try_send(Ok(crate::types::session::resync_event(&run_id_str)));
+                    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                }
+            };
 
             loop {
-                // Compute the absolute slow-consumer disconnect deadline (once set, it does not
-                // reset when new events arrive, so the 5s SLO is enforced independently).
-                let disconnect_deadline =
-                    queue_full_since.map(|s| s + std::time::Duration::from_secs(5));
-
+                let disconnect_deadline = queue_full_since.map(|s| s + std::time::Duration::from_secs(5));
                 let recv_result = tokio::select! {
                     biased;
-                    // Slow-consumer arm fires at the absolute deadline, not relative to events.
                     _ = async {
-                        if let Some(dl) = disconnect_deadline {
-                            tokio::time::sleep_until(dl).await;
-                        } else {
-                            std::future::pending::<()>().await;
-                        }
-                    } => {
-                        db::metrics::increment_counter_with_label(
-                            "session_status_subscription_slow_consumer_disconnect_total",
-                            "queue_full_5s",
-                        );
-                        let _ = tx.try_send(Err(Error::new("slow_consumer_disconnected")));
-                        break;
-                    }
-                    // Optional shutdown signal (test-only): mirrors the Closed arm behavior.
+                        match disconnect_deadline { Some(dl) => tokio::time::sleep_until(dl).await, None => std::future::pending::<()>().await }
+                    } => { record_slow_disconnect("queue_full_5s"); break; }
                     _ = async {
-                        if let Some(rx) = &mut shutdown_rx {
-                            let _ = rx.changed().await;
-                        } else {
-                            std::future::pending::<()>().await;
-                        }
-                    } => {
-                        if !live_principal_handle.auth_ok_for_credential(&live_credential).await {
-                            let _ = tx.try_send(Err(Error::new("authorization_recheck_failed")));
-                            return;
-                        }
-                        let resync = crate::types::session::resync_event(&run_id_str);
-                        let _ = tx.try_send(Ok(resync));
-                        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-                        break;
-                    }
-                    // Normal receive with keep-alive timeout.
-                    result = tokio::time::timeout(
-                        std::time::Duration::from_secs(30),
-                        broadcast_rx.recv(),
-                    ) => result,
+                        match &mut shutdown_rx { Some(rx) => { let _ = rx.changed().await; } None => std::future::pending::<()>().await }
+                    } => { graceful_resync_and_exit().await; break; }
+                    result = tokio::time::timeout(std::time::Duration::from_secs(30), broadcast_rx.recv()) => result,
                 };
 
                 let domain_event = match recv_result {
                     Ok(Ok(ev)) => ev,
                     Ok(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => {
-                        // Proposal: immediately try to enqueue one resyncRequired notification
-                        // rather than deferring until the next matching event. At-most-once:
-                        // suppress if a resync was already delivered since the last successful
-                        // non-resync payload.
-                        db::metrics::increment_counter_with_label(
-                            "session_status_subscription_lag_total",
-                            "lagged",
-                        );
-                        if !live_principal_handle
-                            .auth_ok_for_credential(&live_credential)
-                            .await
-                        {
-                            let _ = tx.try_send(Err(Error::new("authorization_recheck_failed")));
-                            return;
-                        }
+                        db::metrics::increment_counter_with_label("session_status_subscription_lag_total", "lagged");
+                        if !auth_ok_or_fail().await { return; }
                         if !resync_sent {
-                            let resync = crate::types::session::resync_event(&run_id_str);
-                            match tx.try_send(Ok(resync)) {
-                                Ok(_) => {
-                                    consecutive_failures = 0;
-                                    queue_full_since = None;
-                                    resync_sent = true;
-                                    resync_pending = false;
-                                }
+                            match tx.try_send(Ok(crate::types::session::resync_event(&run_id_str))) {
+                                Ok(_) => { consecutive_failures = 0; queue_full_since = None; resync_sent = true; resync_pending = false; }
                                 Err(_) => {
-                                    // Queue full; will retry before next matching event.
                                     resync_pending = true;
-                                    if queue_full_since.is_none() {
-                                        queue_full_since = Some(tokio::time::Instant::now());
-                                    }
+                                    queue_full_since.get_or_insert_with(tokio::time::Instant::now);
                                     consecutive_failures += 1;
-                                    if consecutive_failures >= 3 {
-                                        db::metrics::increment_counter_with_label(
-                                            "session_status_subscription_slow_consumer_disconnect_total",
-                                            "consecutive_enqueue_failures",
-                                        );
-                                        let _ = tx.try_send(Err(Error::new(
-                                            "slow_consumer_disconnected",
-                                        )));
-                                        return;
-                                    }
+                                    if consecutive_failures >= 3 { record_slow_disconnect("consecutive_enqueue_failures"); return; }
                                 }
                             }
                         }
                         continue;
                     }
-                    Ok(Err(tokio::sync::broadcast::error::RecvError::Closed)) => {
-                        // Graceful shutdown: emit one resyncRequired payload so clients know
-                        // they must re-query. Allow up to 1 second for the client to receive it.
-                        if !live_principal_handle
-                            .auth_ok_for_credential(&live_credential)
-                            .await
-                        {
-                            let _ = tx.try_send(Err(Error::new("authorization_recheck_failed")));
-                            return;
-                        }
-                        let resync = crate::types::session::resync_event(&run_id_str);
-                        let _ = tx.try_send(Ok(resync));
-                        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-                        break;
-                    }
-                    Err(_timeout) => {
-                        if tx.is_closed() {
-                            break;
-                        }
-                        continue;
-                    }
+                    Ok(Err(tokio::sync::broadcast::error::RecvError::Closed)) => { graceful_resync_and_exit().await; break; }
+                    Err(_timeout) => { if tx.is_closed() { break; } continue; }
                 };
 
                 let emit_start = std::time::Instant::now();
-
-                // Primary trigger: SessionEventRecorded (session lifecycle events).
-                // Secondary triggers: runtime/run/stage changes for backwards compat.
-                let matched_run_id = match &domain_event {
-                    DomainEvent::SessionEventRecorded { run_id } => *run_id == filter_run_id,
-                    DomainEvent::RuntimeStatusChanged { run_id, .. } => *run_id == filter_run_id,
-                    DomainEvent::RunStatusChanged { run_id, .. } => *run_id == filter_run_id,
-                    DomainEvent::StageStatusChanged { run_id, .. } => *run_id == filter_run_id,
+                let matched = match &domain_event {
+                    DomainEvent::SessionEventRecorded { run_id }
+                    | DomainEvent::RuntimeStatusChanged { run_id, .. }
+                    | DomainEvent::RunStatusChanged { run_id, .. }
+                    | DomainEvent::StageStatusChanged { run_id, .. } => *run_id == filter_run_id,
                     _ => false,
                 };
-                if !matched_run_id {
-                    continue;
-                }
+                if !matched { continue; }
+                if !auth_ok_or_fail().await { break; }
 
-                // Recheck full operator-read authorization (class + P072 subscription policy).
-                // Uses the live handle so revocation of principals.json is observed.
-                // Fail-closed on revocation, downgrade, or transient lookup failure.
-                if !live_principal_handle
-                    .auth_ok_for_credential(&live_credential)
-                    .await
-                {
-                    let _ = tx.try_send(Err(Error::new("authorization_recheck_failed")));
-                    break;
-                }
-
-                // Bound per-emission DB lookup to 250ms (subscription payload resolution deadline).
+                // Bound per-emission DB lookup to 250ms.
                 let session_ev = match tokio::time::timeout(
                     std::time::Duration::from_millis(250),
                     session_repo::latest_session_event_for_run(&pool, &run_id_str),
-                )
-                .await
-                {
+                ).await {
                     Ok(Ok(Some(ev))) => ev,
                     Ok(Ok(None)) => continue,
-                    Ok(Err(_)) => {
-                        if !resync_sent {
-                            resync_pending = true;
-                        }
-                        continue;
-                    }
-                    Err(_timeout) => {
-                        if !resync_sent {
-                            resync_pending = true;
-                        }
-                        continue;
-                    }
+                    Ok(Err(_)) | Err(_) => { if !resync_sent { resync_pending = true; } continue; }
                 };
+                if last_emitted_event_id.as_deref() == Some(session_ev.id.as_str()) { continue; }
 
-                // Skip if this is the same event we already emitted (stale repeat).
-                if last_emitted_event_id.as_deref() == Some(session_ev.id.as_str()) {
-                    continue;
-                }
-
-                // Build payloads: (is_resync, payload) so we can update resync_sent correctly.
-                // Prepend a pending resync only if one hasn't already been delivered.
-                let mut payloads: Vec<(bool, Result<GqlSessionStatusChangedEvent>)> = Vec::new();
+                let mut payloads = Vec::new();
                 if resync_pending && !resync_sent {
-                    resync_pending = false;
                     payloads.push((true, Ok(crate::types::session::resync_event(&run_id_str))));
-                } else {
-                    resync_pending = false;
                 }
-                payloads.push((
-                    false,
-                    Ok(crate::types::session::session_event_to_status_changed(
-                        &session_ev,
-                        &run_id_str,
-                    )),
-                ));
+                resync_pending = false;
+                payloads.push((false, Ok(crate::types::session::session_event_to_status_changed(&session_ev, &run_id_str))));
 
                 for (is_resync, payload) in payloads {
-                    if tx.is_closed() {
-                        return;
-                    }
+                    if tx.is_closed() { return; }
                     match tx.try_send(payload) {
                         Ok(_) => {
                             consecutive_failures = 0;
                             queue_full_since = None;
                             if is_resync {
                                 resync_sent = true;
-                                db::metrics::increment_counter_with_label(
-                                    "session_status_subscription_event_total",
-                                    "UNKNOWN_EVENT_SHAPE:resync",
-                                );
+                                db::metrics::increment_counter_with_label("session_status_subscription_event_total", "UNKNOWN_EVENT_SHAPE:resync");
                             } else {
-                                // Successful non-resync delivery: reset resync guard and
-                                // record last emitted event id for deduplication.
                                 resync_sent = false;
                                 last_emitted_event_id = Some(session_ev.id.clone());
-                                db::metrics::record_p046_emit_lag(
-                                    emit_start.elapsed().as_millis() as u64
-                                );
-                                let evt_label = format!(
-                                    "{}:ok",
-                                    session_event_type_metric_label(&session_ev.event_type)
-                                );
-                                db::metrics::increment_counter_with_label(
-                                    "session_status_subscription_event_total",
-                                    &evt_label,
-                                );
+                                db::metrics::record_p046_emit_lag(emit_start.elapsed().as_millis() as u64);
+                                let evt_label = format!("{}:ok", session_event_type_metric_label(&session_ev.event_type));
+                                db::metrics::increment_counter_with_label("session_status_subscription_event_total", &evt_label);
                             }
                         }
                         Err(_) => {
-                            if queue_full_since.is_none() {
-                                queue_full_since = Some(tokio::time::Instant::now());
-                            }
+                            queue_full_since.get_or_insert_with(tokio::time::Instant::now);
                             consecutive_failures += 1;
-                            // Schedule a pending resync for the next event if we haven't
-                            // already sent one and this was a non-resync failure.
-                            if !is_resync && !resync_sent {
-                                resync_pending = true;
-                            }
-                            if consecutive_failures >= 3 {
-                                db::metrics::increment_counter_with_label(
-                                    "session_status_subscription_slow_consumer_disconnect_total",
-                                    "consecutive_enqueue_failures",
-                                );
-                                let _ = tx.try_send(Err(Error::new("slow_consumer_disconnected")));
-                                return;
-                            }
+                            if !is_resync && !resync_sent { resync_pending = true; }
+                            if consecutive_failures >= 3 { record_slow_disconnect("consecutive_enqueue_failures"); return; }
                         }
                     }
                 }
             }
         });
-
         Ok(ReceiverStream::new(rx))
     }
 
@@ -7178,76 +5544,37 @@ impl SubscriptionRoot {
         let pool = ctx.data::<PgPool>()?.clone();
 
         // SEC-P080-002: run-scope auth checked BEFORE rollout gates.
-        let principal = ctx
-            .data::<auth::Principal>()
-            .map_err(|_| Error::new("unauthorized"))?;
-        let filter_run_id: Option<&str> = filter
-            .as_ref()
-            .and_then(|f| f.run_id.as_ref())
-            .map(|id| id.as_str());
+        let principal = require_principal(ctx)?;
+        let filter_run_id: Option<&str> = filter.as_ref().and_then(|f| f.run_id.as_deref()).map(String::as_str);
         if let Err(_scope_err) = auth::check_p080_run_scope(principal, filter_run_id) {
             return Err(p080_gql_error(
                 "p080: run-scope authorization required; run_scope must include filter.runId",
-                "unauthorized_missing_capability",
-                None,
-                "p080_diagnostics_get_request_v1",
+                "unauthorized_missing_capability", None, "p080_diagnostics_get_request_v1",
             ));
         }
 
         // Rollout gates run after run-scope auth is established.
         p080_check_graphql_gate(&pool).await?;
 
-        // SEC-P080-GQL-SUB-AUTH-001: capture live principal handle and credential
-        // for per-poll-tick revalidation. The async task must fail closed on token
-        // revocation, class downgrade, capability removal, or run_scope narrowing.
+        // SEC-P080-GQL-SUB-AUTH-001: capture live principal handle and credential for per-poll-tick revalidation.
         let live_principal_handle = ctx.data::<P046LivePrincipalHandle>()?.clone();
-        let principal_id = principal.id.clone();
-        let live_credential = ctx
-            .data_opt::<P046LiveCredential>()
-            .cloned()
-            .or_else(|| {
-                ctx.data::<auth::PrincipalTable>().ok().and_then(|table| {
-                    auth::principal_token_fingerprint_by_id(table, &principal_id).map(
-                        |token_fingerprint| P046LiveCredential {
-                            principal_id: principal_id.clone(),
-                            token_fingerprint,
-                        },
-                    )
-                })
-            })
-            .ok_or_else(|| Error::new("unauthorized"))?;
-        let filter_run_id_for_live: Option<String> = filter
-            .as_ref()
-            .and_then(|f| f.run_id.as_ref())
-            .map(|id| id.to_string());
+        let live_credential = resolve_live_credential(ctx, &principal.id)?;
+        let filter_run_id_for_live = filter_run_id.map(str::to_string);
 
         // SEC-P080-MED-001: reject invalid identifier filters at the network boundary.
         let db_filter = match p080_gql_filter_to_db(&filter) {
             Ok(f) => f,
             Err(err) => {
-                return Ok(ReceiverStream::new({
-                    let (tx, rx) = tokio::sync::mpsc::channel::<
-                        Result<crate::types::p080::GqlP080DiagnosticsEvent>,
-                    >(1);
-                    let _ = tx.try_send(Err(err));
-                    rx
-                }));
+                let (tx, rx) = tokio::sync::mpsc::channel(1);
+                let _ = tx.try_send(Err(err));
+                return Ok(ReceiverStream::new(rx));
             }
         };
 
-        // Channel capacity: 64 events — slow consumers are disconnected by drop.
-        let (tx, rx) =
-            tokio::sync::mpsc::channel::<Result<crate::types::p080::GqlP080DiagnosticsEvent>>(64);
-
-        // Snapshot scan limit: 200 rows max per poll tick (mirrors the query limit).
+        let (tx, rx) = tokio::sync::mpsc::channel::<Result<crate::types::p080::GqlP080DiagnosticsEvent>>(64);
         const SNAPSHOT_LIMIT: usize = 200;
-        // Rate-shed budget: more than 200 events per principal per minute triggers
-        // ProjectionRebuilt instead of individual RowUpdated/RowRemoved events.
         const RATE_SHED_BUDGET_PER_MINUTE: usize = 200;
-        // Polling interval between live update checks.
         const POLL_INTERVAL_SECS: u64 = 10;
-
-        // Capture principal class for metric labels; move into the async task.
         let principal_class_label = principal.class.to_string();
 
         tokio::spawn(async move {
@@ -7255,246 +5582,100 @@ impl SubscriptionRoot {
                 GqlP080DiagnosticsEvent, GqlP080DiagnosticsEventType, GqlP080DiagnosticsItem,
                 GqlP080ProjectionIntegrity,
             };
-
-            // Per-minute event budget: track how many events were emitted in the
-            // current 60-second window to enforce the 200/min/principal rate limit.
             let mut events_emitted_this_window: usize = 0;
             let mut window_start = tokio::time::Instant::now();
-
+            let mk_event = |kind, item, integrity, at, gen| GqlP080DiagnosticsEvent {
+                r#type: kind, item, projection_integrity: integrity,
+                projection_updated_at: at, projection_generation: gen,
+            };
             let send_auth_lost = |auth_ok: bool, projection_generation: i32| {
                 let tx = tx.clone();
                 async move {
-                    let lost_event = GqlP080DiagnosticsEvent {
-                        r#type: GqlP080DiagnosticsEventType::AuthorizationLost,
-                        item: None,
-                        projection_integrity: GqlP080ProjectionIntegrity::Stale,
-                        projection_updated_at: chrono::Utc::now(),
-                        projection_generation,
-                    };
-                    let _ = tx.send(Ok(lost_event)).await;
+                    let _ = tx.send(Ok(mk_event(
+                        GqlP080DiagnosticsEventType::AuthorizationLost, None,
+                        GqlP080ProjectionIntegrity::Stale, chrono::Utc::now(), projection_generation,
+                    ))).await;
                     let (reason, code, rollout_disablement) = if !auth_ok {
-                        (
-                            "p080: authorization lost; principal revoked, downgraded, or run_scope narrowed",
-                            "unauthorized_missing_capability",
-                            None,
-                        )
+                        ("p080: authorization lost; principal revoked, downgraded, or run_scope narrowed", "unauthorized_missing_capability", None)
                     } else {
-                        (
-                            "p080: authorization lost; live_disable or detection_only gate changed",
-                            "live_disabled",
-                            Some("live_disabled"),
-                        )
+                        ("p080: authorization lost; live_disable or detection_only gate changed", "live_disabled", Some("live_disabled"))
                     };
-                    let _ = tx
-                        .send(Err(p080_gql_error(
-                            reason,
-                            code,
-                            rollout_disablement,
-                            "p080_diagnostics_get_request_v1",
-                        )))
-                        .await;
+                    let _ = tx.send(Err(p080_gql_error(reason, code, rollout_disablement, "p080_diagnostics_get_request_v1"))).await;
                 }
-            };
-            let item_from_row = |row: &db::repos::p080::ReadbackHeartbeatRow| GqlP080DiagnosticsItem {
-                readback: p080_readback_from_db_row(row),
-                last_repair_event_id: row.last_repair_event_id.as_deref().map(ID::from),
-                last_event_at: chrono::DateTime::parse_from_rfc3339(&row.projection_updated_at)
-                    .map(|t| t.with_timezone(&chrono::Utc))
-                    .ok(),
-                recurrence_epoch: row.recurrence_epoch as i32,
             };
 
             // SEC-P080-GQL-SUB-AUTH-001: revalidate live credentials BEFORE emitting any rows.
-            {
-                let pre_auth_ok = live_principal_handle
-                    .auth_ok_for_p080_subscription(
-                        &live_credential,
-                        filter_run_id_for_live.as_deref(),
-                    )
-                    .await;
-                let pre_gate_ok = p080_check_graphql_gate(&pool).await.is_ok();
-                if !pre_auth_ok || !pre_gate_ok {
-                    send_auth_lost(pre_auth_ok, 1).await;
-                    return;
-                }
+            let pre_auth_ok = live_principal_handle.auth_ok_for_p080_subscription(&live_credential, filter_run_id_for_live.as_deref()).await;
+            if !pre_auth_ok || p080_check_graphql_gate(&pool).await.is_err() {
+                send_auth_lost(pre_auth_ok, 1).await;
+                return;
             }
 
             let now = chrono::Utc::now();
-            let initial_rows =
-                match db::repos::p080::list_readback_page(&pool, db_filter.clone(), SNAPSHOT_LIMIT)
-                    .await
-                {
-                    Ok(r) => r,
-                    Err(err) => {
-                        let _ = tx.try_send(Err(p080_gql_db_error(err)));
-                        return;
-                    }
-                };
-
+            let initial_rows = match db::repos::p080::list_readback_page(&pool, db_filter.clone(), SNAPSHOT_LIMIT).await {
+                Ok(r) => r,
+                Err(err) => { let _ = tx.try_send(Err(p080_gql_db_error(err))); return; }
+            };
             let row_key = |r: &db::repos::p080::ReadbackHeartbeatRow| {
-                (
-                    r.run_id.clone(),
-                    r.stage_id.clone(),
-                    r.work_item_id.clone(),
-                    r.stale_class.clone(),
-                )
+                (r.run_id.clone(), r.stage_id.clone(), r.work_item_id.clone(), r.stale_class.clone())
             };
             let mut prev_gen_map: std::collections::HashMap<(String, String, String, String), i64> =
-                initial_rows
-                    .iter()
-                    .map(|r| (row_key(r), r.projection_generation))
-                    .collect();
+                initial_rows.iter().map(|r| (row_key(r), r.projection_generation)).collect();
 
             for row in &initial_rows {
-                let event = GqlP080DiagnosticsEvent {
-                    r#type: GqlP080DiagnosticsEventType::InitialSnapshotRow,
-                    item: Some(item_from_row(row)),
-                    projection_integrity: GqlP080ProjectionIntegrity::Valid,
-                    projection_updated_at: now,
-                    projection_generation: 1,
-                };
-                if tx.send(Ok(event)).await.is_err() {
-                    return;
-                }
+                let ev = mk_event(GqlP080DiagnosticsEventType::InitialSnapshotRow, Some(p080_diagnostics_item(row)), GqlP080ProjectionIntegrity::Valid, now, 1);
+                if tx.send(Ok(ev)).await.is_err() { return; }
             }
-
             events_emitted_this_window += initial_rows.len();
 
             let mut generation_counter: i32 = 2;
             loop {
                 tokio::time::sleep(std::time::Duration::from_secs(POLL_INTERVAL_SECS)).await;
-
                 let now_instant = tokio::time::Instant::now();
                 if now_instant.duration_since(window_start).as_secs() >= 60 {
                     events_emitted_this_window = 0;
                     window_start = now_instant;
                 }
-
-                let principal_auth_ok = live_principal_handle
-                    .auth_ok_for_p080_subscription(
-                        &live_credential,
-                        filter_run_id_for_live.as_deref(),
-                    )
-                    .await;
-                let gate_ok = p080_check_graphql_gate(&pool).await.is_ok();
-                if !principal_auth_ok || !gate_ok {
+                let principal_auth_ok = live_principal_handle.auth_ok_for_p080_subscription(&live_credential, filter_run_id_for_live.as_deref()).await;
+                if !principal_auth_ok || p080_check_graphql_gate(&pool).await.is_err() {
                     send_auth_lost(principal_auth_ok, generation_counter).await;
                     break;
                 }
-
                 let poll_now = chrono::Utc::now();
-                let current_rows = match db::repos::p080::list_readback_page(
-                    &pool,
-                    db_filter.clone(),
-                    SNAPSHOT_LIMIT,
-                )
-                .await
-                {
+                let current_rows = match db::repos::p080::list_readback_page(&pool, db_filter.clone(), SNAPSHOT_LIMIT).await {
                     Ok(r) => r,
                     Err(err) => {
                         warn!(error = %err, "p080 subscription: poll DB read failed; skipping tick");
-                        db::metrics::increment_counter(
-                            "p080_graphql_subscription_stale_event_dropped_total",
-                        );
+                        db::metrics::increment_counter("p080_graphql_subscription_stale_event_dropped_total");
                         continue;
                     }
                 };
-
-                let current_map: std::collections::HashMap<
-                    (String, String, String, String),
-                    (i64, &db::repos::p080::ReadbackHeartbeatRow),
-                > = current_rows
-                    .iter()
-                    .map(|r| (row_key(r), (r.projection_generation, r)))
-                    .collect();
-
-                let updated: Vec<&db::repos::p080::ReadbackHeartbeatRow> = current_map
-                    .iter()
-                    .filter_map(|(key, (gen, row))| (prev_gen_map.get(key) != Some(gen)).then_some(*row))
-                    .collect();
-                let removed_keys: Vec<(String, String, String, String)> = prev_gen_map
-                    .keys()
-                    .filter(|k| !current_map.contains_key(*k))
-                    .cloned()
-                    .collect();
-
+                let current_map: std::collections::HashMap<_, _> = current_rows.iter().map(|r| (row_key(r), (r.projection_generation, r))).collect();
+                let updated: Vec<_> = current_map.iter().filter_map(|(k, (g, r))| (prev_gen_map.get(k) != Some(g)).then_some(*r)).collect();
+                let removed_keys: Vec<_> = prev_gen_map.keys().filter(|k| !current_map.contains_key(*k)).cloned().collect();
                 let change_count = updated.len() + removed_keys.len();
                 if change_count == 0 {
                     prev_gen_map = current_map.into_iter().map(|(k, (g, _))| (k, g)).collect();
                     continue;
                 }
-
                 if events_emitted_this_window + change_count > RATE_SHED_BUDGET_PER_MINUTE {
-                    db::metrics::increment_counter_with_label(
-                        "p080_graphql_subscription_rate_shed_total",
-                        &principal_class_label,
-                    );
-                    let rebuilt_event = GqlP080DiagnosticsEvent {
-                        r#type: GqlP080DiagnosticsEventType::ProjectionRebuilt,
-                        item: None,
-                        projection_integrity: GqlP080ProjectionIntegrity::Valid,
-                        projection_updated_at: poll_now,
-                        projection_generation: generation_counter,
-                    };
-                    if tx.send(Ok(rebuilt_event)).await.is_err() {
-                        return;
-                    }
+                    db::metrics::increment_counter_with_label("p080_graphql_subscription_rate_shed_total", &principal_class_label);
+                    if tx.send(Ok(mk_event(GqlP080DiagnosticsEventType::ProjectionRebuilt, None, GqlP080ProjectionIntegrity::Valid, poll_now, generation_counter))).await.is_err() { return; }
                     events_emitted_this_window = 0;
                     window_start = tokio::time::Instant::now();
                 } else {
                     for row in updated {
-                        let event = GqlP080DiagnosticsEvent {
-                            r#type: GqlP080DiagnosticsEventType::RowUpdated,
-                            item: Some(item_from_row(row)),
-                            projection_integrity: GqlP080ProjectionIntegrity::Valid,
-                            projection_updated_at: poll_now,
-                            projection_generation: generation_counter,
-                        };
-                        if tx.send(Ok(event)).await.is_err() {
-                            return;
-                        }
+                        if tx.send(Ok(mk_event(GqlP080DiagnosticsEventType::RowUpdated, Some(p080_diagnostics_item(row)), GqlP080ProjectionIntegrity::Valid, poll_now, generation_counter))).await.is_err() { return; }
                     }
                     for (run_id, stage_id, work_item_id, stale_class) in &removed_keys {
-                        use crate::types::p080::*;
-                        let readback = GqlP080Readback {
-                            schema_version: "p080_readback_v1".to_string(),
-                            run_id: async_graphql::ID(db::repos::p080::sanitize_identifier_for_output(run_id)),
-                            stage_id: async_graphql::ID(db::repos::p080::sanitize_identifier_for_output(stage_id)),
-                            work_item_id: async_graphql::ID(db::repos::p080::sanitize_identifier_for_output(work_item_id)),
-                            stale_class: GqlP080StaleClass::from(db::repos::p080::sanitize_stale_class_for_output(stale_class)),
-                            running_truth: GqlP080RunningTruth::Unknown,
-                            repair_action: GqlP080RepairAction::None,
-                            hold_reason: GqlP080HoldReason::None,
-                            hold_age_seconds: None,
-                            next_retry_or_backoff_time: None,
-                            projection_updated_at: poll_now,
-                            projection_integrity: GqlP080ProjectionIntegrity::Stale,
-                            executor_reregistration_state: GqlP080ExecutorReregistrationState::Missing,
-                            rollout_disablement: GqlP080RolloutDisablement::None,
-                            side_effect_status: GqlP080SideEffectStatus::NotApplicable,
-                            operator_message: String::new(),
-                            evidence_marker_hash: None,
-                            repair_idempotency_key: None,
+                        let item = GqlP080DiagnosticsItem {
+                            readback: p080_removed_readback(run_id, stage_id, work_item_id, stale_class, poll_now),
+                            last_repair_event_id: None, last_event_at: None, recurrence_epoch: 0,
                         };
-                        let event = GqlP080DiagnosticsEvent {
-                            r#type: GqlP080DiagnosticsEventType::RowRemoved,
-                            item: Some(GqlP080DiagnosticsItem {
-                                readback,
-                                last_repair_event_id: None,
-                                last_event_at: None,
-                                recurrence_epoch: 0,
-                            }),
-                            projection_integrity: GqlP080ProjectionIntegrity::Valid,
-                            projection_updated_at: poll_now,
-                            projection_generation: generation_counter,
-                        };
-                        if tx.send(Ok(event)).await.is_err() {
-                            return;
-                        }
+                        if tx.send(Ok(mk_event(GqlP080DiagnosticsEventType::RowRemoved, Some(item), GqlP080ProjectionIntegrity::Valid, poll_now, generation_counter))).await.is_err() { return; }
                     }
                     events_emitted_this_window += change_count;
                 }
-
                 generation_counter = generation_counter.saturating_add(1);
                 prev_gen_map = current_map.into_iter().map(|(k, (g, _))| (k, g)).collect();
             }
@@ -7621,138 +5802,51 @@ async fn p093_resolve_timeline_raw_detail(
     if !authorized {
         return Ok(GqlTimelineRawDetailResult::missing(TimelineRawDetailErrorReason::HandleNotFound));
     }
+    let fail = |status, reason| Ok(GqlTimelineRawDetailResult::failed(status, reason));
     let status: String = row.get("status");
     match status.as_str() {
         "available" => {}
-        "stale" => {
-            return Ok(GqlTimelineRawDetailResult::failed(
-                TimelineRawDetailStatus::Stale,
-                TimelineRawDetailErrorReason::HandleExpired,
-            ));
-        }
-        "unauthorized" => {
-            return Ok(GqlTimelineRawDetailResult::failed(
-                TimelineRawDetailStatus::Unauthorized,
-                TimelineRawDetailErrorReason::EventNotAuthorized,
-            ));
-        }
-        "unavailable" => {
-            return Ok(GqlTimelineRawDetailResult::failed(
-                TimelineRawDetailStatus::Unavailable,
-                TimelineRawDetailErrorReason::StorageUnavailable,
-            ));
-        }
-        "digest_mismatch" => {
-            return Ok(GqlTimelineRawDetailResult::failed(
-                TimelineRawDetailStatus::DigestMismatch,
-                TimelineRawDetailErrorReason::DigestValidationFailed,
-            ));
-        }
-        _ => {
-            return Ok(GqlTimelineRawDetailResult::failed(
-                TimelineRawDetailStatus::Unavailable,
-                TimelineRawDetailErrorReason::StorageUnavailable,
-            ));
-        }
+        "stale" => return fail(TimelineRawDetailStatus::Stale, TimelineRawDetailErrorReason::HandleExpired),
+        "unauthorized" => return fail(TimelineRawDetailStatus::Unauthorized, TimelineRawDetailErrorReason::EventNotAuthorized),
+        "digest_mismatch" => return fail(TimelineRawDetailStatus::DigestMismatch, TimelineRawDetailErrorReason::DigestValidationFailed),
+        _ => return fail(TimelineRawDetailStatus::Unavailable, TimelineRawDetailErrorReason::StorageUnavailable),
     }
 
     let expires_at: Option<String> = row.get("expires_at");
-    if let Some(expires_at) = expires_at
-        .as_deref()
-        .filter(|value| !value.trim().is_empty())
-    {
-        let parsed = chrono::DateTime::parse_from_rfc3339(expires_at)
-            .map(|value| value.with_timezone(&chrono::Utc))
-            .or_else(|_| {
-                chrono::NaiveDateTime::parse_from_str(expires_at, "%Y-%m-%dT%H:%M:%S%.fZ")
-                    .map(|value| value.and_utc())
-            });
-        match parsed {
-            Ok(expires_at) if expires_at <= chrono::Utc::now() => {
-                return Ok(GqlTimelineRawDetailResult::failed(
-                    TimelineRawDetailStatus::Stale,
-                    TimelineRawDetailErrorReason::HandleExpired,
-                ));
-            }
-            Ok(_) => {}
-            Err(_) => {
-                return Ok(GqlTimelineRawDetailResult::failed(
-                    TimelineRawDetailStatus::Stale,
-                    TimelineRawDetailErrorReason::HandleExpired,
-                ));
-            }
+    if let Some(expires_at) = expires_at.as_deref().filter(|v| !v.trim().is_empty()) {
+        let parsed = chrono::DateTime::parse_from_rfc3339(expires_at).map(|v| v.with_timezone(&chrono::Utc))
+            .or_else(|_| chrono::NaiveDateTime::parse_from_str(expires_at, "%Y-%m-%dT%H:%M:%S%.fZ").map(|v| v.and_utc()));
+        if !matches!(parsed, Ok(dt) if dt > chrono::Utc::now()) {
+            return fail(TimelineRawDetailStatus::Stale, TimelineRawDetailErrorReason::HandleExpired);
         }
     }
-
-    let existing_run_id: Option<String> = row.get("existing_run_id");
-    if existing_run_id.is_none() {
-        return Ok(GqlTimelineRawDetailResult::failed(
-            TimelineRawDetailStatus::Unauthorized,
-            TimelineRawDetailErrorReason::RunNotAuthorized,
-        ));
+    if row.get::<Option<String>, _>("existing_run_id").is_none() {
+        return fail(TimelineRawDetailStatus::Unauthorized, TimelineRawDetailErrorReason::RunNotAuthorized);
     }
-
     let agent_execution_id: Option<String> = row.get("agent_execution_id");
-    let existing_agent_execution_id: Option<String> = row.get("existing_agent_execution_id");
-    if agent_execution_id
-        .as_deref()
-        .unwrap_or_default()
-        .trim()
-        .is_empty()
-        || existing_agent_execution_id.is_none()
+    if agent_execution_id.as_deref().unwrap_or_default().trim().is_empty()
+        || row.get::<Option<String>, _>("existing_agent_execution_id").is_none()
     {
-        return Ok(GqlTimelineRawDetailResult::failed(
-            TimelineRawDetailStatus::Unauthorized,
-            TimelineRawDetailErrorReason::EventNotAuthorized,
-        ));
+        return fail(TimelineRawDetailStatus::Unauthorized, TimelineRawDetailErrorReason::EventNotAuthorized);
     }
-
     let run_id: String = row.get("run_id");
-    let execution_run_id: Option<String> = row.get("execution_run_id");
-    if execution_run_id.as_deref() != Some(run_id.as_str()) {
-        return Ok(GqlTimelineRawDetailResult::failed(
-            TimelineRawDetailStatus::Unauthorized,
-            TimelineRawDetailErrorReason::RunNotAuthorized,
-        ));
+    if row.get::<Option<String>, _>("execution_run_id").as_deref() != Some(run_id.as_str()) {
+        return fail(TimelineRawDetailStatus::Unauthorized, TimelineRawDetailErrorReason::RunNotAuthorized);
     }
-
-    let timeline_event_id: String = row.get("timeline_event_id");
-    if timeline_event_id.trim().is_empty() {
-        return Ok(GqlTimelineRawDetailResult::failed(
-            TimelineRawDetailStatus::Unauthorized,
-            TimelineRawDetailErrorReason::EventNotAuthorized,
-        ));
+    if row.get::<String, _>("timeline_event_id").trim().is_empty() {
+        return fail(TimelineRawDetailStatus::Unauthorized, TimelineRawDetailErrorReason::EventNotAuthorized);
     }
-
-    let scoped_session_generation_id: Option<String> = row.get("session_generation_id");
-    if let Some(scoped_session_generation_id) = scoped_session_generation_id
-        .as_deref()
-        .filter(|value| !value.trim().is_empty())
-    {
-        let execution_session_generation_id: Option<String> =
-            row.get("execution_session_generation_id");
-        if execution_session_generation_id.as_deref() != Some(scoped_session_generation_id) {
-            return Ok(GqlTimelineRawDetailResult::failed(
-                TimelineRawDetailStatus::Unauthorized,
-                TimelineRawDetailErrorReason::EventNotAuthorized,
-            ));
+    if let Some(scoped) = row.get::<Option<String>, _>("session_generation_id").as_deref().filter(|v| !v.trim().is_empty()) {
+        if row.get::<Option<String>, _>("execution_session_generation_id").as_deref() != Some(scoped) {
+            return fail(TimelineRawDetailStatus::Unauthorized, TimelineRawDetailErrorReason::EventNotAuthorized);
         }
     }
-
     let raw_detail: String = row.get("raw_detail");
     let raw_detail_digest: String = row.get("raw_detail_digest");
-    let computed = sha256_digest(&raw_detail);
-    if raw_detail_digest != computed {
-        return Ok(GqlTimelineRawDetailResult::failed(
-            TimelineRawDetailStatus::DigestMismatch,
-            TimelineRawDetailErrorReason::DigestValidationFailed,
-        ));
+    if raw_detail_digest != sha256_digest(&raw_detail) {
+        return fail(TimelineRawDetailStatus::DigestMismatch, TimelineRawDetailErrorReason::DigestValidationFailed);
     }
-
-    Ok(GqlTimelineRawDetailResult::available(
-        raw_detail,
-        raw_detail_digest,
-    ))
+    Ok(GqlTimelineRawDetailResult::available(raw_detail, raw_detail_digest))
 }
 
 /// Runtime lifecycle event surfaced to GraphQL subscribers.
@@ -8137,6 +6231,18 @@ mod tests {
             Some(&async_graphql::Value::from("effects.clear_after_manual_verification")));
     }
 
+    use crate::test_fixtures::artifact_readback::{
+        persist_blocked_implementation_summary, persist_rollout_contract_readback, RolloutFixture,
+    };
+    use crate::test_fixtures::parity::{
+        p041_replay, p041_replay_path, p041_report, p041_report_path, p041_selected_fixtures,
+        update_p041_surface, workspace_root, write_p041_report,
+    };
+    use crate::test_fixtures::run::{make_idea, seed_run};
+    use crate::test_fixtures::validation::{
+        seed_validation_attempt, validation_failure_payload, validation_failure_record,
+    };
+    const VALIDATION_FAILURE_ID: &str = "33333333-3333-3333-3333-333333333333";
     use super::*;
 
     use async_graphql::Request;
@@ -8156,9 +6262,11 @@ mod tests {
         StewardRecommendation,
     };
 
+    use domain::mediation::{LeadConflictMediationRecord, LeadMediationStatus};
     use domain::workflow_conflict::{
         candidate_transition_hash, workflow_conflict_fingerprint, CandidateTransitionEvaluation,
-        WorkflowConflictReason, WorkflowConflictRecord, WorkflowConflictStatus,
+        CandidateTransitionResult, WorkflowConflictReason, WorkflowConflictRecord,
+        WorkflowConflictStatus,
     };
     use engine::event_bus;
     use engine::work_queue::WorkQueue;
@@ -8212,64 +6320,29 @@ mod tests {
 
     #[test]
     fn mutation_name_converter_covers_approval_mutations() {
-        assert_eq!(
-            capability_id_for(MutationName::ApproveApproval),
-            domain::CapabilityToolId::ApprovalsResolve
-        );
-        assert_eq!(
-            capability_id_for(MutationName::RejectApproval),
-            domain::CapabilityToolId::ApprovalsResolve
-        );
-        assert_eq!(
-            capability_id_for(MutationName::ApprovalsResolve),
-            domain::CapabilityToolId::ApprovalsResolve
-        );
+        for m in [MutationName::ApproveApproval, MutationName::RejectApproval, MutationName::ApprovalsResolve] {
+            assert_eq!(capability_id_for(m), domain::CapabilityToolId::ApprovalsResolve);
+        }
     }
 
     #[tokio::test]
     async fn graphql_mutation_root_exposes_only_approval_mutations() {
         let pool = test_pool().await;
-        let schema = test_schema(&pool);
-        let sdl = schema.sdl();
-
-        assert!(sdl.contains("approveApproval("));
-        assert!(sdl.contains("rejectApproval("));
-        assert!(sdl.contains("approvalsResolve("));
-        assert!(sdl.contains("enum ApprovalResolution"));
-        for mutation in [
-            "startRun(",
-            "approveStage(",
-            "rejectStage(",
-            "retryStage(",
-            "overrideLegacyDiscoveryPolicy(",
-            "cancelRun(",
-        ] {
-            assert!(
-                !sdl.contains(mutation),
-                "{mutation} must not be present on GraphQL MutationRoot"
-            );
+        let sdl = test_schema(&pool).sdl();
+        for present in ["approveApproval(", "rejectApproval(", "approvalsResolve(", "enum ApprovalResolution"] {
+            assert!(sdl.contains(present));
+        }
+        for absent in ["startRun(", "approveStage(", "rejectStage(", "retryStage(", "overrideLegacyDiscoveryPolicy(", "cancelRun("] {
+            assert!(!sdl.contains(absent), "{absent} must not be present on GraphQL MutationRoot");
         }
     }
 
     #[tokio::test]
     async fn p083_graphql_sdl_exposes_caller_request_id_scalar_and_identity_hold_query() {
         let pool = test_pool().await;
-        let schema = test_schema(&pool);
-        let sdl = schema.sdl();
-
-        assert!(
-            sdl.contains("scalar CallerRequestId"),
-            "P083 lifecycle schema must expose CallerRequestId as a scalar"
-        );
-        assert!(
-            sdl.contains("type DenialPayload"),
-            "P083 lifecycle schema must expose shared DenialPayload"
-        );
-        assert!(
-            sdl.contains("enum DenialReason"),
-            "P083 lifecycle schema must expose shared DenialReason"
-        );
-        for union in [
+        let sdl = test_schema(&pool).sdl();
+        for frag in [
+            "scalar CallerRequestId", "type DenialPayload", "enum DenialReason",
             "union RunsCancelPayload = RunsCancelSuccess | DenialPayload",
             "union ApprovalsResolvePayload = ApprovalsResolveSuccess | DenialPayload",
             "union ProviderSessionShutdownPayload = ProviderSessionShutdownSuccess | DenialPayload",
@@ -8278,155 +6351,47 @@ mod tests {
             "union RunsRetryPayload = RunsRetrySuccess | DenialPayload",
             "union StagesRetryPayload = StagesRetrySuccess | DenialPayload",
             "union SideEffectsForceReconcilePayload = SideEffectsForceReconcileSuccess | DenialPayload",
+            "runsCancel(", "approvalsResolve(", "providerSessionShutdown(", "p083RollbackExecution(",
+            "p083SetEnforcementMode(", "runsRetry(", "stagesRetry(", "sideEffectsForceReconcile(",
+            "p083MarkProviderSessionProcessAbsent(", "callerRequestId: CallerRequestId!", "p083IdentityHoldSessions(",
         ] {
-            assert!(sdl.contains(union), "{union} missing from SDL");
+            assert!(sdl.contains(frag), "{frag} missing from SDL");
         }
-        for fragment in [
-            "runsCancel(",
-            "approvalsResolve(",
-            "providerSessionShutdown(",
-            "p083RollbackExecution(",
-            "p083SetEnforcementMode(",
-            "runsRetry(",
-            "stagesRetry(",
-            "sideEffectsForceReconcile(",
-            "p083MarkProviderSessionProcessAbsent(",
-        ] {
-            assert!(sdl.contains(fragment), "{fragment} missing from SDL");
-        }
-        assert!(
-            sdl.contains("callerRequestId: CallerRequestId!"),
-            "P083 lifecycle mutations must not fall back to plain String request ids"
-        );
-        assert!(
-            !sdl.contains("callerRequestId: String!"),
-            "P083 lifecycle mutations must use CallerRequestId, not String"
-        );
-        assert!(
-            sdl.contains("p083IdentityHoldSessions("),
-            "manual identity-check UI readback query must be in the schema"
-        );
+        assert!(!sdl.contains("callerRequestId: String!"), "P083 lifecycle mutations must use CallerRequestId, not String");
     }
 
     #[tokio::test]
     async fn p083_identity_hold_sessions_query_returns_authoritative_redacted_readback() {
         let pool = test_pool().await;
         let (_, run_id) = seed_run(&pool, make_run).await;
-
-        let provider_session_id = "p083-held-session-1";
-        provider_sessions::insert(
-            &pool,
-            provider_session_id,
-            &run_id.to_string(),
-            None,
-            "claude",
-        )
-        .await
-        .unwrap();
-        provider_sessions::set_process_identity(
-            &pool,
-            provider_session_id,
-            4242,
-            "raw-process-start-identity",
-        )
-        .await
-        .unwrap();
-        provider_sessions::insert_cancellation_intent(
-            &pool,
-            provider_session_id,
-            7,
-            "operator_cancel",
-            1234,
-            None,
-        )
-        .await
-        .unwrap();
-        assert!(
-            provider_sessions::hold_identity_ambiguous(&pool, provider_session_id, 7)
-                .await
-                .unwrap()
-        );
-
-        let schema = test_schema(&pool);
-        let response = operator_request(
-            &schema,
-            format!(
-                r#"
-                    query P083IdentityHoldSessions {{
-                      p083IdentityHoldSessions(runId: "{run_id}") {{
-                        providerSessionId
-                        providerName
-                        cancellationEpoch
-                        lastSeenPid
-                        processStartIdentityHash
-                        liveProbeStatus
-                        liveProbeDetail
-                        latestReceiptId
-                        reasonDetail
-                      }}
-                    }}
-                    "#
-            ),
-        )
-        .await;
-
-        assert!(
-            response.errors.is_empty(),
-            "identity hold query must succeed: {response:?}"
-        );
-        let json = response.data.into_json().unwrap();
+        let sid = "p083-held-session-1";
+        provider_sessions::insert(&pool, sid, &run_id.to_string(), None, "claude").await.unwrap();
+        provider_sessions::set_process_identity(&pool, sid, 4242, "raw-process-start-identity").await.unwrap();
+        provider_sessions::insert_cancellation_intent(&pool, sid, 7, "operator_cancel", 1234, None).await.unwrap();
+        assert!(provider_sessions::hold_identity_ambiguous(&pool, sid, 7).await.unwrap());
+        let json = operator_json(&test_schema(&pool), format!(
+            r#"query {{ p083IdentityHoldSessions(runId: "{run_id}") {{ providerSessionId providerName cancellationEpoch lastSeenPid processStartIdentityHash liveProbeStatus liveProbeDetail latestReceiptId reasonDetail }} }}"#
+        )).await;
         let sessions = json["p083IdentityHoldSessions"].as_array().unwrap();
         assert_eq!(sessions.len(), 1);
-        let session = &sessions[0];
-        assert_eq!(
-            session["providerSessionId"],
-            serde_json::json!(provider_session_id)
-        );
-        assert_eq!(session["providerName"], serde_json::json!("claude"));
-        assert_eq!(session["cancellationEpoch"], serde_json::json!(7));
-        assert_eq!(session["lastSeenPid"], serde_json::json!(4242));
-        assert_eq!(
-            session["reasonDetail"],
-            serde_json::json!("operator_cancel")
-        );
-        let identity_ref = session["processStartIdentityHash"].as_str().unwrap();
-        assert_eq!(identity_ref.len(), 64);
-        assert_ne!(identity_ref, "raw-process-start-identity");
-        assert!(
-            matches!(
-                session["liveProbeStatus"].as_str(),
-                Some("match" | "mismatch" | "absent" | "unverifiable")
-            ),
-            "identity hold readback must include bounded live probe status: {session:?}"
-        );
-        let probe_detail = session["liveProbeDetail"].as_str().unwrap();
-        assert!(
-            !probe_detail.is_empty(),
-            "identity hold readback must include live probe detail"
-        );
+        let s = &sessions[0];
+        assert_eq!(s["providerSessionId"], serde_json::json!(sid));
+        assert_eq!(s["providerName"], serde_json::json!("claude"));
+        assert_eq!(s["cancellationEpoch"], serde_json::json!(7));
+        assert_eq!(s["lastSeenPid"], serde_json::json!(4242));
+        assert_eq!(s["reasonDetail"], serde_json::json!("operator_cancel"));
+        let iref = s["processStartIdentityHash"].as_str().unwrap();
+        assert_eq!(iref.len(), 64);
+        assert_ne!(iref, "raw-process-start-identity");
+        assert!(matches!(s["liveProbeStatus"].as_str(), Some("match" | "mismatch" | "absent" | "unverifiable")), "bounded live probe status: {s:?}");
+        assert!(!s["liveProbeDetail"].as_str().unwrap().is_empty(), "live probe detail required");
     }
 
     #[tokio::test]
     async fn runtime_timeline_p093_readback_fields_are_in_schema() {
         let pool = test_pool().await;
-        let schema = test_schema(&pool);
-        let sdl = schema.sdl();
-
-        for field in [
-            "timelineRawDetail(",
-            "rawDetail",
-            "rawDetailBytes",
-            "rawDetailTruncated",
-            "rawDetailHandle",
-            "rawDetailDigest",
-            "fullRawAvailable",
-            "detailDigest",
-            "detailCharCount",
-            "chunkCount",
-            "isStreaming",
-            "isTerminal",
-            "stateLabel",
-        ] {
+        let sdl = test_schema(&pool).sdl();
+        for field in ["timelineRawDetail(", "rawDetail", "rawDetailBytes", "rawDetailTruncated", "rawDetailHandle", "rawDetailDigest", "fullRawAvailable", "detailDigest", "detailCharCount", "chunkCount", "isStreaming", "isTerminal", "stateLabel"] {
             assert!(sdl.contains(field), "schema should expose {field}");
         }
     }
@@ -8434,18 +6399,10 @@ mod tests {
     #[test]
     fn runtime_timeline_p093_event_synthesizes_metadata_without_swift_inference() {
         let event = GqlRuntimeEvent::from_parts(
-            ID("run-1".into()),
-            "state_10".into(),
-            "code_writer".into(),
-            "claude".into(),
-            "meaningful_progress".into(),
-            Some("Agent response".into()),
-            Some("chunk".into()),
-            Some("text_chunk".into()),
-            Some("session-1".into()),
-            "2026-05-21T08:44:47Z".into(),
+            ID("run-1".into()), "state_10".into(), "code_writer".into(), "claude".into(),
+            "meaningful_progress".into(), Some("Agent response".into()), Some("chunk".into()),
+            Some("text_chunk".into()), Some("session-1".into()), "2026-05-21T08:44:47Z".into(),
         );
-
         assert!(event.id.as_str().starts_with("rte_"));
         assert_eq!(event.raw_detail.as_deref(), Some("chunk"));
         assert_eq!(event.raw_detail_bytes, Some(5));
@@ -8456,11 +6413,7 @@ mod tests {
         assert_eq!(event.state_label.as_deref(), Some("state_10"));
         assert!(event.full_raw_available);
         assert!(!event.raw_detail_truncated);
-        assert!(event
-            .raw_detail_digest
-            .as_deref()
-            .unwrap()
-            .starts_with("sha256:"));
+        assert!(event.raw_detail_digest.as_deref().unwrap().starts_with("sha256:"));
     }
 
     async fn seed_p093_run(pool: &PgPool, stage_id: &str, label: &str, agent_id: &str, provider: &str) -> (RunId, domain::ids::StageExecutionId, domain::agent::AgentExecution) {
@@ -8495,7 +6448,7 @@ mod tests {
         use async_graphql::futures_util::StreamExt;
         let pool = test_pool().await;
         let bus = event_bus::new_bus(16);
-        let (run_id, _, _) = seed_p093_run(&pool, "state_10", "Implementation", "code_writer", "claude").await;
+        let (run_id, stage_execution_id, _) = seed_p093_run(&pool, "state_10", "Implementation", "code_writer", "claude").await;
         let schema = test_schema_with(&pool, bus.clone(), auth::PrincipalTable::test_fixture());
         let raw = format!("{}{}", "a".repeat(530_000), "tail-marker");
         let mut outputs: std::collections::BTreeMap<String,String>=(0..1024).map(|index|(format!("input-{index}"),"test".into())).collect();
@@ -8740,13 +6693,14 @@ mod tests {
         assert_eq!(agents[2]["eventCount"], serde_json::json!(2));
     }
 
-    async fn operator_request(
-        schema: &AppSchema,
-        query: impl Into<String>,
-    ) -> async_graphql::Response {
-        schema
-            .execute(Request::new(query).data(test_principal()))
-            .await
+    async fn operator_json(schema: &AppSchema, query: impl Into<String>) -> serde_json::Value {
+        let resp = operator_request(schema, query).await;
+        assert!(resp.errors.is_empty(), "query must succeed: {resp:?}");
+        resp.data.into_json().unwrap()
+    }
+
+    async fn operator_request(schema: &AppSchema, query: impl Into<String>) -> async_graphql::Response {
+        schema.execute(Request::new(query).data(test_principal())).await
     }
 
     fn test_principal() -> auth::Principal {
@@ -8991,248 +6945,73 @@ mod tests {
     async fn proposal_064_run_query_exposes_sync_and_capsule_readback() {
         let pool = test_pool().await;
         let (_, run_id) = seed_run(&pool, make_run).await;
-
         let now = Utc::now().to_rfc3339();
         pg_test_support::execute!(
             &pool,
             "INSERT INTO main_sync_attempts (id, run_id, idempotency_key, trigger_reason, status, conflict_count, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7)",
-            "attempt-1",
-            run_id.to_string(),
-            "before-review-1",
-            "before_review",
-            "waiting_for_barrier",
-            0_i64,
-            &now,
+            "attempt-1", run_id.to_string(), "before-review-1", "before_review", "waiting_for_barrier", 0_i64, &now,
         );
         pg_test_support::execute!(
             &pool,
             "INSERT INTO worktree_mutation_barriers (id, run_id, worktree_resource_key, owner_id, owner_kind, status, reason, expires_at, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
-            "barrier-1",
-            run_id.to_string(),
-            format!("run-worktree:{run_id}"),
-            "main-sync",
-            "main_sync",
-            "pending",
-            "active reader",
-            &now,
-            &now,
+            "barrier-1", run_id.to_string(), format!("run-worktree:{run_id}"), "main-sync", "main_sync", "pending", "active reader", &now, &now,
         );
         let run_id_string = run_id.to_string();
         db::repos::command_journal::record(
-            &pool,
-            "journal-1",
-            "MainSyncRequest",
-            "{}",
-            Some(&run_id_string),
-            Utc::now(),
-            Some("mcp"),
-            Some("operator"),
-            Some("operator"),
-            Some("runs.main_sync.request"),
-            None,
-            None,
-            None,
-            None,
-        )
-        .await
-        .unwrap();
-
-        let schema = test_schema(&pool);
-        let response = operator_request(
-            &schema,
-            format!(
-                r#"
-                    {{
-                      run(id: "{run_id}") {{
-                        mainSyncReadbackJson
-                        knowledgeCapsuleReadbackJson
-                      }}
-                    }}
-                    "#
-            ),
-        )
-        .await;
-
-        assert!(
-            response.errors.is_empty(),
-            "query must succeed: {response:?}"
-        );
-        let json = response.data.into_json().unwrap();
+            &pool, "journal-1", "MainSyncRequest", "{}", Some(&run_id_string), Utc::now(),
+            Some("mcp"), Some("operator"), Some("operator"), Some("runs.main_sync.request"),
+            None, None, None, None,
+        ).await.unwrap();
+        let json = operator_json(&test_schema(&pool), format!(r#"{{ run(id: "{run_id}") {{ mainSyncReadbackJson knowledgeCapsuleReadbackJson }} }}"#)).await;
         let main_sync = &json["run"]["mainSyncReadbackJson"];
-        assert_eq!(
-            main_sync["schema_version"], "p064_main_sync_readback_v1",
-            "unexpected P064 readback payload: {json}"
-        );
+        assert_eq!(main_sync["schema_version"], "p064_main_sync_readback_v1", "unexpected P064 readback payload: {json}");
         assert_eq!(main_sync["latest_attempt"]["status"], "waiting_for_barrier");
         assert_eq!(main_sync["active_barrier"]["owner_kind"], "main_sync");
-        assert_eq!(
-            main_sync["commands"]["pending_commands"][0]["command_type"],
-            "MainSyncRequest"
-        );
-        assert_eq!(
-            json["run"]["knowledgeCapsuleReadbackJson"]["schema_version"],
-            "p064_knowledge_capsule_readback_v1"
-        );
+        assert_eq!(main_sync["commands"]["pending_commands"][0]["command_type"], "MainSyncRequest");
+        assert_eq!(json["run"]["knowledgeCapsuleReadbackJson"]["schema_version"], "p064_knowledge_capsule_readback_v1");
     }
 
     #[tokio::test]
     async fn run_query_exposes_delivery_configuration_json() {
         let pool = test_pool().await;
-        let idea_id = IdeaId::new();
-        let run_id = RunId::new();
+        let (idea_id, run_id) = (IdeaId::new(), RunId::new());
         ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-        let repo = tempfile::tempdir().unwrap();
-        std::process::Command::new("git")
-            .args(["init", "--initial-branch", "main"])
-            .current_dir(repo.path())
-            .output()
-            .expect("git init should run");
-        let worktrees = tempfile::tempdir().unwrap();
+        let (repo, worktrees) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        std::process::Command::new("git").args(["init", "--initial-branch", "main"]).current_dir(repo.path()).output().expect("git init should run");
         let delivery_json = format!(
             r#"{{"repo_identifier":"repo-2","repo_root":"{}","base_branch":"main","worktree_base_path":"{}","target_branch":"cw/release","release_target_id":"app-store"}}"#,
-            repo.path().display(),
-            worktrees.path().display()
+            repo.path().display(), worktrees.path().display()
         );
         let mut run = make_run(run_id, idea_id);
         run.delivery_configuration_json = Some(delivery_json.clone());
         runs::insert(&pool, &run).await.unwrap();
-
-        let schema = test_schema(&pool);
-
-        let response = operator_request(
-            &schema,
-            format!(
-                r#"
-                query RunById {{
-                  run(id: "{run_id}") {{
-                    id
-                    deliveryConfigurationJson
-                  }}
-                }}
-                "#
-            ),
-        )
-        .await;
-
-        assert!(
-            response.errors.is_empty(),
-            "query must succeed: {response:?}"
-        );
-        let json = response.data.into_json().unwrap();
-        assert_eq!(
-            json["run"]["deliveryConfigurationJson"],
-            serde_json::json!(delivery_json)
-        );
+        let json = operator_json(&test_schema(&pool), format!(r#"query {{ run(id: "{run_id}") {{ id deliveryConfigurationJson }} }}"#)).await;
+        assert_eq!(json["run"]["deliveryConfigurationJson"], serde_json::json!(delivery_json));
     }
 
     #[tokio::test]
     async fn run_query_exposes_implementation_self_assessment_summary() {
         let pool = test_pool().await;
-        let idea_id = IdeaId::new();
-        ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-        let run_id = RunId::new();
-        runs::insert(&pool, &make_run(run_id, idea_id))
-            .await
-            .unwrap();
-        persist_blocked_implementation_summary(
-            &pool,
-            run_id,
-            "verification blocked by environment",
-            "cargo test: blocked",
-        )
-        .await;
-
-        let schema = test_schema(&pool);
-        let response = operator_request(
-            &schema,
-            format!(
-                r#"
-                query RunById {{
-                  run(id: "{run_id}") {{
-                    id
-                    implementationSelfAssessmentSummary {{
-                      status
-                      implementationComplete
-                      verificationGreen
-                      blockingRemainingCodeTaskCount
-                      testsRun
-                    }}
-	                  }}
-	                }}
-	                "#
-            ),
-        )
-        .await;
-
-        assert!(
-            response.errors.is_empty(),
-            "query must succeed: {response:?}"
-        );
-        let json = response.data.into_json().unwrap();
-        let summary = &json["run"]["implementationSelfAssessmentSummary"];
-        assert_eq!(summary["status"], serde_json::json!("blocked"));
-        assert_eq!(summary["implementationComplete"], serde_json::json!(true));
-        assert_eq!(summary["verificationGreen"], serde_json::json!(false));
-        assert_eq!(
-            summary["blockingRemainingCodeTaskCount"],
-            serde_json::json!(0)
-        );
+        let (_, run_id) = seed_run(&pool, make_run).await;
+        persist_blocked_implementation_summary(&pool, run_id, "verification blocked by environment", "cargo test: blocked").await;
+        let json = operator_json(&test_schema(&pool), format!(r#"query {{ run(id: "{run_id}") {{ id implementationSelfAssessmentSummary {{ status implementationComplete verificationGreen blockingRemainingCodeTaskCount testsRun }} }} }}"#)).await;
+        let s = &json["run"]["implementationSelfAssessmentSummary"];
+        assert_eq!(s["status"], serde_json::json!("blocked"));
+        assert_eq!(s["implementationComplete"], serde_json::json!(true));
+        assert_eq!(s["verificationGreen"], serde_json::json!(false));
+        assert_eq!(s["blockingRemainingCodeTaskCount"], serde_json::json!(0));
     }
 
     #[tokio::test]
     async fn proposal_087_runs_query_is_projection_only_without_per_row_enrichment() {
         let pool = test_pool().await;
-        let idea_id = IdeaId::new();
-        ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-        let run_id = RunId::new();
-        runs::insert(&pool, &make_run(run_id, idea_id))
-            .await
-            .unwrap();
-        persist_blocked_implementation_summary(
-            &pool,
-            run_id,
-            "verification blocked by environment",
-            "cargo test: blocked",
-        )
-        .await;
-        projections::rebuild_all_for_run(&pool, run_id)
-            .await
-            .unwrap();
-
-        let schema = test_schema(&pool);
-        let response = operator_request(
-            &schema,
-            r#"
-                query RunsProjectionOnly {
-                  runs {
-                    id
-                    totalStages
-                    implementationSelfAssessmentSummary { status }
-                    rolloutContractReadbackJson
-                    sideEffectReadbackJson
-                    closeoutReadinessSummaryJson
-                  }
-                }
-                "#,
-        )
-        .await;
-
-        assert!(
-            response.errors.is_empty(),
-            "query must succeed: {response:?}"
-        );
-        let json = response.data.into_json().unwrap();
-        let run_json = json["runs"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|run| run["id"] == serde_json::json!(run_id.to_string()))
-            .expect("run appears in active run list");
+        let (_, run_id) = seed_run(&pool, make_run).await;
+        persist_blocked_implementation_summary(&pool, run_id, "verification blocked by environment", "cargo test: blocked").await;
+        projections::rebuild_all_for_run(&pool, run_id).await.unwrap();
+        let json = operator_json(&test_schema(&pool), r#"query { runs { id totalStages implementationSelfAssessmentSummary { status } rolloutContractReadbackJson sideEffectReadbackJson closeoutReadinessSummaryJson } }"#).await;
+        let run_json = json["runs"].as_array().unwrap().iter().find(|r| r["id"] == serde_json::json!(run_id.to_string())).expect("run appears in active run list");
         assert_eq!(run_json["totalStages"], serde_json::json!(0));
-        assert!(
-            run_json["implementationSelfAssessmentSummary"].is_null(),
-            "GraphQL runs list must not perform per-row implementation summary enrichment"
-        );
+        assert!(run_json["implementationSelfAssessmentSummary"].is_null(), "GraphQL runs list must not perform per-row implementation summary enrichment");
         assert!(run_json["rolloutContractReadbackJson"].is_null());
         assert!(run_json["sideEffectReadbackJson"].is_null());
         assert!(run_json["closeoutReadinessSummaryJson"].is_null());
@@ -9241,398 +7020,118 @@ mod tests {
     #[tokio::test]
     async fn proposal_017_run_query_exposes_current_workflow_conflict() {
         let pool = test_pool().await;
-        let idea_id = IdeaId::new();
-        ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-        let run_id = RunId::new();
-        runs::insert(&pool, &make_run(run_id, idea_id))
-            .await
-            .unwrap();
-        let conflict = make_workflow_conflict(run_id);
-        workflow_conflicts::upsert_conflict_by_fingerprint(&pool, &conflict)
-            .await
-            .unwrap();
-
-        let schema = test_schema(&pool);
-        let response = operator_request(
-            &schema,
-            format!(
-                r#"
-                query RunById {{
-                  run(id: "{run_id}") {{
-                    id
-                    workflowConflict {{
-                      reason
-                      status
-                      currentStateId
-                      candidateTransitions {{
-                        transitionId
-                        result
-                        missingArtifacts
-                      }}
-                    }}
-                  }}
-                }}
-                "#
-            ),
-        )
-        .await;
-
-        assert!(
-            response.errors.is_empty(),
-            "query must succeed: {response:?}"
-        );
-        let json = response.data.into_json().unwrap();
-        let conflict_json = &json["run"]["workflowConflict"];
-        assert_eq!(
-            conflict_json["reason"],
-            serde_json::json!("REQUIRED_ARTIFACT_OR_FIELD_MISSING_FOR_TRANSITION")
-        );
-        assert_eq!(conflict_json["status"], serde_json::json!("UNRESOLVED"));
-        assert_eq!(conflict_json["currentStateId"], serde_json::json!("review"));
-        assert_eq!(
-            conflict_json["candidateTransitions"][0]["result"],
-            serde_json::json!("MISSING_INPUT")
-        );
+        let (_, run_id) = seed_run(&pool, make_run).await;
+        workflow_conflicts::upsert_conflict_by_fingerprint(&pool, &make_workflow_conflict(run_id)).await.unwrap();
+        let json = operator_json(&test_schema(&pool), format!(r#"query {{ run(id: "{run_id}") {{ id workflowConflict {{ reason status currentStateId candidateTransitions {{ transitionId result missingArtifacts }} }} }} }}"#)).await;
+        let c = &json["run"]["workflowConflict"];
+        assert_eq!(c["reason"], serde_json::json!("REQUIRED_ARTIFACT_OR_FIELD_MISSING_FOR_TRANSITION"));
+        assert_eq!(c["status"], serde_json::json!("UNRESOLVED"));
+        assert_eq!(c["currentStateId"], serde_json::json!("review"));
+        assert_eq!(c["candidateTransitions"][0]["result"], serde_json::json!("MISSING_INPUT"));
     }
 
     #[tokio::test]
     async fn proposal_017_run_query_exposes_refine_instruction_action_hint() {
         let pool = test_pool().await;
-        let idea_id = IdeaId::new();
-        ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-        let run_id = RunId::new();
-        runs::insert(&pool, &make_run(run_id, idea_id))
-            .await
-            .unwrap();
+        let (_, run_id) = seed_run(&pool, make_run).await;
         let mut conflict = make_workflow_conflict(run_id);
         conflict.reason = WorkflowConflictReason::NoDeclarativeTransitionMatched;
         conflict.operator_label = "No declarative workflow transition matched".into();
         conflict.candidate_transitions = vec![CandidateTransitionEvaluation {
-            from_state_id: "review".into(),
-            to_state_id: "review".into(),
+            from_state_id: "review".into(), to_state_id: "review".into(),
             condition_expression_id: Some("proposal_needs_refine".into()),
             required_artifacts: vec!["proposal_review_summary".into()],
             source_artifact_ids: vec!["proposal_review_summary".into()],
-            sanitized_diagnostic: Some(
-                "Loop budget exhausted for proposal_review_count: 3/3 iterations".into(),
-            ),
+            sanitized_diagnostic: Some("Loop budget exhausted for proposal_review_count: 3/3 iterations".into()),
             ..crate::test_records::test_transition_evaluation()
         }];
-        conflict.candidate_transition_hash =
-            candidate_transition_hash(&conflict.candidate_transitions);
-        conflict.conflict_fingerprint = workflow_conflict_fingerprint(
-            &run_id.to_string(),
-            "review",
-            &conflict.reason,
-            &conflict.candidate_transition_hash,
-            &[],
-        );
-        workflow_conflicts::upsert_conflict_by_fingerprint(&pool, &conflict)
-            .await
-            .unwrap();
-
-        let schema = test_schema(&pool);
-        let response = operator_request(
-            &schema,
-            format!(
-                r#"
-                query RunById {{
-                  run(id: "{run_id}") {{
-                    workflowConflict {{
-                      suggestedOperatorAction
-                    }}
-                  }}
-                }}
-                "#
-            ),
-        )
-        .await;
-
-        assert!(
-            response.errors.is_empty(),
-            "query must succeed: {response:?}"
-        );
-        let json = response.data.into_json().unwrap();
-        assert_eq!(
-            json["run"]["workflowConflict"]["suggestedOperatorAction"],
-            serde_json::json!("choose_transition_or_provide_refine_instruction")
-        );
+        conflict.candidate_transition_hash = candidate_transition_hash(&conflict.candidate_transitions);
+        conflict.conflict_fingerprint = workflow_conflict_fingerprint(&run_id.to_string(), "review", &conflict.reason, &conflict.candidate_transition_hash, &[]);
+        workflow_conflicts::upsert_conflict_by_fingerprint(&pool, &conflict).await.unwrap();
+        let json = operator_json(&test_schema(&pool), format!(r#"query {{ run(id: "{run_id}") {{ workflowConflict {{ suggestedOperatorAction }} }} }}"#)).await;
+        assert_eq!(json["run"]["workflowConflict"]["suggestedOperatorAction"], serde_json::json!("choose_transition_or_provide_refine_instruction"));
     }
 
     #[tokio::test]
     async fn proposal_017_run_query_exposes_sanitized_lead_mediation_readback() {
         let pool = test_pool().await;
         let (_, run_id) = seed_run(&pool, make_run).await;
-
         let mediation_id = "mediation-p017-readback";
         let mut conflict = make_workflow_conflict(run_id);
         conflict.status = WorkflowConflictStatus::OperatorConfirmationRequired;
         conflict.mediation_record_id = Some(mediation_id.into());
-        workflow_conflicts::upsert_conflict_by_fingerprint(&pool, &conflict)
-            .await
-            .unwrap();
-        db::repos::lead_conflict_mediations::insert(
-            &pool,
-            &make_lead_mediation_record(run_id, &conflict, mediation_id),
-        )
-        .await
-        .unwrap();
-
+        workflow_conflicts::upsert_conflict_by_fingerprint(&pool, &conflict).await.unwrap();
+        db::repos::lead_conflict_mediations::insert(&pool, &make_lead_mediation_record(run_id, &conflict, mediation_id)).await.unwrap();
         let schema = test_schema(&pool);
         assert!(!schema.sdl().contains("operatorRationale"));
-
-        let response = operator_request(
-            &schema,
-            format!(
-                r#"
-                query P017LeadMediationReadback {{
-                  run(id: "{run_id}") {{
-                    workflowConflict {{
-                      mediationRecordId
-                      leadMediation {{
-                        id
-                        conflictId
-                        leadAgentId
-                        status
-                        resolutionMode
-                        chosenAction
-                        chosenNextStateId
-                        chosenNextStateLabel
-                        sanitizedProgress
-                        statusUpdates {{
-                          status
-                          sanitizedProgress
-                          updatedAt
-                          attemptNumber
-                        }}
-                        validationErrors
-                        confirmationSubjectId
-                        supersededByEventRef
-                        costSummary
-                      }}
-                    }}
-                  }}
-                }}
-                "#
-            ),
-        )
-        .await;
-
-        assert!(
-            response.errors.is_empty(),
-            "query must succeed: {response:?}"
-        );
-        let json = response.data.into_json().unwrap();
-        let mediation = &json["run"]["workflowConflict"]["leadMediation"];
-        assert_eq!(mediation["id"], serde_json::json!(mediation_id));
-        assert_eq!(
-            mediation["conflictId"],
-            serde_json::json!(conflict.conflict_id)
-        );
-        assert_eq!(mediation["leadAgentId"], serde_json::json!("lead-agent-1"));
-        assert_eq!(
-            mediation["status"],
-            serde_json::json!("operator_confirmation_required")
-        );
-        assert_eq!(
-            mediation["resolutionMode"],
-            serde_json::json!("operator_confirmation")
-        );
-        assert_eq!(mediation["chosenAction"], serde_json::json!("advance"));
-        assert_eq!(mediation["chosenNextStateId"], serde_json::json!("release"));
-        assert_eq!(
-            mediation["chosenNextStateLabel"],
-            serde_json::json!("Release")
-        );
-        assert_eq!(
-            mediation["sanitizedProgress"],
-            serde_json::json!("Lead mediation selected a release transition.")
-        );
-        assert_eq!(
-            mediation["statusUpdates"][0]["status"],
-            serde_json::json!("operator_confirmation_required")
-        );
-        assert_eq!(
-            mediation["statusUpdates"][0]["sanitizedProgress"],
-            serde_json::json!("Lead mediation selected a release transition.")
-        );
-        assert_eq!(
-            mediation["statusUpdates"][0]["attemptNumber"],
-            serde_json::json!(1)
-        );
-        assert!(mediation["statusUpdates"][0]["updatedAt"].is_string());
-        assert_eq!(
-            mediation["confirmationSubjectId"],
-            serde_json::json!("confirmation-1")
-        );
-        assert_eq!(
-            mediation["supersededByEventRef"],
-            serde_json::json!("event-2")
-        );
-        assert_eq!(
-            mediation["validationErrors"][0]["field"],
-            serde_json::json!("summary")
-        );
-        assert_eq!(
-            mediation["costSummary"]["total_cost_cents"],
-            serde_json::json!(42)
-        );
-
+        let json = operator_json(&schema, format!(r#"query {{ run(id: "{run_id}") {{ workflowConflict {{ mediationRecordId leadMediation {{ id conflictId leadAgentId status resolutionMode chosenAction chosenNextStateId chosenNextStateLabel sanitizedProgress statusUpdates {{ status sanitizedProgress updatedAt attemptNumber }} validationErrors confirmationSubjectId supersededByEventRef costSummary }} }} }} }}"#)).await;
+        let m = &json["run"]["workflowConflict"]["leadMediation"];
+        assert_eq!(m["id"], serde_json::json!(mediation_id));
+        assert_eq!(m["conflictId"], serde_json::json!(conflict.conflict_id));
+        assert_eq!(m["leadAgentId"], serde_json::json!("lead-agent-1"));
+        assert_eq!(m["status"], serde_json::json!("operator_confirmation_required"));
+        assert_eq!(m["resolutionMode"], serde_json::json!("operator_confirmation"));
+        assert_eq!(m["chosenAction"], serde_json::json!("advance"));
+        assert_eq!(m["chosenNextStateId"], serde_json::json!("release"));
+        assert_eq!(m["chosenNextStateLabel"], serde_json::json!("Release"));
+        assert_eq!(m["sanitizedProgress"], serde_json::json!("Lead mediation selected a release transition."));
+        assert_eq!(m["statusUpdates"][0]["status"], serde_json::json!("operator_confirmation_required"));
+        assert_eq!(m["statusUpdates"][0]["sanitizedProgress"], serde_json::json!("Lead mediation selected a release transition."));
+        assert_eq!(m["statusUpdates"][0]["attemptNumber"], serde_json::json!(1));
+        assert!(m["statusUpdates"][0]["updatedAt"].is_string());
+        assert_eq!(m["confirmationSubjectId"], serde_json::json!("confirmation-1"));
+        assert_eq!(m["supersededByEventRef"], serde_json::json!("event-2"));
+        assert_eq!(m["validationErrors"][0]["field"], serde_json::json!("summary"));
+        assert_eq!(m["costSummary"]["total_cost_cents"], serde_json::json!(42));
         let serialized = serde_json::to_string(&json).unwrap();
-        assert!(!serialized.contains("operatorRationale"));
-        assert!(!serialized.contains("operator_rationale"));
-        assert!(!serialized.contains("PRIVATE rationale"));
+        for forbidden in ["operatorRationale", "operator_rationale", "PRIVATE rationale"] { assert!(!serialized.contains(forbidden)); }
     }
 
-    /// P017 R2 / API-001: every mediation-owned `agent_executions` row must
-    /// surface under `workflowConflict.leadMediation.executionAttempts` in
-    /// GraphQL, with owner identity, nullable stage execution ID, runtime
-    /// facts, watchdog, and per-attempt timing/status.
+    /// P017 R2 / API-001: every mediation-owned `agent_executions` row must surface under `workflowConflict.leadMediation.executionAttempts`.
     #[tokio::test]
     async fn proposal_017_run_query_exposes_lead_mediation_execution_attempts() {
         let pool = test_pool().await;
         let (_, run_id) = seed_run(&pool, make_run).await;
-
         let mediation_id = "mediation-p017-attempts";
         let mut conflict = make_workflow_conflict(run_id);
         conflict.status = WorkflowConflictStatus::OperatorConfirmationRequired;
         conflict.mediation_record_id = Some(mediation_id.into());
-        workflow_conflicts::upsert_conflict_by_fingerprint(&pool, &conflict)
-            .await
-            .unwrap();
-        db::repos::lead_conflict_mediations::insert(
-            &pool,
-            &make_lead_mediation_record(run_id, &conflict, mediation_id),
-        )
-        .await
-        .unwrap();
-
-        // Insert two mediation-owned agent_executions (no stage_execution_id).
+        workflow_conflicts::upsert_conflict_by_fingerprint(&pool, &conflict).await.unwrap();
+        db::repos::lead_conflict_mediations::insert(&pool, &make_lead_mediation_record(run_id, &conflict, mediation_id)).await.unwrap();
         let exec_one = domain::agent::AgentExecution {
-            id: domain::ids::AgentExecutionId::new(),
-            agent_id: "lead-agent-1".into(),
-            provider: "claude".into(),
-            model: Some("sonnet".into()),
-            started_at: Utc::now(),
-            completed_at: Some(Utc::now()),
-            status: domain::agent::AgentStatus::Failed,
-            owner_kind: Some("lead_conflict_mediation".into()),
-            owner_id: Some(mediation_id.into()),
-            lead_mediation_record_id: Some(mediation_id.into()),
+            id: domain::ids::AgentExecutionId::new(), agent_id: "lead-agent-1".into(), provider: "claude".into(),
+            model: Some("sonnet".into()), started_at: Utc::now(), completed_at: Some(Utc::now()),
+            status: domain::agent::AgentStatus::Failed, owner_kind: Some("lead_conflict_mediation".into()),
+            owner_id: Some(mediation_id.into()), lead_mediation_record_id: Some(mediation_id.into()),
             ..crate::test_records::agent_execution()
         };
-        let exec_one_id = exec_one.id;
-        db::repos::agent_executions::insert(&pool, &exec_one)
-            .await
-            .unwrap();
-
         let exec_two = domain::agent::AgentExecution {
-            id: domain::ids::AgentExecutionId::new(),
-            started_at: exec_one.started_at + chrono::Duration::seconds(1),
-            status: domain::agent::AgentStatus::Completed,
-            ..exec_one.clone()
+            id: domain::ids::AgentExecutionId::new(), started_at: exec_one.started_at + chrono::Duration::seconds(1),
+            status: domain::agent::AgentStatus::Completed, ..exec_one.clone()
         };
-        let exec_two_id = exec_two.id;
-        db::repos::agent_executions::insert(&pool, &exec_two)
-            .await
-            .unwrap();
-
-        let schema = test_schema(&pool);
-
-        let response = operator_request(
-            &schema,
-            format!(
-                r#"
-                query P017LeadMediationAttempts {{
-                  run(id: "{run_id}") {{
-                    workflowConflict {{
-                      leadMediation {{
-                        statusUpdates {{ attemptNumber }}
-                        executionAttempts {{
-                          agentExecutionId
-                          ownerKind
-                          ownerId
-                          mediationRecordId
-                          stageExecutionId
-                          agentId
-                          provider
-                          model
-                          status
-                          startedAt
-                          completedAt
-                          attemptNumber
-                          runtimeFacts
-                          watchdog
-                          cost
-                          transcriptRef
-                          artifacts {{ id }}
-                        }}
-                      }}
-                    }}
-                  }}
-                }}
-                "#
-            ),
-        )
-        .await;
-
-        assert!(
-            response.errors.is_empty(),
-            "query must succeed: {response:?}"
-        );
-
-        let json = response.data.into_json().unwrap();
+        for e in [&exec_one, &exec_two] { db::repos::agent_executions::insert(&pool, e).await.unwrap(); }
+        let json = operator_json(&test_schema(&pool), format!(r#"query {{ run(id: "{run_id}") {{ workflowConflict {{ leadMediation {{ statusUpdates {{ attemptNumber }} executionAttempts {{ agentExecutionId ownerKind ownerId mediationRecordId stageExecutionId agentId provider model status startedAt completedAt attemptNumber runtimeFacts watchdog cost transcriptRef artifacts {{ id }} }} }} }} }} }}"#)).await;
         let mediation = &json["run"]["workflowConflict"]["leadMediation"];
-        let attempts = mediation["executionAttempts"]
-            .as_array()
-            .expect("executionAttempts array");
+        let attempts = mediation["executionAttempts"].as_array().expect("executionAttempts array");
         assert_eq!(attempts.len(), 2, "two attempts expected");
-
-        for attempt in attempts {
-            assert_eq!(
-                attempt["ownerKind"],
-                serde_json::json!("lead_conflict_mediation")
-            );
-            assert_eq!(attempt["ownerId"], serde_json::json!(mediation_id));
-            assert_eq!(
-                attempt["mediationRecordId"],
-                serde_json::json!(mediation_id)
-            );
-            assert!(
-                attempt["stageExecutionId"].is_null(),
-                "mediation-owned attempt has no stage execution id"
-            );
-            assert_eq!(attempt["agentId"], serde_json::json!("lead-agent-1"));
-            assert_eq!(attempt["provider"], serde_json::json!("claude"));
-            assert!(attempt["startedAt"].is_string());
+        for a in attempts {
+            assert_eq!(a["ownerKind"], serde_json::json!("lead_conflict_mediation"));
+            assert_eq!(a["ownerId"], serde_json::json!(mediation_id));
+            assert_eq!(a["mediationRecordId"], serde_json::json!(mediation_id));
+            assert!(a["stageExecutionId"].is_null(), "mediation-owned attempt has no stage execution id");
+            assert_eq!(a["agentId"], serde_json::json!("lead-agent-1"));
+            assert_eq!(a["provider"], serde_json::json!("claude"));
+            assert!(a["startedAt"].is_string());
         }
-
-        // Attempts are sorted by started_at ASC; attemptNumber is durable.
-        assert_eq!(
-            attempts[0]["agentExecutionId"],
-            serde_json::json!(exec_one_id.to_string())
-        );
+        assert_eq!(attempts[0]["agentExecutionId"], serde_json::json!(exec_one.id.to_string()));
         assert_eq!(attempts[0]["attemptNumber"], serde_json::json!(1));
         assert_eq!(attempts[0]["status"], serde_json::json!("failed"));
-        assert_eq!(
-            attempts[1]["agentExecutionId"],
-            serde_json::json!(exec_two_id.to_string())
-        );
+        assert_eq!(attempts[1]["agentExecutionId"], serde_json::json!(exec_two.id.to_string()));
         assert_eq!(attempts[1]["attemptNumber"], serde_json::json!(2));
         assert_eq!(attempts[1]["status"], serde_json::json!("completed"));
-
-        // The synthesized status_updates entry's attemptNumber reflects the
-        // durable mediation attempt count, not hard-coded 1.
-        assert_eq!(
-            mediation["statusUpdates"][0]["attemptNumber"],
-            serde_json::json!(2)
-        );
-
-        // No operator_rationale anywhere in the readback.
+        assert_eq!(mediation["statusUpdates"][0]["attemptNumber"], serde_json::json!(2));
         let serialized = serde_json::to_string(&json).unwrap();
-        assert!(!serialized.contains("operatorRationale"));
-        assert!(!serialized.contains("operator_rationale"));
-        assert!(!serialized.contains("PRIVATE rationale"));
+        for forbidden in ["operatorRationale", "operator_rationale", "PRIVATE rationale"] { assert!(!serialized.contains(forbidden)); }
     }
 
     #[tokio::test]
@@ -9701,7 +7200,7 @@ mod tests {
             execution.status = domain::agent::AgentStatus::Completed;
             execution.completed_at = Some(started_at);
             db::repos::agent_executions::insert(&pool, &execution).await.unwrap();
-            sqlx::query("INSERT INTO output_contract_repair_events (repair_attempt_id, run_id, stage_execution_id, agent_execution_id, session_generation_id, role, provider_family, adapter_family, required_output_mode, initial_failure_class, status, presentation_category, final_output_settlement, created_at, updated_at) VALUES (?, ?, ?, ?, 'session', ?, ?, ?, 'strict_structured', 'missing_required_outputs', 'recovered', 'recovered', 'valid_outputs_from_repair', ?, ?)")
+            sqlx::query("INSERT INTO output_contract_repair_events (repair_attempt_id, run_id, stage_execution_id, agent_execution_id, session_generation_id, role, provider_family, adapter_family, required_output_mode, initial_failure_class, status, presentation_category, final_output_settlement, created_at, updated_at) VALUES ($1, $2, $3, $4, 'session', $5, $6, $7, 'strict_structured', 'missing_required_outputs', 'recovered', 'recovered', 'valid_outputs_from_repair', $8, $9)")
                 .bind(format!("repair-{role}")).bind(run_id.to_string()).bind(stage.id.to_string()).bind(execution.id.to_string())
                 .bind(role).bind(provider).bind(adapter).bind(started_at.to_rfc3339()).bind(started_at.to_rfc3339())
                 .execute(&pool).await.unwrap();
@@ -9916,42 +7415,9 @@ mod tests {
         let pool = p043_test_pool().await;
         let (_, run_id) = seed_run(&pool, make_run).await;
         let (stage_execution_id, _) = seed_validation_attempt(&pool, run_id).await;
-        approvals::insert(&pool, &crate::test_records::test_approval(run_id))
-            .await
-            .unwrap();
-        projections::rebuild_all_for_run(&pool, run_id)
-            .await
-            .unwrap();
-
-        let schema = test_schema(&pool);
-        let response = operator_request(
-            &schema,
-            format!(
-                r#"
-                    query P043RunDetail {{
-                      run(id: "{run_id}") {{
-                        id
-                        projectionPresent
-                        projectionUpdatedAt
-                        projectionLag
-                        totalStages
-                        failedStages
-                        pendingApprovals
-                      }}
-                      stage(id: "{stage_execution_id}") {{
-                        id
-                      }}
-                    }}
-                    "#
-            ),
-        )
-        .await;
-
-        assert!(
-            response.errors.is_empty(),
-            "P043 run detail query must succeed: {response:?}"
-        );
-        let json = response.data.into_json().unwrap();
+        approvals::insert(&pool, &crate::test_records::test_approval(run_id)).await.unwrap();
+        projections::rebuild_all_for_run(&pool, run_id).await.unwrap();
+        let json = operator_json(&test_schema(&pool), format!(r#"query {{ run(id: "{run_id}") {{ id projectionPresent projectionUpdatedAt projectionLag totalStages failedStages pendingApprovals }} stage(id: "{stage_execution_id}") {{ id }} }}"#)).await;
         assert_eq!(json["run"]["projectionPresent"], serde_json::json!(true));
         assert!(json["run"]["projectionUpdatedAt"].is_string());
         assert_eq!(json["run"]["projectionLag"], serde_json::json!(false));
@@ -9965,359 +7431,125 @@ mod tests {
         let pool = p043_test_pool().await;
         let (_, run_id) = seed_run(&pool, make_run).await;
         let (stage_execution_id, agent_execution_id) = seed_validation_attempt(&pool, run_id).await;
-        approvals::insert(&pool, &crate::test_records::test_approval(run_id))
-            .await
-            .unwrap();
+        approvals::insert(&pool, &crate::test_records::test_approval(run_id)).await.unwrap();
         let payload_path = std::env::temp_dir().join(format!("p043-artifact-{run_id}.json"));
         std::fs::write(&payload_path, br#"{"ok":true}"#).unwrap();
         let artifact = Artifact {
-            stage_id: "stage_1".into(),
-            agent_id: "validation_agent".into(),
-            name: "validation_failure_validation_agent".into(),
-            contract_id: "validation_failure_record".into(),
-            file_path: payload_path.to_string_lossy().to_string(),
-            provider: "system".into(),
-            report_kind: Some("validation_failure".into()),
-            ..crate::test_records::test_artifact(run_id)
+            stage_id: "stage_1".into(), agent_id: "validation_agent".into(),
+            name: "validation_failure_validation_agent".into(), contract_id: "validation_failure_record".into(),
+            file_path: payload_path.to_string_lossy().to_string(), provider: "system".into(),
+            report_kind: Some("validation_failure".into()), ..crate::test_records::test_artifact(run_id)
         };
         artifacts::insert(&pool, &artifact).await.unwrap();
-        let record = validation_failure_record(
-            VALIDATION_FAILURE_ID,
-            artifact.id,
-            run_id,
-            stage_execution_id,
-            agent_execution_id,
-        );
-        db::repos::validation::insert(&pool, &record).await.unwrap();
-        projections::rebuild_all_for_run(&pool, run_id)
-            .await
-            .unwrap();
-
-        let schema = test_schema(&pool);
-        let response = operator_request(
-            &schema,
-            format!(
-                r#"
-                    query P043StageReadback {{
-                      stages(runId: "{run_id}") {{
-                        id
-                        projectionPresent
-                        projectionUpdatedAt
-                        projectionLag
-                        hasArtifacts
-                        hasPendingApproval
-                        hasValidationFailure
-                      }}
-                      stage(id: "{stage_execution_id}") {{
-                        id
-                        projectionPresent
-                        projectionUpdatedAt
-                        projectionLag
-                        hasArtifacts
-                        hasPendingApproval
-                        hasValidationFailure
-                      }}
-                    }}
-                    "#
-            ),
-        )
-        .await;
-
-        assert!(
-            response.errors.is_empty(),
-            "P043 stage readback query must succeed: {response:?}"
-        );
-        let json = response.data.into_json().unwrap();
-        assert_eq!(
-            json["stages"][0]["projectionPresent"],
-            serde_json::json!(true)
-        );
-        assert!(json["stages"][0]["projectionUpdatedAt"].is_string());
-        assert_eq!(json["stages"][0]["projectionLag"], serde_json::json!(false));
-        assert_eq!(json["stages"][0]["hasArtifacts"], serde_json::json!(true));
-        assert_eq!(
-            json["stages"][0]["hasPendingApproval"],
-            serde_json::json!(true)
-        );
-        assert_eq!(
-            json["stages"][0]["hasValidationFailure"],
-            serde_json::json!(true)
-        );
-        assert_eq!(json["stage"]["projectionPresent"], serde_json::json!(true));
-        assert!(json["stage"]["projectionUpdatedAt"].is_string());
-        assert_eq!(json["stage"]["projectionLag"], serde_json::json!(false));
-        assert_eq!(json["stage"]["hasArtifacts"], serde_json::json!(true));
-        assert_eq!(json["stage"]["hasPendingApproval"], serde_json::json!(true));
-        assert_eq!(
-            json["stage"]["hasValidationFailure"],
-            serde_json::json!(true)
-        );
+        db::repos::validation::insert(&pool, &validation_failure_record(VALIDATION_FAILURE_ID, artifact.id, run_id, stage_execution_id, agent_execution_id)).await.unwrap();
+        projections::rebuild_all_for_run(&pool, run_id).await.unwrap();
+        let fields = "id projectionPresent projectionUpdatedAt projectionLag hasArtifacts hasPendingApproval hasValidationFailure";
+        let json = operator_json(&test_schema(&pool), format!(r#"query {{ stages(runId: "{run_id}") {{ {fields} }} stage(id: "{stage_execution_id}") {{ {fields} }} }}"#)).await;
+        for row in [&json["stages"][0], &json["stage"]] {
+            assert_eq!(row["projectionPresent"], serde_json::json!(true));
+            assert!(row["projectionUpdatedAt"].is_string());
+            assert_eq!(row["projectionLag"], serde_json::json!(false));
+            assert_eq!(row["hasArtifacts"], serde_json::json!(true));
+            assert_eq!(row["hasPendingApproval"], serde_json::json!(true));
+            assert_eq!(row["hasValidationFailure"], serde_json::json!(true));
+        }
     }
 
     #[tokio::test]
     async fn proposal_043_graphql_reads_are_operator_only_v1() {
         let pool = p043_test_pool().await;
         let (_, run_id) = seed_run(&pool, make_run).await;
-        projections::rebuild_all_for_run(&pool, run_id)
-            .await
-            .unwrap();
-
-        let schema = test_schema(&pool);
-        let response = schema
-            .execute(
-                Request::new(
-                    r#"
-                    query P043OperatorOnly {
-                      runs { id }
-                    }
-                    "#,
-                )
-                .data(observer_principal()),
-            )
-            .await;
-
-        assert!(
-            response
-                .errors
-                .iter()
-                .any(|error| error.message.contains("forbidden")),
-            "P043 V1 reads must reject non-operator principals: {response:?}"
-        );
+        projections::rebuild_all_for_run(&pool, run_id).await.unwrap();
+        let response = exec_as(&test_schema(&pool), observer_principal(), "query { runs { id } }").await;
+        assert!(response.errors.iter().any(|e| e.message.contains("forbidden")), "P043 V1 reads must reject non-operator principals: {response:?}");
     }
 
     #[tokio::test]
     async fn runs_include_terminal_returns_completed_history_without_changing_default() {
         let pool = test_pool().await;
-        let idea_id = IdeaId::new();
-        let run_id = RunId::new();
+        let (idea_id, run_id) = (IdeaId::new(), RunId::new());
         ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-
         let mut run = make_run(run_id, idea_id);
         run.status = domain::run::RunStatus::Completed;
         run.completed_at = Some(Utc::now());
         runs::insert(&pool, &run).await.unwrap();
-
         let schema = test_schema(&pool);
+        assert_eq!(operator_json(&schema, "{ runs { id } }").await["runs"], serde_json::json!([]));
+        assert_eq!(operator_json(&schema, "{ runs(includeTerminal: true) { id status } }").await["runs"][0]["id"], serde_json::json!(run_id.to_string()));
+    }
 
-        let default_response = operator_request(&schema, "{ runs { id } }").await;
-        assert!(default_response.errors.is_empty());
-        assert_eq!(
-            default_response.data.into_json().unwrap()["runs"],
-            serde_json::json!([])
-        );
-
-        let history_response =
-            operator_request(&schema, "{ runs(includeTerminal: true) { id status } }").await;
-        assert!(history_response.errors.is_empty());
-        assert_eq!(
-            history_response.data.into_json().unwrap()["runs"][0]["id"],
-            serde_json::json!(run_id.to_string())
-        );
+    async fn next_sub_json(
+        stream: &mut (impl async_graphql::futures_util::Stream<Item = async_graphql::Response> + Unpin),
+        timeout_secs: u64,
+        ctx_msg: &str,
+    ) -> serde_json::Value {
+        use async_graphql::futures_util::StreamExt;
+        let frame = tokio::time::timeout(std::time::Duration::from_secs(timeout_secs), stream.next()).await
+            .unwrap_or_else(|_| panic!("{ctx_msg} timed out"))
+            .unwrap_or_else(|| panic!("{ctx_msg} ended"));
+        assert!(frame.errors.is_empty(), "{ctx_msg} must succeed: {frame:?}");
+        frame.data.into_json().unwrap()
     }
 
     #[tokio::test]
     async fn proposal_043_run_subscription_uses_projection_summary_fields() {
-        use async_graphql::futures_util::StreamExt;
-
         let pool = p043_test_pool().await;
         let bus = event_bus::new_bus(16);
         let (_, run_id) = seed_run(&pool, make_run).await;
         seed_validation_attempt(&pool, run_id).await;
-        approvals::insert(&pool, &crate::test_records::test_approval(run_id))
-            .await
-            .unwrap();
-        projections::rebuild_all_for_run(&pool, run_id)
-            .await
-            .unwrap();
-
+        approvals::insert(&pool, &crate::test_records::test_approval(run_id)).await.unwrap();
+        projections::rebuild_all_for_run(&pool, run_id).await.unwrap();
         let schema = test_schema_with(&pool, bus.clone(), auth::PrincipalTable::test_fixture());
-        let mut stream = schema.execute_stream(
-            Request::new(format!(
-                r#"
-                subscription P043RunSubscription {{
-                  runStatusChanged(runId: "{run_id}") {{
-                    id
-                    projectionPresent
-                    projectionUpdatedAt
-                    projectionLag
-                    totalStages
-                    pendingApprovals
-                  }}
-                }}
-                "#
-            ))
-            .data(test_principal()),
-        );
+        let mut stream = schema.execute_stream(Request::new(format!(r#"subscription {{ runStatusChanged(runId: "{run_id}") {{ id projectionPresent projectionUpdatedAt projectionLag totalStages pendingApprovals }} }}"#)).data(test_principal()));
         tokio::spawn(async move {
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-            let _ = bus.send(DomainEvent::RunStatusChanged {
-                run_id,
-                status: domain::run::RunStatus::Ready,
-            });
+            let _ = bus.send(DomainEvent::RunStatusChanged { run_id, status: domain::run::RunStatus::Ready });
         });
-
-        let frame = tokio::time::timeout(std::time::Duration::from_secs(5), stream.next())
-            .await
-            .expect("P043 run subscription frame timed out")
-            .expect("P043 run subscription ended");
-        assert!(
-            frame.errors.is_empty(),
-            "P043 run subscription must succeed: {frame:?}"
-        );
-        let json = frame.data.into_json().unwrap();
-        assert_eq!(
-            json["runStatusChanged"]["projectionPresent"],
-            serde_json::json!(true)
-        );
-        assert!(json["runStatusChanged"]["projectionUpdatedAt"].is_string());
-        assert_eq!(
-            json["runStatusChanged"]["projectionLag"],
-            serde_json::json!(false)
-        );
-        assert_eq!(
-            json["runStatusChanged"]["totalStages"],
-            serde_json::json!(1)
-        );
-        assert_eq!(
-            json["runStatusChanged"]["pendingApprovals"],
-            serde_json::json!(1)
-        );
+        let r = &next_sub_json(&mut stream, 5, "P043 run subscription").await["runStatusChanged"];
+        assert_eq!(r["projectionPresent"], serde_json::json!(true));
+        assert!(r["projectionUpdatedAt"].is_string());
+        assert_eq!(r["projectionLag"], serde_json::json!(false));
+        assert_eq!(r["totalStages"], serde_json::json!(1));
+        assert_eq!(r["pendingApprovals"], serde_json::json!(1));
     }
 
     #[tokio::test]
     async fn run_subscription_refreshes_on_runtime_progress_events() {
-        use async_graphql::futures_util::StreamExt;
-
         let pool = p043_test_pool().await;
         let bus = event_bus::new_bus(16);
         let (_, run_id) = seed_run(&pool, make_run).await;
-        projections::rebuild_all_for_run(&pool, run_id)
-            .await
-            .unwrap();
-
+        projections::rebuild_all_for_run(&pool, run_id).await.unwrap();
         let schema = test_schema_with(&pool, bus.clone(), auth::PrincipalTable::test_fixture());
-        let mut stream = schema.execute_stream(
-            Request::new(format!(
-                r#"
-                subscription RuntimeProgressRefreshesRun {{
-                  runStatusChanged(runId: "{run_id}") {{
-                    id
-                    status
-                    freshnessState
-                  }}
-                }}
-                "#
-            ))
-            .data(test_principal()),
-        );
+        let mut stream = schema.execute_stream(Request::new(format!(r#"subscription {{ runStatusChanged(runId: "{run_id}") {{ id status freshnessState }} }}"#)).data(test_principal()));
         tokio::spawn(async move {
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-            let _ = bus.send(DomainEvent::RuntimeStatusChanged {
-                run_id,
-                stage_id: "state_9".into(),
-                agent_id: "code_writer".into(),
-                provider: "codex".into(),
-                event_kind: "session_started".into(),
-            });
+            let _ = bus.send(DomainEvent::RuntimeStatusChanged { run_id, stage_id: "state_9".into(), agent_id: "code_writer".into(), provider: "codex".into(), event_kind: "session_started".into() });
         });
-
-        let frame = tokio::time::timeout(std::time::Duration::from_secs(5), stream.next())
-            .await
-            .expect("runtime progress run subscription frame timed out")
-            .expect("runtime progress run subscription ended");
-        assert!(
-            frame.errors.is_empty(),
-            "runtime progress run subscription must succeed: {frame:?}"
-        );
-        let json = frame.data.into_json().unwrap();
-        assert_eq!(
-            json["runStatusChanged"]["id"],
-            serde_json::json!(run_id.to_string())
-        );
+        let json = next_sub_json(&mut stream, 5, "runtime progress run subscription").await;
+        assert_eq!(json["runStatusChanged"]["id"], serde_json::json!(run_id.to_string()));
     }
 
     #[tokio::test]
     async fn proposal_081_runtime_subscription_payload_carries_cursor_generation_and_gap() {
-        use async_graphql::futures_util::StreamExt;
-
         let pool = p043_test_pool().await;
         let bus = event_bus::new_bus(16);
-        let run_id = RunId::new();
-        let idea_id = IdeaId::new();
-        ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-        runs::insert(&pool, &make_run(run_id, idea_id)).await.unwrap();
+        let (_, run_id) = seed_run(&pool, make_run).await;
         let schema = test_schema_with(&pool, bus.clone(), auth::PrincipalTable::test_fixture());
-
-        let mut live_stream = schema.execute_stream(
-            Request::new(format!(
-                r#"
-                subscription {{
-                  runtimeStatusChanged(runId: "{run_id}") {{
-                    eventKind
-                    sequenceCursor
-                    projectionGeneration
-                    gapDetected
-                    requiresFullRefetch
-                  }}
-                }}
-                "#
-            ))
-            .data(test_principal()),
-        );
+        let fields = "eventKind sequenceCursor projectionGeneration gapDetected requiresFullRefetch";
+        let mut live_stream = schema.execute_stream(Request::new(format!(r#"subscription {{ runtimeStatusChanged(runId: "{run_id}") {{ {fields} }} }}"#)).data(test_principal()));
         tokio::spawn(async move {
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-            let _ = bus.send(DomainEvent::RuntimeStatusChanged {
-                run_id,
-                stage_id: "state_9".into(),
-                agent_id: "code_writer".into(),
-                provider: "codex".into(),
-                event_kind: "session_started".into(),
-            });
+            let _ = bus.send(DomainEvent::RuntimeStatusChanged { run_id, stage_id: "state_9".into(), agent_id: "code_writer".into(), provider: "codex".into(), event_kind: "session_started".into() });
         });
-
-        let live_frame =
-            tokio::time::timeout(std::time::Duration::from_secs(5), live_stream.next())
-                .await
-                .expect("runtime status subscription frame timed out")
-                .expect("runtime status subscription ended");
-        assert!(live_frame.errors.is_empty(), "{live_frame:?}");
-        let live_json = live_frame.data.into_json().unwrap();
-        let live = &live_json["runtimeStatusChanged"];
+        let live = &next_sub_json(&mut live_stream, 5, "runtime status subscription").await["runtimeStatusChanged"];
         assert_eq!(live["eventKind"], "session_started");
-        assert!(
-            live["sequenceCursor"]
-                .as_str()
-                .unwrap_or_default()
-                .starts_with("seq-"),
-            "live subscription payload must carry sequenceCursor"
-        );
+        assert!(live["sequenceCursor"].as_str().unwrap_or_default().starts_with("seq-"), "live subscription payload must carry sequenceCursor");
         assert!(live["projectionGeneration"].as_i64().unwrap_or(0) > 0);
         assert_eq!(live["gapDetected"], false);
         assert_eq!(live["requiresFullRefetch"], false);
 
-        let mut gap_stream = schema.execute_stream(
-            Request::new(
-                r#"
-                subscription {
-                  runtimeStatusChanged(replayCursor: "seq-999999999") {
-                    eventKind
-                    sequenceCursor
-                    projectionGeneration
-                    gapDetected
-                    requiresFullRefetch
-                  }
-                }
-                "#,
-            )
-            .data(test_principal()),
-        );
-        let gap_frame = tokio::time::timeout(std::time::Duration::from_secs(1), gap_stream.next())
-            .await
-            .expect("gap frame timed out")
-            .expect("gap stream ended");
-        assert!(gap_frame.errors.is_empty(), "{gap_frame:?}");
-        let gap_json = gap_frame.data.into_json().unwrap();
-        let gap = &gap_json["runtimeStatusChanged"];
+        let mut gap_stream = schema.execute_stream(Request::new(format!(r#"subscription {{ runtimeStatusChanged(replayCursor: "seq-999999999") {{ {fields} }} }}"#)).data(test_principal()));
+        let gap = &next_sub_json(&mut gap_stream, 1, "gap frame").await["runtimeStatusChanged"];
         assert_eq!(gap["eventKind"], "subscription_gap_detected");
         assert_eq!(gap["gapDetected"], true);
         assert_eq!(gap["requiresFullRefetch"], true);
@@ -10325,173 +7557,55 @@ mod tests {
 
     #[tokio::test]
     async fn proposal_043_stage_subscription_uses_projection_decision_flags() {
-        use async_graphql::futures_util::StreamExt;
-
         let pool = p043_test_pool().await;
         let bus = event_bus::new_bus(16);
         let (_, run_id) = seed_run(&pool, make_run).await;
         let (stage_execution_id, agent_execution_id) = seed_validation_attempt(&pool, run_id).await;
-        approvals::insert(&pool, &crate::test_records::test_approval(run_id))
-            .await
-            .unwrap();
+        approvals::insert(&pool, &crate::test_records::test_approval(run_id)).await.unwrap();
         let payload_path = std::env::temp_dir().join(format!("p043-sub-artifact-{run_id}.json"));
         std::fs::write(&payload_path, br#"{"ok":true}"#).unwrap();
         let artifact = Artifact {
-            stage_id: "stage_1".into(),
-            agent_id: "validation_agent".into(),
-            name: "validation_failure_validation_agent".into(),
-            contract_id: "validation_failure_record".into(),
-            file_path: payload_path.to_string_lossy().to_string(),
-            provider: "system".into(),
-            report_kind: Some("validation_failure".into()),
-            ..crate::test_records::test_artifact(run_id)
+            stage_id: "stage_1".into(), agent_id: "validation_agent".into(),
+            name: "validation_failure_validation_agent".into(), contract_id: "validation_failure_record".into(),
+            file_path: payload_path.to_string_lossy().to_string(), provider: "system".into(),
+            report_kind: Some("validation_failure".into()), ..crate::test_records::test_artifact(run_id)
         };
         artifacts::insert(&pool, &artifact).await.unwrap();
-        let record = validation_failure_record(
-            VALIDATION_FAILURE_ID,
-            artifact.id,
-            run_id,
-            stage_execution_id,
-            agent_execution_id,
-        );
-        db::repos::validation::insert(&pool, &record).await.unwrap();
-        projections::rebuild_all_for_run(&pool, run_id)
-            .await
-            .unwrap();
-
+        db::repos::validation::insert(&pool, &validation_failure_record(VALIDATION_FAILURE_ID, artifact.id, run_id, stage_execution_id, agent_execution_id)).await.unwrap();
+        projections::rebuild_all_for_run(&pool, run_id).await.unwrap();
         let schema = test_schema_with(&pool, bus.clone(), auth::PrincipalTable::test_fixture());
-        let mut stream = schema.execute_stream(
-            Request::new(format!(
-                r#"
-                subscription P043StageSubscription {{
-                  stageStatusChanged(runId: "{run_id}") {{
-                    id
-                    projectionPresent
-                    projectionUpdatedAt
-                    projectionLag
-                    hasArtifacts
-                    hasPendingApproval
-                    hasValidationFailure
-                  }}
-                }}
-                "#
-            ))
-            .data(test_principal()),
-        );
+        let mut stream = schema.execute_stream(Request::new(format!(r#"subscription {{ stageStatusChanged(runId: "{run_id}") {{ id projectionPresent projectionUpdatedAt projectionLag hasArtifacts hasPendingApproval hasValidationFailure }} }}"#)).data(test_principal()));
         tokio::spawn(async move {
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-            let _ = bus.send(DomainEvent::StageStatusChanged {
-                run_id,
-                stage_execution_id,
-                status: domain::stage::StageStatus::Failed,
-            });
+            let _ = bus.send(DomainEvent::StageStatusChanged { run_id, stage_execution_id, status: domain::stage::StageStatus::Failed });
         });
-
-        let frame = tokio::time::timeout(std::time::Duration::from_secs(5), stream.next())
-            .await
-            .expect("P043 stage subscription frame timed out")
-            .expect("P043 stage subscription ended");
-        assert!(
-            frame.errors.is_empty(),
-            "P043 stage subscription must succeed: {frame:?}"
-        );
-        let json = frame.data.into_json().unwrap();
-        assert_eq!(
-            json["stageStatusChanged"]["projectionPresent"],
-            serde_json::json!(true)
-        );
-        assert!(json["stageStatusChanged"]["projectionUpdatedAt"].is_string());
-        assert_eq!(
-            json["stageStatusChanged"]["projectionLag"],
-            serde_json::json!(false)
-        );
-        assert_eq!(
-            json["stageStatusChanged"]["hasArtifacts"],
-            serde_json::json!(true)
-        );
-        assert_eq!(
-            json["stageStatusChanged"]["hasPendingApproval"],
-            serde_json::json!(true)
-        );
-        assert_eq!(
-            json["stageStatusChanged"]["hasValidationFailure"],
-            serde_json::json!(true)
-        );
+        let s = &next_sub_json(&mut stream, 5, "P043 stage subscription").await["stageStatusChanged"];
+        assert_eq!(s["projectionPresent"], serde_json::json!(true));
+        assert!(s["projectionUpdatedAt"].is_string());
+        assert_eq!(s["projectionLag"], serde_json::json!(false));
+        assert_eq!(s["hasArtifacts"], serde_json::json!(true));
+        assert_eq!(s["hasPendingApproval"], serde_json::json!(true));
+        assert_eq!(s["hasValidationFailure"], serde_json::json!(true));
     }
 
     #[tokio::test]
     async fn proposal_043_approval_resolved_subscription_is_available() {
-        use async_graphql::futures_util::StreamExt;
-
         let pool = p043_test_pool().await;
         let bus = event_bus::new_bus(16);
-        let idea_id = IdeaId::new();
-        let run_id = RunId::new();
+        let (_, run_id) = seed_run(&pool, make_run).await;
         let approval_id = domain::ids::ApprovalId::new();
-        ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-        runs::insert(&pool, &make_run(run_id, idea_id))
-            .await
-            .unwrap();
-        approvals::insert(
-            &pool,
-            &domain::approval::Approval {
-                id: approval_id,
-                ..crate::test_records::test_approval(run_id)
-            },
-        )
-        .await
-        .unwrap();
-
+        approvals::insert(&pool, &domain::approval::Approval { id: approval_id, ..crate::test_records::test_approval(run_id) }).await.unwrap();
         let schema = test_schema_with(&pool, bus.clone(), auth::PrincipalTable::test_fixture());
-        let mut stream = schema.execute_stream(
-            Request::new(
-                r#"
-                subscription P043ApprovalResolved {
-                  approvalResolved {
-                    id
-                    decision
-                    decidedAt
-                  }
-                }
-                "#,
-            )
-            .data(test_principal()),
-        );
+        let mut stream = schema.execute_stream(Request::new(r#"subscription { approvalResolved { id decision decidedAt } }"#).data(test_principal()));
         let pool_for_event = pool.clone();
         tokio::spawn(async move {
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-            approvals::resolve(
-                &pool_for_event,
-                approval_id,
-                domain::approval::ApprovalDecision::Granted,
-                Utc::now(),
-                Some("approved".into()),
-            )
-            .await
-            .unwrap();
-            let _ = bus.send(DomainEvent::ApprovalResolved {
-                approval_id,
-                decision: domain::approval::ApprovalDecision::Granted,
-            });
+            approvals::resolve(&pool_for_event, approval_id, domain::approval::ApprovalDecision::Granted, Utc::now(), Some("approved".into())).await.unwrap();
+            let _ = bus.send(DomainEvent::ApprovalResolved { approval_id, decision: domain::approval::ApprovalDecision::Granted });
         });
-
-        let frame = tokio::time::timeout(std::time::Duration::from_secs(5), stream.next())
-            .await
-            .expect("P043 approvalResolved subscription frame timed out")
-            .expect("P043 approvalResolved subscription ended");
-        assert!(
-            frame.errors.is_empty(),
-            "P043 approvalResolved subscription must succeed: {frame:?}"
-        );
-        let json = frame.data.into_json().unwrap();
-        assert_eq!(
-            json["approvalResolved"]["decision"],
-            serde_json::json!("granted")
-        );
-        assert!(
-            json["approvalResolved"]["decidedAt"].is_string(),
-            "resolved approval subscription must expose decidedAt: {json:?}"
-        );
+        let json = next_sub_json(&mut stream, 5, "P043 approvalResolved subscription").await;
+        assert_eq!(json["approvalResolved"]["decision"], serde_json::json!("granted"));
+        assert!(json["approvalResolved"]["decidedAt"].is_string(), "resolved approval subscription must expose decidedAt: {json:?}");
     }
 
     #[tokio::test]
@@ -10499,55 +7613,13 @@ mod tests {
         let pool = p043_test_pool().await;
         let (_, run_id) = seed_run(&pool, make_run).await;
         let (stage_execution_id, _) = seed_validation_attempt(&pool, run_id).await;
-
-        let schema = test_schema(&pool);
-        let response = operator_request(
-            &schema,
-            format!(
-                r#"
-                    query P043MissingProjectionLag {{
-                      run(id: "{run_id}") {{
-                        projectionPresent
-                        projectionUpdatedAt
-                        projectionLag
-                        pendingApprovals
-                      }}
-                      stage(id: "{stage_execution_id}") {{
-                        projectionPresent
-                        projectionUpdatedAt
-                        projectionLag
-                        hasPendingApproval
-                      }}
-                    }}
-                    "#
-            ),
-        )
-        .await;
-
-        assert!(
-            response.errors.is_empty(),
-            "P043 missing projection query must succeed: {response:?}"
-        );
-        let json = response.data.into_json().unwrap();
-        assert_eq!(json["run"]["projectionPresent"], serde_json::json!(false));
-        assert_eq!(json["run"]["projectionUpdatedAt"], serde_json::Value::Null);
-        assert_eq!(json["run"]["projectionLag"], serde_json::json!(true));
-        assert_eq!(json["stage"]["projectionPresent"], serde_json::json!(false));
-        assert_eq!(
-            json["stage"]["projectionUpdatedAt"],
-            serde_json::Value::Null
-        );
-        assert_eq!(json["stage"]["projectionLag"], serde_json::json!(true));
-        assert_ne!(
-            json["run"]["projectionLag"],
-            serde_json::json!(false),
-            "missing projection must not be indistinguishable from normal zero-count truth"
-        );
-        assert_ne!(
-            json["stage"]["projectionLag"],
-            serde_json::json!(false),
-            "missing stage projection must not be indistinguishable from normal false flags"
-        );
+        let json = operator_json(&test_schema(&pool), format!(r#"query {{ run(id: "{run_id}") {{ projectionPresent projectionUpdatedAt projectionLag pendingApprovals }} stage(id: "{stage_execution_id}") {{ projectionPresent projectionUpdatedAt projectionLag hasPendingApproval }} }}"#)).await;
+        for row in [&json["run"], &json["stage"]] {
+            assert_eq!(row["projectionPresent"], serde_json::json!(false));
+            assert_eq!(row["projectionUpdatedAt"], serde_json::Value::Null);
+            assert_eq!(row["projectionLag"], serde_json::json!(true));
+            assert_ne!(row["projectionLag"], serde_json::json!(false));
+        }
     }
 
     #[tokio::test]
@@ -10996,317 +8068,91 @@ mod tests {
     #[tokio::test]
     async fn run_query_exposes_cancellation_settlement_log() {
         let pool = test_pool().await;
-        let idea_id = IdeaId::new();
-        let run_id = RunId::new();
+        let (idea_id, run_id) = (IdeaId::new(), RunId::new());
         ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-        runs::insert(
-            &pool,
-            &domain::run::Run {
-                cancellation_settlement_log: Some(
-                    serde_json::json!([
-                        {
-                            "agent_execution_id": "ae-1",
-                            "agent_id": "writer",
-                            "prior_status": "running",
-                            "terminal_status": "cancelled",
-                            "session_close_attempted": true,
-                            "session_close_succeeded": true,
-                            "settled_at": "2026-04-15T10:00:00Z"
-                        }
-                    ])
-                    .to_string(),
-                ),
-                ..make_run(run_id, idea_id)
-            },
-        )
-        .await
-        .unwrap();
-
-        let schema = test_schema(&pool);
-        let response = operator_request(
-            &schema,
-            format!(
-                r#"
-                query RunById {{
-                  run(id: "{run_id}") {{
-                    id
-                    cancellationSettlementLog
-                  }}
-                }}
-                "#
-            ),
-        )
-        .await;
-
-        assert!(
-            response.errors.is_empty(),
-            "query must succeed: {response:?}"
-        );
-        let json = response.data.into_json().unwrap();
-        let parsed: serde_json::Value =
-            serde_json::from_str(json["run"]["cancellationSettlementLog"].as_str().unwrap())
-                .unwrap();
-        assert_eq!(
-            parsed,
-            serde_json::json!([
-                {
-                    "agent_execution_id": "ae-1",
-                    "agent_id": "writer",
-                    "prior_status": "running",
-                    "terminal_status": "cancelled",
-                    "session_close_attempted": true,
-                    "session_close_succeeded": true,
-                    "settled_at": "2026-04-15T10:00:00Z"
-                }
-            ])
-        );
+        let entry = serde_json::json!([{
+            "agent_execution_id": "ae-1", "agent_id": "writer", "prior_status": "running",
+            "terminal_status": "cancelled", "session_close_attempted": true,
+            "session_close_succeeded": true, "settled_at": "2026-04-15T10:00:00Z"
+        }]);
+        runs::insert(&pool, &domain::run::Run { cancellation_settlement_log: Some(entry.to_string()), ..make_run(run_id, idea_id) }).await.unwrap();
+        let json = operator_json(&test_schema(&pool), format!(r#"query {{ run(id: "{run_id}") {{ id cancellationSettlementLog }} }}"#)).await;
+        let parsed: serde_json::Value = serde_json::from_str(json["run"]["cancellationSettlementLog"].as_str().unwrap()).unwrap();
+        assert_eq!(parsed, entry);
     }
 
     #[tokio::test]
     async fn run_query_exposes_p091_retry_authority_history_and_repair_readback() {
         let pool = test_pool().await;
-        let idea_id = IdeaId::new();
-        let run_id = RunId::new();
-        let stage_execution_id = domain::ids::StageExecutionId::new();
-        let now = Utc::now();
-        ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-        runs::insert(&pool, &make_run(run_id, idea_id))
-            .await
-            .unwrap();
-        db::repos::stages::insert(
-            &pool,
-            &domain::stage::StageExecution {
-                id: stage_execution_id,
-                stage_id: "implement".to_string(),
-                label: "Implement".to_string(),
-                iteration: 0,
-                attempt_number: 2,
-                started_at: now,
-                owner_agent: Some("code_writer".to_string()),
-                provider: Some("junie".to_string()),
-                ..crate::test_records::test_stage(run_id)
-            },
-        )
-        .await
-        .unwrap();
-        db::repos::retry_stage_execution_authorities::create_active(
-            &pool,
-            &domain::retry_authority::RetryStageExecutionAuthority {
-                id: "p091-auth-test".to_string(),
-                run_id,
-                stage_id: "implement".to_string(),
-                target_stage_execution_id: stage_execution_id,
-                entry_kind: domain::retry_authority::RetryAuthorityEntryKind::FullStageRetry,
-                source_command_journal_id: Some("journal-1".to_string()),
-                source_retry_work_item_id: Some("advance-1".to_string()),
-                source_invoke_work_item_id: None,
-                source_agent_execution_id: None,
-                authority_state: domain::retry_authority::RetryAuthorityState::Active,
-                created_at: now,
-                updated_at: now,
-                terminal_reason: None,
-            },
-        )
-        .await
-        .unwrap();
-        db::repos::retry_payload_recovery_events::upsert(
-            &pool,
-            &domain::retry_authority::RetryPayloadRecoveryEvent {
-                idempotency_key: "p092:graphql".to_string(),
-                run_id,
-                invoke_work_item_id: "invoke-p092".to_string(),
-                retry_authority_id: Some("p091-auth-test".to_string()),
-                target_stage_execution_id: Some(stage_execution_id),
-                completed_agent_execution_id: Some("agent-p092".to_string()),
-                reason_code: "valid_retry_invoke_completion_recovered".to_string(),
-                mode: "diagnostic".to_string(),
-                repaired: false,
-                current_json: serde_json::json!({
-                    "run_id": run_id.to_string(),
-                    "target_stage_execution_id": stage_execution_id.to_string(),
-                    "retry_authority_id": "p091-auth-test",
-                    "completed_agent_execution_id": "agent-p092",
-                    "invoke_work_item_id": "invoke-p092"
-                }),
-                provenance_json: Some(serde_json::json!({
-                    "source_agent_execution_id": "old-agent"
-                })),
-                repaired_fields_json: Some(serde_json::json!(["target_stage_execution_id"])),
-                diagnostic_json: Some(serde_json::json!({"would_repair": true})),
-                created_at: now,
-                updated_at: now,
-            },
-        )
-        .await
-        .unwrap();
-        db::repos::retry_payload_recovery_events::upsert(
-            &pool,
-            &domain::retry_authority::RetryPayloadRecoveryEvent {
-                idempotency_key: "p092:graphql-missing-authority".to_string(),
-                run_id,
-                invoke_work_item_id: "invoke-p092-missing-authority".to_string(),
-                retry_authority_id: None,
-                target_stage_execution_id: Some(stage_execution_id),
-                completed_agent_execution_id: None,
-                reason_code: "retry_authority_missing_for_targeted_invoke".to_string(),
-                mode: "enforce".to_string(),
-                repaired: false,
-                current_json: serde_json::json!({
-                    "run_id": run_id.to_string(),
-                    "target_stage_execution_id": stage_execution_id.to_string(),
-                    "retry_authority_id": null,
-                    "invoke_work_item_id": "invoke-p092-missing-authority"
-                }),
-                provenance_json: Some(serde_json::json!({
-                    "payload_retry_authority_id": "stale-auth"
-                })),
-                repaired_fields_json: Some(serde_json::json!([])),
-                diagnostic_json: Some(serde_json::json!({"fail_closed": true})),
-                created_at: now,
-                updated_at: now,
-            },
-        )
-        .await
-        .unwrap();
+        let (_, run_id) = seed_run(&pool, make_run).await;
+        let (stage_execution_id, now) = (domain::ids::StageExecutionId::new(), Utc::now());
+        db::repos::stages::insert(&pool, &domain::stage::StageExecution {
+            id: stage_execution_id, stage_id: "implement".into(), label: "Implement".into(),
+            iteration: 0, attempt_number: 2, started_at: now, owner_agent: Some("code_writer".into()),
+            provider: Some("junie".into()), ..crate::test_records::test_stage(run_id)
+        }).await.unwrap();
+        db::repos::retry_stage_execution_authorities::create_active(&pool, &domain::retry_authority::RetryStageExecutionAuthority {
+            id: "p091-auth-test".into(), run_id, stage_id: "implement".into(),
+            target_stage_execution_id: stage_execution_id,
+            entry_kind: domain::retry_authority::RetryAuthorityEntryKind::FullStageRetry,
+            source_command_journal_id: Some("journal-1".into()), source_retry_work_item_id: Some("advance-1".into()),
+            source_invoke_work_item_id: None, source_agent_execution_id: None,
+            authority_state: domain::retry_authority::RetryAuthorityState::Active,
+            created_at: now, updated_at: now, terminal_reason: None,
+        }).await.unwrap();
+        for (key, invoke_id, auth_id, agent_id, reason, mode, cur_extra, prov, fields, diag) in [
+            ("p092:graphql", "invoke-p092", Some("p091-auth-test"), Some("agent-p092"),
+             "valid_retry_invoke_completion_recovered", "diagnostic",
+             serde_json::json!({"run_id": run_id.to_string(), "target_stage_execution_id": stage_execution_id.to_string(), "retry_authority_id": "p091-auth-test", "completed_agent_execution_id": "agent-p092", "invoke_work_item_id": "invoke-p092"}),
+             serde_json::json!({"source_agent_execution_id": "old-agent"}),
+             serde_json::json!(["target_stage_execution_id"]), serde_json::json!({"would_repair": true})),
+            ("p092:graphql-missing-authority", "invoke-p092-missing-authority", None, None,
+             "retry_authority_missing_for_targeted_invoke", "enforce",
+             serde_json::json!({"run_id": run_id.to_string(), "target_stage_execution_id": stage_execution_id.to_string(), "retry_authority_id": null, "invoke_work_item_id": "invoke-p092-missing-authority"}),
+             serde_json::json!({"payload_retry_authority_id": "stale-auth"}),
+             serde_json::json!([]), serde_json::json!({"fail_closed": true})),
+        ] {
+            db::repos::retry_payload_recovery_events::upsert(&pool, &domain::retry_authority::RetryPayloadRecoveryEvent {
+                idempotency_key: key.into(), run_id, invoke_work_item_id: invoke_id.into(),
+                retry_authority_id: auth_id.map(str::to_string), target_stage_execution_id: Some(stage_execution_id),
+                completed_agent_execution_id: agent_id.map(str::to_string), reason_code: reason.into(),
+                mode: mode.into(), repaired: false, current_json: cur_extra,
+                provenance_json: Some(prov), repaired_fields_json: Some(fields), diagnostic_json: Some(diag),
+                created_at: now, updated_at: now,
+            }).await.unwrap();
+        }
         pg_test_support::execute!(
             &pool,
-            r#"INSERT INTO p091_orphan_repair_passes
-               (id, mode, disabled, run_id, candidates_total, excluded_total,
-                would_repair_total, repaired_total, disabled_total,
-                bounded_samples_json, created_at)
-               VALUES ('pass-1', 'diagnostic', 0, $1, 2, 1, 1, 0, 0, $2, $3)"#,
+            "INSERT INTO p091_orphan_repair_passes (id, mode, disabled, run_id, candidates_total, excluded_total, would_repair_total, repaired_total, disabled_total, bounded_samples_json, created_at) VALUES ('pass-1', 'diagnostic', 0, $1, 2, 1, 1, 0, 0, $2, $3)",
             run_id.to_string(),
-            serde_json::json!([
-                {"stage_execution_id": stage_execution_id.to_string(), "reason": "pending_approval"}
-            ])
-            .to_string(),
+            serde_json::json!([{"stage_execution_id": stage_execution_id.to_string(), "reason": "pending_approval"}]).to_string(),
             now.to_rfc3339(),
         );
-
-        let schema = test_schema(&pool);
-        let response = operator_request(
-            &schema,
-            format!(
-                r#"
-                query RunById {{
-                  run(id: "{run_id}") {{
-                    retryAuthorityJson
-                    retryAuthorityHistoryJson
-                    p091OrphanRepairReadbackJson
-                  }}
-                }}
-                "#
-            ),
-        )
-        .await;
-
-        assert!(
-            response.errors.is_empty(),
-            "query must succeed: {response:?}"
-        );
-        let json = response.data.into_json().unwrap();
-        assert_eq!(
-            json["run"]["retryAuthorityJson"]["id"],
-            serde_json::json!("p091-auth-test")
-        );
-        assert_eq!(
-            json["run"]["retryAuthorityHistoryJson"][0]["target_stage_execution_id"],
-            serde_json::json!(stage_execution_id.to_string())
-        );
-        assert_eq!(
-            json["run"]["retryAuthorityJson"]["retry_payload_recovery"]["reason_code"],
-            serde_json::json!("valid_retry_invoke_completion_recovered")
-        );
-        assert_eq!(
-            json["run"]["retryAuthorityHistoryJson"][0]["retry_payload_recovery"]["current"]
-                ["invoke_work_item_id"],
-            serde_json::json!("invoke-p092")
-        );
-        let history = json["run"]["retryAuthorityHistoryJson"].as_array().unwrap();
-        let missing_authority = history
-            .iter()
-            .find(|entry| entry["authority_state"] == serde_json::json!("missing_authority"))
-            .expect("missing-authority P092 history row");
-        assert_eq!(
-            missing_authority["retry_payload_recovery"]["reason_code"],
-            serde_json::json!("retry_authority_missing_for_targeted_invoke")
-        );
-        assert_eq!(
-            missing_authority["retry_payload_recovery"]["current"]["retry_authority_id"],
-            serde_json::Value::Null
-        );
-        assert_eq!(
-            json["run"]["p091OrphanRepairReadbackJson"]["latest_pass"]["excluded_total"],
-            serde_json::json!(1)
-        );
+        let json = operator_json(&test_schema(&pool), format!(r#"query {{ run(id: "{run_id}") {{ retryAuthorityJson retryAuthorityHistoryJson p091OrphanRepairReadbackJson }} }}"#)).await;
+        assert_eq!(json["run"]["retryAuthorityJson"]["id"], serde_json::json!("p091-auth-test"));
+        assert_eq!(json["run"]["retryAuthorityHistoryJson"][0]["target_stage_execution_id"], serde_json::json!(stage_execution_id.to_string()));
+        assert_eq!(json["run"]["retryAuthorityJson"]["retry_payload_recovery"]["reason_code"], serde_json::json!("valid_retry_invoke_completion_recovered"));
+        assert_eq!(json["run"]["retryAuthorityHistoryJson"][0]["retry_payload_recovery"]["current"]["invoke_work_item_id"], serde_json::json!("invoke-p092"));
+        let missing = json["run"]["retryAuthorityHistoryJson"].as_array().unwrap().iter()
+            .find(|e| e["authority_state"] == serde_json::json!("missing_authority")).expect("missing-authority P092 history row");
+        assert_eq!(missing["retry_payload_recovery"]["reason_code"], serde_json::json!("retry_authority_missing_for_targeted_invoke"));
+        assert_eq!(missing["retry_payload_recovery"]["current"]["retry_authority_id"], serde_json::Value::Null);
+        assert_eq!(json["run"]["p091OrphanRepairReadbackJson"]["latest_pass"]["excluded_total"], serde_json::json!(1));
     }
 
     #[tokio::test]
     async fn runs_query_exposes_cancellation_settlement_summary_only() {
         let pool = test_pool().await;
-        let idea_id = IdeaId::new();
-        let run_id = RunId::new();
+        let (idea_id, run_id) = (IdeaId::new(), RunId::new());
         ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-        runs::insert(
-            &pool,
-            &domain::run::Run {
-                status: domain::run::RunStatus::Cancelling,
-                cancellation_settlement_log: Some(
-                    serde_json::json!([
-                        {
-                            "agent_execution_id": "ae-1",
-                            "agent_id": "writer",
-                            "prior_status": "running",
-                            "terminal_status": "cancelled",
-                            "session_close_attempted": true,
-                            "session_close_succeeded": true,
-                            "settled_at": "2026-04-15T10:00:00Z"
-                        },
-                        {
-                            "agent_execution_id": "ae-2",
-                            "agent_id": "reviewer",
-                            "prior_status": "running",
-                            "terminal_status": "cancelled",
-                            "session_close_attempted": true,
-                            "session_close_succeeded": false,
-                            "settled_at": "2026-04-15T10:00:02Z"
-                        }
-                    ])
-                    .to_string(),
-                ),
-                ..make_run(run_id, idea_id)
-            },
-        )
-        .await
-        .unwrap();
-        projections::rebuild_all_for_run(&pool, run_id)
-            .await
-            .unwrap();
-
-        let schema = test_schema(&pool);
-        let response = operator_request(
-            &schema,
-            r#"
-                query Runs {
-                  runs {
-                    id
-                    cancellationSettlementSummary
-                    cancellationSettlementLog
-                  }
-                }
-                "#,
-        )
-        .await;
-
-        assert!(
-            response.errors.is_empty(),
-            "query must succeed: {response:?}"
-        );
-        let json = response.data.into_json().unwrap();
-        assert_eq!(
-            json["runs"][0]["cancellationSettlementSummary"],
-            serde_json::json!("2/2 agents settled, 1 sessions closed")
-        );
+        let log = serde_json::json!([
+            {"agent_execution_id": "ae-1", "agent_id": "writer", "prior_status": "running", "terminal_status": "cancelled", "session_close_attempted": true, "session_close_succeeded": true, "settled_at": "2026-04-15T10:00:00Z"},
+            {"agent_execution_id": "ae-2", "agent_id": "reviewer", "prior_status": "running", "terminal_status": "cancelled", "session_close_attempted": true, "session_close_succeeded": false, "settled_at": "2026-04-15T10:00:02Z"}
+        ]);
+        runs::insert(&pool, &domain::run::Run { status: domain::run::RunStatus::Cancelling, cancellation_settlement_log: Some(log.to_string()), ..make_run(run_id, idea_id) }).await.unwrap();
+        projections::rebuild_all_for_run(&pool, run_id).await.unwrap();
+        let json = operator_json(&test_schema(&pool), "query { runs { id cancellationSettlementSummary cancellationSettlementLog } }").await;
+        assert_eq!(json["runs"][0]["cancellationSettlementSummary"], serde_json::json!("2/2 agents settled, 1 sessions closed"));
         assert!(json["runs"][0]["cancellationSettlementLog"].is_null());
     }
 
@@ -11314,92 +8160,24 @@ mod tests {
     async fn artifacts_query_decodes_validation_failure_record() {
         let pool = test_pool().await;
         let (_, run_id) = seed_run(&pool, make_run).await;
-
-        let payload_path = std::env::temp_dir().join(format!("validation-failure-{}.json", run_id));
-        std::fs::write(
-            &payload_path,
-            serde_json::to_vec(&validation_failure_payload(VALIDATION_FAILURE_ID, run_id)).unwrap(),
-        )
-        .unwrap();
+        let payload_path = std::env::temp_dir().join(format!("validation-failure-{run_id}.json"));
+        std::fs::write(&payload_path, serde_json::to_vec(&validation_failure_payload(VALIDATION_FAILURE_ID, run_id)).unwrap()).unwrap();
         let (stage_execution_id, agent_execution_id) = seed_validation_attempt(&pool, run_id).await;
-
         let artifact = Artifact {
-            stage_id: "stage_1".into(),
-            agent_id: "validation_agent".into(),
-            name: "validation_failure_validation_agent".into(),
-            contract_id: "validation_failure_record".into(),
-            file_path: payload_path.to_string_lossy().to_string(),
-            provider: "system".into(),
-            report_kind: Some("validation_failure".into()),
-            ..crate::test_records::test_artifact(run_id)
+            stage_id: "stage_1".into(), agent_id: "validation_agent".into(),
+            name: "validation_failure_validation_agent".into(), contract_id: "validation_failure_record".into(),
+            file_path: payload_path.to_string_lossy().to_string(), provider: "system".into(),
+            report_kind: Some("validation_failure".into()), ..crate::test_records::test_artifact(run_id)
         };
         artifacts::insert(&pool, &artifact).await.unwrap();
-        let record = validation_failure_record(
-            VALIDATION_FAILURE_ID,
-            artifact.id,
-            run_id,
-            stage_execution_id,
-            agent_execution_id,
-        );
-        db::repos::validation::insert(&pool, &record).await.unwrap();
-
-        projections::rebuild_all_for_run(&pool, run_id)
-            .await
-            .unwrap();
-
-        let schema = test_schema(&pool);
-        let response = operator_request(
-            &schema,
-            format!(
-                r#"
-                query Artifacts {{
-                  artifacts(runId: "{run_id}") {{
-                    name
-                    reportKind
-                    validationFailureRecord {{
-                      failureSummary
-                      failureClass
-                      sessionReuseDisposition
-                      sessionResetReason
-                      outputResults {{
-                        outputName
-                        missingFields
-                      }}
-                    }}
-                  }}
-                }}
-                "#
-            ),
-        )
-        .await;
-
-        assert!(
-            response.errors.is_empty(),
-            "query must succeed: {response:?}"
-        );
-        let json = response.data.into_json().unwrap();
-        let artifacts = json["artifacts"].as_array().unwrap();
-        let validation_failure = artifacts
-            .iter()
-            .find(|artifact| artifact["reportKind"] == serde_json::json!("validation_failure"))
-            .expect("validation failure artifact");
-
-        assert_eq!(
-            validation_failure["validationFailureRecord"]["failureSummary"],
-            serde_json::json!("report: Missing required fields: summary")
-        );
-        assert_eq!(
-            validation_failure["validationFailureRecord"]["outputResults"][0]["missingFields"],
-            serde_json::json!(["summary"])
-        );
-        assert_eq!(
-            validation_failure["validationFailureRecord"]["sessionReuseDisposition"],
-            serde_json::json!("reused")
-        );
-        assert_eq!(
-            validation_failure["validationFailureRecord"]["sessionResetReason"],
-            serde_json::json!("operator_reset")
-        );
+        db::repos::validation::insert(&pool, &validation_failure_record(VALIDATION_FAILURE_ID, artifact.id, run_id, stage_execution_id, agent_execution_id)).await.unwrap();
+        projections::rebuild_all_for_run(&pool, run_id).await.unwrap();
+        let json = operator_json(&test_schema(&pool), format!(r#"query {{ artifacts(runId: "{run_id}") {{ name reportKind validationFailureRecord {{ failureSummary failureClass sessionReuseDisposition sessionResetReason outputResults {{ outputName missingFields }} }} }} }}"#)).await;
+        let vf = &json["artifacts"].as_array().unwrap().iter().find(|a| a["reportKind"] == serde_json::json!("validation_failure")).expect("validation failure artifact")["validationFailureRecord"];
+        assert_eq!(vf["failureSummary"], serde_json::json!("report: Missing required fields: summary"));
+        assert_eq!(vf["outputResults"][0]["missingFields"], serde_json::json!(["summary"]));
+        assert_eq!(vf["sessionReuseDisposition"], serde_json::json!("reused"));
+        assert_eq!(vf["sessionResetReason"], serde_json::json!("operator_reset"));
     }
 
     #[tokio::test]
@@ -11407,22 +8185,11 @@ mod tests {
         let pool = test_pool().await;
         let now = Utc::now();
         let analysis = StewardAnalysis {
-            id: "analysis-1".into(),
-            created_at: now,
-            window_start: now,
-            window_end: now,
-            run_count: 5,
-            cohort_keys_json: serde_json::json!({
-                "workflow_family": "mvp_live",
-                "risk_class": "high"
-            })
-            .to_string(),
-            cohort_quality: CohortQuality::Weak,
-            status: StewardAnalysisStatus::Inconclusive,
-            degradation_count: 1,
-            improvement_count: 0,
-            workflow_snapshot_artifact_hash: "workflow-hash".into(),
-            agent_catalog_snapshot_hash: "catalog-hash".into(),
+            id: "analysis-1".into(), created_at: now, window_start: now, window_end: now, run_count: 5,
+            cohort_keys_json: serde_json::json!({"workflow_family": "mvp_live", "risk_class": "high"}).to_string(),
+            cohort_quality: CohortQuality::Weak, status: StewardAnalysisStatus::Inconclusive,
+            degradation_count: 1, improvement_count: 0,
+            workflow_snapshot_artifact_hash: "workflow-hash".into(), agent_catalog_snapshot_hash: "catalog-hash".into(),
             steward_config_snapshot_hash: "config-hash".into(),
             metrics_snapshot_artifact_id: Some("/tmp/steward/metrics-window.json".into()),
             baseline_snapshot_artifact_id: Some("/tmp/steward/baseline-window.json".into()),
@@ -11431,298 +8198,75 @@ mod tests {
             config_change_log_artifact_id: Some("/tmp/steward/config-change-log.json".into()),
             health_report_artifact_id: None,
             degradation_alert_artifact_id: Some("/tmp/steward/degradation-alert.json".into()),
-            agent_tuning_artifact_id: None,
-            workflow_tuning_artifact_id: None,
-            experiment_plan_artifact_id: None,
-            audit_report_artifact_id: None,
-            trigger_reason: "manual".into(),
-            error_summary: None,
+            agent_tuning_artifact_id: None, workflow_tuning_artifact_id: None,
+            experiment_plan_artifact_id: None, audit_report_artifact_id: None,
+            trigger_reason: "manual".into(), error_summary: None,
         };
         steward::insert_analysis(&pool, &analysis).await.unwrap();
         let (_, run_id) = seed_run(&pool, make_run).await;
-        steward::insert_run_link(
-            &pool,
-            &StewardAnalysisRunLink {
-                id: "link-1".into(),
-                analysis_id: "analysis-1".into(),
-                run_id: run_id.to_string(),
-                role: "implicated".into(),
-            },
-        )
-        .await
-        .unwrap();
-        steward::insert_recommendation(
-            &pool,
-            &StewardRecommendation {
-                id: "rec-1".into(),
-                analysis_id: "analysis-1".into(),
-                created_at: now,
-                category: "degradation".into(),
-                summary: "Lead time regressed".into(),
-                target_metric: "lead_time_median_seconds".into(),
-                confidence_level: "high".into(),
-                status: "proposed".into(),
-                source_artifact_name: Some("deterministic_signal".into()),
-                decision_comment: None,
-                decided_at: None,
-            },
-        )
-        .await
-        .unwrap();
-
-        let schema = test_schema(&pool);
-        let response = operator_request(
-            &schema,
-            r#"
-                query Steward {
-                  stewardAnalyses(limit: 10) {
-                    id
-                    status
-                    triggerReason
-                    cohortKeysJson
-                    cohortQuality
-                    runCount
-                    degradationCount
-                    artifactIds
-                    recommendations { id targetMetric status }
-                    linkedRuns { id runId role }
-                  }
-                  stewardAnalysis(id: "analysis-1") {
-                    id
-                    stewardConfigSnapshotHash
-                    recommendations { id summary }
-                    linkedRuns { id role }
-                  }
-                }
-                "#,
-        )
-        .await;
-        assert!(response.errors.is_empty(), "{:?}", response.errors);
-        assert_eq!(
-            response.data.into_json().unwrap()["stewardAnalyses"][0]["id"],
-            "analysis-1"
-        );
+        steward::insert_run_link(&pool, &StewardAnalysisRunLink { id: "link-1".into(), analysis_id: "analysis-1".into(), run_id: run_id.to_string(), role: "implicated".into() }).await.unwrap();
+        steward::insert_recommendation(&pool, &StewardRecommendation {
+            id: "rec-1".into(), analysis_id: "analysis-1".into(), created_at: now,
+            category: "degradation".into(), summary: "Lead time regressed".into(),
+            target_metric: "lead_time_median_seconds".into(), confidence_level: "high".into(),
+            status: "proposed".into(), source_artifact_name: Some("deterministic_signal".into()),
+            decision_comment: None, decided_at: None,
+        }).await.unwrap();
+        let json = operator_json(&test_schema(&pool), r#"query { stewardAnalyses(limit: 10) { id status triggerReason cohortKeysJson cohortQuality runCount degradationCount artifactIds recommendations { id targetMetric status } linkedRuns { id runId role } } stewardAnalysis(id: "analysis-1") { id stewardConfigSnapshotHash recommendations { id summary } linkedRuns { id role } } }"#).await;
+        assert_eq!(json["stewardAnalyses"][0]["id"], "analysis-1");
     }
 
     #[tokio::test]
     async fn proposal_041_graphql_readback_parity_surfaces() {
         for fixture_id in p041_selected_fixtures() {
-            // The engine crate's `proposal_041_parity.rs` integration
-            // test produces
-            // `target/parity/reports/<generation>/<fixture_id>/behavioral-diff-report.json`
-            // + the SQLite DB at the path that report's `database_ref`
-            // points to. Under `cargo test --workspace` the engine
-            // integration binary and this graphql-server lib binary
-            // run in parallel slots — there is no ordering guarantee.
-            // If the engine binary hasn't produced the report yet (or
-            // was cleaned between runs), skip instead of failing. The
-            // engine-side gate still enforces that the report IS
-            // produced; this test exercises the readback contract
-            // only when the artifacts exist. The dedicated
-            // `./scripts/test-gate.sh proposal-041` lane runs both in
-            // the right order and is the authoritative readiness
-            // signal for P041.
-            let report_path = p041_report_path(fixture_id);
-            let replay_path = p041_replay_path(fixture_id);
+            // Skip if engine-side parity replay has not produced report/replay/DB yet.
+            let (report_path, replay_path) = (p041_report_path(fixture_id), p041_replay_path(fixture_id));
             if !report_path.is_file() || !replay_path.is_file() {
-                eprintln!(
-                    "P041 readback: skipping fixture '{fixture_id}' — engine-side replay has \
-                     not produced {} yet. Run `cargo test -p engine --test proposal_041_parity` \
-                     first, or use `./scripts/test-gate.sh proposal-041`.",
-                    report_path.display()
-                );
+                eprintln!("P041 readback: skipping fixture '{fixture_id}' — missing {}.", report_path.display());
                 return;
             }
             let mut report = p041_report(fixture_id);
             let replay = p041_replay(fixture_id);
-            let run_id = replay["run_id"].as_str().expect("run_id");
-            let idea_id = replay["run_projection"]["idea_id"]
-                .as_str()
-                .expect("idea_id");
-            // stageQueueSummary requires a stage execution ID; use the first
-            // stage from the replay's stage_projection.
-            let first_stage_exec_id = replay["stage_projection"]
-                .as_array()
-                .and_then(|arr| arr.first())
-                .and_then(|s| s["id"].as_str())
-                .unwrap_or("");
-            let db_path =
-                workspace_root().join(report["database_ref"].as_str().expect("database_ref"));
+            let (run_id, idea_id) = (replay["run_id"].as_str().expect("run_id"), replay["run_projection"]["idea_id"].as_str().expect("idea_id"));
+            let first_stage_exec_id = replay["stage_projection"].as_array().and_then(|arr| arr.first()).and_then(|s| s["id"].as_str()).unwrap_or("");
+            let db_path = workspace_root().join(report["database_ref"].as_str().expect("database_ref"));
             if !db_path.is_file() {
-                eprintln!(
-                    "P041 readback: skipping fixture '{fixture_id}' — engine-side replay DB \
-                     {} is missing (likely cleaned between runs).",
-                    db_path.display()
-                );
+                eprintln!("P041 readback: skipping fixture '{fixture_id}' — DB {} is missing.", db_path.display());
                 return;
             }
-            let pool = crate::pg_fixture::open(&format!("{}", db_path.to_string_lossy()))
-                .await
-                .expect("open P041 fixture DB");
-            db::writer::register_shared_writer(
-                &pool,
-                Arc::new(db::writer::DbWriter::new(pool.clone())),
-            )
-            .await
-            .expect("register P041 fixture shared writer");
-            let schema = test_schema(&pool);
-            let response = operator_request(
-                &schema,
-                format!(
-                    r#"
-                    query P041FixtureReadback {{
-                      run(id: "{run_id}") {{
-                        id
-                        status
-                        workflowId
-                      }}
-                      runs(ideaId: "{idea_id}") {{
-                        id
-                        totalStages
-                        completedStages
-                        failedStages
-                        pendingApprovals
-                      }}
-                      stages(runId: "{run_id}") {{
-                        stageId
-                        label
-                        status
-                      }}
-                      artifacts(runId: "{run_id}") {{
-                        name
-                        contractId
-                        reportKind
-                      }}
-                      runQueueSummary(runId: "{run_id}") {{
-                        runId
-                        pending
-                        running
-                        completed
-                        failed
-                        cancelled
-                        total
-                      }}
-                      stageQueueSummary(stageExecutionId: "{first_stage_exec_id}") {{
-                        stageExecutionId
-                        pending
-                        running
-                        completed
-                        failed
-                        cancelled
-                        total
-                      }}
-                    }}
-                    "#
-                ),
-            )
-            .await;
-            assert!(
-                response.errors.is_empty(),
-                "P041 GraphQL fixture readback query must succeed for {fixture_id}: {response:?}"
-            );
-            let data = response.data.into_json().unwrap();
+            let pool = crate::pg_fixture::open(&format!("{}", db_path.to_string_lossy())).await.expect("open P041 fixture DB");
+            db::writer::register_shared_writer(&pool, Arc::new(db::writer::DbWriter::new(pool.clone()))).await.expect("register P041 fixture shared writer");
+            let data = operator_json(&test_schema(&pool), format!(
+                r#"query {{ run(id: "{run_id}") {{ id status workflowId }} runs(ideaId: "{idea_id}") {{ id totalStages completedStages failedStages pendingApprovals }} stages(runId: "{run_id}") {{ stageId label status }} artifacts(runId: "{run_id}") {{ name contractId reportKind }} runQueueSummary(runId: "{run_id}") {{ runId pending running completed failed cancelled total }} stageQueueSummary(stageExecutionId: "{first_stage_exec_id}") {{ stageExecutionId pending running completed failed cancelled total }} }}"#
+            )).await;
             let actual = normalize_p041_graphql_actual(data, run_id, first_stage_exec_id);
-            update_p041_surface(
-                &mut report,
-                "graphql_readback",
-                actual,
-                "graphql-server::schema::build_schema",
-                "P041 fixture-bound GraphQL readback diverged from expected client truth.",
-            );
+            update_p041_surface(&mut report, "graphql_readback", actual, "graphql-server::schema::build_schema", "P041 fixture-bound GraphQL readback diverged from expected client truth.");
             write_p041_report(fixture_id, &report);
         }
     }
 
-    fn normalize_p041_graphql_actual(
-        data: serde_json::Value,
-        run_id: &str,
-        first_stage_exec_id: &str,
-    ) -> serde_json::Value {
-        let mut stages = data["stages"]
-            .as_array()
-            .cloned()
-            .unwrap_or_default()
-            .into_iter()
-            .map(|stage| {
-                serde_json::json!({
-                    "stage_id": stage["stageId"],
-                    "label": stage["label"],
-                    "status": stage["status"],
-                })
-            })
-            .collect::<Vec<_>>();
-        stages.sort_by(|left, right| {
-            left["stage_id"]
-                .as_str()
-                .unwrap_or_default()
-                .cmp(right["stage_id"].as_str().unwrap_or_default())
-        });
-        // Exclude P057 system projection exports (active-index.json,
-        // run-state.json). They are supplemental infrastructure artifacts that
-        // post-date the golden fixtures and are not agent-produced outputs.
+    fn normalize_p041_graphql_actual(data: serde_json::Value, run_id: &str, _first_stage_exec_id: &str) -> serde_json::Value {
+        let mut stages: Vec<_> = data["stages"].as_array().cloned().unwrap_or_default().into_iter()
+            .map(|s| serde_json::json!({ "stage_id": s["stageId"], "label": s["label"], "status": s["status"] })).collect();
+        stages.sort_by(|a, b| a["stage_id"].as_str().unwrap_or_default().cmp(b["stage_id"].as_str().unwrap_or_default()));
         const P057_SYSTEM_ARTIFACTS: &[&str] = &["active-index.json", "run-state.json"];
-        let mut artifacts = data["artifacts"]
-            .as_array()
-            .cloned()
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|artifact| {
-                !P057_SYSTEM_ARTIFACTS.contains(&artifact["name"].as_str().unwrap_or_default())
-            })
-            .map(|artifact| {
-                serde_json::json!({
-                    "name": artifact["name"],
-                    "contract_id": artifact["contractId"],
-                    "report_kind": artifact["reportKind"],
-                })
-            })
-            .collect::<Vec<_>>();
-        artifacts.sort_by(|left, right| {
-            left["name"]
-                .as_str()
-                .unwrap_or_default()
-                .cmp(right["name"].as_str().unwrap_or_default())
-        });
-        // Normalize queue summaries by comparing only active (pending/running)
-        // counts. Exact completed totals vary by fixture, but active counts must
-        // be zero for any terminal run.
-        let run_qs = &data["runQueueSummary"];
-        let normalized_run_queue_summary = serde_json::json!({
-            "run_id": "$run_id",
-            "pending": run_qs["pending"],
-            "running": run_qs["running"],
-        });
-        let stage_qs = &data["stageQueueSummary"];
-        let normalized_stage_queue_summary = serde_json::json!({
-            "stage_execution_id": if first_stage_exec_id.is_empty() {
-                serde_json::json!("$first_stage_id")
-            } else {
-                serde_json::json!("$first_stage_id")
-            },
-            "pending": stage_qs["pending"],
-            "running": stage_qs["running"],
-        });
+        let mut artifacts: Vec<_> = data["artifacts"].as_array().cloned().unwrap_or_default().into_iter()
+            .filter(|a| !P057_SYSTEM_ARTIFACTS.contains(&a["name"].as_str().unwrap_or_default()))
+            .map(|a| serde_json::json!({ "name": a["name"], "contract_id": a["contractId"], "report_kind": a["reportKind"] })).collect();
+        artifacts.sort_by(|a, b| a["name"].as_str().unwrap_or_default().cmp(b["name"].as_str().unwrap_or_default()));
+        let (run_qs, stage_qs) = (&data["runQueueSummary"], &data["stageQueueSummary"]);
         serde_json::json!({
             "collector_owner": "graphql-server::schema::build_schema",
             "query": "P041FixtureReadback",
-            "run": {
-                "id": "$run_id",
-                "status": data["run"]["status"],
-                "workflow_id": data["run"]["workflowId"],
-            },
-            "runs_by_idea": data["runs"].as_array().cloned().unwrap_or_default().into_iter().map(|run| {
-                serde_json::json!({
-                    "id": if run["id"] == serde_json::json!(run_id) { serde_json::json!("$run_id") } else { run["id"].clone() },
-                    "total_stages": run["totalStages"],
-                    "completed_stages": run["completedStages"],
-                    "failed_stages": run["failedStages"],
-                    "pending_approvals": run["pendingApprovals"],
-                })
-            }).collect::<Vec<_>>(),
-            "stages": stages,
-            "artifacts": artifacts,
-            "run_queue_summary": normalized_run_queue_summary,
-            "stage_queue_summary": normalized_stage_queue_summary,
+            "run": { "id": "$run_id", "status": data["run"]["status"], "workflow_id": data["run"]["workflowId"] },
+            "runs_by_idea": data["runs"].as_array().cloned().unwrap_or_default().into_iter().map(|r| serde_json::json!({
+                "id": if r["id"] == serde_json::json!(run_id) { serde_json::json!("$run_id") } else { r["id"].clone() },
+                "total_stages": r["totalStages"], "completed_stages": r["completedStages"],
+                "failed_stages": r["failedStages"], "pending_approvals": r["pendingApprovals"],
+            })).collect::<Vec<_>>(),
+            "stages": stages, "artifacts": artifacts,
+            "run_queue_summary": { "run_id": "$run_id", "pending": run_qs["pending"], "running": run_qs["running"] },
+            "stage_queue_summary": { "stage_execution_id": "$first_stage_id", "pending": stage_qs["pending"], "running": stage_qs["running"] },
         })
     }
 
@@ -11731,50 +8275,14 @@ mod tests {
     #[tokio::test]
     async fn test_graphql_run_exposes_chainworks_meta_root() {
         let pool = test_pool().await;
-        let idea_id = IdeaId::new();
-        let run_id = RunId::new();
-
-        ideas::insert(
-            &pool,
-            &Idea {
-                id: idea_id,
-                title: "P050 GraphQL proof".into(),
-                ..crate::test_records::test_idea()
-            },
-        )
-        .await
-        .unwrap();
-
+        let (idea_id, run_id) = (IdeaId::new(), RunId::new());
+        ideas::insert(&pool, &Idea { id: idea_id, title: "P050 GraphQL proof".into(), ..crate::test_records::test_idea() }).await.unwrap();
         let mut run = make_run(run_id, idea_id);
         run.chainworks_meta_root = Some(format!(".chainworks/runs/{run_id}"));
         runs::insert(&pool, &run).await.unwrap();
-
-        let schema = test_schema(&pool);
-        let response = schema
-            .execute(
-                async_graphql::Request::new(format!(
-                    r#"{{ run(id: "{}") {{ chainworksMetaRoot }} }}"#,
-                    run_id
-                ))
-                .data(test_principal()),
-            )
-            .await;
-        assert!(
-            response.errors.is_empty(),
-            "GraphQL errors: {:?}",
-            response.errors
-        );
-        let data = response.data.into_json().unwrap();
-        let meta_root = data["run"]["chainworksMetaRoot"].as_str();
-        assert!(
-            meta_root.is_some(),
-            "GraphQL run query must expose chainworksMetaRoot"
-        );
-        assert!(
-            meta_root.unwrap().contains(".chainworks/runs/"),
-            "chainworksMetaRoot must contain per-run path, got: {:?}",
-            meta_root
-        );
+        let data = operator_json(&test_schema(&pool), format!(r#"{{ run(id: "{run_id}") {{ chainworksMetaRoot }} }}"#)).await;
+        let meta_root = data["run"]["chainworksMetaRoot"].as_str().expect("GraphQL run query must expose chainworksMetaRoot");
+        assert!(meta_root.contains(".chainworks/runs/"), "chainworksMetaRoot must contain per-run path, got: {meta_root:?}");
     }
 
     // ───────────────────────────────────────────────────────────────────
@@ -11880,107 +8388,35 @@ mod tests {
         auth::Principal::new("test-observer", auth::PrincipalClass::Observer)
     }
 
-    fn p072_legacy_default_operator_table() -> (auth::PrincipalTable, auth::Principal) {
-        let (_principal_dir, file) = private_principal_file();
-        fs::write(
-            file.path(),
-            r#"{
-              "principals": [
-                {
-                  "token": "legacy-default-token",
-                  "id": "default-operator",
-                  "class": "operator"
-                }
-              ]
-            }"#,
-        )
-        .unwrap();
+    fn p072_legacy_table(token: &str, id: &str, class: &str) -> (auth::PrincipalTable, auth::Principal) {
+        let (_dir, file) = private_principal_file();
+        fs::write(file.path(), format!(r#"{{"principals":[{{"token":"{token}","id":"{id}","class":"{class}"}}]}}"#)).unwrap();
         let table = auth::PrincipalTable::load_or_bootstrap(file.path()).unwrap();
-        let principal = auth::resolve_bearer("legacy-default-token", &table).unwrap();
+        let principal = auth::resolve_bearer(token, &table).unwrap();
         (table, principal)
+    }
+
+    fn p072_legacy_default_operator_table() -> (auth::PrincipalTable, auth::Principal) {
+        p072_legacy_table("legacy-default-token", "default-operator", "operator")
     }
 
     fn p072_legacy_custom_operator_table() -> (auth::PrincipalTable, auth::Principal) {
-        let (_principal_dir, file) = private_principal_file();
-        fs::write(
-            file.path(),
-            r#"{
-              "principals": [
-                {
-                  "token": "legacy-custom-token",
-                  "id": "custom-operator",
-                  "class": "operator"
-                }
-              ]
-            }"#,
-        )
-        .unwrap();
-        let table = auth::PrincipalTable::load_or_bootstrap(file.path()).unwrap();
-        let principal = auth::resolve_bearer("legacy-custom-token", &table).unwrap();
-        (table, principal)
+        p072_legacy_table("legacy-custom-token", "custom-operator", "operator")
     }
 
     fn p072_legacy_agent_table() -> (auth::PrincipalTable, auth::Principal) {
-        let (_principal_dir, file) = private_principal_file();
-        fs::write(
-            file.path(),
-            r#"{
-              "principals": [
-                {
-                  "token": "legacy-agent-token",
-                  "id": "legacy-agent",
-                  "class": "agent"
-                }
-              ]
-            }"#,
-        )
-        .unwrap();
-        let table = auth::PrincipalTable::load_or_bootstrap(file.path()).unwrap();
-        let principal = auth::resolve_bearer("legacy-agent-token", &table).unwrap();
-        (table, principal)
+        p072_legacy_table("legacy-agent-token", "legacy-agent", "agent")
     }
 
-    fn p072_query_policy_table(
-        token: &str,
-        id: &str,
-        class: auth::PrincipalClass,
-        allow_queries: bool,
-    ) -> (auth::PrincipalTable, auth::Principal) {
+    fn p072_query_policy_table(token: &str, id: &str, class: auth::PrincipalClass, allow_queries: bool) -> (auth::PrincipalTable, auth::Principal) {
         let class_name = match class {
-            auth::PrincipalClass::Operator => "operator",
-            auth::PrincipalClass::Agent => "agent",
-            auth::PrincipalClass::Observer => "observer",
-            auth::PrincipalClass::ReadOnlyOperator => "read_only_operator",
+            auth::PrincipalClass::Operator => "operator", auth::PrincipalClass::Agent => "agent",
+            auth::PrincipalClass::Observer => "observer", auth::PrincipalClass::ReadOnlyOperator => "read_only_operator",
         };
         let dir = tempfile::tempdir().unwrap();
         fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
         let path = dir.path().join("principals.json");
-        fs::write(
-            &path,
-            format!(
-                r#"{{
-                  "schema_version": 3,
-                  "principals": [
-                    {{
-                      "token": "{token}",
-                      "id": "{id}",
-                      "class": "{class_name}",
-                      "surface_policies": {{
-                        "graphql": {{
-                          "allow_queries": {allow_queries},
-                          "allow_subscriptions": true,
-                          "allowed_mutations": ["approveApproval", "rejectApproval"]
-                        }},
-                        "mcp": {{
-                          "allowed_tools": []
-                        }}
-                      }}
-                    }}
-                  ]
-                }}"#
-            ),
-        )
-        .unwrap();
+        fs::write(&path, format!(r#"{{"schema_version":3,"principals":[{{"token":"{token}","id":"{id}","class":"{class_name}","surface_policies":{{"graphql":{{"allow_queries":{allow_queries},"allow_subscriptions":true,"allowed_mutations":["approveApproval","rejectApproval"]}},"mcp":{{"allowed_tools":[]}}}}}}]}}"#)).unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
         let table = auth::PrincipalTable::load_or_bootstrap(&path).unwrap();
         let principal = auth::resolve_bearer(token, &table).unwrap();
@@ -11989,43 +8425,21 @@ mod tests {
 
     #[tokio::test]
     async fn test_graphql_boundary_allow_still_honors_live_query_denial() {
-        for mode in [
-            auth::boundary::PolicyMode::Shadow,
-            auth::boundary::PolicyMode::Enforce,
-        ] {
+        for mode in [auth::boundary::PolicyMode::Shadow, auth::boundary::PolicyMode::Enforce] {
             let pool = test_pool().await;
-            let (principal_table, principal) = p072_query_policy_table(
-                "query-denied-operator-token-xxxxxxxx",
-                "query-denied-operator",
-                auth::PrincipalClass::Operator,
-                false,
-            );
-            let schema = build_schema_inner(
-                pool.clone(),
-                make_command_handler(pool),
-                event_bus::new_bus(64),
-                principal_table,
-                test_reporter(),
-                None,
-                Some(Arc::new(
-                    auth::boundary::BoundaryPolicy::from_embedded_with_mode(mode.clone()).unwrap(),
-                )),
-            );
-
-            let response = schema
-                .execute(Request::new("{ daemonStatus { state } }").data(principal))
-                .await;
-            assert!(
-                !response.errors.is_empty(),
-                "allow_queries=false must deny operator reads after BoundaryPolicy {mode:?} allow: {response:?}"
-            );
+            let (principal_table, principal) = p072_query_policy_table("query-denied-operator-token-xxxxxxxx", "query-denied-operator", auth::PrincipalClass::Operator, false);
+            let schema = boundary_schema(pool, principal_table, mode.clone());
+            let response = schema.execute(Request::new("{ daemonStatus { state } }").data(principal)).await;
+            assert!(!response.errors.is_empty(), "allow_queries=false must deny operator reads after BoundaryPolicy {mode:?} allow: {response:?}");
         }
     }
 
     fn boundary_schema(pool: PgPool, principals: auth::PrincipalTable, mode: auth::boundary::PolicyMode) -> AppSchema {
-        build_schema_inner(
+        let live_handle = P046LivePrincipalHandle::new(principals.clone());
+        build_schema_opts(
             pool.clone(), make_command_handler(pool), event_bus::new_bus(64), principals, test_reporter(), None,
             Some(Arc::new(auth::boundary::BoundaryPolicy::from_embedded_with_mode(mode).unwrap())),
+            default_p046_config(), live_handle, Default::default(),
         )
     }
 
@@ -12397,106 +8811,49 @@ mod tests {
     #[tokio::test]
     async fn proposal_085_backend_artifact_projection_state_matrix() {
         let pool = test_pool().await;
-        let idea_id = IdeaId::new();
-        let run_id = RunId::new();
-        let artifact_root = std::env::temp_dir().join(format!("p085-affordance-matrix-{}", uuid::Uuid::new_v4()));
+        let (run_id, artifact_root) = seed_p031_run_with_root(&pool, "p085-affordance-matrix").await;
         let outside_root = std::env::temp_dir().join(format!("p085-affordance-outside-{}", uuid::Uuid::new_v4()));
-        fs::create_dir_all(&artifact_root).unwrap();
         fs::create_dir_all(&outside_root).unwrap();
         let outside_path = outside_root.join("outside.md");
         fs::write(&outside_path, "outside payload").unwrap();
-
-        ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-        let mut run = make_run(run_id, idea_id);
-        run.artifact_root = artifact_root.to_string_lossy().into_owned();
-        run.workspace_root = run.artifact_root.clone();
-        runs::insert(&pool, &run).await.unwrap();
-
-        artifacts::insert(
-            &pool,
-            &Artifact {
-                stage_id: "report".into(),
-                agent_id: "release".into(),
-                name: "release-report".into(),
-                contract_id: "release_report_v1".into(),
-                file_path: artifact_root.join("report.json").to_string_lossy().into_owned(),
-                size_bytes: Some(64),
-                provider: "test".into(),
-                report_kind: Some("release".into()),
-                report_version: Some(1),
-                ..crate::test_records::test_artifact(run_id)
-            },
-        )
-        .await
-        .unwrap();
-
+        artifacts::insert(&pool, &Artifact {
+            stage_id: "report".into(), agent_id: "release".into(), name: "release-report".into(),
+            contract_id: "release_report_v1".into(),
+            file_path: artifact_root.join("report.json").to_string_lossy().into_owned(),
+            size_bytes: Some(64), provider: "test".into(), report_kind: Some("release".into()), report_version: Some(1),
+            ..crate::test_records::test_artifact(run_id)
+        }).await.unwrap();
         for index in 0..10 {
             let path = artifact_root.join(format!("payload-{index}.md"));
             fs::write(&path, format!("payload {index}")).unwrap();
-            artifacts::insert(
-                &pool,
-                &Artifact {
-                    stage_id: "artifact".into(),
-                    agent_id: "writer".into(),
-                    name: format!("payload-{index}.md"),
-                    contract_id: "proposal_markdown_v1".into(),
-                    format: ArtifactFormat::Markdown,
-                    file_path: path.to_string_lossy().into_owned(),
-                    size_bytes: Some(P031_ARTIFACT_PAYLOAD_PREVIEW_MAX_BYTES as i64),
-                    provider: "test".into(),
-                    ..crate::test_records::test_artifact(run_id)
-                },
-            )
-            .await
-            .unwrap();
-        }
-
-        let unavailable_id = ArtifactId::new();
-        artifacts::insert(
-            &pool,
-            &Artifact {
-                id: unavailable_id,
-                stage_id: "artifact".into(),
-                agent_id: "writer".into(),
-                name: "outside.md".into(),
-                contract_id: "proposal_markdown_v1".into(),
-                format: ArtifactFormat::Markdown,
-                file_path: outside_path.to_string_lossy().into_owned(),
-                size_bytes: Some(16),
-                provider: "test".into(),
+            artifacts::insert(&pool, &Artifact {
+                stage_id: "artifact".into(), agent_id: "writer".into(), name: format!("payload-{index}.md"),
+                contract_id: "proposal_markdown_v1".into(), format: ArtifactFormat::Markdown,
+                file_path: path.to_string_lossy().into_owned(),
+                size_bytes: Some(P031_ARTIFACT_PAYLOAD_PREVIEW_MAX_BYTES as i64), provider: "test".into(),
                 ..crate::test_records::test_artifact(run_id)
-            },
-        )
-        .await
-        .unwrap();
+            }).await.unwrap();
+        }
+        let unavailable_id = ArtifactId::new();
+        artifacts::insert(&pool, &Artifact {
+            id: unavailable_id, stage_id: "artifact".into(), agent_id: "writer".into(), name: "outside.md".into(),
+            contract_id: "proposal_markdown_v1".into(), format: ArtifactFormat::Markdown,
+            file_path: outside_path.to_string_lossy().into_owned(), size_bytes: Some(16), provider: "test".into(),
+            ..crate::test_records::test_artifact(run_id)
+        }).await.unwrap();
         projections::upsert_artifact_index_entry(&pool, run_id).await.unwrap();
-
         let schema = test_schema(&pool);
-        let list = operator_request(
-            &schema,
-            format!(r#"query P085ArtifactProjectionStateMatrix {{ artifacts(runId: "{run_id}") {{ name payloadAvailabilityState payloadUnavailableReasonCode payloadText freshnessState diagnosticId serverDebugDetail }} }}"#),
-        )
-        .await;
-        assert!(list.errors.is_empty(), "{list:?}");
-        let data = list.data.into_json().unwrap();
+        let data = operator_json(&schema, format!(r#"query {{ artifacts(runId: "{run_id}") {{ name payloadAvailabilityState payloadUnavailableReasonCode payloadText freshnessState diagnosticId serverDebugDetail }} }}"#)).await;
         let items = data["artifacts"].as_array().unwrap();
         assert!(items.iter().any(|a| a["payloadAvailabilityState"] == "available" && a["payloadText"].is_string() && a["freshnessState"] == "live"));
         assert!(items.iter().any(|a| a["payloadAvailabilityState"] == "metadata_only" && a["payloadUnavailableReasonCode"] == "PAYLOAD_DEFERRED_BY_P031" && a["diagnosticId"].is_string() && a["serverDebugDetail"].as_str().is_some_and(|d| d.contains(P085_NO_DEADLINE_JUSTIFICATION))));
         assert!(items.iter().any(|a| a["payloadAvailabilityState"] == "payload_deferred" && a["payloadUnavailableReasonCode"] == "PAYLOAD_DEFERRED_BY_P031" && a["serverDebugDetail"].as_str().is_some_and(|d| d.contains("payload preview budget") && d.contains(P085_NO_DEADLINE_JUSTIFICATION))));
-
-        let detail = operator_request(
-            &schema,
-            format!(r#"query P085UnavailableArtifactDetail {{ artifact(id: "{unavailable_id}") {{ payloadAvailabilityState payloadUnavailableReasonCode payloadText serverDebugDetail }} }}"#),
-        )
-        .await;
-        assert!(detail.errors.is_empty(), "{detail:?}");
-        let detail_json = detail.data.into_json().unwrap();
-        let artifact = &detail_json["artifact"];
-        assert_eq!(artifact["payloadAvailabilityState"], serde_json::json!("unavailable"));
-        assert_eq!(artifact["payloadUnavailableReasonCode"], serde_json::json!("NOT_AVAILABLE"));
-        assert!(artifact["payloadText"].is_null());
-        assert!(artifact["serverDebugDetail"].as_str().is_some_and(|d| d.contains("outside the selected run")));
-
+        let detail_json = operator_json(&schema, format!(r#"query {{ artifact(id: "{unavailable_id}") {{ payloadAvailabilityState payloadUnavailableReasonCode payloadText serverDebugDetail }} }}"#)).await;
+        let a = &detail_json["artifact"];
+        assert_eq!(a["payloadAvailabilityState"], serde_json::json!("unavailable"));
+        assert_eq!(a["payloadUnavailableReasonCode"], serde_json::json!("NOT_AVAILABLE"));
+        assert!(a["payloadText"].is_null());
+        assert!(a["serverDebugDetail"].as_str().is_some_and(|d| d.contains("outside the selected run")));
         let _ = fs::remove_dir_all(&artifact_root);
         let _ = fs::remove_dir_all(&outside_root);
     }
@@ -12504,63 +8861,39 @@ mod tests {
     #[tokio::test]
     async fn proposal_085_graphql_backend_projection_and_authorization_contract() {
         let pool = test_pool().await;
-        let idea_id = IdeaId::new();
-        let run_id = RunId::new();
-        let approval_id = ApprovalId::new();
-        let artifact_id = ArtifactId::new();
-        ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-        runs::insert(&pool, &make_run(run_id, idea_id)).await.unwrap();
+        let (_, run_id) = seed_run(&pool, make_run).await;
+        let (approval_id, artifact_id) = (ApprovalId::new(), ArtifactId::new());
         stages::insert(&pool, &make_manual_gate_stage(run_id, "stage_1")).await.unwrap();
         approvals::insert(&pool, &Approval { id: approval_id, ..crate::test_records::test_approval(run_id) }).await.unwrap();
-        artifacts::insert(
-            &pool,
-            &Artifact {
-                id: artifact_id,
-                stage_id: "stage_1".into(),
-                agent_id: "release".into(),
-                name: "release-report".into(),
-                contract_id: "release_report_v1".into(),
-                file_path: "/tmp/release-report.json".into(),
-                size_bytes: Some(128),
-                provider: "test".into(),
-                report_kind: Some("release".into()),
-                report_version: Some(1),
-                ..crate::test_records::test_artifact(run_id)
-            },
-        )
-        .await
-        .unwrap();
+        artifacts::insert(&pool, &Artifact {
+            id: artifact_id, stage_id: "stage_1".into(), agent_id: "release".into(), name: "release-report".into(),
+            contract_id: "release_report_v1".into(), file_path: "/tmp/release-report.json".into(), size_bytes: Some(128),
+            provider: "test".into(), report_kind: Some("release".into()), report_version: Some(1),
+            ..crate::test_records::test_artifact(run_id)
+        }).await.unwrap();
         projections::rebuild_approval_inbox(&pool, run_id).await.unwrap();
         projections::upsert_artifact_index_entry(&pool, run_id).await.unwrap();
-
         let (principal_table, _, ui_operator) = p072_principal_table();
         let schema = test_schema_with(&pool, event_bus::new_bus(64), principal_table);
-        let query = format!(
-            r#"query P085BackendAffordanceProof {{
-              approvalInbox(runId: "{run_id}") {{ id decision availableActions disabledReasonCode writePathState freshnessState diagnosticId serverDebugDetail }}
-              artifacts(runId: "{run_id}") {{ id payloadAvailabilityState payloadUnavailableReasonCode freshnessState diagnosticId serverDebugDetail }}
-            }}"#
-        );
+        let query = format!(r#"query {{ approvalInbox(runId: "{run_id}") {{ id decision availableActions disabledReasonCode writePathState freshnessState diagnosticId serverDebugDetail }} artifacts(runId: "{run_id}") {{ id payloadAvailabilityState payloadUnavailableReasonCode freshnessState diagnosticId serverDebugDetail }} }}"#);
         let allowed = exec_as(&schema, ui_operator, query.clone()).await;
         assert!(allowed.errors.is_empty(), "{allowed:?}");
         let json = allowed.data.into_json().unwrap();
-        let approval = &json["approvalInbox"][0];
-        assert_eq!(approval["id"], serde_json::json!(approval_id.to_string()));
-        assert_eq!(approval["decision"], serde_json::json!("pending"));
-        assert_eq!(approval["availableActions"], serde_json::json!(["approve", "reject"]));
-        assert_eq!(approval["writePathState"], serde_json::json!("available"));
-        assert_eq!(approval["freshnessState"], serde_json::json!("live"));
-        assert_eq!(approval["diagnosticId"], serde_json::json!(approval_id.to_string()));
-        assert!(approval["serverDebugDetail"].is_null());
-
-        let artifact = &json["artifacts"][0];
-        assert_eq!(artifact["id"], serde_json::json!(artifact_id.to_string()));
-        assert_eq!(artifact["payloadAvailabilityState"], serde_json::json!("metadata_only"));
-        assert_eq!(artifact["payloadUnavailableReasonCode"], serde_json::json!("PAYLOAD_DEFERRED_BY_P031"));
-        assert_eq!(artifact["freshnessState"], serde_json::json!("live"));
-        assert_eq!(artifact["diagnosticId"], serde_json::json!(artifact_id.to_string()));
-        assert!(artifact["serverDebugDetail"].is_string());
-
+        let ap = &json["approvalInbox"][0];
+        assert_eq!(ap["id"], serde_json::json!(approval_id.to_string()));
+        assert_eq!(ap["decision"], serde_json::json!("pending"));
+        assert_eq!(ap["availableActions"], serde_json::json!(["approve", "reject"]));
+        assert_eq!(ap["writePathState"], serde_json::json!("available"));
+        assert_eq!(ap["freshnessState"], serde_json::json!("live"));
+        assert_eq!(ap["diagnosticId"], serde_json::json!(approval_id.to_string()));
+        assert!(ap["serverDebugDetail"].is_null());
+        let ar = &json["artifacts"][0];
+        assert_eq!(ar["id"], serde_json::json!(artifact_id.to_string()));
+        assert_eq!(ar["payloadAvailabilityState"], serde_json::json!("metadata_only"));
+        assert_eq!(ar["payloadUnavailableReasonCode"], serde_json::json!("PAYLOAD_DEFERRED_BY_P031"));
+        assert_eq!(ar["freshnessState"], serde_json::json!("live"));
+        assert_eq!(ar["diagnosticId"], serde_json::json!(artifact_id.to_string()));
+        assert!(ar["serverDebugDetail"].is_string());
         let denied = exec_as(&schema, observer_principal(), query).await;
         assert!(denied.errors.iter().any(|e| e.message.contains("forbidden")), "{denied:?}");
     }
@@ -12846,411 +9179,115 @@ mod tests {
     static P087_GQL_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     #[tokio::test]
-    async fn proposal_087_graphql_storage_health_circuit_open_returns_hot_read_circuit_open_error()
-    {
-        // Prove that record_violation("timeout") — now called by the GraphQL storage_health
-        // resolver on timeout — opens the circuit and subsequent queries return
-        // HOT_READ_CIRCUIT_OPEN, matching the MCP enforcement contract.
+    async fn proposal_087_graphql_storage_health_circuit_open_returns_hot_read_circuit_open_error() {
         let _env_lock = P087_GQL_ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
-        std::env::set_var(
-            "CHAINWORKS_STORAGE_TIERING_READ_PATH_LIVENESS_MODE",
-            "enforce",
-        );
-
+        std::env::set_var("CHAINWORKS_STORAGE_TIERING_READ_PATH_LIVENESS_MODE", "enforce");
         let pool = test_pool().await;
-
-        // Open the circuit by recording 3 violations (the same error code the timeout
-        // path now emits via guard.record_violation("timeout")).
         let guard = db::hot_read_guard::HotReadGuard::new(pool.clone(), "storage.health");
-        for _ in 0..3 {
-            guard.record_violation("timeout").await.unwrap();
-        }
-
-        let schema = test_schema(&pool);
-
-        let resp = operator_request(
-            &schema,
-            "{ storageHealth { projections { pendingInvalidations } } }",
-        )
-        .await;
-
+        for _ in 0..3 { guard.record_violation("timeout").await.unwrap(); }
+        let resp = operator_request(&test_schema(&pool), "{ storageHealth { projections { pendingInvalidations } } }").await;
         std::env::remove_var("CHAINWORKS_STORAGE_TIERING_READ_PATH_LIVENESS_MODE");
-
-        assert!(
-            !resp.errors.is_empty(),
-            "circuit-open must surface a GraphQL error, got: {:?}",
-            resp.data
-        );
+        assert!(!resp.errors.is_empty(), "circuit-open must surface a GraphQL error, got: {:?}", resp.data);
         let error_str = format!("{:?}", resp.errors);
-        assert!(
-            error_str.contains("HOT_READ_CIRCUIT_OPEN") || error_str.contains("circuit"),
-            "error must identify the circuit-open condition: {error_str}"
-        );
+        assert!(error_str.contains("HOT_READ_CIRCUIT_OPEN") || error_str.contains("circuit"), "error must identify circuit-open: {error_str}");
     }
 
     #[tokio::test]
     async fn proposal_087_graphql_storage_health_record_violation_wires_to_circuit_state() {
-        // Prove the GraphQL storageHealth guard's record_violation("timeout") updates
-        // hot_read_circuit_states — the same persistence path used by MCP.
         let pool = test_pool().await;
         let guard = db::hot_read_guard::HotReadGuard::new(pool.clone(), "storage.health");
-
-        // Three violations must be enough to set would_open or open the circuit.
-        for _ in 0..3 {
-            guard.record_violation("timeout").await.unwrap();
-        }
-
-        let (_, _, failures, _, _, _) =
-            db::repos::hot_read_circuit::get_circuit_state(&pool, "storage.health")
-                .await
-                .unwrap();
-        assert!(
-            failures >= 3,
-            "violation calls must be persisted in hot_read_circuit_states; got {failures}"
-        );
+        for _ in 0..3 { guard.record_violation("timeout").await.unwrap(); }
+        let (_, _, failures, _, _, _) = db::repos::hot_read_circuit::get_circuit_state(&pool, "storage.health").await.unwrap();
+        assert!(failures >= 3, "violation calls must be persisted in hot_read_circuit_states; got {failures}");
     }
 
     /// Validate that the exact Swift storageDiagnosticsQuery executes without schema errors.
-    /// This catches query/schema drift that string-based gate checks cannot detect.
     #[tokio::test]
     async fn proposal_087_swift_storage_diagnostics_query_matches_graphql_schema() {
         let pool = test_pool().await;
-        let schema = test_schema(&pool);
-
-        // Exact field set from DaemonLifecycleClient.swift storageDiagnosticsQuery.
-        // Must stay in sync: if schema changes break this test, update both the query and schema.
-        let query = r#"{
-          storageHealth {
-            updatedAt staleAfterMs isStale dbState
-            writer {
-              alive lastHeartbeatAt lastDrainAt totalQueued
-              lanes { lane capacity queuedDepth queuedDepthRatio oldestQueuedAgeMs rejectedTotal droppedTotal }
-              writeLockWaitP50Ms writeLockWaitP95Ms transactionDurationP95Ms
-              busyRetryRatePerMinute busyRetryExhaustedTotal rejectedTotal droppedTelemetryTotal
-            }
-            wal {
-              available unavailableReason sizeBytes warnSizeBytes criticalSizeBytes
-              lastCheckpointAt checkpointDurationP95Ms
-            }
-            projections {
-              pendingInvalidations projectionLagMs coalescedKeysPending
-              coalescedMergedTotal coalescedFlushAgeP95Ms
-            }
-            evidenceSpool {
-              enabled filesWrittenTotal bytesWrittenTotal metadataRowsTotal
-              orphanFiles orphanBytes recoveredFiles checksumMismatchFiles pendingDeleteFiles
-            }
-            killSwitches { dbWriterBypassClasses coalescingDisabledKeys evidenceSpoolDisabledKinds }
-            thresholds { metric warn critical unit action }
-            projectionFreshness {
-              projectionName sourceName watermarkMs isPoisoned lastError
-              updatedAtMs throttledUntilMs backlogRows backlogBytes
-            }
-            hotReadGuards {
-              governedSurface circuitStatus consecutiveSuccesses lastViolationKind
-              wouldOpen lastOpenedAtMs updatedAtMs latencyMs
-            }
-            maintenanceOperations {
-              id operationKind status idempotencyKey slotGeneration
-              startedAtMs completedAtMs error createdAtMs updatedAtMs
-            }
-            degraded { severity reason message }
-            rollout
-          }
-        }"#;
-
-        let response = operator_request(&schema, query).await;
-
-        assert!(
-            response.errors.is_empty(),
-            "Swift storageDiagnosticsQuery must execute without schema errors: {:?}",
-            response.errors
-        );
+        let query = r#"{ storageHealth { updatedAt staleAfterMs isStale dbState
+          writer { alive lastHeartbeatAt lastDrainAt totalQueued lanes { lane capacity queuedDepth queuedDepthRatio oldestQueuedAgeMs rejectedTotal droppedTotal } writeLockWaitP50Ms writeLockWaitP95Ms transactionDurationP95Ms busyRetryRatePerMinute busyRetryExhaustedTotal rejectedTotal droppedTelemetryTotal }
+          wal { available unavailableReason sizeBytes warnSizeBytes criticalSizeBytes lastCheckpointAt checkpointDurationP95Ms }
+          projections { pendingInvalidations projectionLagMs coalescedKeysPending coalescedMergedTotal coalescedFlushAgeP95Ms }
+          evidenceSpool { enabled filesWrittenTotal bytesWrittenTotal metadataRowsTotal orphanFiles orphanBytes recoveredFiles checksumMismatchFiles pendingDeleteFiles }
+          killSwitches { dbWriterBypassClasses coalescingDisabledKeys evidenceSpoolDisabledKinds }
+          thresholds { metric warn critical unit action }
+          projectionFreshness { projectionName sourceName watermarkMs isPoisoned lastError updatedAtMs throttledUntilMs backlogRows backlogBytes }
+          hotReadGuards { governedSurface circuitStatus consecutiveSuccesses lastViolationKind wouldOpen lastOpenedAtMs updatedAtMs latencyMs }
+          maintenanceOperations { id operationKind status idempotencyKey slotGeneration startedAtMs completedAtMs error createdAtMs updatedAtMs }
+          degraded { severity reason message } rollout } }"#;
+        let response = operator_request(&test_schema(&pool), query).await;
+        assert!(response.errors.is_empty(), "Swift storageDiagnosticsQuery must execute without schema errors: {:?}", response.errors);
     }
 
-    /// Executable negative introspection: proves StorageHealth.projections is of type
-    /// ProjectionStorageHealth (OBJECT), not a list or scalar. Fails if P087 breaks the
-    /// GraphQL type contract by changing this field to a different type.
+    /// Executable negative introspection: proves StorageHealth.projections is ProjectionStorageHealth (OBJECT).
     #[tokio::test]
     async fn proposal_087_graphql_storage_health_projections_type_is_projection_storage_health() {
         let pool = test_pool().await;
         let schema = test_schema(&pool);
-
-        // Introspect StorageHealth to verify the `projections` field type.
-        let introspect_query = r#"{
-          __type(name: "StorageHealth") {
-            fields {
-              name
-              type {
-                name
-                kind
-                ofType { name kind }
-              }
-            }
-          }
-        }"#;
-
-        let response = operator_request(&schema, introspect_query).await;
-
-        assert!(
-            response.errors.is_empty(),
-            "StorageHealth introspection must succeed: {:?}",
-            response.errors
-        );
-
-        let data = response
-            .data
-            .into_json()
-            .expect("introspection data must serialize");
-        let fields = data["__type"]["fields"]
-            .as_array()
-            .expect("StorageHealth must have fields");
-
-        let projections_field = fields
-            .iter()
-            .find(|f| f["name"] == "projections")
-            .expect("StorageHealth must have a 'projections' field");
-
-        // The field type must be (non-null) ProjectionStorageHealth OBJECT, not a list or scalar.
-        // GraphQL wraps non-null fields as NON_NULL { ofType: { kind, name } }, so we must
-        // unwrap the outer NON_NULL layer to reach the actual type.
-        let outer_kind = projections_field["type"]["kind"].as_str().unwrap_or("");
-        let (resolved_kind, resolved_name) = if outer_kind == "NON_NULL" {
-            (
-                projections_field["type"]["ofType"]["kind"]
-                    .as_str()
-                    .unwrap_or(""),
-                projections_field["type"]["ofType"]["name"]
-                    .as_str()
-                    .unwrap_or(""),
-            )
-        } else {
-            (
-                outer_kind,
-                projections_field["type"]["name"].as_str().unwrap_or(""),
-            )
-        };
-        assert_eq!(
-            resolved_kind, "OBJECT",
-            "StorageHealth.projections must resolve to an OBJECT type, not {resolved_kind}. \
-             P087 must not change this field to a list, scalar, or union."
-        );
-        assert_eq!(
-            resolved_name, "ProjectionStorageHealth",
-            "StorageHealth.projections must resolve as ProjectionStorageHealth, got '{resolved_name}'. \
-             P087 must not rename or retype this field."
-        );
-
-        // Introspect ProjectionFreshnessV1 to verify identity fields projectionName and sourceName.
-        let freshness_introspect = r#"{
-          __type(name: "ProjectionFreshnessV1") {
-            fields { name }
-          }
-        }"#;
-
-        let freshness_response = operator_request(&schema, freshness_introspect).await;
-
-        assert!(
-            freshness_response.errors.is_empty(),
-            "ProjectionFreshnessV1 introspection must succeed: {:?}",
-            freshness_response.errors
-        );
-
-        let freshness_data = freshness_response
-            .data
-            .into_json()
-            .expect("freshness introspection data must serialize");
-        let freshness_fields = freshness_data["__type"]["fields"]
-            .as_array()
-            .expect("ProjectionFreshnessV1 must have fields");
-
-        let field_names: Vec<&str> = freshness_fields
-            .iter()
-            .filter_map(|f| f["name"].as_str())
-            .collect();
-
-        assert!(
-            field_names.contains(&"projectionName"),
-            "ProjectionFreshnessV1 must include projectionName identity field; got: {field_names:?}"
-        );
-        assert!(
-            field_names.contains(&"sourceName"),
-            "ProjectionFreshnessV1 must include sourceName identity field; got: {field_names:?}"
-        );
+        let data = operator_json(&schema, r#"{ __type(name: "StorageHealth") { fields { name type { name kind ofType { name kind } } } } }"#).await;
+        let projections_field = data["__type"]["fields"].as_array().expect("StorageHealth fields")
+            .iter().find(|f| f["name"] == "projections").expect("projections field");
+        let (kind, name) = if projections_field["type"]["kind"] == "NON_NULL" {
+            (&projections_field["type"]["ofType"]["kind"], &projections_field["type"]["ofType"]["name"])
+        } else { (&projections_field["type"]["kind"], &projections_field["type"]["name"]) };
+        assert_eq!(kind.as_str().unwrap_or(""), "OBJECT");
+        assert_eq!(name.as_str().unwrap_or(""), "ProjectionStorageHealth");
+        let freshness = operator_json(&schema, r#"{ __type(name: "ProjectionFreshnessV1") { fields { name } } }"#).await;
+        let names: Vec<&str> = freshness["__type"]["fields"].as_array().unwrap().iter().filter_map(|f| f["name"].as_str()).collect();
+        for req in ["projectionName", "sourceName"] { assert!(names.contains(&req), "ProjectionFreshnessV1 missing {req}; got {names:?}"); }
     }
 
-    // ── P046: retry exhaustion unit tests ────────────────────────────────────
-    //
-    // These unit tests exercise db::p046_retry::p046_retry_db (now db-owned per
-    // approved architecture contract) via the re-exported alias to prove the
-    // pinned retry policy:
-    // - All 3 attempts are tried before exhaustion is declared.
-    // - The returned error starts with "transient_db_unavailable".
-    // - deadline_headroom_stop is recorded when the remaining budget is zero.
+    async fn run_p046_retry_case(label: &str, make_err: impl Fn() -> anyhow::Error) -> (anyhow::Error, u32) {
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let cc = calls.clone();
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+        let res = p046_retry_db(label, deadline, || {
+            let cc = cc.clone();
+            let err = make_err();
+            async move { cc.fetch_add(1, std::sync::atomic::Ordering::SeqCst); Err::<(), _>(err) }
+        }).await;
+        (res.expect_err("must return Err"), calls.load(std::sync::atomic::Ordering::SeqCst))
+    }
 
     #[tokio::test]
     async fn p046_retry_db_exhaustion_returns_transient_db_unavailable() {
-        let call_count = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
-        let call_count_clone = call_count.clone();
-        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
-
-        let result = p046_retry_db("test_exhaustion_field", deadline, || {
-            let cc = call_count_clone.clone();
-            async move {
-                cc.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                Err::<(), _>(anyhow::Error::new(sqlx::Error::PoolTimedOut))
-            }
-        })
-        .await;
-
-        assert!(result.is_err(), "exhausted retry must return Err");
-        let msg = result.unwrap_err().to_string();
-        assert!(
-            msg.starts_with("transient_db_unavailable"),
-            "error must start with transient_db_unavailable; got: {msg}"
-        );
-        assert_eq!(
-            call_count.load(std::sync::atomic::Ordering::SeqCst),
-            3,
-            "policy requires exactly 3 total attempts before exhaustion"
-        );
+        let (err, calls) = run_p046_retry_case("test_exhaustion_field", || anyhow::Error::new(sqlx::Error::PoolTimedOut)).await;
+        assert!(err.to_string().starts_with("transient_db_unavailable"), "got: {err}");
+        assert_eq!(calls, 3, "policy requires exactly 3 total attempts before exhaustion");
     }
 
     #[tokio::test]
     async fn p046_retry_db_non_transient_error_propagates_immediately() {
-        let call_count = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
-        let call_count_clone = call_count.clone();
-        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
-
-        let result = p046_retry_db("test_nontransient_field", deadline, || {
-            let cc = call_count_clone.clone();
-            async move {
-                cc.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                Err::<(), _>(anyhow::anyhow!("schema mismatch: unexpected column"))
-            }
-        })
-        .await;
-
-        assert!(result.is_err(), "non-transient error must propagate");
-        let msg = result.unwrap_err().to_string();
-        assert!(
-            !msg.starts_with("transient_db_unavailable"),
-            "non-transient error must not be wrapped as transient_db_unavailable; got: {msg}"
-        );
-        assert_eq!(
-            call_count.load(std::sync::atomic::Ordering::SeqCst),
-            1,
-            "non-transient errors must not be retried (exactly 1 attempt)"
-        );
+        let (err, calls) = run_p046_retry_case("test_nontransient_field", || anyhow::anyhow!("schema mismatch: unexpected column")).await;
+        assert!(!err.to_string().starts_with("transient_db_unavailable"), "got: {err}");
+        assert_eq!(calls, 1, "non-transient errors must not be retried");
     }
 
-    // ── P080: GraphQL ReadOnlyOperator surface-policy denial ─────────────────
-
-    /// SEC-P080 / P072: A ReadOnlyOperator principal that has P080DiagnosticsGet
-    /// capability but whose graphql surface_policy sets allow_queries: false must
-    /// be denied access to p080Diagnostics. Without the surface-policy check in
-    /// require_p080_graphql_diagnostics_read, ReadOnlyOperator could bypass the
-    /// allow_queries gate that Operator principals must pass via require_operator_read.
     #[tokio::test]
     async fn p080_graphql_read_only_operator_surface_policy_query_denied() {
         let pool = test_pool().await;
-        // Seed rollout controls so the gate would succeed if auth passed.
-        db::repos::p080::seed_rollout_control_if_absent(&pool)
-            .await
-            .unwrap();
-
-        // Create a principals.json with a ReadOnlyOperator whose surface_policy
-        // explicitly denies GraphQL queries.
-        let (_principal_dir, file) = private_principal_file();
-        // The mcp stanza must grant p080.diagnostics.get.v1 so tool_capabilities
-        // includes P080DiagnosticsGet — surface_policies present with no mcp stanza
-        // zeroes all tool capabilities, which would hit a capability check first.
-        // The graphql stanza then separately denies queries at the surface-policy layer.
-        fs::write(
-            file.path(),
-            r#"{
-              "schema_version": 2,
-              "principals": [
-                {
-                  "token": "ro-deny-token",
-                  "id": "p080-ro-deny",
-                  "class": "read_only_operator",
-                  "surface_policies": {
-                    "graphql": {
-                      "allow_queries": false,
-                      "allow_subscriptions": false,
-                      "allowed_mutations": []
-                    },
-                    "mcp": {
-                      "allowed_tools": ["p080.diagnostics.get.v1"]
-                    }
-                  }
-                }
-              ]
-            }"#,
-        )
-        .unwrap();
+        db::repos::p080::seed_rollout_control_if_absent(&pool).await.unwrap();
+        let (_dir, file) = private_principal_file();
+        fs::write(file.path(), r#"{"schema_version":2,"principals":[{"token":"ro-deny-token","id":"p080-ro-deny","class":"read_only_operator","surface_policies":{"graphql":{"allow_queries":false,"allow_subscriptions":false,"allowed_mutations":[]},"mcp":{"allowed_tools":["p080.diagnostics.get.v1"]}}}]}"#).unwrap();
         let table = auth::PrincipalTable::load_or_bootstrap(file.path()).unwrap();
         let ro_principal = auth::resolve_bearer("ro-deny-token", &table).unwrap();
-
-        let schema = test_schema_with(&pool, event_bus::new_bus(64), table);
-
-        let result = schema
-            .execute(
-                async_graphql::Request::new("{ p080Diagnostics { schemaVersion } }")
-                    .data(ro_principal),
-            )
-            .await;
-
-        assert!(
-            !result.errors.is_empty(),
-            "p080Diagnostics query must be denied when allow_queries is false for ReadOnlyOperator"
-        );
-        let error_msg = &result.errors[0].message;
-        assert!(
-            error_msg.contains("surface policy"),
-            "error must cite surface policy denial; got: {error_msg}"
-        );
+        let result = test_schema_with(&pool, event_bus::new_bus(64), table).execute(Request::new("{ p080Diagnostics { schemaVersion } }").data(ro_principal)).await;
+        assert!(!result.errors.is_empty(), "p080Diagnostics must be denied when allow_queries is false");
+        assert!(result.errors[0].message.contains("surface policy"), "got: {}", result.errors[0].message);
     }
-
-    // ── P089 §4.4/B6: graphql-sdl.fixture.graphql conformance ───────────────
-    //
-    // Reconciling the fixture text by hand (as done for this proposal slice)
-    // proves nothing on its own — a later schema change could silently drift
-    // back out of sync. This test introspects the *actual* schema via
-    // `Schema::sdl()` and diffs each fixture-declared scalar/enum/type/input
-    // block against the live block, so drift fails a test instead of only
-    // being caught by the fixture-presence check in the focused gate.
 
     fn strip_graphql_docstrings(sdl: &str) -> String {
-        // GraphQL SDL descriptions are `"""..."""` blocks; splitting on the
-        // delimiter and keeping only the even-indexed (outside-comment)
-        // segments removes them without needing a full SDL parser.
-        sdl.split("\"\"\"")
-            .enumerate()
-            .filter(|(i, _)| i % 2 == 0)
-            .map(|(_, s)| s)
-            .collect()
+        sdl.split("\"\"\"").enumerate().filter(|(i, _)| i % 2 == 0).map(|(_, s)| s).collect()
     }
 
-    /// Extracts the `{ ... }` body of a top-level `keyword name { ... }`
-    /// declaration (brace-matched, so nested braces in field arguments are
-    /// handled correctly even though none of our fixture blocks use them).
     fn extract_sdl_block(sdl_no_docs: &str, keyword: &str, name: &str) -> String {
         let header = format!("{keyword} {name} {{");
-        let start = sdl_no_docs
-            .find(&header)
-            .unwrap_or_else(|| panic!("SDL missing top-level declaration `{header}`"));
+        let start = sdl_no_docs.find(&header).unwrap_or_else(|| panic!("SDL missing `{header}`"));
         let body_start = start + header.len();
-        let bytes = sdl_no_docs.as_bytes();
-        let mut depth: i32 = 1;
-        let mut i = body_start;
+        let (bytes, mut depth, mut i) = (sdl_no_docs.as_bytes(), 1i32, body_start);
         while i < bytes.len() && depth > 0 {
-            match bytes[i] {
-                b'{' => depth += 1,
-                b'}' => depth -= 1,
-                _ => {}
-            }
+            match bytes[i] { b'{' => depth += 1, b'}' => depth -= 1, _ => {} }
             i += 1;
         }
         assert!(depth == 0, "unbalanced braces while extracting `{header}`");
@@ -13258,237 +9295,85 @@ mod tests {
     }
 
     fn normalized_sdl_lines(block: &str) -> std::collections::BTreeSet<String> {
-        block
-            .lines()
-            .map(|l| l.trim().to_string())
-            .filter(|l| !l.is_empty())
-            .collect()
+        block.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect()
     }
 
-    fn sdl_fixture_root() -> PathBuf {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .and_then(Path::parent)
-            .and_then(Path::parent)
+    fn p089_contract_path(file: &str) -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).parent().and_then(Path::parent).and_then(Path::parent)
             .expect("graphql crate should be under control-plane/crates")
-            .join("docs/evidence/089/temp-inventory/contracts/graphql-sdl.fixture.graphql")
+            .join("docs/evidence/089/temp-inventory/contracts").join(file)
+    }
+
+    fn sdl_fixture_root() -> PathBuf { p089_contract_path("graphql-sdl.fixture.graphql") }
+
+    fn p089_live_sdl() -> String {
+        strip_graphql_docstrings(&Schema::build(QueryRoot, MutationRoot, SubscriptionRoot).finish().sdl())
     }
 
     #[test]
     fn p089_graphql_sdl_fixture_matches_shipped_schema() {
-        let schema = Schema::build(QueryRoot, MutationRoot, SubscriptionRoot).finish();
-        let live_sdl = strip_graphql_docstrings(&schema.sdl());
-
+        let live_sdl = p089_live_sdl();
         let fixture_path = sdl_fixture_root();
-        let fixture_text = std::fs::read_to_string(&fixture_path)
-            .unwrap_or_else(|e| panic!("read {}: {e}", fixture_path.display()));
-        let fixture_sdl = strip_graphql_docstrings(&fixture_text);
-
+        let fixture_sdl = strip_graphql_docstrings(&std::fs::read_to_string(&fixture_path).unwrap_or_else(|e| panic!("read {}: {e}", fixture_path.display())));
         for scalar in ["ByteCountString", "DateTime", "JSON"] {
             let needle = format!("scalar {scalar}");
-            assert!(fixture_sdl.contains(&needle), "fixture missing `{needle}`");
-            assert!(live_sdl.contains(&needle), "live SDL missing `{needle}`");
+            assert!(fixture_sdl.contains(&needle) && live_sdl.contains(&needle), "missing `{needle}`");
         }
-
-        let enums = [
-            "InventoryStatus",
-            "InventoryEnabledState",
-            "InventoryMode",
-            "LifecycleClassification",
-            "DryRunRecommendation",
-            "MutationGuardStatus",
-            "RootKind",
-            "InventoryErrorCode",
-        ];
-        for name in enums {
-            let fixture_block = extract_sdl_block(&fixture_sdl, "enum", name);
-            let live_block = extract_sdl_block(&live_sdl, "enum", name);
-            assert_eq!(
-                normalized_sdl_lines(&fixture_block),
-                normalized_sdl_lines(&live_block),
-                "enum {name} values diverge between fixture and shipped schema"
-            );
+        for (keyword, names) in [
+            ("enum", &["InventoryStatus", "InventoryEnabledState", "InventoryMode", "LifecycleClassification", "DryRunRecommendation", "MutationGuardStatus", "RootKind", "InventoryErrorCode"][..]),
+            ("type", &["TempArtifactInventoryLimitsApplied", "TempArtifactInventorySummary", "TempArtifactDryRunMutationGuard", "TempArtifactDryRun", "TempArtifactMutationGuard", "TempArtifactRow", "TempArtifactError", "TempArtifactInventory"][..]),
+            ("input", &["TempArtifactWorkspaceContextInput", "TempArtifactInventoryInput"][..]),
+        ] {
+            for name in names {
+                assert_eq!(normalized_sdl_lines(&extract_sdl_block(&fixture_sdl, keyword, name)), normalized_sdl_lines(&extract_sdl_block(&live_sdl, keyword, name)), "{keyword} {name} diverged");
+            }
         }
-
-        let object_types = [
-            "TempArtifactInventoryLimitsApplied",
-            "TempArtifactInventorySummary",
-            "TempArtifactDryRunMutationGuard",
-            "TempArtifactDryRun",
-            "TempArtifactMutationGuard",
-            "TempArtifactRow",
-            "TempArtifactError",
-            "TempArtifactInventory",
-        ];
-        for name in object_types {
-            let fixture_block = extract_sdl_block(&fixture_sdl, "type", name);
-            let live_block = extract_sdl_block(&live_sdl, "type", name);
-            assert_eq!(
-                normalized_sdl_lines(&fixture_block),
-                normalized_sdl_lines(&live_block),
-                "type {name} fields diverge between fixture and shipped schema"
-            );
-        }
-
-        let input_types = [
-            "TempArtifactWorkspaceContextInput",
-            "TempArtifactInventoryInput",
-        ];
-        for name in input_types {
-            let fixture_block = extract_sdl_block(&fixture_sdl, "input", name);
-            let live_block = extract_sdl_block(&live_sdl, "input", name);
-            assert_eq!(
-                normalized_sdl_lines(&fixture_block),
-                normalized_sdl_lines(&live_block),
-                "input {name} fields diverge between fixture and shipped schema"
-            );
-        }
-
-        // The live root operation type is named `QueryRoot` (from the Rust
-        // struct `QueryRoot`, not renamed via `#[Object(name = "Query")]`);
-        // the fixture keeps the GraphQL-conventional `Query` name for its
-        // minimal standalone schema fragment.
-        let fixture_query_block = extract_sdl_block(&fixture_sdl, "type", "Query");
-        let live_query_block = extract_sdl_block(&live_sdl, "type", "QueryRoot");
-        let field_line =
-            "tempArtifactInventory(input: TempArtifactInventoryInput!): TempArtifactInventory!"
-                .to_string();
-        assert!(
-            normalized_sdl_lines(&fixture_query_block).contains(&field_line),
-            "fixture Query type missing tempArtifactInventory field"
-        );
-        assert!(
-            normalized_sdl_lines(&live_query_block).contains(&field_line),
-            "live Query type missing tempArtifactInventory field"
-        );
+        let field_line = "tempArtifactInventory(input: TempArtifactInventoryInput!): TempArtifactInventory!".to_string();
+        assert!(normalized_sdl_lines(&extract_sdl_block(&fixture_sdl, "type", "Query")).contains(&field_line));
+        assert!(normalized_sdl_lines(&extract_sdl_block(&live_sdl, "type", "QueryRoot")).contains(&field_line));
     }
 
-    // ── P089 §4.4/B6: enum-value-projection-matrix.fixture.json conformance ──
-    //
-    // Checks the fixture's snake_case→SCREAMING_SNAKE_CASE value mapping
-    // against the real `From<Domain> for Gql*` conversions and the live SDL
-    // enum bodies, so a value added to one side without the other fails here.
     #[test]
     fn p089_enum_value_projection_matrix_fixture_matches_shipped_projection() {
-        let fixture_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .and_then(Path::parent)
-            .and_then(Path::parent)
-            .expect("graphql crate should be under control-plane/crates")
-            .join("docs/evidence/089/temp-inventory/contracts/enum-value-projection-matrix.fixture.json");
-        let fixture_text = std::fs::read_to_string(&fixture_path)
-            .unwrap_or_else(|e| panic!("read {}: {e}", fixture_path.display()));
-        let fixture: serde_json::Value =
-            serde_json::from_str(&fixture_text).expect("fixture must be valid JSON");
-
-        let schema = Schema::build(QueryRoot, MutationRoot, SubscriptionRoot).finish();
-        let live_sdl = strip_graphql_docstrings(&schema.sdl());
-
-        let domains: &[(&str, &str)] = &[
-            ("inventory_status", "InventoryStatus"),
-            ("enabled_state", "InventoryEnabledState"),
-            ("inventory_mode", "InventoryMode"),
-            ("lifecycle_classification", "LifecycleClassification"),
-            ("dry_run_recommendation", "DryRunRecommendation"),
-            ("mutation_guard_status", "MutationGuardStatus"),
-            ("root_kind", "RootKind"),
-            ("error_code", "InventoryErrorCode"),
-        ];
-
-        for (domain_key, gql_enum_name) in domains {
-            let mapping = fixture
-                .get(domain_key)
-                .and_then(|v| v.as_object())
-                .unwrap_or_else(|| panic!("fixture missing domain {domain_key:?}"));
-            let live_block = extract_sdl_block(&live_sdl, "enum", gql_enum_name);
-            let live_values = normalized_sdl_lines(&live_block);
+        let fixture: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(p089_contract_path("enum-value-projection-matrix.fixture.json")).unwrap()).expect("valid JSON");
+        let live_sdl = p089_live_sdl();
+        for (domain_key, gql_enum_name) in [
+            ("inventory_status", "InventoryStatus"), ("enabled_state", "InventoryEnabledState"),
+            ("inventory_mode", "InventoryMode"), ("lifecycle_classification", "LifecycleClassification"),
+            ("dry_run_recommendation", "DryRunRecommendation"), ("mutation_guard_status", "MutationGuardStatus"),
+            ("root_kind", "RootKind"), ("error_code", "InventoryErrorCode"),
+        ] {
+            let mapping = fixture.get(domain_key).and_then(|v| v.as_object()).unwrap_or_else(|| panic!("fixture missing {domain_key:?}"));
+            let live_values = normalized_sdl_lines(&extract_sdl_block(&live_sdl, "enum", gql_enum_name));
             for gql_value in mapping.values() {
-                let gql_value = gql_value.as_str().expect("enum value must be a string");
-                assert!(
-                    live_values.contains(gql_value),
-                    "fixture domain {domain_key:?} claims GraphQL value {gql_value:?} but live enum {gql_enum_name} does not declare it: {live_values:?}"
-                );
+                let s = gql_value.as_str().expect("enum value must be string");
+                assert!(live_values.contains(s), "{domain_key}: live enum {gql_enum_name} missing {s:?}");
             }
-            assert_eq!(
-                mapping.len(),
-                live_values.len(),
-                "fixture domain {domain_key:?} has {} values but live enum {gql_enum_name} has {}",
-                mapping.len(),
-                live_values.len()
-            );
+            assert_eq!(mapping.len(), live_values.len(), "{domain_key} count mismatch for {gql_enum_name}");
         }
     }
 
-    // ── P089 §4.4/§4.3/B6: datetime-nullability-parity.fixture.json conformance ──
-    //
-    // Checks the fixture's claimed GraphQL nullability for each DateTime field
-    // against the live `TempArtifactInventory` SDL block (`Field: DateTime` is
-    // nullable, `Field: DateTime!` is not).
     #[test]
     fn p089_datetime_nullability_parity_fixture_matches_shipped_graphql_schema() {
-        let fixture_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .and_then(Path::parent)
-            .and_then(Path::parent)
-            .expect("graphql crate should be under control-plane/crates")
-            .join("docs/evidence/089/temp-inventory/contracts/datetime-nullability-parity.fixture.json");
-        let fixture_text = std::fs::read_to_string(&fixture_path)
-            .unwrap_or_else(|e| panic!("read {}: {e}", fixture_path.display()));
-        let fixture: serde_json::Value =
-            serde_json::from_str(&fixture_text).expect("fixture must be valid JSON");
-
-        let schema = Schema::build(QueryRoot, MutationRoot, SubscriptionRoot).finish();
-        let live_sdl = strip_graphql_docstrings(&schema.sdl());
-
-        // (fixture field key, GraphQL type block, field line to look for)
-        let checks: &[(&str, &str, &str)] = &[
-            (
-                "generatedAt",
-                "TempArtifactInventory",
-                "generatedAt: DateTime",
-            ),
-            (
-                "limitsApplied.scanDeadlineAt",
-                "TempArtifactInventoryLimitsApplied",
-                "scanDeadlineAt: DateTime",
-            ),
-            (
-                "rows[].lastTouchedAt",
-                "TempArtifactRow",
-                "lastTouchedAt: DateTime",
-            ),
-            (
-                "dryRun.generatedAt",
-                "TempArtifactDryRun",
-                "generatedAt: DateTime",
-            ),
-        ];
-
-        for (fixture_key, gql_type, expected_line) in checks {
-            let claimed_nullable = fixture["fields"][fixture_key]["nullable_in_graphql"]
-                .as_bool()
-                .unwrap_or_else(|| panic!("fixture missing nullable_in_graphql for {fixture_key}"));
-            let live_block = extract_sdl_block(&live_sdl, "type", gql_type);
-            let live_lines = normalized_sdl_lines(&live_block);
+        let fixture: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(p089_contract_path("datetime-nullability-parity.fixture.json")).unwrap()).expect("valid JSON");
+        let live_sdl = p089_live_sdl();
+        for (fixture_key, gql_type, expected_line) in [
+            ("generatedAt", "TempArtifactInventory", "generatedAt: DateTime"),
+            ("limitsApplied.scanDeadlineAt", "TempArtifactInventoryLimitsApplied", "scanDeadlineAt: DateTime"),
+            ("rows[].lastTouchedAt", "TempArtifactRow", "lastTouchedAt: DateTime"),
+            ("dryRun.generatedAt", "TempArtifactDryRun", "generatedAt: DateTime"),
+        ] {
+            let claimed_nullable = fixture["fields"][fixture_key]["nullable_in_graphql"].as_bool().unwrap_or_else(|| panic!("missing nullable_in_graphql for {fixture_key}"));
+            let live_lines = normalized_sdl_lines(&extract_sdl_block(&live_sdl, "type", gql_type));
             let non_null_line = format!("{expected_line}!");
             let actually_nullable = if claimed_nullable {
-                assert!(
-                    live_lines.contains(&expected_line.to_string())
-                        && !live_lines.contains(&non_null_line),
-                    "{fixture_key}: fixture claims nullable but live {gql_type} declares `{non_null_line}`"
-                );
+                assert!(live_lines.contains(expected_line) && !live_lines.contains(&non_null_line), "{fixture_key}: expected nullable {expected_line}");
                 true
             } else {
-                assert!(
-                    live_lines.contains(&non_null_line),
-                    "{fixture_key}: fixture claims non-null but live {gql_type} does not declare `{non_null_line}`"
-                );
+                assert!(live_lines.contains(&non_null_line), "{fixture_key}: expected non-null {non_null_line}");
                 false
             };
-            assert_eq!(
-                claimed_nullable, actually_nullable,
-                "{fixture_key}: nullability mismatch"
-            );
+            assert_eq!(claimed_nullable, actually_nullable, "{fixture_key}: nullability mismatch");
         }
     }
 }

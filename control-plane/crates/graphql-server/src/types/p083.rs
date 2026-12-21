@@ -386,86 +386,46 @@ impl GqlP083RolloutContractReadback {
         readback: &serde_json::Value,
         queue_rank: Option<i64>,
     ) -> anyhow::Result<Self> {
-        let str_field = |k: &str| readback.get(k).and_then(|v| v.as_str()).map(str::to_string);
-        let str_or = |k: &str, default: &str| str_field(k).unwrap_or_else(|| default.to_string());
-        let str_arr = |k: &str| -> Vec<String> {
-            readback
-                .get(k)
-                .and_then(|v| v.as_array())
+        let s = |k: &str| readback.get(k).and_then(|v| v.as_str()).map(str::to_string);
+        let so = |k: &str, d: &str| s(k).unwrap_or_else(|| d.to_string());
+        let sa = |k: &str| -> Vec<String> {
+            readback.get(k).and_then(|v| v.as_array())
                 .map(|a| a.iter().filter_map(|v| v.as_str()).map(str::to_string).collect())
                 .unwrap_or_default()
         };
-
-        let validated_disposition = match readback
-            .get("rollbackDisposition")
-            .or_else(|| readback.get("rollback_disposition"))
-        {
+        let validated_disposition = match readback.get("rollbackDisposition").or_else(|| readback.get("rollback_disposition")) {
             None => default_rollback_disposition(),
-            Some(inline) => {
-                let wrapped = wrap_rollback_disposition_for_readback(inline);
-                RollbackDispositionJSON::validated(wrapped).map_err(|e| {
-                    db::metrics::record_p083_rollout_contract_lint(
-                        "P083",
-                        "fail",
-                        Some("rollback_contract_invalid"),
-                    );
-                    anyhow::anyhow!(
-                        "P083 rollback_disposition_v1 output validation failed (rejected before GraphQL serialization): {e}"
-                    )
-                })?
-            }
+            Some(inline) => RollbackDispositionJSON::validated(wrap_rollback_disposition_for_readback(inline)).map_err(|e| {
+                db::metrics::record_p083_rollout_contract_lint("P083", "fail", Some("rollback_contract_invalid"));
+                anyhow::anyhow!("P083 rollback_disposition_v1 output validation failed (rejected before GraphQL serialization): {e}")
+            })?,
         };
-
-        let hold_conditions = str_arr("holdConditions");
-        let enforcement_mode = str_field("enforcementMode");
-        let contract_decision = str_field("backendDecision");
-        let projection_integrity = str_field("projectionIntegrity");
-
+        let (hold_conditions, enforcement_mode, contract_decision, projection_integrity) =
+            (sa("holdConditions"), s("enforcementMode"), s("backendDecision"), s("projectionIntegrity"));
         Ok(GqlP083RolloutContractReadback {
             schema_version: Self::SCHEMA_VERSION.to_string(),
-            rollout_contract_status: str_or("status", "not_applicable"),
-            rollout_contract_decision: contract_decision
-                .clone()
-                .unwrap_or_else(|| "not_applicable".to_string()),
-            rollout_contract_failure_reasons: str_arr("failureReasons"),
-            rollout_contract_waiver_state: str_or("waiverState", "none"),
-            rollout_contract_waiver_expires_at: str_field("waiverExpiresAt"),
-            rollout_contract_enforcement_mode: enforcement_mode
-                .clone()
-                .unwrap_or_else(|| "disabled".to_string()),
-            rollout_contract_enforcement_mode_reason: str_or(
-                "enforcementModeReason",
-                "not_applicable",
-            ),
+            rollout_contract_status: so("status", "not_applicable"),
+            rollout_contract_decision: contract_decision.clone().unwrap_or_else(|| "not_applicable".into()),
+            rollout_contract_failure_reasons: sa("failureReasons"),
+            rollout_contract_waiver_state: so("waiverState", "none"),
+            rollout_contract_waiver_expires_at: s("waiverExpiresAt"),
+            rollout_contract_enforcement_mode: enforcement_mode.clone().unwrap_or_else(|| "disabled".into()),
+            rollout_contract_enforcement_mode_reason: so("enforcementModeReason", "not_applicable"),
             rollout_contract_hold_conditions: hold_conditions.clone(),
             rollout_contract_rollback_disposition: validated_disposition.clone(),
-            rollout_contract_source_lane: str_or("sourceLane", "not_applicable"),
-            rollout_contract_enabled_state: str_or("enabledState", "disabled"),
-            rollout_contract_disabled_reason_code: str_field("disabledReasonCode"),
-            rollout_contract_action_id: str_field("actionId"),
-            rollout_contract_operator_message: str_or("operatorMessage", "not_applicable"),
-            rollout_contract_projection_integrity: projection_integrity
-                .clone()
-                .unwrap_or_else(|| "not_applicable".to_string()),
-            rollout_contract_cutover_policy_revision: str_or(
-                "cutoverPolicyRevision",
-                "not_applicable",
-            ),
-            rollout_contract_diagnostic_redaction: str_or(
-                "diagnosticRedaction",
-                "not_applicable",
-            ),
-            rollout_contract_next_steps: str_arr("nextSteps"),
-            rollout_contract_shutdown_deadline_config_state: str_or(
-                "rollout_contract_shutdown_deadline_config_state",
-                "not_configured",
-            ),
-            rollout_contract_command_lease_ttl_config_state: str_or(
-                "rollout_contract_command_lease_ttl_config_state",
-                "not_configured",
-            ),
-            p083_rollback_ttl_expires_at: str_field("p083_rollback_ttl_expires_at"),
-            p083_last_preflight_hash: str_field("p083_last_preflight_hash"),
+            rollout_contract_source_lane: so("sourceLane", "not_applicable"),
+            rollout_contract_enabled_state: so("enabledState", "disabled"),
+            rollout_contract_disabled_reason_code: s("disabledReasonCode"),
+            rollout_contract_action_id: s("actionId"),
+            rollout_contract_operator_message: so("operatorMessage", "not_applicable"),
+            rollout_contract_projection_integrity: projection_integrity.clone().unwrap_or_else(|| "not_applicable".into()),
+            rollout_contract_cutover_policy_revision: so("cutoverPolicyRevision", "not_applicable"),
+            rollout_contract_diagnostic_redaction: so("diagnosticRedaction", "not_applicable"),
+            rollout_contract_next_steps: sa("nextSteps"),
+            rollout_contract_shutdown_deadline_config_state: so("rollout_contract_shutdown_deadline_config_state", "not_configured"),
+            rollout_contract_command_lease_ttl_config_state: so("rollout_contract_command_lease_ttl_config_state", "not_configured"),
+            p083_rollback_ttl_expires_at: s("p083_rollback_ttl_expires_at"),
+            p083_last_preflight_hash: s("p083_last_preflight_hash"),
             p083_shutdown_queue_rank: queue_rank,
             applied_migrations: None,
             rollback_disposition: Some(validated_disposition),
@@ -480,163 +440,97 @@ impl GqlP083RolloutContractReadback {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::{json, Value as Json};
     use RollbackDispositionValidationError as ErrKind;
 
-    fn disp(mode: serde_json::Value, risk: serde_json::Value, steps: serde_json::Value) -> serde_json::Value {
-        serde_json::json!({
-            "schema_version": "rollback_disposition_v1",
-            "mode": mode,
-            "data_loss_risk": risk,
-            "steps": steps,
-        })
+    fn disp(mode: Json, risk: Json, steps: Json) -> Json {
+        json!({ "schema_version": "rollback_disposition_v1", "mode": mode, "data_loss_risk": risk, "steps": steps })
     }
+    fn valid_disp(mode: &str, steps: Json) -> Json { disp(json!(mode), json!("none"), steps) }
 
     #[test]
     fn valid_rollback_disposition_passes() {
-        let v = disp(
-            serde_json::json!("feature_flag_disable_or_enforcement_mode_permissive"),
-            serde_json::json!("none"),
-            serde_json::json!(["Move enforcement mode through an audited mutation."]),
-        );
-        assert!(validate_rollback_disposition_v1(&v).is_ok());
+        assert!(validate_rollback_disposition_v1(&valid_disp("feature_flag_disable_or_enforcement_mode_permissive", json!(["Move enforcement mode through an audited mutation."]))).is_ok());
     }
-
     #[test]
     fn missing_schema_version_rejected() {
-        let v = serde_json::json!({ "mode": "feature_flag_disable_or_enforcement_mode_permissive", "data_loss_risk": "none", "steps": [] });
-        assert!(matches!(validate_rollback_disposition_v1(&v), Err(ErrKind::MissingField("schema_version"))));
+        assert!(matches!(validate_rollback_disposition_v1(&json!({ "mode": "feature_flag_disable_or_enforcement_mode_permissive", "data_loss_risk": "none", "steps": [] })), Err(ErrKind::MissingField("schema_version"))));
     }
-
     #[test]
     fn wrong_schema_version_rejected() {
-        let v = serde_json::json!({ "schema_version": "rollback_disposition_v2", "mode": "test", "data_loss_risk": "none", "steps": [] });
-        assert!(matches!(validate_rollback_disposition_v1(&v), Err(ErrKind::InvalidSchemaVersion)));
+        assert!(matches!(validate_rollback_disposition_v1(&json!({ "schema_version": "rollback_disposition_v2", "mode": "test", "data_loss_risk": "none", "steps": [] })), Err(ErrKind::InvalidSchemaVersion)));
     }
-
     #[test]
     fn non_string_mode_rejected() {
-        let v = disp(serde_json::json!(42), serde_json::json!("none"), serde_json::json!([]));
-        assert!(matches!(validate_rollback_disposition_v1(&v), Err(ErrKind::InvalidModeType)));
+        assert!(matches!(validate_rollback_disposition_v1(&disp(json!(42), json!("none"), json!([]))), Err(ErrKind::InvalidModeType)));
     }
-
     #[test]
     fn non_array_steps_rejected() {
-        let v = disp(serde_json::json!("test"), serde_json::json!("none"), serde_json::json!("not_an_array"));
-        assert!(matches!(validate_rollback_disposition_v1(&v), Err(ErrKind::InvalidStepsType)));
+        assert!(matches!(validate_rollback_disposition_v1(&disp(json!("test"), json!("none"), json!("not_an_array"))), Err(ErrKind::InvalidStepsType)));
     }
-
     #[test]
     fn missing_steps_rejected() {
-        let v = serde_json::json!({ "schema_version": "rollback_disposition_v1", "mode": "feature_flag_disable_or_enforcement_mode_permissive", "data_loss_risk": "none" });
-        assert!(matches!(validate_rollback_disposition_v1(&v), Err(ErrKind::MissingField("steps"))));
+        assert!(matches!(validate_rollback_disposition_v1(&json!({ "schema_version": "rollback_disposition_v1", "mode": "feature_flag_disable_or_enforcement_mode_permissive", "data_loss_risk": "none" })), Err(ErrKind::MissingField("steps"))));
     }
-
     #[test]
     fn invalid_data_loss_risk_rejected() {
-        let v = disp(serde_json::json!("test"), serde_json::json!("extreme"), serde_json::json!([]));
-        assert!(matches!(validate_rollback_disposition_v1(&v), Err(ErrKind::InvalidDataLossRisk(_))));
+        assert!(matches!(validate_rollback_disposition_v1(&disp(json!("test"), json!("extreme"), json!([]))), Err(ErrKind::InvalidDataLossRisk(_))));
     }
-
     #[test]
     fn numeric_data_loss_risk_rejected() {
-        let v = disp(serde_json::json!("test"), serde_json::json!(0), serde_json::json!([]));
-        assert!(matches!(validate_rollback_disposition_v1(&v), Err(ErrKind::InvalidDataLossRiskType)));
+        assert!(matches!(validate_rollback_disposition_v1(&disp(json!("test"), json!(0), json!([]))), Err(ErrKind::InvalidDataLossRiskType)));
     }
-
     #[test]
     fn null_data_loss_risk_rejected() {
-        let v = disp(serde_json::json!("test"), serde_json::Value::Null, serde_json::json!([]));
-        assert!(matches!(validate_rollback_disposition_v1(&v), Err(ErrKind::InvalidDataLossRiskType)));
+        assert!(matches!(validate_rollback_disposition_v1(&disp(json!("test"), Json::Null, json!([]))), Err(ErrKind::InvalidDataLossRiskType)));
     }
-
     #[test]
     fn object_data_loss_risk_rejected() {
-        let v = disp(serde_json::json!("test"), serde_json::json!({"level": "none"}), serde_json::json!([]));
-        assert!(matches!(validate_rollback_disposition_v1(&v), Err(ErrKind::InvalidDataLossRiskType)));
+        assert!(matches!(validate_rollback_disposition_v1(&disp(json!("test"), json!({"level": "none"}), json!([]))), Err(ErrKind::InvalidDataLossRiskType)));
     }
-
     #[test]
     fn wrap_adds_schema_version_does_not_inject_steps() {
-        let wrapped = wrap_rollback_disposition_for_readback(&serde_json::json!({
-            "mode": "feature_flag_disable_or_enforcement_mode_permissive",
-            "data_loss_risk": "none"
-        }));
+        let wrapped = wrap_rollback_disposition_for_readback(&json!({ "mode": "feature_flag_disable_or_enforcement_mode_permissive", "data_loss_risk": "none" }));
         assert_eq!(wrapped["schema_version"], "rollback_disposition_v1");
         assert!(wrapped.get("steps").is_none());
         assert!(validate_rollback_disposition_v1(&wrapped).is_err());
     }
-
     #[test]
     fn wrap_does_not_allow_inline_to_override_schema_version() {
-        let wrapped = wrap_rollback_disposition_for_readback(&serde_json::json!({
-            "schema_version": "malicious_v99", "mode": "test", "data_loss_risk": "none", "steps": []
-        }));
+        let wrapped = wrap_rollback_disposition_for_readback(&json!({ "schema_version": "malicious_v99", "mode": "test", "data_loss_risk": "none", "steps": [] }));
         assert_eq!(wrapped["schema_version"], "rollback_disposition_v1");
     }
-
     #[test]
     fn wrap_preserves_existing_steps() {
-        let wrapped = wrap_rollback_disposition_for_readback(&serde_json::json!({
-            "mode": "p083.rollback_execution_to_permissive_or_disabled",
-            "data_loss_risk": "none",
-            "steps": ["Call p083.rollback_execution with operator principal."]
-        }));
+        let wrapped = wrap_rollback_disposition_for_readback(&json!({ "mode": "p083.rollback_execution_to_permissive_or_disabled", "data_loss_risk": "none", "steps": ["Call p083.rollback_execution with operator principal."] }));
         assert_eq!(wrapped["steps"].as_array().unwrap().len(), 1);
         assert!(validate_rollback_disposition_v1(&wrapped).is_ok());
     }
-
     #[test]
     fn rollback_disposition_json_validated_rejects_missing_field() {
-        let v = serde_json::json!({ "schema_version": "rollback_disposition_v1", "data_loss_risk": "none", "steps": [] });
-        assert!(RollbackDispositionJSON::validated(v).is_err());
+        assert!(RollbackDispositionJSON::validated(json!({ "schema_version": "rollback_disposition_v1", "data_loss_risk": "none", "steps": [] })).is_err());
     }
-
     #[test]
     fn from_readback_json_rejects_invalid_disposition_not_fallback() {
-        let readback = serde_json::json!({
-            "rollbackDisposition": { "mode": "some_mode", "data_loss_risk": "none" },
-            "status": "pass", "backendDecision": "release"
-        });
-        assert!(GqlP083RolloutContractReadback::from_readback_json(&readback, None).is_err());
+        assert!(GqlP083RolloutContractReadback::from_readback_json(&json!({ "rollbackDisposition": { "mode": "some_mode", "data_loss_risk": "none" }, "status": "pass", "backendDecision": "release" }), None).is_err());
     }
-
     #[test]
     fn from_readback_json_succeeds_with_no_disposition_field() {
-        let readback = serde_json::json!({ "status": "not_applicable", "backendDecision": "not_applicable" });
-        let obj = GqlP083RolloutContractReadback::from_readback_json(&readback, None).unwrap();
+        let obj = GqlP083RolloutContractReadback::from_readback_json(&json!({ "status": "not_applicable", "backendDecision": "not_applicable" }), None).unwrap();
         assert_eq!(obj.rollout_contract_rollback_disposition.inner()["mode"], "not_applicable");
     }
-
     #[test]
     fn from_readback_json_succeeds_with_valid_disposition() {
-        let readback = serde_json::json!({
-            "rollbackDisposition": {
-                "mode": "p083.rollback_execution_to_permissive_or_disabled",
-                "data_loss_risk": "none",
-                "steps": ["Call p083RollbackExecution."]
-            },
-            "status": "pass"
-        });
-        assert!(GqlP083RolloutContractReadback::from_readback_json(&readback, None).is_ok());
+        assert!(GqlP083RolloutContractReadback::from_readback_json(&json!({ "rollbackDisposition": { "mode": "p083.rollback_execution_to_permissive_or_disabled", "data_loss_risk": "none", "steps": ["Call p083RollbackExecution."] }, "status": "pass" }), None).is_ok());
     }
-
     #[test]
     fn extra_property_rejected_additional_properties_false() {
-        let v = serde_json::json!({
-            "schema_version": "rollback_disposition_v1",
-            "mode": "p083.rollback_execution_to_permissive_or_disabled",
-            "data_loss_risk": "none", "steps": [], "extra_diagnostic": "leaked field"
-        });
-        let err = validate_rollback_disposition_v1(&v).unwrap_err();
+        let err = validate_rollback_disposition_v1(&json!({ "schema_version": "rollback_disposition_v1", "mode": "p083.rollback_execution_to_permissive_or_disabled", "data_loss_risk": "none", "steps": [], "extra_diagnostic": "leaked field" })).unwrap_err();
         assert!(matches!(err, ErrKind::ExtraProperty(ref k) if k == "extra_diagnostic"));
     }
-
     #[test]
     fn wrap_strips_extra_properties_before_validation() {
-        let wrapped = wrap_rollback_disposition_for_readback(&serde_json::json!({
-            "mode": "p083.rollback_execution_to_permissive_or_disabled",
-            "data_loss_risk": "none", "steps": ["Step"], "extra_field": "should be stripped"
-        }));
+        let wrapped = wrap_rollback_disposition_for_readback(&json!({ "mode": "p083.rollback_execution_to_permissive_or_disabled", "data_loss_risk": "none", "steps": ["Step"], "extra_field": "should be stripped" }));
         assert!(wrapped.get("extra_field").is_none());
         assert!(validate_rollback_disposition_v1(&wrapped).is_ok());
     }
@@ -657,206 +551,68 @@ pub struct GqlP083IdentityHoldSession {
     pub reason_detail: Option<String>,
 }
 
-/// P083: GraphQL payload returned by the providerSessionShutdown mutation.
-#[derive(SimpleObject, Clone, Debug)]
-#[graphql(name = "ProviderSessionShutdownSuccess")]
-pub struct GqlP083ProviderSessionShutdownSuccess {
-    /// true when process signal dispatch is active (process_id was known at command time).
-    /// false means the intent is held pending manual identity check (ProviderSessionShutdownHeld).
-    pub scheduled: bool,
-    /// Authoritative provider session ID from provider_sessions.
-    pub provider_session_id: String,
-    /// Service-assigned epoch ms for the cancellation intent.
-    pub cancellation_epoch: i64,
-    /// Command journal entry ID for auditability.
-    pub journal_id: String,
-    /// Replayed CallerRequestId confirming idempotency lease.
-    pub request_id: String,
-    /// Non-null when process_id was unknown at command time (SEC-P083-HIGH-001).
-    /// Value: "manual_process_identity_check". Null when scheduled=true.
-    pub operator_next_step_code: Option<String>,
-}
+macro_rules! p083_payload {
+    ($success_gql:literal => $success:ident, $payload_gql:literal => $payload:ident { $($field:ident : $ty:ty),+ $(,)? }) => {
+        #[derive(SimpleObject, Clone, Debug)]
+        #[graphql(name = $success_gql)]
+        pub struct $success { $(pub $field: $ty,)+ }
 
-#[derive(Union, Clone, Debug)]
-#[graphql(name = "ProviderSessionShutdownPayload")]
-pub enum GqlP083ProviderSessionShutdownPayload {
-    Success(GqlP083ProviderSessionShutdownSuccess),
-    Denial(DenialPayload),
-}
-
-/// P083: GraphQL payload returned by the runsCancel mutation.
-#[derive(SimpleObject, Clone, Debug)]
-#[graphql(name = "RunsCancelSuccess")]
-pub struct GqlRunsCancelSuccess {
-    pub run_id: String,
-    pub cancellation_epoch: Option<i64>,
-    pub journal_id: String,
-    pub request_id: String,
-}
-
-#[derive(Union, Clone, Debug)]
-#[graphql(name = "RunsCancelPayload")]
-pub enum GqlRunsCancelPayload {
-    Success(GqlRunsCancelSuccess),
-    Denial(DenialPayload),
-}
-
-/// P083: GraphQL payload returned by the stagesRetry mutation.
-#[derive(SimpleObject, Clone, Debug)]
-#[graphql(name = "StagesRetrySuccess")]
-pub struct GqlStagesRetrySuccess {
-    pub stage_execution_id: String,
-    pub stage_id: String,
-    pub journal_id: String,
-    pub request_id: String,
-}
-
-#[derive(Union, Clone, Debug)]
-#[graphql(name = "StagesRetryPayload")]
-pub enum GqlStagesRetryPayload {
-    Success(GqlStagesRetrySuccess),
-    Denial(DenialPayload),
-}
-
-/// P083: GraphQL payload returned by the sideEffectsForceReconcile mutation.
-#[derive(SimpleObject, Clone, Debug)]
-#[graphql(name = "SideEffectsForceReconcileSuccess")]
-pub struct GqlSideEffectsForceReconcileSuccess {
-    pub side_effect_id: String,
-    pub journal_id: String,
-    pub request_id: String,
-}
-
-#[derive(Union, Clone, Debug)]
-#[graphql(name = "SideEffectsForceReconcilePayload")]
-pub enum GqlSideEffectsForceReconcilePayload {
-    Success(GqlSideEffectsForceReconcileSuccess),
-    Denial(DenialPayload),
-}
-
-/// P083: GraphQL payload returned by the p083RollbackExecution mutation.
-#[derive(Enum, Copy, Clone, Eq, PartialEq, Debug)]
-#[graphql(name = "P083RollbackTargetMode", rename_items = "snake_case")]
-pub enum GqlP083RollbackTargetMode {
-    Permissive,
-    Disabled,
-}
-
-impl GqlP083RollbackTargetMode {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Permissive => "permissive",
-            Self::Disabled => "disabled",
+        #[derive(Union, Clone, Debug)]
+        #[graphql(name = $payload_gql)]
+        pub enum $payload {
+            Success($success),
+            Denial(DenialPayload),
         }
-    }
+    };
 }
 
-#[derive(Enum, Copy, Clone, Eq, PartialEq, Debug)]
-#[graphql(name = "P083EnforcementMode", rename_items = "snake_case")]
-pub enum GqlP083EnforcementMode {
-    Disabled,
-    Permissive,
-    Enforce,
-}
+macro_rules! p083_str_enum {
+    ($gql_name:literal => $ty:ident { $($var:ident => $s:literal),+ $(,)? }) => {
+        #[derive(Enum, Copy, Clone, Eq, PartialEq, Debug)]
+        #[graphql(name = $gql_name, rename_items = "snake_case")]
+        pub enum $ty { $($var,)+ }
 
-impl GqlP083EnforcementMode {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Disabled => "disabled",
-            Self::Permissive => "permissive",
-            Self::Enforce => "enforce",
+        impl $ty {
+            pub fn as_str(self) -> &'static str {
+                match self { $(Self::$var => $s,)+ }
+            }
         }
-    }
+    };
 }
 
-/// P083: GraphQL payload returned by the p083RollbackExecution mutation.
-#[derive(SimpleObject, Clone, Debug)]
-#[graphql(name = "P083RollbackExecutionSuccess")]
-pub struct GqlP083RollbackExecutionSuccess {
-    /// true when the rollback was durably committed to the audit table.
-    pub committed: bool,
-    /// The rollback target mode: permissive or disabled.
-    pub target_enforcement_mode: String,
-    /// Command journal entry ID for auditability.
-    pub journal_id: String,
-    /// Replayed CallerRequestId confirming idempotency lease.
-    pub request_id: String,
-}
+p083_payload!("ProviderSessionShutdownSuccess" => GqlP083ProviderSessionShutdownSuccess, "ProviderSessionShutdownPayload" => GqlP083ProviderSessionShutdownPayload {
+    scheduled: bool, provider_session_id: String, cancellation_epoch: i64,
+    journal_id: String, request_id: String, operator_next_step_code: Option<String>,
+});
+p083_payload!("RunsCancelSuccess" => GqlRunsCancelSuccess, "RunsCancelPayload" => GqlRunsCancelPayload {
+    run_id: String, cancellation_epoch: Option<i64>, journal_id: String, request_id: String,
+});
+p083_payload!("StagesRetrySuccess" => GqlStagesRetrySuccess, "StagesRetryPayload" => GqlStagesRetryPayload {
+    stage_execution_id: String, stage_id: String, journal_id: String, request_id: String,
+});
+p083_payload!("SideEffectsForceReconcileSuccess" => GqlSideEffectsForceReconcileSuccess, "SideEffectsForceReconcilePayload" => GqlSideEffectsForceReconcilePayload {
+    side_effect_id: String, journal_id: String, request_id: String,
+});
 
-#[derive(Union, Clone, Debug)]
-#[graphql(name = "P083RollbackExecutionPayload")]
-pub enum GqlP083RollbackExecutionPayload {
-    Success(GqlP083RollbackExecutionSuccess),
-    Denial(DenialPayload),
-}
+p083_str_enum!("P083RollbackTargetMode" => GqlP083RollbackTargetMode {
+    Permissive => "permissive", Disabled => "disabled",
+});
+p083_str_enum!("P083EnforcementMode" => GqlP083EnforcementMode {
+    Disabled => "disabled", Permissive => "permissive", Enforce => "enforce",
+});
 
-/// P083: GraphQL payload returned by the p083SetEnforcementMode mutation.
-#[derive(SimpleObject, Clone, Debug)]
-#[graphql(name = "P083SetEnforcementModeSuccess")]
-pub struct GqlP083SetEnforcementModeSuccess {
-    /// true when the mode change was durably committed.
-    pub committed: bool,
-    /// The new enforcement mode: disabled, permissive, or enforce.
-    pub enforcement_mode: String,
-    /// Command journal entry ID for auditability.
-    pub journal_id: String,
-    /// Replayed CallerRequestId confirming idempotency lease.
-    pub request_id: String,
-}
-
-#[derive(Union, Clone, Debug)]
-#[graphql(name = "P083SetEnforcementModePayload")]
-pub enum GqlP083SetEnforcementModePayload {
-    Success(GqlP083SetEnforcementModeSuccess),
-    Denial(DenialPayload),
-}
-
-/// P083: GraphQL payload returned by the runsRetry mutation.
-#[derive(SimpleObject, Clone, Debug)]
-#[graphql(name = "RunsRetrySuccess")]
-pub struct GqlRetryRunSuccess {
-    /// true when the AdvanceRun work item was durably enqueued.
-    pub queued: bool,
-    /// Run ID that was re-queued.
-    pub run_id: String,
-    /// Command journal entry ID for auditability.
-    pub journal_id: String,
-    /// Replayed CallerRequestId confirming idempotency lease.
-    pub request_id: String,
-}
-
-#[derive(Union, Clone, Debug)]
-#[graphql(name = "RunsRetryPayload")]
-pub enum GqlRetryRunPayload {
-    Success(GqlRetryRunSuccess),
-    Denial(DenialPayload),
-}
-
-/// P083: GraphQL payload returned by the p083MarkProviderSessionProcessAbsent mutation.
-/// Per manual_process_identity_check_ui_v1.available_actions.mark_process_absent:
-/// operator has confirmed the process is absent; process_fate=absent_verified and
-/// held intent is re-opened to requested so settlement can resume.
-#[derive(SimpleObject, Clone, Debug)]
-#[graphql(name = "P083MarkProcessAbsentSuccess")]
-pub struct GqlP083MarkProcessAbsentSuccess {
-    /// true when process_fate was successfully moved to absent_verified.
-    pub marked_absent: bool,
-    /// Authoritative provider session ID.
-    pub provider_session_id: String,
-    /// The cancellation_epoch of the cleared held intent.
-    pub cancellation_epoch: i64,
-    /// Command journal entry ID for auditability.
-    pub journal_id: String,
-    /// Replayed CallerRequestId confirming idempotency lease.
-    pub request_id: String,
-}
-
-#[derive(Union, Clone, Debug)]
-#[graphql(name = "P083MarkProcessAbsentPayload")]
-pub enum GqlP083MarkProcessAbsentPayload {
-    Success(GqlP083MarkProcessAbsentSuccess),
-    Denial(DenialPayload),
-}
+p083_payload!("P083RollbackExecutionSuccess" => GqlP083RollbackExecutionSuccess, "P083RollbackExecutionPayload" => GqlP083RollbackExecutionPayload {
+    committed: bool, target_enforcement_mode: String, journal_id: String, request_id: String,
+});
+p083_payload!("P083SetEnforcementModeSuccess" => GqlP083SetEnforcementModeSuccess, "P083SetEnforcementModePayload" => GqlP083SetEnforcementModePayload {
+    committed: bool, enforcement_mode: String, journal_id: String, request_id: String,
+});
+p083_payload!("RunsRetrySuccess" => GqlRetryRunSuccess, "RunsRetryPayload" => GqlRetryRunPayload {
+    queued: bool, run_id: String, journal_id: String, request_id: String,
+});
+p083_payload!("P083MarkProcessAbsentSuccess" => GqlP083MarkProcessAbsentSuccess, "P083MarkProcessAbsentPayload" => GqlP083MarkProcessAbsentPayload {
+    marked_absent: bool, provider_session_id: String, cancellation_epoch: i64, journal_id: String, request_id: String,
+});
 
 /// P083: GraphQL readback row for a cancel_late_output_overflow latch.
 /// Per post_cancel_late_output_contract_v1.readback_fields.
