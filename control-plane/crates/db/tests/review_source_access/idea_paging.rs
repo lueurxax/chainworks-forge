@@ -19,6 +19,41 @@ async fn origin(pool: &PgPool, idea: IdeaId) -> Result<RunId> {
     Ok(run)
 }
 
+async fn insert_run<'e>(
+    exec: impl sqlx::Executor<'e, Database = sqlx::Postgres>,
+    run: RunId,
+    idea: &str,
+) -> Result<()> {
+    sqlx::query("INSERT INTO runs(id,idea_id,workflow_id,workflow_title,workspace_root,artifact_root,started_at) VALUES($1,$2,'wf','wf','unused','unused','now')")
+        .bind(run.to_string()).bind(idea).execute(exec).await?;
+    Ok(())
+}
+
+async fn insert_policy<'e>(
+    exec: impl sqlx::Executor<'e, Database = sqlx::Postgres>,
+    run: RunId,
+    rules: &[PolicyRule],
+) -> Result<()> {
+    sqlx::query("INSERT INTO review_source_access_policies VALUES($1,1,$2,'now')")
+        .bind(run.to_string())
+        .bind(serde_json::to_string(rules)?)
+        .execute(exec)
+        .await?;
+    Ok(())
+}
+
+async fn admission_count(pool: &PgPool) -> Result<i64> {
+    Ok(sqlx::query_scalar("SELECT COUNT(*) FROM public.principal_release_admissions WHERE store_id=current_setting('chainworks.store_id')")
+        .fetch_one(pool)
+        .await?)
+}
+
+async fn temp_pool(name: &str) -> Result<(tempfile::TempDir, PgPool)> {
+    let dir = tempfile::tempdir()?;
+    let pool = crate::pg_fixture::registered(&format!("{}", dir.path().join(name).display())).await?;
+    Ok((dir, pool))
+}
+
 // Count actual rows delivered by SQLx, including those from the independent
 // PostgreSQL release transaction. Scoping the subscriber to this future
 // excludes background queries without modifying a source or a grant.
@@ -88,12 +123,7 @@ async fn legacy_diagnostic_records_one_receipt_with_a_single_binding_check() -> 
 #[tokio::test]
 async fn legacy_diagnostic_rechecks_new_shared_origin_before_recording_a_release() -> Result<()> {
     use projection::diagnostics::DiagnosticRead;
-    let dir = tempfile::tempdir()?;
-    let pool = crate::pg_fixture::registered(&format!(
-        "{}",
-        dir.path().join("diagnostics.db").display()
-    ))
-    .await?;
+    let (_dir, pool) = temp_pool("diagnostics.db").await?;
     let (run, _, _) = seed(&pool).await?;
     let read =
         DiagnosticRead::capture(&mut *pool.acquire().await?, run, "reader", &|_| true).await?;
@@ -105,13 +135,8 @@ async fn legacy_diagnostic_rechecks_new_shared_origin_before_recording_a_release
     let mut writer =
         db::writer::begin_repository_transaction(&pool, "review_source_access.admit_release")
             .await?;
-    sqlx::query("INSERT INTO runs(id,idea_id,workflow_id,workflow_title,workspace_root,artifact_root,started_at) VALUES($1,$2,'wf','wf','unused','unused','now')")
-        .bind(sibling.to_string()).bind(&idea).execute(&mut **writer).await?;
-    sqlx::query("INSERT INTO review_source_access_policies VALUES($1,1,$2,'now')")
-        .bind(sibling.to_string())
-        .bind(serde_json::to_string(&[deny(sibling)])?)
-        .execute(&mut **writer)
-        .await?;
+    insert_run(&mut **writer, sibling, &idea).await?;
+    insert_policy(&mut **writer, sibling, &[deny(sibling)]).await?;
     let mut reading = Box::pin(read.admit(&pool, &[], |_| true));
     assert!(
         tokio::time::timeout(std::time::Duration::from_millis(100), &mut reading)
@@ -123,10 +148,7 @@ async fn legacy_diagnostic_rechecks_new_shared_origin_before_recording_a_release
         reading.await.unwrap_err().downcast_ref(),
         Some(AccessError::NotFound)
     ));
-    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM public.principal_release_admissions WHERE store_id=current_setting('chainworks.store_id')")
-        .fetch_one(&pool)
-        .await?;
-    assert_eq!(count, 0);
+    assert_eq!(admission_count(&pool).await?, 0);
 
     access::configure(&pool, sibling, 1, &[]).await?;
     let read =
@@ -187,10 +209,7 @@ async fn legacy_diagnostic_rechecks_policy_workflow_and_idea_binding() -> Result
             Some(AccessError::NotFound | AccessError::StaleAuthorization)
         ));
     }
-    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM public.principal_release_admissions WHERE store_id=current_setting('chainworks.store_id')")
-        .fetch_one(&pool)
-        .await?;
-    assert_eq!(count, 0);
+    assert_eq!(admission_count(&pool).await?, 0);
     Ok(())
 }
 
@@ -210,18 +229,12 @@ async fn diagnostic_batch_rechecks_policy_shared_origin_workflow_and_idea_while_
 ) -> Result<()> {
     use projection::diagnostics::{DiagnosticAdmission, DiagnosticBatch};
 
-    let dir = tempfile::tempdir()?;
-    let pool = crate::pg_fixture::registered(&format!(
-        "{}",
-        dir.path().join("batch.sqlite").display()
-    ))
-    .await?;
+    let (_dir, pool) = temp_pool("batch.sqlite").await?;
     let mut targets = Vec::new();
     for _ in 0..6 {
         let run = RunId::new();
         let id = idea(&pool, "now", "original").await?;
-        sqlx::query("INSERT INTO runs(id,idea_id,workflow_id,workflow_title,workspace_root,artifact_root,started_at) VALUES($1,$2,'wf','wf','unused','unused','now')")
-            .bind(run.to_string()).bind(id.to_string()).execute(&pool).await?;
+        insert_run(&pool, run, &id.to_string()).await?;
         targets.push((run, id));
     }
     let [allowed, revoked, shared, changed, rebound, granted] = targets[..] else {
@@ -231,27 +244,18 @@ async fn diagnostic_batch_rechecks_policy_shared_origin_workflow_and_idea_while_
     let mut writer =
         db::writer::begin_repository_transaction(&pool, "review_source_access.admit_release")
             .await?;
-    sqlx::query("INSERT INTO review_source_access_policies VALUES($1,1,$2,'now')")
-        .bind(revoked.0.to_string())
-        .bind(serde_json::to_string(&[deny(revoked.0)])?)
-        .execute(&mut **writer)
-        .await?;
+    insert_policy(&mut **writer, revoked.0, &[deny(revoked.0)]).await?;
     let mut grant = None;
     for (id, deny_origin) in [(shared.1, true), (granted.1, false)] {
         let sibling = RunId::new();
-        sqlx::query("INSERT INTO runs(id,idea_id,workflow_id,workflow_title,workspace_root,artifact_root,started_at) VALUES($1,$2,'wf','wf','unused','unused','now')")
-            .bind(sibling.to_string()).bind(id.to_string()).execute(&mut **writer).await?;
+        insert_run(&mut **writer, sibling, &id.to_string()).await?;
         let rules = if deny_origin {
             vec![deny(sibling)]
         } else {
             grant = Some(sibling);
             vec![]
         };
-        sqlx::query("INSERT INTO review_source_access_policies VALUES($1,1,$2,'now')")
-            .bind(sibling.to_string())
-            .bind(serde_json::to_string(&rules)?)
-            .execute(&mut **writer)
-            .await?;
+        insert_policy(&mut **writer, sibling, &rules).await?;
     }
     // Both workflow snapshots qualify as unversioned. Recheck the exact original bytes.
     sqlx::query("UPDATE runs SET workflow_snapshot_json='{}' WHERE id=$1")
@@ -393,22 +397,14 @@ async fn p113_idea_batch_deduplicates_shared_origins_and_rechecks_later_pages() 
             .await?
             .is_empty()
     );
-    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM public.principal_release_admissions WHERE store_id=current_setting('chainworks.store_id')")
-        .fetch_one(&pool)
-        .await?;
-    assert_eq!(count, 2);
+    assert_eq!(admission_count(&pool).await?, 2);
     Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn p113_idea_reader_captures_outside_writer_and_rechecks_interleaved_revocation() -> Result<()>
 {
-    let dir = tempfile::tempdir()?;
-    let url = format!(
-        "{}",
-        dir.path().join("ideas.sqlite").display()
-    );
-    let pool = crate::pg_fixture::registered(&url).await?;
+    let (_dir, pool) = temp_pool("ideas.sqlite").await?;
     let id = idea(&pool, "2026-01-01T00:00:00Z", "retained secret").await?;
     let run = origin(&pool, id).await?;
     let captured = std::sync::Arc::new(tokio::sync::Notify::new());
@@ -435,10 +431,7 @@ async fn p113_idea_reader_captures_outside_writer_and_rechecks_interleaved_revoc
     assert_eq!(access::configure(&pool, run, 0, &[deny(run)]).await?, 1);
     release.send(()).unwrap();
     assert!(reader.await??.is_empty());
-    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM public.principal_release_admissions WHERE store_id=current_setting('chainworks.store_id')")
-        .fetch_one(&pool)
-        .await?;
-    assert_eq!(count, 0);
+    assert_eq!(admission_count(&pool).await?, 0);
     Ok(())
 }
 

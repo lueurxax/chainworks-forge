@@ -1,10 +1,45 @@
 #[path = "support/human_publication.rs"]
 mod publication_fixture;
 use anyhow::Result;
-use db::repos::workflow_outputs::{self, CommitOutputs};
+use db::repos::{
+    review_source_access::Recipient,
+    workflow_outputs::{self, CommitOutputs},
+};
 use domain::ids::{ApprovalId, IdeaId, RunId, StageExecutionId};
 use sqlx::PgPool;
 use std::{collections::BTreeMap, sync::Arc};
+
+fn principal(run_id: RunId, id: &str) -> Recipient {
+    Recipient::Principal {
+        run_id,
+        principal_id: id.into(),
+    }
+}
+
+async fn insert_approval(
+    pool: &PgPool,
+    id: &str,
+    run: RunId,
+    stage: &str,
+    decision: &str,
+    at: &str,
+) -> Result<()> {
+    sqlx::query("INSERT INTO approvals(id,run_id,stage_id,decision,requested_at) VALUES ($1,$2,$3,$4,$5)")
+        .bind(id)
+        .bind(run.to_string())
+        .bind(stage)
+        .bind(decision)
+        .bind(at)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+fn temp_url(name: &str) -> Result<(tempfile::TempDir, String)> {
+    let tmp = tempfile::tempdir()?;
+    let url = format!("{}", tmp.path().join(name).display());
+    Ok((tmp, url))
+}
 
 async fn pool(url: &str) -> Result<PgPool> {
     let pool = crate::pg_fixture::open(url).await?;
@@ -51,18 +86,11 @@ async fn accept(
 
 #[tokio::test]
 async fn pinned_approval_survives_restart_and_machine_output_growth() -> Result<()> {
-    let tmp = tempfile::tempdir()?;
-    let url = format!(
-        "{}",
-        tmp.path().join("files.db").display()
-    );
+    let (_tmp, url) = temp_url("files.db")?;
     let db = pool(&url).await?;
     let (run, stage) = run(&db).await?;
-    use db::repos::{human_files as files, review_source_access::Recipient};
-    let reader = Recipient::Principal {
-        run_id: run,
-        principal_id: "operator".into(),
-    };
+    use db::repos::human_files as files;
+    let reader = principal(run, "operator");
     let mut base = 0;
     let mut pinned = Vec::new();
     for body in ["first proposal", "second proposal"] {
@@ -75,7 +103,7 @@ async fn pinned_approval_survives_restart_and_machine_output_growth() -> Result<
         )
         .await?;
         let id = ApprovalId::new().to_string();
-        sqlx::query("INSERT INTO approvals(id,run_id,stage_id,decision,requested_at) VALUES ($1,$2,'gate','requested','2026-12-10T00:00:00Z')").bind(&id).bind(run.to_string()).execute(&db).await?;
+        insert_approval(&db, &id, run, "gate", "requested", "2026-12-10T00:00:00Z").await?;
         pinned.push(id);
     }
     let mut expected = pinned.clone();
@@ -136,7 +164,7 @@ async fn publication_cost(pool: &PgPool, run: RunId) -> Result<usize> {
 async fn publication_replay_restrictions_and_streamed_integrity_follow_ownership() -> Result<()> {
     use db::repos::{
         human_files as files,
-        review_source_access::{self, PolicyRule, Recipient},
+        review_source_access::{self, PolicyRule},
     };
     let db = pool("").await?;
     let (a, _) = run(&db).await?;
@@ -187,14 +215,8 @@ async fn publication_replay_restrictions_and_streamed_integrity_follow_ownership
     )
     .await?;
     tx.commit().await?;
-    let op = Recipient::Principal {
-        run_id: a,
-        principal_id: "operator".into(),
-    };
-    let peer = Recipient::Principal {
-        run_id: a,
-        principal_id: "peer".into(),
-    };
+    let op = principal(a, "operator");
+    let peer = principal(a, "peer");
     assert!(files::list(&db, &peer).await?.is_empty());
     assert!(files::open(&db, &op, &other, true).await?.is_none());
     assert!(files::component(&db, &op, &other, "1").await?.is_none());
@@ -223,10 +245,7 @@ async fn publication_replay_restrictions_and_streamed_integrity_follow_ownership
     assert!(stream.next_chunk().await.is_err());
     assert!(files::list(&db, &op).await?.is_empty());
     assert!(files::stream(&db, &op, &version, "1").await?.is_none());
-    let other_op = Recipient::Principal {
-        run_id: b,
-        principal_id: "operator".into(),
-    };
+    let other_op = principal(b, "operator");
     let mut permitted = files::stream(&db, &other_op, &other, "1").await?.unwrap();
     let mut copied = vec![];
     while let Some(chunk) = permitted.next_chunk().await? {
@@ -256,12 +275,8 @@ async fn historical_questions(pool:&PgPool) -> Result<()> {
 
 #[tokio::test]
 async fn upgrade_exposes_only_verified_old_pins_without_reading_bodies_in_the_list() -> Result<()> {
-    use db::repos::{human_files as files, review_source_access::Recipient};
-    let tmp = tempfile::tempdir()?;
-    let url = format!(
-        "{}",
-        tmp.path().join("upgrade.db").display()
-    );
+    use db::repos::human_files as files;
+    let (_tmp, url) = temp_url("upgrade.db")?;
     let old = pool(&url).await?;
     let (run, stage) = run(&old).await?;
     let mut ids = vec![];
@@ -279,15 +294,12 @@ async fn upgrade_exposes_only_verified_old_pins_without_reading_bodies_in_the_li
             .await?;
         }
         let id = ApprovalId::new().to_string();
-        sqlx::query("INSERT INTO approvals(id,run_id,stage_id,decision,requested_at) VALUES ($1,$2,'gate','granted','2026-12-10T00:00:00Z')").bind(&id).bind(run.to_string()).execute(&old).await?;
+        insert_approval(&old, &id, run, "gate", "granted", "2026-12-10T00:00:00Z").await?;
         ids.push(id);
     }
     old.close().await;
     let db = pool(&url).await?;
-    let reader = Recipient::Principal {
-        run_id: run,
-        principal_id: "operator".into(),
-    };
+    let reader = principal(run, "operator");
     assert!(files::open(&db, &reader, &ids[0], true).await?.is_none());
     let huge = files::open(&db, &reader, &ids[2], true).await?.unwrap();
     assert!(huge.content_text.is_none());
@@ -318,7 +330,7 @@ async fn shared_idea_and_historical_artifact_cannot_be_republished_as_run_local_
 ) -> Result<()> {
     use db::repos::{
         human_files as files,
-        review_source_access::{self, PolicyRule, Recipient, SourceProvenance},
+        review_source_access::{self, PolicyRule, SourceProvenance},
     };
     let db = pool("").await?;
     let (a, _) = run(&db).await?;
@@ -335,10 +347,7 @@ async fn shared_idea_and_historical_artifact_cannot_be_republished_as_run_local_
         .await?;
     let artifact = uuid::Uuid::new_v4().to_string();
     sqlx::query("INSERT INTO artifacts(id,run_id,stage_id,agent_id,name,contract_id,format,file_path,provider,created_at,is_pinned) VALUES($1,$2,'old','lead','old-note','note','json','unused','fixture','2026-12-10T00:00:00Z',0)").bind(&artifact).bind(a.to_string()).execute(&db).await?;
-    let reader = Recipient::Principal {
-        run_id: protected,
-        principal_id: "alice".into(),
-    };
+    let reader = principal(protected, "alice");
     review_source_access::configure(
         &db,
         protected,
@@ -392,26 +401,17 @@ async fn shared_idea_and_historical_artifact_cannot_be_republished_as_run_local_
         );
     }
     tx.commit().await?;
-    assert!(files::list(
-        &db,
-        &Recipient::Principal {
-            run_id: a,
-            principal_id: "alice".into()
-        }
-    )
-    .await?
-    .is_empty());
+    assert!(files::list(&db, &principal(a, "alice")).await?.is_empty());
     Ok(())
 }
 
 #[tokio::test]
 async fn historical_boundary_decisions_keep_exact_linked_questions_across_restart() -> Result<()> {
-    use db::repos::{human_files as files, review_source_access::Recipient};
+    use db::repos::human_files as files;
     const QUESTION: &str = "blocker_boundary_approval_request";
     const GATE: &str = "state_9_blocker_boundary_approval";
     const AT: &str = "2026-12-10T00:00:00Z";
-    let tmp = tempfile::tempdir()?;
-    let url = format!("{}", tmp.path().join("p094.db").display());
+    let (_tmp, url) = temp_url("p094.db")?;
     let old = pool(&url).await?;
     let (run, stage) = run(&old).await?;
     let mut generation = accept(
@@ -467,20 +467,11 @@ async fn historical_boundary_decisions_keep_exact_linked_questions_across_restar
             },
         )
         .await?;
-        sqlx::query("INSERT INTO approvals(id,run_id,stage_id,decision,requested_at) VALUES ($1,$2,$3,'granted',$4)")
-            .bind(&approval).bind(run.to_string()).bind(GATE).bind(AT).execute(&old).await?;
+        insert_approval(&old, &approval, run, GATE, "granted", AT).await?;
         expected.push((approval, generation, body));
     }
     let missing = ApprovalId::new().to_string();
-    sqlx::query(
-        "INSERT INTO approvals(id,run_id,stage_id,decision,requested_at) VALUES($1,$2,$3,'granted',$4)",
-    )
-    .bind(&missing)
-    .bind(run.to_string())
-    .bind(GATE)
-    .bind(AT)
-    .execute(&old)
-    .await?;
+    insert_approval(&old, &missing, run, GATE, "granted", AT).await?;
     historical_questions(&old).await?;
     files::recover_historical_questions(&old).await?;
     sqlx::query(
@@ -490,10 +481,7 @@ async fn historical_boundary_decisions_keep_exact_linked_questions_across_restar
     .execute(&old)
     .await?;
     old.close().await;
-    let reader = Recipient::Principal {
-        run_id: run,
-        principal_id: "operator".into(),
-    };
+    let reader = principal(run, "operator");
     for _ in 0..2 {
         let db = pool(&url).await?;
         let listed = files::list(&db, &reader).await?;
@@ -530,14 +518,10 @@ async fn historical_boundary_decisions_keep_exact_linked_questions_across_restar
 #[tokio::test]
 async fn corrupt_inline_question_never_links_another_decision_on_upgrade_or_restore() -> Result<()>
 {
-    use db::repos::{human_files as files, review_source_access::Recipient};
+    use db::repos::human_files as files;
     const GATE: &str = "state_9_blocker_boundary_approval";
     const AT: &str = "2026-12-10T00:00:00Z";
-    let tmp = tempfile::tempdir()?;
-    let url = format!(
-        "{}",
-        tmp.path().join("restore.db").display()
-    );
+    let (_tmp, url) = temp_url("restore.db")?;
     let old = pool(&url).await?;
     let (run, stage) = run(&old).await?;
     sqlx::query("UPDATE stage_executions SET stage_id=$1 WHERE id=$2")
@@ -548,8 +532,7 @@ async fn corrupt_inline_question_never_links_another_decision_on_upgrade_or_rest
     let original = ApprovalId::new().to_string();
     let unrelated = ApprovalId::new().to_string();
     for id in [&original, &unrelated] {
-        sqlx::query("INSERT INTO approvals(id,run_id,stage_id,decision,requested_at) VALUES($1,$2,$3,'granted',$4)")
-            .bind(id).bind(run.to_string()).bind(GATE).bind(AT).execute(&old).await?;
+        insert_approval(&old, id, run, GATE, "granted", AT).await?;
     }
     let question = |approval: &str| {
         serde_json::json!({
@@ -593,10 +576,7 @@ async fn corrupt_inline_question_never_links_another_decision_on_upgrade_or_rest
     );
     old.close().await;
 
-    let reader = Recipient::Principal {
-        run_id: run,
-        principal_id: "operator".into(),
-    };
+    let reader = principal(run, "operator");
     let db = pool(&url).await?;
     assert!(
         files::list(&db, &reader).await?.is_empty(),
