@@ -6566,6 +6566,69 @@ fn build_steward_agent_prompt(
 }
 
 impl BackgroundExecutor {
+
+    async fn record_continuation_metric(
+        &self,
+        continuation: &domain::continuation::ContinuationRecord,
+        metric_name: &str,
+        labels_json: serde_json::Value,
+        value: i64,
+    ) -> Result<String> {
+        db::repos::agent_work_continuations::record_p086_continuation_metric_event(
+            &self.pool,
+            Some(&continuation.run_id),
+            Some(&continuation.stage_execution_id),
+            Some(&continuation.agent_execution_id),
+            Some(&continuation.id),
+            metric_name,
+            labels_json,
+            value,
+        )
+        .await
+    }
+
+    fn emit_artifact_created(&self, run_id: RunId, artifact_id: domain::ids::ArtifactId) {
+        let _ = self
+            .events
+            .send(domain::events::DomainEvent::ArtifactCreated {
+                run_id,
+                artifact_id,
+            });
+    }
+
+    fn emit_stage_status_changed(
+        &self,
+        run_id: RunId,
+        stage_execution_id: domain::ids::StageExecutionId,
+        status: domain::stage::StageStatus,
+    ) {
+        let _ = self
+            .events
+            .send(domain::events::DomainEvent::StageStatusChanged {
+                run_id,
+                stage_execution_id,
+                status,
+            });
+    }
+
+    fn emit_runtime_status_changed(
+        &self,
+        run_id: RunId,
+        stage_id: String,
+        agent_id: String,
+        provider: String,
+        event_kind: String,
+    ) {
+        let _ = self
+            .events
+            .send(domain::events::DomainEvent::RuntimeStatusChanged {
+                run_id,
+                stage_id,
+                agent_id,
+                provider,
+                event_kind,
+            });
+    }
     pub fn with_source_dispatch(mut self, service: Option<Arc<crate::execution_source_dispatch::SourceDispatch>>) -> Self {
         self.source_dispatch = service;
         self
@@ -7785,12 +7848,7 @@ impl BackgroundExecutor {
             agent_execution_id: Some(agent_execution_id.to_string()),
         };
         artifacts::insert(&self.pool, &artifact).await?;
-        let _ = self
-            .events
-            .send(domain::events::DomainEvent::ArtifactCreated {
-                run_id: run.id,
-                artifact_id: artifact.id,
-            });
+        self.emit_artifact_created(run.id, artifact.id);
         Ok((
             artifact.id.to_string(),
             artifact.checksum_sha256.unwrap_or_default(),
@@ -8004,13 +8062,7 @@ impl BackgroundExecutor {
             None,
         )
         .await?;
-        db::repos::agent_work_continuations::record_p086_continuation_metric_event(
-            &self.pool,
-            Some(&continuation.run_id),
-            Some(&continuation.stage_execution_id),
-            Some(&continuation.agent_execution_id),
-            Some(&continuation.id),
-            "provider_session_resurrection_attach_failure_total",
+        self.record_continuation_metric(continuation, "provider_session_resurrection_attach_failure_total",
             serde_json::json!({
                 "mode": continuation.mode,
                 "failure_class": "attach_receipt_persist_failed",
@@ -8560,13 +8612,7 @@ impl BackgroundExecutor {
             Some(&continuation_report_artifact_id),
         )
         .await?;
-        db::repos::agent_work_continuations::record_p086_continuation_metric_event(
-            &self.pool,
-            Some(&continuation.run_id),
-            Some(&continuation.stage_execution_id),
-            Some(&continuation.agent_execution_id),
-            Some(&continuation.id),
-            "continuation_settlement_total",
+        self.record_continuation_metric(continuation, "continuation_settlement_total",
             serde_json::json!({
                 "mode": continuation.mode,
                 "trigger_kind": continuation.trigger_kind,
@@ -8580,13 +8626,7 @@ impl BackgroundExecutor {
             .map(|result| result.reused_existing_session)
             .unwrap_or(false)
         {
-            db::repos::agent_work_continuations::record_p086_continuation_metric_event(
-                &self.pool,
-                Some(&continuation.run_id),
-                Some(&continuation.stage_execution_id),
-                Some(&continuation.agent_execution_id),
-                Some(&continuation.id),
-                "continuation_fresh_session_avoided_total",
+            self.record_continuation_metric(continuation, "continuation_fresh_session_avoided_total",
                 serde_json::json!({
                     "mode": continuation.mode,
                     "trigger_kind": continuation.trigger_kind,
@@ -8596,13 +8636,7 @@ impl BackgroundExecutor {
             )
             .await?;
         }
-        db::repos::agent_work_continuations::record_p086_continuation_metric_event(
-            &self.pool,
-            Some(&continuation.run_id),
-            Some(&continuation.stage_execution_id),
-            Some(&continuation.agent_execution_id),
-            Some(&continuation.id),
-            "continuation_changed_files_total",
+        self.record_continuation_metric(continuation, "continuation_changed_files_total",
             serde_json::json!({
                 "mode": continuation.mode,
                 "trigger_kind": continuation.trigger_kind,
@@ -8611,13 +8645,7 @@ impl BackgroundExecutor {
             changed_files.len() as i64,
         )
         .await?;
-        db::repos::agent_work_continuations::record_p086_continuation_metric_event(
-            &self.pool,
-            Some(&continuation.run_id),
-            Some(&continuation.stage_execution_id),
-            Some(&continuation.agent_execution_id),
-            Some(&continuation.id),
-            "continuation_tests_or_gates_total",
+        self.record_continuation_metric(continuation, "continuation_tests_or_gates_total",
             serde_json::json!({
                 "mode": continuation.mode,
                 "trigger_kind": continuation.trigger_kind,
@@ -8628,13 +8656,7 @@ impl BackgroundExecutor {
         .await?;
         let tests_passed_count = Self::p086_tests_passed_count(&tests_or_gates);
         if tests_passed_count > 0 {
-            db::repos::agent_work_continuations::record_p086_continuation_metric_event(
-                &self.pool,
-                Some(&continuation.run_id),
-                Some(&continuation.stage_execution_id),
-                Some(&continuation.agent_execution_id),
-                Some(&continuation.id),
-                "continuation_tests_passed_total",
+            self.record_continuation_metric(continuation, "continuation_tests_passed_total",
                 serde_json::json!({
                     "mode": continuation.mode,
                     "trigger_kind": continuation.trigger_kind,
@@ -8647,13 +8669,7 @@ impl BackgroundExecutor {
         if terminal_status == "succeeded"
             && (!changed_files.is_empty() || tests_passed_count > 0 || !tests_or_gates.is_empty())
         {
-            db::repos::agent_work_continuations::record_p086_continuation_metric_event(
-                &self.pool,
-                Some(&continuation.run_id),
-                Some(&continuation.stage_execution_id),
-                Some(&continuation.agent_execution_id),
-                Some(&continuation.id),
-                "continuation_useful_progress_total",
+            self.record_continuation_metric(continuation, "continuation_useful_progress_total",
                 serde_json::json!({
                     "mode": continuation.mode,
                     "trigger_kind": continuation.trigger_kind,
@@ -8666,13 +8682,7 @@ impl BackgroundExecutor {
         if let Some(validation_outcome) =
             Self::p086_followup_validation_outcome(terminal_status, &tests_or_gates)
         {
-            db::repos::agent_work_continuations::record_p086_continuation_metric_event(
-                &self.pool,
-                Some(&continuation.run_id),
-                Some(&continuation.stage_execution_id),
-                Some(&continuation.agent_execution_id),
-                Some(&continuation.id),
-                "continuation_followup_validation_total",
+            self.record_continuation_metric(continuation, "continuation_followup_validation_total",
                 serde_json::json!({
                     "mode": continuation.mode,
                     "trigger_kind": continuation.trigger_kind,
@@ -8694,13 +8704,7 @@ impl BackgroundExecutor {
                 Self::p086_continuation_duration_seconds(&continuation.created_at, &created_at)
             {
                 let saved_seconds = (estimate_seconds - actual_seconds).max(0);
-                db::repos::agent_work_continuations::record_p086_continuation_metric_event(
-                    &self.pool,
-                    Some(&continuation.run_id),
-                    Some(&continuation.stage_execution_id),
-                    Some(&continuation.agent_execution_id),
-                    Some(&continuation.id),
-                    "continuation_time_saved_seconds",
+                self.record_continuation_metric(continuation, "continuation_time_saved_seconds",
                     serde_json::json!({
                         "mode": continuation.mode,
                         "trigger_kind": continuation.trigger_kind,
@@ -8713,13 +8717,7 @@ impl BackgroundExecutor {
         }
         if let Some(result) = provider_result {
             if let Some(input_tokens) = result.usage.as_ref().and_then(|usage| usage.input_tokens) {
-                db::repos::agent_work_continuations::record_p086_continuation_metric_event(
-                    &self.pool,
-                    Some(&continuation.run_id),
-                    Some(&continuation.stage_execution_id),
-                    Some(&continuation.agent_execution_id),
-                    Some(&continuation.id),
-                    "continuation_provider_session_budget_input_tokens_total",
+                self.record_continuation_metric(continuation, "continuation_provider_session_budget_input_tokens_total",
                     serde_json::json!({
                         "mode": continuation.mode,
                         "trigger_kind": continuation.trigger_kind,
@@ -8731,13 +8729,7 @@ impl BackgroundExecutor {
             }
             if let Some(output_tokens) = result.usage.as_ref().and_then(|usage| usage.output_tokens)
             {
-                db::repos::agent_work_continuations::record_p086_continuation_metric_event(
-                    &self.pool,
-                    Some(&continuation.run_id),
-                    Some(&continuation.stage_execution_id),
-                    Some(&continuation.agent_execution_id),
-                    Some(&continuation.id),
-                    "continuation_provider_session_budget_output_tokens_total",
+                self.record_continuation_metric(continuation, "continuation_provider_session_budget_output_tokens_total",
                     serde_json::json!({
                         "mode": continuation.mode,
                         "trigger_kind": continuation.trigger_kind,
@@ -8752,13 +8744,7 @@ impl BackgroundExecutor {
                 .as_ref()
                 .and_then(|usage| usage.cached_input_tokens)
             {
-                db::repos::agent_work_continuations::record_p086_continuation_metric_event(
-                    &self.pool,
-                    Some(&continuation.run_id),
-                    Some(&continuation.stage_execution_id),
-                    Some(&continuation.agent_execution_id),
-                    Some(&continuation.id),
-                    "continuation_provider_session_budget_cached_input_tokens_total",
+                self.record_continuation_metric(continuation, "continuation_provider_session_budget_cached_input_tokens_total",
                     serde_json::json!({
                         "mode": continuation.mode,
                         "trigger_kind": continuation.trigger_kind,
@@ -8774,13 +8760,7 @@ impl BackgroundExecutor {
                 .and_then(|usage| usage.cost_cents)
                 .or(result.cost_cents)
             {
-                db::repos::agent_work_continuations::record_p086_continuation_metric_event(
-                    &self.pool,
-                    Some(&continuation.run_id),
-                    Some(&continuation.stage_execution_id),
-                    Some(&continuation.agent_execution_id),
-                    Some(&continuation.id),
-                    "continuation_provider_session_budget_cost_cents_total",
+                self.record_continuation_metric(continuation, "continuation_provider_session_budget_cost_cents_total",
                     serde_json::json!({
                         "mode": continuation.mode,
                         "trigger_kind": continuation.trigger_kind,
@@ -9438,13 +9418,7 @@ impl BackgroundExecutor {
         let (transcript_evidence_status, transcript_absence_reason, transcript_bytes) = self
             .p086_reconciliation_transcript_evidence(continuation)
             .await?;
-        db::repos::agent_work_continuations::record_p086_continuation_metric_event(
-            &self.pool,
-            Some(&continuation.run_id),
-            Some(&continuation.stage_execution_id),
-            Some(&continuation.agent_execution_id),
-            Some(&continuation.id),
-            "continuation_reconciliation_transcript_evidence_total",
+        self.record_continuation_metric(continuation, "continuation_reconciliation_transcript_evidence_total",
             serde_json::json!({
                 "evidence_source": transcript_evidence_status.clone(),
                 "outcome": transcript_absence_reason.as_deref().unwrap_or("captured")
@@ -9940,13 +9914,7 @@ impl BackgroundExecutor {
                         Some("attach_timeout"),
                     )
                     .await?;
-                    db::repos::agent_work_continuations::record_p086_continuation_metric_event(
-                        &self.pool,
-                        Some(&cont.run_id),
-                        Some(&cont.stage_execution_id),
-                        Some(&cont.agent_execution_id),
-                        Some(&cont.id),
-                        "provider_session_resurrection_attach_failure_total",
+                    self.record_continuation_metric(&cont, "provider_session_resurrection_attach_failure_total",
                         serde_json::json!({
                             "mode": cont.mode,
                             "failure_class": failure_class,
@@ -9978,13 +9946,7 @@ impl BackgroundExecutor {
                 None,
             )
             .await?;
-            db::repos::agent_work_continuations::record_p086_continuation_metric_event(
-                &self.pool,
-                Some(&cont.run_id),
-                Some(&cont.stage_execution_id),
-                Some(&cont.agent_execution_id),
-                Some(&cont.id),
-                "provider_session_resurrection_attach_success_total",
+            self.record_continuation_metric(&cont, "provider_session_resurrection_attach_success_total",
                 serde_json::json!({
                     "mode": cont.mode,
                     "outcome": "attached"
@@ -10414,13 +10376,7 @@ impl BackgroundExecutor {
                 &prompt_sent_at,
             )
             .await?;
-            db::repos::agent_work_continuations::record_p086_continuation_metric_event(
-                &self.pool,
-                Some(&cont.run_id),
-                Some(&cont.stage_execution_id),
-                Some(&cont.agent_execution_id),
-                Some(&cont.id),
-                "provider_session_resurrection_prompt_sent_total",
+            self.record_continuation_metric(&cont, "provider_session_resurrection_prompt_sent_total",
                 serde_json::json!({
                     "mode": cont.mode,
                     "outcome": "prompt_sent"
@@ -11802,15 +11758,7 @@ impl BackgroundExecutor {
             // route the old worker through fail(pending) after this commit.
             warn!(work_item_id = %item.id, error = %error, "Failed to refresh scheduler after active prompt requeue");
         }
-        let _ = self
-            .events
-            .send(domain::events::DomainEvent::RuntimeStatusChanged {
-                run_id,
-                stage_id: stage_id.to_string(),
-                agent_id: agent_id.to_string(),
-                provider: provider.to_string(),
-                event_kind: "session_requeued_after_transport_closed".to_string(),
-            });
+        self.emit_runtime_status_changed(run_id, stage_id.to_string(), agent_id.to_string(), provider.to_string(), "session_requeued_after_transport_closed".to_string());
         warn!(
             run_id = %run_id,
             stage_id = %stage_id,
@@ -11905,15 +11853,7 @@ impl BackgroundExecutor {
         }
 
         self.work_queue.refresh_scheduler_projection().await?;
-        let _ = self
-            .events
-            .send(domain::events::DomainEvent::RuntimeStatusChanged {
-                run_id,
-                stage_id: stage_id.to_string(),
-                agent_id: agent_id.to_string(),
-                provider: provider.to_string(),
-                event_kind: "session_requeued_after_identity_conflict".to_string(),
-            });
+        self.emit_runtime_status_changed(run_id, stage_id.to_string(), agent_id.to_string(), provider.to_string(), "session_requeued_after_identity_conflict".to_string());
         warn!(
             run_id = %run_id,
             stage_id = %stage_id,
@@ -11970,15 +11910,7 @@ impl BackgroundExecutor {
         }
 
         self.work_queue.refresh_scheduler_projection().await?;
-        let _ = self
-            .events
-            .send(domain::events::DomainEvent::RuntimeStatusChanged {
-                run_id,
-                stage_id: stage_id.to_string(),
-                agent_id: agent_id.to_string(),
-                provider: provider.to_string(),
-                event_kind: "provider_capacity_requeued_after_preflight".to_string(),
-            });
+        self.emit_runtime_status_changed(run_id, stage_id.to_string(), agent_id.to_string(), provider.to_string(), "provider_capacity_requeued_after_preflight".to_string());
         warn!(
             run_id = %run_id,
             stage_id = %stage_id,
@@ -13179,12 +13111,7 @@ impl BackgroundExecutor {
                             },
                         )
                         .await?;
-                    let _ = self
-                        .events
-                        .send(domain::events::DomainEvent::ArtifactCreated {
-                            run_id,
-                            artifact_id: evidence_artifact.id,
-                        });
+                    self.emit_artifact_created(run_id, evidence_artifact.id);
                     stages::settle(
                         &self.pool,
                         stage_execution_id,
@@ -13192,22 +13119,8 @@ impl BackgroundExecutor {
                         completed_at,
                     )
                     .await?;
-                    let _ = self
-                        .events
-                        .send(domain::events::DomainEvent::RuntimeStatusChanged {
-                            run_id,
-                            stage_id: stage_id.clone(),
-                            agent_id: agent_id.clone(),
-                            provider: provider.clone(),
-                            event_kind: "mcp_resolution_blocked".to_string(),
-                        });
-                    let _ = self
-                        .events
-                        .send(domain::events::DomainEvent::StageStatusChanged {
-                            run_id,
-                            stage_execution_id,
-                            status: domain::stage::StageStatus::Failed,
-                        });
+                    self.emit_runtime_status_changed(run_id, stage_id.clone(), agent_id.clone(), provider.clone(), "mcp_resolution_blocked".to_string());
+                    self.emit_stage_status_changed(run_id, stage_execution_id, domain::stage::StageStatus::Failed);
                     projections::publish_run_progress(&self.pool, run_id).await?;
                     info!(
                         run_id = %run_id,
@@ -13775,15 +13688,7 @@ impl BackgroundExecutor {
                     }
                 }
                 if admission.is_ok() && recovered_execution.is_none() {
-                    let _ = self
-                        .events
-                        .send(domain::events::DomainEvent::RuntimeStatusChanged {
-                            run_id,
-                            stage_id: stage_id.clone(),
-                            agent_id: agent_id.clone(),
-                            provider: provider.clone(),
-                            event_kind: "session_started".to_string(),
-                        });
+                    self.emit_runtime_status_changed(run_id, stage_id.clone(), agent_id.clone(), provider.clone(), "session_started".to_string());
 
                     if let Err(error) =
                         p090_prepare_junie_preflight_remediation(&self.pool, agent_exec_id, &req)
@@ -16694,15 +16599,7 @@ impl BackgroundExecutor {
                     domain::agent::AgentStatus::Failed => "session_failed",
                     _ => "session_completed",
                 };
-                let _ = self
-                    .events
-                    .send(domain::events::DomainEvent::RuntimeStatusChanged {
-                        run_id,
-                        stage_id: stage_id.clone(),
-                        agent_id: agent_id.clone(),
-                        provider: provider.clone(),
-                        event_kind: event_kind.to_string(),
-                    });
+                self.emit_runtime_status_changed(run_id, stage_id.clone(), agent_id.clone(), provider.clone(), event_kind.to_string());
 
                 let completed_at = chrono::Utc::now();
                 if is_mediation_owned {
@@ -16785,12 +16682,7 @@ impl BackgroundExecutor {
                     .await?;
                     completion_tx.commit().await?;
                     if let Some(artifact) = mediation_transcript_artifact.as_ref() {
-                        let _ = self
-                            .events
-                            .send(domain::events::DomainEvent::ArtifactCreated {
-                                run_id: run.id,
-                                artifact_id: artifact.id,
-                            });
+                        self.emit_artifact_created(run.id, artifact.id);
                     }
                     if let Some(med_id) = mediation_record_id.as_deref() {
                         let mut tx = self
@@ -18035,12 +17927,7 @@ impl BackgroundExecutor {
                             },
                         )
                         .await?;
-                    let _ = self
-                        .events
-                        .send(domain::events::DomainEvent::ArtifactCreated {
-                            run_id,
-                            artifact_id: evidence_artifact.id,
-                        });
+                    self.emit_artifact_created(run_id, evidence_artifact.id);
                 }
 
                 // Normalize artifacts: copy from artifact_root to canonical
@@ -18459,12 +18346,7 @@ impl BackgroundExecutor {
                     db::repos::side_effects::executor_settle_cas_tx(&mut tx, &settle_params)
                         .await?;
                     tx.commit().await?;
-                    let _ = self
-                        .events
-                        .send(domain::events::DomainEvent::ArtifactCreated {
-                            run_id,
-                            artifact_id: manifest_artifact.id,
-                        });
+                    self.emit_artifact_created(run_id, manifest_artifact.id);
                     projections::rebuild_all_for_run(&self.pool, run_id).await?;
                     info!(
                         run_id = %run_id,
@@ -18535,30 +18417,11 @@ impl BackgroundExecutor {
                     db::repos::side_effects::executor_fail_cas_tx(&mut tx, &fail_params).await?;
                     tx.commit().await?;
                     if let Some(artifact) = delivery_artifact {
-                        let _ = self
-                            .events
-                            .send(domain::events::DomainEvent::ArtifactCreated {
-                                run_id,
-                                artifact_id: artifact.id,
-                            });
+                        self.emit_artifact_created(run_id, artifact.id);
                         info!(run_id = %run_id, receipt_path = %artifact.file_path, "delivery receipt persisted");
                     }
-                    let _ = self
-                        .events
-                        .send(domain::events::DomainEvent::RuntimeStatusChanged {
-                            run_id,
-                            stage_id: stage_id.clone(),
-                            agent_id: agent_id.clone(),
-                            provider: provider.clone(),
-                            event_kind: "session_failed".to_string(),
-                        });
-                    let _ = self
-                        .events
-                        .send(domain::events::DomainEvent::StageStatusChanged {
-                            run_id,
-                            stage_execution_id,
-                            status: domain::stage::StageStatus::Failed,
-                        });
+                    self.emit_runtime_status_changed(run_id, stage_id.clone(), agent_id.clone(), provider.clone(), "session_failed".to_string());
+                    self.emit_stage_status_changed(run_id, stage_execution_id, domain::stage::StageStatus::Failed);
                     projections::rebuild_all_for_run(&self.pool, run_id).await?;
                     info!(
                         run_id = %run_id,
@@ -18707,21 +18570,8 @@ impl BackgroundExecutor {
                         .await?;
                     tx.commit().await?;
                     self.work_queue.notify_ready();
-                    let _ = self
-                        .events
-                        .send(domain::events::DomainEvent::ArtifactCreated {
-                            run_id,
-                            artifact_id: receipt_artifact.id,
-                        });
-                    let _ = self
-                        .events
-                        .send(domain::events::DomainEvent::RuntimeStatusChanged {
-                            run_id,
-                            stage_id: stage_id.clone(),
-                            agent_id: agent_id.clone(),
-                            provider: provider.clone(),
-                            event_kind: "session_completed".to_string(),
-                        });
+                    self.emit_artifact_created(run_id, receipt_artifact.id);
+                    self.emit_runtime_status_changed(run_id, stage_id.clone(), agent_id.clone(), provider.clone(), "session_completed".to_string());
                     projections::rebuild_all_for_run(&self.pool, run_id).await?;
                     info!(
                         run_id = %run_id,
@@ -18793,31 +18643,12 @@ impl BackgroundExecutor {
                     db::repos::side_effects::executor_fail_cas_tx(&mut tx, &fail_params).await?;
                     tx.commit().await?;
                     if let Some(artifact) = delivery_artifact {
-                        let _ = self
-                            .events
-                            .send(domain::events::DomainEvent::ArtifactCreated {
-                                run_id,
-                                artifact_id: artifact.id,
-                            });
+                        self.emit_artifact_created(run_id, artifact.id);
                         info!(run_id = %run_id, receipt_path = %artifact.file_path, "delivery receipt persisted");
                     }
 
-                    let _ = self
-                        .events
-                        .send(domain::events::DomainEvent::RuntimeStatusChanged {
-                            run_id,
-                            stage_id: stage_id.clone(),
-                            agent_id: agent_id.clone(),
-                            provider: provider.clone(),
-                            event_kind: "session_failed".to_string(),
-                        });
-                    let _ = self
-                        .events
-                        .send(domain::events::DomainEvent::StageStatusChanged {
-                            run_id,
-                            stage_execution_id,
-                            status: domain::stage::StageStatus::Failed,
-                        });
+                    self.emit_runtime_status_changed(run_id, stage_id.clone(), agent_id.clone(), provider.clone(), "session_failed".to_string());
+                    self.emit_stage_status_changed(run_id, stage_execution_id, domain::stage::StageStatus::Failed);
                     projections::rebuild_all_for_run(&self.pool, run_id).await?;
                     info!(
                         run_id = %run_id,
@@ -18963,12 +18794,7 @@ impl BackgroundExecutor {
                     db::repos::side_effects::executor_settle_cas_tx(&mut tx, &settle_params)
                         .await?;
                     tx.commit().await?;
-                    let _ = self
-                        .events
-                        .send(domain::events::DomainEvent::ArtifactCreated {
-                            run_id,
-                            artifact_id: bundle_artifact.id,
-                        });
+                    self.emit_artifact_created(run_id, bundle_artifact.id);
                     projections::rebuild_all_for_run(&self.pool, run_id).await?;
                     info!(
                         run_id = %run_id,
@@ -19039,30 +18865,11 @@ impl BackgroundExecutor {
                     db::repos::side_effects::executor_fail_cas_tx(&mut tx, &fail_params).await?;
                     tx.commit().await?;
                     if let Some(artifact) = delivery_artifact {
-                        let _ = self
-                            .events
-                            .send(domain::events::DomainEvent::ArtifactCreated {
-                                run_id,
-                                artifact_id: artifact.id,
-                            });
+                        self.emit_artifact_created(run_id, artifact.id);
                         info!(run_id = %run_id, receipt_path = %artifact.file_path, "delivery receipt persisted");
                     }
-                    let _ = self
-                        .events
-                        .send(domain::events::DomainEvent::RuntimeStatusChanged {
-                            run_id,
-                            stage_id: stage_id.clone(),
-                            agent_id: agent_id.clone(),
-                            provider: provider.clone(),
-                            event_kind: "session_failed".to_string(),
-                        });
-                    let _ = self
-                        .events
-                        .send(domain::events::DomainEvent::StageStatusChanged {
-                            run_id,
-                            stage_execution_id,
-                            status: domain::stage::StageStatus::Failed,
-                        });
+                    self.emit_runtime_status_changed(run_id, stage_id.clone(), agent_id.clone(), provider.clone(), "session_failed".to_string());
+                    self.emit_stage_status_changed(run_id, stage_execution_id, domain::stage::StageStatus::Failed);
                     projections::rebuild_all_for_run(&self.pool, run_id).await?;
                     info!(
                         run_id = %run_id,
@@ -19258,36 +19065,12 @@ impl BackgroundExecutor {
                         .await?;
                     tx.commit().await?;
                     self.work_queue.notify_ready();
-                    let _ = self
-                        .events
-                        .send(domain::events::DomainEvent::ArtifactCreated {
-                            run_id,
-                            artifact_id: upload_artifact.id,
-                        });
+                    self.emit_artifact_created(run_id, upload_artifact.id);
                     if let Some(artifact) = delivery_artifact {
-                        let _ = self
-                            .events
-                            .send(domain::events::DomainEvent::ArtifactCreated {
-                                run_id,
-                                artifact_id: artifact.id,
-                            });
+                        self.emit_artifact_created(run_id, artifact.id);
                     }
-                    let _ = self
-                        .events
-                        .send(domain::events::DomainEvent::RuntimeStatusChanged {
-                            run_id,
-                            stage_id: stage_id.clone(),
-                            agent_id: agent_id.clone(),
-                            provider: provider.clone(),
-                            event_kind: "session_completed".to_string(),
-                        });
-                    let _ = self
-                        .events
-                        .send(domain::events::DomainEvent::StageStatusChanged {
-                            run_id,
-                            stage_execution_id,
-                            status: domain::stage::StageStatus::Completed,
-                        });
+                    self.emit_runtime_status_changed(run_id, stage_id.clone(), agent_id.clone(), provider.clone(), "session_completed".to_string());
+                    self.emit_stage_status_changed(run_id, stage_execution_id, domain::stage::StageStatus::Completed);
                     projections::rebuild_all_for_run(&self.pool, run_id).await?;
                     info!(
                         run_id = %run_id,
@@ -19358,30 +19141,11 @@ impl BackgroundExecutor {
                     db::repos::side_effects::executor_fail_cas_tx(&mut tx, &fail_params).await?;
                     tx.commit().await?;
                     if let Some(artifact) = delivery_artifact {
-                        let _ = self
-                            .events
-                            .send(domain::events::DomainEvent::ArtifactCreated {
-                                run_id,
-                                artifact_id: artifact.id,
-                            });
+                        self.emit_artifact_created(run_id, artifact.id);
                         info!(run_id = %run_id, receipt_path = %artifact.file_path, "delivery receipt persisted");
                     }
-                    let _ = self
-                        .events
-                        .send(domain::events::DomainEvent::RuntimeStatusChanged {
-                            run_id,
-                            stage_id: stage_id.clone(),
-                            agent_id: agent_id.clone(),
-                            provider: provider.clone(),
-                            event_kind: "session_failed".to_string(),
-                        });
-                    let _ = self
-                        .events
-                        .send(domain::events::DomainEvent::StageStatusChanged {
-                            run_id,
-                            stage_execution_id,
-                            status: domain::stage::StageStatus::Failed,
-                        });
+                    self.emit_runtime_status_changed(run_id, stage_id.clone(), agent_id.clone(), provider.clone(), "session_failed".to_string());
+                    self.emit_stage_status_changed(run_id, stage_execution_id, domain::stage::StageStatus::Failed);
                     projections::rebuild_all_for_run(&self.pool, run_id).await?;
                     info!(
                         run_id = %run_id,
@@ -19414,22 +19178,8 @@ impl BackgroundExecutor {
             at,
         )
         .await?;
-        let _ = self
-            .events
-            .send(domain::events::DomainEvent::RuntimeStatusChanged {
-                run_id,
-                stage_id: stage_id.to_string(),
-                agent_id: agent_id.to_string(),
-                provider: provider.to_string(),
-                event_kind: "session_failed".to_string(),
-            });
-        let _ = self
-            .events
-            .send(domain::events::DomainEvent::StageStatusChanged {
-                run_id,
-                stage_execution_id,
-                status: domain::stage::StageStatus::Failed,
-            });
+        self.emit_runtime_status_changed(run_id, stage_id.to_string(), agent_id.to_string(), provider.to_string(), "session_failed".to_string());
+        self.emit_stage_status_changed(run_id, stage_execution_id, domain::stage::StageStatus::Failed);
         projections::rebuild_all_for_run(&self.pool, run_id).await?;
         Ok(())
     }
@@ -19632,13 +19382,7 @@ impl BackgroundExecutor {
                 completed_at,
             )
             .await?;
-            let _ = self
-                .events
-                .send(domain::events::DomainEvent::StageStatusChanged {
-                    run_id,
-                    stage_execution_id,
-                    status: settled_stage_status,
-                });
+            self.emit_stage_status_changed(run_id, stage_execution_id, settled_stage_status);
         }
         projections::publish_run_progress(&self.pool, run_id).await?;
         self.work_queue
@@ -20329,12 +20073,7 @@ impl BackgroundExecutor {
         for artifact in &declared_artifacts_to_insert {
             self.persist_implementation_self_assessment_summary_if_applicable(artifact)
                 .await?;
-            let _ = self
-                .events
-                .send(domain::events::DomainEvent::ArtifactCreated {
-                    run_id: artifact.run_id,
-                    artifact_id: artifact.id,
-                });
+            self.emit_artifact_created(artifact.run_id, artifact.id);
         }
         if projection_dirty {
             artifact_contracts::export_projection_files(&self.pool, artifact_claim_key.run_id)
@@ -20636,12 +20375,7 @@ impl BackgroundExecutor {
                 agent_execution_id: None,
             };
             artifacts::insert(&self.pool, &artifact).await?;
-            let _ = self
-                .events
-                .send(domain::events::DomainEvent::ArtifactCreated {
-                    run_id: run.id,
-                    artifact_id: artifact.id,
-                });
+            self.emit_artifact_created(run.id, artifact.id);
             artifacts_out.push(artifact);
         }
 
@@ -20673,12 +20407,7 @@ impl BackgroundExecutor {
             .await?;
         if let Some(artifact) = artifact.as_ref() {
             artifacts::insert(&self.pool, artifact).await?;
-            let _ = self
-                .events
-                .send(domain::events::DomainEvent::ArtifactCreated {
-                    run_id: run.id,
-                    artifact_id: artifact.id,
-                });
+            self.emit_artifact_created(run.id, artifact.id);
         }
         Ok(artifact)
     }
@@ -20892,12 +20621,7 @@ impl BackgroundExecutor {
             )
             .await?;
         }
-        let _ = self
-            .events
-            .send(domain::events::DomainEvent::ArtifactCreated {
-                run_id,
-                artifact_id: artifact.id,
-            });
+        self.emit_artifact_created(run_id, artifact.id);
         Ok(Some(artifact))
     }
 
@@ -21023,12 +20747,7 @@ impl BackgroundExecutor {
             agent_execution_id: None,
         };
         artifacts::insert(&self.pool, &artifact).await?;
-        let _ = self
-            .events
-            .send(domain::events::DomainEvent::ArtifactCreated {
-                run_id: run.id,
-                artifact_id: artifact.id,
-            });
+        self.emit_artifact_created(run.id, artifact.id);
         Ok(())
     }
 
@@ -21085,12 +20804,7 @@ impl BackgroundExecutor {
             artifacts::insert(&self.pool, &artifact).await?;
         }
         validation::insert(&self.pool, &record).await?;
-        let _ = self
-            .events
-            .send(domain::events::DomainEvent::ArtifactCreated {
-                run_id: run.id,
-                artifact_id: artifact.id,
-            });
+        self.emit_artifact_created(run.id, artifact.id);
         Ok(artifact)
     }
 
@@ -21705,12 +21419,7 @@ impl BackgroundExecutor {
         };
         let path = artifact.file_path.clone();
         artifacts::insert(&self.pool, &artifact).await?;
-        let _ = self
-            .events
-            .send(domain::events::DomainEvent::ArtifactCreated {
-                run_id: run.id,
-                artifact_id: artifact.id,
-            });
+        self.emit_artifact_created(run.id, artifact.id);
         Ok(Some(path))
     }
 
