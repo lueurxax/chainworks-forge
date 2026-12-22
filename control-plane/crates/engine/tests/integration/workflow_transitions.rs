@@ -43,14 +43,12 @@ async fn prepare_compute_retry_run(
     status: RunStatus,
 ) -> tempfile::TempDir {
     ideas::insert(pool, &make_idea(idea_id)).await.unwrap();
-
     let temp = tempfile::tempdir().unwrap();
     let (workflow_path, catalog_path) = write_transition_yaml_pair(
         temp.path(),
         workflow_fixtures::COMPUTE_RETRY_WORKFLOW,
         workflow_fixtures::COMPUTE_RETRY_CATALOG,
     );
-
     let mut run = make_run(run_id, idea_id, status);
     run.current_state = Some("build".into());
     run.workflow_yaml_path = Some(workflow_path.to_string_lossy().into_owned());
@@ -59,12 +57,67 @@ async fn prepare_compute_retry_run(
     temp
 }
 
+async fn wt_seed_done_end_run(
+    pool: &sqlx::PgPool,
+    idea_id: IdeaId,
+    run_id: RunId,
+    status: RunStatus,
+    workflow_yaml: &str,
+) -> tempfile::TempDir {
+    ideas::insert(pool, &make_idea(idea_id)).await.unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let (workflow_path, catalog_path) =
+        write_transition_yaml_pair(temp.path(), workflow_yaml, workflow_fixtures::TERMINAL_WORKER_CATALOG);
+    let mut run = make_run(run_id, idea_id, status);
+    run.current_state = Some("done".into());
+    run.workspace_root = temp.path().to_string_lossy().into_owned();
+    run.artifact_root = temp.path().join("artifacts").to_string_lossy().into_owned();
+    run.workflow_yaml_path = Some(workflow_path.to_string_lossy().into_owned());
+    run.agent_catalog_yaml_path = Some(catalog_path.to_string_lossy().into_owned());
+    runs::insert(pool, &run).await.unwrap();
+    temp
+}
+
+async fn wt_seed_done_stage(
+    pool: &sqlx::PgPool,
+    stage_exec_id: StageExecutionId,
+    run_id: RunId,
+    status: StageStatus,
+    settlement: Option<domain::stage::StageSettlementKind>,
+    started_at: Option<chrono::DateTime<Utc>>,
+) -> StageExecution {
+    let mut stage = make_stage(stage_exec_id, run_id, status);
+    stage.stage_id = "done".into();
+    stage.label = "Done".into();
+    stage.stage_type = Some("end".into());
+    if let Some(s) = started_at {
+        stage.started_at = s;
+    }
+    if settlement.is_some() {
+        stage.settlement_kind = settlement;
+        stage.completed_at = Some(Utc::now());
+    }
+    stages::insert(pool, &stage).await.unwrap();
+    stage
+}
+
+fn wt_write_rollout_sidecars(root: &std::path::Path, readback_rel: &str, negative_rel: &str) {
+    let readback = root.join(readback_rel);
+    let negative = root.join(negative_rel);
+    std::fs::create_dir_all(readback.parent().unwrap()).unwrap();
+    std::fs::create_dir_all(negative.parent().unwrap()).unwrap();
+    std::fs::write(&readback, br#"{"schema_version":"operator_readback_v1"}"#).unwrap();
+    std::fs::write(&negative, br#"{"schema_version":"rollout_contract_v1"}"#).unwrap();
+}
+
+async fn wt_invoke_items(pool: &sqlx::PgPool, run_id: RunId) -> Vec<db::work_item::WorkItem> {
+    work_of_kind(pool, run_id, WorkItemKind::InvokeAgent).await.collect()
+}
+
 #[tokio::test]
 async fn test_advance_run_consumes_pending_compute_retry_stage() {
     let pool = test_pool().await;
-
     let (idea_id, run_id, old_stage_exec_id) = new_stage_ids();
-
     let _workflow = prepare_compute_retry_run(&pool, idea_id, run_id, RunStatus::Blocked).await;
 
     let mut old_stage = make_stage(old_stage_exec_id, run_id, StageStatus::Failed);
@@ -88,41 +141,29 @@ async fn test_advance_run_consumes_pending_compute_retry_stage() {
         .expect("RetryStage must create attempt=2");
     assert_eq!(pending_retry.status, StageStatus::Pending);
 
-    let orchestrator = test_orchestrator(&pool);
-    orchestrator.advance_run(run_id).await.unwrap();
-
-    let retry_after = stored_stage(&pool, pending_retry.id).await;
+    test_orchestrator(&pool).advance_run(run_id).await.unwrap();
     assert_eq!(
-        retry_after.status,
+        stored_stage(&pool, pending_retry.id).await.status,
         StageStatus::Running,
         "advance_run must start the pending retry attempt instead of creating a replacement stage"
     );
 
     let stages_after = stages::list_by_run(&pool, run_id).await.unwrap();
-    let build_stages: Vec<_> = stages_after
-        .iter()
-        .filter(|s| s.stage_id == "build")
-        .collect();
+    let build_stages: Vec<_> = stages_after.iter().filter(|s| s.stage_id == "build").collect();
     assert_eq!(
         build_stages.len(),
         2,
         "compute retry must keep exactly the skipped old stage and the running retry stage"
     );
     assert!(
-        !build_stages
-            .iter()
-            .any(|s| s.id != old_stage_exec_id && s.id != pending_retry.id),
+        !build_stages.iter().any(|s| s.id != old_stage_exec_id && s.id != pending_retry.id),
         "advance_run must not fork an extra build stage execution"
     );
 
-    let invoke_items: Vec<_> = work_of_kind(&pool, run_id, WorkItemKind::InvokeAgent)
-        .await
-        .collect();
+    let invoke_items = wt_invoke_items(&pool, run_id).await;
     assert_eq!(invoke_items.len(), 1);
     assert!(
-        invoke_items[0]
-            .payload_json
-            .contains(&pending_retry.id.to_string()),
+        invoke_items[0].payload_json.contains(&pending_retry.id.to_string()),
         "enqueued InvokeAgent work must target the pending retry stage execution"
     );
 }
@@ -130,9 +171,7 @@ async fn test_advance_run_consumes_pending_compute_retry_stage() {
 #[tokio::test]
 async fn test_advance_run_kickstarts_running_compute_retry_without_invokes() {
     let pool = test_pool().await;
-
     let (idea_id, run_id, retry_stage_exec_id) = new_stage_ids();
-
     let _workflow = prepare_compute_retry_run(&pool, idea_id, run_id, RunStatus::Running).await;
 
     let mut retry_stage = make_stage(retry_stage_exec_id, run_id, StageStatus::Running);
@@ -141,24 +180,17 @@ async fn test_advance_run_kickstarts_running_compute_retry_without_invokes() {
     retry_stage.retry_reason = Some("operator_retry".into());
     stages::insert(&pool, &retry_stage).await.unwrap();
 
-    let orchestrator = test_orchestrator(&pool);
-    orchestrator.advance_run(run_id).await.unwrap();
+    test_orchestrator(&pool).advance_run(run_id).await.unwrap();
+    assert_eq!(stored_stage(&pool, retry_stage_exec_id).await.status, StageStatus::Running);
 
-    let retry_after = stored_stage(&pool, retry_stage_exec_id).await;
-    assert_eq!(retry_after.status, StageStatus::Running);
-
-    let invoke_items: Vec<_> = work_of_kind(&pool, run_id, WorkItemKind::InvokeAgent)
-        .await
-        .collect();
+    let invoke_items = wt_invoke_items(&pool, run_id).await;
     assert_eq!(
         invoke_items.len(),
         1,
         "running retry stages with no InvokeAgent rows must be kickstarted instead of waiting forever"
     );
     assert!(
-        invoke_items[0]
-            .payload_json
-            .contains(&retry_stage_exec_id.to_string()),
+        invoke_items[0].payload_json.contains(&retry_stage_exec_id.to_string()),
         "kickstarted InvokeAgent work must target the existing running retry stage execution"
     );
 }
@@ -166,19 +198,13 @@ async fn test_advance_run_kickstarts_running_compute_retry_without_invokes() {
 #[tokio::test]
 async fn test_self_loop_transition_creates_next_iteration_before_reentering() {
     let pool = test_pool().await;
-
     let (idea_id, run_id, completed_stage_id) = new_stage_ids();
-
     ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
 
     let temp = tempfile::tempdir().unwrap();
     let meta_root = temp.path().join(".chainworks");
     std::fs::create_dir_all(&meta_root).unwrap();
-    std::fs::write(
-        meta_root.join("self-assessment.json"),
-        r#"{"seemingly_complete":false}"#,
-    )
-    .unwrap();
+    std::fs::write(meta_root.join("self-assessment.json"), r#"{"seemingly_complete":false}"#).unwrap();
 
     let (workflow_path, catalog_path) = write_transition_yaml_pair(
         temp.path(),
@@ -263,17 +289,11 @@ agents:
     completed_stage.stage_id = "loop".into();
     completed_stage.label = "Loop".into();
     stages::insert(&pool, &completed_stage).await.unwrap();
-    stages::settle(
-        &pool,
-        completed_stage_id,
-        domain::stage::StageSettlementKind::Completed,
-        Utc::now(),
-    )
-    .await
-    .unwrap();
+    stages::settle(&pool, completed_stage_id, domain::stage::StageSettlementKind::Completed, Utc::now())
+        .await
+        .unwrap();
 
     let orchestrator = test_orchestrator(&pool);
-
     orchestrator.advance_run(run_id).await.unwrap();
 
     let loop_stages: Vec<_> = stages::list_by_run(&pool, run_id)
@@ -287,39 +307,27 @@ agents:
         2,
         "self-loop transition must persist the next iteration before the queued re-entry runs"
     );
-
     let next_iteration = loop_stages
         .iter()
         .find(|s| s.iteration == 2)
         .expect("self-loop must create iteration 2");
     assert_eq!(next_iteration.status, StageStatus::Pending);
-
-    let advance_items: Vec<_> = work_of_kind(&pool, run_id, WorkItemKind::AdvanceRun)
-        .await
-        .collect();
     assert_eq!(
-        advance_items.len(),
+        work_of_kind(&pool, run_id, WorkItemKind::AdvanceRun).await.count(),
         1,
         "self-loop transition should enqueue one re-entry work item"
     );
 
     orchestrator.advance_run(run_id).await.unwrap();
-
-    let next_after_reentry = stored_stage(&pool, next_iteration.id).await;
     assert_eq!(
-        next_after_reentry.status,
+        stored_stage(&pool, next_iteration.id).await.status,
         StageStatus::Running,
         "queued self-loop re-entry must start the pending next iteration"
     );
-
-    let invoke_items: Vec<_> = work_of_kind(&pool, run_id, WorkItemKind::InvokeAgent)
-        .await
-        .collect();
+    let invoke_items = wt_invoke_items(&pool, run_id).await;
     assert_eq!(invoke_items.len(), 1);
     assert!(
-        invoke_items[0]
-            .payload_json
-            .contains(&next_iteration.id.to_string()),
+        invoke_items[0].payload_json.contains(&next_iteration.id.to_string()),
         "InvokeAgent work must target the self-loop iteration 2 stage execution"
     );
 }
@@ -327,14 +335,12 @@ agents:
 #[tokio::test]
 async fn test_end_state_self_transition_completes_run_without_reentering() {
     let pool = test_pool().await;
-
     let (idea_id, run_id, completed_stage_id) = new_stage_ids();
-
-    ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-
-    let temp = tempfile::tempdir().unwrap();
-    let (workflow_path, catalog_path) = write_transition_yaml_pair(
-        temp.path(),
+    let _tmp = wt_seed_done_end_run(
+        &pool,
+        idea_id,
+        run_id,
+        RunStatus::Running,
         r#"
 workflow:
   id: end-self-loop
@@ -354,55 +360,25 @@ states:
       - to: done
         when: "true"
 "#,
-        workflow_fixtures::TERMINAL_WORKER_CATALOG,
-    );
-
-    let mut run = make_run(run_id, idea_id, RunStatus::Running);
-    run.current_state = Some("done".into());
-    run.workspace_root = temp.path().to_string_lossy().into_owned();
-    run.artifact_root = temp.path().join("artifacts").to_string_lossy().into_owned();
-    run.workflow_yaml_path = Some(workflow_path.to_string_lossy().into_owned());
-    run.agent_catalog_yaml_path = Some(catalog_path.to_string_lossy().into_owned());
-    runs::insert(&pool, &run).await.unwrap();
-
-    let mut completed_stage = make_stage(completed_stage_id, run_id, StageStatus::Running);
-    completed_stage.stage_id = "done".into();
-    completed_stage.label = "Done".into();
-    completed_stage.stage_type = Some("end".into());
-    stages::insert(&pool, &completed_stage).await.unwrap();
-    stages::settle(
-        &pool,
-        completed_stage_id,
-        domain::stage::StageSettlementKind::Completed,
-        Utc::now(),
     )
-    .await
-    .unwrap();
+    .await;
+    wt_seed_done_stage(&pool, completed_stage_id, run_id, StageStatus::Running, None, None).await;
+    stages::settle(&pool, completed_stage_id, domain::stage::StageSettlementKind::Completed, Utc::now())
+        .await
+        .unwrap();
 
-    let orchestrator = test_orchestrator(&pool);
-
-    orchestrator.advance_run(run_id).await.unwrap();
-
-    let completed_run = runs::find_by_id(&pool, run_id).await.unwrap().unwrap();
-    assert_eq!(completed_run.status, RunStatus::Completed);
-
+    test_orchestrator(&pool).advance_run(run_id).await.unwrap();
+    assert_eq!(runs::find_by_id(&pool, run_id).await.unwrap().unwrap().status, RunStatus::Completed);
     let done_stages: Vec<_> = stages::list_by_run(&pool, run_id)
         .await
         .unwrap()
         .into_iter()
         .filter(|s| s.stage_id == "done")
         .collect();
+    assert_eq!(done_stages.len(), 1, "end-state self-transition must not create another finalization stage");
     assert_eq!(
-        done_stages.len(),
-        1,
-        "end-state self-transition must not create another finalization stage"
-    );
-
-    let advance_items: Vec<_> = work_of_kind(&pool, run_id, WorkItemKind::AdvanceRun)
-        .await
-        .collect();
-    assert!(
-        advance_items.is_empty(),
+        work_of_kind(&pool, run_id, WorkItemKind::AdvanceRun).await.count(),
+        0,
         "end-state completion must not enqueue a self-loop re-entry"
     );
 }
@@ -410,15 +386,12 @@ states:
 #[tokio::test]
 async fn test_end_state_failed_retry_after_completed_attempt_keeps_run_completed() {
     let pool = test_pool().await;
-
     let (idea_id, run_id, completed_stage_id) = new_stage_ids();
-    let failed_stage_id = StageExecutionId::new();
-
-    ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-
-    let temp = tempfile::tempdir().unwrap();
-    let (workflow_path, catalog_path) = write_transition_yaml_pair(
-        temp.path(),
+    let _tmp = wt_seed_done_end_run(
+        &pool,
+        idea_id,
+        run_id,
+        RunStatus::Blocked,
         r#"
 workflow:
   id: end-retry-idempotent
@@ -435,69 +408,48 @@ states:
           outputs:
             - run_report
 "#,
-        workflow_fixtures::TERMINAL_WORKER_CATALOG,
-    );
+    )
+    .await;
+    let completed = wt_seed_done_stage(
+        &pool,
+        completed_stage_id,
+        run_id,
+        StageStatus::Completed,
+        Some(domain::stage::StageSettlementKind::Completed),
+        None,
+    )
+    .await;
+    wt_seed_done_stage(
+        &pool,
+        StageExecutionId::new(),
+        run_id,
+        StageStatus::Failed,
+        Some(domain::stage::StageSettlementKind::Failed),
+        Some(completed.started_at + chrono::Duration::seconds(1)),
+    )
+    .await;
 
-    let mut run = make_run(run_id, idea_id, RunStatus::Blocked);
-    run.current_state = Some("done".into());
-    run.workspace_root = temp.path().to_string_lossy().into_owned();
-    run.artifact_root = temp.path().join("artifacts").to_string_lossy().into_owned();
-    run.workflow_yaml_path = Some(workflow_path.to_string_lossy().into_owned());
-    run.agent_catalog_yaml_path = Some(catalog_path.to_string_lossy().into_owned());
-    runs::insert(&pool, &run).await.unwrap();
-
-    let mut completed_stage = make_stage(completed_stage_id, run_id, StageStatus::Completed);
-    completed_stage.stage_id = "done".into();
-    completed_stage.label = "Done".into();
-    completed_stage.stage_type = Some("end".into());
-    completed_stage.settlement_kind = Some(domain::stage::StageSettlementKind::Completed);
-    completed_stage.completed_at = Some(Utc::now());
-    stages::insert(&pool, &completed_stage).await.unwrap();
-
-    let mut failed_stage = make_stage(failed_stage_id, run_id, StageStatus::Failed);
-    failed_stage.stage_id = "done".into();
-    failed_stage.label = "Done".into();
-    failed_stage.stage_type = Some("end".into());
-    failed_stage.settlement_kind = Some(domain::stage::StageSettlementKind::Failed);
-    failed_stage.started_at = completed_stage.started_at + chrono::Duration::seconds(1);
-    failed_stage.completed_at = Some(Utc::now());
-    stages::insert(&pool, &failed_stage).await.unwrap();
-
-    let orchestrator = test_orchestrator(&pool);
-
-    orchestrator.advance_run(run_id).await.unwrap();
-
-    let completed_run = runs::find_by_id(&pool, run_id).await.unwrap().unwrap();
-    assert_eq!(completed_run.status, RunStatus::Completed);
-
+    test_orchestrator(&pool).advance_run(run_id).await.unwrap();
+    assert_eq!(runs::find_by_id(&pool, run_id).await.unwrap().unwrap().status, RunStatus::Completed);
     let done_stages: Vec<_> = stages::list_by_run(&pool, run_id)
         .await
         .unwrap()
         .into_iter()
         .filter(|s| s.stage_id == "done")
         .collect();
-    assert_eq!(
-        done_stages.len(),
-        2,
-        "idempotent end-state recovery must not enqueue another closeout attempt"
-    );
+    assert_eq!(done_stages.len(), 2, "idempotent end-state recovery must not enqueue another closeout attempt");
 }
 
 #[tokio::test]
 async fn test_code_writer_prompt_scopes_seemingly_complete_to_code_owned_work() {
     let temp = tempfile::tempdir().unwrap();
-    let db_path = temp.path().join("prompt-scope.sqlite");
-    let pool = file_backed_test_pool(&db_path).await;
-
+    let pool = file_backed_test_pool(&temp.path().join("prompt-scope.sqlite")).await;
     let idea_id = IdeaId::new();
     let run_id = RunId::new();
-
     ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
 
-    let workflow_path = temp.path().join("workflow.yaml");
-    let catalog_path = temp.path().join("catalog.yaml");
-    std::fs::write(
-        &workflow_path,
+    let (workflow_path, catalog_path) = write_transition_yaml_pair(
+        temp.path(),
         r#"
 workflow:
   id: code-writer-scope
@@ -522,10 +474,6 @@ states:
     type: end
     owner: code_writer
 "#,
-    )
-    .unwrap();
-    std::fs::write(
-        &catalog_path,
         r#"
 artifacts:
   implementation_self_assessment: ${CHAINWORKS_META_ROOT:-.chainworks}/self-assessment.json
@@ -565,40 +513,25 @@ agents:
     backend_profile: code_writer_profile
     output_contract: implementation_self_assessment_v2
 "#,
-    )
-    .unwrap();
+    );
 
+    let worktree_root = temp.path().join("worktree");
+    std::fs::create_dir_all(&worktree_root).unwrap();
     let mut run = make_run(run_id, idea_id, RunStatus::Running);
     run.current_state = Some("implementation".into());
     run.workspace_root = temp.path().to_string_lossy().into_owned();
     run.artifact_root = temp.path().join("artifacts").to_string_lossy().into_owned();
-    run.chainworks_meta_root = Some(
-        temp.path()
-            .join(".chainworks")
-            .to_string_lossy()
-            .into_owned(),
-    );
-    let worktree_root = temp.path().join("worktree");
-    std::fs::create_dir_all(&worktree_root).unwrap();
+    run.chainworks_meta_root = Some(temp.path().join(".chainworks").to_string_lossy().into_owned());
     run.worktree_root = Some(worktree_root.to_string_lossy().into_owned());
     run.workflow_yaml_path = Some(workflow_path.to_string_lossy().into_owned());
     run.agent_catalog_yaml_path = Some(catalog_path.to_string_lossy().into_owned());
     runs::insert(&pool, &run).await.unwrap();
 
-    let approved_path = temp
-        .path()
-        .join(".chainworks/proposals/approved/proposal.md");
+    let approved_path = temp.path().join(".chainworks/proposals/approved/proposal.md");
     std::fs::create_dir_all(approved_path.parent().unwrap()).unwrap();
-    let readback = temp
-        .path()
-        .join("docs/evidence/rollout-contract/operator-readback/prompt-scope.fixture.json");
-    let negative = temp
-        .path()
-        .join("docs/evidence/rollout-contract/negative/prompt-scope-unsafe-path.json");
-    std::fs::create_dir_all(readback.parent().unwrap()).unwrap();
-    std::fs::create_dir_all(negative.parent().unwrap()).unwrap();
-    std::fs::write(&readback, br#"{"schema_version":"operator_readback_v1"}"#).unwrap();
-    std::fs::write(&negative, br#"{"schema_version":"rollout_contract_v1"}"#).unwrap();
+    let readback_rel = "docs/evidence/rollout-contract/operator-readback/prompt-scope.fixture.json";
+    let negative_rel = "docs/evidence/rollout-contract/negative/prompt-scope-unsafe-path.json";
+    wt_write_rollout_sidecars(temp.path(), readback_rel, negative_rel);
     std::fs::write(
         &approved_path,
         serde_json::json!({
@@ -618,7 +551,7 @@ agents:
                 },
                 "readback_lanes": ["run_report"],
                 "readback_fields": ["rollout_contract_status"],
-                "readback_fixture": "docs/evidence/rollout-contract/operator-readback/prompt-scope.fixture.json",
+                "readback_fixture": readback_rel,
                 "operator_report_fields": ["rollout_contract_status"],
                 "hold_conditions": [],
                 "rollback_disposition": {
@@ -626,9 +559,7 @@ agents:
                     "data_loss_risk": "none"
                 },
                 "decision_vocabulary": ["pass", "fail", "waived", "not_applicable", "timeout"],
-                "negative_fixtures": {
-                    "unsafe_path_and_command": "docs/evidence/rollout-contract/negative/prompt-scope-unsafe-path.json"
-                }
+                "negative_fixtures": { "unsafe_path_and_command": negative_rel }
             }
         })
         .to_string(),
@@ -651,20 +582,14 @@ agents:
     .await
     .unwrap();
 
-    let orchestrator = test_orchestrator(&pool);
-
-    orchestrator.advance_run(run_id).await.unwrap();
-
-    let invoke_item = db::repos::work_items::list_by_run(&pool, run_id)
+    test_orchestrator(&pool).advance_run(run_id).await.unwrap();
+    let invoke_item = wt_invoke_items(&pool, run_id)
         .await
-        .unwrap()
         .into_iter()
-        .find(|w| w.kind == db::work_item::WorkItemKind::InvokeAgent)
+        .next()
         .expect("code writer stage should enqueue InvokeAgent");
     let payload: serde_json::Value = serde_json::from_str(&invoke_item.payload_json).unwrap();
-    let prompt = payload["prompt"]
-        .as_str()
-        .expect("InvokeAgent payload must include prompt");
+    let prompt = payload["prompt"].as_str().expect("InvokeAgent payload must include prompt");
 
     assert!(
         prompt.contains("do not use legacy self-assessment field names"),
@@ -713,11 +638,7 @@ states:
 "#
         );
         std::fs::write(workspace.join("workflow.yaml"), workflow).unwrap();
-        std::fs::write(
-            workspace.join("catalog.yaml"),
-            workflow_fixtures::IMPLEMENTATION_CATALOG,
-        )
-        .unwrap();
+        std::fs::write(workspace.join("catalog.yaml"), workflow_fixtures::IMPLEMENTATION_CATALOG).unwrap();
         std::fs::create_dir_all(workspace.join(".chainworks")).unwrap();
         Self { workspace }
     }
@@ -726,29 +647,10 @@ states:
         let mut run = make_run(run_id, idea_id, RunStatus::Running);
         run.current_state = Some("implementation".into());
         run.workspace_root = self.workspace.to_string_lossy().into_owned();
-        run.artifact_root = self
-            .workspace
-            .join("artifacts")
-            .to_string_lossy()
-            .into_owned();
-        run.chainworks_meta_root = Some(
-            self.workspace
-                .join(".chainworks")
-                .to_string_lossy()
-                .into_owned(),
-        );
-        run.workflow_yaml_path = Some(
-            self.workspace
-                .join("workflow.yaml")
-                .to_string_lossy()
-                .into_owned(),
-        );
-        run.agent_catalog_yaml_path = Some(
-            self.workspace
-                .join("catalog.yaml")
-                .to_string_lossy()
-                .into_owned(),
-        );
+        run.artifact_root = self.workspace.join("artifacts").to_string_lossy().into_owned();
+        run.chainworks_meta_root = Some(self.workspace.join(".chainworks").to_string_lossy().into_owned());
+        run.workflow_yaml_path = Some(self.workspace.join("workflow.yaml").to_string_lossy().into_owned());
+        run.agent_catalog_yaml_path = Some(self.workspace.join("catalog.yaml").to_string_lossy().into_owned());
         runs::insert(pool, &run).await.unwrap();
     }
 }
@@ -788,40 +690,27 @@ async fn start_implementation_stage(
     pending_stage.stage_id = "implementation".into();
     pending_stage.label = "Implementation".into();
     stages::insert(pool, &pending_stage).await.unwrap();
-
-    let orchestrator = test_orchestrator(pool);
-
-    orchestrator.advance_run(run_id).await.unwrap();
+    test_orchestrator(pool).advance_run(run_id).await.unwrap();
 }
 
 #[tokio::test]
 async fn test_proposal_017_code_writer_start_missing_handoff_blocks_before_invoke() {
     let temp = tempfile::tempdir().unwrap();
-    let db_path = temp.path().join("missing-handoff.sqlite");
-    let pool = file_backed_test_pool(&db_path).await;
-
+    let pool = file_backed_test_pool(&temp.path().join("missing-handoff.sqlite")).await;
     let (idea_id, run_id, stage_execution_id) = new_stage_ids();
-
     ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
 
-    let handoff = HandoffWorkflow::write(temp.path(), "code-writer-missing-handoff");
-
-    handoff.insert_run(&pool, idea_id, run_id).await;
-
+    HandoffWorkflow::write(temp.path(), "code-writer-missing-handoff")
+        .insert_run(&pool, idea_id, run_id)
+        .await;
     start_implementation_stage(&pool, run_id, stage_execution_id).await;
 
-    let invoke_items: Vec<_> = work_of_kind(&pool, run_id, WorkItemKind::InvokeAgent)
-        .await
-        .collect();
     assert!(
-        invoke_items.is_empty(),
+        wt_invoke_items(&pool, run_id).await.is_empty(),
         "code_writer must not be invoked before approved_proposal handoff truth exists"
     );
-
-    let stored_run = runs::find_by_id(&pool, run_id).await.unwrap().unwrap();
-    assert_eq!(stored_run.status, RunStatus::Blocked);
-    let stored_stage = stored_stage(&pool, stage_execution_id).await;
-    assert_eq!(stored_stage.status, StageStatus::Blocked);
+    assert_eq!(runs::find_by_id(&pool, run_id).await.unwrap().unwrap().status, RunStatus::Blocked);
+    assert_eq!(stored_stage(&pool, stage_execution_id).await.status, StageStatus::Blocked);
 
     let handoff = workflow_conflicts::get_implementation_handoff_status(&pool, run_id)
         .await
@@ -829,63 +718,38 @@ async fn test_proposal_017_code_writer_start_missing_handoff_blocks_before_invok
         .expect("missing handoff status should be persisted");
     assert_eq!(handoff.status, "blocked_before_code");
     assert_eq!(handoff.code_writer_start_status, "blocked_before_code");
-    assert_eq!(
-        handoff.missing_input_artifacts,
-        vec!["approved_proposal".to_string()]
-    );
+    assert_eq!(handoff.missing_input_artifacts, vec!["approved_proposal".to_string()]);
     assert!(!handoff.approved_proposal_present);
 
     let conflict = workflow_conflicts::get_current_blocking_conflict(&pool, run_id)
         .await
         .unwrap()
         .expect("missing handoff should persist a current workflow conflict");
-    assert_eq!(
-        conflict.reason,
-        WorkflowConflictReason::ImplementationHandoffUnavailable
-    );
-    assert_eq!(
-        conflict.candidate_transitions[0].missing_artifacts,
-        handoff.missing_input_artifacts
-    );
+    assert_eq!(conflict.reason, WorkflowConflictReason::ImplementationHandoffUnavailable);
+    assert_eq!(conflict.candidate_transitions[0].missing_artifacts, handoff.missing_input_artifacts);
 }
 
 #[tokio::test]
 async fn test_proposal_017_invalid_proposal_current_surfaces_fail_and_blocked_projection() {
     let temp = tempfile::tempdir().unwrap();
-    let db_path = temp.path().join("invalid-proposal-current.sqlite");
-    let pool = file_backed_test_pool(&db_path).await;
+    let pool = file_backed_test_pool(&temp.path().join("invalid-proposal-current.sqlite")).await;
     db::writer::register_shared_writer(&pool, Arc::new(db::writer::DbWriter::new(pool.clone())))
         .await
         .unwrap();
-
     let (idea_id, run_id, stage_execution_id) = new_stage_ids();
-
     ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
 
     let handoff = HandoffWorkflow::write(temp.path(), "code-writer-invalid-proposal-current");
-    let proposal_current_path = temp.path().join("proposal-current.json");
     std::fs::write(
-        &proposal_current_path,
+        temp.path().join("proposal-current.json"),
         br#"{"proposal_id":"087","proposal_revision_id":"p087-r6"},"rollout":{"mode":"observe"}"#,
     )
     .unwrap();
-
     handoff.insert_run(&pool, idea_id, run_id).await;
-
-    insert_handoff_proposal(
-        &pool,
-        run_id,
-        ArtifactFormat::Json,
-        "proposal-current.json",
-        80,
-    )
-    .await;
-
+    insert_handoff_proposal(&pool, run_id, ArtifactFormat::Json, "proposal-current.json", 80).await;
     start_implementation_stage(&pool, run_id, stage_execution_id).await;
 
-    let stored_run = runs::find_by_id(&pool, run_id).await.unwrap().unwrap();
-    assert_eq!(stored_run.status, RunStatus::Blocked);
-
+    assert_eq!(runs::find_by_id(&pool, run_id).await.unwrap().unwrap().status, RunStatus::Blocked);
     let check = db::repos::rollout_contract_checks::find_terminal_rollout_contract_check_for_run(
         &pool,
         run_id.inner(),
@@ -894,10 +758,7 @@ async fn test_proposal_017_invalid_proposal_current_surfaces_fail_and_blocked_pr
     .unwrap()
     .expect("invalid proposal_current should produce rollout contract hold");
     assert_eq!(check.status.to_string(), "fail");
-    assert!(check
-        .failure_reasons
-        .iter()
-        .any(|reason| reason == "invalid_proposal_current_artifact"));
+    assert!(check.failure_reasons.iter().any(|reason| reason == "invalid_proposal_current_artifact"));
 
     let projection = db::repos::artifact_contracts::find_run_state_projection(&pool, run_id)
         .await
@@ -910,30 +771,39 @@ async fn test_proposal_017_invalid_proposal_current_surfaces_fail_and_blocked_pr
 #[tokio::test]
 async fn test_proposal_017_code_writer_start_snapshots_proposal_current_before_invoke() {
     let temp = tempfile::tempdir().unwrap();
-    let db_path = temp.path().join("snapshot-handoff.sqlite");
-    let pool = file_backed_test_pool(&db_path).await;
+    let pool = file_backed_test_pool(&temp.path().join("snapshot-handoff.sqlite")).await;
     db::writer::register_shared_writer(&pool, Arc::new(db::writer::DbWriter::new(pool.clone())))
         .await
         .unwrap();
-
     let (idea_id, run_id, stage_execution_id) = new_stage_ids();
-
     ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
 
     let handoff = HandoffWorkflow::write(temp.path(), "code-writer-handoff-snapshot");
-    let proposal_current_path = temp.path().join("proposal-current.md");
-    let readback = temp
-        .path()
-        .join("docs/evidence/rollout-contract/operator-readback/p017-full-surface.fixture.json");
-    let negative = temp
-        .path()
-        .join("docs/evidence/rollout-contract/negative/p017-unsafe-path.json");
-    std::fs::create_dir_all(readback.parent().unwrap()).unwrap();
-    std::fs::create_dir_all(negative.parent().unwrap()).unwrap();
-    std::fs::write(&readback, br#"{"schema_version":"operator_readback_v1"}"#).unwrap();
-    std::fs::write(&negative, br#"{"schema_version":"rollout_contract_v1"}"#).unwrap();
+    let readback_rel = "docs/evidence/rollout-contract/operator-readback/p017-full-surface.fixture.json";
+    let negative_rel = "docs/evidence/rollout-contract/negative/p017-unsafe-path.json";
+    wt_write_rollout_sidecars(temp.path(), readback_rel, negative_rel);
+    let rollout_fields = [
+        "rollout_contract_status",
+        "rollout_contract_decision",
+        "rollout_contract_failure_reasons",
+        "rollout_contract_waiver_state",
+        "rollout_contract_waiver_expires_at",
+        "rollout_contract_enforcement_mode",
+        "rollout_contract_enforcement_mode_reason",
+        "rollout_contract_hold_conditions",
+        "rollout_contract_rollback_disposition",
+        "rollout_contract_source_lane",
+        "rollout_contract_enabled_state",
+        "rollout_contract_disabled_reason_code",
+        "rollout_contract_action_id",
+        "rollout_contract_operator_message",
+        "rollout_contract_projection_integrity",
+        "rollout_contract_cutover_policy_revision",
+        "rollout_contract_diagnostic_redaction",
+        "rollout_contract_next_steps",
+    ];
     std::fs::write(
-        &proposal_current_path,
+        temp.path().join("proposal-current.md"),
         serde_json::json!({
             "schema_version": "proposal_document_v1",
             "proposal_id": "017",
@@ -942,9 +812,7 @@ async fn test_proposal_017_code_writer_start_snapshots_proposal_current_before_i
                 "schema_version": "rollout_contract_v1",
                 "applicability": "required",
                 "gate_aliases": ["proposal-017", "p017"],
-                "commands": {
-                    "allowlist": ["./scripts/test-gate.sh proposal-017"]
-                },
+                "commands": { "allowlist": ["./scripts/test-gate.sh proposal-017"] },
                 "migrations": {
                     "not_applicable": true,
                     "justification": "No migration required for integration snapshot test."
@@ -956,56 +824,16 @@ async fn test_proposal_017_code_writer_start_snapshots_proposal_current_before_i
                     ]
                 },
                 "readback_lanes": ["run_report", "mcp", "release_receipt", "graphql"],
-                "readback_fields": [
-                    "rollout_contract_status",
-                    "rollout_contract_decision",
-                    "rollout_contract_failure_reasons",
-                    "rollout_contract_waiver_state",
-                    "rollout_contract_waiver_expires_at",
-                    "rollout_contract_enforcement_mode",
-                    "rollout_contract_enforcement_mode_reason",
-                    "rollout_contract_hold_conditions",
-                    "rollout_contract_rollback_disposition",
-                    "rollout_contract_source_lane",
-                    "rollout_contract_enabled_state",
-                    "rollout_contract_disabled_reason_code",
-                    "rollout_contract_action_id",
-                    "rollout_contract_operator_message",
-                    "rollout_contract_projection_integrity",
-                    "rollout_contract_cutover_policy_revision",
-                    "rollout_contract_diagnostic_redaction",
-                    "rollout_contract_next_steps"
-                ],
-                "readback_fixture": "docs/evidence/rollout-contract/operator-readback/p017-full-surface.fixture.json",
-                "operator_report_fields": [
-                    "rollout_contract_status",
-                    "rollout_contract_decision",
-                    "rollout_contract_failure_reasons",
-                    "rollout_contract_waiver_state",
-                    "rollout_contract_waiver_expires_at",
-                    "rollout_contract_enforcement_mode",
-                    "rollout_contract_enforcement_mode_reason",
-                    "rollout_contract_hold_conditions",
-                    "rollout_contract_rollback_disposition",
-                    "rollout_contract_source_lane",
-                    "rollout_contract_enabled_state",
-                    "rollout_contract_disabled_reason_code",
-                    "rollout_contract_action_id",
-                    "rollout_contract_operator_message",
-                    "rollout_contract_projection_integrity",
-                    "rollout_contract_cutover_policy_revision",
-                    "rollout_contract_diagnostic_redaction",
-                    "rollout_contract_next_steps"
-                ],
+                "readback_fields": rollout_fields,
+                "readback_fixture": readback_rel,
+                "operator_report_fields": rollout_fields,
                 "hold_conditions": [],
                 "rollback_disposition": {
                     "mode": "feature_flag_disable_or_enforcement_mode_permissive",
                     "data_loss_risk": "none"
                 },
                 "decision_vocabulary": ["pass", "fail", "waived", "not_applicable", "timeout"],
-                "negative_fixtures": {
-                    "unsafe_path_and_command": "docs/evidence/rollout-contract/negative/p017-unsafe-path.json"
-                }
+                "negative_fixtures": { "unsafe_path_and_command": negative_rel }
             }
         })
         .to_string(),
@@ -1013,26 +841,13 @@ async fn test_proposal_017_code_writer_start_snapshots_proposal_current_before_i
     .unwrap();
 
     handoff.insert_run(&pool, idea_id, run_id).await;
-
-    insert_handoff_proposal(
-        &pool,
-        run_id,
-        ArtifactFormat::Markdown,
-        "proposal-current.md",
-        20,
-    )
-    .await;
-
+    insert_handoff_proposal(&pool, run_id, ArtifactFormat::Markdown, "proposal-current.md", 20).await;
     start_implementation_stage(&pool, run_id, stage_execution_id).await;
 
-    let invoke_items: Vec<_> = work_of_kind(&pool, run_id, WorkItemKind::InvokeAgent)
-        .await
-        .collect();
     assert!(
-        !invoke_items.is_empty(),
+        !wt_invoke_items(&pool, run_id).await.is_empty(),
         "code_writer should be queued after engine-owned approved_proposal snapshot exists"
     );
-
     let handoff = workflow_conflicts::get_implementation_handoff_status(&pool, run_id)
         .await
         .unwrap()
@@ -1050,11 +865,7 @@ async fn test_proposal_017_code_writer_start_snapshots_proposal_current_before_i
         .into_iter()
         .find(|artifact| artifact.name == "approved_proposal")
         .expect("engine should create approved_proposal artifact record");
-    let approved_artifact_id = approved_artifact.id.to_string();
-    assert_eq!(
-        handoff.approved_proposal_artifact_id.as_deref(),
-        Some(approved_artifact_id.as_str())
-    );
+    assert_eq!(handoff.approved_proposal_artifact_id.as_deref(), Some(approved_artifact.id.to_string().as_str()));
     assert!(temp.path().join(&approved_artifact.file_path).exists());
 }
 
@@ -1117,6 +928,28 @@ async fn activate_transition_assessment(
     .unwrap();
 }
 
+async fn wt_write_and_activate_assessment(
+    pool: &sqlx::PgPool,
+    run_id: RunId,
+    stage_id: &str,
+    raw_path: &std::path::Path,
+    file_raw: &serde_json::Value,
+    active_raw: &serde_json::Value,
+) {
+    use domain::artifact_contracts::IMPLEMENTATION_SELF_ASSESSMENT_V2_CONTRACT_ID;
+    std::fs::write(raw_path, serde_json::to_vec_pretty(file_raw).unwrap()).unwrap();
+    let artifact = insert_transition_assessment(
+        pool,
+        run_id,
+        stage_id,
+        "code_writer",
+        IMPLEMENTATION_SELF_ASSESSMENT_V2_CONTRACT_ID,
+        raw_path,
+    )
+    .await;
+    activate_transition_assessment(pool, &artifact, active_raw).await;
+}
+
 #[tokio::test]
 async fn implementation_status_transitions_use_active_contract_summary() {
     use domain::artifact_contracts::IMPLEMENTATION_SELF_ASSESSMENT_V2_CONTRACT_ID;
@@ -1125,35 +958,25 @@ async fn implementation_status_transitions_use_active_contract_summary() {
     let tmp = tempfile::tempdir().unwrap();
     let (run_id, artifact_root) =
         seed_chainworks_transition_run(&pool, &tmp, "state_7_implementation_started", None).await;
-
     let mut completed_stage = make_stage(StageExecutionId::new(), run_id, StageStatus::Completed);
     completed_stage.stage_id = "state_7_implementation_started".into();
     stages::insert(&pool, &completed_stage).await.unwrap();
 
-    let raw_path = artifact_root
-        .join("implementation")
-        .join("self-assessment.json");
-    std::fs::write(
-        &raw_path,
-        serde_json::to_vec_pretty(&serde_json::json!({
-            "contract_id": IMPLEMENTATION_SELF_ASSESSMENT_V2_CONTRACT_ID,
-            "implementation_complete": false,
-            "verification_green": true,
-            "remaining_code_tasks": [{
-                "summary": "raw file says loop",
-                "owner": "code_writer",
-                "blocking": true,
-                "evidence": "this raw file must not drive transition truth"
-            }],
-            "handoff_tasks": [],
-            "known_risks": [],
-            "tests_run": [],
-            "docs_impacted": []
-        }))
-        .unwrap(),
-    )
-    .unwrap();
-
+    let file_raw = serde_json::json!({
+        "contract_id": IMPLEMENTATION_SELF_ASSESSMENT_V2_CONTRACT_ID,
+        "implementation_complete": false,
+        "verification_green": true,
+        "remaining_code_tasks": [{
+            "summary": "raw file says loop",
+            "owner": "code_writer",
+            "blocking": true,
+            "evidence": "this raw file must not drive transition truth"
+        }],
+        "handoff_tasks": [],
+        "known_risks": [],
+        "tests_run": [],
+        "docs_impacted": []
+    });
     let active_raw = serde_json::json!({
         "contract_id": IMPLEMENTATION_SELF_ASSESSMENT_V2_CONTRACT_ID,
         "implementation_complete": true,
@@ -1164,31 +987,26 @@ async fn implementation_status_transitions_use_active_contract_summary() {
         "tests_run": ["proposal-054: blocked"],
         "docs_impacted": []
     });
-    let artifact = insert_transition_assessment(
+    wt_write_and_activate_assessment(
         &pool,
         run_id,
         "state_7_implementation_started",
-        "code_writer",
-        IMPLEMENTATION_SELF_ASSESSMENT_V2_CONTRACT_ID,
-        &raw_path,
+        &artifact_root.join("implementation/self-assessment.json"),
+        &file_raw,
+        &active_raw,
     )
     .await;
-    activate_transition_assessment(&pool, &artifact, &active_raw).await;
 
-    let orchestrator = test_orchestrator(&pool);
-    orchestrator.advance_run(run_id).await.unwrap();
-
-    let updated = runs::find_by_id(&pool, run_id).await.unwrap().unwrap();
+    test_orchestrator(&pool).advance_run(run_id).await.unwrap();
     assert_eq!(
-        updated.current_state.as_deref(),
+        runs::find_by_id(&pool, run_id).await.unwrap().unwrap().current_state.as_deref(),
         Some("state_9_implementation_reviewed"),
         "transition must use active summary status=blocked instead of raw file needs_code_fixes"
     );
 }
 
 #[tokio::test]
-async fn implementation_review_needs_code_fixes_blocks_manual_release_even_when_self_assessment_has_no_code_tasks(
-) {
+async fn implementation_review_needs_code_fixes_blocks_manual_release_even_when_self_assessment_has_no_code_tasks() {
     use domain::artifact_contracts::{
         ActiveArtifactGenerationInput, IMPLEMENTATION_SELF_ASSESSMENT_V2_CONTRACT_ID,
     };
@@ -1205,19 +1023,14 @@ async fn implementation_review_needs_code_fixes_blocks_manual_release_even_when_
         )),
     )
     .await;
-    let implementation_dir = artifact_root.join("implementation");
     let review_dir = artifact_root.join("review");
     std::fs::create_dir_all(&review_dir).unwrap();
 
-    let mut completed_review_stage =
-        make_stage(StageExecutionId::new(), run_id, StageStatus::Completed);
+    let mut completed_review_stage = make_stage(StageExecutionId::new(), run_id, StageStatus::Completed);
     completed_review_stage.stage_id = "state_9_implementation_reviewed".into();
     completed_review_stage.label = "Implementation reviewed against proposal".into();
-    stages::insert(&pool, &completed_review_stage)
-        .await
-        .unwrap();
+    stages::insert(&pool, &completed_review_stage).await.unwrap();
 
-    let self_assessment_path = implementation_dir.join("self-assessment.json");
     let self_assessment_raw = serde_json::json!({
         "contract_id": IMPLEMENTATION_SELF_ASSESSMENT_V2_CONTRACT_ID,
         "implementation_complete": true,
@@ -1228,35 +1041,26 @@ async fn implementation_review_needs_code_fixes_blocks_manual_release_even_when_
         "tests_run": ["writer-owned checks passed"],
         "docs_impacted": []
     });
-    std::fs::write(
-        &self_assessment_path,
-        serde_json::to_vec_pretty(&self_assessment_raw).unwrap(),
-    )
-    .unwrap();
-    let artifact = insert_transition_assessment(
+    wt_write_and_activate_assessment(
         &pool,
         run_id,
         "state_8_implementation_continued",
-        "code_writer",
-        IMPLEMENTATION_SELF_ASSESSMENT_V2_CONTRACT_ID,
-        &self_assessment_path,
+        &artifact_root.join("implementation/self-assessment.json"),
+        &self_assessment_raw,
+        &self_assessment_raw,
     )
     .await;
-    activate_transition_assessment(&pool, &artifact, &self_assessment_raw).await;
 
     let review_summary_path = review_dir.join("implementation-summary.json");
-    let review_summary_raw = serde_json::json!({
-        "status": "needs_code_fixes",
-        "open_blockers": [{
-            "id": "BLOCK-001",
-            "title": "pre-push found implementation blocker"
-        }],
-        "must_fix": ["fix reviewer-confirmed implementation blockers"],
-        "recommended_next_step": "return_to_code_refine"
-    });
     std::fs::write(
         &review_summary_path,
-        serde_json::to_vec_pretty(&review_summary_raw).unwrap(),
+        serde_json::to_vec_pretty(&serde_json::json!({
+            "status": "needs_code_fixes",
+            "open_blockers": [{ "id": "BLOCK-001", "title": "pre-push found implementation blocker" }],
+            "must_fix": ["fix reviewer-confirmed implementation blockers"],
+            "recommended_next_step": "return_to_code_refine"
+        }))
+        .unwrap(),
     )
     .unwrap();
     let review_artifact = Artifact {
@@ -1287,9 +1091,7 @@ async fn implementation_review_needs_code_fixes_blocks_manual_release_even_when_
     .await
     .unwrap();
 
-    let orchestrator = test_orchestrator(&pool);
-    orchestrator.advance_run(run_id).await.unwrap();
-
+    test_orchestrator(&pool).advance_run(run_id).await.unwrap();
     let updated = runs::find_by_id(&pool, run_id).await.unwrap().unwrap();
     assert_eq!(
         updated.current_state.as_deref(),
@@ -1311,11 +1113,9 @@ async fn implementation_loop_budget_exhaustion_still_allows_complete_exit() {
     let tmp = tempfile::tempdir().unwrap();
     let (run_id, artifact_root) =
         seed_chainworks_transition_run(&pool, &tmp, "state_8_implementation_continued", None).await;
-
     let started_at = Utc::now();
     for iteration in 1..=10 {
-        let mut completed_stage =
-            make_stage(StageExecutionId::new(), run_id, StageStatus::Completed);
+        let mut completed_stage = make_stage(StageExecutionId::new(), run_id, StageStatus::Completed);
         completed_stage.stage_id = "state_8_implementation_continued".into();
         completed_stage.label = "Implementation continued until code-owned work is resolved".into();
         completed_stage.iteration = iteration;
@@ -1324,9 +1124,6 @@ async fn implementation_loop_budget_exhaustion_still_allows_complete_exit() {
         stages::insert(&pool, &completed_stage).await.unwrap();
     }
 
-    let raw_path = artifact_root
-        .join("implementation")
-        .join("self-assessment.json");
     let active_raw = serde_json::json!({
         "contract_id": IMPLEMENTATION_SELF_ASSESSMENT_V2_CONTRACT_ID,
         "implementation_complete": true,
@@ -1337,22 +1134,17 @@ async fn implementation_loop_budget_exhaustion_still_allows_complete_exit() {
         "tests_run": ["proposal-053 gate passed"],
         "docs_impacted": []
     });
-    std::fs::write(&raw_path, serde_json::to_vec_pretty(&active_raw).unwrap()).unwrap();
-
-    let artifact = insert_transition_assessment(
+    wt_write_and_activate_assessment(
         &pool,
         run_id,
         "state_8_implementation_continued",
-        "code_writer",
-        IMPLEMENTATION_SELF_ASSESSMENT_V2_CONTRACT_ID,
-        &raw_path,
+        &artifact_root.join("implementation/self-assessment.json"),
+        &active_raw,
+        &active_raw,
     )
     .await;
-    activate_transition_assessment(&pool, &artifact, &active_raw).await;
 
-    let orchestrator = test_orchestrator(&pool);
-    orchestrator.advance_run(run_id).await.unwrap();
-
+    test_orchestrator(&pool).advance_run(run_id).await.unwrap();
     let updated = runs::find_by_id(&pool, run_id).await.unwrap().unwrap();
     assert_eq!(
         updated.current_state.as_deref(),
@@ -1362,33 +1154,20 @@ async fn implementation_loop_budget_exhaustion_still_allows_complete_exit() {
     assert_eq!(updated.status, RunStatus::Running);
 }
 
-/// R7 bar: daemon-vs-Swift behavioral diff harness.
-///
-/// Takes a golden snapshot captured from the Swift app and proves the daemon
-/// produces an equivalent report shape for an identical workflow slice.
-/// The golden file lives in tests/fixtures/golden_swift_report.json — it was
-/// captured once from a real Swift run and encodes the non-regression bar:
-/// for the same input (2-stage linear workflow), both the Swift app and the
-/// daemon must produce runs with the same stage IDs, statuses, artifact
-/// contracts, and aggregate counts.
+/// R7 bar: daemon-vs-Swift behavioral diff harness against golden_swift_report.json.
 #[tokio::test]
 async fn test_daemon_vs_swift_report_behavioral_parity() {
     use db::repos::artifacts;
     use domain::artifact::Artifact;
-
     use domain::stage::StageSettlementKind;
 
-    // Load golden snapshot from Swift run
-    let manifest_dir = env!("CARGO_MANIFEST_DIR");
-    let golden_path = format!("{manifest_dir}/tests/fixtures/golden_swift_report.json");
+    let golden_path = format!("{}/tests/fixtures/golden_swift_report.json", env!("CARGO_MANIFEST_DIR"));
     let golden_raw =
         std::fs::read_to_string(&golden_path).expect("golden swift report fixture must exist");
     let golden: serde_json::Value =
         serde_json::from_str(&golden_raw).expect("golden snapshot must be valid JSON");
 
     let pool = test_pool().await;
-
-    // Seed the daemon path: idea + run + 2 stages + 2 artifacts matching golden
     let idea_id = IdeaId::new();
     let run_id = RunId::new();
     seed_idea_and_run(&pool, idea_id, run_id, RunStatus::Running).await;
@@ -1396,32 +1175,27 @@ async fn test_daemon_vs_swift_report_behavioral_parity() {
     let now = Utc::now();
     let golden_stages = golden["stages"].as_array().unwrap();
     for stage_def in golden_stages {
-        let stage_id = stage_def["stage_id"].as_str().unwrap();
-        let label = stage_def["label"].as_str().unwrap();
         let se_id = StageExecutionId::new();
-        let mut stage = StageExecution {
+        let stage = StageExecution {
             id: se_id,
-            stage_id: stage_id.to_string(),
-            label: label.to_string(),
+            stage_id: stage_def["stage_id"].as_str().unwrap().to_string(),
+            label: stage_def["label"].as_str().unwrap().to_string(),
             started_at: now,
             ..crate::test_records::test_stage(run_id)
         };
         stages::insert(&pool, &stage).await.unwrap();
-        // Settle as Completed (matches golden)
-        stages::settle(&pool, se_id, StageSettlementKind::Completed, now)
-            .await
-            .unwrap();
-        stage.status = StageStatus::Completed;
+        stages::settle(&pool, se_id, StageSettlementKind::Completed, now).await.unwrap();
     }
 
     let golden_artifacts = golden["artifacts"].as_array().unwrap();
     for art_def in golden_artifacts {
+        let name = art_def["name"].as_str().unwrap();
         let art = Artifact {
             stage_id: art_def["stage_id"].as_str().unwrap().to_string(),
             agent_id: "claude".to_string(),
-            name: art_def["name"].as_str().unwrap().to_string(),
+            name: name.to_string(),
             contract_id: art_def["contract_id"].as_str().unwrap().to_string(),
-            file_path: format!("/tmp/parity/{}", art_def["name"].as_str().unwrap()),
+            file_path: format!("/tmp/parity/{name}"),
             provider: "claude".to_string(),
             created_at: now,
             ..crate::test_records::test_artifact(run_id)
@@ -1429,15 +1203,9 @@ async fn test_daemon_vs_swift_report_behavioral_parity() {
         artifacts::insert(&pool, &art).await.unwrap();
     }
 
-    // Mark run completed
     runs::mark_completed(&pool, run_id, now).await.unwrap();
+    db::repos::projections::rebuild_all_for_run(&pool, run_id).await.unwrap();
 
-    // Rebuild projections
-    db::repos::projections::rebuild_all_for_run(&pool, run_id)
-        .await
-        .unwrap();
-
-    // ── Build daemon report (same shape as golden) ─────────────────────────
     let daemon_run = db::repos::projections::find_run_projection(&pool, &run_id.to_string())
         .await
         .unwrap()
@@ -1447,75 +1215,44 @@ async fn test_daemon_vs_swift_report_behavioral_parity() {
         .unwrap();
     let daemon_artifacts = artifacts::list_by_run(&pool, run_id).await.unwrap();
 
-    // ── Diff assertions: daemon report MUST match golden shape ────────────
-
-    // Run-level: status + aggregate counts
     assert_eq!(
         daemon_run.status,
         golden["run_status"].as_str().unwrap(),
         "run status mismatch: daemon produces different status than Swift"
     );
-    assert_eq!(
-        daemon_run.total_stages,
-        golden["total_stages"].as_i64().unwrap(),
-        "total_stages mismatch"
-    );
-    assert_eq!(
-        daemon_run.completed_stages,
-        golden["completed_stages"].as_i64().unwrap(),
-        "completed_stages mismatch"
-    );
-    assert_eq!(
-        daemon_run.failed_stages,
-        golden["failed_stages"].as_i64().unwrap(),
-        "failed_stages mismatch"
-    );
+    assert_eq!(daemon_run.total_stages, golden["total_stages"].as_i64().unwrap(), "total_stages mismatch");
+    assert_eq!(daemon_run.completed_stages, golden["completed_stages"].as_i64().unwrap(), "completed_stages mismatch");
+    assert_eq!(daemon_run.failed_stages, golden["failed_stages"].as_i64().unwrap(), "failed_stages mismatch");
 
-    // Stage-level: each golden stage must appear with matching status
     for golden_stage in golden_stages {
         let stage_id = golden_stage["stage_id"].as_str().unwrap();
         let daemon_stage = daemon_stages
             .iter()
             .find(|s| s.stage_id == stage_id)
             .unwrap_or_else(|| panic!("daemon missing stage {stage_id} that Swift produced"));
+        let expected_status = golden_stage["status"].as_str().unwrap();
         assert_eq!(
-            daemon_stage.status,
-            golden_stage["status"].as_str().unwrap(),
-            "stage {} status mismatch: daemon={} Swift={}",
-            stage_id,
-            daemon_stage.status,
-            golden_stage["status"].as_str().unwrap()
+            daemon_stage.status, expected_status,
+            "stage {stage_id} status mismatch: daemon={} Swift={expected_status}",
+            daemon_stage.status
         );
         assert_eq!(
             daemon_stage.attempt_number,
             golden_stage["attempt_number"].as_i64().unwrap(),
-            "stage {} attempt_number mismatch",
-            stage_id
+            "stage {stage_id} attempt_number mismatch"
         );
     }
 
-    // Artifact-level: each golden artifact must exist with matching contract
     for golden_art in golden_artifacts {
         let name = golden_art["name"].as_str().unwrap();
         let daemon_art = daemon_artifacts
             .iter()
             .find(|a| a.name == name)
             .unwrap_or_else(|| panic!("daemon missing artifact {name} that Swift produced"));
-        assert_eq!(
-            daemon_art.contract_id,
-            golden_art["contract_id"].as_str().unwrap(),
-            "artifact {} contract_id mismatch",
-            name
-        );
-        assert_eq!(
-            daemon_art.stage_id,
-            golden_art["stage_id"].as_str().unwrap(),
-            "artifact {} stage_id mismatch",
-            name
-        );
+        assert_eq!(daemon_art.contract_id, golden_art["contract_id"].as_str().unwrap(), "artifact {name} contract_id mismatch");
+        assert_eq!(daemon_art.stage_id, golden_art["stage_id"].as_str().unwrap(), "artifact {name} stage_id mismatch");
     }
 
-    // Reverse check: daemon didn't produce MORE stages/artifacts than Swift
     assert_eq!(
         daemon_stages.len(),
         golden_stages.len(),
