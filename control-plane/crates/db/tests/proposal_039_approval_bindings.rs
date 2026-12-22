@@ -269,31 +269,29 @@ async fn snapshot_admission_and_prompt_sent_cas_replay_keep_exact_identity() {
         .bind(execution.to_string()).bind(preparation.to_string()).bind(&now).execute(&pool).await.unwrap();
     sqlx::query("INSERT INTO artifacts(id,run_id,stage_id,agent_id,name,contract_id,format,file_path,checksum_sha256,provider,is_pinned,created_at) VALUES (?,?,'prepare','engine','approved_proposal','approved_proposal','markdown','/fixture/snapshot',?,'engine',1,?)")
         .bind(&snapshot).bind(run.id.to_string()).bind(evidence.proposal_sha256.as_str().trim_start_matches("sha256:")).bind(&now).execute(&pool).await.unwrap();
-    let pin = |s: &str| b::pin_snapshot(&pool, approval.id, "entry", s, "prepare");
+    macro_rules! pin { ($s:expr) => { b::pin_snapshot(&pool, approval.id, "entry", $s, "prepare") }; }
     let admit = || b::admit_execution(&pool, approval.id, "entry", &snapshot, preparation, execution, &evidence);
-    let sent = |entry: &str, prep: StageExecutionId, exec: domain::ids::AgentExecutionId| {
-        b::record_prompt_sent(&pool, approval.id, entry, &snapshot, prep, exec)
-    };
-    pin(&snapshot).await.unwrap();
-    pin(&snapshot).await.unwrap();
-    assert!(pin(&uuid::Uuid::new_v4().to_string()).await.is_err());
-    assert!(sent("entry", preparation, execution).await.is_err(), "PromptSent requires exact prior admission");
+    macro_rules! sent { ($e:expr, $p:expr, $x:expr) => { b::record_prompt_sent(&pool, approval.id, $e, &snapshot, $p, $x) }; }
+    pin!(&snapshot).await.unwrap();
+    pin!(&snapshot).await.unwrap();
+    assert!(pin!(&uuid::Uuid::new_v4().to_string()).await.is_err());
+    assert!(sent!("entry", preparation, execution).await.is_err(), "PromptSent requires exact prior admission");
     pg_test_support::execute!(&pool, "UPDATE artifacts SET is_pinned=0 WHERE id=?", &snapshot);
     assert!(admit().await.is_err(), "snapshot metadata changed after preflight must fail at admission commit");
     pg_test_support::execute!(&pool, "UPDATE artifacts SET is_pinned=1 WHERE id=?", &snapshot);
     admit().await.unwrap();
     admit().await.unwrap();
     assert!(current_binding(&pool, run.id).await.first_execution_started_at.is_none());
-    assert!(sent("wrong-entry", preparation, execution).await.is_err());
-    assert!(sent("entry", preparation, domain::ids::AgentExecutionId::new()).await.is_err());
-    sent("entry", preparation, execution).await.unwrap();
+    assert!(sent!("wrong-entry", preparation, execution).await.is_err());
+    assert!(sent!("entry", preparation, domain::ids::AgentExecutionId::new()).await.is_err());
+    sent!("entry", preparation, execution).await.unwrap();
     let started = current_binding(&pool, run.id).await;
-    sent("entry", preparation, execution).await.unwrap();
+    sent!("entry", preparation, execution).await.unwrap();
     assert_eq!(started.first_execution_started_at, current_binding(&pool, run.id).await.first_execution_started_at);
-    assert!(sent("entry", preparation, domain::ids::AgentExecutionId::new()).await.is_err());
+    assert!(sent!("entry", preparation, domain::ids::AgentExecutionId::new()).await.is_err());
     let mut changed = evidence.clone();
     changed.code_sha256 = ContentDigest::of(b"legitimate edits after PromptSent");
-    assert!(sent("entry", StageExecutionId::new(), execution).await.is_err(), "replay must retain the exact admitted stage owner");
+    assert!(sent!("entry", StageExecutionId::new(), execution).await.is_err(), "replay must retain the exact admitted stage owner");
     b::consume(&pool, approval.id, gate, &changed, "entry").await.unwrap();
     changed.proposal_sha256 = ContentDigest::of(b"unreviewed proposal");
     assert!(b::consume(&pool, approval.id, gate, &changed, "entry").await.is_err());
