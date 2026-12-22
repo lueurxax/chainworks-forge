@@ -133,6 +133,6 @@ Runnable agent catalogs and workflow presets live under [`../examples`](../examp
 
 ## Brand
 
-- [brand/](brand) — brand assets and guidelines
+- [brand/](brand) — rendered PNG assets; HTML/CSS/JSX/MD brand prototype sources are archived at [3dc91e088/docs/brand](https://github.com/lueurxax/chainworks-forge/tree/3dc91e088504cee81510d40f468ecef246bf0913/docs/brand) (canonical design kit: [chainworks_forge_design_kit_v1.md](reference/chainworks_forge_design_kit_v1.md) and [design-system-and-brand-application.md](reference/design-system-and-brand-application.md))
 
 - [retained-proposal-drafts-and-repair.md](reference/retained-proposal-drafts-and-repair.md) — Opt-in private refinement history, bounded amendments and atomic accepted bundle publication
