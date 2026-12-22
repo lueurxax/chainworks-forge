@@ -116,6 +116,50 @@ impl Fixture {
         let rule = json!({"recipient":{"kind":"principal","run_id":self.run,"principal_id":denied_id},"source_name":source_name,"allowed":false});
         self.call_ok(op, "review_source_access.configure.v1", json!({"run_id":self.run,"expected_version":version,"rules":[rule]})).await
     }
+    async fn expect_denied(&self, principal: &Principal, name: &str, args: Value) {
+        assert!(self.call(principal, name, args).await.error.is_some());
+    }
+    async fn read_ctx(&self, principal: &Principal, args: Value) -> Value {
+        self.call_ok(principal, "review_context.get.v1", args).await
+    }
+    async fn read_ctx_code(&self, principal: &Principal, args: Value) -> String {
+        self.call_code(principal, "review_context.get.v1", args).await
+    }
+    fn page_args(&self, digest: &str, page: impl Into<Value>) -> Value {
+        json!({"run_id":self.run,"snapshot_sha256":digest,"page":page.into()})
+    }
+    fn source_ref(&self, name: &str, generation: i64, body: &str) -> domain::review_context::SourceReference {
+        domain::review_context::SourceReference {
+            run_id: self.run,
+            name: name.into(),
+            producing_generation: generation,
+            source_sha256: db::evidence_spool::sha256_hex(body.as_bytes()),
+        }
+    }
+    async fn set_snapshot_v1(&self, v1: bool) -> Result<()> {
+        let value = v1.then(|| json!({"workflow":{"review_context_contract_version":"v1"}}).to_string());
+        sqlx::query("UPDATE runs SET workflow_snapshot_json=$1 WHERE id=$2")
+            .bind(value)
+            .bind(self.run.to_string())
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+    async fn gql_ok<S: async_graphql::SubscriptionType + 'static>(
+        &self,
+        schema: &async_graphql::Schema<graphql_server::schema::QueryRoot, async_graphql::EmptyMutation, S>,
+        principal: &Principal,
+        query: &str,
+    ) -> Result<Value> {
+        let response = schema.execute(async_graphql::Request::new(query).data(principal.clone())).await;
+        assert!(response.errors.is_empty(), "{:?}", response.errors);
+        Ok(response.data.into_json()?)
+    }
+    async fn resource_ok(&self, principal: &Principal, uri: String) -> Value {
+        let response = self.resource(principal, uri).await;
+        assert!(response.error.is_none(), "{:?}", response.error);
+        response.result.unwrap()
+    }
     async fn resource(&self, principal: &Principal, uri: String) -> JsonRpcResponse {
         self.server
             .handle_request(
@@ -148,6 +192,51 @@ impl Fixture {
             .data(self.pool.clone())
             .finish()
     }
+    fn gql_sub_schema(
+        &self,
+        bus: engine::event_bus::EventBus,
+    ) -> async_graphql::Schema<graphql_server::schema::QueryRoot, async_graphql::EmptyMutation, graphql_server::schema::SubscriptionRoot> {
+        async_graphql::Schema::build(graphql_server::schema::QueryRoot, async_graphql::EmptyMutation, graphql_server::schema::SubscriptionRoot)
+            .data(self.pool.clone())
+            .data(bus)
+            .finish()
+    }
+    fn stage_running_event(&self) -> Result<domain::events::DomainEvent> {
+        Ok(domain::events::DomainEvent::StageStatusChanged {
+            run_id: self.run,
+            stage_execution_id: self.stage.parse()?,
+            status: domain::stage::StageStatus::Running,
+        })
+    }
+}
+fn scoped_agent(id: &str, run: RunId) -> Principal {
+    let mut p = Principal::new(id, PrincipalClass::Agent);
+    p.run_scope = Some(vec![run.to_string()]);
+    p
+}
+fn truth_report(reports: &Value) -> &Value {
+    reports["reports"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["name"] == "mcp_execution_truth")
+        .unwrap()
+}
+async fn next_stage_event(
+    stream: &mut (impl async_graphql::futures_util::Stream<Item = async_graphql::Response> + Unpin),
+    bus: engine::event_bus::EventBus,
+    event: domain::events::DomainEvent,
+) -> Result<Value> {
+    use async_graphql::futures_util::StreamExt;
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        let _ = bus.send(event);
+    });
+    let response = tokio::time::timeout(std::time::Duration::from_secs(5), stream.next())
+        .await?
+        .unwrap();
+    assert!(response.errors.is_empty(), "{:?}", response.errors);
+    Ok(response.data.into_json()?)
 }
 fn payload(response: JsonRpcResponse) -> Value {
     assert!(response.error.is_none(), "{:?}", response.error);
@@ -234,75 +323,25 @@ async fn p113_mcp_operator_policy_configuration_same_run_recipient_denial_and_re
 {
     let f = Fixture::new().await?;
     let op = Principal::new("operator", PrincipalClass::Operator);
-    let mut a = Principal::new("reader-a", PrincipalClass::Agent);
-    a.run_scope = Some(vec![f.run.to_string()]);
-    let mut b = Principal::new("reader-b", PrincipalClass::Agent);
-    b.run_scope = Some(vec![f.run.to_string()]);
+    let a = scoped_agent("reader-a", f.run);
+    let b = scoped_agent("reader-b", f.run);
     f.publish(0, "private", "secret").await?;
-    let args = f.args(
-        "private",
-        1,
-        "secret",
-        json!({"type":"bytes","start":0,"end":6}),
-    );
+    let args = f.args("private", 1, "secret", json!({"type":"bytes","start":0,"end":6}));
     let configure = json!({"run_id":f.run,"expected_version":0,"rules":[{"recipient":{"kind":"principal","run_id":f.run,"principal_id":"reader-b"},"source_name":"private","allowed":false}]});
-    assert!(f
-        .call(&a, "review_source_access.configure.v1", configure.clone())
-        .await
-        .error
-        .is_some());
-    assert_eq!(
-        payload(
-            f.call(&op, "review_source_access.configure.v1", configure.clone())
-                .await
-        )["policy_version"],
-        1
-    );
-    assert_eq!(
-        payload(
-            f.call(&op, "review_source_access.configure.v1", configure)
-                .await
-        )["policy_version"],
-        1
-    );
-    assert_eq!(
-        STANDARD.decode(
-            payload(f.call(&a, "review_evidence.read.v1", args.clone()).await)["fragment_base64"]
-                .as_str()
-                .unwrap()
-        )?,
-        b"secret"
-    );
+    f.expect_denied(&a, "review_source_access.configure.v1", configure.clone()).await;
+    assert_eq!(f.call_ok(&op, "review_source_access.configure.v1", configure.clone()).await["policy_version"], 1);
+    assert_eq!(f.call_ok(&op, "review_source_access.configure.v1", configure).await["policy_version"], 1);
+    assert_eq!(STANDARD.decode(f.call_ok(&a, "review_evidence.read.v1", args.clone()).await["fragment_base64"].as_str().unwrap())?, b"secret");
     let denied = f.call(&b, "review_evidence.read.v1", args.clone()).await;
-    let absent = f
-        .call(
-            &b,
-            "review_evidence.read.v1",
-            f.args(
-                "missing",
-                1,
-                "secret",
-                json!({"type":"bytes","start":0,"end":6}),
-            ),
-        )
-        .await;
-    assert_eq!(
-        serde_json::to_value(denied.error)?,
-        serde_json::to_value(absent.error)?
-    );
+    let absent = f.call(&b, "review_evidence.read.v1", f.args("missing", 1, "secret", json!({"type":"bytes","start":0,"end":6}))).await;
+    assert_eq!(serde_json::to_value(denied.error)?, serde_json::to_value(absent.error)?);
     for _ in 0..2 {
-        assert_eq!(
-            code(f.call(&b, "review_evidence.read.v1", args.clone()).await),
-            "not_found"
-        );
+        assert_eq!(f.call_code(&b, "review_evidence.read.v1", args.clone()).await, "not_found");
     }
     // An authenticated caller cannot choose another principal or agent recipient.
     let mut spoofed = args;
     spoofed["recipient"] = json!({"principal_id":"reader-a"});
-    assert_eq!(
-        code(f.call(&b, "review_evidence.read.v1", spoofed).await),
-        "invalid_request"
-    );
+    assert_eq!(f.call_code(&b, "review_evidence.read.v1", spoofed).await, "invalid_request");
     Ok(())
 }
 
@@ -368,22 +407,12 @@ async fn p113_accepted_readback_mcp_graphql_report_parity_and_source_redaction()
         "{\"finding\":\"restricted criterion\"}",
     )
     .await?;
-    let source = |name: &str, generation: i64, body: &str| SourceReference {
-        run_id: f.run,
-        name: name.into(),
-        producing_generation: generation,
-        source_sha256: db::evidence_spool::sha256_hex(body.as_bytes()),
-    };
-    let evidence = source(
-        "private_review",
-        2,
-        "{\"finding\":\"restricted criterion\"}",
-    );
+    let evidence = f.source_ref("private_review", 2, "{\"finding\":\"restricted criterion\"}");
     let plan = ReviewerScopePlan {
         run_id: f.run,
         source_review_pass_id: "pass-1".into(),
         review_pass_id: "pass-2".into(),
-        reviewed_proposal: source("proposal_current", 1, "proposal"),
+        reviewed_proposal: f.source_ref("proposal_current", 1, "proposal"),
         items: vec![ReviewItemRevision {
             run_id: f.run,
             source_review_pass_id: "pass-1".into(),
@@ -418,41 +447,25 @@ async fn p113_accepted_readback_mcp_graphql_report_parity_and_source_redaction()
     )
     .await?;
     tx.commit().await?;
-    let mcp = payload(
-        f.call(&op, "review_context.get.v1", json!({"run_id":f.run}))
-            .await,
-    );
+    let mcp = f.read_ctx(&op, json!({"run_id":f.run})).await;
     assert_eq!(mcp["passes"][0]["answered_item_count"], 1);
     assert_eq!(mcp["passes"][0]["verified_item_count"], 0);
     assert_eq!(mcp["passes"][0]["items"][0]["status"], "unverified");
-    let reports = payload(f.call(&op, "reports.get", json!({"run_id":f.run})).await);
-    let report = reports["reports"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|r| r["name"] == "mcp_execution_truth")
-        .unwrap();
-    assert_eq!(report["review_context"], mcp);
-    let report_resource = f.resource(&op, format!("report://{}", f.run)).await;
-    assert!(report_resource.error.is_none(), "{:?}", report_resource.error);
-    let resource_value: Value = serde_json::from_str(report_resource.result.unwrap()["contents"][0]["text"].as_str().unwrap())?;
+    let reports = f.call_ok(&op, "reports.get", json!({"run_id":f.run})).await;
+    assert_eq!(truth_report(&reports)["review_context"], mcp);
+    let report_resource = f.resource_ok(&op, format!("report://{}", f.run)).await;
+    let resource_value: Value = serde_json::from_str(report_resource["contents"][0]["text"].as_str().unwrap())?;
     assert_eq!(resource_value["review_context"], mcp);
     let schema = f.gql_schema();
-    let response = schema.execute(async_graphql::Request::new(format!("{{ reviewContext(runId: \"{}\") }}", f.run)).data(op.clone())).await;
-    assert!(response.errors.is_empty(), "{:?}", response.errors);
-    assert_eq!(response.data.into_json()?["reviewContext"], mcp);
+    let ctx_query = format!("{{ reviewContext(runId: \"{}\") }}", f.run);
+    assert_eq!(f.gql_ok(&schema, &op, &ctx_query).await?["reviewContext"], mcp);
     // Same run permission, different source permission: even identifiers and
     // hashes in accepted plans/decisions must be withheld across every surface.
     let denied = Principal::new("denied-operator", PrincipalClass::Operator);
     f.deny_source(&op, &denied.id, "private_review", 0).await;
-    assert_eq!(f.call_code(&denied, "review_context.get.v1", json!({"run_id":f.run})).await, "not_found");
+    assert_eq!(f.read_ctx_code(&denied, json!({"run_id":f.run})).await, "not_found");
     assert_eq!(f.call_code(&denied, "reports.get", json!({"run_id":f.run})).await, "not_found");
-    let response = schema
-        .execute(
-            async_graphql::Request::new(format!("{{ reviewContext(runId: \"{}\") }}", f.run))
-                .data(denied),
-        )
-        .await;
+    let response = schema.execute(async_graphql::Request::new(ctx_query).data(denied)).await;
     assert_eq!(response.errors[0].message, "not_found");
     assert!(!serde_json::to_string(&response)?.contains("private_review"));
     // A large accepted scope exercises the same representation as accumulated decisions.
@@ -492,7 +505,7 @@ async fn p113_accepted_readback_mcp_graphql_report_parity_and_source_redaction()
         },
     )
     .await?;
-    let released_source = source("proposal_current", 1, "proposal");
+    let released_source = f.source_ref("proposal_current", 1, "proposal");
     let agent = db::repos::review_source_access::Recipient::Agent {
         run_id: f.run,
         stage_execution_id: f.stage.clone(),
@@ -503,7 +516,7 @@ async fn p113_accepted_readback_mcp_graphql_report_parity_and_source_redaction()
         .await?;
     for name in workload.keys() {
         large.items[0].criteria[0].sources.push(EvidenceReference {
-            source: source(name, source_generation, "criterion"),
+            source: f.source_ref(name, source_generation, "criterion"),
             selector: EvidenceSelector::Bytes { start: 0, end: 1 },
         });
     }
@@ -511,27 +524,25 @@ async fn p113_accepted_readback_mcp_graphql_report_parity_and_source_redaction()
     db::repos::review_context::accept_scope_plan_tx(&mut tx, &large).await?;
     tx.commit().await?;
     let expected = db::repos::review_context::readback_json(&f.pool, f.run).await?;
-    let manifest = f.call_ok(&op, "review_context.get.v1", json!({"run_id":f.run})).await;
+    let manifest = f.read_ctx(&op, json!({"run_id":f.run})).await;
     assert_eq!(manifest["representation"], "paged_json_v1");
     assert!(serde_json::to_vec(&manifest)?.len() < 1024);
     let digest = manifest["snapshot_sha256"].as_str().unwrap();
     let mut bytes = Vec::new();
     for index in 0..manifest["page_count"].as_u64().unwrap() {
-        let args = json!({"run_id":f.run,"snapshot_sha256":digest,"page":index});
-        let page = f.call_ok(&op, "review_context.get.v1", args.clone()).await;
+        let args = f.page_args(digest, index);
+        let page = f.read_ctx(&op, args.clone()).await;
         assert!(page["data_base64"].as_str().unwrap().len() < 100_000);
         bytes.extend(STANDARD.decode(page["data_base64"].as_str().unwrap())?);
         if index == 0 {
             let denied = Principal::new("denied-operator", PrincipalClass::Operator);
-            assert_eq!(f.call_code(&denied, "review_context.get.v1", args).await, "not_found");
+            assert_eq!(f.read_ctx_code(&denied, args).await, "not_found");
             let query = format!(r#"{{ reviewContext(runId:"{}",snapshotSha256:"{digest}",page:0) }}"#, f.run);
-            let gql = schema.execute(async_graphql::Request::new(query).data(op.clone())).await;
-            assert!(gql.errors.is_empty(), "{:?}", gql.errors);
-            assert_eq!(gql.data.into_json()?["reviewContext"], page);
+            assert_eq!(f.gql_ok(&schema, &op, &query).await?["reviewContext"], page);
             let reports = f.call_ok(&op, "reports.get", json!({"run_id":f.run})).await;
-            assert_eq!(reports["reports"].as_array().unwrap().iter().find(|r| r["name"] == "mcp_execution_truth").unwrap()["review_context"], manifest);
+            assert_eq!(truth_report(&reports)["review_context"], manifest);
             f.deny_source(&op, &op.id, "private_review", 1).await;
-            assert_eq!(f.call_code(&op, "review_context.get.v1", json!({"run_id":f.run,"snapshot_sha256":digest,"page":0})).await, "not_found");
+            assert_eq!(f.read_ctx_code(&op, f.page_args(digest, 0)).await, "not_found");
             f.call_ok(&op, "review_source_access.configure.v1", json!({"run_id":f.run,"expected_version":2,"rules":[]})).await;
             let mut tx = f.pool.begin().await?;
             db::repos::review_context::record_author_answers_tx(&mut tx, f.run, "pass-1", &["later".into()]).await?;
@@ -544,13 +555,12 @@ async fn p113_accepted_readback_mcp_graphql_report_parity_and_source_redaction()
     for malformed in ["{", "[]", r#"{"kind":"agent"}"#] {
         sqlx::query("INSERT INTO review_source_release_admissions(admission_id,run_id,recipient_json,sources_json,policy_version,admitted_at) VALUES('malformed-test',$1,$2,'[]',0,'2026-12-09T00:00:00Z')")
             .bind(f.run.to_string()).bind(malformed).execute(&f.pool).await?;
-        assert_eq!(f.call_code(&op, "review_context.get.v1", json!({"run_id":f.run,"snapshot_sha256":digest,"page":0})).await, "not_found");
+        assert_eq!(f.read_ctx_code(&op, f.page_args(digest, 0)).await, "not_found");
         sqlx::query("DELETE FROM review_source_release_admissions WHERE admission_id='malformed-test'").execute(&f.pool).await?;
     }
     let started = std::time::Instant::now();
     for index in 0..pages {
-        let response = f.call(&op, "review_context.get.v1", json!({"run_id":f.run,"snapshot_sha256":digest,"page":index})).await;
-        assert!(response.error.is_none());
+        f.read_ctx(&op, f.page_args(digest, index)).await;
     }
     let elapsed = started.elapsed();
     let (n,written):(i64,i64)=sqlx::query_as("SELECT COUNT(*),SUM(length(principal_id)+length(snapshot_sha256)+length(run_id)+length(admission_id)+length(admitted_at)+16) FROM review_context_page_admissions WHERE run_id=$1 AND snapshot_sha256=$2")
@@ -613,93 +623,34 @@ async fn p113_accepted_readback_mcp_graphql_report_parity_and_source_redaction()
         .bind(digest)
         .execute(&f.pool)
         .await?;
-    let legacy = payload(
-        f.call(
-            &op,
-            "review_context.get.v1",
-            json!({"run_id":f.run,"snapshot_sha256":digest,"page":0}),
-        )
-        .await,
-    );
-    assert_eq!(
-        STANDARD.decode(legacy["data_base64"].as_str().unwrap())?,
-        bytes[..65536]
-    );
+    let legacy = f.read_ctx(&op, f.page_args(digest, 0)).await;
+    assert_eq!(STANDARD.decode(legacy["data_base64"].as_str().unwrap())?, bytes[..65536]);
     let sealed:i64=sqlx::query_scalar("SELECT COUNT(*) FROM review_context_snapshot_commitments WHERE run_id=$1 AND snapshot_sha256=$2")
         .bind(f.run.to_string()).bind(digest).fetch_one(&f.pool).await?;
     assert_eq!(sealed, pages + 1);
     // Capture the new state, then substitute an older valid page into its index.
-    let newer = payload(
-        f.call(&op, "review_context.get.v1", json!({"run_id":f.run}))
-            .await,
-    );
+    let newer = f.read_ctx(&op, json!({"run_id":f.run})).await;
     let next = newer["snapshot_sha256"].as_str().unwrap();
     assert_ne!(next, digest);
-    let args = json!({"run_id":f.run,"snapshot_sha256":next,"page":0});
-    let next_hash =
-        payload(f.call(&op, "review_context.get.v1", args.clone()).await)["page_sha256"].clone();
+    let args = f.page_args(next, 0);
+    let next_hash = f.read_ctx(&op, args.clone()).await["page_sha256"].clone();
     let old_page: i64 = sqlx::query_scalar("SELECT page FROM review_context_snapshot_pages WHERE run_id=$1 AND snapshot_sha256=$2 AND page_sha256<>$3 AND page>0 ORDER BY page LIMIT 1")
         .bind(f.run.to_string()).bind(digest).bind(next_hash.as_str()).fetch_one(&f.pool).await?;
     let old_hash: String = sqlx::query_scalar("SELECT page_sha256 FROM review_context_snapshot_pages WHERE run_id=$1 AND snapshot_sha256=$2 AND page=$3")
         .bind(f.run.to_string()).bind(digest).bind(old_page).fetch_one(&f.pool).await?;
     sqlx::query("UPDATE review_context_snapshot_pages SET page_sha256=$1 WHERE run_id=$2 AND snapshot_sha256=$3 AND page=0")
         .bind(&old_hash).bind(f.run.to_string()).bind(next).execute(&f.pool).await?;
-    let result = f.call(&op, "review_context.get.v1", args).await;
-    assert!(result.error.is_some(), "misbound page must not be released");
-    assert_eq!(code(result), "integrity_mismatch");
-    assert_eq!(
-        code(
-            f.call(&op, "review_context.get.v1", json!({"run_id":f.run}))
-                .await
-        ),
-        "integrity_mismatch"
-    );
+    assert_eq!(f.read_ctx_code(&op, args).await, "integrity_mismatch", "misbound page must not be released");
+    assert_eq!(f.read_ctx_code(&op, json!({"run_id":f.run})).await, "integrity_mismatch");
     sqlx::query("UPDATE review_context_snapshot_pages SET page_sha256=$1 WHERE run_id=$2 AND snapshot_sha256=$3 AND page=0")
         .bind(next_hash.as_str()).bind(f.run.to_string()).bind(next).execute(&f.pool).await?;
-    sqlx::query(
-        "UPDATE review_context_snapshots SET size_bytes=size_bytes+1 WHERE run_id=$1 AND sha256=$2",
-    )
-    .bind(f.run.to_string())
-    .bind(next)
-    .execute(&f.pool)
-    .await?;
-    assert_eq!(
-        code(
-            f.call(&op, "review_context.get.v1", json!({"run_id":f.run}))
-                .await
-        ),
-        "integrity_mismatch"
-    );
-    let absent_page = manifest["page_count"].as_u64().unwrap();
-    assert_eq!(
-        code(
-            f.call(
-                &op,
-                "review_context.get.v1",
-                json!({"run_id":f.run,"snapshot_sha256":digest,"page":absent_page})
-            )
-            .await
-        ),
-        "not_found"
-    );
-    sqlx::query(
-        "DELETE FROM review_context_snapshot_pages WHERE run_id=$1 AND snapshot_sha256=$2 AND page=0",
-    )
-    .bind(f.run.to_string())
-    .bind(digest)
-    .execute(&f.pool)
-    .await?;
-    assert_eq!(
-        code(
-            f.call(
-                &op,
-                "review_context.get.v1",
-                json!({"run_id":f.run,"snapshot_sha256":digest,"page":0})
-            )
-            .await
-        ),
-        "integrity_mismatch"
-    );
+    sqlx::query("UPDATE review_context_snapshots SET size_bytes=size_bytes+1 WHERE run_id=$1 AND sha256=$2")
+        .bind(f.run.to_string()).bind(next).execute(&f.pool).await?;
+    assert_eq!(f.read_ctx_code(&op, json!({"run_id":f.run})).await, "integrity_mismatch");
+    assert_eq!(f.read_ctx_code(&op, f.page_args(digest, manifest["page_count"].as_u64().unwrap())).await, "not_found");
+    sqlx::query("DELETE FROM review_context_snapshot_pages WHERE run_id=$1 AND snapshot_sha256=$2 AND page=0")
+        .bind(f.run.to_string()).bind(digest).execute(&f.pool).await?;
+    assert_eq!(f.read_ctx_code(&op, f.page_args(digest, 0)).await, "integrity_mismatch");
 
     Ok(())
 }
@@ -742,9 +693,7 @@ async fn p113_derived_review_wrappers_cannot_launder_denied_original_sources() -
     f.call_ok(&op, "review_evidence.read.v1", file_args.clone()).await;
     let schema = f.gql_schema();
     let query = format!("{{ artifact(id: \"{artifact}\") {{ name checksumSha256 payloadText }} }}");
-    let before = schema.execute(async_graphql::Request::new(query.clone()).data(denied.clone())).await;
-    assert!(before.errors.is_empty(), "{:?}", before.errors);
-    assert_eq!(before.data.into_json()?["artifact"]["payloadText"], summary);
+    assert_eq!(f.gql_ok(&schema, &denied, &query).await?["artifact"]["payloadText"], summary);
     f.deny_source(&op, &denied.id, "selected_reviewer", 0).await;
     for (name, version, body) in [("review_corpus_bundle_v2", 2, corpus), ("proposal_review_summary", 3, summary), ("score_lift_backlog", 4, summary)] {
         assert_eq!(f.read_code(&denied, name, version, body, json!({"type":"bytes","start":0,"end":1})).await, "not_found");
@@ -752,11 +701,7 @@ async fn p113_derived_review_wrappers_cannot_launder_denied_original_sources() -
         assert_eq!(code(response), "WORKFLOW_OUTPUT_NOT_FOUND");
     }
     assert_eq!(f.call_code(&denied, "review_evidence.read.v1", file_args).await, "not_found");
-    let after = schema
-        .execute(async_graphql::Request::new(query).data(denied))
-        .await;
-    assert!(after.errors.is_empty(), "{:?}", after.errors);
-    assert_eq!(after.data.into_json()?["artifact"], Value::Null);
+    assert_eq!(f.gql_ok(&schema, &denied, &query).await?["artifact"], Value::Null);
     Ok(())
 }
 
@@ -765,16 +710,9 @@ async fn p113_global_operator_admission_control_requires_canonical_proof() -> Re
     use db::repos::review_context_admission::{
         self as enrollment, AdmissionReleaseProof, CONTRACT_VERSION, CUTOVER_POLICY_REVISION,
     };
-    use domain::review_context::SourceReference;
     let f = Fixture::new().await?;
     let op = Principal::new("operator", PrincipalClass::Operator);
-    assert_eq!(
-        payload(
-            f.call(&op, "review_context.admission.get.v1", json!({}))
-                .await
-        )["enabled"],
-        false
-    );
+    assert_eq!(f.call_ok(&op, "review_context.admission.get.v1", json!({})).await["enabled"], false);
     let mut scoped = op.clone();
     scoped.run_scope = Some(vec![f.run.to_string()]);
     let mut delegated = op.clone();
@@ -783,56 +721,23 @@ async fn p113_global_operator_admission_control_requires_canonical_proof() -> Re
     no_capability
         .tool_capabilities
         .remove(&domain::CapabilityToolId::ReviewContextAdmissionConfigure);
-    for denied in [
-        Principal::new("agent", PrincipalClass::Agent),
-        scoped,
-        delegated,
-        no_capability,
-    ] {
-        assert!(f
-            .call(&denied, "review_context.admission.get.v1", json!({}))
-            .await
-            .error
-            .is_some());
-        assert!(f
-            .call(
-                &denied,
-                "review_context.admission.disable.v1",
-                json!({"reason":"test"})
-            )
-            .await
-            .error
-            .is_some());
-        assert!(f
-            .call(
-                &denied,
-                "review_context.admission.attest.v1",
-                json!({"expected_revision":0})
-            )
-            .await
-            .error
-            .is_some());
+    for denied in [Principal::new("agent", PrincipalClass::Agent), scoped, delegated, no_capability] {
+        for (tool, args) in [
+            ("review_context.admission.get.v1", json!({})),
+            ("review_context.admission.disable.v1", json!({"reason":"test"})),
+            ("review_context.admission.attest.v1", json!({"expected_revision":0})),
+        ] {
+            f.expect_denied(&denied, tool, args).await;
+        }
     }
     // The production attester accepts no client command, path or success flag;
     // malformed input is rejected before any real gate process is launched.
     assert_eq!(
-        code(
-            f.call(
-                &op,
-                "review_context.admission.attest.v1",
-                json!({"expected_revision":0,"gate_passed":true,"command":"true"})
-            )
-            .await
-        ),
+        f.call_code(&op, "review_context.admission.attest.v1", json!({"expected_revision":0,"gate_passed":true,"command":"true"})).await,
         "invalid_request"
     );
     f.publish(0, "proposal_current", "proposal").await?;
-    let proposal = SourceReference {
-        run_id: f.run,
-        name: "proposal_current".into(),
-        producing_generation: 1,
-        source_sha256: db::evidence_spool::sha256_hex(b"proposal"),
-    };
+    let proposal = f.source_ref("proposal_current", 1, "proposal");
     let projection = json!({"review_obligation_schema_version":1,"obligations":[{"run_id":f.run,"source_review_pass_id":"pass-1","item_id":"item-1","item_revision":1,"required":true,"owner_class":"proposal_writer","status":"open","status_basis":"selected finding"}],"sources":[proposal],"avg_score":8.7,"min_score":8.0,"blocker_count":1,"transition":"refine_proposal"});
     let mut tx = f.pool.begin().await?;
     let shadow = enrollment::record_shadow_result_tx(
@@ -860,14 +765,8 @@ async fn p113_global_operator_admission_control_requires_canonical_proof() -> Re
         decision: "release".into(),
     };
     let proof_body = serde_json::to_string(&proof)?;
-    f.publish(1, "review_context_release_proof", &proof_body)
-        .await?;
-    let reference = SourceReference {
-        run_id: f.run,
-        name: "review_context_release_proof".into(),
-        producing_generation: 2,
-        source_sha256: db::evidence_spool::sha256_hex(proof_body.as_bytes()),
-    };
+    f.publish(1, "review_context_release_proof", &proof_body).await?;
+    let reference = f.source_ref("review_context_release_proof", 2, &proof_body);
     assert_eq!(f.call_code(&op, "review_context.admission.enable.v1", json!({"expected_revision":0,"proof":reference})).await, "review_context_admission_revision_conflict");
     let enabled = f.call_ok(&op, "review_context.admission.enable.v1", json!({"expected_revision":shadow.admission_revision,"proof":reference})).await;
     assert_eq!(enabled["enabled"], true);
@@ -906,33 +805,18 @@ async fn p113_legacy_artifact_compatibility_closes_on_policy_or_frozen_v1() -> R
         .bind(&artifact).bind(f.run.to_string()).bind(path.to_str().unwrap()).bind(&hash).execute(&f.pool).await?;
     let schema = f.gql_schema();
     let query = format!("{{ artifact(id: \"{artifact}\") {{ name checksumSha256 payloadText }} }}");
-    let response = schema.execute(async_graphql::Request::new(query.clone()).data(op.clone())).await;
-    assert!(response.errors.is_empty(), "{:?}", response.errors);
-    assert_eq!(response.data.into_json()?["artifact"]["payloadText"], body);
+    assert_eq!(f.gql_ok(&schema, &op, &query).await?["artifact"]["payloadText"], body);
     let legacy_receipt = graphql_server::review_context::authorize_artifact(&f.pool, f.run, &artifact, "proposal_review_summary", path.to_str().unwrap(), Some(&hash), &op).await?;
-    let resource = f.resource(&op, format!("artifact://{artifact}")).await;
-    assert!(resource.error.is_none(), "{:?}", resource.error);
+    f.resource_ok(&op, format!("artifact://{artifact}")).await;
     // Frozen v1 must not inherit the legacy bypass even without any policy.
-    sqlx::query("UPDATE runs SET workflow_snapshot_json=$1 WHERE id=$2")
-        .bind(json!({"workflow":{"review_context_contract_version":"v1"}}).to_string())
-        .bind(f.run.to_string()).execute(&f.pool).await?;
-    let response = schema.execute(async_graphql::Request::new(query.clone()).data(op.clone())).await;
-    assert!(response.errors.is_empty(), "{:?}", response.errors);
-    assert_eq!(response.data.into_json()?["artifact"], Value::Null);
-    sqlx::query("UPDATE runs SET workflow_snapshot_json=NULL WHERE id=$1").bind(f.run.to_string()).execute(&f.pool).await?;
+    f.set_snapshot_v1(true).await?;
+    assert_eq!(f.gql_ok(&schema, &op, &query).await?["artifact"], Value::Null);
+    f.set_snapshot_v1(false).await?;
     // A configured denial on the copied ORIGINAL closes legacy wrapper access,
     // including receipts obtained before the policy existed.
     f.deny_source(&op, &op.id, "restricted_original", 0).await;
-    assert!(
-        graphql_server::review_context::admit_artifact(&f.pool, &legacy_receipt)
-            .await
-            .is_err()
-    );
-    let response = schema
-        .execute(async_graphql::Request::new(query).data(op))
-        .await;
-    assert!(response.errors.is_empty(), "{:?}", response.errors);
-    assert_eq!(response.data.into_json()?["artifact"], Value::Null);
+    assert!(graphql_server::review_context::admit_artifact(&f.pool, &legacy_receipt).await.is_err());
+    assert_eq!(f.gql_ok(&schema, &op, &query).await?["artifact"], Value::Null);
     Ok(())
 }
 
@@ -964,11 +848,7 @@ async fn p113_legacy_unscoped_summary_preserves_scope_and_protected_diagnostics(
     )
     .await
     .is_err());
-    sqlx::query("UPDATE runs SET workflow_snapshot_json=$1 WHERE id=$2")
-        .bind(json!({"workflow":{"review_context_contract_version":"v1"}}).to_string())
-        .bind(f.run.to_string())
-        .execute(&f.pool)
-        .await?;
+    f.set_snapshot_v1(true).await?;
     let mut protected = raw.clone();
     graphql_server::review_context::protect_run_json(&f.pool, f.run, &agent, &mut protected)
         .await?;
@@ -978,25 +858,10 @@ async fn p113_legacy_unscoped_summary_preserves_scope_and_protected_diagnostics(
         assert!(!serialized.contains(secret));
     }
     assert_eq!(
-        code(
-            f.call(
-                &agent,
-                "review_evidence.read.v1",
-                f.args(
-                    "restricted_original",
-                    generation,
-                    body,
-                    json!({"type":"bytes","start":0,"end":1})
-                )
-            )
-            .await
-        ),
+        f.read_code(&agent, "restricted_original", generation, body, json!({"type":"bytes","start":0,"end":1})).await,
         "not_found"
     );
-    sqlx::query("UPDATE runs SET workflow_snapshot_json=NULL WHERE id=$1")
-        .bind(f.run.to_string())
-        .execute(&f.pool)
-        .await?;
+    f.set_snapshot_v1(false).await?;
     db::repos::review_source_access::configure(
         &f.pool,
         f.run,
@@ -1022,7 +887,6 @@ async fn p113_legacy_unscoped_summary_preserves_scope_and_protected_diagnostics(
 #[tokio::test]
 async fn p113_run_and_stage_query_subscription_and_mcp_diagnostics_redact_denied_sources(
 ) -> Result<()> {
-    use async_graphql::futures_util::StreamExt;
     let f = Fixture::new().await?;
     let op = Principal::new("operator", PrincipalClass::Operator);
     let denied = Principal::new("denied-diagnostics", PrincipalClass::Operator);
@@ -1079,21 +943,10 @@ async fn p113_run_and_stage_query_subscription_and_mcp_diagnostics_redact_denied
     sqlx::query("INSERT INTO agent_executions(id,stage_execution_id,agent_id,provider,status,started_at,actual_mcp_observation_json) VALUES($1,$2,'reviewer','fixture','running','2026-12-09T00:00:00Z',$3)")
         .bind(execution).bind(&f.stage).bind(source.to_string()).execute(&f.pool).await?;
     let bus = engine::event_bus::new_bus(64);
-    let schema = async_graphql::Schema::build(
-        graphql_server::schema::QueryRoot,
-        async_graphql::EmptyMutation,
-        graphql_server::schema::SubscriptionRoot,
-    )
-    .data(f.pool.clone())
-    .data(bus.clone())
-    .finish();
+    let schema = f.gql_sub_schema(bus.clone());
     let query=format!("{{ stage(id: \"{}\") {{ id status validationFailureJson evidencePacketJson recoverySnapshotJson executions {{ id actualMcpObservationJson }} }} run(id: \"{}\") {{ id status activeArtifactIndexJson runStateProjectionJson operatorOverridesJson }} }}",f.stage,f.run);
     for (principal, restricted) in [(&op, false), (&denied, true)] {
-        let response = schema
-            .execute(async_graphql::Request::new(query.clone()).data(principal.clone()))
-            .await;
-        assert!(response.errors.is_empty(), "{:?}", response.errors);
-        let value = response.data.into_json()?;
+        let value = f.gql_ok(&schema, principal, &query).await?;
         let text = serde_json::to_string(&value)?;
         assert_eq!(text.contains("selected_reviewer"), !restricted);
         assert_eq!(text.contains(&hash), !restricted);
@@ -1120,28 +973,9 @@ async fn p113_run_and_stage_query_subscription_and_mcp_diagnostics_redact_denied
                 ))
                 .data(principal.clone()),
             );
-            let events = bus.clone();
-            let run = f.run;
-            let stage: StageExecutionId = f.stage.parse()?;
-            tokio::spawn(async move {
-                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-                let _ = events.send(domain::events::DomainEvent::StageStatusChanged {
-                    run_id: run,
-                    stage_execution_id: stage,
-                    status: domain::stage::StageStatus::Running,
-                });
-            });
-            let response = tokio::time::timeout(std::time::Duration::from_secs(5), stream.next())
-                .await?
-                .unwrap();
-            assert!(response.errors.is_empty(), "{:?}", response.errors);
-            let value = response.data.into_json()?;
+            let value = next_stage_event(&mut stream, bus.clone(), f.stage_running_event()?).await?;
             let text = serde_json::to_string(&value)?;
-            assert_eq!(
-                text.contains("selected_reviewer"),
-                !restricted,
-                "{field}: {text}"
-            );
+            assert_eq!(text.contains("selected_reviewer"), !restricted, "{field}: {text}");
             assert_eq!(text.contains(&hash), !restricted, "{field}: {text}");
             assert!(value[field]["id"].is_string());
         }
@@ -1149,8 +983,7 @@ async fn p113_run_and_stage_query_subscription_and_mcp_diagnostics_redact_denied
     let run = f.call_ok(&denied, "runs.get", json!({"run_id":f.run})).await;
     assert!(!serde_json::to_string(&run)?.contains("selected_reviewer"));
     assert_eq!(run["diagnostics_reason_code"], "source_not_found");
-    let response = f.resource(&denied, format!("chainworks://runs/{}/stages", f.run)).await;
-    assert!(response.error.is_none(), "{:?}", response.error);
+    let response = f.resource_ok(&denied, format!("chainworks://runs/{}/stages", f.run)).await;
     assert!(!serde_json::to_string(&response)?.contains(&hash));
     Ok(())
 }
@@ -1180,14 +1013,7 @@ async fn p113_live_status_subscriptions_revalidate_run_scope_and_credential_on_s
     sqlx::query("INSERT INTO run_state_projections(run_id,active_index_json,run_state_json,updated_at) VALUES($1,$2,$3,'2026-12-09T00:00:00Z')")
         .bind(f.run.to_string()).bind(evidence.to_string()).bind(evidence.to_string()).execute(&f.pool).await?;
     let bus = engine::event_bus::new_bus(8);
-    let schema = async_graphql::Schema::build(
-        graphql_server::schema::QueryRoot,
-        async_graphql::EmptyMutation,
-        graphql_server::schema::SubscriptionRoot,
-    )
-    .data(f.pool.clone())
-    .data(bus.clone())
-    .finish();
+    let schema = f.gql_sub_schema(bus.clone());
     for (field, detail) in [
         ("runStatusChanged", "runStateProjectionJson"),
         ("stageStatusChanged", "evidencePacketJson"),
@@ -1207,22 +1033,9 @@ async fn p113_live_status_subscriptions_revalidate_run_scope_and_credential_on_s
             .data(source.clone())
             .data(credential);
             let mut stream = schema.execute_stream(request);
-            let event = domain::events::DomainEvent::StageStatusChanged {
-                run_id: f.run,
-                stage_execution_id: f.stage.parse()?,
-                status: domain::stage::StageStatus::Running,
-            };
-            let initial = event.clone();
-            let events = bus.clone();
-            tokio::spawn(async move {
-                tokio::time::sleep(Duration::from_millis(20)).await;
-                let _ = events.send(initial);
-            });
-            let response = tokio::time::timeout(Duration::from_secs(5), stream.next())
-                .await?
-                .unwrap();
-            assert!(response.errors.is_empty(), "{:?}", response.errors);
-            assert!(response.data.into_json()?[field][detail]
+            let event = f.stage_running_event()?;
+            let value = next_stage_event(&mut stream, bus.clone(), event.clone()).await?;
+            assert!(value[field][detail]
                 .as_str()
                 .unwrap()
                 .contains("retained diagnostic"));
