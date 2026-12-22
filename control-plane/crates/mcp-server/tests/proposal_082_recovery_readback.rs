@@ -284,7 +284,7 @@ impl ReadbackRun {
         self.insert_artifact("state_12_workflow_complete", "lead_orchestrator", "run_report", "run_report_v1", file_path, Some(2), "system", now, Some("run_report"), Some(1)).await;
     }
 
-    async fn insert_artifact(&self, stage: &str, agent: &str, name: &str, contract: &str, path: &str, size: Option<i64>, provider: &str, at: chrono::DateTime<Utc>, rk: Option<&str>, rv: Option<i32>) {
+    async fn insert_artifact(&self, stage: &str, agent: &str, name: &str, contract: &str, path: &str, size: Option<i64>, provider: &str, at: chrono::DateTime<Utc>, rk: Option<&str>, rv: Option<i64>) {
         artifacts::insert(&self.pool, &Artifact {
             stage_id: stage.into(), agent_id: agent.into(), name: name.into(), contract_id: contract.into(),
             file_path: path.into(), size_bytes: size, provider: provider.into(), created_at: at,

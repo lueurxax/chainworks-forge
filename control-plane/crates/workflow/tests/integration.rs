@@ -27,11 +27,11 @@ fn example_path(rel: &str) -> String {
 
 const XCODE_BUILD_CMD: &str = r#"'xcodebuild -project "Chainworks Forge.xcodeproj" build'"#;
 
-fn load_example_wf(name: &str) -> workflow::definition::WorkflowDefinition {
+fn load_example_wf(name: &str) -> workflow::definition::WorkflowFile {
     workflow::definition::load(&example_path(&format!("workflows/{name}"))).unwrap()
 }
 
-fn load_example_cat() -> workflow::catalog::AgentCatalog {
+fn load_example_cat() -> workflow::catalog::AgentCatalogFile {
     workflow::catalog::load(&example_path("agents/agents.yaml")).unwrap()
 }
 

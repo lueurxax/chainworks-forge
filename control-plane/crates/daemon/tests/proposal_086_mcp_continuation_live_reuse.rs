@@ -580,7 +580,7 @@ impl P086Harness {
         std::fs::read_to_string(self.root.join("markers.jsonl")).unwrap()
     }
 
-    async fn continuation(&self, id: &str) -> agent_work_continuations::ContinuationRecord {
+    async fn continuation(&self, id: &str) -> domain::continuation::ContinuationRecord {
         agent_work_continuations::find_by_id(&self.pool, id)
             .await
             .unwrap()

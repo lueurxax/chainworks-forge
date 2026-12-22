@@ -194,7 +194,7 @@ impl Fixture {
     }
     fn gql_sub_schema(
         &self,
-        bus: engine::event_bus::EventBus,
+        bus: engine::event_bus::EventSender,
     ) -> async_graphql::Schema<graphql_server::schema::QueryRoot, async_graphql::EmptyMutation, graphql_server::schema::SubscriptionRoot> {
         async_graphql::Schema::build(graphql_server::schema::QueryRoot, async_graphql::EmptyMutation, graphql_server::schema::SubscriptionRoot)
             .data(self.pool.clone())
@@ -224,7 +224,7 @@ fn truth_report(reports: &Value) -> &Value {
 }
 async fn next_stage_event(
     stream: &mut (impl async_graphql::futures_util::Stream<Item = async_graphql::Response> + Unpin),
-    bus: engine::event_bus::EventBus,
+    bus: engine::event_bus::EventSender,
     event: domain::events::DomainEvent,
 ) -> Result<Value> {
     use async_graphql::futures_util::StreamExt;
