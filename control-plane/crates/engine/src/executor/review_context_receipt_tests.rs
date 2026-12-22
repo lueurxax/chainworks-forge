@@ -180,9 +180,7 @@ agents:
     Ok((pool, dir, run, stage, config))
 }
 
-#[tokio::test]
-async fn review_context_native_receipt_builder_freezes_shared_readback() -> Result<()> {
-    let (pool, _dir, run, _stage, config) = fixture("files").await?;
+fn new_executor(pool: &PgPool) -> BackgroundExecutor {
     let events = crate::event_bus::new_bus(8);
     let queue = WorkQueue::new(pool.clone());
     let orchestrator = Arc::new(Orchestrator::new(
@@ -190,15 +188,17 @@ async fn review_context_native_receipt_builder_freezes_shared_readback() -> Resu
         events.clone(),
         queue.clone(),
     ));
-    let executor = BackgroundExecutor::new(
+    BackgroundExecutor::new(
         pool.clone(),
         queue,
         orchestrator,
         Arc::new(AcpRuntimeManager::new_with_adapters(vec![])),
         events,
-    );
-    let before = review_context::readback_json(&pool, run.id).await?;
-    let release = ReleaseResult {
+    )
+}
+
+fn ok_release() -> ReleaseResult {
+    ReleaseResult {
         git_manifest: None,
         git_receipt: None,
         bundle_manifest: None,
@@ -206,7 +206,31 @@ async fn review_context_native_receipt_builder_freezes_shared_readback() -> Resu
         succeeded: true,
         failure_stage: None,
         failure_reason: None,
-    };
+    }
+}
+
+async fn prepare_receipt(
+    executor: &BackgroundExecutor,
+    run: &domain::run::Run,
+    config: &DeliveryConfiguration,
+    release: &ReleaseResult,
+    title: &str,
+) -> Result<(String, Option<String>)> {
+    let record = executor
+        .prepare_delivery_receipt_artifact_if_absent(
+            run, config, release, title, None, "release", "native", None,
+        )
+        .await?
+        .context("native receipt was not prepared")?;
+    Ok((record.file_path, record.checksum_sha256))
+}
+
+#[tokio::test]
+async fn review_context_native_receipt_builder_freezes_shared_readback() -> Result<()> {
+    let (pool, _dir, run, _stage, config) = fixture("files").await?;
+    let executor = new_executor(&pool);
+    let before = review_context::readback_json(&pool, run.id).await?;
+    let release = ok_release();
     let receipt = executor
         .build_release_delivery_receipt(&run, &config, &release, "Receipt parity", None)
         .await?
@@ -230,58 +254,20 @@ async fn review_context_native_file_receipt_preserves_snapshot_and_original_sour
     use db::repos::review_source_access::{self, PolicyRule, Recipient, SourceProvenance};
     use std::os::unix::fs::PermissionsExt;
     let (pool, _dir, run, stage, config) = fixture("files").await?;
-    let events = crate::event_bus::new_bus(8);
-    let queue = WorkQueue::new(pool.clone());
-    let orchestrator = Arc::new(Orchestrator::new(
-        pool.clone(),
-        events.clone(),
-        queue.clone(),
-    ));
-    let executor = BackgroundExecutor::new(
-        pool.clone(),
-        queue,
-        orchestrator,
-        Arc::new(AcpRuntimeManager::new_with_adapters(vec![])),
-        events,
-    );
+    let executor = new_executor(&pool);
     let before = review_context::readback_json(&pool, run.id).await?;
-    let release = ReleaseResult {
-        git_manifest: None,
-        git_receipt: None,
-        bundle_manifest: None,
-        upload_receipt: None,
-        succeeded: true,
-        failure_stage: None,
-        failure_reason: None,
-    };
-    let first = executor
-        .prepare_delivery_receipt_artifact_if_absent(
-            &run,
-            &config,
-            &release,
-            "Receipt parity",
-            None,
-            "release",
-            "native",
-            None,
-        )
-        .await?
-        .context("native receipt was not prepared")?;
-    let accepted = workflow_outputs::read_artifact_uri(&pool, run.id, &first.file_path).await?;
+    let release = ok_release();
+    let (first_path, first_sha) =
+        prepare_receipt(&executor, &run, &config, &release, "Receipt parity").await?;
+    let accepted = workflow_outputs::read_artifact_uri(&pool, run.id, &first_path).await?;
     assert!(accepted.agent_execution_id.is_none());
     assert_eq!(accepted.stage_execution_id, stage);
     let receipt: Value = serde_json::from_str(&accepted.content)?;
     assert_eq!(receipt["review_context"], before);
-    assert_eq!(
-        first.checksum_sha256.as_deref(),
-        Some(accepted.sha256.as_str())
-    );
+    assert_eq!(first_sha.as_deref(), Some(accepted.sha256.as_str()));
     let canonical = executor.resolve_release_artifact_path(&run, "delivery_receipt");
     assert_eq!(std::fs::read(&canonical)?, accepted.content.as_bytes());
-    assert_eq!(
-        std::fs::metadata(&canonical)?.permissions().mode() & 0o777,
-        0o600
-    );
+    assert_eq!(std::fs::metadata(&canonical)?.permissions().mode() & 0o777, 0o600);
     // The accepted snapshot survives an interrupted artifact-index write and
     // subsequent live package changes without rebuilding or replacing bytes.
     crate::review_context_handoff::observe_package_phase(
@@ -294,36 +280,16 @@ async fn review_context_native_file_receipt_preserves_snapshot_and_original_sour
     )
     .await?;
     assert_ne!(review_context::readback_json(&pool, run.id).await?, before);
-    let replay = executor
-        .prepare_delivery_receipt_artifact_if_absent(
-            &run,
-            &config,
-            &release,
-            "Receipt parity",
-            None,
-            "release",
-            "native",
-            None,
-        )
-        .await?
-        .unwrap();
-    assert_eq!(replay.file_path, first.file_path);
-    assert_eq!(replay.checksum_sha256, first.checksum_sha256);
+    let replay = prepare_receipt(&executor, &run, &config, &release, "Receipt parity").await?;
+    assert_eq!(replay, (first_path.clone(), first_sha.clone()));
     assert_eq!(std::fs::read(&canonical)?, accepted.content.as_bytes());
     let persisted = executor
         .persist_delivery_receipt_if_absent(
-            &run,
-            &config,
-            &release,
-            "Receipt parity",
-            None,
-            "release",
-            "native",
-            None,
+            &run, &config, &release, "Receipt parity", None, "release", "native", None,
         )
         .await?
         .unwrap();
-    assert_eq!(persisted, first.file_path);
+    assert_eq!(persisted, first_path);
     let reference =
         review_source_access::workflow_reference_for_uri(&pool, run.id, &persisted).await?;
     let recipient = Recipient::Principal {
@@ -333,14 +299,11 @@ async fn review_context_native_file_receipt_preserves_snapshot_and_original_sour
     let authorization =
         review_source_access::authorize(&pool, &recipient, &[reference.clone()]).await?;
     assert!(authorization.sources.iter().any(
-        |source| matches!(source,SourceProvenance::WorkflowOutput {source}
-        if source.name=="original_review" && source.producing_generation==1)
+        |source| matches!(source, SourceProvenance::WorkflowOutput { source }
+            if source.name == "original_review" && source.producing_generation == 1)
     ));
     // A newer same-name review cannot replace the original exact dependency.
-    let newer = BTreeMap::from([(
-        "original_review".into(),
-        "New unrelated reviewer output".into(),
-    )]);
+    let newer = BTreeMap::from([("original_review".into(), "New unrelated reviewer output".into())]);
     workflow_outputs::commit(
         &pool,
         &workflow_outputs::CommitOutputs {
@@ -381,14 +344,9 @@ async fn review_context_native_file_receipt_preserves_snapshot_and_original_sour
         .await
         .unwrap_err();
     assert_eq!(denied.to_string(), unavailable.to_string());
-    assert!(review_source_access::admit_release(
-        &pool,
-        &recipient,
-        &[reference],
-        Some(&authorization)
-    )
-    .await
-    .is_err());
+    assert!(review_source_access::admit_release(&pool, &recipient, &[reference], Some(&authorization))
+        .await
+        .is_err());
     Ok(())
 }
 
@@ -396,20 +354,7 @@ async fn review_context_native_file_receipt_preserves_snapshot_and_original_sour
 async fn review_context_native_receipt_projection_uses_frozen_catalog_path_on_prepare_and_replay(
 ) -> Result<()> {
     let (pool, dir, run, _stage, config) = fixture("files").await?;
-    let events = crate::event_bus::new_bus(8);
-    let queue = WorkQueue::new(pool.clone());
-    let orchestrator = Arc::new(Orchestrator::new(
-        pool.clone(),
-        events.clone(),
-        queue.clone(),
-    ));
-    let executor = BackgroundExecutor::new(
-        pool.clone(),
-        queue,
-        orchestrator,
-        Arc::new(AcpRuntimeManager::new_with_adapters(vec![])),
-        events,
-    );
+    let executor = new_executor(&pool);
     let catalog = run.agent_catalog_yaml_path.as_deref().unwrap();
     let frozen = std::fs::read_to_string(catalog)?;
     std::fs::write(catalog, frozen.replace("frozen-delivery", "live-delivery"))?;
@@ -420,71 +365,22 @@ async fn review_context_native_receipt_projection_uses_frozen_catalog_path_on_pr
         new.display().to_string(),
         "the compatibility resolver should still observe the live catalog"
     );
-    let release = ReleaseResult {
-        git_manifest: None,
-        git_receipt: None,
-        bundle_manifest: None,
-        upload_receipt: None,
-        succeeded: true,
-        failure_stage: None,
-        failure_reason: None,
-    };
-    let first = executor
-        .prepare_delivery_receipt_artifact_if_absent(
-            &run,
-            &config,
-            &release,
-            "Receipt parity",
-            None,
-            "release",
-            "native",
-            None,
-        )
-        .await?
-        .unwrap();
-    let accepted = workflow_outputs::read_artifact_uri(&pool, run.id, &first.file_path).await?;
-    assert!(
-        old.exists(),
-        "native receipt must use its frozen projection path"
-    );
+    let release = ok_release();
+    let first = prepare_receipt(&executor, &run, &config, &release, "Receipt parity").await?;
+    let accepted = workflow_outputs::read_artifact_uri(&pool, run.id, &first.0).await?;
+    assert!(old.exists(), "native receipt must use its frozen projection path");
     assert_eq!(std::fs::read(&old)?, accepted.content.as_bytes());
     assert!(!new.exists());
     std::fs::remove_file(&old)?;
-    std::fs::write(
-        catalog,
-        frozen.replace("frozen-delivery", "later-live-delivery"),
-    )?;
-    let replay = executor
-        .prepare_delivery_receipt_artifact_if_absent(
-            &run,
-            &config,
-            &release,
-            "Receipt parity",
-            None,
-            "release",
-            "native",
-            None,
-        )
-        .await?
-        .unwrap();
-    assert_eq!(replay.file_path, first.file_path);
-    assert_eq!(replay.checksum_sha256, first.checksum_sha256);
+    std::fs::write(catalog, frozen.replace("frozen-delivery", "later-live-delivery"))?;
+    let replay = prepare_receipt(&executor, &run, &config, &release, "Receipt parity").await?;
+    assert_eq!(replay, first);
     assert_eq!(std::fs::read(&old)?, accepted.content.as_bytes());
-    assert!(!dir
-        .path()
-        .join("later-live-delivery/delivery-receipt.json")
-        .exists());
+    assert!(!dir.path().join("later-live-delivery/delivery-receipt.json").exists());
     let mut invalid = run.clone();
     invalid.catalog_snapshot_hash = Some("0".repeat(64));
     assert!(executor
-        .prepare_review_context_delivery_artifact(
-            &invalid,
-            &config,
-            &release,
-            "Receipt parity",
-            None,
-            "release"
-        )
+        .prepare_review_context_delivery_artifact(&invalid, &config, &release, "Receipt parity", None, "release")
         .await
         .is_err());
     assert_eq!(std::fs::read(&old)?, accepted.content.as_bytes());
@@ -500,43 +396,10 @@ async fn review_context_native_receipt_partial_projection_failure_replays_accept
 ) -> Result<()> {
     use std::io::Write;
     let (pool, _dir, run, _stage, config) = fixture("files").await?;
-    let events = crate::event_bus::new_bus(8);
-    let queue = WorkQueue::new(pool.clone());
-    let orchestrator = Arc::new(Orchestrator::new(
-        pool.clone(),
-        events.clone(),
-        queue.clone(),
-    ));
-    let executor = BackgroundExecutor::new(
-        pool.clone(),
-        queue,
-        orchestrator,
-        Arc::new(AcpRuntimeManager::new_with_adapters(vec![])),
-        events,
-    );
-    let release = ReleaseResult {
-        git_manifest: None,
-        git_receipt: None,
-        bundle_manifest: None,
-        upload_receipt: None,
-        succeeded: true,
-        failure_stage: None,
-        failure_reason: None,
-    };
-    let first = executor
-        .prepare_delivery_receipt_artifact_if_absent(
-            &run,
-            &config,
-            &release,
-            "Receipt parity",
-            None,
-            "release",
-            "native",
-            None,
-        )
-        .await?
-        .unwrap();
-    let accepted = workflow_outputs::read_artifact_uri(&pool, run.id, &first.file_path).await?;
+    let executor = new_executor(&pool);
+    let release = ok_release();
+    let first = prepare_receipt(&executor, &run, &config, &release, "Receipt parity").await?;
+    let accepted = workflow_outputs::read_artifact_uri(&pool, run.id, &first.0).await?;
     let path = executor.resolve_release_artifact_path(&run, "delivery_receipt");
     std::fs::remove_file(&path)?;
     let failure = super::review_context_receipt::write_projection_with(
@@ -552,33 +415,13 @@ async fn review_context_native_receipt_partial_projection_failure_replays_accept
         !Path::new(&path).exists(),
         "interrupted receipt write must not expose a partial final projection"
     );
-    let replay = executor
-        .prepare_delivery_receipt_artifact_if_absent(
-            &run,
-            &config,
-            &release,
-            "Receipt parity",
-            None,
-            "release",
-            "native",
-            None,
-        )
-        .await?
-        .unwrap();
-    assert_eq!(replay.file_path, first.file_path);
-    assert_eq!(replay.checksum_sha256, first.checksum_sha256);
+    let replay = prepare_receipt(&executor, &run, &config, &release, "Receipt parity").await?;
+    assert_eq!(replay, first);
     assert_eq!(std::fs::read(&path)?, accepted.content.as_bytes());
     std::fs::write(&path, b"foreign incomplete receipt")?;
     assert!(executor
         .prepare_delivery_receipt_artifact_if_absent(
-            &run,
-            &config,
-            &release,
-            "Receipt parity",
-            None,
-            "release",
-            "native",
-            None
+            &run, &config, &release, "Receipt parity", None, "release", "native", None,
         )
         .await
         .is_err());
@@ -697,24 +540,8 @@ async fn review_context_large_and_accumulated_decisions_freeze_complete_native_r
             expected["passes"][0]["decisions"].as_array().unwrap().len(),
             count
         );
-        let events = crate::event_bus::new_bus(8);
-        let queue = WorkQueue::new(pool.clone());
-        let executor = BackgroundExecutor::new(
-            pool.clone(),
-            queue.clone(),
-            Arc::new(Orchestrator::new(pool.clone(), events.clone(), queue)),
-            Arc::new(AcpRuntimeManager::new_with_adapters(vec![])),
-            events,
-        );
-        let release = ReleaseResult {
-            git_manifest: None,
-            git_receipt: None,
-            bundle_manifest: None,
-            upload_receipt: None,
-            succeeded: true,
-            failure_stage: None,
-            failure_reason: None,
-        };
+        let executor = new_executor(&pool);
+        let release = ok_release();
         let receipt = executor
             .build_release_delivery_receipt(&run, &config, &release, "large history", None)
             .await?
@@ -727,21 +554,10 @@ async fn review_context_large_and_accumulated_decisions_freeze_complete_native_r
         );
         assert!(serde_json::to_vec(&receipt)?.len() < 1024 * 1024);
         if transport == "files" {
-            let artifact = executor
-                .prepare_delivery_receipt_artifact_if_absent(
-                    &run,
-                    &config,
-                    &release,
-                    "large history",
-                    None,
-                    "release",
-                    "native",
-                    None,
-                )
-                .await?
-                .unwrap();
+            let (file_path, _) =
+                prepare_receipt(&executor, &run, &config, &release, "large history").await?;
             let accepted =
-                workflow_outputs::read_artifact_uri(&pool, run.id, &artifact.file_path).await?;
+                workflow_outputs::read_artifact_uri(&pool, run.id, &file_path).await?;
             assert_eq!(
                 serde_json::from_str::<Value>(&accepted.content)?["review_context"],
                 *manifest
