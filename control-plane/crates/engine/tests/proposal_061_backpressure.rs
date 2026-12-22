@@ -201,7 +201,7 @@ fn make_stage(run_id: RunId, id: StageExecutionId, stage_id: &str, status: Stage
         run_id,
         stage_id: stage_id.into(),
         label: stage_id.into(),
-        status,
+        status: status.clone(),
         iteration: 1,
         attempt_number: 1,
         settlement_kind: None,
@@ -303,7 +303,7 @@ fn make_invoke(
         id: id.into(),
         kind: WorkItemKind::InvokeAgent,
         payload_json: payload.to_string(),
-        status,
+        status: status.clone(),
         run_id: Some(run_id),
         stage_id: Some(stage_id.into()),
         created_at: now + Duration::seconds(offset_secs),
@@ -718,7 +718,7 @@ async fn retry_stage_capacity_refresh_clears_superseded_invoke_backpressure() {
     assert_eq!(agent_executions::find_by_id(&pool, old_exec).await.unwrap().unwrap().status, AgentStatus::Cancelled);
     let items = work_items::list_by_run(&pool, run_id).await.unwrap();
     let old_item = items.iter().find(|i| i.id == "old-pending-invoke").unwrap();
-    assert_eq!((old_item.status, old_item.last_error.as_deref()), (WorkItemStatus::Cancelled, Some("superseded_by_retry")));
+    assert_eq!((old_item.status.clone(), old_item.last_error.as_deref()), (WorkItemStatus::Cancelled, Some("superseded_by_retry")));
     assert!(scheduler::list_queue_summaries(&pool).await.unwrap().is_empty());
 }
 
@@ -757,7 +757,8 @@ async fn retry_stage_injected_crashes_roll_back_and_startup_repair_clears_stale_
         let err = handler
             .handle(Command::RetryStage(base_retry_cmd(run_id, "implementation")), CallerContext::test_fixture())
             .await
-            .unwrap_err();
+            .err()
+            .expect("injected RetryStage failure must return Err");
         assert!(err.to_string().contains("injected RetryStage failure"), "{failpoint}: {err}");
         assert_eq!(stages::list_by_run(&pool, run_id).await.unwrap().len(), 1, "{failpoint}");
 
@@ -917,7 +918,7 @@ async fn invoke_agent_claim_skips_provider_at_capacity_and_claims_next_eligible_
     assert!(!pending.iter().any(|i| i.id == "codex-pending"));
     let codex_execs = agent_executions::find_by_stage(&pool, pending_codex).await.unwrap();
     assert_eq!(codex_execs.len(), 1);
-    assert_eq!((codex_execs[0].provider.as_str(), codex_execs[0].status), ("codex", AgentStatus::Running));
+    assert_eq!((codex_execs[0].provider.as_str(), codex_execs[0].status.clone()), ("codex", AgentStatus::Running));
     let summaries = scheduler::list_queue_summaries(&pool).await.unwrap();
     assert!(summaries.iter().any(|s| {
         s.provider_family.as_deref() == Some("gemini")
