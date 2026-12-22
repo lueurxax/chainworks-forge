@@ -11,18 +11,57 @@ async fn seed(pool: &PgPool) -> Result<(RunId, String, Vec<String>)> {
     let idea = IdeaId::new().to_string();
     let stage = StageExecutionId::new().to_string();
     sqlx::query("INSERT INTO ideas(id,title,body,created_at) VALUES($1,'p113','test','now')")
-        .bind(&idea)
-        .execute(pool)
-        .await?;
-    sqlx::query("INSERT INTO runs(id,idea_id,workflow_id,workflow_title,workspace_root,artifact_root,started_at) VALUES($1,$2,'p113','P113','unused','unused','now')").bind(run.to_string()).bind(idea).execute(pool).await?;
-    sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,started_at) VALUES($1,$2,'refine','refine','now')").bind(&stage).bind(run.to_string()).execute(pool).await?;
+        .bind(&idea).execute(pool).await?;
+    sqlx::query("INSERT INTO runs(id,idea_id,workflow_id,workflow_title,workspace_root,artifact_root,started_at) VALUES($1,$2,'p113','P113','unused','unused','now')")
+        .bind(run.to_string()).bind(idea).execute(pool).await?;
+    sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,started_at) VALUES($1,$2,'refine','refine','now')")
+        .bind(&stage).bind(run.to_string()).execute(pool).await?;
     let mut agents = vec![];
     for _ in 0..2 {
         let id = AgentExecutionId::new().to_string();
-        sqlx::query("INSERT INTO agent_executions(id,stage_execution_id,owner_id,agent_id,provider,started_at) VALUES($1,$2,$2,'author','fixture','now')").bind(&id).bind(&stage).execute(pool).await?;
+        sqlx::query("INSERT INTO agent_executions(id,stage_execution_id,owner_id,agent_id,provider,started_at) VALUES($1,$2,$2,'author','fixture','now')")
+            .bind(&id).bind(&stage).execute(pool).await?;
         agents.push(id);
     }
     Ok((run, stage, agents))
+}
+
+async fn admission_count(pool: &PgPool, run: RunId) -> Result<i64> {
+    Ok(sqlx::query_scalar("SELECT COUNT(*) FROM review_source_release_admissions WHERE run_id=$1")
+        .bind(run.to_string()).fetch_one(pool).await?)
+}
+
+macro_rules! expect_access_err {
+    ($res:expr, $pat:pat) => {
+        assert!(matches!(
+            $res.err().and_then(|e| e.downcast::<AccessError>().ok()),
+            Some($pat)
+        ));
+    };
+}
+
+async fn commit_receipt_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    run: RunId,
+    stage: &str,
+    expected_generation: i64,
+    key: &str,
+    body: &str,
+) -> Result<i64> {
+    let outputs = std::collections::BTreeMap::from([("delivery_receipt".into(), body.into())]);
+    db::repos::workflow_outputs::commit_tx(
+        tx,
+        &db::repos::workflow_outputs::CommitOutputs {
+            run_id: run,
+            stage_execution_id: stage,
+            agent_execution_id: None,
+            expected_generation,
+            idempotency_key: key,
+            inputs: &[],
+            outputs: &outputs,
+        },
+    )
+    .await
 }
 
 async fn commit_source(
@@ -149,69 +188,26 @@ async fn p113_same_run_recipients_revocation_cache_provenance_and_policy_cas() -
         .find(|case| case["case_id"] == "required-source-denied-after-cache")
         .unwrap();
     assert_eq!(denied_case["input"]["excerpt_already_cached"], true);
-    assert!(matches!(
-        access::authorize(&pool, &b, &sources)
-            .await
-            .unwrap_err()
-            .downcast_ref(),
-        Some(AccessError::NotFound)
-    ));
+    expect_not_found(access::authorize(&pool, &b, &sources).await);
     access::admit_release(&pool, &a, &sources, Some(&cache)).await?;
-    let revoked = vec![PolicyRule {
-        recipient: a.clone(),
-        source_name: source.name.clone(),
-        allowed: false,
-    }];
-    access::configure(&pool, run, 1, &revoked).await?;
-    assert!(matches!(
-        access::admit_release(&pool, &a, &sources, Some(&cache))
-            .await
-            .unwrap_err()
-            .downcast_ref(),
-        Some(AccessError::NotFound)
-    ));
+    deny(&pool, run, 1, &a, &source.name).await?;
+    expect_not_found(access::admit_release(&pool, &a, &sources, Some(&cache)).await);
     // Retry/resume observes the durable revocation, with or without a cache.
-    assert!(access::admit_release(&pool, &a, &sources, None)
-        .await
-        .is_err());
-    let admissions_after_revocation: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM review_source_release_admissions WHERE run_id=$1")
-            .bind(run.to_string())
-            .fetch_one(&pool)
-            .await?;
+    assert!(access::admit_release(&pool, &a, &sources, None).await.is_err());
     assert_eq!(
-        admissions_after_revocation, 1,
+        admission_count(&pool, run).await?, 1,
         "{}: denied cached bytes have zero new release admissions",
         denied_case["case_id"]
     );
     access::configure(&pool, run, 2, &[]).await?;
-    assert!(matches!(
-        access::admit_release(&pool, &a, &sources, Some(&cache))
-            .await
-            .unwrap_err()
-            .downcast_ref(),
-        Some(AccessError::StaleAuthorization)
-    ));
+    expect_access_err!(access::admit_release(&pool, &a, &sources, Some(&cache)).await, AccessError::StaleAuthorization);
     let fresh = access::authorize(&pool, &a, &sources).await?;
     let mut changed = sources.clone();
     changed[0].source_sha256 = "b".repeat(64);
-    assert!(matches!(
-        access::admit_release(&pool, &a, &changed, Some(&fresh))
-            .await
-            .unwrap_err()
-            .downcast_ref(),
-        Some(AccessError::IntegrityMismatch)
-    ));
-    assert!(access::admit_release(&pool, &b, &sources, Some(&fresh))
-        .await
-        .is_err());
+    expect_access_err!(access::admit_release(&pool, &a, &changed, Some(&fresh)).await, AccessError::IntegrityMismatch);
+    assert!(access::admit_release(&pool, &b, &sources, Some(&fresh)).await.is_err());
     access::admit_release(&pool, &a, &sources, Some(&fresh)).await?;
-    let count: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM review_source_release_admissions WHERE run_id=$1")
-            .bind(run.to_string())
-            .fetch_one(&pool)
-            .await?;
-    assert_eq!(count, 2, "only admitted releases have audit rows");
+    assert_eq!(admission_count(&pool, run).await?, 2, "only admitted releases have audit rows");
     assert!(access::configure(&pool, run, 1, &[]).await.is_err());
     let mut foreign = source;
     foreign.run_id = RunId::new();
@@ -220,9 +216,7 @@ async fn p113_same_run_recipients_revocation_cache_provenance_and_policy_cas() -
     if let Recipient::Agent { role_id, .. } = &mut wrong_role {
         *role_id = "another-role".into();
     }
-    assert!(access::authorize(&pool, &wrong_role, &sources)
-        .await
-        .is_err());
+    assert!(access::authorize(&pool, &wrong_role, &sources).await.is_err());
     Ok(())
 }
 
@@ -579,36 +573,12 @@ async fn p113_system_delivery_receipt_keeps_exact_snapshot_sources_without_taint
     let pool = crate::pg_fixture::registered("").await?;
     let (run, stage, _) = seed(&pool).await?;
     let old = publish_source(&pool, run, &stage, "same_source").await?;
-    let new = commit_source(
-        &pool,
-        run,
-        &stage,
-        1,
-        "new-same-source",
-        &[],
-        "same_source",
-        "new evidence",
-    )
-    .await?;
+    let new = commit_source(&pool, run, &stage, 1, "new-same-source", &[], "same_source", "new evidence").await?;
     let separate = publish_source(&pool, run, &stage, "separate_secret").await?;
     let sources = vec![old.clone(), new.clone(), separate.clone()];
     let receipt_body = "native receipt with the exact canonical review snapshot";
-    let outputs =
-        std::collections::BTreeMap::from([("delivery_receipt".into(), receipt_body.into())]);
     let mut tx = pool.begin().await?;
-    let generation = db::repos::workflow_outputs::commit_tx(
-        &mut tx,
-        &db::repos::workflow_outputs::CommitOutputs {
-            run_id: run,
-            stage_execution_id: &stage,
-            agent_execution_id: None,
-            expected_generation: 3,
-            idempotency_key: "native-system-receipt",
-            inputs: &[],
-            outputs: &outputs,
-        },
-    )
-    .await?;
+    let generation = commit_receipt_tx(&mut tx, run, &stage, 3, "native-system-receipt", receipt_body).await?;
     // Fixture is the immutable supplemental metadata emitted in the same
     // acceptance transaction; its content is never inferred from receipt JSON.
     let digest = db::evidence_spool::sha256_hex(&serde_json::to_vec(&sources)?);
@@ -663,86 +633,25 @@ async fn p113_system_delivery_binding_is_atomic_exact_and_fails_closed() -> Resu
     let pool = crate::pg_fixture::registered("").await?;
     let (run, stage, _) = seed(&pool).await?;
     let source = publish_source(&pool, run, &stage, "private_source").await?;
-    let outputs = std::collections::BTreeMap::from([(
-        "delivery_receipt".into(),
-        "empty initial native receipt".into(),
-    )]);
     let mut tx = pool.begin().await?;
-    let generation = db::repos::workflow_outputs::commit_tx(
-        &mut tx,
-        &db::repos::workflow_outputs::CommitOutputs {
-            run_id: run,
-            stage_execution_id: &stage,
-            agent_execution_id: None,
-            expected_generation: 1,
-            idempotency_key: "system-exact-binding",
-            inputs: &[],
-            outputs: &outputs,
-        },
-    )
-    .await?;
+    let generation = commit_receipt_tx(&mut tx, run, &stage, 1, "system-exact-binding", "empty initial native receipt").await?;
     let mut foreign = source.clone();
     foreign.run_id = RunId::new();
-    assert!(
-        access::record_system_delivery_sources_tx(&mut tx, run, generation, &[foreign])
-            .await
-            .is_err()
-    );
+    assert!(access::record_system_delivery_sources_tx(&mut tx, run, generation, &[foreign]).await.is_err());
     let mut changed = source.clone();
     changed.source_sha256 = "f".repeat(64);
-    assert!(access::record_system_delivery_sources_tx(
-        &mut tx,
-        run,
-        generation,
-        &[changed.clone()]
-    )
-    .await
-    .is_err());
-    assert!(access::record_system_delivery_sources_tx(
-        &mut tx,
-        run,
-        generation,
-        &[source.clone(), changed]
-    )
-    .await
-    .is_err());
+    assert!(access::record_system_delivery_sources_tx(&mut tx, run, generation, &[changed.clone()]).await.is_err());
+    assert!(access::record_system_delivery_sources_tx(&mut tx, run, generation, &[source.clone(), changed]).await.is_err());
     let mut future = source.clone();
     future.producing_generation = generation;
-    assert!(
-        access::record_system_delivery_sources_tx(&mut tx, run, generation, &[future])
-            .await
-            .is_err()
-    );
+    assert!(access::record_system_delivery_sources_tx(&mut tx, run, generation, &[future]).await.is_err());
     let count: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM workflow_output_input_provenance WHERE run_id=$1 AND generation=$2",
-    )
-    .bind(run.to_string())
-    .bind(generation)
-    .fetch_one(&mut *tx)
-    .await?;
-    assert_eq!(
-        count, 0,
-        "invalid bindings must not leave a partial manifest"
-    );
-    access::record_system_delivery_sources_tx(
-        &mut tx,
-        run,
-        generation,
-        std::slice::from_ref(&source),
-    )
-    .await?;
-    access::record_system_delivery_sources_tx(
-        &mut tx,
-        run,
-        generation,
-        std::slice::from_ref(&source),
-    )
-    .await?;
-    assert!(
-        access::record_system_delivery_sources_tx(&mut tx, run, generation, &[])
-            .await
-            .is_err()
-    );
+    ).bind(run.to_string()).bind(generation).fetch_one(&mut *tx).await?;
+    assert_eq!(count, 0, "invalid bindings must not leave a partial manifest");
+    access::record_system_delivery_sources_tx(&mut tx, run, generation, std::slice::from_ref(&source)).await?;
+    access::record_system_delivery_sources_tx(&mut tx, run, generation, std::slice::from_ref(&source)).await?;
+    assert!(access::record_system_delivery_sources_tx(&mut tx, run, generation, &[]).await.is_err());
     // A deliberately rejected statement aborts PostgreSQL's entire current
     // transaction level. Retain the successful binding, not its attempted edit.
     sqlx::query("SAVEPOINT rejected_edit").execute(&mut *tx).await?;
@@ -755,35 +664,12 @@ async fn p113_system_delivery_binding_is_atomic_exact_and_fails_closed() -> Resu
     deny(&pool, run, 0, &reader, &source.name).await?;
     let ordinary = publish_source(&pool, run, &stage, "other_system_output").await?;
     let mut tx = pool.begin().await?;
-    assert!(access::record_system_delivery_sources_tx(
-        &mut tx,
-        run,
-        ordinary.producing_generation,
-        std::slice::from_ref(&source)
-    )
-    .await
-    .is_err());
+    assert!(access::record_system_delivery_sources_tx(&mut tx, run, ordinary.producing_generation, std::slice::from_ref(&source)).await.is_err());
     tx.rollback().await?;
     // An empty snapshot still has a durable manifest, so it remains readable
     // without borrowing access to an unrelated restricted source.
-    let empty_outputs = std::collections::BTreeMap::from([(
-        "delivery_receipt".into(),
-        "native receipt without review sources".into(),
-    )]);
     let mut tx = pool.begin().await?;
-    let empty_generation = db::repos::workflow_outputs::commit_tx(
-        &mut tx,
-        &db::repos::workflow_outputs::CommitOutputs {
-            run_id: run,
-            stage_execution_id: &stage,
-            agent_execution_id: None,
-            expected_generation: 3,
-            idempotency_key: "system-empty-binding",
-            inputs: &[],
-            outputs: &empty_outputs,
-        },
-    )
-    .await?;
+    let empty_generation = commit_receipt_tx(&mut tx, run, &stage, 3, "system-empty-binding", "native receipt without review sources").await?;
     access::record_system_delivery_sources_tx(&mut tx, run, empty_generation, &[]).await?;
     tx.commit().await?;
     let empty = SourceReference {
