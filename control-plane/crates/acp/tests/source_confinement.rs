@@ -98,14 +98,74 @@ fn request(provider: &str, root: &Path) -> ExecutionRequest {
     req
 }
 
-#[tokio::test]
-async fn source_confinement_denies_existing_foreign_data_for_each_adapter() {
+fn setup_temp_peer() -> (tempfile::TempDir, std::path::PathBuf, String) {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().canonicalize().unwrap();
+    let peer = compile_peer(&root);
+    (tmp, root, peer)
+}
+
+fn setup_bin_manager(provider: &str, binary: &str) -> AcpRuntimeManager {
+    let adapter: Arc<dyn AcpAdapter> = match provider {
+        "claude" => Arc::new(ClaudeAgentAdapter::new_with_binary(binary)),
+        "codex" => Arc::new(CodexAdapter::new_with_binary(binary)),
+        _ => Arc::new(AntigravityAdapter::new_with_binary(binary)),
+    };
+    let mut manager = AcpRuntimeManager::new_with_adapters(vec![adapter]);
+    pin(&mut manager, provider, Path::new(binary));
+    manager
+}
+
+fn setup_py_manager() -> AcpRuntimeManager {
+    let source = Path::new("tests/fixtures/source_confinement/peer.py")
+        .canonicalize()
+        .unwrap();
+    setup_bin_manager("antigravity", source.to_str().unwrap())
+}
+
+fn create_bound_runtime(
+    name: &str,
+    config: &str,
+    bridge: &Path,
+) -> (Arc<SourceRuntime>, UnixListener, SourceBrokerAttachment) {
+    let runtime = SourceRuntime::create(name).unwrap();
+    let listener = UnixListener::bind(runtime.socket_path()).unwrap();
+    fs::write(runtime.config_path(), config).unwrap();
+    let attachment = SourceBrokerAttachment::new(&runtime, bridge).unwrap();
+    (runtime, listener, attachment)
+}
+
+fn new_capture(
+    fail_observation: bool,
+    fail_prompt: bool,
+) -> (
+    Arc<CaptureProof>,
+    tokio::sync::mpsc::Receiver<ObservedSourceConfinement>,
+) {
+    let (tx, rx) = tokio::sync::mpsc::channel(1);
+    (
+        Arc::new(CaptureProof {
+            tx,
+            fail_observation,
+            fail_prompt,
+        }),
+        rx,
+    )
+}
+
+fn kept_request(provider: &str, root: &Path) -> (ExecutionRequest, String) {
+    let mut req = request(provider, root);
+    req.keep_session_alive = true;
+    let generation = req.session_generation_id.clone().unwrap();
+    (req, generation)
+}
+
+#[tokio::test]
+async fn source_confinement_denies_existing_foreign_data_for_each_adapter() {
+    let (_tmp, root, peer) = setup_temp_peer();
     for name in ["db", "db-wal", "db-shm", "credential", "current", "history"] {
         fs::write(root.join(name), "synthetic canary").unwrap();
     }
-    let peer = compile_peer(&root);
     let adapters: Vec<Arc<dyn AcpAdapter>> = vec![
         Arc::new(CodexAdapter::new_with_binary(&peer)),
         Arc::new(ClaudeAgentAdapter::new_with_binary(&peer)),
@@ -116,13 +176,9 @@ async fn source_confinement_denies_existing_foreign_data_for_each_adapter() {
         pin(&mut manager, provider, Path::new(&peer));
     }
     for provider in ["codex", "claude", "antigravity"] {
-        if root.join("new").exists() {
-            fs::remove_file(root.join("new")).unwrap();
-        }
-        let runtime = SourceRuntime::create(provider).unwrap();
-        let _listener = UnixListener::bind(runtime.socket_path()).unwrap();
-        fs::write(runtime.config_path(), "{}").unwrap();
-        let attachment = SourceBrokerAttachment::new(&runtime, Path::new(&peer)).unwrap();
+        let _ = fs::remove_file(root.join("new"));
+        let (runtime, _listener, attachment) =
+            create_bound_runtime(provider, "{}", Path::new(&peer));
         let observer = Arc::new(Observer { root: root.clone() });
         let result = manager
             .execute_source_confined(
@@ -163,16 +219,8 @@ impl SourceConfinementObserver for CaptureProof {
 async fn sealed_python_runtime_has_exact_peer_and_one_shot_release() {
     use std::os::fd::AsFd;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let temp = tempfile::tempdir().unwrap();
-    let root = temp.path().canonicalize().unwrap();
-    let bridge = compile_peer(&root);
-    let source = Path::new("tests/fixtures/source_confinement/peer.py")
-        .canonicalize()
-        .unwrap();
-    let mut manager = AcpRuntimeManager::new_with_adapters(vec![Arc::new(
-        AntigravityAdapter::new_with_binary(source.to_str().unwrap()),
-    )]);
-    pin(&mut manager, "antigravity", &source);
+    let (_temp, root, bridge) = setup_temp_peer();
+    let manager = setup_py_manager();
     let runtime = SourceRuntime::create("owned-python").unwrap();
     let listener = tokio::net::UnixListener::bind(runtime.socket_path()).unwrap();
     fs::write(
@@ -181,15 +229,8 @@ async fn sealed_python_runtime_has_exact_peer_and_one_shot_release() {
     )
     .unwrap();
     let attachment = SourceBrokerAttachment::new(&runtime, Path::new(&bridge)).unwrap();
-    let (tx, mut rx) = tokio::sync::mpsc::channel(1);
-    let observer = Arc::new(CaptureProof {
-        tx,
-        fail_observation: false,
-        fail_prompt: false,
-    });
-    let mut req = request("antigravity", &root);
-    req.keep_session_alive = true;
-    let generation = req.session_generation_id.clone().unwrap();
+    let (observer, mut rx) = new_capture(false, false);
+    let (req, generation) = kept_request("antigravity", &root);
     let run = manager.execute_source_confined(req.clone(), runtime.clone(), attachment, observer);
     let server = async {
         let proof = rx.recv().await.unwrap();
@@ -198,31 +239,29 @@ async fn sealed_python_runtime_has_exact_peer_and_one_shot_release() {
             .unwrap();
         let (outsider, _) = listener.accept().await.unwrap();
         assert!(proof.authorize_socket_peer(outsider.as_fd()).is_err());
-        let (mut bridge, _) =
+        let accept = || async {
             tokio::time::timeout(std::time::Duration::from_secs(8), listener.accept())
                 .await
                 .unwrap()
-                .unwrap();
+                .unwrap()
+                .0
+        };
+        let mut bridge = accept().await;
         let child = proof.authorize_socket_peer(bridge.as_fd()).unwrap();
         assert_ne!(child.pid, proof.identity().pid);
         assert_eq!(child.parent_pid, proof.identity().pid);
         assert_eq!(child.executable, proof.runtime().seal_dir().join("bridge"));
-        let mut first = [0];
-        bridge.read_exact(&mut first).await.unwrap();
-        assert_eq!(&first, b"X");
+        let mut b = [0];
+        bridge.read_exact(&mut b).await.unwrap();
+        assert_eq!(&b, b"X");
         bridge.write_all(b"Y").await.unwrap();
-        let (mut socket, _) =
-            tokio::time::timeout(std::time::Duration::from_secs(8), listener.accept())
-                .await
-                .unwrap()
-                .unwrap();
+        let mut socket = accept().await;
         assert!(
             proof.authorize_socket_peer(bridge.as_fd()).is_err(),
             "an exited bridge retained socket authority"
         );
         let peer = proof.authorize_socket_peer(socket.as_fd()).unwrap();
         assert_eq!(&peer, proof.identity());
-        let mut b = [0];
         socket.read_exact(&mut b).await.unwrap();
         assert_eq!(&b, b"X");
         socket.write_all(b"Y").await.unwrap();
@@ -239,27 +278,12 @@ async fn sealed_python_runtime_has_exact_peer_and_one_shot_release() {
 
 #[tokio::test]
 async fn observation_and_release_errors_send_no_prompt() {
-    let temp = tempfile::tempdir().unwrap();
-    let root = temp.path().canonicalize().unwrap();
-    let bridge = compile_peer(&root);
-    let source = Path::new("tests/fixtures/source_confinement/peer.py")
-        .canonicalize()
-        .unwrap();
-    let mut manager = AcpRuntimeManager::new_with_adapters(vec![Arc::new(
-        AntigravityAdapter::new_with_binary(source.to_str().unwrap()),
-    )]);
-    pin(&mut manager, "antigravity", &source);
+    let (_temp, root, bridge) = setup_temp_peer();
+    let manager = setup_py_manager();
     for fail_observation in [true, false] {
-        let runtime = SourceRuntime::create("held").unwrap();
-        let _listener = UnixListener::bind(runtime.socket_path()).unwrap();
-        fs::write(runtime.config_path(), "{}").unwrap();
-        let attachment = SourceBrokerAttachment::new(&runtime, Path::new(&bridge)).unwrap();
-        let (tx, mut rx) = tokio::sync::mpsc::channel(1);
-        let observer = Arc::new(CaptureProof {
-            tx,
-            fail_observation,
-            fail_prompt: true,
-        });
+        let (runtime, _listener, attachment) =
+            create_bound_runtime("held", "{}", Path::new(&bridge));
+        let (observer, mut rx) = new_capture(fail_observation, true);
         let err = manager
             .execute_source_confined(
                 request("antigravity", &root),
@@ -283,30 +307,23 @@ async fn observation_and_release_errors_send_no_prompt() {
 async fn physical_close_drains_detached_peer_and_closes_inherited_descriptors() {
     use std::os::fd::AsRawFd;
     use std::os::unix::fs::MetadataExt;
-    let temp = tempfile::tempdir().unwrap();
-    let root = temp.path().canonicalize().unwrap();
-    let bridge = compile_peer(&root);
-    let source = Path::new("tests/fixtures/source_confinement/peer.py")
-        .canonicalize()
-        .unwrap();
-    let mut manager = AcpRuntimeManager::new_with_adapters(vec![Arc::new(
-        AntigravityAdapter::new_with_binary(source.to_str().unwrap()),
-    )]);
-    pin(&mut manager, "antigravity", &source);
-    let runtime = SourceRuntime::create("detached").unwrap();
-    let _listener = UnixListener::bind(runtime.socket_path()).unwrap();
+    let (_temp, root, bridge) = setup_temp_peer();
+    let manager = setup_py_manager();
     let file = fs::File::create(root.join("owned-descriptor")).unwrap();
     assert_eq!(
         unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETFD, 0) },
         0
     );
-    fs::write(runtime.config_path(),serde_json::to_vec(&serde_json::json!({
-        "detach":true,"local_mode":true,"descriptor":file.as_raw_fd(),"inode":file.metadata().unwrap().ino()
-    })).unwrap()).unwrap();
-    let attachment = SourceBrokerAttachment::new(&runtime, Path::new(&bridge)).unwrap();
-    let mut req = request("antigravity", &root);
-    req.keep_session_alive = true;
-    let generation = req.session_generation_id.clone().unwrap();
+    let cfg = serde_json::json!({
+        "detach": true,
+        "local_mode": true,
+        "descriptor": file.as_raw_fd(),
+        "inode": file.metadata().unwrap().ino(),
+    })
+    .to_string();
+    let (runtime, _listener, attachment) =
+        create_bound_runtime("detached", &cfg, Path::new(&bridge));
+    let (req, generation) = kept_request("antigravity", &root);
     let result = manager
         .execute_source_confined(
             req,
@@ -333,28 +350,15 @@ async fn physical_close_drains_detached_peer_and_closes_inherited_descriptors() 
 
 #[tokio::test]
 async fn refuses_unpinned_provider_before_observation() {
-    let temp = tempfile::tempdir().unwrap();
-    let root = temp.path().canonicalize().unwrap();
-    let peer = compile_peer(&root);
+    let (_temp, root, peer) = setup_temp_peer();
     let manager = AcpRuntimeManager::new_with_adapters(vec![Arc::new(
         AntigravityAdapter::new_with_binary(&peer),
     )]);
-    let runtime = SourceRuntime::create("unpinned").unwrap();
-    let _listener = UnixListener::bind(runtime.socket_path()).unwrap();
-    fs::write(runtime.config_path(), "{}").unwrap();
-    let attachment = SourceBrokerAttachment::new(&runtime, Path::new(&peer)).unwrap();
-    let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+    let (runtime, _listener, attachment) =
+        create_bound_runtime("unpinned", "{}", Path::new(&peer));
+    let (observer, mut rx) = new_capture(false, false);
     let result = manager
-        .execute_source_confined(
-            request("antigravity", &root),
-            runtime.clone(),
-            attachment,
-            Arc::new(CaptureProof {
-                tx,
-                fail_observation: false,
-                fail_prompt: false,
-            }),
-        )
+        .execute_source_confined(request("antigravity", &root), runtime, attachment, observer)
         .await;
     assert!(result.is_err(), "unknown model/auth route reached prompt");
     assert!(
@@ -438,25 +442,12 @@ async fn signed_bridge_loses_owned_keychain_access_inside_source_runtime() {
     assert!(positive.status.success());
     let positive: serde_json::Value = serde_json::from_slice(&positive.stdout).unwrap();
     assert_eq!(positive["read_allowed"], true);
-    let source = Path::new("tests/fixtures/source_confinement/peer.py")
-        .canonicalize()
-        .unwrap();
-    let mut manager = AcpRuntimeManager::new_with_adapters(vec![Arc::new(
-        AntigravityAdapter::new_with_binary(source.to_str().unwrap()),
-    )]);
-    pin(&mut manager, "antigravity", &source);
+    let manager = setup_py_manager();
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().canonicalize().unwrap();
-    let runtime = SourceRuntime::create("keychain-canary").unwrap();
-    let _listener = UnixListener::bind(runtime.socket_path()).unwrap();
-    fs::write(
-        runtime.config_path(),
-        serde_json::to_vec(&serde_json::json!({
-        "keychain_probe":service,"keychain_store":store,"local_mode":true}))
-        .unwrap(),
-    )
-    .unwrap();
-    let attachment = SourceBrokerAttachment::new(&runtime, Path::new(&binary)).unwrap();
+    let cfg = serde_json::json!({"keychain_probe": service, "keychain_store": store, "local_mode": true}).to_string();
+    let (runtime, _listener, attachment) =
+        create_bound_runtime("keychain-canary", &cfg, Path::new(&binary));
     let control = Arc::new(SignedCanaryControl {
         runtime: runtime.clone(),
         service: service.clone(),
@@ -516,17 +507,10 @@ impl SourceConfinementObserver for PauseRelease {
 
 #[tokio::test]
 async fn closing_generation_during_authorization_cancels_pending_prompt() {
-    let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path().canonicalize().unwrap();
-    let peer = compile_peer(&root);
-    let mut manager = AcpRuntimeManager::new_with_adapters(vec![Arc::new(
-        AntigravityAdapter::new_with_binary(&peer),
-    )]);
-    pin(&mut manager, "antigravity", Path::new(&peer));
-    let runtime = SourceRuntime::create("active-close").unwrap();
-    let _listener = UnixListener::bind(runtime.socket_path()).unwrap();
-    fs::write(runtime.config_path(), "{}").unwrap();
-    let attachment = SourceBrokerAttachment::new(&runtime, Path::new(&peer)).unwrap();
+    let (_tmp, root, peer) = setup_temp_peer();
+    let manager = setup_bin_manager("antigravity", &peer);
+    let (runtime, _listener, attachment) =
+        create_bound_runtime("active-close", "{}", Path::new(&peer));
     let observer = Arc::new(PauseRelease(tokio::sync::Notify::new()));
     let req = request("antigravity", &root);
     let generation = req.session_generation_id.clone().unwrap();
@@ -562,13 +546,8 @@ impl SourceConfinementObserver for ChangeConfig {
 
 #[tokio::test]
 async fn runtime_and_config_aliases_and_changed_seal_are_held() {
-    let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path().canonicalize().unwrap();
-    let peer = compile_peer(&root);
-    let mut manager = AcpRuntimeManager::new_with_adapters(vec![Arc::new(
-        AntigravityAdapter::new_with_binary(&peer),
-    )]);
-    pin(&mut manager, "antigravity", Path::new(&peer));
+    let (_tmp, root, peer) = setup_temp_peer();
+    let manager = setup_bin_manager("antigravity", &peer);
     for case in [
         "hardlinked-config",
         "symlinked-config",
@@ -600,34 +579,22 @@ async fn runtime_and_config_aliases_and_changed_seal_are_held() {
         if case == "extra-grant" {
             req.worktree_write_enabled = true;
         }
-        if case == "changed-executable" {
+        let saved_peer = (case == "changed-executable").then(|| {
             let new = fs::read(&peer).unwrap();
             let mut changed = new.clone();
             changed.extend_from_slice(b"drift");
             fs::write(&peer, changed).unwrap();
-            assert!(manager
-                .execute_source_confined(
-                    req,
-                    runtime.clone(),
-                    attachment.unwrap(),
-                    Arc::new(ChangeConfig)
-                )
+            new
+        });
+        assert!(
+            manager
+                .execute_source_confined(req, runtime.clone(), attachment.unwrap(), Arc::new(ChangeConfig))
                 .await
-                .is_err());
+                .is_err(),
+            "{case}"
+        );
+        if let Some(new) = saved_peer {
             fs::write(&peer, new).unwrap();
-        } else {
-            assert!(
-                manager
-                    .execute_source_confined(
-                        req,
-                        runtime.clone(),
-                        attachment.unwrap(),
-                        Arc::new(ChangeConfig)
-                    )
-                    .await
-                    .is_err(),
-                "{case}"
-            );
         }
         assert!(!runtime.state_dir().join("observations").exists(), "{case}");
     }
@@ -672,20 +639,13 @@ impl acp::prompt_observation::PromptObserver for SendCount {
 
 #[tokio::test]
 async fn final_source_release_requires_live_root_after_policy_wait() {
-    let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path().canonicalize().unwrap();
-    let bridge = compile_peer(&root);
-    let source = Path::new("tests/fixtures/source_confinement/peer.py")
-        .canonicalize()
-        .unwrap();
-    let mut manager = AcpRuntimeManager::new_with_adapters(vec![Arc::new(
-        AntigravityAdapter::new_with_binary(source.to_str().unwrap()),
-    )]);
-    pin(&mut manager, "antigravity", &source);
-    let runtime = SourceRuntime::create("source-root-lifetime").unwrap();
-    let _socket = UnixListener::bind(runtime.socket_path()).unwrap();
-    fs::write(runtime.config_path(), r#"{"idle_child":true}"#).unwrap();
-    let attachment = SourceBrokerAttachment::new(&runtime, Path::new(&bridge)).unwrap();
+    let (_tmp, root, bridge) = setup_temp_peer();
+    let manager = setup_py_manager();
+    let (runtime, _socket, attachment) = create_bound_runtime(
+        "source-root-lifetime",
+        r#"{"idle_child":true}"#,
+        Path::new(&bridge),
+    );
     let barrier = Arc::new(ReleaseBarrier::default());
     let mut req = request("antigravity", &root);
     req.prompt.clear();
@@ -744,21 +704,12 @@ async fn final_source_release_requires_live_root_after_policy_wait() {
 
 #[tokio::test]
 async fn ordinary_start_and_resurrection_cannot_replace_active_or_kept_source_generation() {
-    let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path().canonicalize().unwrap();
-    let peer = compile_peer(&root);
-    let mut manager = AcpRuntimeManager::new_with_adapters(vec![Arc::new(
-        ClaudeAgentAdapter::new_with_binary(&peer),
-    )]);
-    pin(&mut manager, "claude", Path::new(&peer));
-    let runtime = SourceRuntime::create("generation-owner").unwrap();
-    let _socket = UnixListener::bind(runtime.socket_path()).unwrap();
-    fs::write(runtime.config_path(), "{}").unwrap();
-    let attachment = SourceBrokerAttachment::new(&runtime, Path::new(&peer)).unwrap();
+    let (_tmp, root, peer) = setup_temp_peer();
+    let manager = setup_bin_manager("claude", &peer);
+    let (runtime, _socket, attachment) =
+        create_bound_runtime("generation-owner", "{}", Path::new(&peer));
     let barrier = Arc::new(ReleaseBarrier::default());
-    let mut req = request("claude", &root);
-    req.keep_session_alive = true;
-    let generation = req.session_generation_id.clone().unwrap();
+    let (req, generation) = kept_request("claude", &root);
     let check_collisions = || async {
         let mut candidate = req.clone();
         candidate.prompt = "ordinary collision probe".into();
@@ -859,26 +810,15 @@ async fn unsupported_dependency_interpreter_and_profile_option_hold_before_obser
                 .is_ok(),
             profile_option.is_some()
         );
-        let runtime = SourceRuntime::create("install-negative").unwrap();
-        let _socket = UnixListener::bind(runtime.socket_path()).unwrap();
-        fs::write(runtime.config_path(), "{}").unwrap();
-        let attachment = SourceBrokerAttachment::new(&runtime, Path::new(&valid)).unwrap();
-        let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+        let (runtime, _socket, attachment) =
+            create_bound_runtime("install-negative", "{}", Path::new(&valid));
+        let (observer, mut rx) = new_capture(false, false);
         let mut req = request("antigravity", &root);
         if let Some(option) = profile_option {
             req.model = Some(option.into());
         }
         assert!(manager
-            .execute_source_confined(
-                req,
-                runtime.clone(),
-                attachment,
-                Arc::new(CaptureProof {
-                    tx,
-                    fail_observation: false,
-                    fail_prompt: false
-                })
-            )
+            .execute_source_confined(req, runtime.clone(), attachment, observer)
             .await
             .is_err());
         assert!(rx.try_recv().is_err());
@@ -982,29 +922,15 @@ enum CloseMode {
 
 async fn close_before_kept_publication(mode: CloseMode) {
     use std::time::Duration;
-    let temp = tempfile::tempdir().unwrap();
-    let root = temp.path().canonicalize().unwrap();
-    let bridge = compile_peer(&root);
-    let source = Path::new("tests/fixtures/source_confinement/peer.py")
-        .canonicalize()
-        .unwrap();
-    let mut manager = AcpRuntimeManager::new_with_adapters(vec![Arc::new(
-        AntigravityAdapter::new_with_binary(source.to_str().unwrap()),
-    )]);
-    pin(&mut manager, "antigravity", &source);
-    let manager = Arc::new(manager);
-    let runtime = SourceRuntime::create("publication-handoff").unwrap();
-    let label = runtime.cleanup_manifest().lifetime_label;
-    let _socket = UnixListener::bind(runtime.socket_path()).unwrap();
-    fs::write(
-        runtime.config_path(),
+    let (_temp, root, bridge) = setup_temp_peer();
+    let manager = Arc::new(setup_py_manager());
+    let (runtime, _socket, attachment) = create_bound_runtime(
+        "publication-handoff",
         r#"{"detach":true,"local_mode":true}"#,
-    )
-    .unwrap();
-    let attachment = SourceBrokerAttachment::new(&runtime, Path::new(&bridge)).unwrap();
-    let mut req = request("antigravity", &root);
-    req.keep_session_alive = true;
-    let generation = req.session_generation_id.clone().unwrap();
+        Path::new(&bridge),
+    );
+    let label = runtime.cleanup_manifest().lifetime_label;
+    let (req, generation) = kept_request("antigravity", &root);
     let (release, closed) = std::sync::mpsc::channel();
     let barrier = Arc::new(FinishedHandoff {
         completed: tokio::sync::Notify::new(),
@@ -1054,10 +980,8 @@ async fn close_before_kept_publication(mode: CloseMode) {
     .await
     .unwrap();
 
-    let next = SourceRuntime::create("publication-retry").unwrap();
-    let _socket = UnixListener::bind(next.socket_path()).unwrap();
-    fs::write(next.config_path(), r#"{"local_mode":true}"#).unwrap();
-    let attachment = SourceBrokerAttachment::new(&next, Path::new(&bridge)).unwrap();
+    let (next, _socket, attachment) =
+        create_bound_runtime("publication-retry", r#"{"local_mode":true}"#, Path::new(&bridge));
     let mut retry = request("antigravity", &root);
     retry.session_generation_id = Some(generation.clone());
     retry.keep_session_alive = true;
