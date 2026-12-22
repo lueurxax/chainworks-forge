@@ -229,6 +229,19 @@ impl Fixture {
         Ok(changed)
     }
 
+    async fn close_gen(&self, id: &str, reason: &str) -> Result<bool> {
+        let closed = SessionEvent {
+            event_type: SessionEventType::Closed,
+            ..event(id)
+        };
+        session_store::finish_generation(&self.pool, &closed, SessionGenerationStatus::Closed, reason).await
+    }
+
+    async fn prepare_err(&self, run: &str, provider: &str) -> Result<()> {
+        assert!(session_store::prepare_prompt(&self.pool, run, Some("gen"), "provider", None, provider).await.is_err());
+        Ok(())
+    }
+
     async fn finish(self) -> Result<()> {
         let (id, digest) = self.binding().await?;
         self.pool.close().await;
@@ -239,17 +252,13 @@ impl Fixture {
             .bind(&id).execute(&mut *tx).await?;
         for (table, _) in seed_rows(&self.run).into_iter().rev() {
             let sql = format!("DELETE FROM public.{table} WHERE store_id=$1");
-            sqlx::query(AssertSqlSafe(sql))
-                .bind(&id)
-                .execute(&mut *tx)
-                .await?;
+            sqlx::query(AssertSqlSafe(sql)).bind(&id).execute(&mut *tx).await?;
         }
-        let deleted =
-            sqlx::query("DELETE FROM public.session_stores WHERE store_id=$1 AND import_sha256=$2")
-                .bind(id)
-                .bind(digest)
-                .execute(&mut *tx)
-                .await?;
+        let deleted = sqlx::query("DELETE FROM public.session_stores WHERE store_id=$1 AND import_sha256=$2")
+            .bind(id)
+            .bind(digest)
+            .execute(&mut *tx)
+            .await?;
         assert_eq!(deleted.rows_affected(), 1);
         tx.commit().await?;
         Ok(())
@@ -261,10 +270,14 @@ impl Fixture {
 async fn all_six_session_tables_move_once_and_reopen_from_postgres() -> Result<()> {
     let mut f = Fixture::seeded().await?;
     assert!(session_store::bound(&f.pool).await?);
-    let original=f.binding().await?;
+    let original = f.binding().await?;
     f.check_copy().await?;
-    let absent:bool=sqlx::query_scalar("SELECT to_regclass('forge.session_mutation_outbox') IS NULL
-        AND to_regclass('forge.session_store_binding') IS NULL").fetch_one(&f.pool).await?;
+    let absent: bool = sqlx::query_scalar(
+        "SELECT to_regclass('forge.session_mutation_outbox') IS NULL
+         AND to_regclass('forge.session_store_binding') IS NULL",
+    )
+    .fetch_one(&f.pool)
+    .await?;
     assert!(absent);
     f.restart().await?;
     assert_eq!(f.binding().await?, original);
@@ -286,86 +299,26 @@ async fn owner_reads_and_cancel_survive_local_pool_starvation_but_not_owner_loss
         let p = providers::find_by_id(&f.pool, "provider").await?.unwrap();
         assert_eq!(p.process_start_identity.as_deref(), Some("fixture-start"));
         assert_eq!(providers::find_by_run_id(&f.pool, &f.run).await?.len(), 1);
-        assert!(providers::find_identity_ambiguous(&f.pool)
-            .await?
-            .is_empty());
-        let intent = providers::find_active_cancellation_intent(&f.pool, "provider")
-            .await?
-            .unwrap();
-        assert_eq!(intent.cancellation_epoch, EPOCH);
-        assert_eq!(intent.requested_at_monotonic_ms, 4455667788);
-        assert_eq!(
-            providers::find_requested_intents_null_shutdown_epoch(&f.pool)
-                .await?
-                .len(),
-            1
-        );
+        assert!(providers::find_identity_ambiguous(&f.pool).await?.is_empty());
+        let intent = providers::find_active_cancellation_intent(&f.pool, "provider").await?.unwrap();
+        assert_eq!((intent.cancellation_epoch, intent.requested_at_monotonic_ms), (EPOCH, 4455667788));
+        assert_eq!(providers::find_requested_intents_null_shutdown_epoch(&f.pool).await?.len(), 1);
         assert!(!providers::hold_identity_ambiguous(&f.pool, "provider", EPOCH + 1).await?);
         assert!(providers::hold_identity_ambiguous(&f.pool, "provider", EPOCH).await?);
-        assert!(
-            providers::find_active_cancellation_intent(&f.pool, "provider")
-                .await?
-                .is_none()
-        );
-        assert_eq!(
-            providers::find_cancellation_intents(&f.pool, "provider").await?[0].intent_state,
-            "held"
-        );
+        assert!(providers::find_active_cancellation_intent(&f.pool, "provider").await?.is_none());
+        assert_eq!(providers::find_cancellation_intents(&f.pool, "provider").await?[0].intent_state, "held");
         f.assert_ambiguous_hold().await?;
-        assert_eq!(
-            sessions::find_lineage_by_run_and_key(&f.pool, &f.run, "review-loop")
-                .await?
-                .unwrap()
-                .id,
-            "line"
-        );
-        assert_eq!(
-            sessions::find_lineage_by_id(&f.pool, "line")
-                .await?
-                .unwrap()
-                .run_id,
-            f.run
-        );
-        assert_eq!(
-            sessions::find_lineage_owner_run(&f.pool, "line")
-                .await?
-                .as_deref(),
-            Some(f.run.as_str())
-        );
-        assert_eq!(
-            sessions::find_active_generation(&f.pool, "line")
-                .await?
-                .unwrap()
-                .id,
-            "gen"
-        );
+        assert_eq!(sessions::find_lineage_by_run_and_key(&f.pool, &f.run, "review-loop").await?.unwrap().id, "line");
+        assert_eq!(sessions::find_lineage_by_id(&f.pool, "line").await?.unwrap().run_id, f.run);
+        assert_eq!(sessions::find_lineage_owner_run(&f.pool, "line").await?.as_deref(), Some(f.run.as_str()));
+        assert_eq!(sessions::find_active_generation(&f.pool, "line").await?.unwrap().id, "gen");
         let generation = f.generation("gen").await?;
-        assert_eq!(generation.cumulative_prompt_tokens, TOKENS);
-        assert_eq!(generation.working_directory, "/workspace/обзор");
-        assert_eq!(
-            sessions::list_generations_for_lineage(&f.pool, "line")
-                .await?
-                .len(),
-            1
-        );
+        assert_eq!((generation.cumulative_prompt_tokens, generation.working_directory.as_str()), (TOKENS, "/workspace/обзор"));
+        assert_eq!(sessions::list_generations_for_lineage(&f.pool, "line").await?.len(), 1);
         assert_eq!(sessions::next_generation_number(&f.pool, "line").await?, 2);
-        assert_eq!(
-            sessions::count_generation_events(&f.pool, "gen", SessionEventType::Created).await?,
-            1
-        );
-        assert_eq!(
-            sessions::count_generation_events_for_agent_execution(
-                &f.pool,
-                "gen",
-                SessionEventType::Created,
-                "other"
-            )
-            .await?,
-            0
-        );
-        assert!(sessions::list_live_session_generation_ids(&f.pool)
-            .await?
-            .contains("gen"));
+        assert_eq!(sessions::count_generation_events(&f.pool, "gen", SessionEventType::Created).await?, 1);
+        assert_eq!(sessions::count_generation_events_for_agent_execution(&f.pool, "gen", SessionEventType::Created, "other").await?, 0);
+        assert!(sessions::list_live_session_generation_ids(&f.pool).await?.contains("gen"));
         Ok::<_, anyhow::Error>(())
     })
     .await
@@ -373,20 +326,18 @@ async fn owner_reads_and_cancel_survive_local_pool_starvation_but_not_owner_loss
     drop(connections);
     review_storage::backend_for(&f.pool).await?.context("missing owner")?.close().await;
     assert!(providers::find_by_id(&f.pool, "provider").await.is_err());
-    assert!(sessions::find_generation_by_id(&f.pool, "gen")
-        .await
-        .is_err());
+    assert!(sessions::find_generation_by_id(&f.pool, "gen").await.is_err());
     f.restart().await?;
     f.finish().await
 }
 
 #[tokio::test]
 #[ignore = "requires explicit isolated PostgreSQL fixture"]
-async fn incompatible_schema_refuses_a_sealed_restore_without_installing_data()->Result<()> {
-    let f=Fixture::migrated().await?;
-    let path=f.dir.path().join("archive");
-    let seal=db::review_storage::recovery::cold::seal_owned(&f.pool,&path,None).await?;
-    crate::pg_fixture::newer_schema_refused(&path,&seal).await?;
+async fn incompatible_schema_refuses_a_sealed_restore_without_installing_data() -> Result<()> {
+    let f = Fixture::migrated().await?;
+    let path = f.dir.path().join("archive");
+    let seal = db::review_storage::recovery::cold::seal_owned(&f.pool, &path, None).await?;
+    crate::pg_fixture::newer_schema_refused(&path, &seal).await?;
     f.check_copy().await?;
     f.finish().await
 }
@@ -402,11 +353,9 @@ async fn restart_rejects_a_different_import_and_keeps_the_original_binding() -> 
         .execute(&f.pg)
         .await?;
     let error = f.restart().await.unwrap_err();
-    assert!(format!("{error:#}").contains("execution_owner_unavailable"),"{error:#}");
+    assert!(format!("{error:#}").contains("execution_owner_unavailable"), "{error:#}");
     assert!(f.pool.is_closed());
-    assert!(sessions::find_generation_by_id(&f.pool, "gen")
-        .await
-        .is_err());
+    assert!(sessions::find_generation_by_id(&f.pool, "gen").await.is_err());
     sqlx::query("UPDATE public.session_stores SET import_sha256=$2 WHERE store_id=$1")
         .bind(&binding.0)
         .bind(&binding.1)
@@ -421,11 +370,11 @@ async fn restart_rejects_a_different_import_and_keeps_the_original_binding() -> 
 #[ignore = "requires explicit isolated PostgreSQL fixture"]
 async fn identical_seed_rows_keep_distinct_sessions_and_provider_authority() -> Result<()> {
     let mut f = Fixture::seeded().await?;
-    let other=Fixture::with_run(f.run.clone()).await?;
+    let other = Fixture::with_run(f.run.clone()).await?;
     let (a, a_hash) = f.binding().await?;
     let (b, b_hash) = other.binding().await?;
     assert_ne!(a, b);
-    assert_ne!(a_hash,b_hash);
+    assert_ne!(a_hash, b_hash);
     providers::insert(&f.pool, "new", &f.run, None, "codex").await?;
     assert!(providers::update_lifecycle_state(&f.pool, "new", "live").await?);
     sessions::insert_event(&f.pool, &event("next")).await?;
@@ -440,54 +389,34 @@ async fn identical_seed_rows_keep_distinct_sessions_and_provider_authority() -> 
     assert_eq!(published, ("codex".into(), "live".into(), "reused".into()));
     f.check_owner().await?;
     assert!(providers::find_by_id(&other.pool, "new").await?.is_none());
-    assert_eq!(
-        sessions::count_generation_events(&other.pool, "gen", SessionEventType::Reused).await?,
-        0
-    );
-    assert!(session_store::prepare_prompt(
-        &f.pool,
-        "foreign",
-        Some("gen"),
-        "provider",
-        None,
-        "claude"
-    )
-    .await
-    .is_err());
-    assert!(
-        session_store::prepare_prompt(&f.pool, &f.run, Some("gen"), "provider", None, "codex")
-            .await
-            .is_err()
-    );
-    let generation = f.generation("gen").await?;
-    assert_eq!(
-        generation.last_activity_at,
-        Some(AT.parse::<DateTime<Utc>>()?)
-    );
+    assert_eq!(sessions::count_generation_events(&other.pool, "gen", SessionEventType::Reused).await?, 0);
+    f.prepare_err("foreign", "claude").await?;
+    f.prepare_err(&f.run, "codex").await?;
+    assert_eq!(f.generation("gen").await?.last_activity_at, Some(AT.parse::<DateTime<Utc>>()?));
     session_store::prepare_prompt(&f.pool, &f.run, Some("gen"), "provider", None, "claude").await?;
     f.restart().await?;
-    assert_eq!(
-        providers::find_by_id(&f.pool, "new")
-            .await?
-            .unwrap()
-            .lifecycle_state,
-        "live"
-    );
+    assert_eq!(providers::find_by_id(&f.pool, "new").await?.unwrap().lifecycle_state, "live");
     other.check_copy().await?;
     other.finish().await?;
     f.finish().await
 }
 
-async fn stage_event(pool:&PgPool,id:&str)->Result<db::writer::QueuedTransaction> {
-    let mut tx=db::writer::begin_repository_transaction(pool,"sessions.insert_event").await?;
+async fn stage_event(pool: &PgPool, id: &str) -> Result<db::writer::QueuedTransaction> {
+    let mut tx = db::writer::begin_repository_transaction(pool, "sessions.insert_event").await?;
     sqlx::query("UPDATE forge.ideas SET title=$1 WHERE id='idea'")
-        .bind(id).execute(&mut **tx).await?;
-    sessions::insert_event_tx(&mut tx,&event(id)).await?;
-    let same_xid:bool=sqlx::query_scalar("SELECT e.xmin=g.xmin
+        .bind(id)
+        .execute(&mut **tx)
+        .await?;
+    sessions::insert_event_tx(&mut tx, &event(id)).await?;
+    let same_xid: bool = sqlx::query_scalar(
+        "SELECT e.xmin=g.xmin
         FROM public.session_events e JOIN public.publication_guards g USING(store_id)
         WHERE e.store_id=current_setting('chainworks.store_id') AND e.id=$1
-            AND g.relation='ideas' AND g.identity='idea' AND g.facts->>'title'=$1")
-        .bind(id).fetch_one(&mut **tx).await?;
+            AND g.relation='ideas' AND g.identity='idea' AND g.facts->>'title'=$1",
+    )
+    .bind(id)
+    .fetch_one(&mut **tx)
+    .await?;
     assert!(same_xid);
     Ok(tx)
 }
@@ -497,7 +426,9 @@ async fn read_event(f: &Fixture) -> Result<(String, Vec<String>)> {
         .fetch_one(&f.pool)
         .await?;
     let ids = sqlx::query_scalar("SELECT id FROM public.session_events WHERE store_id=$1 AND event_type='reused' ORDER BY id")
-        .bind(f.binding().await?.0).fetch_all(&f.pg).await?;
+        .bind(f.binding().await?.0)
+        .fetch_all(&f.pg)
+        .await?;
     Ok((title, ids))
 }
 
@@ -511,16 +442,10 @@ async fn mixed_rollback_discards_both_writes_and_commit_preserves_both() -> Resu
     f.check_owner().await?;
     stage_event(&f.pool, "committed").await?.commit().await?;
     session_store::flush(&f.pool).await?;
-    assert_eq!(
-        read_event(&f).await?,
-        ("committed".into(), vec!["committed".into()])
-    );
+    assert_eq!(read_event(&f).await?, ("committed".into(), vec!["committed".into()]));
     f.check_owner().await?;
     f.restart().await?;
-    assert_eq!(
-        sessions::count_generation_events(&f.pool, "gen", SessionEventType::Reused).await?,
-        1
-    );
+    assert_eq!(sessions::count_generation_events(&f.pool, "gen", SessionEventType::Reused).await?, 1);
     f.finish().await
 }
 
@@ -529,21 +454,15 @@ async fn mixed_rollback_discards_both_writes_and_commit_preserves_both() -> Resu
 async fn restart_after_lost_acknowledgement_skips_an_already_committed_event() -> Result<()> {
     let mut f = Fixture::migrated().await?;
     let id = f.binding().await?.0;
-    // Stop immediately after the durable commit, before any reads from
-    // this command pool. A fresh process must see the exact original xmin.
-    stage_event(&f.pool,"ack").await?.commit().await?;
+    stage_event(&f.pool, "ack").await?.commit().await?;
     f.pool.close().await;
     let version = "SELECT xmin::TEXT FROM public.session_events WHERE store_id=$1 AND id='ack'";
-    let before:String=sqlx::query_scalar(version).bind(&id).fetch_one(&f.pg).await?;
+    let before: String = sqlx::query_scalar(version).bind(&id).fetch_one(&f.pg).await?;
     f.restart().await?;
     session_store::before_dispatch(&f.pool).await?;
-    let retry=stage_event(&f.pool,"ack").await;
-    assert!(retry.is_err());
-    assert_eq!(read_event(&f).await?,("ack".into(),vec!["ack".into()]));
-    let after: String = sqlx::query_scalar(version)
-        .bind(&id)
-        .fetch_one(&f.pg)
-        .await?;
+    assert!(stage_event(&f.pool, "ack").await.is_err());
+    assert_eq!(read_event(&f).await?, ("ack".into(), vec!["ack".into()]));
+    let after: String = sqlx::query_scalar(version).bind(&id).fetch_one(&f.pg).await?;
     assert_eq!(after, before, "the PostgreSQL record must not be rewritten");
     assert_eq!(read_event(&f).await?, ("ack".into(), vec!["ack".into()]));
     f.finish().await
@@ -551,20 +470,18 @@ async fn restart_after_lost_acknowledgement_skips_an_already_committed_event() -
 
 #[tokio::test]
 #[ignore = "requires explicit isolated PostgreSQL fixture"]
-async fn disconnected_pool_blocks_dispatch_and_restart_delivers_only_committed_work() -> Result<()>
-{
+async fn disconnected_pool_blocks_dispatch_and_restart_delivers_only_committed_work() -> Result<()> {
     let mut f = Fixture::migrated().await?;
     session_store::before_dispatch(&f.pool).await?;
-    stage_event(&f.pool,"committed").await?.commit().await?;
-    let interrupted=stage_event(&f.pool,"interrupted").await?;
-    drop(interrupted);
+    stage_event(&f.pool, "committed").await?.commit().await?;
+    drop(stage_event(&f.pool, "interrupted").await?);
     review_storage::backend_for(&f.pool).await?.context("missing owner")?.close().await;
     assert!(session_store::before_dispatch(&f.pool).await.is_err());
-    assert!(sessions::insert_event(&f.pool,&event("direct")).await.is_err());
+    assert!(sessions::insert_event(&f.pool, &event("direct")).await.is_err());
     f.restart().await?;
     session_store::before_dispatch(&f.pool).await?;
     f.check_owner().await?;
-    assert_eq!(read_event(&f).await?,("committed".into(),vec!["committed".into()]));
+    assert_eq!(read_event(&f).await?, ("committed".into(), vec!["committed".into()]));
     f.finish().await
 }
 
@@ -574,17 +491,7 @@ async fn concurrent_reports_for_one_turn_charge_once_and_only_one_close_wins() -
     let mut f = Fixture::migrated().await?;
     let report = || {
         sessions::update_generation_usage(
-            &f.pool,
-            "gen",
-            "provider",
-            4,
-            17,
-            5,
-            216,
-            Some(100),
-            Some(20),
-            Some(200000),
-            Utc::now(),
+            &f.pool, "gen", "provider", 4, 17, 5, 216, Some(100), Some(20), Some(200000), Utc::now(),
         )
     };
     let (a, b) = tokio::join!(report(), report());
@@ -593,44 +500,19 @@ async fn concurrent_reports_for_one_turn_charge_once_and_only_one_close_wins() -
         pair => panic!("expected exactly one accepted usage report, got {pair:?}"),
     };
     assert!(rejected.to_string().contains("session_generation_conflict"));
-    let close_a = SessionEvent {
-        event_type: SessionEventType::Closed,
-        ..event("close-a")
-    };
-    let close_b = SessionEvent {
-        event_type: SessionEventType::Closed,
-        ..event("close-b")
-    };
-    let (a, b) = tokio::try_join!(
-        session_store::finish_generation(
-            &f.pool,
-            &close_a,
-            SessionGenerationStatus::Closed,
-            "first"
-        ),
-        session_store::finish_generation(
-            &f.pool,
-            &close_b,
-            SessionGenerationStatus::Closed,
-            "second"
-        ),
-    )?;
+    let (a, b) = tokio::try_join!(f.close_gen("close-a", "first"), f.close_gen("close-b", "second"))?;
     assert_ne!(a, b);
-    let (winner, reason) = if a {
-        ("close-a", "first")
-    } else {
-        ("close-b", "second")
-    };
+    let (winner, reason) = if a { ("close-a", "first") } else { ("close-b", "second") };
     let remote: Vec<(i64, i64, i64, String, String, Option<String>)> = sqlx::query_as(
         "SELECT g.turn_count,g.cumulative_prompt_tokens,g.cumulative_cost_cents,g.end_reason,e.id,l.active_generation_id
            FROM public.session_generations g JOIN public.session_lineages l ON (l.store_id,l.id)=(g.store_id,g.lineage_id)
            JOIN public.session_events e ON (e.store_id,e.generation_id)=(g.store_id,g.id)
           WHERE g.store_id=$1 AND g.id='gen' AND e.event_type='closed' AND g.status='closed'",
-    ).bind(f.binding().await?.0).fetch_all(&f.pg).await?;
-    assert_eq!(
-        remote,
-        vec![(4, TOKENS + 17, 18, reason.into(), winner.into(), None)]
-    );
+    )
+    .bind(f.binding().await?.0)
+    .fetch_all(&f.pg)
+    .await?;
+    assert_eq!(remote, vec![(4, TOKENS + 17, 18, reason.into(), winner.into(), None)]);
     f.restart().await?;
     let generation = f.generation("gen").await?;
     assert_eq!(generation.latest_cached_input_tokens, Some(100));
@@ -646,23 +528,10 @@ async fn identity_hold_survives_restart_and_requires_a_committed_matching_releas
     let mut f = Fixture::migrated().await?;
     assert!(providers::hold_identity_ambiguous(&f.pool, "provider", EPOCH).await?);
     assert!(!providers::hold_identity_ambiguous(&f.pool, "provider", EPOCH).await?);
-    assert!(session_store::prepare_prompt(
-        &f.pool,
-        &f.run,
-        Some("gen"),
-        "provider",
-        None,
-        "claude"
-    )
-    .await
-    .is_err());
+    f.prepare_err(&f.run, "claude").await?;
     f.restart().await?;
     f.assert_ambiguous_hold().await?;
-    assert!(
-        providers::find_active_cancellation_intent(&f.pool, "provider")
-            .await?
-            .is_none()
-    );
+    assert!(providers::find_active_cancellation_intent(&f.pool, "provider").await?.is_none());
     assert!(!f.mark_absent_tx(EPOCH + 1, true).await?);
     assert!(f.mark_absent_tx(EPOCH, false).await?);
     session_store::flush(&f.pool).await?;
@@ -670,30 +539,16 @@ async fn identity_hold_survives_restart_and_requires_a_committed_matching_releas
                   FROM public.provider_sessions p JOIN public.provider_cancellation_intents i USING(store_id,provider_session_id)
                   WHERE p.store_id=$1 AND p.provider_session_id='provider' AND i.cancellation_epoch=$2";
     let id = f.binding().await?.0;
-    let held: (String, String, Option<i64>) = sqlx::query_as(states)
-        .bind(&id)
-        .bind(EPOCH)
-        .fetch_one(&f.pg)
-        .await?;
+    let held: (String, String, Option<i64>) = sqlx::query_as(states).bind(&id).bind(EPOCH).fetch_one(&f.pg).await?;
     assert_eq!(held, ("identity_ambiguous".into(), "held".into(), None));
     assert!(f.mark_absent_tx(EPOCH, true).await?);
     session_store::flush(&f.pool).await?;
-    let released: (String, String, Option<i64>) = sqlx::query_as(states)
-        .bind(&id)
-        .bind(EPOCH)
-        .fetch_one(&f.pg)
-        .await?;
-    assert_eq!(
-        released,
-        ("absent_verified".into(), "requested".into(), None)
-    );
+    let released: (String, String, Option<i64>) = sqlx::query_as(states).bind(&id).bind(EPOCH).fetch_one(&f.pg).await?;
+    assert_eq!(released, ("absent_verified".into(), "requested".into(), None));
     f.check_owner().await?;
     f.restart().await?;
-    let active = providers::find_active_cancellation_intent(&f.pool, "provider")
-        .await?
-        .unwrap();
-    assert_eq!(active.cancellation_epoch, EPOCH);
-    assert_eq!(active.intent_state, "requested");
+    let active = providers::find_active_cancellation_intent(&f.pool, "provider").await?.unwrap();
+    assert_eq!((active.cancellation_epoch, active.intent_state.as_str()), (EPOCH, "requested"));
     f.finish().await
 }
 
@@ -701,26 +556,15 @@ async fn identity_hold_survives_restart_and_requires_a_committed_matching_releas
 #[ignore = "requires explicit isolated PostgreSQL fixture"]
 async fn mixed_reset_cannot_commit_over_a_concurrent_generation_close() -> Result<()> {
     let mut f = Fixture::migrated().await?;
-    let mut reset=f.pool.begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ").await?;
-    let status:String=sqlx::query_scalar("SELECT status FROM session_generations WHERE id='gen'")
-        .fetch_one(&mut *reset).await?;
-    assert_eq!(status,"active");
-    let closed = SessionEvent {
-        event_type: SessionEventType::Closed,
-        ..event("end")
-    };
-    assert!(
-        session_store::finish_generation(
-            &f.pool,
-            &closed,
-            SessionGenerationStatus::Closed,
-            "completed"
-        )
-        .await?
-    );
+    let mut reset = f.pool.begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ").await?;
+    let status: String = sqlx::query_scalar("SELECT status FROM session_generations WHERE id='gen'")
+        .fetch_one(&mut *reset)
+        .await?;
+    assert_eq!(status, "active");
+    assert!(f.close_gen("end", "completed").await?);
     sqlx::query("UPDATE forge.ideas SET title='stale-reset' WHERE id='idea'").execute(&mut *reset).await?;
-    let lost=sessions::end_generation_tx(&mut reset,"gen",SessionGenerationStatus::Reset,"operator",Utc::now()).await;
-    assert!(lost.is_err(),"a stale generation overwrote the winner");
+    let lost = sessions::end_generation_tx(&mut reset, "gen", SessionGenerationStatus::Reset, "operator", Utc::now()).await;
+    assert!(lost.is_err(), "a stale generation overwrote the winner");
     reset.rollback().await?;
     f.restart().await?;
     f.check_owner().await?;
@@ -744,13 +588,7 @@ async fn generation_activation_and_turn_commit_are_atomic() -> Result<()> {
         ..event("activate")
     };
     sessions::activate_generation(&f.pool, &generation, &created).await?;
-    assert!(
-        sessions::activate_generation(&f.pool, &generation, &created)
-            .await
-            .is_err()
-    );
-    // A terminal report cannot create a missing prompt binding, advance
-    // another provider's generation or charge a second time on replay.
+    assert!(sessions::activate_generation(&f.pool, &generation, &created).await.is_err());
     for (prepare_now, run, provider, ok) in [
         (false, f.run.as_str(), "claude", false),
         (true, "other", "claude", false),
@@ -759,47 +597,17 @@ async fn generation_activation_and_turn_commit_are_atomic() -> Result<()> {
         (false, f.run.as_str(), "claude", false),
     ] {
         if prepare_now {
-            session_store::prepare_prompt(
-                &f.pool,
-                &f.run,
-                Some("second"),
-                "live",
-                Some("execution"),
-                "claude",
-            )
-            .await?;
+            session_store::prepare_prompt(&f.pool, &f.run, Some("second"), "live", Some("execution"), "claude").await?;
         }
         let result = sessions::complete_turn(
-            &f.pool,
-            "second",
-            "live",
-            1,
-            15,
-            2,
-            100,
-            None,
-            None,
-            None,
-            Utc::now(),
-            "line",
-            run,
-            "execution",
-            provider,
+            &f.pool, "second", "live", 1, 15, 2, 100, None, None, None, Utc::now(), "line", run, "execution", provider,
         )
         .await;
-        assert_eq!(
-            result.is_ok(),
-            ok,
-            "terminal report for {run}/{provider}: {result:?}"
-        );
+        assert_eq!(result.is_ok(), ok, "terminal report for {run}/{provider}: {result:?}");
     }
     f.restart().await?;
-    let second = sessions::find_active_generation(&f.pool, "line")
-        .await?
-        .unwrap();
-    assert_eq!(second.id, "second");
-    assert_eq!(second.cumulative_prompt_tokens, TOKENS + 15);
-    assert_eq!(second.turn_count, 1);
+    let second = sessions::find_active_generation(&f.pool, "line").await?.unwrap();
+    assert_eq!((second.id.as_str(), second.cumulative_prompt_tokens, second.turn_count), ("second", TOKENS + 15, 1));
     f.check_owner().await?;
     f.finish().await
 }
