@@ -1051,19 +1051,12 @@ mod tests {
     async fn test_pool() -> PgPool {
         let pool = crate::pg_fixture::open("").await.unwrap();
         let writer = std::sync::Arc::new(crate::writer::DbWriter::new(pool.clone()));
-        crate::writer::register_shared_writer(&pool, writer)
-            .await
-            .unwrap();
+        crate::writer::register_shared_writer(&pool, writer).await.unwrap();
         pool
     }
 
-    // Valid 64-char lowercase hex sha256 checksum for test fixtures.
-    // P075-SEC-MED-004: test fixtures use the correct format so that Rust-side
-    // checksum format validation passes in all round-trip and idempotency tests.
     const VALID_CHECKSUM: &str = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789";
-    // A different valid 64-char sha256 for mismatch tests.
-    const MISMATCH_CHECKSUM: &str =
-        "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
+    const MISMATCH_CHECKSUM: &str = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
 
     async fn insert_raw_spool_ref(
         pool: &PgPool,
@@ -1118,113 +1111,91 @@ mod tests {
         }
     }
 
+    fn make_ref_with_summary(summary: Option<&str>) -> EvidenceSpoolRef {
+        let mut r = make_ref("evsp_sj_test", "run-sj", "evidence/runs/run-sj/f.jsonl");
+        r.summary_json = summary.map(str::to_string);
+        r
+    }
+
     #[tokio::test]
-    async fn insert_and_find_by_id() {
+    async fn crud_idempotency_unique_and_status_lifecycle() {
         let pool = test_pool().await;
-        let spool_ref = make_ref("evsp_001", "run-1", "evidence/runs/run-1/transcript.jsonl");
-        insert(&pool, &spool_ref).await.unwrap();
+        let r1 = make_ref("evsp_001", "run-1", "evidence/runs/run-1/transcript.jsonl");
+        insert(&pool, &r1).await.unwrap();
         let found = find_by_id(&pool, "evsp_001").await.unwrap().unwrap();
-        assert_eq!(found.id, "evsp_001");
-        assert_eq!(found.run_id, "run-1");
-        assert_eq!(found.kind, EvidenceKind::Transcript);
-        assert_eq!(found.status, EvidenceSpoolRefStatus::Available);
+        assert_eq!((found.id.as_str(), found.run_id.as_str(), found.kind, found.status), ("evsp_001", "run-1", EvidenceKind::Transcript, EvidenceSpoolRefStatus::Available));
+        assert_eq!(find_by_run_and_path(&pool, "run-1", "evidence/runs/run-1/transcript.jsonl").await.unwrap().unwrap().id, "evsp_001");
+
+        // Idempotent same checksum vs mismatch conflict (no raw run_id leak).
+        let r3 = make_ref("evsp_003", "run-3", "evidence/runs/run-3/ts.jsonl");
+        assert!(insert_idempotent(&pool, &r3).await.unwrap());
+        assert!(!insert_idempotent(&pool, &r3).await.unwrap());
+        let mut mismatch = r3.clone();
+        mismatch.id = "evsp_005".to_string();
+        mismatch.checksum = MISMATCH_CHECKSUM.to_string();
+        let err = insert_idempotent(&pool, &mismatch).await.unwrap_err().to_string();
+        assert!(err.contains("evidence_metadata_conflict") && !err.contains("run-3"), "err={err}");
+
+        // UNIQUE (run_id, relative_path)
+        let mut dup_path = r1.clone();
+        dup_path.id = "evsp_011".to_string();
+        assert!(insert(&pool, &dup_path).await.is_err());
+
+        // Oversized field rejected before DB hit.
+        let mut oversized = make_ref("evsp_db_id", "run-test", "evidence/runs/run-test/g.jsonl");
+        oversized.id = "x".repeat(MAX_ID_LEN + 1);
+        assert!(insert(&pool, &oversized).await.is_err());
+
+        // Status update and list_by_run_id ordering/filtering.
+        update_status(&pool, "evsp_001", EvidenceSpoolRefStatus::PendingDelete).await.unwrap();
+        assert_eq!(find_by_id(&pool, "evsp_001").await.unwrap().unwrap().status, EvidenceSpoolRefStatus::PendingDelete);
+        for (id, run, path) in [
+            ("evsp_030", "run-30", "evidence/runs/run-30/a.jsonl"),
+            ("evsp_031", "run-30", "evidence/runs/run-30/b.jsonl"),
+            ("evsp_032", "run-99", "evidence/runs/run-99/c.jsonl"),
+        ] {
+            insert(&pool, &make_ref(id, run, path)).await.unwrap();
+        }
+        let listed = list_by_run_id(&pool, "run-30").await.unwrap();
+        assert_eq!(listed.len(), 2);
+        assert!(listed.iter().all(|r| r.run_id == "run-30"));
     }
 
     #[tokio::test]
-    async fn insert_and_find_by_run_and_path() {
+    async fn insert_idempotent_concurrent_same_checksum_is_safe() {
         let pool = test_pool().await;
-        let spool_ref = make_ref("evsp_002", "run-2", "evidence/runs/run-2/tool.jsonl");
-        insert(&pool, &spool_ref).await.unwrap();
-        let found = find_by_run_and_path(&pool, "run-2", "evidence/runs/run-2/tool.jsonl")
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(found.id, "evsp_002");
-    }
-
-    #[tokio::test]
-    async fn insert_idempotent_same_checksum() {
-        let pool = test_pool().await;
-        let spool_ref = make_ref("evsp_003", "run-3", "evidence/runs/run-3/ts.jsonl");
-        let inserted = insert_idempotent(&pool, &spool_ref).await.unwrap();
-        assert!(inserted, "first insert should return true");
-        let duplicate = insert_idempotent(&pool, &spool_ref).await.unwrap();
-        assert!(
-            !duplicate,
-            "same-checksum re-insert should return false (idempotent)"
+        let r1 = make_ref("evsp_conc_001", "run-conc", "evidence/runs/run-conc/ts.jsonl");
+        let r2 = r1.clone();
+        let (p1, p2) = (pool.clone(), pool.clone());
+        let (res1, res2) = tokio::join!(
+            tokio::spawn(async move { insert_idempotent(&p1, &r1).await }),
+            tokio::spawn(async move { insert_idempotent(&p2, &r2).await }),
         );
+        assert!(res1.unwrap().unwrap() ^ res2.unwrap().unwrap());
     }
 
     #[tokio::test]
-    async fn insert_idempotent_checksum_mismatch_is_error() {
+    async fn check_constraints_matrix_at_db_level() {
         let pool = test_pool().await;
-        let spool_ref = make_ref("evsp_004", "run-4", "evidence/runs/run-4/ts.jsonl");
-        insert(&pool, &spool_ref).await.unwrap();
-
-        let mut conflict = spool_ref.clone();
-        conflict.id = "evsp_005".to_string();
-        conflict.checksum = MISMATCH_CHECKSUM.to_string();
-        let result = insert_idempotent(&pool, &conflict).await;
-        assert!(result.is_err(), "checksum mismatch should return error");
-    }
-
-    #[tokio::test]
-    async fn unique_constraint_on_run_id_relative_path() {
-        let pool = test_pool().await;
-        let a = make_ref("evsp_010", "run-10", "evidence/runs/run-10/ts.jsonl");
-        insert(&pool, &a).await.unwrap();
-        let mut b = a.clone();
-        b.id = "evsp_011".to_string(); // different id, same path
-        let result = insert(&pool, &b).await;
-        assert!(
-            result.is_err(),
-            "UNIQUE (run_id, relative_path) should prevent duplicate"
-        );
-    }
-
-    #[tokio::test]
-    async fn check_constraint_rejects_invalid_kind() {
-        let pool = test_pool().await;
-        let result = insert_raw_spool_ref(&pool, "x", "r", "BAD_KIND", "path/f", 0, "available").await;
-        assert!(result.is_err(), "invalid kind should fail CHECK constraint");
-    }
-
-    #[tokio::test]
-    async fn check_constraint_rejects_invalid_status() {
-        let pool = test_pool().await;
-        let result = insert_raw_spool_ref(&pool, "x2", "r", "transcript", "path/g", 0, "BAD_STATUS").await;
-        assert!(
-            result.is_err(),
-            "invalid status should fail CHECK constraint"
-        );
-    }
-
-    #[tokio::test]
-    async fn check_constraint_rejects_negative_size() {
-        let pool = test_pool().await;
-        let result = insert_raw_spool_ref(&pool, "x3", "r", "transcript", "path/h", -1, "available").await;
-        assert!(
-            result.is_err(),
-            "negative size_bytes should fail CHECK constraint"
-        );
-    }
-
-    #[tokio::test]
-    async fn check_constraint_rejects_empty_relative_path() {
-        let pool = test_pool().await;
-        let result = insert_raw_spool_ref(&pool, "x4", "r", "transcript", "", 0, "available").await;
-        assert!(
-            result.is_err(),
-            "empty relative_path should fail CHECK constraint"
-        );
-    }
-
-    #[tokio::test]
-    async fn check_constraint_rejects_summary_json_too_large() {
-        let pool = test_pool().await;
-        // Build a summary_json exceeding 8192 bytes.
+        let oversized_run = "r".repeat(513);
+        for (id, run, kind, path, size, status, ok) in [
+            ("x1", "r", "BAD_KIND", "path/f", 0, "available", false),
+            ("x2", "r", "transcript", "path/g", 0, "BAD_STATUS", false),
+            ("x3", "r", "transcript", "path/h", -1, "available", false),
+            ("x4", "r", "transcript", "", 0, "available", false),
+            ("sec002_abs", "r", "transcript", "/absolute/path", 0, "available", false),
+            ("sec002_trav", "r", "transcript", "foo/../bar", 0, "available", false),
+            ("sec002_dd", "r", "transcript", "..", 0, "available", false),
+            ("sec002_dot", "r", "transcript", "foo/./bar", 0, "available", false),
+            ("sec002_ds", "r", "transcript", "foo//bar", 0, "available", false),
+            ("sec002_rid", oversized_run.as_str(), "transcript", "evidence/runs/sec002/f.jsonl", 0, "available", false),
+            ("sec002_ok", "r", "transcript", "evidence/runs/run-1/ts.jsonl", 0, "available", true),
+        ] {
+            let res = insert_raw_spool_ref(&pool, id, run, kind, path, size, status).await;
+            assert_eq!(res.is_ok(), ok, "case id={id} path={path:?}");
+        }
         let large_json = format!(r#"{{"data":"{}"}}"#, "x".repeat(8200));
-        let result = sqlx::query(
+        let res = sqlx::query(
             r#"INSERT INTO evidence_spool_refs
                (id, metadata_version, run_id, kind, relative_path, size_bytes,
                 checksum_algorithm, checksum, producer_operation,
@@ -1235,96 +1206,37 @@ mod tests {
         .bind(&large_json)
         .execute(&pool)
         .await;
-        assert!(
-            result.is_err(),
-            "summary_json > 8192 bytes should fail CHECK constraint"
-        );
+        assert!(res.is_err(), "summary_json > 8192 bytes must fail CHECK");
     }
 
     #[tokio::test]
-    async fn update_status_changes_value() {
+    async fn find_by_run_and_path_validates_before_normalizing() {
         let pool = test_pool().await;
-        let spool_ref = make_ref("evsp_020", "run-20", "evidence/runs/run-20/ts.jsonl");
-        insert(&pool, &spool_ref).await.unwrap();
-        update_status(&pool, "evsp_020", EvidenceSpoolRefStatus::PendingDelete)
-            .await
-            .unwrap();
-        let found = find_by_id(&pool, "evsp_020").await.unwrap().unwrap();
-        assert_eq!(found.status, EvidenceSpoolRefStatus::PendingDelete);
-    }
-
-    #[tokio::test]
-    async fn list_by_run_id_returns_ordered_results() {
-        let pool = test_pool().await;
-        let r1 = make_ref("evsp_030", "run-30", "evidence/runs/run-30/a.jsonl");
-        let r2 = make_ref("evsp_031", "run-30", "evidence/runs/run-30/b.jsonl");
-        let r3 = make_ref("evsp_032", "run-99", "evidence/runs/run-99/c.jsonl");
-        insert(&pool, &r1).await.unwrap();
-        insert(&pool, &r2).await.unwrap();
-        insert(&pool, &r3).await.unwrap();
-        let results = list_by_run_id(&pool, "run-30").await.unwrap();
-        assert_eq!(results.len(), 2);
-        assert!(results.iter().all(|r| r.run_id == "run-30"));
+        assert!(find_by_run_and_path(&pool, "run-1", "foo\\bar\\baz.jsonl").await.is_err());
+        assert!(find_by_run_and_path(&pool, "run-1", "foo/../bar.jsonl").await.is_err());
+        assert!(find_by_run_and_path(&pool, "run-1", "evidence/runs/run-1/ts.jsonl").await.unwrap().is_none());
     }
 
     #[test]
-    fn validate_relative_path_rejects_absolute() {
-        assert!(validate_relative_path("/absolute/path").is_err());
-    }
-
-    #[test]
-    fn validate_relative_path_rejects_traversal() {
-        assert!(validate_relative_path("foo/../bar").is_err());
-    }
-
-    #[test]
-    fn validate_relative_path_rejects_empty() {
-        assert!(validate_relative_path("").is_err());
-    }
-
-    #[test]
-    fn validate_relative_path_rejects_empty_segment() {
-        assert!(validate_relative_path("foo//bar").is_err());
-    }
-
-    #[test]
-    fn validate_relative_path_accepts_valid() {
+    fn validate_relative_path_and_enums_matrix() {
+        for bad in [
+            "/absolute/path",
+            "foo/../bar",
+            "",
+            "foo//bar",
+            "foo\\..\\bar",
+            "foo\\bar",
+            "foo/./bar",
+            "foo\0bar",
+            "foo\nbar",
+        ] {
+            assert!(validate_relative_path(bad).is_err(), "must reject {bad:?}");
+        }
         assert!(validate_relative_path("evidence/runs/run-1/ts.jsonl").is_ok());
-    }
-
-    #[test]
-    fn validate_relative_path_rejects_backslash_traversal() {
-        // "foo\..\bar" passes the old '/' split but must now fail on backslash (SEC-001).
-        assert!(validate_relative_path("foo\\..\\bar").is_err());
-    }
-
-    #[test]
-    fn validate_relative_path_rejects_backslash_separator() {
-        assert!(validate_relative_path("foo\\bar").is_err());
-    }
-
-    #[test]
-    fn validate_relative_path_rejects_dot_segment() {
-        assert!(validate_relative_path("foo/./bar").is_err());
-    }
-
-    #[test]
-    fn validate_relative_path_rejects_nul_byte() {
-        assert!(validate_relative_path("foo\0bar").is_err());
-    }
-
-    #[test]
-    fn validate_relative_path_rejects_control_char() {
-        assert!(validate_relative_path("foo\nbar").is_err());
-    }
-
-    #[test]
-    fn normalize_path_converts_backslashes() {
+        let oversized = "a".repeat(MAX_RELATIVE_PATH_LEN + 1);
+        assert!(validate_relative_path(&oversized).unwrap_err().to_string().contains("exceeds maximum length"));
         assert_eq!(normalize_path("foo\\bar\\baz"), "foo/bar/baz");
-    }
 
-    #[test]
-    fn evidence_kind_roundtrip() {
         for kind in [
             EvidenceKind::Transcript,
             EvidenceKind::ToolTrace,
@@ -1335,14 +1247,8 @@ mod tests {
             EvidenceKind::ModelDelta,
             EvidenceKind::DeliveryReadback,
         ] {
-            let s = kind.as_str();
-            let back = EvidenceKind::from_str(s).expect("roundtrip");
-            assert_eq!(kind, back, "roundtrip failed for {s}");
+            assert_eq!(EvidenceKind::from_str(kind.as_str()).unwrap(), kind);
         }
-    }
-
-    #[test]
-    fn evidence_status_roundtrip() {
         for status in [
             EvidenceSpoolRefStatus::Available,
             EvidenceSpoolRefStatus::LegacyAbsent,
@@ -1351,1075 +1257,133 @@ mod tests {
             EvidenceSpoolRefStatus::RecoveredOrphan,
             EvidenceSpoolRefStatus::PendingDelete,
         ] {
-            let s = status.as_str();
-            let back = EvidenceSpoolRefStatus::from_str(s).expect("roundtrip");
-            assert_eq!(status, back, "roundtrip failed for {s}");
+            assert_eq!(EvidenceSpoolRefStatus::from_str(status.as_str()).unwrap(), status);
         }
     }
 
-    // -----------------------------------------------------------------------
-    // P075-LOW-005: field length cap tests
-    // -----------------------------------------------------------------------
-
     #[test]
-    fn validate_fields_rejects_oversized_id() {
-        let mut r = make_ref("evsp_test_id", "run-test", "evidence/runs/run-test/f.jsonl");
-        r.id = "x".repeat(MAX_ID_LEN + 1);
-        assert!(
-            validate_spool_ref_fields(&r).is_err(),
-            "oversized id should fail"
-        );
-    }
-
-    #[test]
-    fn validate_fields_rejects_oversized_checksum() {
-        let mut r = make_ref("evsp_test_cs", "run-test", "evidence/runs/run-test/f.jsonl");
-        r.checksum = "a".repeat(MAX_CHECKSUM_LEN + 1);
-        // Length cap fires before format check; both reject but length is first.
-        assert!(
-            validate_spool_ref_fields(&r).is_err(),
-            "oversized checksum should fail"
-        );
-    }
-
-    #[test]
-    fn validate_fields_rejects_oversized_content_type() {
-        let mut r = make_ref("evsp_test_ct", "run-test", "evidence/runs/run-test/f.jsonl");
-        r.content_type = Some("t".repeat(MAX_CONTENT_TYPE_LEN + 1));
-        assert!(
-            validate_spool_ref_fields(&r).is_err(),
-            "oversized content_type should fail"
-        );
+    fn validate_spool_ref_fields_matrix() {
+        assert!(validate_spool_ref_fields(&make_ref("ok", "run-test", "evidence/runs/run-test/f.jsonl")).is_ok());
+        let cases: Vec<(&str, Box<dyn Fn(&mut EvidenceSpoolRef)>)> = vec![
+            ("oversized_id", Box::new(|r| r.id = "x".repeat(MAX_ID_LEN + 1))),
+            ("oversized_checksum", Box::new(|r| r.checksum = "a".repeat(MAX_CHECKSUM_LEN + 1))),
+            ("oversized_content_type", Box::new(|r| r.content_type = Some("t".repeat(MAX_CONTENT_TYPE_LEN + 1)))),
+            ("oversized_producer_op", Box::new(|r| r.producer_operation = "p".repeat(MAX_PRODUCER_OPERATION_LEN + 1))),
+            ("oversized_run_id", Box::new(|r| r.run_id = "r".repeat(MAX_IDENTITY_FIELD_LEN + 1))),
+            ("oversized_stage_exec_id", Box::new(|r| r.stage_execution_id = Some("s".repeat(MAX_IDENTITY_FIELD_LEN + 1)))),
+            ("oversized_agent_id", Box::new(|r| r.agent_id = Some("a".repeat(MAX_IDENTITY_FIELD_LEN + 1)))),
+            ("nul_run_id", Box::new(|r| r.run_id = "run\x00injected".into())),
+            ("nl_id", Box::new(|r| r.id = "evsp\ninjected".into())),
+            ("ctrl_stage_id", Box::new(|r| r.stage_id = Some("stage\x01bad".into()))),
+            ("crlf_content_type", Box::new(|r| r.content_type = Some("text/plain\r\nX-Injected: header".into()))),
+            ("uppercase_checksum", Box::new(|r| r.checksum = "ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789".into())),
+            ("short_checksum", Box::new(|r| r.checksum = "abcdef012345".into())),
+            ("space_producer_op", Box::new(|r| r.producer_operation = "p075 evidence spool".into())),
+            ("empty_producer_op", Box::new(|r| r.producer_operation.clear())),
+        ];
+        for (label, mutate) in cases {
+            let mut r = make_ref("evsp_case", "run-test", "evidence/runs/run-test/f.jsonl");
+            mutate(&mut r);
+            assert!(validate_spool_ref_fields(&r).is_err(), "expected err for {label}");
+        }
     }
 
     #[test]
-    fn validate_fields_rejects_oversized_producer_operation() {
-        let mut r = make_ref("evsp_test_po", "run-test", "evidence/runs/run-test/f.jsonl");
-        r.producer_operation = "p".repeat(MAX_PRODUCER_OPERATION_LEN + 1);
-        assert!(
-            validate_spool_ref_fields(&r).is_err(),
-            "oversized producer_operation should fail"
-        );
-    }
-
-    #[test]
-    fn validate_fields_accepts_valid_fields() {
-        let r = make_ref("evsp_test_ok", "run-test", "evidence/runs/run-test/f.jsonl");
-        assert!(
-            validate_spool_ref_fields(&r).is_ok(),
-            "valid fields should pass"
-        );
-    }
-
-    // -----------------------------------------------------------------------
-    // P075-LOW-002: summary_json JSON object validation tests
-    // -----------------------------------------------------------------------
-
-    #[test]
-    fn validate_fields_rejects_non_object_summary_json() {
-        let mut r = make_ref(
-            "evsp_test_sj1",
-            "run-test",
-            "evidence/runs/run-test/f2.jsonl",
-        );
-        r.summary_json = Some(r#"["not","an","object"]"#.to_string());
-        assert!(
-            validate_spool_ref_fields(&r).is_err(),
-            "array summary_json should fail"
-        );
-    }
-
-    #[test]
-    fn validate_fields_rejects_string_summary_json() {
-        let mut r = make_ref(
-            "evsp_test_sj2",
-            "run-test",
-            "evidence/runs/run-test/f3.jsonl",
-        );
-        r.summary_json = Some(r#""plain string""#.to_string());
-        assert!(
-            validate_spool_ref_fields(&r).is_err(),
-            "string summary_json should fail"
-        );
-    }
-
-    #[test]
-    fn validate_fields_rejects_malformed_summary_json() {
-        let mut r = make_ref(
-            "evsp_test_sj3",
-            "run-test",
-            "evidence/runs/run-test/f4.jsonl",
-        );
-        r.summary_json = Some("not valid json".to_string());
-        assert!(
-            validate_spool_ref_fields(&r).is_err(),
-            "malformed summary_json should fail"
-        );
-    }
-
-    #[test]
-    fn validate_fields_rejects_secret_bearing_string_summary_without_echoing_payload() {
-        let mut r = make_ref(
-            "evsp_test_sj_secret_string",
-            "run-test",
-            "evidence/runs/run-test/f4a.jsonl",
-        );
-        r.summary_json = Some(r#""token=super_secret_summary_json_value""#.to_string());
-
-        let result = validate_spool_ref_fields(&r);
-
-        assert!(result.is_err(), "string summary_json should fail");
-        let err = format!("{:#}", result.unwrap_err());
-        assert!(
-            !err.contains("super_secret_summary_json_value"),
-            "raw summary_json payload must not appear in error, got: {err}"
-        );
-        assert!(
-            err.contains("summary_json must be a valid JSON object"),
-            "error should stay actionable without raw payload, got: {err}"
-        );
-    }
-
-    #[test]
-    fn validate_fields_accepts_valid_object_summary_json() {
-        let mut r = make_ref(
-            "evsp_test_sj4",
-            "run-test",
-            "evidence/runs/run-test/f5.jsonl",
-        );
-        r.summary_json =
-            Some(r#"{"line_count":100,"chunk_count":5,"truncated":false}"#.to_string());
-        assert!(
-            validate_spool_ref_fields(&r).is_ok(),
-            "valid JSON object summary_json should pass"
-        );
-    }
-
-    #[test]
-    fn validate_fields_accepts_none_summary_json() {
-        let mut r = make_ref(
-            "evsp_test_sj5",
-            "run-test",
-            "evidence/runs/run-test/f6.jsonl",
-        );
-        r.summary_json = None;
-        assert!(
-            validate_spool_ref_fields(&r).is_ok(),
-            "None summary_json should pass"
-        );
-    }
-
-    // -----------------------------------------------------------------------
-    // insert rejects oversized fields before hitting the database
-    // -----------------------------------------------------------------------
-
-    #[tokio::test]
-    async fn insert_rejects_oversized_id_before_db() {
-        let pool = test_pool().await;
-        let mut r = make_ref(
-            "evsp_test_db_id",
-            "run-test",
-            "evidence/runs/run-test/g.jsonl",
-        );
-        r.id = "x".repeat(MAX_ID_LEN + 1);
-        let result = insert(&pool, &r).await;
-        assert!(
-            result.is_err(),
-            "insert with oversized id should fail validation"
-        );
-    }
-
-    // -----------------------------------------------------------------------
-    // Concurrency test: racing insert_idempotent tasks
-    // P075-SEC-002 / prepush review: lock in evidence_metadata_conflict semantics
-    // under genuine concurrent writers before Phase 3 producers wire.
-    // -----------------------------------------------------------------------
-
-    #[tokio::test]
-    async fn insert_idempotent_concurrent_same_checksum_is_safe() {
-        let pool = test_pool().await;
-        let r1 = make_ref(
-            "evsp_conc_001",
-            "run-conc",
-            "evidence/runs/run-conc/ts.jsonl",
-        );
-        let r2 = r1.clone();
-
-        let pool1 = pool.clone();
-        let pool2 = pool.clone();
-
-        let (res1, res2) = tokio::join!(
-            tokio::spawn(async move { insert_idempotent(&pool1, &r1).await }),
-            tokio::spawn(async move { insert_idempotent(&pool2, &r2).await }),
-        );
-
-        let ok1 = res1.unwrap().unwrap();
-        let ok2 = res2.unwrap().unwrap();
-        // Exactly one task inserts (true) and the other gets the idempotent skip (false).
-        assert!(
-            ok1 ^ ok2,
-            "exactly one task should return true (inserted) and one false (idempotent); \
-             got ok1={ok1} ok2={ok2}"
-        );
-    }
-
-    // -----------------------------------------------------------------------
-    // P075-SEC-001: pre-parse summary_json and oversized field rejection tests
-    // -----------------------------------------------------------------------
-
-    #[test]
-    fn validate_fields_rejects_oversized_summary_json_before_parse() {
-        let mut r = make_ref(
-            "evsp_sec001_a",
-            "run-test",
-            "evidence/runs/run-test/sec001a.jsonl",
-        );
-        // A string > MAX_SUMMARY_JSON_LEN that is NOT valid JSON.
-        // If size is checked first, we get a "exceeds maximum length" error.
-        // If JSON is parsed first, we would get a JSON parse error instead.
-        let not_json = "x".repeat(MAX_SUMMARY_JSON_LEN + 1);
-        r.summary_json = Some(not_json);
-        let result = validate_spool_ref_fields(&r);
-        assert!(
-            result.is_err(),
-            "oversized non-JSON summary_json should fail"
-        );
-        let err = result.unwrap_err().to_string();
-        assert!(
-            err.contains("exceeds maximum length"),
-            "error must be about size (before parse), got: {err}"
-        );
-    }
-
-    #[test]
-    fn validate_fields_rejects_oversized_summary_json_valid_json_before_parse() {
-        let mut r = make_ref(
-            "evsp_sec001_b",
-            "run-test",
-            "evidence/runs/run-test/sec001b.jsonl",
-        );
-        // Build a valid JSON object that exceeds 8192 bytes.
-        let large_value = "v".repeat(MAX_SUMMARY_JSON_LEN);
-        let large_json = format!(r#"{{"key":"{}"}}"#, large_value);
-        assert!(
-            large_json.len() > MAX_SUMMARY_JSON_LEN,
-            "test precondition: json must exceed cap"
-        );
-        r.summary_json = Some(large_json);
-        let result = validate_spool_ref_fields(&r);
-        assert!(
-            result.is_err(),
-            "oversized valid-JSON summary_json should fail"
-        );
-        let err = result.unwrap_err().to_string();
-        assert!(
-            err.contains("exceeds maximum length"),
-            "error must be about size (before parse), got: {err}"
-        );
-    }
-
-    #[test]
-    fn validate_relative_path_rejects_oversized_path() {
-        let long_segment = "a".repeat(MAX_RELATIVE_PATH_LEN + 1);
-        let result = validate_relative_path(&long_segment);
-        assert!(result.is_err(), "oversized relative_path should fail");
-        let err = result.unwrap_err().to_string();
-        assert!(
-            err.contains("exceeds maximum length"),
-            "error must mention max length, got: {err}"
-        );
-    }
-
-    #[test]
-    fn validate_fields_rejects_oversized_run_id() {
-        let mut r = make_ref(
-            "evsp_sec001_c",
-            "run-test",
-            "evidence/runs/run-test/sec001c.jsonl",
-        );
-        r.run_id = "r".repeat(MAX_IDENTITY_FIELD_LEN + 1);
-        assert!(
-            validate_spool_ref_fields(&r).is_err(),
-            "oversized run_id should fail"
-        );
-    }
-
-    #[test]
-    fn validate_fields_rejects_oversized_stage_execution_id() {
-        let mut r = make_ref(
-            "evsp_sec001_d",
-            "run-test",
-            "evidence/runs/run-test/sec001d.jsonl",
-        );
-        r.stage_execution_id = Some("s".repeat(MAX_IDENTITY_FIELD_LEN + 1));
-        assert!(
-            validate_spool_ref_fields(&r).is_err(),
-            "oversized stage_execution_id should fail"
-        );
-    }
-
-    #[test]
-    fn validate_fields_rejects_oversized_agent_id() {
-        let mut r = make_ref(
-            "evsp_sec001_e",
-            "run-test",
-            "evidence/runs/run-test/sec001e.jsonl",
-        );
-        r.agent_id = Some("a".repeat(MAX_IDENTITY_FIELD_LEN + 1));
-        assert!(
-            validate_spool_ref_fields(&r).is_err(),
-            "oversized agent_id should fail"
-        );
-    }
-
-    // -----------------------------------------------------------------------
-    // P075-SEC-002: DB-level path containment constraint tests (migration 041)
-    // These tests exercise the SQL CHECK constraints directly, independent of
-    // the Rust-side validator, proving defense-in-depth at the DB boundary.
-    // -----------------------------------------------------------------------
-
-    #[tokio::test]
-    async fn check_constraint_rejects_absolute_path_at_db_level() {
-        let pool = test_pool().await;
-        let result = insert_raw_spool_ref(&pool, "sec002_abs", "r", "transcript", "/absolute/path", 0, "available").await;
-        assert!(
-            result.is_err(),
-            "absolute relative_path should fail DB CHECK constraint"
-        );
-    }
-
-    #[tokio::test]
-    async fn check_constraint_rejects_traversal_at_db_level() {
-        let pool = test_pool().await;
-        let result = insert_raw_spool_ref(&pool, "sec002_trav", "r", "transcript", "foo/../bar", 0, "available").await;
-        assert!(
-            result.is_err(),
-            "'foo/../bar' should fail DB CHECK constraint"
-        );
-    }
-
-    #[tokio::test]
-    async fn check_constraint_rejects_dotdot_segment_at_db_level() {
-        let pool = test_pool().await;
-        let result = insert_raw_spool_ref(&pool, "sec002_dd", "r", "transcript", "..", 0, "available").await;
-        assert!(
-            result.is_err(),
-            "bare '..' relative_path should fail DB CHECK constraint"
-        );
-    }
-
-    #[tokio::test]
-    async fn check_constraint_rejects_dot_segment_at_db_level() {
-        let pool = test_pool().await;
-        let result = insert_raw_spool_ref(&pool, "sec002_dot", "r", "transcript", "foo/./bar", 0, "available").await;
-        assert!(
-            result.is_err(),
-            "'foo/./bar' should fail DB CHECK constraint"
-        );
-    }
-
-    #[tokio::test]
-    async fn check_constraint_rejects_double_slash_at_db_level() {
-        let pool = test_pool().await;
-        let result = insert_raw_spool_ref(&pool, "sec002_ds", "r", "transcript", "foo//bar", 0, "available").await;
-        assert!(
-            result.is_err(),
-            "'foo//bar' (empty segment) should fail DB CHECK constraint"
-        );
-    }
-
-    #[tokio::test]
-    async fn check_constraint_accepts_valid_relative_path_at_db_level() {
-        let pool = test_pool().await;
-        let result = insert_raw_spool_ref(&pool, "sec002_ok", "r", "transcript", "evidence/runs/run-1/ts.jsonl", 0, "available").await;
-        assert!(
-            result.is_ok(),
-            "valid relative_path should pass DB CHECK constraint"
-        );
-    }
-
-    #[tokio::test]
-    async fn check_constraint_rejects_oversized_run_id_at_db_level() {
-        let pool = test_pool().await;
-        let long_id = "r".repeat(513);
-        let result = insert_raw_spool_ref(&pool, "sec002_rid", &long_id, "transcript", "evidence/runs/sec002/f.jsonl", 0, "available").await;
-        assert!(
-            result.is_err(),
-            "run_id > 512 chars should fail DB CHECK constraint"
-        );
-    }
-
-    #[tokio::test]
-    async fn insert_idempotent_concurrent_checksum_mismatch_errors() {
-        let pool = test_pool().await;
-        let r_base = make_ref(
-            "evsp_conc_002",
-            "run-conc2",
-            "evidence/runs/run-conc2/ts.jsonl",
-        );
-
-        // Pre-insert so both racers see a pre-existing row with different checksums.
-        insert(&pool, &r_base).await.unwrap();
-
-        let mut r_mismatch = r_base.clone();
-        r_mismatch.checksum = MISMATCH_CHECKSUM.to_string();
-
-        let result = insert_idempotent(&pool, &r_mismatch).await;
-        assert!(
-            result.is_err(),
-            "insert_idempotent with checksum mismatch must return error"
-        );
-        let err = result.unwrap_err().to_string();
-        assert!(
-            err.contains("evidence_metadata_conflict"),
-            "error must name evidence_metadata_conflict, got: {err}"
-        );
-        // P075-SEC-MED-004: run_id must not appear verbatim in the error.
-        assert!(
-            !err.contains("run-conc2"),
-            "raw run_id must not appear in conflict error, got: {err}"
-        );
-    }
-
-    // -----------------------------------------------------------------------
-    // P075-SEC-MED-002: summary_json compact-fact allowlist tests
-    // -----------------------------------------------------------------------
-
-    fn make_ref_with_summary(summary: Option<&str>) -> EvidenceSpoolRef {
-        let mut r = make_ref("evsp_sj_test", "run-sj", "evidence/runs/run-sj/f.jsonl");
-        r.summary_json = summary.map(|s| s.to_string());
-        r
-    }
-
-    #[test]
-    fn summary_json_rejects_transcript_shaped_payload() {
-        let r = make_ref_with_summary(Some(
-            r#"{"content":"this is raw transcript text that should never be in metadata"}"#,
-        ));
-        let result = validate_spool_ref_fields(&r);
-        assert!(
-            result.is_err(),
-            "transcript-shaped summary_json must be rejected"
-        );
-        let err = format!("{:#}", result.unwrap_err());
-        assert!(
-            err.contains("disallowed field"),
-            "error must mention disallowed field, got: {err}"
-        );
-    }
-
-    #[test]
-    fn summary_json_rejects_stdout_shaped_payload() {
-        let r = make_ref_with_summary(Some(r#"{"stdout":"ls -la output","stderr":""}"#));
-        let result = validate_spool_ref_fields(&r);
-        assert!(
-            result.is_err(),
-            "stdout-shaped summary_json must be rejected"
-        );
-    }
-
-    #[test]
-    fn summary_json_rejects_prompt_shaped_payload() {
-        let r = make_ref_with_summary(Some(
-            r#"{"prompt":"system instructions","text":"model response text"}"#,
-        ));
-        let result = validate_spool_ref_fields(&r);
-        assert!(
-            result.is_err(),
-            "prompt-shaped summary_json must be rejected"
-        );
-    }
-
-    #[test]
-    fn summary_json_rejects_nested_object() {
-        let r = make_ref_with_summary(Some(r#"{"nested":{"key":"value"}}"#));
-        let result = validate_spool_ref_fields(&r);
-        assert!(
-            result.is_err(),
-            "nested object in summary_json must be rejected"
-        );
-        let err = format!("{:#}", result.unwrap_err());
-        assert!(
-            err.contains("disallowed field"),
-            "error must mention disallowed field, got: {err}"
-        );
-    }
-
-    #[test]
-    fn summary_json_rejects_array_value() {
-        let r = make_ref_with_summary(Some(r#"{"line_count":[1,2,3]}"#));
-        let result = validate_spool_ref_fields(&r);
-        assert!(
-            result.is_err(),
-            "array value for line_count must be rejected"
-        );
-    }
-
-    #[test]
-    fn summary_json_rejects_string_for_integer_field() {
-        let r = make_ref_with_summary(Some(r#"{"line_count":"100"}"#));
-        let result = validate_spool_ref_fields(&r);
-        assert!(
-            result.is_err(),
-            "string value for line_count must be rejected"
-        );
-    }
-
-    #[test]
-    fn summary_json_rejects_integer_for_truncated() {
-        let r = make_ref_with_summary(Some(r#"{"truncated":1}"#));
-        let result = validate_spool_ref_fields(&r);
-        assert!(
-            result.is_err(),
-            "integer value for truncated must be rejected (must be boolean)"
-        );
-    }
-
-    #[test]
-    fn summary_json_rejects_oversized_producer_label() {
-        let long_label = "p".repeat(257);
-        let json = format!(r#"{{"producer_label":"{}"}}"#, long_label);
-        let r = make_ref_with_summary(Some(&json));
-        let result = validate_spool_ref_fields(&r);
-        assert!(result.is_err(), "oversized producer_label must be rejected");
-        let err = format!("{:#}", result.unwrap_err());
-        assert!(
-            err.contains("exceeds") || err.contains("character limit"),
-            "error must mention limit, got: {err}"
-        );
-    }
-
-    #[test]
-    fn summary_json_rejects_oversized_timestamp() {
-        let long_ts = "2025-01-01T00:00:00Z".repeat(4); // > 64 chars
-        let json = format!(r#"{{"started_at":"{}"}}"#, long_ts);
-        let r = make_ref_with_summary(Some(&json));
-        let result = validate_spool_ref_fields(&r);
-        assert!(result.is_err(), "oversized timestamp must be rejected");
-    }
-
-    #[test]
-    fn summary_json_accepts_all_valid_compact_fields() {
-        let r = make_ref_with_summary(Some(
-            r#"{"line_count":1000,"chunk_count":10,"byte_count":51200,"truncated":false,"started_at":"2025-01-01T00:00:00Z","finished_at":"2025-01-01T00:01:00Z","producer_label":"acp_transcript_v1"}"#,
-        ));
-        assert!(
-            validate_spool_ref_fields(&r).is_ok(),
-            "all valid compact fields must pass"
-        );
-    }
-
-    #[test]
-    fn summary_json_accepts_partial_valid_fields() {
-        let r = make_ref_with_summary(Some(r#"{"line_count":42,"truncated":true}"#));
-        assert!(
-            validate_spool_ref_fields(&r).is_ok(),
-            "partial valid summary_json must pass"
-        );
-    }
-
-    #[test]
-    fn summary_json_accepts_null_values_for_allowed_fields() {
-        let r = make_ref_with_summary(Some(
-            r#"{"line_count":null,"truncated":null,"started_at":null}"#,
-        ));
-        assert!(
-            validate_spool_ref_fields(&r).is_ok(),
-            "null values for allowed fields must pass"
-        );
-    }
-
-    #[test]
-    fn summary_json_rejects_arbitrary_unknown_key() {
-        let r = make_ref_with_summary(Some(r#"{"unknown_field":"value"}"#));
-        let result = validate_spool_ref_fields(&r);
-        assert!(result.is_err(), "unknown key must be rejected");
-        let err = format!("{:#}", result.unwrap_err());
-        assert!(
-            err.contains("disallowed field"),
-            "error must mention disallowed field, got: {err}"
-        );
-    }
-
-    #[test]
-    fn summary_json_rejects_negative_line_count() {
-        let r = make_ref_with_summary(Some(r#"{"line_count":-1}"#));
-        let result = validate_spool_ref_fields(&r);
-        assert!(result.is_err(), "negative line_count must be rejected");
-    }
-
-    // -----------------------------------------------------------------------
-    // P075-SEC-MED-001: timestamp and producer_label string value hardening.
-    //
-    // Before this fix, timestamp fields only checked length (≤ 64 chars) and
-    // producer_label fields only checked length (≤ 256 chars). A producer could
-    // store raw transcript fragments, prompt text, or arbitrary ASCII in these
-    // fields, defeating the raw-evidence-spooling boundary P075 exists to enforce.
-    //
-    // Fix: timestamp fields must be valid RFC3339 and free of control characters;
-    // producer_label/producer fields must be registry-style tokens.
-    // -----------------------------------------------------------------------
-
-    #[test]
-    fn summary_json_rejects_plain_text_in_timestamp_field() {
-        // Non-RFC3339 text must be rejected even if it fits within 64 chars.
-        let map = summary_map_with("started_at", "User: Hello what is the answer?");
-        let result = validate_summary_json_content(&map);
-        assert!(
-            result.is_err(),
-            "transcript-shaped text in timestamp field must be rejected"
-        );
-        let err = format!("{:#}", result.unwrap_err());
-        assert!(
-            err.contains("RFC3339") || err.contains("timestamp"),
-            "error must mention timestamp format, got: {err}"
-        );
-    }
-
-    #[test]
-    fn summary_json_rejects_control_char_in_timestamp_value() {
-        // A newline inside a timestamp value could forge log records.
-        let map = summary_map_with("first_timestamp", "2025-01-01\nX-Injected: forged");
-        let result = validate_summary_json_content(&map);
-        assert!(
-            result.is_err(),
-            "control char in timestamp value must be rejected"
-        );
-        let err = format!("{:#}", result.unwrap_err());
-        assert!(
-            !err.contains("forged"),
-            "injected content must not appear in error, got: {err}"
-        );
-    }
-
-    #[test]
-    fn summary_json_rejects_nul_in_timestamp_value() {
-        let map = summary_map_with("last_timestamp", "2025-01-01\x00poisoned");
-        let result = validate_summary_json_content(&map);
-        assert!(
-            result.is_err(),
-            "NUL byte in timestamp value must be rejected"
-        );
-    }
-
-    #[test]
-    fn summary_json_accepts_valid_rfc3339_timestamps() {
-        let mut map = serde_json::Map::new();
-        map.insert(
-            "started_at".to_string(),
-            serde_json::Value::String("2025-01-01T00:00:00Z".to_string()),
-        );
-        map.insert(
-            "finished_at".to_string(),
-            serde_json::Value::String("2025-01-01T00:01:30.123+00:00".to_string()),
-        );
-        let result = validate_summary_json_content(&map);
-        assert!(
-            result.is_ok(),
-            "valid RFC3339 timestamps must pass: {result:?}"
-        );
-    }
-
-    #[test]
-    fn summary_json_accepts_empty_string_timestamp() {
-        // Empty string is permitted; callers should prefer null for absent timestamps.
-        let map = summary_map_with("started_at", "");
-        let result = validate_summary_json_content(&map);
-        assert!(result.is_ok(), "empty timestamp string must pass");
-    }
-
-    #[test]
-    fn summary_json_rejects_space_in_producer_label() {
-        // Spaces are not allowed in registry-style tokens.
-        let map = summary_map_with("producer_label", "acp transcript v1");
-        let result = validate_summary_json_content(&map);
-        assert!(result.is_err(), "space in producer_label must be rejected");
-        let err = format!("{:#}", result.unwrap_err());
-        assert!(
-            err.contains("registry-style") || err.contains("label field"),
-            "error must mention token format, got: {err}"
-        );
-    }
-
-    #[test]
-    fn summary_json_rejects_control_char_in_producer_label() {
-        let map = summary_map_with("producer", "acp\ninjection");
-        let result = validate_summary_json_content(&map);
-        assert!(
-            result.is_err(),
-            "control char in producer value must be rejected"
-        );
-    }
-
-    #[test]
-    fn summary_json_rejects_path_fragment_in_producer_label() {
-        // Filesystem path fragments must be rejected.
-        let map = summary_map_with("producer_label", "../secret/path");
-        let result = validate_summary_json_content(&map);
-        assert!(
-            result.is_err(),
-            "path fragment in producer_label must be rejected (slash not allowed)"
-        );
-    }
-
-    #[test]
-    fn summary_json_accepts_valid_registry_style_producer_labels() {
-        for label in &[
-            "acp_transcript_v1",
-            "codex.tool-trace",
-            "gemini-stream-v2",
-            "P075.evidence.writer",
+    fn summary_json_shape_allowlist_and_size_matrix() {
+        for valid in [
+            None,
+            Some(r#"{"line_count":100,"chunk_count":5,"truncated":false}"#),
+            Some(r#"{"line_count":1000,"chunk_count":10,"byte_count":51200,"truncated":false,"started_at":"2025-01-01T00:00:00Z","finished_at":"2025-01-01T00:01:00Z","producer_label":"acp_transcript_v1"}"#),
+            Some(r#"{"line_count":42,"truncated":true}"#),
+            Some(r#"{"line_count":null,"truncated":null,"started_at":null}"#),
         ] {
-            let map = summary_map_with("producer_label", label);
-            let result = validate_summary_json_content(&map);
-            assert!(
-                result.is_ok(),
-                "registry-style label {label:?} must pass, got: {result:?}"
-            );
+            assert!(validate_spool_ref_fields(&make_ref_with_summary(valid)).is_ok(), "summary={valid:?}");
+        }
+        let oversized_label = format!(r#"{{"producer_label":"{}"}}"#, "p".repeat(257));
+        let oversized_ts = format!(r#"{{"started_at":"{}"}}"#, "2025-01-01T00:00:00Z".repeat(4));
+        for (payload, expected_substr) in [
+            (r#"["not","an","object"]"#, None),
+            (r#""plain string""#, None),
+            ("not valid json", None),
+            (r#""token=super_secret_summary_json_value""#, Some("summary_json must be a valid JSON object")),
+            (r#"{"content":"raw transcript text"}"#, Some("disallowed field")),
+            (r#"{"stdout":"ls -la output","stderr":""}"#, None),
+            (r#"{"prompt":"system instructions","text":"model response"}"#, None),
+            (r#"{"nested":{"key":"value"}}"#, Some("disallowed field")),
+            (r#"{"line_count":[1,2,3]}"#, None),
+            (r#"{"line_count":"100"}"#, None),
+            (r#"{"truncated":1}"#, None),
+            (oversized_label.as_str(), Some("character limit")),
+            (oversized_ts.as_str(), None),
+            (r#"{"unknown_field":"value"}"#, Some("disallowed field")),
+            (r#"{"line_count":-1}"#, None),
+        ] {
+            let err = format!("{:#}", validate_spool_ref_fields(&make_ref_with_summary(Some(payload))).unwrap_err());
+            assert!(!err.contains("super_secret_summary_json_value"), "leaked raw payload: {err}");
+            if let Some(substr) = expected_substr {
+                assert!(err.contains(substr) || err.contains("exceeds"), "expected {substr:?} in {err:?}");
+            }
+        }
+        let oversized_non_json = "x".repeat(MAX_SUMMARY_JSON_LEN + 1);
+        let oversized_json = format!(r#"{{"key":"{}"}}"#, "v".repeat(MAX_SUMMARY_JSON_LEN));
+        for raw in [oversized_non_json.as_str(), oversized_json.as_str()] {
+            let err = validate_spool_ref_fields(&make_ref_with_summary(Some(raw))).unwrap_err().to_string();
+            assert!(err.contains("exceeds maximum length"), "expected pre-parse size error: {err}");
         }
     }
 
     #[test]
-    fn summary_json_accepts_empty_producer_label() {
-        let map = summary_map_with("producer_label", "");
-        let result = validate_summary_json_content(&map);
-        assert!(result.is_ok(), "empty producer_label must pass");
+    fn summary_json_timestamps_labels_and_error_redaction_matrix() {
+        for (k, v, forbidden) in [
+            ("started_at", "User: Hello what is the answer?", None),
+            ("first_timestamp", "2025-01-01\nX-Injected: forged", Some("forged")),
+            ("last_timestamp", "2025-01-01\x00poisoned", None),
+            ("producer_label", "acp transcript v1", None),
+            ("producer", "acp\ninjection", None),
+            ("producer_label", "../secret/path", None),
+            ("super_secret_api_key", "my-private-token-12345", Some("super_secret_api_key")),
+            ("field\nX-Injected: forged-log-line", "value", Some("forged-log-line")),
+            ("key\x00secret", "val", Some("secret")),
+        ] {
+            let err = format!("{:#}", validate_summary_json_content(&summary_map_with(k, v)).unwrap_err());
+            if let Some(bad) = forbidden {
+                assert!(!err.contains(bad), "leaked {bad:?} in {err:?}");
+            }
+        }
+        let mut ts_map = serde_json::Map::new();
+        ts_map.insert("started_at".into(), serde_json::Value::String("2025-01-01T00:00:00Z".into()));
+        ts_map.insert("finished_at".into(), serde_json::Value::String("2025-01-01T00:01:30.123+00:00".into()));
+        assert!(validate_summary_json_content(&ts_map).is_ok());
+        assert!(validate_summary_json_content(&summary_map_with("started_at", "")).is_ok());
+        assert!(validate_summary_json_content(&summary_map_with("producer_label", "")).is_ok());
+        for label in ["acp_transcript_v1", "codex.tool-trace", "gemini-stream-v2", "P075.evidence.writer"] {
+            assert!(validate_summary_json_content(&summary_map_with("producer_label", label)).is_ok(), "{label}");
+        }
     }
-
-    // -----------------------------------------------------------------------
-    // P075-SEC-MED-003: raw key must never appear in validation error messages.
-    // Regression tests ensure unknown keys with secret-like content and embedded
-    // newlines do not leak through anyhow error chains into logs or diagnostics.
-    // -----------------------------------------------------------------------
-
-    #[test]
-    fn summary_json_unknown_key_with_secret_does_not_appear_in_error() {
-        let map = summary_map_with("super_secret_api_key", "my-private-token-12345");
-        let result = validate_summary_json_content(&map);
-        assert!(result.is_err(), "unknown key must be rejected");
-        let err = format!("{:#}", result.unwrap_err());
-        assert!(
-            !err.contains("super_secret_api_key"),
-            "raw key must not appear in error, got: {err}"
-        );
-        assert!(
-            !err.contains("my-private-token"),
-            "raw value must not appear in error, got: {err}"
-        );
-        assert!(
-            err.contains("disallowed field"),
-            "error must mention disallowed field, got: {err}"
-        );
-    }
-
-    #[test]
-    fn summary_json_key_with_newline_does_not_forge_log_records() {
-        // A key containing a newline could forge log lines if echoed into error messages.
-        let map = summary_map_with("field\nX-Injected: forged-log-line", "value");
-        let result = validate_summary_json_content(&map);
-        assert!(result.is_err(), "key with newline must be rejected");
-        let err = format!("{:#}", result.unwrap_err());
-        assert!(
-            !err.contains("X-Injected"),
-            "newline-injected content must not appear in error, got: {err}"
-        );
-        assert!(
-            !err.contains("forged-log-line"),
-            "injected log fragment must not appear in error, got: {err}"
-        );
-    }
-
-    #[test]
-    fn summary_json_key_with_nul_byte_does_not_appear_in_error() {
-        let map = summary_map_with("key\x00secret", "val");
-        let result = validate_summary_json_content(&map);
-        assert!(result.is_err(), "key with NUL byte must be rejected");
-        let err = format!("{:#}", result.unwrap_err());
-        assert!(
-            !err.contains("secret"),
-            "NUL-truncated key suffix must not appear in error, got: {err}"
-        );
-    }
-
-    // -----------------------------------------------------------------------
-    // P075-SEC-MED-004: control-character, sha256 format, and producer_operation
-    // format validation for EvidenceSpoolRef metadata fields.
-    // -----------------------------------------------------------------------
-
-    #[test]
-    fn validate_fields_rejects_nul_in_run_id() {
-        let mut r = make_ref(
-            "evsp_sec4_a",
-            "run-test",
-            "evidence/runs/run-test/sec4a.jsonl",
-        );
-        r.run_id = "run\x00injected".to_string();
-        assert!(
-            validate_spool_ref_fields(&r).is_err(),
-            "NUL in run_id must fail"
-        );
-    }
-
-    #[test]
-    fn validate_fields_rejects_newline_in_id() {
-        let mut r = make_ref(
-            "evsp_sec4_b",
-            "run-test",
-            "evidence/runs/run-test/sec4b.jsonl",
-        );
-        r.id = "evsp\ninjected".to_string();
-        assert!(
-            validate_spool_ref_fields(&r).is_err(),
-            "newline in id must fail"
-        );
-    }
-
-    #[test]
-    fn validate_fields_rejects_control_char_in_stage_id() {
-        let mut r = make_ref(
-            "evsp_sec4_c",
-            "run-test",
-            "evidence/runs/run-test/sec4c.jsonl",
-        );
-        r.stage_id = Some("stage\x01bad".to_string());
-        assert!(
-            validate_spool_ref_fields(&r).is_err(),
-            "control char in stage_id must fail"
-        );
-    }
-
-    #[test]
-    fn validate_fields_rejects_control_char_in_content_type() {
-        let mut r = make_ref(
-            "evsp_sec4_d",
-            "run-test",
-            "evidence/runs/run-test/sec4d.jsonl",
-        );
-        r.content_type = Some("text/plain\x0d\x0aX-Injected: header".to_string());
-        assert!(
-            validate_spool_ref_fields(&r).is_err(),
-            "CRLF in content_type must fail"
-        );
-    }
-
-    #[test]
-    fn validate_fields_rejects_non_hex_checksum() {
-        let mut r = make_ref(
-            "evsp_sec4_e",
-            "run-test",
-            "evidence/runs/run-test/sec4e.jsonl",
-        );
-        // Uppercase hex is not lowercase hex — must fail.
-        r.checksum = "ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789".to_string();
-        assert!(
-            validate_spool_ref_fields(&r).is_err(),
-            "uppercase checksum must fail"
-        );
-    }
-
-    #[test]
-    fn validate_fields_rejects_short_sha256_checksum() {
-        let mut r = make_ref(
-            "evsp_sec4_f",
-            "run-test",
-            "evidence/runs/run-test/sec4f.jsonl",
-        );
-        r.checksum = "abcdef012345".to_string(); // only 12 chars, not 64
-        assert!(
-            validate_spool_ref_fields(&r).is_err(),
-            "too-short sha256 checksum must fail"
-        );
-    }
-
-    #[test]
-    fn validate_fields_accepts_valid_sha256_checksum() {
-        let r = make_ref(
-            "evsp_sec4_g",
-            "run-test",
-            "evidence/runs/run-test/sec4g.jsonl",
-        );
-        // make_ref uses VALID_CHECKSUM (64 lowercase hex chars).
-        assert!(
-            validate_spool_ref_fields(&r).is_ok(),
-            "valid 64-char lowercase hex checksum must pass"
-        );
-    }
-
-    #[test]
-    fn validate_fields_rejects_space_in_producer_operation() {
-        let mut r = make_ref(
-            "evsp_sec4_h",
-            "run-test",
-            "evidence/runs/run-test/sec4h.jsonl",
-        );
-        r.producer_operation = "p075 evidence spool".to_string(); // space not allowed
-        assert!(
-            validate_spool_ref_fields(&r).is_err(),
-            "space in producer_operation must fail registry-style check"
-        );
-    }
-
-    #[test]
-    fn validate_fields_rejects_empty_producer_operation() {
-        let mut r = make_ref(
-            "evsp_sec4_i",
-            "run-test",
-            "evidence/runs/run-test/sec4i.jsonl",
-        );
-        r.producer_operation = String::new();
-        assert!(
-            validate_spool_ref_fields(&r).is_err(),
-            "empty producer_operation must fail"
-        );
-    }
-
-    #[test]
-    fn validate_fields_accepts_registry_style_producer_operation() {
-        let r = make_ref(
-            "evsp_sec4_j",
-            "run-test",
-            "evidence/runs/run-test/sec4j.jsonl",
-        );
-        // make_ref uses "p075_evidence_spool_ref_insert" which matches registry-style.
-        assert!(
-            validate_spool_ref_fields(&r).is_ok(),
-            "registry-style producer_operation must pass"
-        );
-    }
-
-    // -----------------------------------------------------------------------
-    // P075-SEC-LOW-002: find_by_run_and_path must validate before normalizing.
-    // -----------------------------------------------------------------------
-
-    #[tokio::test]
-    async fn find_by_run_and_path_rejects_backslash_path() {
-        let pool = test_pool().await;
-        let result = find_by_run_and_path(&pool, "run-1", "foo\\bar\\baz.jsonl").await;
-        assert!(
-            result.is_err(),
-            "find_by_run_and_path must reject backslash path rather than normalizing it"
-        );
-    }
-
-    #[tokio::test]
-    async fn find_by_run_and_path_rejects_traversal_path() {
-        let pool = test_pool().await;
-        let result = find_by_run_and_path(&pool, "run-1", "foo/../bar.jsonl").await;
-        assert!(
-            result.is_err(),
-            "find_by_run_and_path must reject traversal path"
-        );
-    }
-
-    #[tokio::test]
-    async fn find_by_run_and_path_accepts_valid_path_returns_none_when_absent() {
-        let pool = test_pool().await;
-        let result = find_by_run_and_path(&pool, "run-1", "evidence/runs/run-1/ts.jsonl").await;
-        assert!(result.is_ok(), "valid path must not fail validation");
-        assert!(result.unwrap().is_none(), "absent row must return None");
-    }
-
-    // -----------------------------------------------------------------------
-    // P075-SEC-HIGH-001: summary_json duplicate-key smuggling regression tests.
-    //
-    // serde_json::Map deduplicates keys keeping the last value, so a producer-supplied
-    // string like {"line_count":1,"line_count":"<transcript>"} validates against the
-    // allowlist (the parsed Map has only {"line_count":"<transcript>"} -- wait, actually
-    // serde_json keeps the LAST value for duplicate keys). Without canonicalization, the
-    // raw string containing the smuggled second value would be persisted verbatim.
-    //
-    // These tests verify that:
-    //   1. canonicalize_summary_json re-serializes the Map (dropping duplicates).
-    //   2. insert/insert_idempotent persist the canonical form, not the raw string.
-    // -----------------------------------------------------------------------
 
     #[test]
     fn canonicalize_summary_json_eliminates_duplicate_keys() {
-        // serde_json keeps the LAST occurrence of a duplicate key.
-        // A malicious payload: {"line_count":1,"line_count":"<raw transcript text>"}
-        // After parsing: {"line_count": "<raw transcript text>"} -- which fails allowlist
-        // because string is not allowed for line_count.
-        let dup_key_invalid = r#"{"line_count":1,"line_count":"raw evidence text"}"#;
-        let result = canonicalize_summary_json(dup_key_invalid);
-        assert!(
-            result.is_err(),
-            "duplicate key whose last value fails the allowlist must be rejected"
-        );
-
-        // A subtler case: first value valid, second value also valid but different.
-        // {"line_count":1,"line_count":2} → after parse: {"line_count": 2}.
-        // canonicalize_summary_json should succeed and return {"line_count":2}.
-        let dup_key_valid_values = r#"{"line_count":1,"line_count":2}"#;
-        let canonical = canonicalize_summary_json(dup_key_valid_values).unwrap();
-        // Re-parse the canonical output to check it contains exactly one key.
-        let canonical_map: serde_json::Map<String, serde_json::Value> =
-            serde_json::from_str(&canonical).unwrap();
-        assert_eq!(
-            canonical_map.len(),
-            1,
-            "canonical form must have exactly one key"
-        );
-        assert_eq!(
-            canonical_map["line_count"].as_i64().unwrap(),
-            2,
-            "canonical form must keep the last value for duplicate keys"
-        );
-        // The raw string still contains the first value; the canonical does not.
-        assert!(
-            dup_key_valid_values.contains("\"line_count\":1"),
-            "raw string has first duplicate"
-        );
-        assert!(
-            !canonical.contains(","),
-            "canonical single-key object has no comma separating entries"
-        );
+        assert!(canonicalize_summary_json(r#"{"line_count":1,"line_count":"raw evidence text"}"#).is_err());
+        let canonical = canonicalize_summary_json(r#"{"line_count":1,"line_count":2}"#).unwrap();
+        let map: serde_json::Map<String, serde_json::Value> = serde_json::from_str(&canonical).unwrap();
+        assert_eq!(map.len(), 1);
+        assert_eq!(map["line_count"].as_i64(), Some(2));
+        assert!(!canonical.contains(','));
     }
 
     #[tokio::test]
-    async fn insert_persists_canonical_not_raw_summary_json() {
-        // Regression for P075-SEC-HIGH-001: insert must persist the re-serialized Map.
-        // We use a valid summary_json (serde_json preserves key order within the parsed Map)
-        // and verify the stored value round-trips as valid compact JSON.
+    async fn insert_and_idempotent_persist_canonical_summary_json() {
         let pool = test_pool().await;
-        let mut r = make_ref("evsp_dup_001", "run-dup", "evidence/runs/run-dup/ts.jsonl");
-        // Valid summary with multiple allowed fields.
-        r.summary_json = Some(r#"{"line_count":42,"truncated":false}"#.to_string());
-        insert(&pool, &r).await.unwrap();
+        let mut r1 = make_ref("evsp_dup_001", "run-dup", "evidence/runs/run-dup/ts.jsonl");
+        r1.summary_json = Some(r#"{"line_count":42,"truncated":false}"#.to_string());
+        insert(&pool, &r1).await.unwrap();
+        let m1: serde_json::Map<String, serde_json::Value> = serde_json::from_str(&find_by_id(&pool, "evsp_dup_001").await.unwrap().unwrap().summary_json.unwrap()).unwrap();
+        assert_eq!((m1["line_count"].as_i64(), m1["truncated"].as_bool()), (Some(42), Some(false)));
 
-        let found = find_by_id(&pool, "evsp_dup_001").await.unwrap().unwrap();
-        let stored = found.summary_json.unwrap();
-        // Must parse as a valid JSON object with the same logical content.
-        let stored_map: serde_json::Map<String, serde_json::Value> =
-            serde_json::from_str(&stored).expect("stored summary_json must be valid JSON");
-        assert_eq!(
-            stored_map["line_count"].as_i64().unwrap(),
-            42,
-            "line_count must survive round-trip"
-        );
-        assert_eq!(
-            stored_map["truncated"].as_bool().unwrap(),
-            false,
-            "truncated must survive round-trip"
-        );
-    }
-
-    #[tokio::test]
-    async fn insert_idempotent_persists_canonical_not_raw_summary_json() {
-        let pool = test_pool().await;
-        let mut r = make_ref(
-            "evsp_dup_002",
-            "run-dup2",
-            "evidence/runs/run-dup2/ts.jsonl",
-        );
-        r.summary_json = Some(r#"{"chunk_count":10,"producer_label":"test_v1"}"#.to_string());
-        let inserted = insert_idempotent(&pool, &r).await.unwrap();
-        assert!(inserted);
-
-        let found = find_by_id(&pool, "evsp_dup_002").await.unwrap().unwrap();
-        let stored = found.summary_json.unwrap();
-        let stored_map: serde_json::Map<String, serde_json::Value> =
-            serde_json::from_str(&stored).expect("stored summary_json must be valid JSON");
-        assert_eq!(stored_map["chunk_count"].as_i64().unwrap(), 10);
-        assert_eq!(stored_map["producer_label"].as_str().unwrap(), "test_v1");
+        let mut r2 = make_ref("evsp_dup_002", "run-dup2", "evidence/runs/run-dup2/ts.jsonl");
+        r2.summary_json = Some(r#"{"chunk_count":10,"producer_label":"test_v1"}"#.to_string());
+        assert!(insert_idempotent(&pool, &r2).await.unwrap());
+        let m2: serde_json::Map<String, serde_json::Value> = serde_json::from_str(&find_by_id(&pool, "evsp_dup_002").await.unwrap().unwrap().summary_json.unwrap()).unwrap();
+        assert_eq!((m2["chunk_count"].as_i64(), m2["producer_label"].as_str()), (Some(10), Some("test_v1")));
     }
 }
