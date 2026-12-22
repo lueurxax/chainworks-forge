@@ -29,7 +29,7 @@ It does not define:
 - lower-layer ACP transport details in [acp-runtime-transport.md](acp-runtime-transport.md),
 - higher-layer orchestrator topology in [workflow-execution-engine.md](workflow-execution-engine.md),
 - operator-facing recovery presentation in [operator-experience.md](operator-experience.md),
-- or macOS operator UI rendering for these diagnostics. The UI owner is [Proposal 069](../proposals/069-bounded-discovery-diagnostics-operator-ui.md), which builds on the canonical thin UI read contract in [query-projections-and-client-consumption-contract.md](query-projections-and-client-consumption-contract.md).
+- or macOS operator UI rendering for these diagnostics. The UI owner is [Proposal 069](https://github.com/lueurxax/chainworks-forge/blob/3dc91e088504cee81510d40f468ecef246bf0913/docs/proposals/069-bounded-discovery-diagnostics-operator-ui.md), which builds on the canonical thin UI read contract in [query-projections-and-client-consumption-contract.md](query-projections-and-client-consumption-contract.md).
 
 ## Operator UI Deferral
 

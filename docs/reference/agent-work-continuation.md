@@ -130,4 +130,4 @@ Raw v2 receipt access follows the principal access matrix. Operator (run-scoped,
 
 The `agents.attach_receipt.get` tool is dispatched through the `agents.*` prefix route in `control-plane/crates/mcp-server/src/server.rs` (alongside the other continuation tools) rather than through `CapabilityToolId`-keyed dispatch, and is therefore advertised in `tool_specs()` but absent from the typed capability table.
 
-Expansion/soak validation (14-day no-hold window, SLO-budget validation, 100 continuations across 30 runs) is intentionally tracked by [Proposal 093](../proposals/093-agent-work-continuation-expansion-soak.md). P093 owns post-implementation soak evidence and does not redefine the implemented continuation contract.
+Expansion/soak validation (14-day no-hold window, SLO-budget validation, 100 continuations across 30 runs) is intentionally tracked by [Proposal 093](https://github.com/lueurxax/chainworks-forge/blob/3dc91e088504cee81510d40f468ecef246bf0913/docs/proposals/093-agent-work-continuation-expansion-soak.md). P093 owns post-implementation soak evidence and does not redefine the implemented continuation contract.

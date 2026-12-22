@@ -639,7 +639,7 @@ Command:
 
 Important:
 
-- this gate is the repo-owned proof lane for [037-acp-execution-supervision-and-idle-watchdog.md](../proposals/037-acp-execution-supervision-and-idle-watchdog.md)
+- this gate is the repo-owned proof lane for [037-acp-execution-supervision-and-idle-watchdog.md](https://github.com/lueurxax/chainworks-forge/blob/3dc91e088504cee81510d40f468ecef246bf0913/docs/proposals/037-acp-execution-supervision-and-idle-watchdog.md)
 - it intentionally targets the explicit P037 proof cases instead of unrelated legacy retry/resume debt in broader suites
 - use it instead of ad hoc targeted test mixes when reproving watchdog behavior
 

@@ -118,23 +118,23 @@ After the current typed-seam and code-writer slice stabilizes:
 - **Bounded low-authority Agent Skills migration.**
   - Take one small slice from the [program note](https://github.com/lueurxax/chainworks-forge/blob/3dc91e088504cee81510d40f468ecef246bf0913/docs/roadmap/2026-08-30-agent-mission-context-and-skills-hardening-program.md) behind a fresh reviewed proposal.
   - Keep deterministic evals in PR gates and repeated live-provider evals in Steward/nightly operation; high-authority bundles require separate proposals.
-- **P093** [agent work continuation expansion and soak](proposals/093-agent-work-continuation-expansion-soak.md).
+- **P093** [agent work continuation expansion and soak](https://github.com/lueurxax/chainworks-forge/blob/3dc91e088504cee81510d40f468ecef246bf0913/docs/proposals/093-agent-work-continuation-expansion-soak.md).
   - This number belongs to continuation scale/soak work, not timeline UX.
 - **P038** MCP-only run compaction, only if natural-run artifact noise remains high.
   - Preserve storage/write-budget and side-effect evidence; GraphQL remains readback-only.
-- **P100** [P058 release evidence and macOS runtime proof](proposals/100-p058-release-evidence-and-macos-runtime-proof.md), only when release-host evidence is actually needed.
+- **P100** [P058 release evidence and macOS runtime proof](https://github.com/lueurxax/chainworks-forge/blob/3dc91e088504cee81510d40f468ecef246bf0913/docs/proposals/100-p058-release-evidence-and-macos-runtime-proof.md), only when release-host evidence is actually needed.
 
 ## Parked / Conditional
 
 Do not start these without explicit authorization and a new bounded review:
 
 - **P107-P109: Jev bounded advisory experiments** (imported drafts, not implementation-approved).
-  - [P107: review-finding triage and shadow evaluation](proposals/107-jev-review-finding-triage-and-shadow-evaluation.md): bounded HTTP client, receipt/egress controls, fake fixtures and offline evaluation first; live shadow and advisory promotion require separate evidence and authorization.
-  - [P108: supplementary context reranking](proposals/108-jev-supplementary-context-reranking.md): compare baseline/Jev/fusion without changing the protected required context.
-  - [P109: advisory proposal semantic lint](proposals/109-jev-advisory-proposal-semantic-lint.md): bounded warnings only; no blocking reviewer or additional refine loop.
+  - [P107: review-finding triage and shadow evaluation](https://github.com/lueurxax/chainworks-forge/blob/3dc91e088504cee81510d40f468ecef246bf0913/docs/proposals/107-jev-review-finding-triage-and-shadow-evaluation.md): bounded HTTP client, receipt/egress controls, fake fixtures and offline evaluation first; live shadow and advisory promotion require separate evidence and authorization.
+  - [P108: supplementary context reranking](https://github.com/lueurxax/chainworks-forge/blob/3dc91e088504cee81510d40f468ecef246bf0913/docs/proposals/108-jev-supplementary-context-reranking.md): compare baseline/Jev/fusion without changing the protected required context.
+  - [P109: advisory proposal semantic lint](https://github.com/lueurxax/chainworks-forge/blob/3dc91e088504cee81510d40f468ecef246bf0913/docs/proposals/109-jev-advisory-proposal-semantic-lint.md): bounded warnings only; no blocking reviewer or additional refine loop.
   - Sequence: P107 shared transport/receipt/egress foundation -> independent P108 and P109 experiments. Neither depends on promotion of P107's matching classifier; qualify production modes separately.
   - These experiments do not gate existing runs or displace recovery/output-settlement fixes. P073 freeze remains in force; import is not permission to start implementation or external inference.
-  - Software closeout and evidence-based promotion are separate decisions. Current integration owners, rollout contracts and executable gates still require readiness review. See the [author's package overview](proposals/jev/README.md) and [research sources](proposals/jev/RESEARCH_SOURCES.md).
+  - Software closeout and evidence-based promotion are separate decisions. Current integration owners, rollout contracts and executable gates still require readiness review. See the [author's package overview](https://github.com/lueurxax/chainworks-forge/blob/3dc91e088504cee81510d40f468ecef246bf0913/docs/proposals/jev/README.md) and [research sources](https://github.com/lueurxax/chainworks-forge/blob/3dc91e088504cee81510d40f468ecef246bf0913/docs/proposals/jev/RESEARCH_SOURCES.md).
 - **P105** deterministic GitHub pull-request publication; this is high-authority external side-effect work and waits for P070/P095 plus release-safety review.
 - destructive temporary-artifact cleanup;
 - mutable authority overlays;
