@@ -1757,25 +1757,147 @@ pub(crate) static P087_STORAGE_HEALTH_ENV_LOCK: std::sync::Mutex<()> = std::sync
 mod tests {
     use super::*;
 
+    const UPSERT_HOT_READ_CIRCUIT_SQL: &str = "WITH proposed AS MATERIALIZED (
+    SELECT ($1)::text AS governed_surface, ($2)::text AS circuit_status, (0)::bigint AS consecutive_successes, ($3)::bigint AS consecutive_failures, (NULL)::bigint AS last_opened_at_ms, (NULL)::bigint AS retry_after_ms, (0)::bigint AS would_open, ($4)::bigint AS updated_at_ms, ($5)::bigint AS total_requests, (0)::bigint AS total_would_open, (NULL)::bigint AS last_state_change_at_ms, ($6)::bigint AS first_observed_at_ms
+), changed AS (
+    UPDATE hot_read_circuit_states SET circuit_status=excluded.circuit_status, consecutive_successes=excluded.consecutive_successes, consecutive_failures=excluded.consecutive_failures, last_opened_at_ms=excluded.last_opened_at_ms, retry_after_ms=excluded.retry_after_ms, would_open=excluded.would_open, updated_at_ms=excluded.updated_at_ms, total_requests=excluded.total_requests, total_would_open=excluded.total_would_open, last_state_change_at_ms=excluded.last_state_change_at_ms, first_observed_at_ms=excluded.first_observed_at_ms
+    FROM proposed excluded WHERE (hot_read_circuit_states.governed_surface=excluded.governed_surface) RETURNING 1
+), added AS (
+    INSERT INTO hot_read_circuit_states (governed_surface,circuit_status,consecutive_successes,consecutive_failures,last_opened_at_ms,retry_after_ms,would_open,updated_at_ms,total_requests,total_would_open,last_state_change_at_ms,first_observed_at_ms)
+    SELECT excluded.governed_surface,excluded.circuit_status,excluded.consecutive_successes,excluded.consecutive_failures,excluded.last_opened_at_ms,excluded.retry_after_ms,excluded.would_open,excluded.updated_at_ms,excluded.total_requests,excluded.total_would_open,excluded.last_state_change_at_ms,excluded.first_observed_at_ms FROM proposed excluded
+    WHERE NOT EXISTS (SELECT 1 FROM hot_read_circuit_states WHERE (hot_read_circuit_states.governed_surface=excluded.governed_surface)) RETURNING 1
+)
+SELECT * FROM changed UNION ALL SELECT * FROM added";
+
+    async fn open_pool() -> PgPool {
+        crate::pg_fixture::open("").await.unwrap()
+    }
+
+    fn lock_p087_env() -> std::sync::MutexGuard<'static, ()> {
+        P087_STORAGE_HEALTH_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn critical_op(
+        operation_name: &'static str,
+        idempotency_key: impl Into<String>,
+    ) -> crate::write_class::WriteOperation {
+        crate::write_class::WriteOperation {
+            class: crate::write_class::WriteClass::A,
+            lane: crate::write_class::WriteLane::CriticalBarrier,
+            operation_name,
+            expected_rows: 1,
+            batchable: false,
+            barrier: true,
+            deadline: std::time::Duration::from_secs(2),
+            deadline_reason: None,
+            idempotency_key: idempotency_key.into(),
+            replay_policy: crate::write_class::ReplayPolicy::NaturalKey,
+            observed_at: None,
+        }
+    }
+
+    fn assert_writer_latency_metrics(health: &serde_json::Value) {
+        let w = &health["writer"];
+        assert_eq!(w["alive"], true);
+        for key in ["lastHeartbeatAt", "lastDrainAt"] {
+            assert!(w[key].as_str().is_some(), "missing writer.{key}");
+        }
+        for key in [
+            "writeLockWaitP50Ms",
+            "writeLockWaitP95Ms",
+            "transactionDurationP50Ms",
+            "transactionDurationP95Ms",
+        ] {
+            assert!(w[key].as_u64().is_some(), "missing writer.{key}");
+        }
+    }
+
+    async fn insert_maint_op(
+        pool: &PgPool,
+        id: &str,
+        kind: &str,
+        status: &str,
+        key: &str,
+        error: Option<&str>,
+        meta: Option<serde_json::Value>,
+        ts: i64,
+    ) {
+        let meta_json = meta.map(|m| serde_json::to_string(&m).unwrap());
+        sqlx::query(
+            "INSERT INTO maintenance_operations (id, operation_kind, status, idempotency_key, error, metadata_json, created_at_ms, updated_at_ms) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+        )
+        .bind(id)
+        .bind(kind)
+        .bind(status)
+        .bind(key)
+        .bind(error)
+        .bind(meta_json)
+        .bind(ts)
+        .bind(ts)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+
+    async fn insert_cursor(
+        pool: &PgPool,
+        projection: &str,
+        source: &str,
+        watermark: i64,
+        poisoned: bool,
+        last_error: Option<&str>,
+        updated: i64,
+        throttled: Option<i64>,
+        first_healthy: Option<i64>,
+    ) {
+        let sql: &'static str = if poisoned {
+            "INSERT INTO projection_cursors (projection_name, source_name, watermark_ms, is_poisoned, last_error, updated_at_ms, throttled_until_ms, first_healthy_at_ms) VALUES ($1, $2, $3, 1, $4, $5, $6, $7)"
+        } else {
+            "INSERT INTO projection_cursors (projection_name, source_name, watermark_ms, is_poisoned, last_error, updated_at_ms, throttled_until_ms, first_healthy_at_ms) VALUES ($1, $2, $3, 0, $4, $5, $6, $7)"
+        };
+        sqlx::query(sql)
+            .bind(projection)
+            .bind(source)
+            .bind(watermark)
+            .bind(last_error)
+            .bind(updated)
+            .bind(throttled)
+            .bind(first_healthy)
+            .execute(pool)
+            .await
+            .unwrap();
+    }
+
+    async fn upsert_circuit(
+        pool: &PgPool,
+        surface: &str,
+        status: &str,
+        failures: i64,
+        updated: i64,
+        total_requests: i64,
+        first_observed: i64,
+    ) {
+        sqlx::query(UPSERT_HOT_READ_CIRCUIT_SQL)
+            .bind(surface)
+            .bind(status)
+            .bind(failures)
+            .bind(updated)
+            .bind(total_requests)
+            .bind(first_observed)
+            .execute(pool)
+            .await
+            .unwrap();
+    }
+
     #[tokio::test]
     async fn storage_health_uses_live_dbwriter_heartbeat_when_supplied() {
-        let pool = crate::pg_fixture::open("").await.unwrap();
+        let pool = open_pool().await;
         let writer = crate::writer::DbWriter::new(pool.clone());
         let result = writer
             .submit(
-                crate::write_class::WriteOperation {
-                    class: crate::write_class::WriteClass::A,
-                    lane: crate::write_class::WriteLane::CriticalBarrier,
-                    operation_name: "storage_health_live_writer_test",
-                    expected_rows: 1,
-                    batchable: false,
-                    barrier: true,
-                    deadline: std::time::Duration::from_secs(2),
-                    deadline_reason: None,
-                    idempotency_key: "storage-health-live-writer-test".to_string(),
-                    replay_policy: crate::write_class::ReplayPolicy::NaturalKey,
-                    observed_at: None,
-                },
+                critical_op("storage_health_live_writer_test", "storage-health-live-writer-test"),
                 |pool| async move {
                     let mut tx = crate::pool::begin_immediate_with_retry(
                         &pool,
@@ -1806,31 +1928,16 @@ mod tests {
         let health = storage_health_with_writer(&pool, Some(&writer.heartbeat))
             .await
             .unwrap();
-        assert_eq!(health["writer"]["alive"], true);
-        assert!(health["writer"]["lastHeartbeatAt"].as_str().is_some());
-        assert!(health["writer"]["lastDrainAt"].as_str().is_some());
+        assert_writer_latency_metrics(&health);
         assert_eq!(health["writer"]["totalQueued"], 0);
-        assert!(health["writer"]["writeLockWaitP50Ms"].as_u64().is_some());
-        assert!(health["writer"]["writeLockWaitP95Ms"].as_u64().is_some());
-        assert!(health["writer"]["transactionDurationP50Ms"]
-            .as_u64()
-            .is_some());
-        assert!(health["writer"]["transactionDurationP95Ms"]
-            .as_u64()
-            .is_some());
         assert!(health["writer"]["lanes"]
             .as_array()
             .is_some_and(|lanes| lanes.len() == 6));
         assert_eq!(health["isStale"], false);
         assert_eq!(health["writePressure"]["state"], "available");
-        assert_eq!(
-            health["writePressure"]["latestSnapshot"]["payload"]["source"],
-            "dbwriter_heartbeat"
-        );
-        assert_eq!(
-            health["writePressure"]["latestSnapshot"]["payload"]["writerAlive"],
-            true
-        );
+        let payload = &health["writePressure"]["latestSnapshot"]["payload"];
+        assert_eq!(payload["source"], "dbwriter_heartbeat");
+        assert_eq!(payload["writerAlive"], true);
     }
 
     #[tokio::test]
@@ -1845,19 +1952,10 @@ mod tests {
         for idx in 0..8 {
             let result = writer
                 .submit(
-                    crate::write_class::WriteOperation {
-                        class: crate::write_class::WriteClass::A,
-                        lane: crate::write_class::WriteLane::CriticalBarrier,
-                        operation_name: "storage_health_file_backed_canary",
-                        expected_rows: 1,
-                        batchable: false,
-                        barrier: true,
-                        deadline: std::time::Duration::from_secs(2),
-                        deadline_reason: None,
-                        idempotency_key: format!("storage-health-file-backed-canary-{idx}"),
-                        replay_policy: crate::write_class::ReplayPolicy::NaturalKey,
-                        observed_at: None,
-                    },
+                    critical_op(
+                        "storage_health_file_backed_canary",
+                        format!("storage-health-file-backed-canary-{idx}"),
+                    ),
                     move |pool| async move {
                         let mut tx = crate::pool::begin_immediate_with_retry(
                             &pool,
@@ -1887,18 +1985,7 @@ mod tests {
         let health = storage_health_with_writer(&pool, Some(&writer.heartbeat))
             .await
             .unwrap();
-
-        assert_eq!(health["writer"]["alive"], true);
-        assert!(health["writer"]["lastHeartbeatAt"].as_str().is_some());
-        assert!(health["writer"]["lastDrainAt"].as_str().is_some());
-        assert!(health["writer"]["writeLockWaitP50Ms"].as_u64().is_some());
-        assert!(health["writer"]["writeLockWaitP95Ms"].as_u64().is_some());
-        assert!(health["writer"]["transactionDurationP50Ms"]
-            .as_u64()
-            .is_some());
-        assert!(health["writer"]["transactionDurationP95Ms"]
-            .as_u64()
-            .is_some());
+        assert_writer_latency_metrics(&health);
         assert_eq!(health["wal"]["available"], true);
         assert!(health["wal"]["sizeBytes"].as_u64().is_some());
         assert_eq!(health["writePressure"]["state"], "available");
@@ -1906,30 +1993,33 @@ mod tests {
 
     #[tokio::test]
     async fn storage_health_fails_closed_without_live_dbwriter_heartbeat() {
-        let pool = crate::pg_fixture::open("").await.unwrap();
+        let pool = open_pool().await;
         let health = storage_health(&pool).await.unwrap();
-
         assert_eq!(health["writer"]["alive"], false);
         assert_eq!(health["isStale"], true);
     }
 
     #[tokio::test]
     async fn proposal_087_storage_health_reports_poisoned_projection_throttle() {
-        let pool = crate::pg_fixture::open("").await.unwrap();
+        let pool = open_pool().await;
         let now = Utc::now().timestamp_millis();
-        sqlx::query(
-            "INSERT INTO projection_cursors (projection_name, source_name, watermark_ms, is_poisoned, last_error, updated_at_ms, throttled_until_ms) VALUES ('runs_home', 'runs', $1, 1, 'projection_invalidation_backlog_exceeded', $2, $3)",
+        insert_cursor(
+            &pool,
+            "runs_home",
+            "runs",
+            now - 10_000,
+            true,
+            Some("projection_invalidation_backlog_exceeded"),
+            now,
+            Some(now + 60_000),
+            None,
         )
-        .bind(now - 10_000)
-        .bind(now)
-        .bind(now + 60_000)
-        .execute(&pool)
-        .await
-        .unwrap();
+        .await;
 
         let health = storage_health(&pool).await.unwrap();
-        let freshness = health["projectionFreshness"].as_array().unwrap();
-        let row = freshness
+        let row = health["projectionFreshness"]
+            .as_array()
+            .unwrap()
             .iter()
             .find(|row| row["projectionName"] == "runs_home" && row["sourceName"] == "runs")
             .expect("projection freshness row must be present");
@@ -1940,74 +2030,67 @@ mod tests {
 
     #[tokio::test]
     async fn proposal_087_storage_health_v1_legacy_field_names_correct() {
-        let pool = crate::pg_fixture::open("").await.unwrap();
+        let pool = open_pool().await;
         let health = storage_health(&pool).await.unwrap();
-
         let writer = &health["writer"];
-        assert!(
-            writer.get("busyRetryExhaustedTotal").is_some(),
-            "busyRetryExhaustedTotal must be present"
-        );
-        assert!(
-            writer.get("busyRetryEhaustedTotal").is_none(),
-            "typo busyRetryEhaustedTotal must NOT be present"
-        );
+        assert!(writer.get("busyRetryExhaustedTotal").is_some(), "busyRetryExhaustedTotal must be present");
+        assert!(writer.get("busyRetryEhaustedTotal").is_none(), "typo busyRetryEhaustedTotal must NOT be present");
     }
 
     #[tokio::test]
     async fn proposal_087_storage_health_redacts_maintenance_operation_details() {
-        let pool = crate::pg_fixture::open("").await.unwrap();
+        let pool = open_pool().await;
         let now = Utc::now().timestamp_millis();
-
-        sqlx::query(
-            "INSERT INTO maintenance_operations (id, operation_kind, status, idempotency_key, error, created_at_ms, updated_at_ms) VALUES ('raw-maintenance-operation-id', 'repair_slot', 'failed', 'operator-provided-idempotency-key', '/Users/user/private/db.sqlite: boom', $1, $2)",
+        insert_maint_op(
+            &pool,
+            "raw-maintenance-operation-id",
+            "repair_slot",
+            "failed",
+            "operator-provided-idempotency-key",
+            Some("/Users/user/private/db.sqlite: boom"),
+            None,
+            now,
         )
-        .bind(now)
-        .bind(now)
-        .execute(&pool)
-        .await
-        .unwrap();
+        .await;
 
         let health = storage_health(&pool).await.unwrap();
-        let operations = health["maintenanceOperations"].as_array().unwrap();
-        let operation = operations
+        let operation = health["maintenanceOperations"]
+            .as_array()
+            .unwrap()
             .iter()
             .find(|row| row["operationKind"] == "repair_slot")
             .expect("repair operation should be returned");
-
         let public_id = operation["id"].as_str().unwrap();
         assert_ne!(public_id, "raw-maintenance-operation-id");
-        assert!(
-            public_id.starts_with("maintenance_operation:"),
-            "operation id must be an opaque public reference"
-        );
-
+        assert!(public_id.starts_with("maintenance_operation:"), "operation id must be an opaque public reference");
         let public_key = operation["idempotencyKey"].as_str().unwrap();
         assert_ne!(public_key, "operator-provided-idempotency-key");
-        assert!(
-            public_key.starts_with("sha256:"),
-            "idempotency key must be hash-redacted"
-        );
+        assert!(public_key.starts_with("sha256:"), "idempotency key must be hash-redacted");
         assert_eq!(operation["error"], "maintenance_operation_failed");
         assert_eq!(operation["detailsRedacted"], true);
     }
 
     #[tokio::test]
     async fn proposal_087_storage_health_redacts_projection_cursor_errors() {
-        let pool = crate::pg_fixture::open("").await.unwrap();
+        let pool = open_pool().await;
         let now = Utc::now().timestamp_millis();
-        sqlx::query(
-            "INSERT INTO projection_cursors (projection_name, source_name, watermark_ms, is_poisoned, last_error, updated_at_ms, throttled_until_ms) VALUES ('runs_home', 'runs', $1, 1, '/Users/user/private/projection.log: stack', $2, NULL)",
+        insert_cursor(
+            &pool,
+            "runs_home",
+            "runs",
+            now - 10_000,
+            true,
+            Some("/Users/user/private/projection.log: stack"),
+            now,
+            None,
+            None,
         )
-        .bind(now - 10_000)
-        .bind(now)
-        .execute(&pool)
-        .await
-        .unwrap();
+        .await;
 
         let health = storage_health(&pool).await.unwrap();
-        let freshness = health["projectionFreshness"].as_array().unwrap();
-        let row = freshness
+        let row = health["projectionFreshness"]
+            .as_array()
+            .unwrap()
             .iter()
             .find(|row| row["projectionName"] == "runs_home" && row["sourceName"] == "runs")
             .expect("projection freshness row must be present");
@@ -2016,24 +2099,31 @@ mod tests {
 
     #[tokio::test]
     async fn proposal_087_storage_health_redacts_token_like_public_error_values() {
-        let pool = crate::pg_fixture::open("").await.unwrap();
+        let pool = open_pool().await;
         let now = Utc::now().timestamp_millis();
-        sqlx::query(
-            "INSERT INTO projection_cursors (projection_name, source_name, watermark_ms, is_poisoned, last_error, updated_at_ms, throttled_until_ms) VALUES ('runs_home', 'runs', $1, 1, 'github_pat_secretvalue', $2, NULL)",
+        insert_cursor(
+            &pool,
+            "runs_home",
+            "runs",
+            now - 10_000,
+            true,
+            Some("github_pat_secretvalue"),
+            now,
+            None,
+            None,
         )
-        .bind(now - 10_000)
-        .bind(now)
-        .execute(&pool)
-        .await
-        .unwrap();
-        sqlx::query(
-            "INSERT INTO maintenance_operations (id, operation_kind, status, idempotency_key, error, created_at_ms, updated_at_ms) VALUES ('raw-maintenance-operation-id', 'repair_slot', 'failed', 'principal_token_fragment', 'internal-hostname-prod-db', $1, $2)",
+        .await;
+        insert_maint_op(
+            &pool,
+            "raw-maintenance-operation-id",
+            "repair_slot",
+            "failed",
+            "principal_token_fragment",
+            Some("internal-hostname-prod-db"),
+            None,
+            now,
         )
-        .bind(now)
-        .bind(now)
-        .execute(&pool)
-        .await
-        .unwrap();
+        .await;
 
         let health = storage_health(&pool).await.unwrap();
         let row = health["projectionFreshness"]
@@ -2041,23 +2131,19 @@ mod tests {
             .unwrap()
             .iter()
             .find(|row| row["projectionName"] == "runs_home")
-            .unwrap()
-            .clone();
+            .unwrap();
         assert_eq!(row["lastError"], "projection_error");
         assert_ne!(row["lastError"], "github_pat_secretvalue");
 
         let operation = &health["maintenanceOperations"].as_array().unwrap()[0];
         assert_eq!(operation["error"], "maintenance_operation_failed");
         assert_ne!(operation["error"], "internal-hostname-prod-db");
-        assert!(operation["idempotencyKey"]
-            .as_str()
-            .unwrap()
-            .starts_with("sha256:"));
+        assert!(operation["idempotencyKey"].as_str().unwrap().starts_with("sha256:"));
     }
 
     #[tokio::test]
     async fn proposal_087_artifact_noise_projection_is_bounded() {
-        let pool = crate::pg_fixture::open("").await.unwrap();
+        let pool = open_pool().await;
         let now = Utc::now().timestamp_millis();
         sqlx::query(
             "INSERT INTO ideas (id, title, body, status, created_at) \
@@ -2095,11 +2181,8 @@ mod tests {
 
     #[tokio::test]
     async fn proposal_087_storage_health_marks_subquery_failures_degraded() {
-        let pool = crate::pg_fixture::open("").await.unwrap();
-        sqlx::query("DROP TABLE artifact_noise_summary")
-            .execute(&pool)
-            .await
-            .unwrap();
+        let pool = open_pool().await;
+        sqlx::query("DROP TABLE artifact_noise_summary").execute(&pool).await.unwrap();
 
         let health = storage_health(&pool).await.unwrap();
         assert_eq!(health["readbackDiagnostics"]["partial"], true);
@@ -2117,7 +2200,7 @@ mod tests {
 
     #[tokio::test]
     async fn proposal_087_storage_health_redacts_legacy_raw_hot_read_violation_kind() {
-        let pool = crate::pg_fixture::open("").await.unwrap();
+        let pool = open_pool().await;
         let now = Utc::now().timestamp_millis();
         sqlx::query(
             "INSERT INTO hot_read_circuit_states (governed_surface, circuit_status, consecutive_successes, consecutive_failures, last_violation_kind, would_open, updated_at_ms) VALUES ('storage.health', 'open', 0, 3, 'timeout opening /Users/user/private/control-plane.db with token sk-secret', 1, $1)",
@@ -2128,181 +2211,105 @@ mod tests {
         .unwrap();
 
         let health = storage_health(&pool).await.unwrap();
-        let guards = health["hotReadGuards"].as_array().unwrap();
-        let guard = guards
+        let guard = health["hotReadGuards"]
+            .as_array()
+            .unwrap()
             .iter()
             .find(|row| row["governedSurface"] == "storage.health")
             .expect("storage.health guard should be returned");
         assert_eq!(guard["lastViolationKind"], "timeout");
-        assert!(!guard["lastViolationKind"]
-            .to_string()
-            .contains("/Users/user"));
-        assert!(!guard["lastViolationKind"].to_string().contains("sk-secret"));
+        let rendered = guard["lastViolationKind"].to_string();
+        assert!(!rendered.contains("/Users/user"));
+        assert!(!rendered.contains("sk-secret"));
     }
 
     #[tokio::test]
     async fn proposal_087_storage_health_requires_enforce_mode_in_production() {
-        let _guard = P087_STORAGE_HEALTH_ENV_LOCK
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let pool = crate::pg_fixture::open("").await.unwrap();
+        let _guard = lock_p087_env();
+        let pool = open_pool().await;
         std::env::remove_var("CHAINWORKS_STORAGE_TIERING_READ_PATH_LIVENESS_MODE");
         std::env::set_var("CHAINWORKS_ENV", "production");
 
         let health = storage_health(&pool).await.unwrap();
-        let holds = health["rollout"]["rollout_contract_hold_conditions"]
-            .as_array()
-            .unwrap();
-        assert!(holds
-            .iter()
-            .any(|hold| hold == "p087_liveness_mode_not_enforced_in_production"));
-        assert_eq!(
-            health["rollout"]["p087_liveness_mode_enforcement_status"],
-            "hold"
-        );
+        let holds = health["rollout"]["rollout_contract_hold_conditions"].as_array().unwrap();
+        assert!(holds.iter().any(|hold| hold == "p087_liveness_mode_not_enforced_in_production"));
+        assert_eq!(health["rollout"]["p087_liveness_mode_enforcement_status"], "hold");
 
         std::env::remove_var("CHAINWORKS_ENV");
     }
 
     #[tokio::test]
     async fn proposal_087_storage_health_redacts_invalid_liveness_mode_value() {
-        let _guard = P087_STORAGE_HEALTH_ENV_LOCK
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let pool = crate::pg_fixture::open("").await.unwrap();
+        let _guard = lock_p087_env();
+        let pool = open_pool().await;
         std::env::set_var(
             "CHAINWORKS_STORAGE_TIERING_READ_PATH_LIVENESS_MODE",
             "sk-secret-invalid-mode",
         );
 
         let health = storage_health(&pool).await.unwrap();
-        assert_eq!(
-            health["rollout"]["p087_liveness_mode_configured_value"],
-            "invalid"
-        );
-        assert_eq!(
-            health["rollout"]["p087_liveness_mode_config_status"],
-            "invalid_observe_fallback"
-        );
-        assert!(!health["rollout"]
-            .to_string()
-            .contains("sk-secret-invalid-mode"));
+        assert_eq!(health["rollout"]["p087_liveness_mode_configured_value"], "invalid");
+        assert_eq!(health["rollout"]["p087_liveness_mode_config_status"], "invalid_observe_fallback");
+        assert!(!health["rollout"].to_string().contains("sk-secret-invalid-mode"));
 
         std::env::remove_var("CHAINWORKS_STORAGE_TIERING_READ_PATH_LIVENESS_MODE");
     }
 
     #[tokio::test]
     async fn proposal_087_storage_health_enforces_reaper_sla_in_enforce_mode() {
-        let _guard = P087_STORAGE_HEALTH_ENV_LOCK
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let pool = crate::pg_fixture::open("").await.unwrap();
+        let _guard = lock_p087_env();
+        let pool = open_pool().await;
         let now = Utc::now().timestamp_millis();
+        std::env::set_var("CHAINWORKS_STORAGE_TIERING_READ_PATH_LIVENESS_MODE", "enforce");
 
-        std::env::set_var(
-            "CHAINWORKS_STORAGE_TIERING_READ_PATH_LIVENESS_MODE",
-            "enforce",
-        );
-
-        // 1. No reaper run yet -> degraded
-        let health = storage_health(&pool).await.unwrap();
-        let rollout = &health["rollout"];
-        assert_eq!(rollout["p087_storage_tiering_status"], "degraded");
-
-        // 2. Old reaper run (70s ago) -> degraded
-        sqlx::query("INSERT INTO maintenance_operations (id, operation_kind, status, idempotency_key, created_at_ms, updated_at_ms) VALUES ('r1', 'restart_reaper', 'completed', 'i1', $1, $2)")
-            .bind(now - 70_000)
-            .bind(now - 70_000)
-            .execute(&pool).await.unwrap();
-
-        let health = storage_health(&pool).await.unwrap();
-        let rollout = &health["rollout"];
-        assert_eq!(rollout["p087_storage_tiering_status"], "degraded");
-
-        // 3. Fresh reaper run (10s ago) -> active
-        sqlx::query("INSERT INTO maintenance_operations (id, operation_kind, status, idempotency_key, created_at_ms, updated_at_ms) VALUES ('r2', 'restart_reaper', 'completed', 'i2', $1, $2)")
-            .bind(now - 10_000)
-            .bind(now - 10_000)
-            .execute(&pool).await.unwrap();
-
-        let health = storage_health(&pool).await.unwrap();
-        let rollout = &health["rollout"];
-        assert_eq!(rollout["p087_storage_tiering_status"], "active");
-
-        // 4. Fresh reaper BUT old poisoned slot -> degraded
-        sqlx::query("INSERT INTO maintenance_operations (id, operation_kind, status, idempotency_key, created_at_ms, updated_at_ms) VALUES ('p1', 'repair_slot_poisoned', 'failed', 'i3', $1, $2)")
-            .bind(now - 6 * 60 * 1000)
-            .bind(now - 6 * 60 * 1000)
-            .execute(&pool).await.unwrap();
-
-        let health = storage_health(&pool).await.unwrap();
-        let rollout = &health["rollout"];
-        assert_eq!(rollout["p087_storage_tiering_status"], "degraded");
+        // 1. No reaper run yet -> degraded; 2. Old reaper (70s ago) -> degraded;
+        // 3. Fresh reaper (10s ago) -> active; 4. Old poisoned slot -> degraded.
+        let steps: &[(Option<(&str, &str, &str, &str, i64)>, &str)] = &[
+            (None, "degraded"),
+            (Some(("r1", "restart_reaper", "completed", "i1", now - 70_000)), "degraded"),
+            (Some(("r2", "restart_reaper", "completed", "i2", now - 10_000)), "active"),
+            (Some(("p1", "repair_slot_poisoned", "failed", "i3", now - 6 * 60 * 1000)), "degraded"),
+        ];
+        for &(op, expected) in steps {
+            if let Some((id, kind, status, key, ts)) = op {
+                insert_maint_op(&pool, id, kind, status, key, None, None, ts).await;
+            }
+            let health = storage_health(&pool).await.unwrap();
+            assert_eq!(health["rollout"]["p087_storage_tiering_status"], expected);
+        }
 
         std::env::remove_var("CHAINWORKS_STORAGE_TIERING_READ_PATH_LIVENESS_MODE");
     }
 
     #[tokio::test]
     async fn proposal_087_repaired_poisoned_slot_clears_rollout_hold() {
-        // Regression: a repair_slot_poisoned diagnostic followed by a successful
-        // repair_slot for the same target_operation_id must NOT hold the rollout.
-        let _guard = P087_STORAGE_HEALTH_ENV_LOCK
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let pool = crate::pg_fixture::open("").await.unwrap();
+        let _guard = lock_p087_env();
+        let pool = open_pool().await;
         let now = Utc::now().timestamp_millis();
+        std::env::set_var("CHAINWORKS_STORAGE_TIERING_READ_PATH_LIVENESS_MODE", "enforce");
 
-        std::env::set_var(
-            "CHAINWORKS_STORAGE_TIERING_READ_PATH_LIVENESS_MODE",
-            "enforce",
-        );
-
-        // Fresh reaper: clear of reaper-SLA hold.
-        sqlx::query("INSERT INTO maintenance_operations (id, operation_kind, status, idempotency_key, created_at_ms, updated_at_ms) VALUES ('r1', 'restart_reaper', 'completed', 'ik-r1', $1, $2)")
-            .bind(now - 10_000)
-            .bind(now - 10_000)
-            .execute(&pool).await.unwrap();
-
+        insert_maint_op(&pool, "r1", "restart_reaper", "completed", "ik-r1", None, None, now - 10_000).await;
         let target_op_id = "op-target-abc";
         let repair_meta = serde_json::json!({
             "target_operation_id": target_op_id,
             "target_slot_generation": 1
         });
-
-        // A stale repair that predates the poison diagnostic must not clear it.
-        sqlx::query("INSERT INTO maintenance_operations (id, operation_kind, status, idempotency_key, metadata_json, created_at_ms, updated_at_ms) VALUES ('rp0', 'repair_slot', 'completed', 'ik-rp0', $1, $2, $3)")
-            .bind(serde_json::to_string(&repair_meta).unwrap())
-            .bind(now - 7 * 60 * 1000)
-            .bind(now - 7 * 60 * 1000)
-            .execute(&pool).await.unwrap();
-
-        // Old repair_slot_poisoned diagnostic for a specific operation.
         let poisoned_meta = serde_json::json!({
             "target_operation_id": target_op_id,
             "target_slot_generation": 1,
             "failure_kind": "cas_retry_exhausted"
         });
-        sqlx::query("INSERT INTO maintenance_operations (id, operation_kind, status, idempotency_key, metadata_json, created_at_ms, updated_at_ms) VALUES ('p1', 'repair_slot_poisoned', 'failed', 'ik-p1', $1, $2, $3)")
-            .bind(serde_json::to_string(&poisoned_meta).unwrap())
-            .bind(now - 6 * 60 * 1000)
-            .bind(now - 6 * 60 * 1000)
-            .execute(&pool).await.unwrap();
+        // Stale repair predating the poison diagnostic must not clear it.
+        insert_maint_op(&pool, "rp0", "repair_slot", "completed", "ik-rp0", None, Some(repair_meta.clone()), now - 7 * 60 * 1000).await;
+        insert_maint_op(&pool, "p1", "repair_slot_poisoned", "failed", "ik-p1", None, Some(poisoned_meta), now - 6 * 60 * 1000).await;
 
-        // Before a later repair: poisoned hold -> degraded.
         let health = storage_health(&pool).await.unwrap();
         assert_eq!(
             health["rollout"]["p087_storage_tiering_status"], "degraded",
             "expected degraded while poisoned slot is unrepaired by a later operation"
         );
 
-        // Successful repair_slot for the same target_operation_id.
-        sqlx::query("INSERT INTO maintenance_operations (id, operation_kind, status, idempotency_key, metadata_json, created_at_ms, updated_at_ms) VALUES ('rp1', 'repair_slot', 'completed', 'ik-rp1', $1, $2, $3)")
-            .bind(serde_json::to_string(&repair_meta).unwrap())
-            .bind(now - 60_000)
-            .bind(now - 60_000)
-            .execute(&pool).await.unwrap();
-
-        // After a later repair: hold must clear -> active.
+        insert_maint_op(&pool, "rp1", "repair_slot", "completed", "ik-rp1", None, Some(repair_meta), now - 60_000).await;
         let health = storage_health(&pool).await.unwrap();
         assert_eq!(
             health["rollout"]["p087_storage_tiering_status"], "active",
@@ -2314,67 +2321,36 @@ mod tests {
 
     #[tokio::test]
     async fn proposal_087_promotion_budget_false_positive_subset_surfaces() {
-        // Regression: promotion_budget_met must stay false when only a subset of
-        // canonical governed surfaces has passing counters. Before this fix,
-        // absent surfaces were ignored, making all_met=true for a partial set.
-        let pool = crate::pg_fixture::open("").await.unwrap();
+        let pool = open_pool().await;
         let now_ms = Utc::now().timestamp_millis();
-        let old_enough = now_ms - (49 * 60 * 60 * 1000_i64); // > 48 hours ago
-
-        // Insert passing rows for only 2 of 6 canonical surfaces
+        let old_enough = now_ms - (49 * 60 * 60 * 1000_i64);
         for surface in ["runs.list", "tools.list"] {
-            sqlx::query(
-                "WITH proposed AS MATERIALIZED (
-    SELECT ($1)::text AS governed_surface, ('closed')::text AS circuit_status, (0)::bigint AS consecutive_successes, (0)::bigint AS consecutive_failures, (NULL)::bigint AS last_opened_at_ms, (NULL)::bigint AS retry_after_ms, (0)::bigint AS would_open, ($2)::bigint AS updated_at_ms, (500)::bigint AS total_requests, (0)::bigint AS total_would_open, (NULL)::bigint AS last_state_change_at_ms, ($3)::bigint AS first_observed_at_ms
-), changed AS (
-    UPDATE hot_read_circuit_states SET circuit_status=excluded.circuit_status, consecutive_successes=excluded.consecutive_successes, consecutive_failures=excluded.consecutive_failures, last_opened_at_ms=excluded.last_opened_at_ms, retry_after_ms=excluded.retry_after_ms, would_open=excluded.would_open, updated_at_ms=excluded.updated_at_ms, total_requests=excluded.total_requests, total_would_open=excluded.total_would_open, last_state_change_at_ms=excluded.last_state_change_at_ms, first_observed_at_ms=excluded.first_observed_at_ms
-    FROM proposed excluded WHERE (hot_read_circuit_states.governed_surface=excluded.governed_surface) RETURNING 1
-), added AS (
-    INSERT INTO hot_read_circuit_states (governed_surface,circuit_status,consecutive_successes,consecutive_failures,last_opened_at_ms,retry_after_ms,would_open,updated_at_ms,total_requests,total_would_open,last_state_change_at_ms,first_observed_at_ms)
-    SELECT excluded.governed_surface,excluded.circuit_status,excluded.consecutive_successes,excluded.consecutive_failures,excluded.last_opened_at_ms,excluded.retry_after_ms,excluded.would_open,excluded.updated_at_ms,excluded.total_requests,excluded.total_would_open,excluded.last_state_change_at_ms,excluded.first_observed_at_ms FROM proposed excluded
-    WHERE NOT EXISTS (SELECT 1 FROM hot_read_circuit_states WHERE (hot_read_circuit_states.governed_surface=excluded.governed_surface)) RETURNING 1
-)
-SELECT * FROM changed UNION ALL SELECT * FROM added",
-            )
-            .bind(surface)
-            .bind(now_ms)
-            .bind(old_enough)
-            .execute(&pool)
-            .await
-            .unwrap();
+            upsert_circuit(&pool, surface, "closed", 0, now_ms, 500, old_enough).await;
         }
 
         let budget = compute_promotion_budget(&pool).await.unwrap();
-
         assert!(
             !budget.promotion_budget_met,
             "promotion_budget_met must be false when 4 canonical surfaces have no traffic"
         );
+        let per_surface = budget.per_surface.as_array().unwrap();
         assert_eq!(
-            budget.per_surface.as_array().unwrap().len(),
+            per_surface.len(),
             CANONICAL_HOT_READ_SURFACES.len(),
             "per_surface must enumerate all {} canonical surfaces",
             CANONICAL_HOT_READ_SURFACES.len()
         );
-
-        let not_ready: Vec<_> = budget
-            .per_surface
-            .as_array()
-            .unwrap()
+        let not_ready = per_surface
             .iter()
             .filter(|s| !s["promotion_ready"].as_bool().unwrap_or(true))
-            .collect();
-        assert!(
-            not_ready.len() >= 4,
-            "at least 4 surfaces (missing from DB) must not be promotion_ready"
-        );
+            .count();
+        assert!(not_ready >= 4, "at least 4 surfaces (missing from DB) must not be promotion_ready");
     }
 
     #[tokio::test]
     async fn proposal_087_p087_rollout_readback_fields_returns_required_p087_keys() {
-        let pool = crate::pg_fixture::open("").await.unwrap();
+        let pool = open_pool().await;
         let fields = p087_rollout_readback_fields(&pool).await;
-
         for key in [
             "p087_storage_tiering_status",
             "p087_mcp_liveness_status",
@@ -2387,34 +2363,23 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
             "rollout_contract_status",
             "rollout_contract_decision",
         ] {
-            assert!(
-                fields.get(key).is_some(),
-                "p087_rollout_readback_fields missing key: {key}"
-            );
+            assert!(fields.get(key).is_some(), "p087_rollout_readback_fields missing key: {key}");
         }
     }
 
-    /// Regression: 100 immediate successes must NOT satisfy the 48-hour promotion window.
-    /// first_observed_at_ms is set to "now" by the record_success inserts, so flap_free_ms < 48h.
     #[tokio::test]
     async fn proposal_087_100_immediate_successes_do_not_bypass_48h_window() {
-        let pool = crate::pg_fixture::open("").await.unwrap();
-
-        // Record 100+ successes for every canonical surface right now
+        let pool = open_pool().await;
         for &surface in CANONICAL_HOT_READ_SURFACES {
             for _ in 0..110 {
-                crate::repos::hot_read_circuit::record_success(&pool, surface)
-                    .await
-                    .unwrap();
+                crate::repos::hot_read_circuit::record_success(&pool, surface).await.unwrap();
             }
         }
 
         let budget = compute_promotion_budget(&pool).await.unwrap();
-
         assert!(
             !budget.promotion_budget_met,
-            "promotion_budget_met must be false when first_observed_at_ms is too recent \
-             (< 48 hours ago), even with 110 successful requests per surface"
+            "promotion_budget_met must be false when first_observed_at_ms is too recent (< 48h)"
         );
         for surface_entry in budget.per_surface.as_array().unwrap() {
             assert!(
@@ -2431,83 +2396,35 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
         }
     }
 
-    /// Regression: rollout_contract_status must be "hold" when promotion budget is pending.
-    /// Before the fix, it returned "pass"/"ready" based on status=="active" alone.
     #[tokio::test]
     async fn proposal_087_rollout_contract_holds_when_promotion_budget_pending() {
-        let pool = crate::pg_fixture::open("").await.unwrap();
-
-        // Fresh DB: no traffic, promotion budget not met
+        let pool = open_pool().await;
         let fields = p087_rollout_readback_fields(&pool).await;
-        assert_eq!(
-            fields["p087_promotion_budget_met"], false,
-            "promotion_budget_met should be false with no traffic"
-        );
-        assert_eq!(
-            fields["rollout_contract_status"], "hold",
-            "rollout_contract_status must be 'hold' when promotion_budget_met is false"
-        );
-        assert_eq!(
-            fields["rollout_contract_decision"], "hold",
-            "rollout_contract_decision must be 'hold' when promotion_budget_met is false"
-        );
+        assert_eq!(fields["p087_promotion_budget_met"], false);
+        assert_eq!(fields["rollout_contract_status"], "hold");
+        assert_eq!(fields["rollout_contract_decision"], "hold");
         let hold_conditions = fields["rollout_contract_hold_conditions"]
             .as_array()
             .expect("rollout_contract_hold_conditions must be an array");
         assert!(
-            hold_conditions
-                .iter()
-                .any(|c| c.as_str() == Some("p087_hot_read_promotion_budget_pending")),
+            hold_conditions.iter().any(|c| c.as_str() == Some("p087_hot_read_promotion_budget_pending")),
             "hold_conditions must include p087_hot_read_promotion_budget_pending, got: {hold_conditions:?}"
         );
     }
 
-    /// Regression: promotion must be blocked when any canonical circuit is open or half-open.
-    /// Before this fix, compute_promotion_budget ignored circuit_status, so an open circuit
-    /// could still satisfy total_requests, would_open rate, and 48h window criteria.
     #[tokio::test]
     async fn proposal_087_promotion_blocked_when_circuit_open() {
-        let pool = crate::pg_fixture::open("").await.unwrap();
+        let pool = open_pool().await;
         let now_ms = Utc::now().timestamp_millis();
-        let old_enough = now_ms - (49 * 60 * 60 * 1000_i64); // > 48 hours ago
-
-        // Insert passing rows for all canonical surfaces but with one circuit open.
+        let old_enough = now_ms - (49 * 60 * 60 * 1000_i64);
         for (i, &surface) in CANONICAL_HOT_READ_SURFACES.iter().enumerate() {
             let circuit = if i == 0 { "open" } else { "closed" };
-            sqlx::query(
-                "WITH proposed AS MATERIALIZED (
-    SELECT ($1)::text AS governed_surface, ($2)::text AS circuit_status, (0)::bigint AS consecutive_successes, (0)::bigint AS consecutive_failures, (NULL)::bigint AS last_opened_at_ms, (NULL)::bigint AS retry_after_ms, (0)::bigint AS would_open, ($3)::bigint AS updated_at_ms, (500)::bigint AS total_requests, (0)::bigint AS total_would_open, (NULL)::bigint AS last_state_change_at_ms, ($4)::bigint AS first_observed_at_ms
-), changed AS (
-    UPDATE hot_read_circuit_states SET circuit_status=excluded.circuit_status, consecutive_successes=excluded.consecutive_successes, consecutive_failures=excluded.consecutive_failures, last_opened_at_ms=excluded.last_opened_at_ms, retry_after_ms=excluded.retry_after_ms, would_open=excluded.would_open, updated_at_ms=excluded.updated_at_ms, total_requests=excluded.total_requests, total_would_open=excluded.total_would_open, last_state_change_at_ms=excluded.last_state_change_at_ms, first_observed_at_ms=excluded.first_observed_at_ms
-    FROM proposed excluded WHERE (hot_read_circuit_states.governed_surface=excluded.governed_surface) RETURNING 1
-), added AS (
-    INSERT INTO hot_read_circuit_states (governed_surface,circuit_status,consecutive_successes,consecutive_failures,last_opened_at_ms,retry_after_ms,would_open,updated_at_ms,total_requests,total_would_open,last_state_change_at_ms,first_observed_at_ms)
-    SELECT excluded.governed_surface,excluded.circuit_status,excluded.consecutive_successes,excluded.consecutive_failures,excluded.last_opened_at_ms,excluded.retry_after_ms,excluded.would_open,excluded.updated_at_ms,excluded.total_requests,excluded.total_would_open,excluded.last_state_change_at_ms,excluded.first_observed_at_ms FROM proposed excluded
-    WHERE NOT EXISTS (SELECT 1 FROM hot_read_circuit_states WHERE (hot_read_circuit_states.governed_surface=excluded.governed_surface)) RETURNING 1
-)
-SELECT * FROM changed UNION ALL SELECT * FROM added",
-            )
-            .bind(surface)
-            .bind(circuit)
-            .bind(now_ms)
-            .bind(old_enough)
-            .execute(&pool)
-            .await
-            .unwrap();
+            upsert_circuit(&pool, surface, circuit, 0, now_ms, 500, old_enough).await;
         }
 
         let budget = compute_promotion_budget(&pool).await.unwrap();
-
-        assert!(
-            !budget.promotion_budget_met,
-            "promotion_budget_met must be false when a canonical circuit is open"
-        );
-        assert_eq!(
-            budget.aggregate_circuit_state, "open",
-            "aggregate_circuit_state must be 'open' when any surface is not closed"
-        );
-
-        // The open surface must not be promotion_ready.
+        assert!(!budget.promotion_budget_met, "promotion_budget_met must be false when a canonical circuit is open");
+        assert_eq!(budget.aggregate_circuit_state, "open");
         let open_surface = budget
             .per_surface
             .as_array()
@@ -2515,42 +2432,15 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
             .iter()
             .find(|s| s["governed_surface"] == CANONICAL_HOT_READ_SURFACES[0])
             .unwrap();
-        assert!(
-            !open_surface["promotion_ready"].as_bool().unwrap_or(true),
-            "open surface must not be promotion_ready"
-        );
-        assert_eq!(
-            open_surface["circuit_status"], "open",
-            "per_surface must expose circuit_status"
-        );
+        assert!(!open_surface["promotion_ready"].as_bool().unwrap_or(true), "open surface must not be promotion_ready");
+        assert_eq!(open_surface["circuit_status"], "open");
     }
 
-    /// Regression: p087_per_tool_circuit_state must reflect actual circuit data.
-    /// Before this fix, it was hard-coded to "active" regardless of open circuits.
     #[tokio::test]
     async fn proposal_087_per_tool_circuit_state_reflects_actual_circuit_data() {
-        let pool = crate::pg_fixture::open("").await.unwrap();
+        let pool = open_pool().await;
         let now_ms = Utc::now().timestamp_millis();
-
-        // Insert an open circuit for one surface.
-        sqlx::query(
-            "WITH proposed AS MATERIALIZED (
-    SELECT ('runs.list')::text AS governed_surface, ('open')::text AS circuit_status, (0)::bigint AS consecutive_successes, (3)::bigint AS consecutive_failures, (NULL)::bigint AS last_opened_at_ms, (NULL)::bigint AS retry_after_ms, (0)::bigint AS would_open, ($1)::bigint AS updated_at_ms, (10)::bigint AS total_requests, (0)::bigint AS total_would_open, (NULL)::bigint AS last_state_change_at_ms, ($2)::bigint AS first_observed_at_ms
-), changed AS (
-    UPDATE hot_read_circuit_states SET circuit_status=excluded.circuit_status, consecutive_successes=excluded.consecutive_successes, consecutive_failures=excluded.consecutive_failures, last_opened_at_ms=excluded.last_opened_at_ms, retry_after_ms=excluded.retry_after_ms, would_open=excluded.would_open, updated_at_ms=excluded.updated_at_ms, total_requests=excluded.total_requests, total_would_open=excluded.total_would_open, last_state_change_at_ms=excluded.last_state_change_at_ms, first_observed_at_ms=excluded.first_observed_at_ms
-    FROM proposed excluded WHERE (hot_read_circuit_states.governed_surface=excluded.governed_surface) RETURNING 1
-), added AS (
-    INSERT INTO hot_read_circuit_states (governed_surface,circuit_status,consecutive_successes,consecutive_failures,last_opened_at_ms,retry_after_ms,would_open,updated_at_ms,total_requests,total_would_open,last_state_change_at_ms,first_observed_at_ms)
-    SELECT excluded.governed_surface,excluded.circuit_status,excluded.consecutive_successes,excluded.consecutive_failures,excluded.last_opened_at_ms,excluded.retry_after_ms,excluded.would_open,excluded.updated_at_ms,excluded.total_requests,excluded.total_would_open,excluded.last_state_change_at_ms,excluded.first_observed_at_ms FROM proposed excluded
-    WHERE NOT EXISTS (SELECT 1 FROM hot_read_circuit_states WHERE (hot_read_circuit_states.governed_surface=excluded.governed_surface)) RETURNING 1
-)
-SELECT * FROM changed UNION ALL SELECT * FROM added",
-        )
-        .bind(now_ms)
-        .bind(now_ms)
-        .execute(&pool)
-        .await
-        .unwrap();
+        upsert_circuit(&pool, "runs.list", "open", 3, now_ms, 10, now_ms).await;
 
         let fields = p087_rollout_readback_fields(&pool).await;
         assert_eq!(
@@ -2560,73 +2450,43 @@ SELECT * FROM changed UNION ALL SELECT * FROM added",
         );
     }
 
-    /// Regression: rollout must hold when projection freshness 48-hour window is not met.
-    /// Before this fix, p087_per_projection_freshness was hard-coded to "active" and the
-    /// 48-hour healthy window was never checked.
     #[tokio::test]
     async fn proposal_087_rollout_holds_when_projection_freshness_window_not_met() {
-        let pool = crate::pg_fixture::open("").await.unwrap();
+        let pool = open_pool().await;
         let now_ms = Utc::now().timestamp_millis();
-
-        // Insert a cursor with first_healthy_at_ms set to only 1 hour ago (< 48h window).
-        let one_hour_ago = now_ms - 60 * 60 * 1000;
-        sqlx::query(
-            "INSERT INTO projection_cursors
-             (projection_name, source_name, watermark_ms, is_poisoned, updated_at_ms, first_healthy_at_ms)
-             VALUES ('run_summaries', 'runs', $1, 0, $2, $3)",
+        insert_cursor(
+            &pool,
+            "run_summaries",
+            "runs",
+            now_ms,
+            false,
+            None,
+            now_ms,
+            None,
+            Some(now_ms - 60 * 60 * 1000),
         )
-        .bind(now_ms)
-        .bind(now_ms)
-        .bind(one_hour_ago)
-        .execute(&pool)
-        .await
-        .unwrap();
+        .await;
 
         let fields = p087_rollout_readback_fields(&pool).await;
-
-        assert_eq!(
-            fields["p087_per_projection_freshness"], "window_pending",
-            "p087_per_projection_freshness must be 'window_pending' when < 48h healthy"
-        );
-        assert_eq!(
-            fields["rollout_contract_status"], "hold",
-            "rollout must hold when projection freshness window is not met"
-        );
+        assert_eq!(fields["p087_per_projection_freshness"], "window_pending");
+        assert_eq!(fields["rollout_contract_status"], "hold");
         let hold_conditions = fields["rollout_contract_hold_conditions"]
             .as_array()
             .expect("hold_conditions must be an array");
         assert!(
-            hold_conditions
-                .iter()
-                .any(|c| c.as_str() == Some("p087_projection_freshness_window_not_met")),
+            hold_conditions.iter().any(|c| c.as_str() == Some("p087_projection_freshness_window_not_met")),
             "hold_conditions must include p087_projection_freshness_window_not_met: {hold_conditions:?}"
         );
     }
 
-    /// Regression: rollout must hold when a cursor has no first_healthy_at_ms (unproven freshness).
     #[tokio::test]
     async fn proposal_087_rollout_holds_when_projection_freshness_unproven() {
-        let pool = crate::pg_fixture::open("").await.unwrap();
+        let pool = open_pool().await;
         let now_ms = Utc::now().timestamp_millis();
-
-        // Insert a cursor with first_healthy_at_ms = NULL (never achieved healthy state).
-        sqlx::query(
-            "INSERT INTO projection_cursors
-             (projection_name, source_name, watermark_ms, is_poisoned, updated_at_ms)
-             VALUES ('run_summaries', 'runs', $1, 0, $2)",
-        )
-        .bind(now_ms)
-        .bind(now_ms)
-        .execute(&pool)
-        .await
-        .unwrap();
+        insert_cursor(&pool, "run_summaries", "runs", now_ms, false, None, now_ms, None, None).await;
 
         let fields = p087_rollout_readback_fields(&pool).await;
-
-        // Cursor has not achieved first_healthy_at_ms — should be window_pending, not active.
-        let freshness_status = fields["p087_per_projection_freshness"]
-            .as_str()
-            .unwrap_or("");
+        let freshness_status = fields["p087_per_projection_freshness"].as_str().unwrap_or("");
         assert!(
             freshness_status == "window_pending" || freshness_status == "unproven",
             "p087_per_projection_freshness must not be 'active' when first_healthy_at_ms is NULL; got: {freshness_status}"
