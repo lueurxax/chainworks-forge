@@ -148,6 +148,28 @@ async fn insert_needs_reconciliation(pool: &sqlx::PgPool, base: &SideEffect) {
     insert(pool, &e).await.unwrap();
 }
 
+async fn setup_effect(
+    tag: &str,
+    kind: EffectKind,
+    target: &str,
+) -> (sqlx::PgPool, RunId, StageExecutionId, SideEffect) {
+    let (pool, run_id, stage_id) = (test_pool().await, RunId::new(), StageExecutionId::new());
+    let eff = make_effect(tag, run_id, stage_id, kind, target);
+    insert(&pool, &eff).await.unwrap();
+    (pool, run_id, stage_id, eff)
+}
+
+async fn setup_needs_recon(
+    tag: &str,
+    kind: EffectKind,
+    target: &str,
+) -> (sqlx::PgPool, RunId, StageExecutionId, SideEffect) {
+    let (pool, run_id, stage_id) = (test_pool().await, RunId::new(), StageExecutionId::new());
+    let eff = make_effect(tag, run_id, stage_id, kind, target);
+    insert_needs_reconciliation(&pool, &eff).await;
+    (pool, run_id, stage_id, eff)
+}
+
 fn make_effect(
     pool_placeholder: &str,
     run_id: RunId,
@@ -190,33 +212,20 @@ fn make_effect(
 #[tokio::test]
 async fn proposal_078_migration_049_creates_tables() {
     let pool = test_pool().await;
-    // Verify tables exist by querying the sqlite schema
     let tables: Vec<String> = sqlx::query_scalar(
-        "SELECT viewname::text AS name FROM pg_catalog.pg_views WHERE schemaname='forge' AND viewname LIKE 'side_effect%' ORDER BY name"
+        "SELECT viewname::text AS name FROM pg_catalog.pg_views WHERE schemaname='forge' AND viewname LIKE 'side_effect%' ORDER BY name",
     )
     .fetch_all(&pool)
     .await
     .unwrap();
-
-    assert!(
-        tables.contains(&"side_effects".to_string()),
-        "side_effects table must exist; found: {:?}",
-        tables
-    );
-    assert!(
-        tables.contains(&"side_effect_attempts".to_string()),
-        "side_effect_attempts table must exist"
-    );
-    assert!(
-        tables.contains(&"side_effect_settlements".to_string()),
-        "side_effect_settlements table must exist"
-    );
+    for expected in ["side_effects", "side_effect_attempts", "side_effect_settlements"] {
+        assert!(tables.iter().any(|t| t == expected), "{expected} missing; found: {tables:?}");
+    }
 }
 
 #[tokio::test]
 async fn proposal_078_migration_additive_existing_tables_unaffected() {
     let pool = test_pool().await;
-    // Insert a run and verify it's still readable (migration was additive)
     let run_count: i64 = pg_test_support::scalar!(&pool, "SELECT COUNT(*) FROM runs");
     assert_eq!(run_count, 0, "runs table must be intact");
 }
@@ -224,61 +233,31 @@ async fn proposal_078_migration_additive_existing_tables_unaffected() {
 #[tokio::test]
 async fn proposal_078_check_constraint_rejects_unknown_effect_kind() {
     let pool = test_pool().await;
-    let result = insert_raw_effect(&pool, "unknown_kind_xyz", "prepared").await;
-    assert!(
-        result.is_err(),
-        "CHECK constraint must reject unknown effect_kind"
-    );
+    assert!(insert_raw_effect(&pool, "unknown_kind_xyz", "prepared").await.is_err());
 }
 
 #[tokio::test]
 async fn proposal_078_check_constraint_rejects_unknown_status() {
     let pool = test_pool().await;
-    let result = insert_raw_effect(&pool, "git_push", "invalid_status_xyz").await;
-    assert!(
-        result.is_err(),
-        "CHECK constraint must reject unknown status"
-    );
+    assert!(insert_raw_effect(&pool, "git_push", "invalid_status_xyz").await.is_err());
 }
 
 #[tokio::test]
 async fn proposal_078_idempotency_key_unique_constraint() {
-    let pool = test_pool().await;
-    let run_id = RunId::new();
-    let stage_id = StageExecutionId::new();
-
+    let (pool, run_id, stage_id) = (test_pool().await, RunId::new(), StageExecutionId::new());
     let mut eff1 = make_effect("001", run_id, stage_id, EffectKind::GitCommit, "target-1");
     eff1.idempotency_key = "shared-idem-key".to_owned();
     insert(&pool, &eff1).await.unwrap();
 
     let mut eff2 = make_effect("002", run_id, stage_id, EffectKind::GitPush, "target-2");
-    eff2.idempotency_key = "shared-idem-key".to_owned(); // same key
-    let result = insert(&pool, &eff2).await;
-    assert!(
-        result.is_err(),
-        "unique constraint on idempotency_key must be enforced"
-    );
+    eff2.idempotency_key = "shared-idem-key".to_owned();
+    assert!(insert(&pool, &eff2).await.is_err(), "unique constraint on idempotency_key must be enforced");
 }
 
 #[tokio::test]
 async fn proposal_078_insert_and_find_roundtrip() {
-    let pool = test_pool().await;
-    let run_id = RunId::new();
-    let stage_id = StageExecutionId::new();
-    let eff = make_effect(
-        "rtrip",
-        run_id,
-        stage_id,
-        EffectKind::GitPush,
-        "refs/heads/main",
-    );
-
-    insert(&pool, &eff).await.unwrap();
-    let loaded = db::repos::side_effects::find_by_id(&pool, &eff.id)
-        .await
-        .unwrap()
-        .expect("effect must be findable");
-
+    let (pool, _run, _stage, eff) = setup_effect("rtrip", EffectKind::GitPush, "refs/heads/main").await;
+    let loaded = load_effect(&pool, &eff.id).await;
     assert_eq!(loaded.id.to_string(), eff.id.to_string());
     assert_eq!(loaded.status, SideEffectStatus::Prepared);
     assert_eq!(loaded.effect_kind, EffectKind::GitPush);
@@ -286,59 +265,24 @@ async fn proposal_078_insert_and_find_roundtrip() {
 
 #[tokio::test]
 async fn proposal_078_list_unresolved_for_run() {
-    let pool = test_pool().await;
-    let run_id = RunId::new();
-    let other_run_id = RunId::new();
-    let stage_id = StageExecutionId::new();
-
-    let eff1 = make_effect("lr1", run_id, stage_id, EffectKind::GitCommit, "t1");
-    let eff2 = make_effect("lr2", run_id, stage_id, EffectKind::GitPush, "t2");
-    let eff_other = make_effect(
-        "lro",
-        other_run_id,
-        stage_id,
-        EffectKind::BuildArchive,
-        "t3",
-    );
-
-    insert(&pool, &eff1).await.unwrap();
-    insert(&pool, &eff2).await.unwrap();
-    insert(&pool, &eff_other).await.unwrap();
-
-    let unresolved = list_unresolved_for_run(&pool, &run_id.to_string())
-        .await
-        .unwrap();
-    assert_eq!(unresolved.len(), 2, "must return 2 effects for run");
-
-    let other_unresolved = list_unresolved_for_run(&pool, &other_run_id.to_string())
-        .await
-        .unwrap();
-    assert_eq!(
-        other_unresolved.len(),
-        1,
-        "must return 1 effect for other run"
-    );
+    let (pool, run_id, other_run_id, stage_id) =
+        (test_pool().await, RunId::new(), RunId::new(), StageExecutionId::new());
+    for (tag, run, kind, target) in [
+        ("lr1", run_id, EffectKind::GitCommit, "t1"),
+        ("lr2", run_id, EffectKind::GitPush, "t2"),
+        ("lro", other_run_id, EffectKind::BuildArchive, "t3"),
+    ] {
+        insert(&pool, &make_effect(tag, run, stage_id, kind, target)).await.unwrap();
+    }
+    assert_eq!(list_unresolved_for_run(&pool, &run_id.to_string()).await.unwrap().len(), 2);
+    assert_eq!(list_unresolved_for_run(&pool, &other_run_id.to_string()).await.unwrap().len(), 1);
 }
 
 #[tokio::test]
 async fn proposal_078_executor_start_cas_prepared_to_executing() {
-    let pool = test_pool().await;
-    let run_id = RunId::new();
-    let stage_id = StageExecutionId::new();
-    let eff = make_effect(
-        "cas-start",
-        run_id,
-        stage_id,
-        EffectKind::GitCommit,
-        "target",
-    );
-    insert(&pool, &eff).await.unwrap();
-
-    let now = Utc::now();
+    let (pool, _run, _stage, eff) = setup_effect("cas-start", EffectKind::GitCommit, "target").await;
     let attempt_id = SideEffectAttemptId::new();
-    let won = start_effect(&pool, &eff.id, "inst-1", &attempt_id, now, 30).await;
-    assert!(won, "first executor_start_cas must succeed");
-
+    assert!(start_effect(&pool, &eff.id, "inst-1", &attempt_id, Utc::now(), 30).await);
     let loaded = load_effect(&pool, &eff.id).await;
     assert_eq!(loaded.status, SideEffectStatus::Executing);
     assert_eq!(loaded.owner_instance_id.as_deref(), Some("inst-1"));
@@ -346,336 +290,124 @@ async fn proposal_078_executor_start_cas_prepared_to_executing() {
 
 #[tokio::test]
 async fn proposal_078_executor_start_cas_race_one_winner() {
-    let pool = test_pool().await;
-    let run_id = RunId::new();
-    let stage_id = StageExecutionId::new();
-    let eff = make_effect(
-        "cas-race",
-        run_id,
-        stage_id,
-        EffectKind::GitPush,
-        "race-target",
-    );
-    insert(&pool, &eff).await.unwrap();
-
+    let (pool, _run, _stage, eff) = setup_effect("cas-race", EffectKind::GitPush, "race-target").await;
     let now = Utc::now();
-    let attempt_a = SideEffectAttemptId::new();
-    let attempt_b = SideEffectAttemptId::new();
-
-    let won_a = start_effect(&pool, &eff.id, "inst-a", &attempt_a, now, 30).await;
-    let won_b = start_effect(&pool, &eff.id, "inst-b", &attempt_b, now, 30).await;
-
-    // Exactly one must win
+    let won_a = start_effect(&pool, &eff.id, "inst-a", &SideEffectAttemptId::new(), now, 30).await;
+    let won_b = start_effect(&pool, &eff.id, "inst-b", &SideEffectAttemptId::new(), now, 30).await;
     let winners = [won_a, won_b].into_iter().filter(|&w| w).count();
-    assert_eq!(
-        winners, 1,
-        "exactly one executor_start_cas must win; won_a={won_a} won_b={won_b}"
-    );
+    assert_eq!(winners, 1, "exactly one executor_start_cas must win; won_a={won_a} won_b={won_b}");
 }
 
 #[tokio::test]
 async fn proposal_078_external_write_attempted_at_most_once() {
-    let pool = test_pool().await;
-    let run_id = RunId::new();
-    let stage_id = StageExecutionId::new();
-    let eff = make_effect(
-        "ext-write",
-        run_id,
-        stage_id,
-        EffectKind::GitPush,
-        "ext-write-target",
-    );
-    insert(&pool, &eff).await.unwrap();
-
+    let (pool, _run, _stage, eff) = setup_effect("ext-write", EffectKind::GitPush, "ext-write-target").await;
     let now = Utc::now();
-    let attempt_id = SideEffectAttemptId::new();
-
-    // Must be in executing state before mark_external_write_started is valid.
-    let started = start_effect(&pool, &eff.id, "inst-ext-write", &attempt_id, now, 30).await;
-    assert!(
-        started,
-        "executor_start_cas must succeed before external write"
-    );
-
-    // First mark: succeeds (status=executing, correct owner, not yet attempted)
-    let ok1 = mark_external_write_started(&pool, &eff.id, "inst-ext-write", now)
-        .await
-        .unwrap();
-    assert!(ok1, "first mark_external_write_started must succeed");
-
-    // Second mark: fails (already attempted)
-    let ok2 = mark_external_write_started(&pool, &eff.id, "inst-ext-write", now)
-        .await
-        .unwrap();
-    assert!(
-        !ok2,
-        "second mark_external_write_started must fail — at most one write attempt allowed"
-    );
-
-    let loaded = load_effect(&pool, &eff.id).await;
-    assert!(
-        loaded.external_write_attempted,
-        "external_write_attempted must be true"
-    );
+    assert!(start_effect(&pool, &eff.id, "inst-ext-write", &SideEffectAttemptId::new(), now, 30).await);
+    assert!(mark_external_write_started(&pool, &eff.id, "inst-ext-write", now).await.unwrap());
+    assert!(!mark_external_write_started(&pool, &eff.id, "inst-ext-write", now).await.unwrap());
+    assert!(load_effect(&pool, &eff.id).await.external_write_attempted);
 }
 
 #[tokio::test]
 async fn proposal_078_mark_external_write_started_requires_executing_state() {
-    let pool = test_pool().await;
-    let run_id = RunId::new();
-    let stage_id = StageExecutionId::new();
-    let eff = make_effect(
-        "ext-write-state",
-        run_id,
-        stage_id,
-        EffectKind::GitPush,
-        "ext-write-state-target",
-    );
-    insert(&pool, &eff).await.unwrap();
-
-    let now = Utc::now();
-    // Effect is still in prepared state — must fail closed.
-    let ok = mark_external_write_started(&pool, &eff.id, "inst-any", now)
-        .await
-        .unwrap();
-    assert!(
-        !ok,
-        "mark_external_write_started must fail when effect is in prepared (not executing) state"
-    );
+    let (pool, _run, _stage, eff) = setup_effect("ext-write-state", EffectKind::GitPush, "ext-write-state-target").await;
+    assert!(!mark_external_write_started(&pool, &eff.id, "inst-any", Utc::now()).await.unwrap());
 }
 
 #[tokio::test]
 async fn proposal_078_reaper_transition_cas_executing_to_needs_reconciliation() {
-    let pool = test_pool().await;
-    let run_id = RunId::new();
-    let stage_id = StageExecutionId::new();
-    let eff = make_effect(
-        "reaper",
-        run_id,
-        stage_id,
-        EffectKind::GitCommit,
-        "reaper-tgt",
-    );
-    insert(&pool, &eff).await.unwrap();
-
+    let (pool, _run, _stage, eff) = setup_effect("reaper", EffectKind::GitCommit, "reaper-tgt").await;
     let now = Utc::now();
-    let attempt_id = SideEffectAttemptId::new();
-    // Start with an already-expired lease
-    start_effect(&pool, &eff.id, "inst-reaper", &attempt_id, now, -1).await;
-
+    start_effect(&pool, &eff.id, "inst-reaper", &SideEffectAttemptId::new(), now, -1).await;
     let loaded = load_effect(&pool, &eff.id).await;
     let params = reaper_params(&eff.id, "inst-reaper", &loaded, now, "watchdog: lease expired");
-
-    let transitioned = reaper_transition_cas(&pool, &params).await.unwrap();
-    assert!(
-        transitioned,
-        "reaper_transition_cas must succeed for expired lease"
-    );
-
-    let after = load_effect(&pool, &eff.id).await;
-    assert_eq!(
-        after.status,
-        SideEffectStatus::NeedsReconciliation,
-        "status must be needs_reconciliation after watchdog reaper"
-    );
+    assert!(reaper_transition_cas(&pool, &params).await.unwrap());
+    assert_eq!(load_effect(&pool, &eff.id).await.status, SideEffectStatus::NeedsReconciliation);
 }
 
 #[tokio::test]
 async fn proposal_078_reaper_and_executor_settle_are_mutually_exclusive() {
-    let pool = test_pool().await;
-    let run_id = RunId::new();
-    let stage_id = StageExecutionId::new();
-    let eff = make_effect(
-        "mutex",
-        run_id,
-        stage_id,
-        EffectKind::GitPush,
-        "mutex-target",
-    );
-    insert(&pool, &eff).await.unwrap();
-
-    let now = Utc::now();
-    let attempt_id = SideEffectAttemptId::new();
-
-    let won = start_effect(&pool, &eff.id, "inst-mutex", &attempt_id, now, 30).await;
-    assert!(won);
-
+    let (pool, _run, _stage, eff) = setup_effect("mutex", EffectKind::GitPush, "mutex-target").await;
+    let (now, attempt_id) = (Utc::now(), SideEffectAttemptId::new());
+    assert!(start_effect(&pool, &eff.id, "inst-mutex", &attempt_id, now, 30).await);
     let loaded = load_effect(&pool, &eff.id).await;
-    let settle = settle_params(
-        &eff.id,
-        "inst-mutex",
-        &attempt_id,
-        loaded.lease_renewed_at.unwrap(),
-        "txn-settle",
-        now,
-    );
+    let settle = settle_params(&eff.id, "inst-mutex", &attempt_id, loaded.lease_renewed_at.unwrap(), "txn-settle", now);
     let reaper = reaper_params(&eff.id, "inst-mutex", &loaded, now, "watchdog: simulated race");
-
-    // Apply settle first
-    let settled = executor_settle_cas(&pool, &settle).await.unwrap();
-    assert!(settled, "executor settle must succeed");
-
-    // Reaper trying the same row must lose
-    let reaped = reaper_transition_cas(&pool, &reaper).await.unwrap();
-    assert!(
-        !reaped,
-        "reaper_transition_cas must fail after executor already settled"
-    );
-
-    let after = load_effect(&pool, &eff.id).await;
-    assert_eq!(
-        after.status,
-        SideEffectStatus::Settled,
-        "status must remain settled"
-    );
+    assert!(executor_settle_cas(&pool, &settle).await.unwrap());
+    assert!(!reaper_transition_cas(&pool, &reaper).await.unwrap());
+    assert_eq!(load_effect(&pool, &eff.id).await.status, SideEffectStatus::Settled);
 }
 
 #[tokio::test]
 async fn proposal_078_settle_blocks_second_settlement() {
-    let pool = test_pool().await;
-    let run_id = RunId::new();
-    let stage_id = StageExecutionId::new();
-    let eff = make_effect(
-        "double-settle",
-        run_id,
-        stage_id,
-        EffectKind::ConnectUpload,
-        "ds-target",
-    );
-    insert(&pool, &eff).await.unwrap();
-
-    let now = Utc::now();
-    let attempt_id = SideEffectAttemptId::new();
+    let (pool, _run, _stage, eff) = setup_effect("double-settle", EffectKind::ConnectUpload, "ds-target").await;
+    let (now, attempt_id) = (Utc::now(), SideEffectAttemptId::new());
     start_effect(&pool, &eff.id, "inst-ds", &attempt_id, now, 30).await;
-
-    let loaded = load_effect(&pool, &eff.id).await;
-    let lrn = loaded.lease_renewed_at.unwrap();
+    let lrn = load_effect(&pool, &eff.id).await.lease_renewed_at.unwrap();
     let settle1 = settle_params(&eff.id, "inst-ds", &attempt_id, lrn, "txn-1", now);
-    let ok1 = executor_settle_cas(&pool, &settle1).await.unwrap();
-    assert!(ok1, "first settle must succeed");
-
     let settle2 = settle_params(&eff.id, "inst-ds", &attempt_id, lrn, "txn-2", now);
-    let ok2 = executor_settle_cas(&pool, &settle2).await.unwrap();
-    assert!(!ok2, "second settle must fail (settlement already exists)");
+    assert!(executor_settle_cas(&pool, &settle1).await.unwrap());
+    assert!(!executor_settle_cas(&pool, &settle2).await.unwrap());
 }
 
 #[tokio::test]
 async fn proposal_078_disposition_id_idempotency() {
-    let pool = test_pool().await;
-    let run_id = RunId::new();
-    let stage_id = StageExecutionId::new();
-    let eff = make_effect(
-        "disp-idem",
-        run_id,
-        stage_id,
-        EffectKind::GitPush,
-        "disp-target",
-    );
-    // Manually insert as needs_reconciliation
-    insert_needs_reconciliation(&pool, &eff).await;
-
+    let (pool, _run, _stage, eff) = setup_needs_recon("disp-idem", EffectKind::GitPush, "disp-target").await;
     let decision = r#"{"verified": true, "note": "manual check"}"#;
     let hash = decision_hash(decision);
-
-    // First apply: should succeed
-    let outcome1 = apply_disposition(&pool, &eff.id, "disp-abc-123", decision, &hash, "operator-1").await;
-    assert_eq!(outcome1, DispositionOutcome::Applied);
-
-    // Second apply with same id + same payload: idempotent success
-    let outcome2 = apply_disposition(&pool, &eff.id, "disp-abc-123", decision, &hash, "operator-1").await;
     assert_eq!(
-        outcome2,
-        DispositionOutcome::AlreadyApplied,
-        "same disposition_id + same payload must be idempotent"
+        apply_disposition(&pool, &eff.id, "disp-abc-123", decision, &hash, "operator-1").await,
+        DispositionOutcome::Applied
+    );
+    assert_eq!(
+        apply_disposition(&pool, &eff.id, "disp-abc-123", decision, &hash, "operator-1").await,
+        DispositionOutcome::AlreadyApplied
     );
 }
 
 #[tokio::test]
 async fn proposal_078_disposition_id_mismatch_rejected() {
-    let pool = test_pool().await;
-    let run_id = RunId::new();
-    let stage_id = StageExecutionId::new();
-    let eff = make_effect(
-        "disp-mm",
-        run_id,
-        stage_id,
-        EffectKind::GitCommit,
-        "mm-target",
-    );
-    insert_needs_reconciliation(&pool, &eff).await;
-
+    let (pool, run_id, stage_id, eff) = setup_needs_recon("disp-mm", EffectKind::GitCommit, "mm-target").await;
     let decision1 = r#"{"verified": true}"#;
-    let hash1 = decision_hash(decision1);
-    apply_disposition(&pool, &eff.id, "disp-shared-id", decision1, &hash1, "op").await;
+    apply_disposition(&pool, &eff.id, "disp-shared-id", decision1, &decision_hash(decision1), "op").await;
 
-    // Now try to reuse disposition_id with different payload
     let decision2 = r#"{"verified": false, "changed": "payload"}"#;
-    let hash2 = decision_hash(decision2);
-
-    // Need a new effect in needs_reconciliation since first is now reconciled
     let eff2 = make_effect("disp-mm2", run_id, stage_id, EffectKind::GitPush, "mm2");
     insert_needs_reconciliation(&pool, &eff2).await;
-
-    let outcome = apply_disposition(&pool, &eff2.id, "disp-shared-id", decision2, &hash2, "op").await;
-
     assert_eq!(
-        outcome,
-        DispositionOutcome::PayloadMismatch,
-        "changed decision_json for same disposition_id must be rejected"
+        apply_disposition(&pool, &eff2.id, "disp-shared-id", decision2, &decision_hash(decision2), "op").await,
+        DispositionOutcome::PayloadMismatch
     );
 }
 
 #[tokio::test]
 async fn proposal_078_list_unresolved_bounded_by_100() {
-    let pool = test_pool().await;
-    let run_id = RunId::new();
-    let stage_id = StageExecutionId::new();
-    // Insert 5 effects
+    let (pool, run_id, stage_id) = (test_pool().await, RunId::new(), StageExecutionId::new());
     for i in 0..5 {
-        let eff = make_effect(
-            &format!("bound-{i}"),
-            run_id,
-            stage_id,
-            EffectKind::GitCommit,
-            &format!("tgt-{i}"),
-        );
+        let eff = make_effect(&format!("bound-{i}"), run_id, stage_id, EffectKind::GitCommit, &format!("tgt-{i}"));
         insert(&pool, &eff).await.unwrap();
     }
-
-    let all = list_unresolved(&pool, 100).await.unwrap();
-    assert_eq!(all.len(), 5);
-
-    let limited = list_unresolved(&pool, 3).await.unwrap();
-    assert_eq!(limited.len(), 3, "list_unresolved must respect limit");
+    assert_eq!(list_unresolved(&pool, 100).await.unwrap().len(), 5);
+    assert_eq!(list_unresolved(&pool, 3).await.unwrap().len(), 3);
 }
 
-/// HIGH-001 regression: a disposition_id used for effect A must return PayloadMismatch
-/// (not AlreadyApplied) when replayed against a different effect B.
-/// AlreadyApplied for the wrong effect would falsify reconciliation audit trail.
+/// HIGH-001 regression: reusing a disposition_id across distinct effects must return PayloadMismatch.
 #[tokio::test]
 async fn proposal_078_disposition_id_cross_effect_replay_returns_payload_mismatch() {
-    let pool = test_pool().await;
-    let run_id = RunId::new();
-    let stage_id = StageExecutionId::new();
-
+    let (pool, run_id, stage_id, eff_a) = setup_needs_recon("cross-a", EffectKind::GitCommit, "tgt-a").await;
     let hash = "deadbeef0123456789abcdef01234567";
-
-    // Effect A: settle with disposition_id="shared-disp-id"
-    let eff_a = make_effect("cross-a", run_id, stage_id, EffectKind::GitCommit, "tgt-a");
-    insert_needs_reconciliation(&pool, &eff_a).await;
     let decision_a = r#"{"schema_version":"side_effect_decision_v1","decision":"reconciled","operator_notes":"ok"}"#;
-    let outcome_a = apply_disposition(&pool, &eff_a.id, "shared-disp-id", decision_a, hash, "op").await;
-    assert_eq!(outcome_a, DispositionOutcome::Applied);
+    assert_eq!(
+        apply_disposition(&pool, &eff_a.id, "shared-disp-id", decision_a, hash, "op").await,
+        DispositionOutcome::Applied
+    );
 
-    // Effect B: attempt to reuse "shared-disp-id" — must NOT return AlreadyApplied.
     let eff_b = make_effect("cross-b", run_id, stage_id, EffectKind::GitPush, "tgt-b");
     insert_needs_reconciliation(&pool, &eff_b).await;
     let decision_b = r#"{"schema_version":"side_effect_decision_v1","decision":"reconciled","operator_notes":"same decision"}"#;
-    let outcome_b = apply_disposition(&pool, &eff_b.id, "shared-disp-id", decision_b, hash, "op").await;
     assert_eq!(
-        outcome_b,
-        DispositionOutcome::PayloadMismatch,
-        "disposition_id already used for effect A must return PayloadMismatch for effect B, not AlreadyApplied"
+        apply_disposition(&pool, &eff_b.id, "shared-disp-id", decision_b, hash, "op").await,
+        DispositionOutcome::PayloadMismatch
     );
 }
 
