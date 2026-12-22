@@ -673,7 +673,7 @@ fn score_active_review_case(
     {
         claims.insert("output_contract".into());
     }
-    let non_tests = |v: &[String]| v.iter().filter(|x| *x != "tests_result").map(String::as_str).collect::<Vec<_>>();
+    fn non_tests(v: &[String]) -> Vec<&str> { v.iter().filter(|x| *x != "tests_result").map(String::as_str).collect() }
     if non_tests(&task.inputs) == non_tests(&f.expected_inputs) {
         claims.insert("required_evidence_inputs".into());
     }
@@ -1075,7 +1075,7 @@ fn production_engine_sources(root: &Path) -> HashMap<String, String> {
         }
         sources.insert(rel(&file), src);
     }
-    let mut dirs = vec![base];
+    let mut dirs = vec![base.clone()];
     while let Some(dir) = dirs.pop() {
         for entry in std::fs::read_dir(dir).unwrap() {
             let p = entry.unwrap().path();
