@@ -314,7 +314,10 @@ async fn approved_readback_check(
         pool, &run, Some(&test_artifact(&run, &proposal)),
     ).await?;
     assert_eq!(evaluation.action, RolloutContractPreflightAction::Allow);
-    assert_eq!((evaluation.check.status, evaluation.check.decision), (RolloutContractStatus::Pass, RolloutContractDecision::Release));
+    assert_eq!(
+        (&evaluation.check.status, &evaluation.check.decision),
+        (&RolloutContractStatus::Pass, &RolloutContractDecision::Release),
+    );
     Ok((dir, evaluation.check))
 }
 
@@ -772,7 +775,10 @@ async fn case_missing_declaration_holds_scheduling() -> Result<()> {
     insert_p115_idea_and_run(&pool, &run).await?;
     let eval = implementation_run_start_rollout_contract_preflight(&pool, &run, None).await?;
     assert!(eval.action == RolloutContractPreflightAction::Hold && eval.would_block);
-    assert_eq!((eval.check.status, eval.check.decision), (RolloutContractStatus::MissingContract, RolloutContractDecision::Hold));
+    assert_eq!(
+        (&eval.check.status, &eval.check.decision),
+        (&RolloutContractStatus::MissingContract, &RolloutContractDecision::Hold),
+    );
     assert_four_lane_readback(
         &pool, run.id, &eval.check,
         json!({
@@ -811,7 +817,10 @@ async fn case_static_pass_does_not_enable_storage() -> Result<()> {
     let artifact = test_artifact(&run, &proposal_path);
     let eval = implementation_run_start_rollout_contract_preflight(&pool, &run, Some(&artifact)).await?;
     assert_eq!(eval.action, RolloutContractPreflightAction::Allow);
-    assert_eq!((eval.check.status, eval.check.decision), (RolloutContractStatus::Pass, RolloutContractDecision::Release));
+    assert_eq!(
+        (&eval.check.status, &eval.check.decision),
+        (&RolloutContractStatus::Pass, &RolloutContractDecision::Release),
+    );
 
     let fixture: Value = serde_json::from_slice(&std::fs::read(repo_root().join(READBACK_REL))?)?;
     for (k, v) in [
