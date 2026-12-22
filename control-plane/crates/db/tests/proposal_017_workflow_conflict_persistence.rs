@@ -360,47 +360,17 @@ async fn p017_new_current_state_conflict_supersedes_prior_blocking_conflict() {
 
 #[tokio::test]
 async fn p017_current_blocking_conflict_ignores_resolved_status() {
-    let (pool, run_id, stored) = seeded_conflict(
-        "conflict-current",
-        "No declarative transition matched",
-        WorkflowConflictStatus::Unresolved,
-        0,
-    )
-    .await;
+    let (pool, run_id, stored) = seeded_conflict("conflict-current", "No declarative transition matched", WorkflowConflictStatus::Unresolved, 0).await;
     assert_eq!(current_conflict(&pool, run_id).await.unwrap().conflict_id, stored.conflict_id);
-
-    transition!(
-        &pool,
-        &stored.conflict_id,
-        WorkflowConflictStatus::Resolved,
-        Utc::now(),
-        Some(serde_json::json!({"selected_transition_id": "review_failed_to_refinement"})),
-        None
-    );
-
+    transition!(&pool, &stored.conflict_id, WorkflowConflictStatus::Resolved, Utc::now(), Some(serde_json::json!({"selected_transition_id": "review_failed_to_refinement"})), None);
     assert!(current_conflict(&pool, run_id).await.is_none());
 }
 
 #[tokio::test]
 async fn p017_terminal_unverifiable_sets_resolved_at_for_terminal_conflicts() {
-    let (pool, run_id, stored) = seeded_conflict(
-        "conflict-terminal",
-        "Workflow conflict became terminal",
-        WorkflowConflictStatus::Unresolved,
-        0,
-    )
-    .await;
+    let (pool, run_id, stored) = seeded_conflict("conflict-terminal", "Workflow conflict became terminal", WorkflowConflictStatus::Unresolved, 0).await;
     let transitioned_at = Utc::now();
-
-    let updated = transition!(
-        &pool,
-        &stored.conflict_id,
-        WorkflowConflictStatus::TerminalUnverifiable,
-        transitioned_at,
-        None,
-        Some("terminal_unverifiable".into())
-    );
-
+    let updated = transition!(&pool, &stored.conflict_id, WorkflowConflictStatus::TerminalUnverifiable, transitioned_at, None, Some("terminal_unverifiable".into()));
     assert_eq!(updated.status, WorkflowConflictStatus::TerminalUnverifiable);
     assert_eq!(updated.resolved_at, Some(transitioned_at));
     assert!(current_conflict(&pool, run_id).await.is_none());
@@ -526,212 +496,115 @@ async fn p017_phase_c_validation_outcome_metric_emits() {
     assert_eq!(event.labels_json["source"], "compile");
 }
 
-/// P017 R2 / OPS-001: lead_mediation_attempt_total emits with the
-/// per-attempt labels the audit asked for (result, mediation id,
-/// attempt number, lead agent id).
 #[tokio::test]
 async fn p017_lead_mediation_attempt_metric_emits() {
-    let attempt_event = recorded_metric("lead_mediation_attempt_total", async |tx, run_id, now| {
+    let event = recorded_metric("lead_mediation_attempt_total", async |tx, run_id, now| {
         workflow_conflicts::record_lead_mediation_attempt_tx(
-            tx,
-            &run_id.to_string(),
-            Some("conflict-X"),
-            "med-attempt-1",
-            "lead-agent-1",
-            "validated_awaiting_confirmation",
-            2,
-            now,
-        )
-        .await
-    })
-    .await;
-    assert_eq!(attempt_event.conflict_id.as_deref(), Some("conflict-X"));
-    assert_eq!(attempt_event.labels_json["result"], "validated_awaiting_confirmation");
-    assert_eq!(attempt_event.labels_json["mediation_record_id"], "med-attempt-1");
-    assert_eq!(attempt_event.labels_json["attempt_number"], 2);
-    assert_eq!(attempt_event.labels_json["lead_agent_id"], "lead-agent-1");
+            tx, &run_id.to_string(), Some("conflict-X"), "med-attempt-1", "lead-agent-1", "validated_awaiting_confirmation", 2, now,
+        ).await
+    }).await;
+    assert_eq!(event.conflict_id.as_deref(), Some("conflict-X"));
+    assert_eq!(event.labels_json["result"], "validated_awaiting_confirmation");
+    assert_eq!(event.labels_json["mediation_record_id"], "med-attempt-1");
+    assert_eq!(event.labels_json["attempt_number"], 2);
+    assert_eq!(event.labels_json["lead_agent_id"], "lead-agent-1");
 }
 
-/// P017 R2 / OPS-001: external_catalog_warning_total emits with typed
-/// warning kind, decision, and source surface labels.
 #[tokio::test]
 async fn p017_external_catalog_warning_metric_emits() {
-    let warning_event = recorded_metric("external_catalog_warning_total", async |tx, run_id, now| {
+    let event = recorded_metric("external_catalog_warning_total", async |tx, run_id, now| {
         workflow_conflicts::record_external_catalog_warning_tx(
-            tx,
-            &run_id.to_string(),
-            "P017_PHASE_C_EXTERNAL_CATALOG_UNDISCOVERED",
-            "enabled",
-            "legacy_discovery_override",
-            now,
-        )
-        .await
-    })
-    .await;
-    assert_eq!(warning_event.labels_json["warning_kind"], "P017_PHASE_C_EXTERNAL_CATALOG_UNDISCOVERED");
-    assert_eq!(warning_event.labels_json["decision"], "enabled");
-    assert_eq!(warning_event.labels_json["source_surface"], "legacy_discovery_override");
+            tx, &run_id.to_string(), "P017_PHASE_C_EXTERNAL_CATALOG_UNDISCOVERED", "enabled", "legacy_discovery_override", now,
+        ).await
+    }).await;
+    assert_eq!(event.labels_json["warning_kind"], "P017_PHASE_C_EXTERNAL_CATALOG_UNDISCOVERED");
+    assert_eq!(event.labels_json["decision"], "enabled");
+    assert_eq!(event.labels_json["source_surface"], "legacy_discovery_override");
 }
 
-/// P017 R4 / OPS-002: Phase C compile failure path emits with NULL run_id.
 #[tokio::test]
 async fn p017_phase_c_validation_failure_metric_emits_without_run() {
     let pool = test_pool().await;
-    let now = Utc::now();
     workflow_conflicts::record_phase_c_validation_failure(
-        &pool,
-        "lead_missing",
-        Some("examples/workflows/test.yaml"),
-        Some("examples/agents/test.yaml"),
-        now,
-    )
-    .await
-    .unwrap();
-
-    // The metric exists with NULL run_id — query directly via SQL since
-    // list_metric_events_for_run is run-scoped.
+        &pool, "lead_missing", Some("examples/workflows/test.yaml"), Some("examples/agents/test.yaml"), Utc::now(),
+    ).await.unwrap();
     let row: (String, Option<String>, String) = sqlx::query_as(
-        "SELECT metric_name, run_id, labels_json
-         FROM workflow_conflict_metric_events
-         WHERE metric_name = 'phase_c_validation_outcome_total'
-           AND labels_json LIKE '%fail%'
-         LIMIT 1",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+        "SELECT metric_name, run_id, labels_json FROM workflow_conflict_metric_events
+         WHERE metric_name = 'phase_c_validation_outcome_total' AND labels_json LIKE '%fail%' LIMIT 1",
+    ).fetch_one(&pool).await.unwrap();
     assert_eq!(row.0, "phase_c_validation_outcome_total");
     assert!(row.1.is_none(), "fail-path event must have NULL run_id");
     assert!(row.2.contains("\"outcome\":\"fail\""));
     assert!(row.2.contains("lead_missing"));
 }
 
-/// P017 R4 / OPS-002: duplicate_mediation_session_total emits when a
-/// resume / orchestrator replay finds an active mediation already exists.
 #[tokio::test]
 async fn p017_duplicate_mediation_session_metric_emits() {
     let event = recorded_metric("duplicate_mediation_session_total", async |tx, run_id, now| {
         workflow_conflicts::record_duplicate_mediation_session_tx(
-            tx,
-            &run_id.to_string(),
-            "conflict-X",
-            "med-X",
-            "try_initiate",
-            now,
-        )
-        .await
-    })
-    .await;
+            tx, &run_id.to_string(), "conflict-X", "med-X", "try_initiate", now,
+        ).await
+    }).await;
     assert_eq!(event.conflict_id.as_deref(), Some("conflict-X"));
     assert_eq!(event.labels_json["mediation_record_id"], "med-X");
     assert_eq!(event.labels_json["detection_source"], "try_initiate");
 }
 
-/// P017 R4 / OPS-002: report_readback_completeness emits a ratio of
-/// expected→present fields with the correct labels.
 #[tokio::test]
 async fn p017_report_readback_completeness_metric_emits() {
     let event = recorded_metric("report_readback_completeness", async |tx, run_id, now| {
-        let expected = ["a", "b", "c", "d"];
-        let present = ["a", "b", "c"];
         workflow_conflicts::record_report_readback_completeness_tx(
-            tx,
-            &run_id.to_string(),
-            Some("conflict-Y"),
-            &expected,
-            &present,
-            "mcp.workflow_conflict_json",
-            now,
-        )
-        .await
-    })
-    .await;
+            tx, &run_id.to_string(), Some("conflict-Y"), &["a", "b", "c", "d"], &["a", "b", "c"], "mcp.workflow_conflict_json", now,
+        ).await
+    }).await;
     assert_eq!(event.unit, "ratio");
     assert!((event.value - 0.75).abs() < 1e-6, "ratio should be 3/4 = 0.75; got {}", event.value);
     assert_eq!(event.labels_json["surface"], "mcp.workflow_conflict_json");
 }
 
-/// P017 R4 / OPS-002: phase_c_lead_inventory_external_catalog_total
-/// emits with the inventory_result + enforcement_decision labels.
 #[tokio::test]
 async fn p017_phase_c_lead_inventory_external_catalog_metric_emits() {
     let event = recorded_metric("phase_c_lead_inventory_external_catalog_total", async |tx, run_id, now| {
         workflow_conflicts::record_phase_c_lead_inventory_external_catalog_tx(
-            tx,
-            Some(&run_id.to_string()),
-            "zero_active_externals",
-            "waive_warning_window",
-            Some("examples/agents/test.yaml"),
-            now,
-        )
-        .await
-    })
-    .await;
+            tx, Some(&run_id.to_string()), "zero_active_externals", "waive_warning_window", Some("examples/agents/test.yaml"), now,
+        ).await
+    }).await;
     assert_eq!(event.labels_json["inventory_result"], "zero_active_externals");
     assert_eq!(event.labels_json["enforcement_decision"], "waive_warning_window");
 }
 
-/// P017 R4 / OPS-002: mediation_late_output_ignored_total emits with
-/// the per-mediation reason label.
 #[tokio::test]
 async fn p017_mediation_late_output_ignored_metric_emits() {
     let event = recorded_metric("mediation_late_output_ignored_total", async |tx, run_id, now| {
         workflow_conflicts::record_mediation_late_output_ignored_tx(
-            tx,
-            &run_id.to_string(),
-            Some("conflict-Z"),
-            "med-Z",
-            "mediation_terminal_or_missing",
-            now,
-        )
-        .await
-    })
-    .await;
+            tx, &run_id.to_string(), Some("conflict-Z"), "med-Z", "mediation_terminal_or_missing", now,
+        ).await
+    }).await;
     assert_eq!(event.conflict_id.as_deref(), Some("conflict-Z"));
     assert_eq!(event.labels_json["mediation_record_id"], "med-Z");
     assert_eq!(event.labels_json["reason"], "mediation_terminal_or_missing");
 }
 
-/// P017 R6 / OPS-001: mediation_retry_budget_exhausted_total must have
-/// a focused metric-emission test, not only a helper definition.
 #[tokio::test]
 async fn p017_mediation_retry_budget_exhausted_metric_emits() {
     let event = recorded_metric("mediation_retry_budget_exhausted_total", async |tx, run_id, now| {
         workflow_conflicts::record_mediation_retry_budget_exhausted_tx(
-            tx,
-            &run_id.to_string(),
-            "mediation-1",
-            Some("codex-default"),
-            "provider_quota",
-            now,
-        )
-        .await
-    })
-    .await;
+            tx, &run_id.to_string(), "mediation-1", Some("codex-default"), "provider_quota", now,
+        ).await
+    }).await;
     assert_eq!(event.unit, "count");
     assert_eq!(event.labels_json["mediation_record_id"], "mediation-1");
     assert_eq!(event.labels_json["provider_profile_id"], "codex-default");
     assert_eq!(event.labels_json["conflict_reason"], "provider_quota");
 }
 
-/// P017 R6 / OPS-001: phase_b_dogfood_mediation_completion_rate
-/// must be emitted as a runtime metric event with workflow/conflict labels.
 #[tokio::test]
 async fn p017_phase_b_dogfood_mediation_completion_rate_metric_emits() {
     let event = recorded_metric("phase_b_dogfood_mediation_completion_rate", async |tx, run_id, now| {
         workflow_conflicts::record_phase_b_dogfood_mediation_completion_rate_tx(
-            tx,
-            Some(&run_id.to_string()),
-            "full-mvp-live",
-            "same_run_continue",
-            1.0,
-            10,
-            "phase_b_dogfood_exit_record",
-            now,
-        )
-        .await
-    })
-    .await;
+            tx, Some(&run_id.to_string()), "full-mvp-live", "same_run_continue", 1.0, 10, "phase_b_dogfood_exit_record", now,
+        ).await
+    }).await;
     assert_eq!(event.unit, "ratio");
     assert!((event.value - 1.0).abs() < 1e-6);
     assert_eq!(event.labels_json["workflow_id"], "full-mvp-live");
@@ -739,23 +612,13 @@ async fn p017_phase_b_dogfood_mediation_completion_rate_metric_emits() {
     assert_eq!(event.labels_json["sample_size"], 10);
 }
 
-/// P017 R6 / OPS-001: phase_b_dogfood_operator_guidance_sufficient_total
-/// must be emitted as a runtime metric event with action/result labels.
 #[tokio::test]
 async fn p017_phase_b_dogfood_operator_guidance_sufficient_metric_emits() {
     let event = recorded_metric("phase_b_dogfood_operator_guidance_sufficient_total", async |tx, run_id, now| {
         workflow_conflicts::record_phase_b_dogfood_operator_guidance_sufficient_tx(
-            tx,
-            Some(&run_id.to_string()),
-            "lead_mediation_guidance",
-            "sufficient",
-            10,
-            "phase_b_dogfood_exit_record",
-            now,
-        )
-        .await
-    })
-    .await;
+            tx, Some(&run_id.to_string()), "lead_mediation_guidance", "sufficient", 10, "phase_b_dogfood_exit_record", now,
+        ).await
+    }).await;
     assert_eq!(event.unit, "count");
     assert_eq!(event.value, 10.0);
     assert_eq!(event.labels_json["action_class"], "lead_mediation_guidance");
@@ -848,53 +711,21 @@ async fn p017_advisory_rejection_metrics_emit() {
     assert_eq!(invalid.labels_json["advisory_next_action"], "revise_proposal");
 }
 
-/// P017 R5 / OPS-003: workflow_conflict_current_total emits per
-/// upsert with (reason, status) labels.
 #[tokio::test]
 async fn p017_workflow_conflict_current_metric_emits() {
-    let (pool, run_id, _) = seeded_conflict(
-        "conflict-current",
-        "No declarative transition matched",
-        WorkflowConflictStatus::Unresolved,
-        0,
-    )
-    .await;
-
+    let (pool, run_id, _) = seeded_conflict("conflict-current", "No declarative transition matched", WorkflowConflictStatus::Unresolved, 0).await;
     let events = metric_events(&pool, run_id).await;
-    let event = events
-        .iter()
-        .find(|e| e.metric_name == "workflow_conflict_current_total")
-        .expect("workflow_conflict_current_total must exist");
+    let event = events.iter().find(|e| e.metric_name == "workflow_conflict_current_total").expect("workflow_conflict_current_total must exist");
     assert_eq!(event.labels_json["reason"], "no_declarative_transition_matched");
     assert_eq!(event.labels_json["status"], "unresolved");
 }
 
-/// P017 R5 / OPS-003: terminal_unverifiable_total emits when a
-/// conflict transitions to TerminalUnverifiable.
 #[tokio::test]
 async fn p017_terminal_unverifiable_metric_emits() {
-    let (pool, run_id, stored) = seeded_conflict(
-        "conflict-terminal",
-        "No declarative transition matched",
-        WorkflowConflictStatus::Unresolved,
-        0,
-    )
-    .await;
-
-    transition!(
-        &pool,
-        &stored.conflict_id,
-        WorkflowConflictStatus::TerminalUnverifiable,
-        Utc::now(),
-        None,
-        Some("operator_abandoned_after_lead_failure".into())
-    );
-
+    let (pool, run_id, stored) = seeded_conflict("conflict-terminal", "No declarative transition matched", WorkflowConflictStatus::Unresolved, 0).await;
+    transition!(&pool, &stored.conflict_id, WorkflowConflictStatus::TerminalUnverifiable, Utc::now(), None, Some("operator_abandoned_after_lead_failure".into()));
     let events = metric_events(&pool, run_id).await;
-    let event = events
-        .iter()
-        .find(|e| e.metric_name == "terminal_unverifiable_total")
-        .expect("terminal_unverifiable_total must exist");
+    let event = events.iter().find(|e| e.metric_name == "terminal_unverifiable_total").expect("terminal_unverifiable_total must exist");
     assert_eq!(event.labels_json["terminal_failure_reason"], "operator_abandoned_after_lead_failure");
 }
 
