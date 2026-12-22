@@ -224,6 +224,28 @@ impl Fixture {
         Ok(())
     }
 
+    async fn swap_guard(&self, sql: &'static str, from: &str, to: &str) -> Result<()> {
+        let changed = sqlx::query(sql)
+            .bind(&self.store)
+            .bind(self.run.to_string())
+            .bind(to)
+            .bind(from)
+            .execute(&self.owner)
+            .await?;
+        assert_eq!(changed.rows_affected(), 1);
+        Ok(())
+    }
+
+    async fn search_complete(&self, who: &Recipient, req: &search::SearchRequest) -> Result<search::SearchPage> {
+        let page = search::search(&self.pool, who, req).await?;
+        assert_eq!(page.coverage, "complete");
+        Ok(page)
+    }
+
+    async fn deny_source(&self, who: &Recipient, version: i64, name: &str) -> Result<i64> {
+        access::configure(&self.pool, self.run, version, &[rule(who, name, false)]).await
+    }
+
     async fn finish(self) -> Result<()> {
         self.writer.shutdown().await;
         self.pool.close().await;
@@ -252,19 +274,13 @@ async fn bound_search_replays_after_owner_outage_and_restart_on_both_indexes() -
         let second = search::search(&f.pool, &who, &resume).await?;
         assert!(second.next_cursor.is_some());
         assert_eq!(second.position, page.position);
-        let payload: String = sqlx::query_scalar(
-            "SELECT payload_json FROM public.review_storage_search_snapshots WHERE store_id=$1",
-        )
-        .bind(&f.store)
-        .fetch_one(&f.index)
-        .await?;
+        let payload: String = sqlx::query_scalar("SELECT payload_json FROM public.review_storage_search_snapshots WHERE store_id=$1")
+            .bind(&f.store).fetch_one(&f.index).await?;
         assert!(!payload.contains("privatebody"));
         assert_eq!(f.counts().await?, (1, 2));
         f.no_local_copy().await?;
         f.owner.close().await;
-        assert!(search::latest_snapshot_metadata(&f.pool, f.run)
-            .await
-            .is_err());
+        assert!(search::latest_snapshot_metadata(&f.pool, f.run).await.is_err());
         for request in [&initial, &resume] {
             assert!(search::search(&f.pool, &who, request).await.is_err());
         }
@@ -290,38 +306,19 @@ async fn bound_search_replays_after_owner_outage_and_restart_on_both_indexes() -
             Some(cursor.clone())
         );
         assert_eq!(f.counts().await?, (1, 2));
-        for (reader, request) in [
-            (f.reader("other"), resume.clone()),
-            (who.clone(), query("other", Some(cursor))),
-        ] {
-            assert_eq!(
-                f.search_err(&reader, &request).await,
-                "search_snapshot_expired"
-            );
+        for (reader, request) in [(f.reader("other"), resume.clone()), (who.clone(), query("other", Some(cursor)))] {
+            assert_eq!(f.search_err(&reader, &request).await, "search_snapshot_expired");
         }
-        access::configure(
-            &f.pool,
-            f.run,
-            0,
-            &[rule(&who, "proposal_review_cursor_0", false)],
-        )
-        .await?;
+        f.deny_source(&who, 0, "proposal_review_cursor_0").await?;
         assert_eq!(f.search_err(&who, &resume).await, "search_snapshot_expired");
-        assert!(search::latest_snapshot_metadata(&f.pool, f.run)
-            .await?
-            .is_none());
+        assert!(search::latest_snapshot_metadata(&f.pool, f.run).await?.is_none());
         let reduced = search::search(&f.pool, &who, &initial).await?;
         assert_eq!(reduced.total, 3);
         let mut tx = begin_repository_transaction(&f.pool, "review_storage.route").await?;
-        sqlx::query("UPDATE review_storage_routes SET epoch=epoch+1 WHERE run_id=$1")
-            .bind(f.run.to_string())
-            .execute(&mut **tx)
-            .await?;
+        sqlx::query("UPDATE review_storage_routes SET epoch=epoch+1 WHERE run_id=$1").bind(f.run.to_string()).execute(&mut **tx).await?;
         tx.commit().await?;
         let changed = query("finding", reduced.next_cursor);
-        assert!(search::latest_snapshot_metadata(&f.pool, f.run)
-            .await?
-            .is_none());
+        assert!(search::latest_snapshot_metadata(&f.pool, f.run).await?.is_none());
         assert_eq!(f.search_err(&who, &changed).await, "search_snapshot_expired");
         f.finish().await?;
     }
@@ -340,10 +337,7 @@ async fn search_waits_for_confirmed_control_commit_before_selecting_a_route() ->
             "PERFORM pg_advisory_xact_lock(hashtextextended(NEW.store_id, 115083))", true,
         ).await?;
         let mut lock = f.index.begin().await?;
-        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 115083))")
-            .bind(&f.store)
-            .execute(&mut *lock)
-            .await?;
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 115083))").bind(&f.store).execute(&mut *lock).await?;
         let mut tx = begin_repository_transaction(&f.pool, "review_storage.route").await?;
         let updated = sqlx::query("UPDATE runs SET current_state='review' WHERE id=$1")
             .bind(f.run.to_string())
@@ -627,20 +621,10 @@ async fn bound_search_expiry_and_concurrent_budget_are_store_scoped() -> Result<
     let request = query("finding", None);
     let first = search::search(&f.pool, &who, &request).await?;
     let first_cursor = first.next_cursor.context("missing cursor")?;
-    let expires: i64 = sqlx::query_scalar(
-        "SELECT expires_at_ms FROM public.review_storage_search_snapshots WHERE store_id=$1",
-    )
-    .bind(&f.store)
-    .fetch_one(&f.index)
-    .await?;
-    let reused = search::search(&f.pool, &who, &request).await?;
-    assert_eq!(reused.position, first.position);
-    let deadline: i64 = sqlx::query_scalar(
-        "SELECT expires_at_ms FROM public.review_storage_search_snapshots WHERE store_id=$1",
-    )
-    .bind(&f.store)
-    .fetch_one(&f.index)
-    .await?;
+    let expires_sql = "SELECT expires_at_ms FROM public.review_storage_search_snapshots WHERE store_id=$1";
+    let expires: i64 = sqlx::query_scalar(expires_sql).bind(&f.store).fetch_one(&f.index).await?;
+    assert_eq!(search::search(&f.pool, &who, &request).await?.position, first.position);
+    let deadline: i64 = sqlx::query_scalar(expires_sql).bind(&f.store).fetch_one(&f.index).await?;
     assert_eq!(deadline, expires);
     sqlx::query(
         "UPDATE public.review_storage_search_snapshots SET expires_at_ms=0 WHERE store_id=$1",
@@ -767,9 +751,8 @@ async fn bound_project_event_keeps_a_contiguous_remote_prefix_across_owner_loss_
     f.no_local_ack().await?;
     f.reopen().await?;
     assert_eq!(f.remote_progress(&database).await?, complete);
-    let page = search::search(&f.pool, &who, &query("privatebody", None)).await?;
+    let page = f.search_complete(&who, &query("privatebody", None)).await?;
     assert_eq!(page.total, 2);
-    assert_eq!(page.coverage, "complete");
     assert_eq!(page.hits[0].run_id, f.run.to_string());
     f.no_local_ack().await?;
     f.finish().await
@@ -801,9 +784,8 @@ async fn bound_search_projector_recovers_a_missing_event_and_tail_without_local_
     replay.context("worker did not close the remote gap with the local pool held")??;
     stopped.context("worker shutdown required a local connection")??;
     f.no_local_ack().await?;
-    let page = search::search(&f.pool, &f.reader("reader"), &query("finding", None)).await?;
+    let page = f.search_complete(&f.reader("reader"), &query("finding", None)).await?;
     assert_eq!(page.total, 3);
-    assert_eq!(page.coverage, "complete");
     assert_eq!(f.remote_progress(&database).await?, expected);
     f.finish().await
 }
@@ -870,40 +852,19 @@ async fn bound_projector_rejects_a_divergent_fragment_and_indexes_exact_sources_
         tokio::time::timeout(PROJECT_DEADLINE, search::project_event(&f.pool, 1)).await??,
         1
     );
-    // Alter only the accepted fragment digest. The body and manifest remain intact.
-    let change = "UPDATE public.publication_decisions SET sha256=$4
+    let change = "UPDATE public.publication_decisions SET sha256=$3
                   WHERE store_id=$1 AND run_id=$2 AND generation=2
                     AND decision_id='decision-a' AND selector='/review_item_decisions/0'
-                    AND sha256=$3";
+                    AND sha256=$4";
     let corrupt = "0".repeat(64);
-    let changed = sqlx::query(change)
-        .bind(&f.store)
-        .bind(f.run.to_string())
-        .bind(&fragment_hash)
-        .bind(&corrupt)
-        .execute(&f.index)
-        .await?;
-    assert_eq!(changed.rows_affected(), 1);
-    let error = tokio::time::timeout(PROJECT_DEADLINE, search::project_event(&f.pool, 2))
-        .await?
-        .unwrap_err();
+    f.swap_guard(change, &fragment_hash, &corrupt).await?;
+    let error = tokio::time::timeout(PROJECT_DEADLINE, search::project_event(&f.pool, 2)).await?.unwrap_err();
     assert_err_is!(error, storage::StorageError, storage::StorageError::Integrity);
     assert_eq!(f.remote_progress(&database).await?, (1, vec![1], vec![1]));
-    let indexed: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM review_storage_search_segments WHERE run_id=$1")
-            .bind(f.run.to_string())
-            .fetch_one(&f.index)
-            .await?;
+    let indexed: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM review_storage_search_segments WHERE run_id=$1")
+        .bind(f.run.to_string()).fetch_one(&f.index).await?;
     assert_eq!(indexed, 0);
-
-    let restored = sqlx::query(change)
-        .bind(&f.store)
-        .bind(f.run.to_string())
-        .bind(&corrupt)
-        .bind(&fragment_hash)
-        .execute(&f.index)
-        .await?;
-    assert_eq!(restored.rows_affected(), 1);
+    f.swap_guard(change, &corrupt, &fragment_hash).await?;
     assert_eq!(
         tokio::time::timeout(PROJECT_DEADLINE, search::project_event(&f.pool, 2)).await??,
         2
@@ -949,7 +910,7 @@ async fn bound_projector_rejects_a_divergent_fragment_and_indexes_exact_sources_
     let page = search::search(&f.pool, &who, &request).await?;
     assert_eq!(page.total, 1);
     assert_eq!(page.hits[0].sources, expected_sources);
-    access::configure(&f.pool, f.run, 0, &[rule(&who, &source.name, false)]).await?;
+    f.deny_source(&who, 0, &source.name).await?;
     let denied = search::search(&f.pool, &who, &request).await?;
     assert_eq!(denied.total, 0);
     assert!(denied.hits.is_empty());
@@ -1027,8 +988,7 @@ async fn comparison_index_reset_redelivers_the_original_accepted_prefix() -> Res
     let f = Fixture::new(true, 3).await?;
     let who = f.reader("reader");
     let request = query("finding", None);
-    let initial = search::search(&f.pool, &who, &request).await?;
-    assert_eq!(initial.coverage, "complete");
+    let initial = f.search_complete(&who, &request).await?;
     assert_eq!(initial.total, 3);
     crate::pg_fixture::interrupt_epoch(&f.pool,f.run).await?;
     let cursor = query("finding", initial.next_cursor);
@@ -1301,28 +1261,12 @@ async fn bound_search_authorizes_producer_admissions_and_inherited_retry_denials
     let grant = rule(&reader, &source.name, true);
     access::configure(&f.pool, f.run, 1, &[deny, grant]).await?;
     assert_eq!(search::search(&f.pool, &reader, &request).await?.total, 1);
-    // A valid but substituted read set could otherwise pass every policy
-    // rule and supply a different graph from the one accepted at commit.
     let change = "UPDATE public.workflow_output_generations SET inputs_json=$3
                 WHERE store_id=$1 AND run_id=$2 AND generation=2 AND inputs_json=$4";
     let replacement = r#"["proposal_review_cursor_0"]"#;
-    let changed = sqlx::query(change)
-        .bind(&f.store)
-        .bind(f.run.to_string())
-        .bind(replacement)
-        .bind("[]")
-        .execute(&f.owner)
-        .await?;
-    assert_eq!(changed.rows_affected(), 1);
+    f.swap_guard(change, "[]", replacement).await?;
     let result = search::search(&f.pool, &reader, &request).await;
-    let restored = sqlx::query(change)
-        .bind(&f.store)
-        .bind(f.run.to_string())
-        .bind("[]")
-        .bind(replacement)
-        .execute(&f.owner)
-        .await?;
-    assert_eq!(restored.rows_affected(), 1);
+    f.swap_guard(change, replacement, "[]").await?;
     assert_eq!(result?.total, 0);
     assert_eq!(search::search(&f.pool, &reader, &request).await?.total, 1);
     f.finish().await
@@ -1475,24 +1419,10 @@ async fn bound_file_mirror_and_legacy_receipts_recheck_drift_and_revocation() ->
     let change = "UPDATE public.workflow_output_versions SET sha256=$4
                  WHERE store_id=$1 AND run_id=$2 AND generation=1 AND name=$3 AND sha256=$5";
     let substituted = "0".repeat(64);
-    let changed = sqlx::query(change)
-        .bind(&f.store)
-        .bind(f.run.to_string())
-        .bind(name)
-        .bind(&substituted)
-        .bind(&digest)
-        .execute(&f.owner)
-        .await?;
+    let changed = sqlx::query(change).bind(&f.store).bind(f.run.to_string()).bind(name).bind(&substituted).bind(&digest).execute(&f.owner).await?;
     assert_eq!(changed.rows_affected(), 1);
     let bad = access::admit_source_release(&f.pool, &reader, &old[0].sources, Some(&old[0])).await;
-    let restored = sqlx::query(change)
-        .bind(&f.store)
-        .bind(f.run.to_string())
-        .bind(name)
-        .bind(&digest)
-        .bind(&substituted)
-        .execute(&f.owner)
-        .await?;
+    let restored = sqlx::query(change).bind(&f.store).bind(f.run.to_string()).bind(name).bind(&digest).bind(&substituted).execute(&f.owner).await?;
     assert_eq!(restored.rows_affected(), 1);
     assert!(bad.is_err());
 
