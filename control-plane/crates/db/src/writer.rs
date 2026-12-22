@@ -2543,33 +2543,52 @@ mod tests {
         write_fixture::operation(WriteClass::A, "test_barrier", "run-1/barrier-1")
     }
 
-    #[tokio::test]
-    async fn file_backed_registered_transaction_requires_shared_writer() {
+    async fn open_pool() -> PgPool {
+        crate::pg_fixture::open("").await.unwrap()
+    }
+
+    async fn open_writer() -> (PgPool, DbWriter) {
+        let pool = open_pool().await;
+        let writer = DbWriter::new(pool.clone());
+        (pool, writer)
+    }
+
+    async fn open_file_pool(name: &str) -> (tempfile::TempDir, PgPool) {
         let dir = tempfile::TempDir::new().unwrap();
-        let db_path = dir.path().join("p075-shared-writer-required.sqlite");
+        let db_path = dir.path().join(name);
         let pool = crate::pg_fixture::open(&format!("{}", db_path.to_string_lossy()))
             .await
             .unwrap();
+        (dir, pool)
+    }
 
-        let missing = match begin_registered_immediate_transaction(
+    async fn open_registered_writer(pool: &PgPool) -> Arc<DbWriter> {
+        let writer = Arc::new(DbWriter::new(pool.clone()));
+        register_shared_writer(pool, writer.clone()).await.unwrap();
+        writer
+    }
+
+    fn is_admitted(list: &[&str], op_name: &str) -> bool {
+        list.contains(&op_name)
+    }
+
+    #[tokio::test]
+    async fn file_backed_registered_transaction_requires_shared_writer() {
+        let (_dir, pool) = open_file_pool("p075-shared-writer-required.sqlite").await;
+        let missing = begin_registered_immediate_transaction(
             &pool,
             make_class_a_op(),
             "p075_shared_writer_required",
         )
         .await
-        {
-            Ok(_) => panic!("file-backed transaction unexpectedly opened without shared writer"),
-            Err(error) => error,
-        };
+        .err()
+        .expect("file-backed transaction unexpectedly opened without shared writer");
         assert!(
-            missing
-                .to_string()
-                .contains("P075 shared DbWriter is not registered"),
+            missing.to_string().contains("P075 shared DbWriter is not registered"),
             "file-backed runtime transactions must fail closed without the daemon shared writer; got {missing}"
         );
 
-        let writer = Arc::new(DbWriter::new(pool.clone()));
-        register_shared_writer(&pool, writer.clone()).await.unwrap();
+        let writer = open_registered_writer(&pool).await;
         let tx = begin_registered_immediate_transaction(
             &pool,
             make_class_a_op(),
@@ -2583,16 +2602,9 @@ mod tests {
 
     #[tokio::test]
     async fn shared_writer_lookup_works_for_cloned_file_backed_pool() {
-        let dir = tempfile::TempDir::new().unwrap();
-        let db_path = dir.path().join("p075-shared-writer-clone.sqlite");
-        let pool = crate::pg_fixture::open(&format!("{}", db_path.to_string_lossy()))
-            .await
-            .unwrap();
+        let (_dir, pool) = open_file_pool("p075-shared-writer-clone.sqlite").await;
         let pool_clone = pool.clone();
-
-        let writer = Arc::new(DbWriter::new(pool.clone()));
-        register_shared_writer(&pool, writer.clone()).await.unwrap();
-
+        let writer = open_registered_writer(&pool).await;
         let tx = begin_registered_immediate_transaction(
             &pool_clone,
             make_class_a_op(),
@@ -2608,72 +2620,22 @@ mod tests {
     /// populated with canonical terminal state operations, and unknown operations must be denied.
     #[test]
     fn shutdown_class_a_admission_empty_list_denies_all_phase2_sentinel() {
-        // List is now populated with terminal state operations (Phase 3+ refinement).
-        assert!(
-            !SHUTDOWN_ADMITTED_OPERATIONS.is_empty(),
-            "SHUTDOWN_ADMITTED_OPERATIONS must not be empty; populate with terminal operation names \
-             (run_complete, stage_complete, etc.) so shutdown admits terminal canonical writes."
-        );
-        // Listed operations must be admitted.
-        fn is_admitted(list: &[&str], op_name: &str) -> bool {
-            list.contains(&op_name)
-        }
-        assert!(
-            is_admitted(SHUTDOWN_ADMITTED_OPERATIONS, "run_complete"),
-            "run_complete must be in SHUTDOWN_ADMITTED_OPERATIONS"
-        );
-        assert!(
-            is_admitted(SHUTDOWN_ADMITTED_OPERATIONS, "stage_complete"),
-            "stage_complete must be in SHUTDOWN_ADMITTED_OPERATIONS"
-        );
-        // Unknown operations must still be denied (fail-closed for unlisted ops).
-        assert!(
-            !is_admitted(SHUTDOWN_ADMITTED_OPERATIONS, "unlisted_terminal_op"),
-            "unlisted operations must still be denied (fail-closed for unlisted)"
-        );
+        assert!(!SHUTDOWN_ADMITTED_OPERATIONS.is_empty());
+        assert!(is_admitted(SHUTDOWN_ADMITTED_OPERATIONS, "run_complete"));
+        assert!(is_admitted(SHUTDOWN_ADMITTED_OPERATIONS, "stage_complete"));
+        assert!(!is_admitted(SHUTDOWN_ADMITTED_OPERATIONS, "unlisted_terminal_op"));
     }
 
-    /// Verify the shutdown admission filter semantics in isolation (LIFT-REL-03).
-    ///
-    /// The filter logic is fail-closed: empty list → deny all; non-empty list → admit only listed ops.
-    /// This test exercises all branches using a local helper that mirrors submit()'s filter code.
     #[test]
     fn shutdown_admission_filter_fails_closed_with_empty_or_partial_list() {
-        fn is_admitted(list: &[&str], op_name: &str) -> bool {
-            list.contains(&op_name)
+        for op in ["run_complete", "stage_complete", "arbitrary_operation"] {
+            assert!(!is_admitted(&[], op), "empty list must deny {op}");
         }
-        // Fail-closed: empty list → no operations are admitted.
-        assert!(
-            !is_admitted(&[], "run_complete"),
-            "empty list must deny all (fail-closed)"
-        );
-        assert!(
-            !is_admitted(&[], "stage_complete"),
-            "empty list must deny all (fail-closed)"
-        );
-        assert!(
-            !is_admitted(&[], "arbitrary_operation"),
-            "empty list must deny all (fail-closed)"
-        );
-
-        // Phase 3+ simulation: non-empty list → only listed ops admitted.
         let list = ["run_complete", "stage_complete"];
-        assert!(
-            is_admitted(&list, "run_complete"),
-            "listed op must be admitted"
-        );
-        assert!(
-            is_admitted(&list, "stage_complete"),
-            "listed op must be admitted"
-        );
-        assert!(
-            !is_admitted(&list, "arbitrary_operation"),
-            "unlisted op must be denied"
-        );
-        assert!(
-            !is_admitted(&list, ""),
-            "empty op name must be denied if unlisted"
-        );
+        assert!(is_admitted(&list, "run_complete"));
+        assert!(is_admitted(&list, "stage_complete"));
+        assert!(!is_admitted(&list, "arbitrary_operation"));
+        assert!(!is_admitted(&list, ""));
     }
 
     #[test]
@@ -2683,16 +2645,12 @@ mod tests {
         assert!(WARN_WAL_SIZE_BYTES < CRITICAL_WAL_SIZE_BYTES);
         assert!(TELEMETRY_MEMORY_CAP_BYTES > 0);
         assert!(TELEMETRY_MAX_SAMPLES > 0);
-        assert!(
-            COALESCE_MAX_KEYS > 0,
-            "COALESCE_MAX_KEYS must be a positive bound"
-        );
+        assert!(COALESCE_MAX_KEYS > 0);
     }
 
     #[tokio::test]
     async fn full_rebuild_dispatches_only_its_keys_before_periodic_flush() {
-        let pool = crate::pg_fixture::open("").await.unwrap();
-        let writer = DbWriter::new(pool);
+        let (_pool, writer) = open_writer().await;
         let write = |key: &str| {
             let mut op = repository_transaction_operation("projections.rebuild_run_summary");
             op.idempotency_key = key.to_owned();
@@ -2723,24 +2681,11 @@ mod tests {
         writer.shutdown().await;
     }
 
-    /// Unit test for coalescing buffer saturation logic.
-    ///
-    /// Fills `CoalescingBuffer` to `COALESCE_MAX_KEYS` entries using the internal struct
-    /// (accessible here because tests are in the same module), then verifies that the
-    /// saturation check fires before any new entry would be inserted.
-    ///
-    /// This tests the logic layer only; the integration-level rejection through DbWriter.submit
-    /// is covered separately in the proposal_075_dbwriter integration test.
     #[test]
     fn coalescing_buffer_saturation_check_fires_at_max_keys() {
         let mut buf = CoalescingBuffer::new();
-        // Fill to capacity with distinct keys.
         for i in 0..COALESCE_MAX_KEYS {
             let key = format!("run-sat/key-{i}");
-            // We can't construct CoalescedEntry without a real oneshot channel, so just
-            // verify the saturation condition using the buffer's length before insert.
-            // Simulate insertion by directly inserting a placeholder entry.
-            use tokio::sync::oneshot;
             let (tx, _rx) = oneshot::channel::<WriteResult>();
             let op = write_fixture::operation(WriteClass::B, "test_saturation", key.clone());
             let work: WriteWork = Box::new(|_pool, _| Box::pin(async { Ok(1u32) }));
@@ -2759,20 +2704,11 @@ mod tests {
                 },
             );
         }
-        // Buffer is now at COALESCE_MAX_KEYS entries.
         assert_eq!(buf.entries.len(), COALESCE_MAX_KEYS);
-        // The saturation check in submit_class_b fires when entries.len() >= COALESCE_MAX_KEYS.
-        assert!(
-            buf.entries.len() >= COALESCE_MAX_KEYS,
-            "saturation check must fire: buffer at {} >= max {}",
-            buf.entries.len(),
-            COALESCE_MAX_KEYS
-        );
-        // Draining clears the buffer and allows new entries.
+        assert!(buf.entries.len() >= COALESCE_MAX_KEYS);
         let drained = buf.drain_all();
         assert_eq!(drained.len(), COALESCE_MAX_KEYS);
         assert_eq!(buf.entries.len(), 0);
-        // After drain, saturation check no longer fires.
         assert!(buf.entries.len() < COALESCE_MAX_KEYS);
     }
 
@@ -2789,11 +2725,7 @@ mod tests {
             WriteLane::TelemetryRollup,
         ];
         for lane in &all_lanes {
-            assert!(
-                in_order.contains(lane),
-                "Lane {:?} missing from LANE_DRAIN_ORDER",
-                lane
-            );
+            assert!(in_order.contains(lane), "Lane {:?} missing from LANE_DRAIN_ORDER", lane);
         }
         assert_eq!(LANE_DRAIN_ORDER.len(), all_lanes.len());
     }
@@ -2809,41 +2741,25 @@ mod tests {
         }
     }
 
-    // -----------------------------------------------------------------------
-    // Phase 2: validate() still works independently of the executor
-    // -----------------------------------------------------------------------
-
     #[tokio::test]
     async fn dbwriter_submit_deadline_exceeds_policy_is_rejected() {
-        let pool = crate::pg_fixture::open("").await.unwrap();
-        let writer = DbWriter::new(pool);
+        let (_pool, writer) = open_writer().await;
         let op = WriteOperation {
-            deadline: Duration::from_millis(20_000), // exceeds 5_000 ms policy
+            deadline: Duration::from_millis(20_000),
             ..write_fixture::operation(WriteClass::A, "test_deadline_policy", "k")
         };
         let result = writer.submit(op, |_pool| async { Ok(0u32) }).await;
         assert!(
-            matches!(
-                result,
-                WriteResult::WriteRejected {
-                    reason: "deadline_exceeds_policy",
-                    ..
-                }
-            ),
+            matches!(result, WriteResult::WriteRejected { reason: "deadline_exceeds_policy", .. }),
             "expected WriteRejected(deadline_exceeds_policy), got {:?}",
             result
         );
         writer.shutdown().await;
     }
 
-    // -----------------------------------------------------------------------
-    // Phase 2: real executor returns Committed for valid work
-    // -----------------------------------------------------------------------
-
     #[tokio::test]
     async fn queued_operator_command_shares_turns_with_critical_barriers() {
-        let pool = crate::pg_fixture::open("").await.unwrap();
-        let writer = Arc::new(DbWriter::new(pool));
+        let writer = Arc::new(DbWriter::new(open_pool().await));
         let (entered, started) = oneshot::channel();
         let (release, held) = oneshot::channel();
         let first = writer.clone();
@@ -2878,7 +2794,7 @@ mod tests {
                 Ok(1)
             }).await
         });
-        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        tokio::time::timeout(Duration::from_secs(5), async {
             while writer.critical_barrier_tx.capacity() != WriteLane::CriticalBarrier.capacity() - 8
                 || writer.operator_command_tx.capacity() != WriteLane::OperatorCommand.capacity() - 1
             {
@@ -2896,33 +2812,23 @@ mod tests {
 
     #[tokio::test]
     async fn dbwriter_submit_valid_work_returns_committed() {
-        let pool = crate::pg_fixture::open("").await.unwrap();
-        let writer = DbWriter::new(pool.clone());
-        let op = make_class_a_op();
-
+        let (_pool, writer) = open_writer().await;
         let result = writer
-            .submit(op, |pool| async move {
-                // A real read-only transaction to prove the executor runs.
+            .submit(make_class_a_op(), |pool| async move {
                 let mut tx = begin_immediate_with_retry(&pool, "test_barrier").await?;
                 let _row: (i64,) = sqlx::query_as("SELECT 1").fetch_one(&mut *tx).await?;
                 tx.commit().await?;
                 Ok(1u32)
             })
             .await;
-
-        assert!(
-            matches!(result, WriteResult::Committed),
-            "expected Committed, got {:?}",
-            result
-        );
+        assert!(matches!(result, WriteResult::Committed), "expected Committed, got {:?}", result);
         writer.shutdown().await;
     }
 
     #[tokio::test]
     async fn registered_repository_transaction_commits_through_queued_writer() {
-        let pool = crate::pg_fixture::open("").await.unwrap();
-        let writer = Arc::new(DbWriter::new(pool.clone()));
-        register_shared_writer(&pool, writer.clone()).await.unwrap();
+        let pool = open_pool().await;
+        let writer = open_registered_writer(&pool).await;
         let mut tx = begin_repository_transaction(&pool, "test_registered_repository_transaction")
             .await
             .unwrap();
@@ -2941,35 +2847,24 @@ mod tests {
         writer.shutdown().await;
     }
 
-    // -----------------------------------------------------------------------
-    // Phase 2: WriteTimeout when work exceeds remaining deadline
-    // -----------------------------------------------------------------------
-
     #[tokio::test]
     async fn dbwriter_submit_returns_write_timeout_when_work_is_slow() {
-        let pool = crate::pg_fixture::open("").await.unwrap();
-        let writer = DbWriter::new(pool);
+        let (_pool, writer) = open_writer().await;
         let op = WriteOperation {
-            deadline: Duration::from_millis(50), // very short deadline
+            deadline: Duration::from_millis(50),
             ..write_fixture::operation(WriteClass::A, "test_slow_write", "run-1/slow")
         };
-
         let result = writer
             .submit(op, |_pool| async {
-                // Sleep longer than the deadline.
-                tokio::time::sleep(tokio::time::Duration::from_millis(500)).await;
+                tokio::time::sleep(Duration::from_millis(500)).await;
                 Ok(1u32)
             })
             .await;
-
         assert!(
             matches!(
                 result,
                 WriteResult::WriteTimeout
-                    | WriteResult::WriteRejected {
-                        reason: "lane_saturated",
-                        ..
-                    }
+                    | WriteResult::WriteRejected { reason: "lane_saturated", .. }
             ),
             "expected WriteTimeout or WriteRejected(lane_saturated), got {:?}",
             result
@@ -2977,24 +2872,14 @@ mod tests {
         writer.shutdown().await;
     }
 
-    // -----------------------------------------------------------------------
-    // Phase 2: WriteBusyExhausted when work returns a SQLite busy error
-    // -----------------------------------------------------------------------
-
     #[tokio::test]
     async fn dbwriter_submit_returns_write_busy_exhausted_on_busy_error() {
-        let pool = crate::pg_fixture::open("").await.unwrap();
-        let writer = DbWriter::new(pool);
-        let op = make_class_a_op();
-
-        // Simulate a work closure that returns a SQLite SQLITE_BUSY error (code 5).
+        let (_pool, writer) = open_writer().await;
         let result = writer
-            .submit(op, |_pool| async {
-                let db_err = sqlx::Error::Database(Box::new(MockBusyError));
-                Err(anyhow::Error::new(db_err))
+            .submit(make_class_a_op(), |_pool| async {
+                Err(anyhow::Error::new(sqlx::Error::Database(Box::new(MockBusyError))))
             })
             .await;
-
         assert!(
             matches!(result, WriteResult::WriteBusyExhausted),
             "expected WriteBusyExhausted, got {:?}",
@@ -3003,49 +2888,28 @@ mod tests {
         writer.shutdown().await;
     }
 
-    // -----------------------------------------------------------------------
-    // Phase 2: WriteFailed when work returns a non-busy error
-    // -----------------------------------------------------------------------
-
     #[tokio::test]
     async fn dbwriter_submit_returns_write_failed_on_generic_error() {
-        let pool = crate::pg_fixture::open("").await.unwrap();
-        let writer = DbWriter::new(pool);
-        let op = make_class_a_op();
-
+        let (_pool, writer) = open_writer().await;
         let result = writer
-            .submit(op, |_pool| async {
+            .submit(make_class_a_op(), |_pool| async {
                 Err(anyhow::anyhow!("simulated SQL constraint violation"))
             })
             .await;
-
-        assert!(
-            matches!(result, WriteResult::WriteFailed),
-            "expected WriteFailed, got {:?}",
-            result
-        );
+        assert!(matches!(result, WriteResult::WriteFailed), "expected WriteFailed, got {:?}", result);
         writer.shutdown().await;
     }
 
-    // -----------------------------------------------------------------------
-    // Phase 2: Heartbeat sets alive=true after executor starts
-    // -----------------------------------------------------------------------
-
     #[tokio::test]
     async fn dbwriter_heartbeat_sets_alive_after_tick() {
-        let pool = crate::pg_fixture::open("").await.unwrap();
-        let writer = DbWriter::new(pool);
-
-        // The heartbeat ticks every 1s. Wait up to 2s for it to fire.
-        let deadline = tokio::time::Instant::now() + tokio::time::Duration::from_secs(2);
-        loop {
-            if writer.is_alive() {
-                break;
-            }
-            if tokio::time::Instant::now() >= deadline {
-                panic!("DbWriter heartbeat did not set alive=true within 2s");
-            }
-            tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
+        let (_pool, writer) = open_writer().await;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        while !writer.is_alive() {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "DbWriter heartbeat did not set alive=true within 2s"
+            );
+            tokio::time::sleep(Duration::from_millis(100)).await;
         }
         writer.shutdown().await;
     }
@@ -3053,20 +2917,9 @@ mod tests {
     #[test]
     fn starvation_watchdog_ignores_empty_lower_lane_after_prior_drain() {
         let heartbeat = DbWriterHeartbeat::new();
-        let lower_last_drain = [
-            None,
-            Some(Instant::now() - Duration::from_secs(STARVATION_WATCHDOG_SECS + 1)),
-            None,
-            None,
-        ];
-
+        let lower_last_drain = [None, Some(Instant::now() - Duration::from_secs(STARVATION_WATCHDOG_SECS + 1)), None, None];
         check_starvation(&lower_last_drain, false, &heartbeat);
-
-        assert_eq!(
-            heartbeat.starvation_total.load(Ordering::Relaxed),
-            0,
-            "idle lower lanes with no queued work must not be reported as starved"
-        );
+        assert_eq!(heartbeat.starvation_total.load(Ordering::Relaxed), 0);
     }
 
     #[test]
@@ -3074,50 +2927,27 @@ mod tests {
         let heartbeat = DbWriterHeartbeat::new();
         let lane_idx = WriteLane::CoalescedProjection.drain_order_index();
         heartbeat.lane_pending_count[lane_idx].store(1, Ordering::Relaxed);
-        let lower_last_drain = [
-            None,
-            Some(Instant::now() - Duration::from_secs(STARVATION_WATCHDOG_SECS + 1)),
-            None,
-            None,
-        ];
-
+        let lower_last_drain = [None, Some(Instant::now() - Duration::from_secs(STARVATION_WATCHDOG_SECS + 1)), None, None];
         check_starvation(&lower_last_drain, false, &heartbeat);
-
-        assert_eq!(
-            heartbeat.starvation_total.load(Ordering::Relaxed),
-            1,
-            "pending lower-lane work that cannot drain past the watchdog must still be reported"
-        );
+        assert_eq!(heartbeat.starvation_total.load(Ordering::Relaxed), 1);
     }
-
-    // -----------------------------------------------------------------------
-    // Phase 2: Graceful shutdown drains a pending Class A write
-    // -----------------------------------------------------------------------
 
     #[tokio::test]
     async fn dbwriter_graceful_shutdown_completes_pending_class_a() {
-        let pool = crate::pg_fixture::open("").await.unwrap();
-        let writer = std::sync::Arc::new(DbWriter::new(pool.clone()));
+        let writer = Arc::new(DbWriter::new(open_pool().await));
         let writer2 = writer.clone();
-
-        let op = make_class_a_op();
-        // Submit the write in a separate task before calling shutdown.
         let submit_handle = tokio::spawn(async move {
             writer2
-                .submit(op, |pool| async move {
+                .submit(make_class_a_op(), |pool| async move {
                     let tx = begin_immediate_with_retry(&pool, "test_shutdown_a").await?;
                     tx.commit().await?;
                     Ok(1u32)
                 })
                 .await
         });
-
-        // Give the write a moment to enqueue, then initiate shutdown.
-        tokio::time::sleep(tokio::time::Duration::from_millis(10)).await;
+        tokio::time::sleep(Duration::from_millis(10)).await;
         writer.shutdown().await;
-
         let result = submit_handle.await.expect("submit task panicked");
-        // The write should have committed (or at worst WriteTimeout if budget was tight).
         assert!(
             matches!(result, WriteResult::Committed | WriteResult::WriteTimeout),
             "expected Committed or WriteTimeout during graceful shutdown, got {:?}",
@@ -3125,27 +2955,17 @@ mod tests {
         );
     }
 
-    // -----------------------------------------------------------------------
-    // Phase 2: B/C/D writes are rejected after shutdown is signaled
-    // -----------------------------------------------------------------------
-
     #[tokio::test]
     async fn dbwriter_rejects_non_class_a_during_shutdown() {
-        let pool = crate::pg_fixture::open("").await.unwrap();
-        let writer = DbWriter::new(pool);
+        let (_pool, writer) = open_writer().await;
         writer.shutdown().await;
-
-        let op =
-            write_fixture::operation(WriteClass::B, "test_coalesced", "run-1/surface-1/proj-1");
-
+        let op = write_fixture::operation(WriteClass::B, "test_coalesced", "run-1/surface-1/proj-1");
         let result = writer.submit(op, |_pool| async { Ok(0u32) }).await;
         assert!(
             matches!(
                 result,
-                WriteResult::WriteRejected {
-                    reason: "shutdown_admission_denied",
-                    ..
-                } | WriteResult::WriteFailed
+                WriteResult::WriteRejected { reason: "shutdown_admission_denied", .. }
+                    | WriteResult::WriteFailed
             ),
             "expected rejection after shutdown, got {:?}",
             result
@@ -3154,13 +2974,11 @@ mod tests {
 
     #[tokio::test]
     async fn xcode_effect_drain_admission_commits_only_settlement() {
-        let pool = crate::pg_fixture::open("").await.unwrap();
+        let (pool, writer) = open_writer().await;
         sqlx::query("CREATE TABLE fixture_drain_commits (operation TEXT PRIMARY KEY)")
             .execute(&pool)
             .await
             .unwrap();
-        let writer = DbWriter::new(pool.clone());
-        // Exercise actual transaction admission while the writer can still drain.
         writer.shutdown_in_progress.store(true, Ordering::Relaxed);
         for name in [
             "xcode_effect.prepare",
@@ -3199,58 +3017,38 @@ mod tests {
                 .fetch_all(&pool)
                 .await
                 .unwrap();
-        assert_eq!(
-            committed,
-            vec!["xcode_effect.cancel", "xcode_effect.complete"]
-        );
+        assert_eq!(committed, vec!["xcode_effect.cancel", "xcode_effect.complete"]);
         writer.shutdown().await;
     }
 
-    // -----------------------------------------------------------------------
     // Idempotency key hash regression tests (P075-SEC-MED-001)
-    // -----------------------------------------------------------------------
-
     #[test]
     fn idempotency_key_hash_does_not_equal_raw_key() {
         let raw_key = "run-1/stage-1/agent-1/transcript-001";
         let hashed = hash_idempotency_key(raw_key);
-        assert_ne!(hashed, raw_key, "hash must not equal raw key");
-        assert_eq!(hashed.len(), 16, "hash must be 16 hex chars (8 bytes)");
-        assert!(
-            hashed.chars().all(|c| c.is_ascii_hexdigit()),
-            "hash must be lowercase hex, got: {hashed}"
-        );
+        assert_ne!(hashed, raw_key);
+        assert_eq!(hashed.len(), 16);
+        assert!(hashed.chars().all(|c| c.is_ascii_hexdigit()), "got: {hashed}");
     }
 
     #[test]
     fn idempotency_key_hash_is_deterministic() {
         let key = "run-42/stage-7/checkpoint";
-        assert_eq!(
-            hash_idempotency_key(key),
-            hash_idempotency_key(key),
-            "hash must be deterministic for the same input"
-        );
+        assert_eq!(hash_idempotency_key(key), hash_idempotency_key(key));
     }
 
     #[test]
     fn idempotency_key_hash_differs_for_distinct_keys() {
-        let h1 = hash_idempotency_key("run-1/stage-1");
-        let h2 = hash_idempotency_key("run-2/stage-1");
-        assert_ne!(h1, h2, "distinct keys must produce distinct hashes");
+        assert_ne!(hash_idempotency_key("run-1/stage-1"), hash_idempotency_key("run-2/stage-1"));
     }
 
     #[test]
     fn idempotency_key_hash_does_not_contain_raw_path_fragments() {
-        let key = "run-secret-project/stage-confidential/agent-private";
-        let hashed = hash_idempotency_key(key);
-        assert!(!hashed.contains("secret"));
-        assert!(!hashed.contains("confidential"));
-        assert!(!hashed.contains("private"));
+        let hashed = hash_idempotency_key("run-secret-project/stage-confidential/agent-private");
+        for fragment in ["secret", "confidential", "private"] {
+            assert!(!hashed.contains(fragment));
+        }
     }
-
-    // -----------------------------------------------------------------------
-    // Mock busy error for WriteBusyExhausted test
-    // -----------------------------------------------------------------------
 
     #[derive(Debug)]
     struct MockBusyError;
