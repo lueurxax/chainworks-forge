@@ -7644,7 +7644,7 @@ mod tests {
         projections::rebuild_all_for_run(&pool, run_id).await.unwrap();
         let stored = db::repos::agent_executions::list_by_run(&pool, run_id).await.unwrap();
         let stored_by_id: HashMap<_, _> = stored.iter().map(|e| (e.id.to_string(), e.provider.clone())).collect();
-        let expected_active = |p: &str| if P093_CODEX_PROVIDER_ALIASES.contains(&p) { "codex" } else { p };
+        fn expected_active(p: &str) -> &str { if P093_CODEX_PROVIDER_ALIASES.contains(&p) { "codex" } else { p } }
         for row in p093_active_agent_executions(&pool, run_id, stored.clone()).await.unwrap() {
             assert_eq!(row.provider, expected_active(&stored_by_id[row.id.as_str()]));
         }
@@ -8266,7 +8266,7 @@ mod tests {
         ] {
             for mode in [auth::boundary::PolicyMode::Shadow, auth::boundary::PolicyMode::Enforce] {
                 let pool = test_pool().await;
-                let (table, principal) = p072_query_policy_table(tok, id, class, false);
+                let (table, principal) = p072_query_policy_table(tok, id, class.clone(), false);
                 let resp = exec_as(&boundary_schema(pool, table, mode.clone()), principal, query).await;
                 assert!(!resp.errors.is_empty(), "allow_queries=false must deny {label} after BoundaryPolicy {mode:?} allow: {resp:?}");
             }
