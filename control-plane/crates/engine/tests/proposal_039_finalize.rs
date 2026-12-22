@@ -72,6 +72,34 @@ async fn open_pool(path: &Path) -> PgPool {
     pool
 }
 
+async fn assert_counts(pool: &PgPool, checks: &[(&'static str, i64)]) {
+    for &(query, expected) in checks {
+        assert_eq!(count_sql(pool, query).await, expected, "{query}");
+    }
+}
+
+async fn hold_for_changed_material(
+    pool: &PgPool,
+    op_id: &str,
+    version: i64,
+    caller_fingerprint: &str,
+) {
+    continuations::reconcile_command(
+        pool,
+        op_id,
+        version,
+        Some(domain::run_carry_forward_api::ContinuationReasonCode::PreparedMaterialChanged),
+        &db::repos::run_continuation_commands::CommandIdentity {
+            caller_fingerprint,
+            caller_request_id: &Uuid::new_v4().to_string(),
+            command: "runs.continuation_reconcile",
+            intent_sha256: &"a".repeat(64),
+        },
+    )
+    .await
+    .unwrap();
+}
+
 fn manifest_sha(op: &db::repos::run_continuations::Continuation) -> ContentDigest {
     ContentDigest::from_sha256_hex(op.manifest_sha256.as_deref().unwrap()).unwrap()
 }
@@ -107,39 +135,15 @@ async fn preparation_metrics_publish_only_after_durable_prepared_and_include_res
     pg_test_support::execute!(&f.pool, "INSERT INTO run_execution_fences(source_run_id,operation_id,generation,disposition,created_at) VALUES ($1,$2,1,'reserved',$3)", &source, &id, age.to_rfc3339());
     pg_test_support::execute!(&f.pool, "INSERT INTO work_items(id,kind,payload_json,created_at,scheduled_at) VALUES ($1,'prepare_run_continuation',$2,$3,$4)", Uuid::new_v4().to_string(), json!({"operation_id":id,"generation":1}).to_string(), age.to_rfc3339(), age.to_rfc3339());
     let op = f.operation(&id).await;
-    assert_eq!(
-        db::metrics::get_counter("run_continuation_preserved_bytes_total"),
-        0
-    );
+    assert_eq!(db::metrics::get_counter("run_continuation_preserved_bytes_total"), 0);
     let prepared = run_job_with_observer(&f, &op, plan, None).await.unwrap();
     let manifest = read_manifest(&prepared).await.unwrap();
-    assert_eq!(
-        continuations::find(&f.pool, &op.operation_id)
-            .await
-            .unwrap()
-            .unwrap()
-            .phase,
-        "prepared"
-    );
-    assert_eq!(
-        db::metrics::get_counter("run_continuation_preserved_bytes_total"),
-        manifest.preserved_bytes
-    );
+    assert_eq!(continuations::find(&f.pool, &op.operation_id).await.unwrap().unwrap().phase, "prepared");
+    assert_eq!(db::metrics::get_counter("run_continuation_preserved_bytes_total"), manifest.preserved_bytes);
     let metrics = db::metrics::p039_rollout_metric_values_json();
-    assert_eq!(
-        metrics["run_continuation_phase_duration_ms"]["preparing"]["sample_count"],
-        1
-    );
-    assert!(
-        metrics["run_continuation_phase_duration_ms"]["preparing"]["p95"]
-            .as_u64()
-            .unwrap()
-            >= 90_000
-    );
-    assert!(
-        !metrics.to_string().contains(&op.operation_id)
-            && !metrics.to_string().contains(f.owned.to_str().unwrap())
-    );
+    assert_eq!(metrics["run_continuation_phase_duration_ms"]["preparing"]["sample_count"], 1);
+    assert!(metrics["run_continuation_phase_duration_ms"]["preparing"]["p95"].as_u64().unwrap() >= 90_000);
+    assert!(!metrics.to_string().contains(&op.operation_id) && !metrics.to_string().contains(f.owned.to_str().unwrap()));
 
     let failed = Fixture::new().await;
     let plan = failed.plan().await;
@@ -149,9 +153,7 @@ async fn preparation_metrics_publish_only_after_durable_prepared_and_include_res
         operation: op.operation_id.clone(),
         chunks: AtomicUsize::new(0),
     });
-    assert!(run_job_with_observer(&failed, &op, plan, Some(observer))
-        .await
-        .is_err());
+    assert!(run_job_with_observer(&failed, &op, plan, Some(observer)).await.is_err());
     assert_eq!(db::metrics::p039_rollout_metric_values_json(), metrics);
 }
 
@@ -161,74 +163,45 @@ async fn complete_manifest_survives_restart_without_installing_rows_or_historica
     let op = f.prepare().await;
     assert_eq!(op.phase, "prepared");
     let m = read_verified_manifest(&op).await.unwrap();
-    assert_eq!(m.inputs.len(), 2);
-    assert_eq!(m.input_provenance.len(), 2);
+    assert_eq!((m.inputs.len(), m.input_provenance.len()), (2, 2));
     assert_eq!(m.successor.id.to_string(), op.reserved_successor_run_id);
     assert_eq!(m.successor.status, domain::run::RunStatus::Pending);
-    assert_eq!(
-        m.successor.current_state.as_deref(),
-        Some("state_4_proposal_reviewed")
-    );
+    assert_eq!(m.successor.current_state.as_deref(), Some("state_4_proposal_reviewed"));
     assert!(
         m.successor.delivery_preflight_json.is_none()
             && m.successor.review_routing_json.is_none()
             && m.plan["entries"].as_array().unwrap().len() > 2
     );
     assert_eq!(m.target_sha256, canonical_digest(&m.target).unwrap());
-    assert_eq!(
-        m.capability_delta_sha256,
-        canonical_digest(&m.plan["capability_delta"]).unwrap()
-    );
+    assert_eq!(m.capability_delta_sha256, canonical_digest(&m.plan["capability_delta"]).unwrap());
     let seed = p039_fixture::input_by_role(&m, EntryRole::ExecutionSeed);
     assert_eq!(seed.target_logical_name, "proposal_current");
     assert_eq!(seed.target_relative_path, "proposals/current/proposal.md");
-    assert_eq!(
-        fs::read(m.workspace.metadata_root.join(&seed.target_relative_path)).unwrap(),
-        f.seed
-    );
-    assert!(p039_fixture::input_by_role(&m, EntryRole::ReferenceOnly)
-        .target_relative_path
-        .starts_with("carry-forward/references/"));
+    assert_eq!(fs::read(m.workspace.metadata_root.join(&seed.target_relative_path)).unwrap(), f.seed);
+    assert!(p039_fixture::input_by_role(&m, EntryRole::ReferenceOnly).target_relative_path.starts_with("carry-forward/references/"));
     assert!(
-        !m.workspace
-            .metadata_root
-            .join("audit/proposal-vs-implementation.json")
-            .exists()
-            && !m
-                .workspace
-                .metadata_root
-                .join("proposals/approved")
-                .exists()
+        !m.workspace.metadata_root.join("audit/proposal-vs-implementation.json").exists()
+            && !m.workspace.metadata_root.join("proposals/approved").exists()
     );
-    assert_eq!(
-        fs::read(m.workspace.checkout_root.join("product.txt")).unwrap(),
-        b"dirty source\n"
-    );
-    for (query, expected) in [
-        ("SELECT COUNT(*) FROM runs", 1),
-        ("SELECT COUNT(*) FROM artifacts", 2),
-        ("SELECT COUNT(*) FROM run_continuation_inputs", 0),
-        ("SELECT COUNT(*) FROM approvals", 1),
-    ] {
-        assert_eq!(count_sql(&f.pool, query).await, expected, "{query}");
-    }
-    assert_eq!(
-        read_verified_manifest(&op).await.unwrap().plan_sha256,
-        m.plan_sha256
-    );
+    assert_eq!(fs::read(m.workspace.checkout_root.join("product.txt")).unwrap(), b"dirty source\n");
+    assert_counts(
+        &f.pool,
+        &[
+            ("SELECT COUNT(*) FROM runs", 1),
+            ("SELECT COUNT(*) FROM artifacts", 2),
+            ("SELECT COUNT(*) FROM run_continuation_inputs", 0),
+            ("SELECT COUNT(*) FROM approvals", 1),
+        ],
+    )
+    .await;
+    assert_eq!(read_verified_manifest(&op).await.unwrap().plan_sha256, m.plan_sha256);
 }
 
 #[tokio::test]
 async fn unreserved_job_and_pure_constructor_create_no_files() {
     let f = Fixture::new().await;
-    let plan = f.plan().await;
     let lane = PreparationLane::new(f.pool.clone());
-    assert!(lane
-        .try_submit(f.job(Uuid::new_v4(), plan))
-        .unwrap()
-        .wait()
-        .await
-        .is_err());
+    assert!(lane.try_submit(f.job(Uuid::new_v4(), f.plan().await)).unwrap().wait().await.is_err());
     lane.shutdown().await.unwrap();
     assert_eq!(fs::read_dir(&f.owned).unwrap().count(), 0);
 }
@@ -237,14 +210,8 @@ async fn unreserved_job_and_pure_constructor_create_no_files() {
 async fn selected_source_digest_change_is_held_without_manifest() {
     let f = Fixture::new().await;
     let (plan, op) = (f.plan().await, f.reserve(&f.plan().await).await);
-    fs::write(
-        f.metadata.join("proposals/current/proposal.md"),
-        vec![b'y'; f.seed.len()],
-    )
-    .unwrap();
-    let error = run_job_with_observer(&f, &op, plan, None)
-        .await
-        .unwrap_err();
+    fs::write(f.metadata.join("proposals/current/proposal.md"), vec![b'y'; f.seed.len()]).unwrap();
+    let error = run_job_with_observer(&f, &op, plan, None).await.err().expect("source changed");
     assert!(error.to_string().contains("source_changed"), "{error:#}");
     let now = f.operation(&op.operation_id).await;
     assert_eq!(now.phase, "needs_reconciliation");
@@ -260,16 +227,9 @@ async fn restart_readback_rejects_manifest_input_and_checkout_tampering() {
     let path = Path::new(op.manifest_ref.as_ref().unwrap());
     let bytes = fs::read(path).unwrap();
     fs::write(path, b"not json").unwrap();
-    assert!(read_verified_manifest(&op)
-        .await
-        .unwrap_err()
-        .to_string()
-        .contains("manifest digest"));
+    assert!(read_verified_manifest(&op).await.err().expect("tampered manifest").to_string().contains("manifest digest"));
     fs::write(path, bytes).unwrap();
-    let input_path = m
-        .workspace
-        .metadata_root
-        .join(&p039_fixture::input_by_role(&m, EntryRole::ExecutionSeed).target_relative_path);
+    let input_path = m.workspace.metadata_root.join(&p039_fixture::input_by_role(&m, EntryRole::ExecutionSeed).target_relative_path);
     fs::write(&input_path, b"changed").unwrap();
     assert!(read_verified_manifest(&op).await.is_err());
     fs::write(&input_path, &f.seed).unwrap();
@@ -322,41 +282,28 @@ async fn service_rejects_changed_missing_or_corrupt_successor_index_without_repa
         assert_eq!(denial["status"], "denied");
         assert_eq!(denial["denial"]["code"], "prepared_material_changed");
         let current = f.operation(&op.operation_id).await;
-        continuations::reconcile_command(
-            &f.pool,
-            &op.operation_id,
-            current.version,
-            Some(domain::run_carry_forward_api::ContinuationReasonCode::PreparedMaterialChanged),
-            &db::repos::run_continuation_commands::CommandIdentity {
-                caller_fingerprint: "index-hold",
-                caller_request_id: &Uuid::new_v4().to_string(),
-                command: "runs.continuation_reconcile",
-                intent_sha256: &"a".repeat(64),
-            },
-        )
-        .await
-        .unwrap();
+        hold_for_changed_material(&f.pool, &op.operation_id, current.version, "index-hold").await;
         let held = f.operation(&op.operation_id).await;
-        service.call("runs.continuation_reconcile", &principal, json!({"operation_id":op.operation_id,"expected_version":held.version,"caller_request_id":Uuid::new_v4(),"reason":"Verify prepared index without repair"})).await.unwrap();
+        service
+            .call(
+                "runs.continuation_reconcile",
+                &principal,
+                json!({"operation_id": op.operation_id, "expected_version": held.version, "caller_request_id": Uuid::new_v4(), "reason": "Verify prepared index without repair"}),
+            )
+            .await
+            .unwrap();
         let held = f.operation(&op.operation_id).await;
         assert_eq!(held.phase, "needs_reconciliation");
         assert!(held.successor_run_id.is_none());
         assert!(held.holds_json.contains("prepared_material_changed"));
         assert_eq!(fs::read(&index).ok(), changed);
         assert_eq!(fs::read(f.root.join(".git/index")).unwrap(), source_index);
-        assert_eq!(
-            fs::read(manifest.workspace.checkout_root.join("product.txt")).unwrap(),
-            product
-        );
-        assert_eq!(count_sql(&f.pool, "SELECT COUNT(*) FROM runs").await, 1);
-        assert_eq!(
-            count_sql(
-                &f.pool,
-                "SELECT COUNT(*) FROM work_items WHERE kind='advance_run'"
-            )
-            .await,
-            0
-        );
+        assert_eq!(fs::read(manifest.workspace.checkout_root.join("product.txt")).unwrap(), product);
+        assert_counts(
+            &f.pool,
+            &[("SELECT COUNT(*) FROM runs", 1), ("SELECT COUNT(*) FROM work_items WHERE kind='advance_run'", 0)],
+        )
+        .await;
         assert_source_guarded(&f, &op).await;
     }
 }
@@ -449,24 +396,13 @@ async fn enospc_after_first_real_chunk_retains_partial_evidence_without_publicat
     let root = f.owned.join(&op.operation_id);
     let destination = root.join("metadata/proposals/current");
     assert!(!destination.join("proposal.md").exists() && !root.join("manifest.json").exists());
-    let partial: Vec<_> = fs::read_dir(&destination)
-        .unwrap()
-        .map(|e| e.unwrap().path())
-        .collect();
+    let partial: Vec<_> = fs::read_dir(&destination).unwrap().map(|e| e.unwrap().path()).collect();
     assert_eq!(partial.len(), 1);
-    assert!(partial[0]
-        .file_name()
-        .unwrap()
-        .to_str()
-        .unwrap()
-        .starts_with(".pending-"));
+    assert!(partial[0].file_name().unwrap().to_str().unwrap().starts_with(".pending-"));
     let retained = fs::read(&partial[0]).unwrap();
     assert_eq!(retained.len(), 1024 * 1024);
     assert_eq!(&retained[..], &f.seed[..1024 * 1024]);
-    assert_eq!(
-        fs::read(f.metadata.join("proposals/current/proposal.md")).unwrap(),
-        f.seed
-    );
+    assert_eq!(fs::read(f.metadata.join("proposals/current/proposal.md")).unwrap(), f.seed);
     let held = f.operation(&op.operation_id).await;
     assert_eq!(held.phase, "needs_reconciliation");
     assert!(!held.worker_claimed);
@@ -477,12 +413,7 @@ async fn enospc_after_first_real_chunk_retains_partial_evidence_without_publicat
         "unknown"
     );
     continuations::recover_preparations(&f.pool).await.unwrap();
-    assert!(
-        continuations::claim_preparation_for(&f.pool, &op.operation_id)
-            .await
-            .unwrap()
-            .is_none()
-    );
+    assert!(continuations::claim_preparation_for(&f.pool, &op.operation_id).await.unwrap().is_none());
     assert_eq!(fs::read(&partial[0]).unwrap(), retained);
     assert_eq!(
         pg_test_support::scalar!(i64; &f.pool, "SELECT attempt_count FROM work_items WHERE kind='prepare_run_continuation' AND forge.field(payload_json,'$.operation_id')=$1", &op.operation_id),
@@ -552,43 +483,21 @@ async fn input_and_complete_manifest_checkpoints_hold_on_restart_without_recopyi
         assert_eq!(observer.hits.load(Ordering::SeqCst), 1, "{label} {role:?}");
         assert!(result.is_err(), "{label}");
         let evidence = private_file_digests(&f.owned.join(&op.operation_id));
-        assert_eq!(
-            fs::read(f.metadata.join("proposals/current/proposal.md")).unwrap(),
-            f.seed
-        );
+        assert_eq!(fs::read(f.metadata.join("proposals/current/proposal.md")).unwrap(), f.seed);
         f.pool.close().await;
         let reopened = open_pool(&f._temp.path().join("fixture.db")).await;
-        let held = continuations::find(&reopened, &op.operation_id)
-            .await
-            .unwrap()
-            .unwrap();
+        let held = continuations::find(&reopened, &op.operation_id).await.unwrap().unwrap();
         assert_eq!(held.phase, "needs_reconciliation");
         assert_eq!(held.generation, op.generation + 1);
         assert!(held.worker_claimed && held.manifest_ref.is_none());
-        assert!(
-            continuations::claim_preparation_for(&reopened, &op.operation_id)
-                .await
-                .unwrap()
-                .is_none()
-        );
-        assert!(
-            continuations::check_source_guard(&reopened, &op.source_run_id)
-                .await
-                .is_err()
-        );
-        assert_eq!(
-            private_file_digests(&f.owned.join(&op.operation_id)),
-            evidence
-        );
+        assert!(continuations::claim_preparation_for(&reopened, &op.operation_id).await.unwrap().is_none());
+        assert!(continuations::check_source_guard(&reopened, &op.source_run_id).await.is_err());
+        assert_eq!(private_file_digests(&f.owned.join(&op.operation_id)), evidence);
         assert_eq!(
             pg_test_support::scalar!(i64; &reopened, "SELECT attempt_count FROM work_items WHERE kind='prepare_run_continuation' AND forge.field(payload_json,'$.operation_id')=$1", &op.operation_id),
             1
         );
-        assert_eq!(count_sql(&reopened, "SELECT COUNT(*) FROM runs").await, 1);
-        assert_eq!(
-            count_sql(&reopened, "SELECT COUNT(*) FROM run_continuation_inputs").await,
-            0
-        );
+        assert_counts(&reopened, &[("SELECT COUNT(*) FROM runs", 1), ("SELECT COUNT(*) FROM run_continuation_inputs", 0)]).await;
         reopened.close().await;
     }
 }
@@ -612,7 +521,8 @@ async fn selected_source_is_rechecked_after_finalizer_wait() {
     });
     let error = run_job_with_observer(&f, &op, plan, Some(observer))
         .await
-        .expect_err("source changed after copy");
+        .err()
+        .expect("source changed after copy");
     assert!(error.to_string().contains("source_changed"), "{error:#}");
     assert!(!f.owned.join(op.operation_id).join("manifest.json").exists());
 }
@@ -815,13 +725,15 @@ async fn service_roundtrip_prepares_pages_activates_and_replays_without_second_a
             .len(),
         1
     );
-    for (q, e) in [
-        ("SELECT COUNT(*) FROM artifacts", 2),
-        ("SELECT COUNT(*) FROM approvals", 1),
-        ("SELECT COUNT(*) FROM provider_sessions", 0),
-    ] {
-        assert_eq!(count_sql(&f.pool, q).await, e);
-    }
+    assert_counts(
+        &f.pool,
+        &[
+            ("SELECT COUNT(*) FROM artifacts", 2),
+            ("SELECT COUNT(*) FROM approvals", 1),
+            ("SELECT COUNT(*) FROM provider_sessions", 0),
+        ],
+    )
+    .await;
     db::repos::runs::update_status(&f.pool, successor, domain::run::RunStatus::Running)
         .await
         .unwrap();
@@ -866,24 +778,18 @@ async fn service_reconcile_verified_material_restores_prepared_without_effects_t
     let manifest = read_verified_manifest(&op).await.unwrap();
     let before = private_file_digests(&manifest.workspace.operation_root);
     let steps: Vec<(String, String, Option<String>, String)> = sqlx::query_as("SELECT step_key,status,receipt_sha256,updated_at FROM run_continuation_steps WHERE operation_id=$1 ORDER BY step_key").bind(&op.operation_id).fetch_all(&f.pool).await.unwrap();
-    continuations::reconcile_command(
-        &f.pool,
-        &op.operation_id,
-        op.version,
-        Some(domain::run_carry_forward_api::ContinuationReasonCode::PreparedMaterialChanged),
-        &db::repos::run_continuation_commands::CommandIdentity {
-            caller_fingerprint: "finalizer-test-hold",
-            caller_request_id: &Uuid::new_v4().to_string(),
-            command: "runs.continuation_reconcile",
-            intent_sha256: &"a".repeat(64),
-        },
-    )
-    .await
-    .unwrap();
+    hold_for_changed_material(&f.pool, &op.operation_id, op.version, "finalizer-test-hold").await;
     let held = f.operation(&op.operation_id).await;
     assert_eq!(held.phase, "needs_reconciliation");
     assert!(!held.worker_claimed);
-    let result = service.call("runs.continuation_reconcile", &principal, json!({"operation_id":held.operation_id,"expected_version":held.version,"caller_request_id":Uuid::new_v4(),"reason":"Reverify complete owned material"})).await.unwrap();
+    let result = service
+        .call(
+            "runs.continuation_reconcile",
+            &principal,
+            json!({"operation_id": held.operation_id, "expected_version": held.version, "caller_request_id": Uuid::new_v4(), "reason": "Reverify complete owned material"}),
+        )
+        .await
+        .unwrap();
     assert_eq!(result["status"], "accepted", "{result:#}");
     let restored = f.operation(&op.operation_id).await;
     assert_eq!(restored.phase, "prepared");
@@ -893,27 +799,26 @@ async fn service_reconcile_verified_material_restores_prepared_without_effects_t
     assert_eq!(restored.manifest_sha256, op.manifest_sha256);
     assert_eq!(restored.holds_json, "[]");
     assert!(!restored.worker_claimed && restored.successor_run_id.is_none());
-    assert_eq!(
-        private_file_digests(&manifest.workspace.operation_root),
-        before
-    );
-    let after: Vec<(String, String, Option<String>, String)> = sqlx::query_as("SELECT step_key,status,receipt_sha256,updated_at FROM run_continuation_steps WHERE operation_id=$1 ORDER BY step_key").bind(&op.operation_id).fetch_all(&f.pool).await.unwrap();
+    assert_eq!(private_file_digests(&manifest.workspace.operation_root), before);
+    let after: Vec<(String, String, Option<String>, String)> = sqlx::query_as(
+        "SELECT step_key,status,receipt_sha256,updated_at FROM run_continuation_steps WHERE operation_id=$1 ORDER BY step_key",
+    )
+    .bind(&op.operation_id)
+    .fetch_all(&f.pool)
+    .await
+    .unwrap();
     assert_eq!(after, steps);
-    for (query, expected) in [
-        ("SELECT COUNT(*) FROM runs", 1),
-        ("SELECT COUNT(*) FROM run_continuation_inputs", 0),
-        (
-            "SELECT COUNT(*) FROM work_items WHERE kind='advance_run'",
-            0,
-        ),
-        (
-            "SELECT SUM(attempt_count) FROM work_items WHERE kind='prepare_run_continuation'",
-            1,
-        ),
-        ("SELECT COUNT(*) FROM provider_sessions", 0),
-    ] {
-        assert_eq!(count_sql(&f.pool, query).await, expected, "{query}");
-    }
+    assert_counts(
+        &f.pool,
+        &[
+            ("SELECT COUNT(*) FROM runs", 1),
+            ("SELECT COUNT(*) FROM run_continuation_inputs", 0),
+            ("SELECT COUNT(*) FROM work_items WHERE kind='advance_run'", 0),
+            ("SELECT SUM(attempt_count) FROM work_items WHERE kind='prepare_run_continuation'", 1),
+            ("SELECT COUNT(*) FROM provider_sessions", 0),
+        ],
+    )
+    .await;
     assert_source_guarded(&f, &op).await;
     let activation = f.activate(&service, &principal, &restored).await;
     assert_eq!(activation["status"], "accepted", "{activation:#}");
@@ -980,20 +885,16 @@ async fn service_reconcile_complete_manifest_with_unknown_step_stays_held_withou
         step_status(&f.pool, &op.operation_id, "selected_inputs_and_target").await,
         "unknown"
     );
-    for (query, expected) in [
-        ("SELECT COUNT(*) FROM runs", 1),
-        ("SELECT COUNT(*) FROM run_continuation_inputs", 0),
-        (
-            "SELECT COUNT(*) FROM work_items WHERE kind='advance_run'",
-            0,
-        ),
-        (
-            "SELECT SUM(attempt_count) FROM work_items WHERE kind='prepare_run_continuation'",
-            1,
-        ),
-    ] {
-        assert_eq!(count_sql(&f.pool, query).await, expected, "{query}");
-    }
+    assert_counts(
+        &f.pool,
+        &[
+            ("SELECT COUNT(*) FROM runs", 1),
+            ("SELECT COUNT(*) FROM run_continuation_inputs", 0),
+            ("SELECT COUNT(*) FROM work_items WHERE kind='advance_run'", 0),
+            ("SELECT SUM(attempt_count) FROM work_items WHERE kind='prepare_run_continuation'", 1),
+        ],
+    )
+    .await;
     assert_source_guarded(&f, &op).await;
 }
 
@@ -1017,16 +918,15 @@ async fn service_tamper_denies_activation_and_reconciles_to_hold_without_success
     assert!(held.successor_run_id.is_none());
     assert!(held.holds_json.contains("prepared_material_changed"));
     assert_source_guarded(&f, &op).await;
-    for (query, expected) in [
-        ("SELECT COUNT(*) FROM runs", 1),
-        ("SELECT COUNT(*) FROM run_continuation_inputs", 0),
-        (
-            "SELECT COUNT(*) FROM work_items WHERE kind='advance_run'",
-            0,
-        ),
-    ] {
-        assert_eq!(count_sql(&f.pool, query).await, expected);
-    }
+    assert_counts(
+        &f.pool,
+        &[
+            ("SELECT COUNT(*) FROM runs", 1),
+            ("SELECT COUNT(*) FROM run_continuation_inputs", 0),
+            ("SELECT COUNT(*) FROM work_items WHERE kind='advance_run'", 0),
+        ],
+    )
+    .await;
 }
 
 #[cfg(test)]
