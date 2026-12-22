@@ -67,39 +67,27 @@ fn base_cursor(
     }
 }
 
+async fn sr_seed_running_stage(pool: &sqlx::PgPool) -> (RunId, StageExecutionId) {
+    let (idea_id, run_id, stage_id) = new_stage_ids();
+    seed_idea_and_run(pool, idea_id, run_id, RunStatus::Running).await;
+    stages::insert(pool, &make_stage(stage_id, run_id, StageStatus::Running))
+        .await
+        .unwrap();
+    (run_id, stage_id)
+}
+
 #[tokio::test]
 async fn steward_drift_tests_startup_repair_clears_stuck_running_stage_and_marks_drift() {
     let pool = test_pool().await;
+    let (run_id, stage_id) = sr_seed_running_stage(&pool).await;
+    agent_executions::insert(&pool, &make_agent_execution(stage_id, AgentStatus::Running)).await.unwrap();
 
-    let (idea_id, run_id, stage_id) = new_stage_ids();
-
-    seed_idea_and_run(&pool, idea_id, run_id, RunStatus::Running).await;
-    stages::insert(&pool, &make_stage(stage_id, run_id, StageStatus::Running))
-        .await
-        .unwrap();
-    agent_executions::insert(&pool, &make_agent_execution(stage_id, AgentStatus::Running))
-        .await
-        .unwrap();
-
-    let events = event_bus::new_bus(64);
-    let work_queue = WorkQueue::new(pool.clone());
-    let recovery = RecoveryService::new(pool.clone(), work_queue, events);
-
-    let summary = recovery.run_startup_repair().await.unwrap();
-
-    assert_eq!(
-        summary.runs_inspected, 1,
-        "one active run must be inspected"
-    );
+    let summary = test_recovery_service(&pool, 64).run_startup_repair().await.unwrap();
+    assert_eq!(summary.runs_inspected, 1, "one active run must be inspected");
     assert_eq!(summary.runs_repaired, 1, "stuck run must be repaired");
-    assert!(
-        summary.work_items_requeued >= 1,
-        "at least one AdvanceRun must be re-enqueued"
-    );
-
-    let repaired_stage = stored_stage(&pool, stage_id).await;
+    assert!(summary.work_items_requeued >= 1, "at least one AdvanceRun must be re-enqueued");
     assert_eq!(
-        repaired_stage.status,
+        stored_stage(&pool, stage_id).await.status,
         StageStatus::Blocked,
         "stage stuck in Running must become Blocked after startup repair"
     );
@@ -108,8 +96,7 @@ async fn steward_drift_tests_startup_repair_clears_stuck_running_stage_and_marks
         repaired_run.drift_detected_at.is_some(),
         "startup recovery drift classification must persist run-owned drift timestamp"
     );
-    let drift_details: serde_json::Value =
-        serde_json::from_str(&repaired_run.drift_details_json.unwrap()).unwrap();
+    let drift_details: serde_json::Value = serde_json::from_str(&repaired_run.drift_details_json.unwrap()).unwrap();
     assert_eq!(drift_details["source"], "startup_repair");
     assert_eq!(drift_details["reason"], "stage_stuck_running");
 }
@@ -120,46 +107,25 @@ async fn steward_drift_tests_startup_repair_clears_stuck_running_stage_and_marks
 #[tokio::test]
 async fn startup_repair_kickstarts_empty_running_stage_without_blocking() {
     let pool = test_pool().await;
-
-    let (idea_id, run_id, stage_id) = new_stage_ids();
-
-    seed_idea_and_run(&pool, idea_id, run_id, RunStatus::Running).await;
-    stages::insert(&pool, &make_stage(stage_id, run_id, StageStatus::Running))
-        .await
-        .unwrap();
-
-    let events = event_bus::new_bus(64);
-    let work_queue = WorkQueue::new(pool.clone());
-    let recovery = RecoveryService::new(pool.clone(), work_queue, events);
-
+    let (run_id, stage_id) = sr_seed_running_stage(&pool).await;
+    let recovery = test_recovery_service(&pool, 64);
     let summary = recovery.run_startup_repair().await.unwrap();
-
-    assert_eq!(summary.runs_inspected, 1);
-    assert_eq!(summary.runs_repaired, 1);
-    assert_eq!(summary.work_items_requeued, 1);
-
-    let repaired_stage = stored_stage(&pool, stage_id).await;
+    assert_eq!((summary.runs_inspected, summary.runs_repaired, summary.work_items_requeued), (1, 1, 1));
     assert_eq!(
-        repaired_stage.status,
+        stored_stage(&pool, stage_id).await.status,
         StageStatus::Running,
         "empty running stage must remain running for orchestrator kickstart"
     );
-    let repaired_run = runs::find_by_id(&pool, run_id).await.unwrap().unwrap();
     assert!(
-        repaired_run.drift_detected_at.is_none(),
+        runs::find_by_id(&pool, run_id).await.unwrap().unwrap().drift_detected_at.is_none(),
         "empty running stage kickstart should not classify run as drifted"
     );
-    let work_items = work_items::list_by_run(&pool, run_id).await.unwrap();
-    assert!(work_items.iter().any(|item| {
-        item.kind == db::work_item::WorkItemKind::AdvanceRun
-            && item
-                .payload_json
-                .contains("startup_empty_running_stage_kickstart")
+    assert!(work_items::list_by_run(&pool, run_id).await.unwrap().iter().any(|i| {
+        i.kind == WorkItemKind::AdvanceRun && i.payload_json.contains("startup_empty_running_stage_kickstart")
     }));
-
-    let second = recovery.run_startup_repair().await.unwrap();
     assert_eq!(
-        second.work_items_requeued, 0,
+        recovery.run_startup_repair().await.unwrap().work_items_requeued,
+        0,
         "pending kickstart AdvanceRun must make startup repair idempotent"
     );
 }
@@ -170,50 +136,31 @@ async fn startup_repair_kickstarts_empty_running_stage_without_blocking() {
 #[tokio::test]
 async fn startup_repair_kickstarts_terminal_running_stage_without_blocking() {
     let pool = test_pool().await;
-
-    let (idea_id, run_id, stage_id) = new_stage_ids();
-
-    seed_idea_and_run(&pool, idea_id, run_id, RunStatus::Running).await;
-    stages::insert(&pool, &make_stage(stage_id, run_id, StageStatus::Running))
-        .await
-        .unwrap();
+    let (run_id, stage_id) = sr_seed_running_stage(&pool).await;
     let mut execution = make_agent_execution(stage_id, AgentStatus::Completed);
     execution.completed_at = Some(Utc::now());
     agent_executions::insert(&pool, &execution).await.unwrap();
 
-    let events = event_bus::new_bus(64);
-    let work_queue = WorkQueue::new(pool.clone());
-    let recovery = RecoveryService::new(pool.clone(), work_queue, events);
-
+    let recovery = test_recovery_service(&pool, 64);
     let summary = recovery.run_startup_repair().await.unwrap();
-
-    assert_eq!(summary.runs_inspected, 1);
-    assert_eq!(summary.runs_repaired, 1);
-    assert_eq!(summary.work_items_requeued, 1);
-
-    let repaired_stage = stored_stage(&pool, stage_id).await;
+    assert_eq!((summary.runs_inspected, summary.runs_repaired, summary.work_items_requeued), (1, 1, 1));
     assert_eq!(
-        repaired_stage.status,
+        stored_stage(&pool, stage_id).await.status,
         StageStatus::Running,
         "terminal running stage must remain running for AdvanceRun settlement"
     );
-    let repaired_run = runs::find_by_id(&pool, run_id).await.unwrap().unwrap();
     assert!(
-        repaired_run.drift_detected_at.is_none(),
+        runs::find_by_id(&pool, run_id).await.unwrap().unwrap().drift_detected_at.is_none(),
         "terminal running stage kickstart should not classify run as drifted"
     );
-    let work_items = work_items::list_by_run(&pool, run_id).await.unwrap();
-    assert!(work_items.iter().any(|item| {
-        item.kind == db::work_item::WorkItemKind::AdvanceRun
-            && item
-                .payload_json
-                .contains("startup_terminal_running_stage_kickstart")
-            && item.payload_json.contains(&stage_id.to_string())
+    assert!(work_items::list_by_run(&pool, run_id).await.unwrap().iter().any(|i| {
+        i.kind == WorkItemKind::AdvanceRun
+            && i.payload_json.contains("startup_terminal_running_stage_kickstart")
+            && i.payload_json.contains(&stage_id.to_string())
     }));
-
-    let second = recovery.run_startup_repair().await.unwrap();
     assert_eq!(
-        second.work_items_requeued, 0,
+        recovery.run_startup_repair().await.unwrap().work_items_requeued,
+        0,
         "pending terminal-stage kickstart AdvanceRun must make startup repair idempotent"
     );
 }
@@ -221,22 +168,17 @@ async fn startup_repair_kickstarts_terminal_running_stage_without_blocking() {
 #[tokio::test]
 async fn startup_repair_enqueues_blocked_stage_catchup_when_terminal_work_is_stranded() {
     let pool = test_pool().await;
-
     let (idea_id, run_id, stage_id) = new_stage_ids();
     let current_state_id = "state_review";
-
     seed_run_at(&pool, idea_id, run_id, RunStatus::Blocked, current_state_id).await;
-
     let mut stage = make_stage(stage_id, run_id, StageStatus::Blocked);
     stage.stage_id = current_state_id.into();
     stage.validation_failure_json = None;
     stages::insert(&pool, &stage).await.unwrap();
-
     let mut completed = make_agent_execution(stage_id, AgentStatus::Completed);
     completed.completed_at = Some(Utc::now());
     completed.agent_id = "docs_guardian".into();
     agent_executions::insert(&pool, &completed).await.unwrap();
-
     workflow_conflicts::upsert_transition_cursor(
         &pool,
         &WorkflowTransitionCursorRecord {
@@ -249,29 +191,19 @@ async fn startup_repair_enqueues_blocked_stage_catchup_when_terminal_work_is_str
     .await
     .unwrap();
 
-    let events = event_bus::new_bus(64);
-    let work_queue = WorkQueue::new(pool.clone());
-    let recovery = RecoveryService::new(pool.clone(), work_queue, events);
-
+    let recovery = test_recovery_service(&pool, 64);
     let summary = recovery.run_startup_repair().await.unwrap();
-
-    assert_eq!(summary.runs_inspected, 1);
-    assert_eq!(summary.runs_repaired, 1);
-    assert_eq!(summary.work_items_requeued, 1);
+    assert_eq!((summary.runs_inspected, summary.runs_repaired, summary.work_items_requeued), (1, 1, 1));
     let items = work_items::list_by_run(&pool, run_id).await.unwrap();
     let catchup = items
         .iter()
-        .find(|item| {
-            item.kind == WorkItemKind::AdvanceRun
-                && item.payload_json.contains("startup_blocked_stage_catchup")
-        })
+        .find(|i| i.kind == WorkItemKind::AdvanceRun && i.payload_json.contains("startup_blocked_stage_catchup"))
         .expect("startup recovery must enqueue blocked-stage catchup");
     let payload: serde_json::Value = serde_json::from_str(&catchup.payload_json).unwrap();
     assert_eq!(payload["target_stage_execution_id"], stage_id.to_string());
-
-    let second = recovery.run_startup_repair().await.unwrap();
     assert_eq!(
-        second.work_items_requeued, 0,
+        recovery.run_startup_repair().await.unwrap().work_items_requeued,
+        0,
         "pending blocked-stage catchup must make startup repair idempotent"
     );
 }
@@ -435,25 +367,10 @@ async fn test_startup_repair_skips_clean_runs() {
         .await
         .unwrap();
 
-    let events = event_bus::new_bus(64);
-    let work_queue = WorkQueue::new(pool.clone());
-    let recovery = RecoveryService::new(pool.clone(), work_queue, events);
-
-    let summary = recovery.run_startup_repair().await.unwrap();
-
-    assert_eq!(summary.runs_inspected, 1);
+    let summary = test_recovery_service(&pool, 64).run_startup_repair().await.unwrap();
+    assert_eq!((summary.runs_inspected, summary.runs_repaired, summary.work_items_requeued), (1, 1, 1));
     assert_eq!(
-        summary.runs_repaired, 1,
-        "active run with completed stage needs catchup AdvanceRun"
-    );
-    assert_eq!(
-        summary.work_items_requeued, 1,
-        "one AdvanceRun must be re-enqueued for startup catchup"
-    );
-
-    let unchanged_stage = stored_stage(&pool, stage_id).await;
-    assert_eq!(
-        unchanged_stage.status,
+        stored_stage(&pool, stage_id).await.status,
         StageStatus::Completed,
         "clean stage must not be modified by startup repair"
     );
@@ -467,13 +384,13 @@ async fn proposal_017_startup_repair_requeues_abandoned_steward_analysis() {
         &pool,
         &db::work_item::WorkItem {
             id: "abandoned-steward-analysis".into(),
-            kind: db::work_item::WorkItemKind::StewardAnalysis,
+            kind: WorkItemKind::StewardAnalysis,
             payload_json: serde_json::json!({
                 "reason": "config_change",
                 "completed_run_id": RunId::new().to_string()
             })
             .to_string(),
-            status: db::work_item::WorkItemStatus::Running,
+            status: WorkItemStatus::Running,
             run_id: None,
             stage_id: None,
             created_at: now,
@@ -484,13 +401,8 @@ async fn proposal_017_startup_repair_requeues_abandoned_steward_analysis() {
     )
     .await
     .unwrap();
-
-    let recovery = test_recovery_service(&pool, 64);
-    let summary = recovery.run_startup_repair().await.unwrap();
-
-    assert_eq!(summary.runs_inspected, 0);
-    assert_eq!(summary.work_items_requeued, 1);
-
+    let summary = test_recovery_service(&pool, 64).run_startup_repair().await.unwrap();
+    assert_eq!((summary.runs_inspected, summary.work_items_requeued), (0, 1));
     let row: (String, i64, Option<String>, Option<String>) = sqlx::query_as(
         "SELECT status, attempt_count, started_at, last_error FROM work_items WHERE id = $1",
     )
@@ -501,10 +413,7 @@ async fn proposal_017_startup_repair_requeues_abandoned_steward_analysis() {
     assert_eq!(row.0, "pending");
     assert_eq!(row.1, 2);
     assert_eq!(row.2, None);
-    assert_eq!(
-        row.3.as_deref(),
-        Some("startup_repair_abandoned_steward_analysis")
-    );
+    assert_eq!(row.3.as_deref(), Some("startup_repair_abandoned_steward_analysis"));
 }
 
 #[tokio::test]
@@ -521,27 +430,9 @@ async fn proposal_017_startup_repair_respects_conflict_cursor_resume_policy() {
     )
     .await
     .unwrap();
-
-    let recovery = test_recovery_service(&pool, 64);
-
-    let summary = recovery.run_startup_repair().await.unwrap();
-
-    assert_eq!(summary.runs_inspected, 1);
-    assert_eq!(
-        summary.runs_repaired, 0,
-        "workflow conflict cursor must keep restart repair at the conflict boundary"
-    );
-    assert_eq!(
-        summary.work_items_requeued, 0,
-        "startup repair must not enqueue AdvanceRun while conflict resolution is awaited"
-    );
-    assert!(
-        work_items::list_by_run(&pool, run_id)
-            .await
-            .unwrap()
-            .is_empty(),
-        "no catchup work item should be created for a cursor-blocked run"
-    );
+    let summary = test_recovery_service(&pool, 64).run_startup_repair().await.unwrap();
+    assert_eq!((summary.runs_inspected, summary.runs_repaired, summary.work_items_requeued), (1, 0, 0));
+    assert!(work_items::list_by_run(&pool, run_id).await.unwrap().is_empty());
     let stored = workflow_conflicts::get_transition_cursor(&pool, run_id)
         .await
         .unwrap()
@@ -565,19 +456,12 @@ async fn proposal_017_startup_repair_cancels_stale_advance_for_conflict_cursor()
     .await
     .unwrap();
     enqueue_running_advance_item(&pool, "stale-advance-cursor", run_id).await;
-
-    let recovery = test_recovery_service(&pool, 64);
-    let summary = recovery.run_startup_repair().await.unwrap();
-
-    assert_eq!(summary.work_items_requeued, 0);
+    assert_eq!(test_recovery_service(&pool, 64).run_startup_repair().await.unwrap().work_items_requeued, 0);
     let items = work_items::list_by_run(&pool, run_id).await.unwrap();
     assert_eq!(items.len(), 1);
-    assert_eq!(items[0].kind, db::work_item::WorkItemKind::AdvanceRun);
-    assert_eq!(items[0].status, db::work_item::WorkItemStatus::Cancelled);
-    assert_eq!(
-        items[0].last_error.as_deref(),
-        Some("startup_repair_transition_cursor_parked")
-    );
+    assert_eq!(items[0].kind, WorkItemKind::AdvanceRun);
+    assert_eq!(items[0].status, WorkItemStatus::Cancelled);
+    assert_eq!(items[0].last_error.as_deref(), Some("startup_repair_transition_cursor_parked"));
 }
 
 #[tokio::test]
@@ -597,27 +481,9 @@ async fn proposal_017_startup_repair_respects_terminal_failure_cursor() {
     )
     .await
     .unwrap();
-
-    let recovery = test_recovery_service(&pool, 64);
-
-    let summary = recovery.run_startup_repair().await.unwrap();
-
-    assert_eq!(summary.runs_inspected, 1);
-    assert_eq!(
-        summary.runs_repaired, 0,
-        "terminal failure cursor must stay parked at the workflow boundary"
-    );
-    assert_eq!(
-        summary.work_items_requeued, 0,
-        "startup repair must not enqueue AdvanceRun after terminal-unverifiable settlement"
-    );
-    assert!(
-        work_items::list_by_run(&pool, run_id)
-            .await
-            .unwrap()
-            .is_empty(),
-        "terminal cursor must not create catchup work"
-    );
+    let summary = test_recovery_service(&pool, 64).run_startup_repair().await.unwrap();
+    assert_eq!((summary.runs_inspected, summary.runs_repaired, summary.work_items_requeued), (1, 0, 0));
+    assert!(work_items::list_by_run(&pool, run_id).await.unwrap().is_empty());
     let stored = workflow_conflicts::get_transition_cursor(&pool, run_id)
         .await
         .unwrap()
@@ -625,10 +491,7 @@ async fn proposal_017_startup_repair_respects_terminal_failure_cursor() {
     assert_eq!(stored.resume_policy, "terminal_failure");
     assert_eq!(stored.cursor_status, "terminal_unverifiable");
     assert_eq!(stored.conflict_id.as_deref(), Some("conflict-terminal"));
-    assert_eq!(
-        stored.terminal_failure_reason.as_deref(),
-        Some("workflow_conflict_unverifiable")
-    );
+    assert_eq!(stored.terminal_failure_reason.as_deref(), Some("workflow_conflict_unverifiable"));
 }
 
 #[tokio::test]
@@ -647,20 +510,11 @@ async fn proposal_017_startup_repair_resumes_selected_transition_cursor() {
     )
     .await
     .unwrap();
-
-    let recovery = test_recovery_service(&pool, 64);
-
-    let summary = recovery.run_startup_repair().await.unwrap();
-
-    assert_eq!(summary.runs_inspected, 1);
-    assert_eq!(
-        summary.runs_repaired, 1,
-        "selected-transition cursor should still allow startup catchup"
-    );
-    assert_eq!(summary.work_items_requeued, 1);
+    let summary = test_recovery_service(&pool, 64).run_startup_repair().await.unwrap();
+    assert_eq!((summary.runs_inspected, summary.runs_repaired, summary.work_items_requeued), (1, 1, 1));
     let work = work_items::list_by_run(&pool, run_id).await.unwrap();
     assert_eq!(work.len(), 1);
-    assert_eq!(work[0].kind, db::work_item::WorkItemKind::AdvanceRun);
+    assert_eq!(work[0].kind, WorkItemKind::AdvanceRun);
     assert_eq!(work[0].stage_id, None);
 }
 
@@ -669,21 +523,14 @@ async fn proposal_017_startup_repair_requeues_abandoned_advance_without_blocking
     let pool = test_pool().await;
     let run_id = seed_completed_stage_run(&pool, RunStatus::Running, "review").await;
     enqueue_running_advance_item(&pool, "abandoned-advance", run_id).await;
-
-    let recovery = test_recovery_service(&pool, 64);
-    let summary = recovery.run_startup_repair().await.unwrap();
-
-    assert_eq!(summary.runs_repaired, 1);
-    assert_eq!(summary.work_items_requeued, 1);
+    let summary = test_recovery_service(&pool, 64).run_startup_repair().await.unwrap();
+    assert_eq!((summary.runs_repaired, summary.work_items_requeued), (1, 1));
     let items = work_items::list_by_run(&pool, run_id).await.unwrap();
     assert_eq!(items.len(), 1);
-    assert_eq!(items[0].kind, db::work_item::WorkItemKind::AdvanceRun);
-    assert_eq!(items[0].status, db::work_item::WorkItemStatus::Pending);
+    assert_eq!(items[0].kind, WorkItemKind::AdvanceRun);
+    assert_eq!(items[0].status, WorkItemStatus::Pending);
     assert_eq!(items[0].attempt_count, 2);
-    assert_eq!(
-        items[0].last_error.as_deref(),
-        Some("startup_repair_abandoned_advance_run")
-    );
+    assert_eq!(items[0].last_error.as_deref(), Some("startup_repair_abandoned_advance_run"));
 }
 
 #[tokio::test]
@@ -691,42 +538,25 @@ async fn test_startup_repair_recommendation_includes_execution_session_provenanc
     use sqlx::Row;
 
     let pool = test_pool().await;
-
-    let (idea_id, run_id, stage_id) = new_stage_ids();
-
-    seed_idea_and_run(&pool, idea_id, run_id, RunStatus::Running).await;
-    stages::insert(&pool, &make_stage(stage_id, run_id, StageStatus::Running))
-        .await
-        .unwrap();
-
+    let (run_id, stage_id) = sr_seed_running_stage(&pool).await;
     let mut execution = make_agent_execution(stage_id, AgentStatus::Running);
     execution.session_reuse_disposition = Some("fresh_after_reset".into());
     execution.session_reset_reason = Some("operator_reset".into());
     execution.rehydrated_from_checkpoint_artifact_id = Some("checkpoint-artifact-1".into());
     agent_executions::insert(&pool, &execution).await.unwrap();
 
-    let events = event_bus::new_bus(64);
-    let work_queue = WorkQueue::new(pool.clone());
-    let recovery = RecoveryService::new(pool.clone(), work_queue, events);
-
-    let summary = recovery.run_startup_repair().await.unwrap();
-
-    assert_eq!(summary.runs_repaired, 1);
-
-    let row = sqlx::query(
-        r#"SELECT reason
-           FROM recovery_recommendations
+    assert_eq!(test_recovery_service(&pool, 64).run_startup_repair().await.unwrap().runs_repaired, 1);
+    let reason: String = sqlx::query(
+        r#"SELECT reason FROM recovery_recommendations
            WHERE run_id = $1 AND stage_id = $2
-           ORDER BY created_at DESC
-           LIMIT 1"#,
+           ORDER BY created_at DESC LIMIT 1"#,
     )
     .bind(run_id.to_string())
     .bind("stage_test")
     .fetch_one(&pool)
     .await
-    .unwrap();
-
-    let reason: String = row.get("reason");
+    .unwrap()
+    .get("reason");
     assert!(reason.contains("reuse_disposition=fresh_after_reset"));
     assert!(reason.contains("reset_reason=operator_reset"));
     assert!(reason.contains("checkpoint_artifact_id=checkpoint-artifact-1"));
