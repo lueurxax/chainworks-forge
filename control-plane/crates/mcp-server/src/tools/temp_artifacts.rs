@@ -1014,37 +1014,21 @@ mod tests {
         }
     }
 
-    // ── tool_specs tests ──────────────────────────────────────────────────────
+    // ── tool_specs, disabled mode & bounds tests ──────────────────────────────
 
     #[test]
-    fn p089_temp_artifacts_tool_spec_has_correct_name() {
+    fn p089_temp_artifacts_tool_spec_contract() {
         let specs = tool_specs();
         assert_eq!(specs.len(), 1);
-        assert_eq!(specs[0].name, "temp_artifacts.inventory.preview");
-    }
-
-    #[test]
-    fn p089_temp_artifacts_tool_spec_input_schema_is_object() {
-        assert_eq!(tool_specs()[0].input_schema["type"], "object");
-    }
-
-    #[test]
-    fn p089_temp_artifacts_tool_spec_input_schema_requires_exactly_one_selector() {
-        let specs = tool_specs();
-        let one_of = specs[0].input_schema["oneOf"]
-            .as_array()
-            .expect("oneOf array");
+        let spec = &specs[0];
+        assert_eq!(spec.name, "temp_artifacts.inventory.preview");
+        assert_eq!(spec.input_schema["type"], "object");
+        let one_of = spec.input_schema["oneOf"].as_array().expect("oneOf array");
         assert_eq!(one_of.len(), 2);
-        assert!(one_of.iter().any(|b| b["required"] == json!(["run_id"])));
-        assert!(one_of
-            .iter()
-            .any(|b| b["required"] == json!(["workspace_context"])));
-    }
-
-    #[test]
-    fn p089_temp_artifacts_tool_spec_declares_output_schema() {
-        let specs = tool_specs();
-        let output_schema = specs[0].output_schema.as_ref().expect("output_schema");
+        for req in [json!(["run_id"]), json!(["workspace_context"])] {
+            assert!(one_of.iter().any(|b| b["required"] == req));
+        }
+        let output_schema = spec.output_schema.as_ref().expect("output_schema");
         let required: Vec<&str> = output_schema["required"]
             .as_array()
             .unwrap()
@@ -1066,226 +1050,154 @@ mod tests {
         }
     }
 
-    // ── Disabled mode & mode env var tests ────────────────────────────────────
-
     #[tokio::test]
-    async fn p089_disabled_mode_payload_has_correct_status() {
+    async fn p089_disabled_mode_payload_contract() {
         let r = preview_disabled(json!({})).await;
         assert_eq!(r["status"], "disabled");
         assert_eq!(r["enabled_state"], "disabled");
         assert_eq!(r["schema_version"], TEMP_ARTIFACT_INVENTORY_SCHEMA_VERSION);
-    }
-
-    #[tokio::test]
-    async fn p089_disabled_mode_payload_rows_is_empty() {
-        let r = preview_disabled(json!({})).await;
         assert!(r["rows"].as_array().unwrap().is_empty());
         assert!(r["errors"].as_array().unwrap().is_empty());
-    }
-
-    #[tokio::test]
-    async fn p089_disabled_mode_mutation_guard_no_delete() {
-        assert_guard_flags(&preview_disabled(json!({})).await, true);
-    }
-
-    #[tokio::test]
-    async fn p089_include_dry_run_false_makes_dry_run_null() {
+        assert_guard_flags(&r, true);
+        for f in ["limit", "timeout_ms", "queue_wait_ms"] {
+            assert!(r["limits_applied"].get(f).is_some(), "limits_applied.{f}");
+        }
+        for field in [
+            "artifact_tree_count",
+            "estimated_bytes",
+            "active_or_recent_count",
+            "terminal_candidate_count",
+            "orphan_candidate_count",
+            "legacy_unmanaged_count",
+            "scan_error_count",
+            "dry_run_candidate_count",
+            "truncated",
+            "queue_wait_ms",
+        ] {
+            assert!(r["summary"].get(field).is_some(), "summary.{field}");
+        }
+        assert_eq!(r["summary"]["estimated_bytes"], "0");
         assert!(preview_disabled(json!({"include_dry_run": false})).await["dry_run"].is_null());
-    }
-
-    #[tokio::test]
-    async fn p089_include_dry_run_true_includes_dry_run() {
-        let r = preview_disabled(json!({"include_dry_run": true})).await;
-        assert_eq!(r["dry_run"]["schema_version"], "temp_artifact_dry_run_v1");
-    }
-
-    #[test]
-    fn p089_current_inventory_mode_defaults_to_disabled() {
-        let _env = ScopedEnv::disabled();
-        assert_eq!(current_inventory_mode(), InventoryMode::Disabled);
+        let with_dry = preview_disabled(json!({"include_dry_run": true})).await;
+        assert_eq!(
+            with_dry["dry_run"]["schema_version"],
+            "temp_artifact_dry_run_v1"
+        );
     }
 
     #[test]
-    fn p089_current_inventory_mode_reads_env_var() {
-        let _env = ScopedEnv::hidden_readback();
-        assert_eq!(current_inventory_mode(), InventoryMode::HiddenReadback);
-    }
-
-    #[test]
-    fn p089_current_inventory_mode_unknown_value_defaults_to_disabled() {
+    fn p089_current_inventory_mode_matrix() {
+        {
+            let _env = ScopedEnv::disabled();
+            assert_eq!(current_inventory_mode(), InventoryMode::Disabled);
+        }
+        {
+            let _env = ScopedEnv::hidden_readback();
+            assert_eq!(current_inventory_mode(), InventoryMode::HiddenReadback);
+        }
         let mut env = ScopedEnv::new();
         env.set("CHAINWORKS_TEMP_ARTIFACT_INVENTORY_MODE", "bogus_value");
         assert_eq!(current_inventory_mode(), InventoryMode::Disabled);
     }
 
     #[tokio::test]
-    async fn p089_disabled_payload_limits_applied_has_required_fields() {
-        let r = preview_disabled(json!({})).await;
-        for f in ["limit", "timeout_ms", "queue_wait_ms"] {
-            assert!(r["limits_applied"].get(f).is_some(), "limits_applied.{f}");
+    async fn p089_invalid_bounds_return_error_without_pass_guard() {
+        let high = preview_disabled(json!({"limit": 501})).await;
+        assert_eq!(high["status"], "error");
+        assert_eq!(high["errors"][0]["code"], "unknown");
+        assert!(high["errors"][0]["phase"].is_null());
+        for params in [
+            json!({"limit": -1}),
+            json!({"timeout_ms": 0}),
+            json!({"timeout_ms": 5001}),
+        ] {
+            assert_unknown_error(params).await;
         }
-    }
-
-    #[tokio::test]
-    async fn p089_disabled_payload_schema_version_matches_constant() {
-        let r = preview_disabled(json!({})).await;
-        assert_eq!(r["schema_version"], TEMP_ARTIFACT_INVENTORY_SCHEMA_VERSION);
-    }
-
-    #[tokio::test]
-    async fn p089_invalid_limit_above_max_returns_error_status() {
-        let r = preview_disabled(json!({"limit": 501})).await;
-        assert_eq!(r["status"], "error");
-        assert_eq!(r["errors"][0]["code"], "unknown");
-        assert!(r["errors"][0]["phase"].is_null());
-    }
-
-    #[tokio::test]
-    async fn p089_invalid_limit_negative_returns_error_status() {
-        assert_unknown_error(json!({"limit": -1})).await;
-    }
-
-    #[tokio::test]
-    async fn p089_invalid_timeout_ms_zero_returns_error_status() {
-        assert_unknown_error(json!({"timeout_ms": 0})).await;
-    }
-
-    #[tokio::test]
-    async fn p089_invalid_timeout_ms_above_max_returns_error_status() {
-        assert_unknown_error(json!({"timeout_ms": 5001})).await;
-    }
-
-    #[tokio::test]
-    async fn p089_disabled_mode_with_relative_override_returns_disabled_not_error() {
-        assert_disabled_state(json!({"test_root_override": "relative/path"}), &automation_principal()).await;
-    }
-
-    #[tokio::test]
-    async fn p089_disabled_mode_with_traversal_override_returns_disabled_not_error() {
-        assert_disabled_state(json!({"test_root_override": "/tmp/foo/../etc"}), &automation_principal()).await;
-    }
-
-    #[tokio::test]
-    async fn p089_disabled_mode_with_absolute_override_returns_disabled_without_fs_access() {
-        assert_disabled_state(json!({"test_root_override": "/tmp/chainworks-test-disabled"}), &automation_principal()).await;
-    }
-
-    #[tokio::test]
-    async fn p089_disabled_mode_with_allowlisted_override_returns_disabled() {
-        let dir = tempfile::TempDir::new().unwrap();
-        let mut env = ScopedEnv::disabled();
-        env.set("CHAINWORKS_TEMP_ARTIFACT_DIAGNOSTIC_TEST_ROOTS", dir.path());
-        let r = run_preview(
-            json!({"test_root_override": dir.path().to_str().unwrap()}),
-            &automation_principal(),
-        )
-        .await;
-        assert_eq!(r["status"], "disabled");
-    }
-
-    #[tokio::test]
-    async fn p089_disabled_mode_with_outside_allowlist_override_returns_disabled() {
-        let allowlist_dir = tempfile::TempDir::new().unwrap();
-        let outside_dir = tempfile::TempDir::new().unwrap();
-        let mut env = ScopedEnv::disabled();
-        env.set(
-            "CHAINWORKS_TEMP_ARTIFACT_DIAGNOSTIC_TEST_ROOTS",
-            allowlist_dir.path(),
-        );
-        let r = run_preview(
-            json!({"test_root_override": outside_dir.path().to_str().unwrap()}),
-            &automation_principal(),
-        )
-        .await;
-        assert_eq!(r["status"], "disabled");
-    }
-
-    #[tokio::test]
-    async fn p089_valid_inputs_still_return_disabled_payload() {
-        let r =
-            preview_disabled(json!({"limit": 500, "timeout_ms": 5000, "include_dry_run": true}))
-                .await;
-        assert_eq!(r["status"], "disabled");
-    }
-
-    #[tokio::test]
-    async fn p089_error_payload_mutation_guard_never_attests_pass() {
         let r = preview_disabled(json!({"limit": 999})).await;
         assert_eq!(r["status"], "error");
         assert_eq!(r["mutation_guard"]["status"], "skipped");
         assert_guard_flags(&r, false);
     }
 
+    #[tokio::test]
+    async fn p089_disabled_mode_ignores_overrides_and_accepts_valid_inputs() {
+        let auto = automation_principal();
+        for path in [
+            "relative/path",
+            "/tmp/foo/../etc",
+            "/tmp/chainworks-test-disabled",
+        ] {
+            assert_disabled_state(json!({"test_root_override": path}), &auto).await;
+        }
+        let (allowlist_dir, outside_dir) = (
+            tempfile::TempDir::new().unwrap(),
+            tempfile::TempDir::new().unwrap(),
+        );
+        let mut env = ScopedEnv::disabled();
+        env.set(
+            "CHAINWORKS_TEMP_ARTIFACT_DIAGNOSTIC_TEST_ROOTS",
+            allowlist_dir.path(),
+        );
+        for target in [allowlist_dir.path(), outside_dir.path()] {
+            let r = run_preview(
+                json!({"test_root_override": target.to_str().unwrap()}),
+                &auto,
+            )
+            .await;
+            assert_eq!(r["status"], "disabled");
+        }
+        drop(env);
+        let r =
+            preview_disabled(json!({"limit": 500, "timeout_ms": 5000, "include_dry_run": true}))
+                .await;
+        assert_eq!(r["status"], "disabled");
+    }
+
     // ── Redaction & lane parity tests ─────────────────────────────────────────
 
     #[test]
-    fn p089_enforce_lane_parity_and_redaction_fails_closed_on_unsafe_path_display() {
-        let result = record_and_enforce_lane_parity("mcp", &unsafe_test_dto());
-        assert_eq!(result["status"], "error");
-        assert_eq!(result["errors"][0]["code"], "internal_error");
-        assert_eq!(result["rows"].as_array().map(Vec::len), Some(0));
-        assert!(!result["dry_run"].is_null());
-    }
-
-    #[test]
-    fn p089_enforce_lane_parity_and_redaction_passes_through_safe_dto() {
+    fn p089_lane_parity_and_redaction_matrix() {
+        for (lane, expect_dry_run) in [("mcp", true), ("run_report", false)] {
+            let result = record_and_enforce_lane_parity(lane, &unsafe_test_dto());
+            assert_eq!(result["status"], "error", "{lane}");
+            assert_eq!(result["errors"][0]["code"], "internal_error", "{lane}");
+            assert_eq!(result["rows"].as_array().map(Vec::len), Some(0), "{lane}");
+            if expect_dry_run {
+                assert!(!result["dry_run"].is_null());
+            }
+        }
         let safe_dto = safe_test_dto();
-        assert_eq!(
-            record_and_enforce_lane_parity("graphql", &safe_dto),
-            safe_dto
-        );
-    }
-
-    #[test]
-    fn p089_dto_redaction_is_safe_rejects_missing_or_non_array_rows() {
-        assert!(!dto_redaction_is_safe(&json!({"status": "complete"})));
-        assert!(!dto_redaction_is_safe(
-            &json!({"status": "complete", "rows": "not-an-array"})
-        ));
-        assert!(!dto_redaction_is_safe(
-            &json!({"status": "complete", "rows": null})
-        ));
-    }
-
-    #[test]
-    fn p089_dto_redaction_is_safe_rejects_trailing_raw_path_after_valid_prefix() {
-        assert_unsafe_row(json!({"path_display": "<redacted:abc123abc123> /Users/user/secret/path"}));
-    }
-
-    #[test]
-    fn p089_dto_redaction_is_safe_rejects_short_and_non_hex_hashes() {
-        assert_unsafe_row(json!({"path_display": "<redacted:abc>"}));
-        assert_unsafe_row(json!({"path_display": "<redacted:not-hex-chars>"}));
-    }
-
-    #[test]
-    fn p089_dto_redaction_is_safe_rejects_malformed_full_path_hash() {
-        assert_unsafe_row(json!({
-            "path_display": "<redacted:abababababab>", "path_hash": "not-a-real-hash",
-            "path_hash_short": "abababababab", "correlation_key": "not-a-real-hash"
-        }));
-        assert_unsafe_row(json!({"path_display": "<redacted:abababababab>"}));
-    }
-
-    #[test]
-    fn p089_dto_redaction_is_safe_rejects_correlation_key_diverging_from_path_hash() {
-        assert_unsafe_row(json!({
-            "path_display": "<redacted:abababababab>", "path_hash": "ab".repeat(32),
-            "path_hash_short": "abababababab", "correlation_key": "/Users/someone/leaked/path"
-        }));
-    }
-
-    #[test]
-    fn p089_dto_redaction_is_safe_rejects_unredacted_error_message() {
-        assert!(!dto_redaction_is_safe(&json!({
-            "status": "error",
-            "errors": [{"code": "internal_error", "message": "/Users/someone/real/path failed"}],
-            "rows": []
-        })));
-    }
-
-    #[test]
-    fn p089_dto_redaction_is_safe_accepts_valid_hash_lengths() {
+        for lane in ["graphql", "release_receipt"] {
+            assert_eq!(record_and_enforce_lane_parity(lane, &safe_dto), safe_dto);
+        }
+        for bad in [
+            json!({"status": "complete"}),
+            json!({"status": "complete", "rows": "not-an-array"}),
+            json!({"status": "complete", "rows": null}),
+            json!({
+                "status": "error",
+                "errors": [{"code": "internal_error", "message": "/Users/someone/real/path failed"}],
+                "rows": []
+            }),
+        ] {
+            assert!(!dto_redaction_is_safe(&bad), "{bad}");
+        }
+        for row in [
+            json!({"path_display": "<redacted:abc123abc123> /Users/user/secret/path"}),
+            json!({"path_display": "<redacted:abc>"}),
+            json!({"path_display": "<redacted:not-hex-chars>"}),
+            json!({
+                "path_display": "<redacted:abababababab>", "path_hash": "not-a-real-hash",
+                "path_hash_short": "abababababab", "correlation_key": "not-a-real-hash"
+            }),
+            json!({"path_display": "<redacted:abababababab>"}),
+            json!({
+                "path_display": "<redacted:abababababab>", "path_hash": "ab".repeat(32),
+                "path_hash_short": "abababababab", "correlation_key": "/Users/someone/leaked/path"
+            }),
+        ] {
+            assert_unsafe_row(row);
+        }
         let full_hash = "a".repeat(64);
         for len in [12usize, 14, 16, 18, 20] {
             let short_hash = "a".repeat(len);
@@ -1302,23 +1214,6 @@ mod tests {
     }
 
     #[test]
-    fn p089_record_and_enforce_lane_parity_fails_closed_for_reused_unsafe_dto() {
-        let result = record_and_enforce_lane_parity("run_report", &unsafe_test_dto());
-        assert_eq!(result["status"], "error");
-        assert_eq!(result["errors"][0]["code"], "internal_error");
-        assert_eq!(result["rows"].as_array().map(Vec::len), Some(0));
-    }
-
-    #[test]
-    fn p089_record_and_enforce_lane_parity_passes_through_safe_reused_dto() {
-        let safe_dto = safe_test_dto();
-        assert_eq!(
-            record_and_enforce_lane_parity("release_receipt", &safe_dto),
-            safe_dto
-        );
-    }
-
-    #[test]
     fn p089_timeout_payload_has_deadline_exceeded_status_and_error_code() {
         let dto = timeout_payload(true);
         assert_eq!(dto["status"], InventoryStatus::Timeout.as_str());
@@ -1327,38 +1222,6 @@ mod tests {
             dto["errors"][0]["code"],
             InventoryErrorCode::DeadlineExceeded.as_str()
         );
-    }
-
-    #[tokio::test]
-    async fn p089_resolve_scope_and_override_rejects_relative_workspace_root_before_spawn_blocking()
-    {
-        let _env = ScopedEnv::hidden_readback();
-        let r = run_preview(
-            json!({"workspace_context": {"workspace_root": "relative/not/absolute"}}),
-            &operator_principal(),
-        )
-        .await;
-        assert_eq!(r["status"], "error");
-    }
-
-    #[tokio::test]
-    async fn p089_disabled_payload_summary_has_all_required_metrics() {
-        let r = preview_disabled(json!({})).await;
-        for field in [
-            "artifact_tree_count",
-            "estimated_bytes",
-            "active_or_recent_count",
-            "terminal_candidate_count",
-            "orphan_candidate_count",
-            "legacy_unmanaged_count",
-            "scan_error_count",
-            "dry_run_candidate_count",
-            "truncated",
-            "queue_wait_ms",
-        ] {
-            assert!(r["summary"].get(field).is_some(), "summary.{field}");
-        }
-        assert_eq!(r["summary"]["estimated_bytes"], "0");
     }
 
     // ── Enabled scan & containment tests ──────────────────────────────────────
@@ -1384,7 +1247,10 @@ mod tests {
         assert_eq!(r["enabled_state"], "enabled");
         let rows = r["rows"].as_array().unwrap();
         assert_eq!(rows.len(), 1);
-        assert!(rows[0]["path_display"].as_str().unwrap().starts_with("<redacted:"));
+        assert!(rows[0]["path_display"]
+            .as_str()
+            .unwrap()
+            .starts_with("<redacted:"));
     }
 
     #[tokio::test]
@@ -1394,82 +1260,98 @@ mod tests {
         let dir_path = dir.path().to_str().unwrap();
         let mut env = ScopedEnv::hidden_readback();
         env.set("CHAINWORKS_TEMP_ARTIFACT_DIAGNOSTIC_TEST_ROOTS", dir_path);
-        let r = run_preview(json!({"run_id": TEST_RUN_ID, "test_root_override": dir_path}), &automation_principal()).await;
+        let r = run_preview(
+            json!({"run_id": TEST_RUN_ID, "test_root_override": dir_path}),
+            &automation_principal(),
+        )
+        .await;
         assert_eq!(r["status"], "complete");
         assert_eq!(r["enabled_state"], "enabled");
         let rows = r["rows"].as_array().unwrap();
         assert_eq!(rows.len(), 1);
-        assert!(rows[0]["path_display"].as_str().unwrap().starts_with("<redacted:"));
+        assert!(rows[0]["path_display"]
+            .as_str()
+            .unwrap()
+            .starts_with("<redacted:"));
         assert_eq!(rows[0]["path_hash"].as_str().unwrap().len(), 64);
         assert_eq!(rows[0]["correlation_key"], rows[0]["path_hash"]);
         assert_eq!(r["mutation_guard"]["no_delete"], true);
         assert_eq!(r["mutation_guard"]["no_persist"], true);
     }
 
-    #[tokio::test]
-    async fn p089_test_root_override_outside_allowlist_returns_error() {
-        let (dir, other_dir) = (tempfile::TempDir::new().unwrap(), tempfile::TempDir::new().unwrap());
-        override_preview_error(other_dir.path().to_str().unwrap(), &automation_principal(), Some(dir.path())).await;
-    }
-
     #[test]
-    fn p089_resolve_contained_test_root_rejects_cross_allowlist_symlink_escape() {
-        let (root_a, root_b) = (tempfile::TempDir::new().unwrap(), tempfile::TempDir::new().unwrap());
-        let target_in_b = root_b.path().join("target");
-        std::fs::create_dir(&target_in_b).unwrap();
-        let link_in_a = root_a.path().join("escape-link");
-        std::os::unix::fs::symlink(&target_in_b, &link_in_a).unwrap();
-        let mut env = ScopedEnv::new();
-        env.set("CHAINWORKS_TEMP_ARTIFACT_DIAGNOSTIC_TEST_ROOTS", format!("{}:{}", root_a.path().display(), root_b.path().display()));
-        assert!(resolve_contained_test_root(link_in_a.to_str().unwrap()).is_none());
-    }
-
-    #[test]
-    fn p089_resolve_contained_test_root_accepts_same_root_symlink() {
-        let root_a = tempfile::TempDir::new().unwrap();
-        let target_in_a = root_a.path().join("target");
+    fn p089_resolve_contained_test_root_symlink_matrix() {
+        let (root_a, root_b) = (
+            tempfile::TempDir::new().unwrap(),
+            tempfile::TempDir::new().unwrap(),
+        );
+        let (target_in_a, target_in_b) = (
+            root_a.path().join("target"),
+            root_b.path().join("target"),
+        );
         std::fs::create_dir(&target_in_a).unwrap();
-        let link_in_a = root_a.path().join("link");
-        std::os::unix::fs::symlink(&target_in_a, &link_in_a).unwrap();
+        std::fs::create_dir(&target_in_b).unwrap();
+        let (ok_link, esc_link) = (
+            root_a.path().join("link"),
+            root_a.path().join("escape-link"),
+        );
+        std::os::unix::fs::symlink(&target_in_a, &ok_link).unwrap();
+        std::os::unix::fs::symlink(&target_in_b, &esc_link).unwrap();
         let mut env = ScopedEnv::new();
-        env.set("CHAINWORKS_TEMP_ARTIFACT_DIAGNOSTIC_TEST_ROOTS", root_a.path());
-        assert!(resolve_contained_test_root(link_in_a.to_str().unwrap()).is_some());
+        env.set(
+            "CHAINWORKS_TEMP_ARTIFACT_DIAGNOSTIC_TEST_ROOTS",
+            format!("{}:{}", root_a.path().display(), root_b.path().display()),
+        );
+        assert!(resolve_contained_test_root(ok_link.to_str().unwrap()).is_some());
+        assert!(resolve_contained_test_root(esc_link.to_str().unwrap()).is_none());
     }
 
     #[tokio::test]
-    async fn p089_test_root_override_rejected_when_no_allowlist_configured() {
-        let dir = tempfile::TempDir::new().unwrap();
-        override_preview_error(dir.path().to_str().unwrap(), &automation_principal(), None).await;
-    }
-
-    #[tokio::test]
-    async fn p089_test_root_override_rejected_for_non_automation_caller() {
-        let dir = tempfile::TempDir::new().unwrap();
-        override_preview_error(dir.path().to_str().unwrap(), &operator_principal(), Some(dir.path())).await;
+    async fn p089_test_root_override_rejections() {
+        let (dir, other_dir) = (
+            tempfile::TempDir::new().unwrap(),
+            tempfile::TempDir::new().unwrap(),
+        );
+        let (auto, op) = (automation_principal(), operator_principal());
+        override_preview_error(other_dir.path().to_str().unwrap(), &auto, Some(dir.path())).await;
+        override_preview_error(dir.path().to_str().unwrap(), &auto, None).await;
+        override_preview_error(dir.path().to_str().unwrap(), &op, Some(dir.path())).await;
+        override_preview_error("relative/path", &auto, None).await;
     }
 
     // ── Scope enforcement & strict parsing tests ──────────────────────────────
 
     #[tokio::test]
-    async fn p089_hidden_readback_missing_scope_returns_error() {
+    async fn p089_scope_and_type_validation_matrix() {
         let meta = tempfile::TempDir::new().unwrap();
-        let _env = ScopedEnv::hidden_readback_meta(meta.path(), false);
+        {
+            let _env = ScopedEnv::hidden_readback_meta(meta.path(), false);
+            for params in [
+                json!({}),
+                json!({"run_id": TEST_RUN_ID, "workspace_context": {}}),
+                json!({"workspace_context": {"workspace_root": "relative/not/absolute"}}),
+            ] {
+                assert_eq!(run_preview(params, &operator_principal()).await["status"], "error");
+            }
+        }
+        for params in [
+            json!({"include_dry_run": "yes"}),
+            json!({"limit": "500"}),
+        ] {
+            assert_eq!(preview_disabled(params).await["status"], "error");
+        }
         assert_eq!(
-            run_preview(json!({}), &operator_principal()).await["status"],
+            preview_with(
+                json!({"run_id": TEST_RUN_ID, "test_root_override": 42}),
+                "",
+                &automation_principal()
+            )
+            .await["status"],
             "error"
         );
-    }
-
-    #[tokio::test]
-    async fn p089_hidden_readback_both_selectors_returns_error() {
-        let meta = tempfile::TempDir::new().unwrap();
-        let _env = ScopedEnv::hidden_readback_meta(meta.path(), false);
-        let r = run_preview(
-            json!({"run_id": TEST_RUN_ID, "workspace_context": {}}),
-            &operator_principal(),
-        )
-        .await;
-        assert_eq!(r["status"], "error");
+        for bad_id in ["/etc", "../../../etc", "foo/bar"] {
+            assert_bad_run_id(bad_id).await;
+        }
     }
 
     #[tokio::test]
@@ -1508,21 +1390,6 @@ mod tests {
         assert!(r["rows"].as_array().unwrap().is_empty());
     }
 
-    #[tokio::test]
-    async fn p089_wrong_type_for_include_dry_run_returns_error() {
-        assert_eq!(preview_disabled(json!({"include_dry_run": "yes"})).await["status"], "error");
-    }
-
-    #[tokio::test]
-    async fn p089_wrong_type_for_limit_returns_error() {
-        assert_eq!(preview_disabled(json!({"limit": "500"})).await["status"], "error");
-    }
-
-    #[tokio::test]
-    async fn p089_wrong_type_for_test_root_override_returns_error() {
-        assert_eq!(preview_with(json!({"run_id": TEST_RUN_ID, "test_root_override": 42}), "", &automation_principal()).await["status"], "error");
-    }
-
     #[test]
     fn p089_artifact_root_is_independent_of_database_url() {
         let _guard = temp_artifact_inventory_env_test_lock();
@@ -1536,29 +1403,6 @@ mod tests {
             std::env::remove_var("DATABASE_URL");
         }
         assert_eq!(observed, before);
-    }
-
-    #[tokio::test]
-    async fn p089_hidden_readback_test_root_override_invalid_returns_error() {
-        let _env = ScopedEnv::hidden_readback();
-        let r = run_preview(json!({"run_id": TEST_RUN_ID, "test_root_override": "relative/path"}), &automation_principal()).await;
-        assert_eq!(r["status"], "error");
-        assert_eq!(r["errors"][0]["code"], "invalid_root_override");
-    }
-
-    #[tokio::test]
-    async fn p089_run_id_absolute_path_returns_error() {
-        assert_bad_run_id("/etc").await;
-    }
-
-    #[tokio::test]
-    async fn p089_run_id_traversal_returns_error() {
-        assert_bad_run_id("../../../etc").await;
-    }
-
-    #[tokio::test]
-    async fn p089_run_id_path_separator_returns_error() {
-        assert_bad_run_id("foo/bar").await;
     }
 
     // ── workspace_context & managed-root tests ────────────────────────────────
@@ -1787,33 +1631,27 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn p089_mcp_result_schema_fixture_validates_real_disabled_payload() {
-        let mut env = ScopedEnv::new();
-        env.set("CHAINWORKS_TEMP_ARTIFACT_INVENTORY_MODE", "disabled");
-        let r = run_preview(json!({}), &operator_principal()).await;
-        assert_eq!(r["status"], "disabled");
-        assert_validates_against_mcp_result_schema(&r);
-    }
-
-    #[tokio::test]
-    async fn p089_mcp_result_schema_fixture_validates_real_error_payload_with_populated_errors() {
-        let mut env = ScopedEnv::new();
-        env.clear("CHAINWORKS_TEMP_ARTIFACT_INVENTORY_MODE");
-        let r = run_preview(json!({"limit": 501}), &operator_principal()).await;
-        assert_eq!(r["status"], "error");
-        assert!(!r["errors"].as_array().unwrap().is_empty());
-        assert_validates_against_mcp_result_schema(&r);
-    }
-
-    #[tokio::test]
-    async fn p089_mcp_result_schema_fixture_validates_real_scanned_payload_with_rows() {
+    async fn p089_mcp_result_schema_fixture_validates_real_payloads() {
+        {
+            let mut env = ScopedEnv::new();
+            env.set("CHAINWORKS_TEMP_ARTIFACT_INVENTORY_MODE", "disabled");
+            let r = run_preview(json!({}), &operator_principal()).await;
+            assert_eq!(r["status"], "disabled");
+            assert_validates_against_mcp_result_schema(&r);
+        }
+        {
+            let mut env = ScopedEnv::new();
+            env.clear("CHAINWORKS_TEMP_ARTIFACT_INVENTORY_MODE");
+            let r = run_preview(json!({"limit": 501}), &operator_principal()).await;
+            assert_eq!(r["status"], "error");
+            assert!(!r["errors"].as_array().unwrap().is_empty());
+            assert_validates_against_mcp_result_schema(&r);
+        }
         let dir = tempfile::TempDir::new().unwrap();
         std::fs::write(dir.path().join("artifact.txt"), b"test content").unwrap();
         let dir_path = dir.path().to_str().unwrap();
-
-        let mut env = ScopedEnv::new();
-        env.set("CHAINWORKS_TEMP_ARTIFACT_INVENTORY_MODE", "hidden_readback")
-            .set("CHAINWORKS_TEMP_ARTIFACT_DIAGNOSTIC_TEST_ROOTS", dir_path);
+        let mut env = ScopedEnv::hidden_readback();
+        env.set("CHAINWORKS_TEMP_ARTIFACT_DIAGNOSTIC_TEST_ROOTS", dir_path);
         let r = run_preview(
             json!({"run_id": TEST_RUN_ID, "test_root_override": dir_path}),
             &automation_principal(),
