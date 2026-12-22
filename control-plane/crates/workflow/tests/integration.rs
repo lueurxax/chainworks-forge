@@ -25,9 +25,71 @@ fn example_path(rel: &str) -> String {
     format!("{}/../../../examples/{rel}", env!("CARGO_MANIFEST_DIR"))
 }
 
+const XCODE_BUILD_CMD: &str = r#"'xcodebuild -project "Chainworks Forge.xcodeproj" build'"#;
+
+fn load_example_wf(name: &str) -> workflow::definition::WorkflowDefinition {
+    workflow::definition::load(&example_path(&format!("workflows/{name}"))).unwrap()
+}
+
+fn load_example_cat() -> workflow::catalog::AgentCatalog {
+    workflow::catalog::load(&example_path("agents/agents.yaml")).unwrap()
+}
+
 fn compile_example(wf_name: &str) -> RunPlan {
-    let wf = example_path(&format!("workflows/{wf_name}"));
-    compiler::compile(&wf, &example_path("agents/agents.yaml")).expect("should compile plan")
+    compiler::compile(
+        &example_path(&format!("workflows/{wf_name}")),
+        &example_path("agents/agents.yaml"),
+    )
+    .expect("should compile plan")
+}
+
+fn compile_steward_fixture(stem: &str, extra_agent: &str) -> (String, String, RunPlan) {
+    let wf = steward_wf(
+        "",
+        "start",
+        "    run:\n      sequence:\n        - {agent: steward, task: observe}\n",
+    );
+    let cat = catalog_with_default_system_lead(&steward_cat(extra_agent));
+    let wf_p = write_temp_fixture(&format!("{stem}-workflow.yaml"), &wf);
+    let cat_p = write_temp_fixture(&format!("{stem}-catalog.yaml"), &cat);
+    let plan = compiler::compile(&wf_p, &cat_p).unwrap();
+    (wf_p, cat_p, plan)
+}
+
+fn assert_core_and_perf_routing(agents: &[AgentEntry]) {
+    for core in CORE_REVIEWERS {
+        let r = routing(agents, core);
+        assert!(r.enabled_for_proposal_review && r.rollout_wave.as_deref() == Some("phase_3_core"));
+    }
+    let perf = routing(agents, "proposal_reviewer_performance");
+    assert!(
+        !perf.enabled_for_proposal_review && perf.rollout_wave.as_deref() == Some("later_wave")
+    );
+}
+
+fn assert_canonical_status_targets(plan: &RunPlan, label: &str) {
+    assert_eq!(
+        plan.variables["audit_target_status"].as_str(),
+        Some("implemented"),
+        "{label}"
+    );
+    assert_eq!(
+        plan.variables["implementation_review_target_status"].as_str(),
+        Some("code_complete"),
+        "{label}"
+    );
+}
+
+fn reviewer_run_wf() -> String {
+    start_wf(
+        "reviewer",
+        "",
+        "    run:\n      sequence:\n        - {agent: reviewer, task: write_review}\n",
+    )
+}
+
+fn compile_legacy_discovery_res(top: &str) -> anyhow::Result<RunPlan> {
+    compile_res(&start_wf("reviewer", top, ""), &reviewer_cat("codex_acp", "", ""))
 }
 
 fn write_temp_fixture(filename: &str, content: &str) -> String {
@@ -130,20 +192,23 @@ fn assert_router_dp(sys: &CompiledSystemTask, dp: &CompiledDynamicParallel) {
     assert_eq!(dp.output_contract, "proposal_review_v1");
 }
 
-fn assert_p051_shim(extra_state: &str, extra_agent: &str) {
-    let plan = compile_ok(
+fn compile_p051_res(extra_state: &str, extra_agent: &str) -> anyhow::Result<RunPlan> {
+    compile_res(
         &end_wf("builder", extra_state),
         &builder_cat("", "", extra_agent),
-    );
+    )
+}
+
+fn assert_p051_shim(extra_state: &str, extra_agent: &str) {
+    let plan = compile_p051_res(extra_state, extra_agent).expect("should compile plan");
     let a = &plan.states["start"].owner;
     assert!(a.xcode_shim_injection_signal && a.requires_xcode_host_execution);
 }
 
 fn assert_p051_err(extra_state: &str, extra_agent: &str, needles: &[&str]) {
-    let err = compile_err(
-        &end_wf("builder", extra_state),
-        &builder_cat("", "", extra_agent),
-    );
+    let err = compile_p051_res(extra_state, extra_agent)
+        .expect_err("should fail compile")
+        .to_string();
     assert_has(&err, needles);
 }
 
@@ -223,7 +288,7 @@ fn p117_transport_is_frozen_and_legacy_snapshots_keep_the_file_contract() {
 
 #[test]
 fn test_parse_full_mvp_live_workflow() {
-    let wf = workflow::definition::load(&example_path("workflows/full-mvp-live.yaml")).unwrap();
+    let wf = load_example_wf("full-mvp-live.yaml");
     assert_eq!(wf.initial_state, "state_1_idea_received");
     assert_eq!(wf.states.len(), 22);
     let s1 = &wf.states["state_1_idea_received"];
@@ -232,86 +297,77 @@ fn test_parse_full_mvp_live_workflow() {
     assert!(wf.states["state_12_workflow_complete"].is_end());
 
     let run = wf.states["state_4_proposal_reviewed"].run.as_ref().unwrap();
-    let sys = run.system_task.as_ref().unwrap();
-    assert_eq!(sys.task_type, "proposal_review_router");
-    assert_eq!(sys.executor_mode, "system.routing");
-    let dp = run.dynamic_parallel.as_ref().unwrap();
-    assert_eq!(dp.selector_artifact, "agent_selection_plan_v1");
-    assert_eq!(dp.output_contract, "proposal_review_v1");
+    let (sys, dp) = (
+        run.system_task.as_ref().unwrap(),
+        run.dynamic_parallel.as_ref().unwrap(),
+    );
+    assert_eq!(
+        (sys.task_type.as_str(), sys.executor_mode.as_str()),
+        ("proposal_review_router", "system.routing")
+    );
+    assert_eq!(
+        (dp.selector_artifact.as_str(), dp.output_contract.as_str()),
+        ("agent_selection_plan_v1", "proposal_review_v1")
+    );
     let so = run.then.as_ref().unwrap()[0]
         .selected_outputs_from
         .as_ref()
         .unwrap();
-    assert_eq!(so.source_plan, "agent_selection_plan_v1");
-    assert_eq!(so.output_contract, "proposal_review_v1");
+    assert_eq!(
+        (so.source_plan.as_str(), so.output_contract.as_str()),
+        ("agent_selection_plan_v1", "proposal_review_v1")
+    );
     assert!(run.parallel.as_ref().is_none_or(Vec::is_empty));
-    let lc = wf.states["state_5_proposal_refined"]
-        .loop_config
-        .as_ref()
-        .unwrap();
-    assert_eq!(lc.counter, "proposal_revision_count");
+    assert_eq!(
+        wf.states["state_5_proposal_refined"]
+            .loop_config
+            .as_ref()
+            .unwrap()
+            .counter,
+        "proposal_revision_count"
+    );
 }
 
 #[test]
 fn proposal_094_full_mvp_compiles_boundary_flow_with_string_approval() {
-    let wf_path = example_path("workflows/full-mvp-live.yaml");
     let plan = compile_example("full-mvp-live.yaml");
     let decomp = &plan.states["state_5a_proposal_decomposition_reviewed"].tasks[0];
     assert_eq!(decomp.outputs, ["proposal_decomposition_plan"]);
     let b = &plan.states["state_9_quality_gate_boundary_evaluated"];
     let sys = b.system_task.as_ref().unwrap();
-    assert_eq!(sys.task_type, "quality_gate_boundary_evaluator");
-    assert_eq!(sys.executor_mode, "system.quality_gate_boundary");
-
-    let mut wf = workflow::definition::load(&wf_path).unwrap();
-    let app = wf
-        .states
-        .remove("state_9_blocker_boundary_approval")
-        .unwrap();
+    assert_eq!(
+        (sys.task_type.as_str(), sys.executor_mode.as_str()),
+        ("quality_gate_boundary_evaluator", "system.quality_gate_boundary")
+    );
+    let mut wf = load_example_wf("full-mvp-live.yaml");
+    let app = wf.states.remove("state_9_blocker_boundary_approval").unwrap();
     assert_eq!(app.approval.as_deref(), Some("required"));
-    let rej = app.transitions.as_ref().unwrap().iter().any(|t| {
+    assert!(app.transitions.as_ref().unwrap().iter().any(|t| {
         t.to == "state_9_implementation_reviewed" && t.when == "approval.rejected == true"
-    });
-    assert!(rej);
+    }));
     for (st, to) in [
-        (
-            "output_settlement_required",
-            "state_9_output_settlement_recovery",
-        ),
-        (
-            "side_effect_reconciliation_required",
-            "state_9_side_effect_reconciliation",
-        ),
+        ("output_settlement_required", "state_9_output_settlement_recovery"),
+        ("side_effect_reconciliation_required", "state_9_side_effect_reconciliation"),
         ("runtime_recovery_required", "state_9_runtime_recovery"),
         ("invalid_claim", "state_9_implementation_reviewed"),
     ] {
         let cond = format!("blocker_boundary_status.status == '{st}'");
-        assert!(
-            b.transitions
-                .iter()
-                .any(|t| t.condition == cond && t.to == to),
-            "{st} -> {to}"
-        );
+        assert!(b.transitions.iter().any(|t| t.condition == cond && t.to == to), "{st} -> {to}");
     }
 }
 
 #[test]
 fn proposal_094_boundary_accepted_transitions_are_mutually_exclusive() {
-    let wf = workflow::definition::load(&example_path("workflows/full-mvp-live.yaml")).unwrap();
+    let wf = load_example_wf("full-mvp-live.yaml");
     let acc = &wf.states["state_9_blocker_boundary_accepted"];
     let ts = acc.transitions.as_ref().unwrap();
     let outs = acc.run.as_ref().unwrap().sequence.as_ref().unwrap()[0]
         .outputs
         .as_ref()
         .unwrap();
-    assert!(!outs
-        .iter()
-        .any(|o| o == "blocker_boundary_approval_request"));
+    assert!(!outs.iter().any(|o| o == "blocker_boundary_approval_request"));
     let cases: [(&str, &[&str]); 3] = [
-        (
-            "state_9_followup_proposal_seeded",
-            &["followup_proposal_required == true"],
-        ),
+        ("state_9_followup_proposal_seeded", &["followup_proposal_required == true"]),
         (
             "state_9_external_evidence_blocked",
             &[
@@ -330,16 +386,13 @@ fn proposal_094_boundary_accepted_transitions_are_mutually_exclusive() {
         ),
     ];
     for (to, terms) in cases {
-        let ok = ts
-            .iter()
-            .any(|t| t.to == to && terms.iter().all(|&k| t.when.contains(k)));
-        assert!(ok, "{to}");
+        assert!(ts.iter().any(|t| t.to == to && terms.iter().all(|&k| t.when.contains(k))), "{to}");
     }
 }
 
 #[test]
 fn test_parse_agent_catalog() {
-    let cat = workflow::catalog::load(&example_path("agents/agents.yaml")).unwrap();
+    let cat = load_example_cat();
     let bps = cat.backend_profiles.as_ref().unwrap();
     assert!(bps.contains_key("claude_orchestrator_high") && bps.contains_key("codex_builder_high"));
     let agents = cat.agents.as_ref().unwrap();
@@ -359,64 +412,38 @@ fn test_parse_agent_catalog() {
     assert!(
         cs.contains_key("agent_selection_plan_v1") && cs.contains_key("review_corpus_bundle_v2")
     );
-    for core in CORE_REVIEWERS {
-        let r = routing(agents, core);
-        assert!(r.enabled_for_proposal_review && r.rollout_wave.as_deref() == Some("phase_3_core"));
-    }
-    let perf = routing(agents, "proposal_reviewer_performance");
-    assert!(
-        !perf.enabled_for_proposal_review && perf.rollout_wave.as_deref() == Some("later_wave")
-    );
+    assert_core_and_perf_routing(agents);
     let routed = agents
         .iter()
-        .filter(|a| {
-            a.routing
-                .as_ref()
-                .is_some_and(|r| r.enabled_for_proposal_review)
-        })
+        .filter(|a| a.routing.as_ref().is_some_and(|r| r.enabled_for_proposal_review))
         .count();
     assert!(routed >= 6, "got {routed}");
-
     let lead = workflow::catalog::validate_catalog_has_exactly_one_system_lead(&cat).unwrap();
     assert_eq!(lead.id, "lead_orchestrator");
     assert_eq!(lead.system_role, Some(workflow::catalog::SystemRole::Lead));
     let pw = find_agent(agents, "proposal_writer");
-    assert_eq!(
-        pw.session_reuse_scope.as_deref(),
-        Some("same_agent_family_within_run")
-    );
-    assert_eq!(
-        pw.session_family_id.as_deref(),
-        Some("proposal_authoring_loop")
-    );
+    assert_eq!(pw.session_reuse_scope.as_deref(), Some("same_agent_family_within_run"));
+    assert_eq!(pw.session_family_id.as_deref(), Some("proposal_authoring_loop"));
 }
 
 #[test]
 fn p060_catalog_registers_dynamic_router_and_expanded_reviewers() {
-    let cat = workflow::catalog::load(&example_path("agents/agents.yaml")).unwrap();
-    let (agents, cs) = (
-        cat.agents.as_ref().unwrap(),
-        cat.contracts.as_ref().unwrap(),
-    );
+    let cat = load_example_cat();
+    let (agents, cs) = (cat.agents.as_ref().unwrap(), cat.contracts.as_ref().unwrap());
     assert!(
         cs.contains_key("agent_selection_plan_v1") && cs.contains_key("review_corpus_bundle_v2")
     );
     find_agent(agents, "proposal_review_router");
-    for id in CORE_REVIEWERS {
-        let r = routing(agents, id);
-        assert!(r.enabled_for_proposal_review && r.rollout_wave.as_deref() == Some("phase_3_core"));
-    }
+    assert_core_and_perf_routing(agents);
     for id in &CORE_REVIEWERS[3..] {
         let r = routing(agents, id);
-        let ok = !r.strong_proposal_keywords.is_empty()
-            && !r.strong_repo_files.is_empty()
-            && !r.strong_repo_symbols.is_empty();
-        assert!(ok, "{id}");
+        assert!(
+            !r.strong_proposal_keywords.is_empty()
+                && !r.strong_repo_files.is_empty()
+                && !r.strong_repo_symbols.is_empty(),
+            "{id}"
+        );
     }
-    let perf = routing(agents, "proposal_reviewer_performance");
-    assert!(
-        !perf.enabled_for_proposal_review && perf.rollout_wave.as_deref() == Some("later_wave")
-    );
 }
 
 #[test]
@@ -472,8 +499,7 @@ fn p060_full_mvp_dynamic_workflow_does_not_require_fixed_quartet_refinement_inpu
         "review_corpus_bundle",
     ];
     for wf_file in ["workflow.yaml", "full-mvp-live.yaml"] {
-        let wf =
-            workflow::definition::load(&example_path(&format!("workflows/{wf_file}"))).unwrap();
+        let wf = load_example_wf(wf_file);
         let seq = wf.states["state_5_proposal_refined"]
             .run
             .as_ref()
@@ -533,7 +559,7 @@ fn proposal_017_phase_c_executable_catalog_rejects_lead_without_resolution_contr
 
 #[test]
 fn p051_example_catalogs_explicitly_mark_xcode_required_tools_for_host_execution() {
-    let cat = workflow::catalog::load(&example_path("agents/agents.yaml")).unwrap();
+    let cat = load_example_cat();
     let is_xc = |c: &String| {
         ["xcodebuild", "simctl", "xcrun"]
             .into_iter()
@@ -753,30 +779,13 @@ fn test_compile_full_mvp_live_plan() {
         ("proposal_revision_count", 15)
     );
     assert!(plan.variables.contains_key("proposal_score_target"));
-    assert_eq!(
-        plan.variables["audit_target_status"].as_str(),
-        Some("implemented")
-    );
-    assert_eq!(
-        plan.variables["implementation_review_target_status"].as_str(),
-        Some("code_complete")
-    );
+    assert_canonical_status_targets(&plan, "full-mvp-live.yaml");
 }
 
 #[test]
 fn workflow_status_targets_use_canonical_contract_values() {
     for wf in ["workflow.yaml", "full-mvp-live.yaml"] {
-        let p = compile_example(wf);
-        assert_eq!(
-            p.variables["audit_target_status"].as_str(),
-            Some("implemented"),
-            "{wf}"
-        );
-        assert_eq!(
-            p.variables["implementation_review_target_status"].as_str(),
-            Some("code_complete"),
-            "{wf}"
-        );
+        assert_canonical_status_targets(&compile_example(wf), wf);
     }
 }
 
@@ -819,7 +828,7 @@ fn p051_catalog_lint_sets_xcode_signals_from_mcp_and_declared_commands() {
         &end_wf("builder", "    run:\n      sequence:\n        - {agent: builder, task: build}\n"),
         &builder_cat(
             "    mcp: [xcode]\n",
-            "permission_profiles:\n  CODE:\n    shell:\n      allow: ['xcodebuild -project \"Chainworks Forge.xcodeproj\" build']\n",
+            &format!("permission_profiles:\n  CODE:\n    shell:\n      allow: [{XCODE_BUILD_CMD}]\n"),
             "    permission_profile: CODE\n    required_tools: [simctl list devices]\n    prompt: Build.\n",
         ),
     );
@@ -843,23 +852,20 @@ fn p051_catalog_lint_rejects_unknown_xcrun_flags() {
     assert_p051_err(
         "",
         "    required_tools: ['xcrun --diagnose simctl list devices']\n",
-        &[
-            "P051 direct-command catalog lint failed",
-            "p051_xcrun_unknown_flag",
-        ],
+        &["P051 direct-command catalog lint failed", "p051_xcrun_unknown_flag"],
     );
 }
 
 #[test]
 fn p051_catalog_lint_allows_proposal_non_consuming_xcrun_flags() {
     let tools = "    required_tools: ['xcrun --verbose --log simctl list devices', 'xcrun --no-cache --kill-cache xcodebuild -version', 'xcrun --show-sdk-platform-path --sdk iphoneos', 'xcrun -l swift --version', 'xcrun --help', 'xcrun -h', 'xcrun --version']\n";
-    compile_ok(&end_wf("builder", ""), &builder_cat("", "", tools));
+    compile_p051_res("", tools).expect("should compile plan");
 }
 
 #[test]
 fn p051_workflow_run_task_sets_xcode_signals_for_invoked_agent() {
     assert_p051_shim(
-        "    run:\n      sequence:\n        - {agent: builder, task: 'xcodebuild -project \"Chainworks Forge.xcodeproj\" build'}\n",
+        &format!("    run:\n      sequence:\n        - {{agent: builder, task: {XCODE_BUILD_CMD}}}\n"),
         "    prompt: Build from workflow task instructions.\n",
     );
 }
@@ -869,10 +875,7 @@ fn p051_workflow_run_task_rejects_direct_mcpbridge_bypass() {
     assert_p051_err(
         "    run:\n      sequence:\n        - {agent: builder, task: xcrun mcpbridge}\n",
         "    prompt: Build from workflow task instructions.\n",
-        &[
-            "states.start.run.sequence[0].task",
-            "p051_direct_mcpbridge_command",
-        ],
+        &["states.start.run.sequence[0].task", "p051_direct_mcpbridge_command"],
     );
 }
 
@@ -880,7 +883,7 @@ fn p051_workflow_run_task_rejects_direct_mcpbridge_bypass() {
 fn p051_agent_adapter_raw_commands_set_xcode_signals_for_agent() {
     assert_p051_shim(
         "",
-        "    prompt: Build.\n    codex:\n      launch:\n        commands: ['xcodebuild -project \"Chainworks Forge.xcodeproj\" build']\n",
+        &format!("    prompt: Build.\n    codex:\n      launch:\n        commands: [{XCODE_BUILD_CMD}]\n"),
     );
 }
 
@@ -889,10 +892,7 @@ fn p051_agent_adapter_raw_commands_reject_direct_mcpbridge_bypass() {
     assert_p051_err(
         "",
         "    prompt: Build.\n    auggie:\n      session_new:\n        args: [xcrun mcpbridge]\n",
-        &[
-            "agents.builder.auggie.session_new.args[0]",
-            "p051_direct_mcpbridge_command",
-        ],
+        &["agents.builder.auggie.session_new.args[0]", "p051_direct_mcpbridge_command"],
     );
 }
 
@@ -900,14 +900,14 @@ fn p051_agent_adapter_raw_commands_reject_direct_mcpbridge_bypass() {
 fn p051_agent_allowed_commands_set_xcode_signals_for_agent() {
     assert_p051_shim(
         "",
-        "    prompt: Build.\n    allowed_commands: ['xcodebuild -project \"Chainworks Forge.xcodeproj\" build']\n",
+        &format!("    prompt: Build.\n    allowed_commands: [{XCODE_BUILD_CMD}]\n"),
     );
 }
 
 #[test]
 fn p051_workflow_state_raw_shell_commands_set_xcode_signals_for_owner() {
     assert_p051_shim(
-        "    tools:\n      shell:\n        commands: ['xcodebuild -project \"Chainworks Forge.xcodeproj\" build']\n",
+        &format!("    tools:\n      shell:\n        commands: [{XCODE_BUILD_CMD}]\n"),
         "    prompt: Build.\n",
     );
 }
@@ -917,10 +917,7 @@ fn p051_workflow_state_raw_shell_commands_reject_direct_mcpbridge_bypass() {
     assert_p051_err(
         "    tools:\n      shell:\n        commands: [xcrun mcpbridge]\n",
         "    prompt: Build.\n",
-        &[
-            "states.start.tools.shell.commands[0]",
-            "p051_direct_mcpbridge_command",
-        ],
+        &["states.start.tools.shell.commands[0]", "p051_direct_mcpbridge_command"],
     );
 }
 
@@ -950,15 +947,7 @@ fn steward_metadata_contract_tests_freeze_workflow_metadata_and_parsed_snapshots
 
 #[test]
 fn compile_from_snapshot_json_preserves_frozen_plan_truth() {
-    let wf = steward_wf(
-        "",
-        "start",
-        "    run:\n      sequence:\n        - {agent: steward, task: observe}\n",
-    );
-    let cat = catalog_with_default_system_lead(&steward_cat(""));
-    let wf_p = write_temp_fixture("snapshot-workflow.yaml", &wf);
-    let cat_p = write_temp_fixture("snapshot-catalog.yaml", &cat);
-    let plan = compiler::compile(&wf_p, &cat_p).unwrap();
+    let (wf_p, cat_p, plan) = compile_steward_fixture("snapshot", "");
     fs::write(&wf_p, "not: valid: yaml").unwrap();
     let s = compiler::compile_from_snapshot_json(
         &plan.workflow_snapshot_json,
@@ -974,16 +963,8 @@ fn compile_from_snapshot_json_preserves_frozen_plan_truth() {
 
 #[test]
 fn compile_from_snapshot_json_rejects_policy_snapshot_without_format_version() {
-    let wf = steward_wf(
-        "",
-        "start",
-        "    run:\n      sequence:\n        - {agent: steward, task: observe}\n",
-    );
     let pol = "    toolchain_cache_policy: {version: 1, enabled: true, xcode_scope: run, go_scope: session}\n";
-    let cat = catalog_with_default_system_lead(&steward_cat(pol));
-    let wf_p = write_temp_fixture("snapshot-policy-workflow.yaml", &wf);
-    let cat_p = write_temp_fixture("snapshot-policy-catalog.yaml", &cat);
-    let plan = compiler::compile(&wf_p, &cat_p).unwrap();
+    let (_, cat_p, plan) = compile_steward_fixture("snapshot-policy", pol);
     let mut snap: serde_json::Value = serde_json::from_str(&plan.catalog_snapshot_json).unwrap();
     snap.as_object_mut()
         .unwrap()
@@ -1045,13 +1026,9 @@ fn test_compile_n_phase_ordering() {
     );
 
     let s4 = &plan.states["state_4_proposal_reviewed"];
-    assert_eq!(
-        s4.system_task.as_ref().unwrap().task_type,
-        "proposal_review_router"
-    );
-    assert_eq!(
-        s4.dynamic_parallel.as_ref().unwrap().selector_artifact,
-        "agent_selection_plan_v1"
+    assert_router_dp(
+        s4.system_task.as_ref().unwrap(),
+        s4.dynamic_parallel.as_ref().unwrap(),
     );
     assert_eq!(s4.tasks.iter().filter(|t| t.phase == 0).count(), 0);
     let p1: Vec<_> = s4.tasks.iter().filter(|t| t.phase == 1).collect();
@@ -1087,31 +1064,18 @@ fn test_output_contract_is_authoritative_and_carries_human_format() {
 
 #[test]
 fn proposal_061_catalog_provider_aliases_use_shared_provider_family_resolver() {
-    let wf = start_wf(
-        "reviewer",
-        "",
-        "    run:\n      sequence:\n        - {agent: reviewer, task: write_review}\n",
-    );
-    let s = &compile_ok(&wf, &reviewer_cat("openai_codex", "", "")).states["start"];
+    let s = &compile_ok(&reviewer_run_wf(), &reviewer_cat("openai_codex", "", "")).states["start"];
     assert_eq!(
-        (
-            s.owner.provider.as_str(),
-            s.tasks[0].agent.provider.as_str()
-        ),
+        (s.owner.provider.as_str(), s.tasks[0].agent.provider.as_str()),
         ("codex", "codex")
     );
 }
 
 #[test]
 fn proposal_061_catalog_unknown_provider_fails_validation() {
-    let wf = start_wf(
-        "reviewer",
-        "",
-        "    run:\n      sequence:\n        - {agent: reviewer, task: write_review}\n",
-    );
     let err = format!(
         "{:#}",
-        compile_res(&wf, &reviewer_cat("mystery_acp", "", "")).unwrap_err()
+        compile_res(&reviewer_run_wf(), &reviewer_cat("mystery_acp", "", "")).unwrap_err()
     );
     assert_has(
         &err,
@@ -1156,41 +1120,28 @@ fn proposal_053_output_policies_reject_unknown_reuse_policy_values() {
 
 #[test]
 fn proposal_053_legacy_broad_discovery_policy_defaults_disabled() {
-    let plan = compile_ok(
-        &start_wf("reviewer", "", ""),
-        &reviewer_cat("codex_acp", "", ""),
-    );
     assert_eq!(
-        plan.legacy_broad_discovery_policy,
+        compile_legacy_discovery_res("").unwrap().legacy_broad_discovery_policy,
         LegacyBroadDiscoveryPolicy::Disabled
     );
 }
 
 #[test]
 fn proposal_053_legacy_broad_discovery_policy_compiles_workflow_opt_in() {
-    let wf = start_wf(
-        "reviewer",
-        "discovery:\n  legacy_broad_discovery_policy: workflow_opt_in\n",
-        "",
-    );
-    let plan = compile_ok(&wf, &reviewer_cat("codex_acp", "", ""));
     assert_eq!(
-        plan.legacy_broad_discovery_policy,
+        compile_legacy_discovery_res("discovery:\n  legacy_broad_discovery_policy: workflow_opt_in\n")
+            .unwrap()
+            .legacy_broad_discovery_policy,
         LegacyBroadDiscoveryPolicy::WorkflowOptIn
     );
 }
 
 #[test]
 fn proposal_053_legacy_broad_discovery_policy_rejects_unknown_values() {
-    let wf = start_wf(
-        "reviewer",
-        "discovery:\n  legacy_broad_discovery_policy: always\n",
-        "",
-    );
-    assert_has(
-        &compile_err(&wf, &reviewer_cat("codex_acp", "", "")),
-        &["loading workflow definition"],
-    );
+    let err = compile_legacy_discovery_res("discovery:\n  legacy_broad_discovery_policy: always\n")
+        .unwrap_err()
+        .to_string();
+    assert_has(&err, &["loading workflow definition"]);
 }
 
 #[test]
