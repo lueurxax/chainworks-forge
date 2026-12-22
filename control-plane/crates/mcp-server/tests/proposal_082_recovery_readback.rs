@@ -173,6 +173,7 @@ async fn insert_running_work_item(pool: &sqlx::PgPool, id: &str, run_id: RunId, 
     .execute(pool).await.unwrap();
 }
 
+// boundary-no-op: test-only helper compression; no boundary auth contract change.
 fn non_op(class: auth::PrincipalClass) -> auth::Principal {
     auth::Principal::new("test-non-operator", class)
 }
@@ -259,28 +260,17 @@ impl ReadbackRun {
         next_action: &str,
         now: chrono::DateTime<Utc>,
     ) {
-        let repair_id = format!("p082-requeue:cj-{tag}:{}:1", self.id);
-        let rb = startup_requeue_readback(
-            &repair_id,
-            &format!("wi-{tag}"),
-            &format!("cj-{tag}"),
-            next_action,
-            &now.to_rfc3339(),
-        );
-        self.record_repair(&repair_id, kind, now, &requeue_notes(&rb))
-            .await
-            .expect("seed startup_repair");
+        self.record_requeue_with(tag, kind, next_action, now, &[]).await;
     }
 
-    async fn record_requeue_with(&self, tag: &str, kind: &str, next_action: &str, extras: &[(&str, Value)]) -> String {
+    async fn record_requeue_with(&self, tag: &str, kind: &str, next_action: &str, now: chrono::DateTime<Utc>, extras: &[(&str, Value)]) {
         let repair_id = format!("p082-requeue:cj-{tag}:{}:1", self.id);
-        let mut obj = startup_requeue_readback(&repair_id, &format!("wi-{tag}"), &format!("cj-{tag}"), next_action, "2026-05-21T10:03:01Z")
-            .as_object().cloned().unwrap();
-        for (k, v) in extras {
-            obj.insert((*k).into(), v.clone());
+        let mut rb = startup_requeue_readback(&repair_id, &format!("wi-{tag}"), &format!("cj-{tag}"), next_action, &now.to_rfc3339());
+        if !extras.is_empty() {
+            let obj = rb.as_object_mut().unwrap();
+            for (k, v) in extras { obj.insert((*k).into(), v.clone()); }
         }
-        self.record_repair(&repair_id, kind, Utc::now(), &requeue_notes(&Value::Object(obj))).await.unwrap();
-        repair_id
+        self.record_repair(&repair_id, kind, now, &requeue_notes(&rb)).await.unwrap();
     }
 
     async fn assert_singular_matches_latest(&self) -> Value {
@@ -656,7 +646,7 @@ async fn p082_runs_get_includes_legacy_fallback_row_with_unavailable_integrity()
 #[tokio::test]
 async fn p082_runs_get_strips_injected_sensitive_keys_from_startup_repair_notes() {
     let run = ReadbackRun::new().await;
-    run.record_requeue_with("sec-mcp", "requeue_once", "Startup requeue scheduled.", &[
+    run.record_requeue_with("sec-mcp", "requeue_once", "Startup requeue scheduled.", Utc::now(), &[
         ("access_token", json!("leaked-bearer-token")),
         ("raw_stderr", json!("sensitive provider output")),
     ]).await;
@@ -797,7 +787,7 @@ async fn p082_reports_get_run_report_artifact_empty_for_agent_and_observer() {
 #[tokio::test]
 async fn p082_runs_get_redacts_embedded_absolute_paths_in_allowed_fields() {
     let run = ReadbackRun::new().await;
-    run.record_requeue_with("path-sec", "p082_requeue_once", "Inspect /Users/alice/Documents/run-output.txt for details.", &[
+    run.record_requeue_with("path-sec", "p082_requeue_once", "Inspect /Users/alice/Documents/run-output.txt for details.", Utc::now(), &[
         ("recovery_hold_conditions", json!(["Resolve /home/user/project/lock before retrying.", "Check path=/var/run/chainworks/state for stale locks."])),
         ("recovery_operator_message", json!("See file:///private/var/log/chainworks.log for context.")),
     ]).await;
