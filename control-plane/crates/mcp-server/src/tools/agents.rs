@@ -1742,48 +1742,32 @@ async fn handle_continue_work(
 
 #[cfg(test)]
 mod tests {
+    // boundary-no-op: Wave O test-only compression, no boundary contract change
     use super::*;
 
     const LEAD_INSTRUCTION_SHA: &str =
         "0cd640389536b368a26678b3d87bc36d1a28e66ed45c4242190321a7c861de7a";
+    const ATTACH_RECEIPT_RUN_ID: &str = "60000000-0000-4000-8000-000000000086";
 
     fn find_spec(name: &str) -> McpTool {
-        tool_specs()
-            .into_iter()
-            .find(|t| t.name == name)
-            .unwrap_or_else(|| panic!("{name} must be registered"))
+        tool_specs().into_iter().find(|t| t.name == name).unwrap_or_else(|| panic!("{name} must be registered"))
     }
-
-    const ATTACH_RECEIPT_RUN_ID: &str = "60000000-0000-4000-8000-000000000086";
 
     async fn seeded_attach_receipt_call(class: auth::PrincipalClass, id: &str, run_id: &str) -> Value {
         let pool = attach_receipt_test_pool().await;
         seed_attach_receipt_row(&pool).await;
-        let principal = auth::Principal::new(id, class);
-        call_seeded_attach_receipt(&pool, &principal, run_id).await
+        call_seeded_attach_receipt(&pool, &auth::Principal::new(id, class), run_id).await
     }
 
     fn cap_catalog(mode_cfg: Value) -> String {
-        json!({
-            "agents": [{
-                "id": "code_writer",
-                "continuation_capability": mode_cfg
-            }]
-        })
-        .to_string()
+        json!({ "agents": [{ "id": "code_writer", "continuation_capability": mode_cfg }] }).to_string()
     }
 
     fn assert_cap_reason(catalog: Option<&str>, mode: &str, live: bool, prov: bool, supported: bool, reason: &str) {
-        assert_eq!(
-            cap_check(catalog, mode, live, prov, supported).unwrap()["error"]["data"]["failure_reason"],
-            reason
-        );
+        assert_eq!(cap_check(catalog, mode, live, prov, supported).unwrap()["error"]["data"]["failure_reason"], reason);
     }
 
-    async fn attach_receipt_test_pool() -> PgPool {
-        let pool = crate::pg_fixture::registered("").await.unwrap();
-        pool
-    }
+    async fn attach_receipt_test_pool() -> PgPool { crate::pg_fixture::registered("").await.unwrap() }
 
     async fn seed_attach_receipt_row(pool: &PgPool) {
         let now = "2026-01-01T00:00:00Z";
@@ -1808,7 +1792,7 @@ mod tests {
             now,
         );
         let receipt = json!({
-            "schema_version": 2, "continuation_id": "cont-attach-1", "run_id": "60000000-0000-4000-8000-000000000086",
+            "schema_version": 2, "continuation_id": "cont-attach-1", "run_id": ATTACH_RECEIPT_RUN_ID,
             "failure_class": null, "resurrection_phase": "completed",
             "attach_started_at": now, "attach_completed_at": now, "prompt_sent_at": now,
             "output_only": true, "source_edit_allowance": false,
@@ -1817,92 +1801,35 @@ mod tests {
             "requested_provider_session_id": "provider-secret-requested",
             "actual_provider_session_id": "provider-secret-actual",
             "managed_child_pid": 12345, "managed_process_group_id": 12345,
-            "adapter_runtime_home_realpath": "/private/tmp/runtime",
-            "adapter_runtime_home_dev_ino": "1:2"
+            "adapter_runtime_home_realpath": "/private/tmp/runtime", "adapter_runtime_home_dev_ino": "1:2"
         });
-        db::repos::p086_resurrection_raw_receipts::upsert(
-            pool,
-            "cont-attach-1",
-            &receipt.to_string(),
-            now,
-        )
-        .await
-        .unwrap();
+        db::repos::p086_resurrection_raw_receipts::upsert(pool, "cont-attach-1", &receipt.to_string(), now).await.unwrap();
     }
 
-    async fn call_seeded_attach_receipt(
-        pool: &PgPool,
-        principal: &auth::Principal,
-        run_id: &str,
-    ) -> Value {
-        execute(
-            "agents.attach_receipt.get",
-            json!({ "continuation_id": "cont-attach-1", "run_id": run_id }),
-            pool,
-            principal,
-            None,
-        )
-        .await
-        .unwrap()
+    async fn call_seeded_attach_receipt(pool: &PgPool, principal: &auth::Principal, run_id: &str) -> Value {
+        execute("agents.attach_receipt.get", json!({ "continuation_id": "cont-attach-1", "run_id": run_id }), pool, principal, None).await.unwrap()
     }
 
     fn fp(run_id: &str, principal: &str, key: &str) -> String {
-        compute_canonical_fingerprint(
-            "ae-id",
-            run_id,
-            "se-id",
-            principal,
-            "live_handle_continuation",
-            "operator_mcp",
-            "ae-id",
-            key,
-            None,
-            None,
-            None,
-            None,
-        )
+        compute_canonical_fingerprint("ae-id", run_id, "se-id", principal, "live_handle_continuation", "operator_mcp", "ae-id", key, None, None, None, None)
     }
 
     fn lead_target() -> LeadAutoDecisionTarget<'static> {
         LeadAutoDecisionTarget {
-            run_id: "run-1",
-            stage_execution_id: "stage-exec-1",
-            agent_execution_id: "agent-exec-1",
-            session_generation_id: Some("session-1"),
-            request_max_turns: Some(1),
-            request_max_wall_clock_seconds: Some(1800),
+            run_id: "run-1", stage_execution_id: "stage-exec-1", agent_execution_id: "agent-exec-1",
+            session_generation_id: Some("session-1"), request_max_turns: Some(1), request_max_wall_clock_seconds: Some(1800),
         }
     }
 
-    fn cap_check(
-        cat: Option<&str>,
-        mode: &str,
-        live: bool,
-        prov_sess: bool,
-        supported: bool,
-    ) -> Option<Value> {
-        continuation_capability_rejection(
-            "ae-id",
-            cat,
-            mode,
-            "operator_mcp",
-            live,
-            prov_sess,
-            supported,
-        )
-        .expect("capability check should parse")
+    fn cap_check(cat: Option<&str>, mode: &str, live: bool, prov_sess: bool, supported: bool) -> Option<Value> {
+        continuation_capability_rejection("ae-id", cat, mode, "operator_mcp", live, prov_sess, supported).expect("capability check should parse")
     }
 
     #[test]
     fn tool_specs_include_all_three_tools() {
         let specs = tool_specs();
         let names: Vec<&str> = specs.iter().map(|t| t.name.as_str()).collect();
-        for expected in [
-            "agents.continuation_status",
-            "agents.continuation_candidates",
-            "agents.attach_receipt.get",
-            "agents.continue_work",
-        ] {
+        for expected in ["agents.continuation_status", "agents.continuation_candidates", "agents.attach_receipt.get", "agents.continue_work"] {
             assert!(names.contains(&expected));
         }
     }
@@ -1911,9 +1838,7 @@ mod tests {
     fn attach_receipt_get_schema_requires_run_id() {
         let tool = find_spec("agents.attach_receipt.get");
         let required = tool.input_schema["required"].as_array().expect("required");
-        assert!(required
-            .iter()
-            .any(|v| v.as_str() == Some("continuation_id")));
+        assert!(required.iter().any(|v| v.as_str() == Some("continuation_id")));
         assert!(required.iter().any(|v| v.as_str() == Some("run_id")));
         assert!(tool.output_schema.is_some());
     }
@@ -1922,21 +1847,11 @@ mod tests {
     async fn attach_receipt_get_rejects_operator_without_run_id_before_lookup() {
         let pool = crate::pg_fixture::registered("").await.unwrap();
         let principal = auth::Principal::new("operator", auth::PrincipalClass::Operator);
-        let result = execute(
-            "agents.attach_receipt.get",
-            json!({ "continuation_id": "known-continuation-id" }),
-            &pool,
-            &principal,
-            None,
-        )
-        .await
-        .expect("structured tool response");
-        assert_eq!(result["outcome"], "error");
-        assert_eq!(result["error"]["data"]["failure_reason"], "auth_failure");
-        assert!(result["error"]["message"]
-            .as_str()
-            .unwrap_or_default()
-            .contains("run_id is required"));
+        let result = execute("agents.attach_receipt.get", json!({ "continuation_id": "known-continuation-id" }), &pool, &principal, None)
+            .await
+            .expect("structured tool response");
+        assert_eq!((result["outcome"].as_str(), result["error"]["data"]["failure_reason"].as_str()), (Some("error"), Some("auth_failure")));
+        assert!(result["error"]["message"].as_str().unwrap_or_default().contains("run_id is required"));
     }
 
     #[tokio::test]
@@ -1948,8 +1863,7 @@ mod tests {
         assert_eq!(result["attach_receipt_artifact_id"], "artifact-attach-1");
         assert_eq!(result["receipt"]["resurrection_phase"], "completed");
         assert_eq!(result["receipt"]["prompt_sent_at"], "2026-01-01T00:00:00Z");
-        assert!(result.get("access_level").is_none());
-        assert!(result.get("principal_class").is_none());
+        assert!(result.get("access_level").is_none() && result.get("principal_class").is_none());
     }
 
     #[tokio::test]
@@ -1960,8 +1874,7 @@ mod tests {
         assert_eq!(result["resurrection_phase"], "completed");
         assert_eq!(result["prompt_sent_at"], Value::Null);
         assert_eq!(result["attach_started_at"], "2026-01-01T00:00:00Z");
-        assert_eq!(result["output_only"], true);
-        assert_eq!(result["orphan_reap_verified"], true);
+        assert_eq!((result["output_only"].as_bool(), result["orphan_reap_verified"].as_bool()), (Some(true), Some(true)));
         for absent in ["receipt", "requested_provider_session_id", "managed_child_pid"] {
             assert!(result.get(absent).is_none());
         }
@@ -1973,15 +1886,13 @@ mod tests {
         assert_eq!(result["outcome"], "redacted");
         assert_eq!(result["attach_receipt_artifact_present"], true);
         assert_eq!(result["resurrection_phase"], "completed");
-        assert!(result.get("continuation_id").is_none());
-        assert!(result.get("receipt").is_none());
+        assert!(result.get("continuation_id").is_none() && result.get("receipt").is_none());
     }
 
     #[tokio::test]
     async fn attach_receipt_get_operator_wrong_run_uses_error_shape() {
         let result = seeded_attach_receipt_call(auth::PrincipalClass::Operator, "operator", "wrong-run").await;
-        assert_eq!(result["outcome"], "error");
-        assert_eq!(result["error"]["data"]["failure_reason"], "auth_failure");
+        assert_eq!((result["outcome"].as_str(), result["error"]["data"]["failure_reason"].as_str()), (Some("error"), Some("auth_failure")));
         assert!(result.get("continuation_id").is_none());
     }
 
@@ -1995,14 +1906,8 @@ mod tests {
             auth::Principal::new("agent", auth::PrincipalClass::Agent),
         ] {
             let result = call_seeded_attach_receipt(&pool, &principal, "wrong-run").await;
-            assert_eq!(result["outcome"], "error");
-            assert_eq!(result["error"]["data"]["failure_reason"], "auth_failure");
-            for absent in [
-                "resurrection_phase",
-                "attach_receipt_artifact_present",
-                "redacted_receipt_json",
-                "receipt",
-            ] {
+            assert_eq!((result["outcome"].as_str(), result["error"]["data"]["failure_reason"].as_str()), (Some("error"), Some("auth_failure")));
+            for absent in ["resurrection_phase", "attach_receipt_artifact_present", "redacted_receipt_json", "receipt"] {
                 assert!(result.get(absent).is_none());
             }
         }
@@ -2011,8 +1916,7 @@ mod tests {
     #[test]
     fn continue_work_tool_spec_no_longer_disabled() {
         let cw = find_spec("agents.continue_work");
-        assert!(!cw.description.contains("disabled"));
-        assert!(!cw.description.contains("-32099"));
+        assert!(!cw.description.contains("disabled") && !cw.description.contains("-32099"));
     }
 
     #[test]
@@ -2020,18 +1924,12 @@ mod tests {
         let props = &find_spec("agents.continue_work").input_schema["properties"];
         assert_eq!(props["agent_execution_id"]["maxLength"].as_u64(), Some(200));
         assert_eq!(props["idempotency_key"]["maxLength"].as_u64(), Some(256));
-        assert_eq!(
-            props["lead_decision_artifact_sha256"]["maxLength"].as_u64(),
-            Some(64)
-        );
+        assert_eq!(props["lead_decision_artifact_sha256"]["maxLength"].as_u64(), Some(64));
     }
 
     #[test]
     fn canonical_fingerprint_is_deterministic() {
-        let (fp1, fp2) = (
-            fp("run-id", "principal-id", "key-1"),
-            fp("run-id", "principal-id", "key-1"),
-        );
+        let (fp1, fp2) = (fp("run-id", "principal-id", "key-1"), fp("run-id", "principal-id", "key-1"));
         assert_eq!(fp1, fp2);
         assert_eq!(fp1.len(), 64);
         assert!(fp1.chars().all(|c| c.is_ascii_hexdigit()));
@@ -2039,51 +1937,36 @@ mod tests {
 
     #[test]
     fn canonical_fingerprint_differs_on_key_change() {
-        assert_ne!(
-            fp("run-id", "principal-id", "key-1"),
-            fp("run-id", "principal-id", "key-2")
-        );
+        assert_ne!(fp("run-id", "principal-id", "key-1"), fp("run-id", "principal-id", "key-2"));
     }
 
     #[test]
     fn canonical_fingerprint_differs_on_run_id_change() {
-        assert_ne!(
-            fp("run-1", "principal-id", "key-1"),
-            fp("run-2", "principal-id", "key-1")
-        );
+        assert_ne!(fp("run-1", "principal-id", "key-1"), fp("run-2", "principal-id", "key-1"));
     }
 
     #[test]
     fn canonical_fingerprint_differs_on_caller_change() {
-        assert_ne!(
-            fp("run-id", "principal-A", "key-1"),
-            fp("run-id", "principal-B", "key-1")
-        );
+        assert_ne!(fp("run-id", "principal-A", "key-1"), fp("run-id", "principal-B", "key-1"));
     }
 
     #[test]
     fn validate_sha256_hex_accepts_valid() {
-        assert!(validate_sha256_hex(&"a".repeat(64)));
-        assert!(validate_sha256_hex(&"0123456789abcdef".repeat(4)));
+        assert!(validate_sha256_hex(&"a".repeat(64)) && validate_sha256_hex(&"0123456789abcdef".repeat(4)));
     }
 
     #[test]
-    fn validate_sha256_hex_rejects_uppercase() {
-        assert!(!validate_sha256_hex(&"A".repeat(64)));
-    }
+    fn validate_sha256_hex_rejects_uppercase() { assert!(!validate_sha256_hex(&"A".repeat(64))); }
 
     #[test]
     fn validate_sha256_hex_rejects_wrong_length() {
-        assert!(!validate_sha256_hex("abcd"));
-        assert!(!validate_sha256_hex(&"a".repeat(65)));
+        assert!(!validate_sha256_hex("abcd") && !validate_sha256_hex(&"a".repeat(65)));
     }
 
     #[test]
     fn agent_principal_class_is_detected_for_row_omission() {
-        let principal = auth::Principal::new("agent-token", auth::PrincipalClass::Agent);
-        assert!(matches!(principal.class, auth::PrincipalClass::Agent));
-        let op = auth::Principal::new("op-token", auth::PrincipalClass::Operator);
-        assert!(!matches!(op.class, auth::PrincipalClass::Agent));
+        assert!(matches!(auth::Principal::new("agent-token", auth::PrincipalClass::Agent).class, auth::PrincipalClass::Agent));
+        assert!(!matches!(auth::Principal::new("op-token", auth::PrincipalClass::Operator).class, auth::PrincipalClass::Agent));
     }
 
     #[test]
@@ -2103,36 +1986,24 @@ mod tests {
     }
 
     #[test]
-    fn lead_auto_uses_artifact_validation_not_resurrection_gate() {
-        assert_ne!(-32010_i64, -32022_i64);
-    }
+    fn lead_auto_uses_artifact_validation_not_resurrection_gate() { assert_ne!(-32010_i64, -32022_i64); }
 
     fn valid_lead_decision_fixture() -> Value {
         json!({
-            "schema_version": "lead_continuation_decision_v1",
-            "artifact_kind": "lead_continuation_decision",
+            "schema_version": "lead_continuation_decision_v1", "artifact_kind": "lead_continuation_decision",
             "run_id": "run-1", "stage_execution_id": "stage-exec-1",
             "agent_execution_id": "agent-exec-1", "continuation_id": "continuation-1",
-            "created_at": "2026-05-22T00:00:00Z", "redaction_tier": "partial",
-            "retention_policy": "run-retained",
+            "created_at": "2026-05-22T00:00:00Z", "redaction_tier": "partial", "retention_policy": "run-retained",
             "payload": {
                 "schema_version": "lead_continuation_decision_v1", "decision_id": "decision-1",
                 "run_id": "run-1", "stage_execution_id": "stage-exec-1",
                 "agent_execution_id": "agent-exec-1", "agent_id": "code_writer",
                 "session_generation_id": "session-1", "decision": "continue",
-                "reason": "continue blocked implementation work",
-                "created_at": "2026-05-22T00:00:00Z",
-                "continuation_instruction": "Continue implementation.",
-                "continuation_instruction_sha256": LEAD_INSTRUCTION_SHA,
-                "expected_next_work": ["finish implementation"],
-                "known_completed_work": ["initial pass"], "known_blockers": [],
-                "safety_checks": {
-                    "no_release_side_effect": true,
-                    "no_unresolved_effect_ledger": true,
-                    "same_worktree_required": true
-                },
-                "stop_conditions": ["new blocker"],
-                "max_turns": 1, "max_wall_clock_seconds": 1800
+                "reason": "continue blocked implementation work", "created_at": "2026-05-22T00:00:00Z",
+                "continuation_instruction": "Continue implementation.", "continuation_instruction_sha256": LEAD_INSTRUCTION_SHA,
+                "expected_next_work": ["finish implementation"], "known_completed_work": ["initial pass"], "known_blockers": [],
+                "safety_checks": { "no_release_side_effect": true, "no_unresolved_effect_ledger": true, "same_worktree_required": true },
+                "stop_conditions": ["new blocker"], "max_turns": 1, "max_wall_clock_seconds": 1800
             }
         })
     }
@@ -2141,52 +2012,27 @@ mod tests {
     fn lead_auto_decision_payload_must_match_current_target() {
         let mut fixture = valid_lead_decision_fixture();
         fixture["payload"]["stage_execution_id"] = Value::String("other-stage".into());
-        let rej =
-            validate_lead_auto_decision_payload(&fixture, LEAD_INSTRUCTION_SHA, lead_target())
-                .expect("target mismatch must reject");
-        assert_eq!(
-            rej["error"]["data"]["failure_reason"],
-            "lead_auto_artifact_target_mismatch"
-        );
+        let rej = validate_lead_auto_decision_payload(&fixture, LEAD_INSTRUCTION_SHA, lead_target()).expect("target mismatch must reject");
+        assert_eq!(rej["error"]["data"]["failure_reason"], "lead_auto_artifact_target_mismatch");
     }
 
     #[test]
     fn lead_auto_decision_payload_must_include_required_safety_checks() {
         let mut fixture = valid_lead_decision_fixture();
         fixture["payload"]["safety_checks"]["same_worktree_required"] = Value::Bool(false);
-        let rej =
-            validate_lead_auto_decision_payload(&fixture, LEAD_INSTRUCTION_SHA, lead_target())
-                .expect("safety check mismatch must reject");
-        assert_eq!(
-            rej["error"]["data"]["failure_reason"],
-            "lead_auto_safety_check_failed"
-        );
+        let rej = validate_lead_auto_decision_payload(&fixture, LEAD_INSTRUCTION_SHA, lead_target()).expect("safety check mismatch must reject");
+        assert_eq!(rej["error"]["data"]["failure_reason"], "lead_auto_safety_check_failed");
     }
 
     #[test]
     fn lead_auto_decision_payload_accepts_matching_code_writer_target() {
-        let fixture = valid_lead_decision_fixture();
-        assert!(
-            validate_lead_auto_decision_payload(&fixture, LEAD_INSTRUCTION_SHA, lead_target())
-                .is_none()
-        );
+        assert!(validate_lead_auto_decision_payload(&valid_lead_decision_fixture(), LEAD_INSTRUCTION_SHA, lead_target()).is_none());
     }
 
     #[test]
     fn invalid_mode_produces_typed_rejection_not_db_error() {
-        let is_valid = |m: &str| {
-            matches!(
-                m,
-                "live_handle_continuation"
-                    | "provider_session_resurrection"
-                    | "output_only_recovery"
-            )
-        };
-        for m in [
-            "live_handle_continuation",
-            "provider_session_resurrection",
-            "output_only_recovery",
-        ] {
+        let is_valid = |m: &str| matches!(m, "live_handle_continuation" | "provider_session_resurrection" | "output_only_recovery");
+        for m in ["live_handle_continuation", "provider_session_resurrection", "output_only_recovery"] {
             assert!(is_valid(m));
         }
         for m in ["unknown_mode", "", "LIVE_HANDLE"] {
@@ -2196,44 +2042,26 @@ mod tests {
 
     #[test]
     fn invalid_trigger_kind_produces_typed_rejection() {
-        for t in ["operator_mcp", "lead_auto"] {
-            assert!(matches!(t, "operator_mcp" | "lead_auto"));
-        }
-        for t in ["unknown", "", "LeadAuto"] {
-            assert!(!matches!(t, "operator_mcp" | "lead_auto"));
-        }
+        for t in ["operator_mcp", "lead_auto"] { assert!(matches!(t, "operator_mcp" | "lead_auto")); }
+        for t in ["unknown", "", "LeadAuto"] { assert!(!matches!(t, "operator_mcp" | "lead_auto")); }
     }
 
     #[test]
     fn forbidden_stage_kind_blocks_release_and_publish_lanes() {
         for stage in [
-            "state_11_manual_release",
-            "build_and_publish",
-            "commit_and_push_release_candidate",
-            "commit_artifacts",
-            "push_changes",
-            "security_review",
-            "prepush-review",
-            "lead-orchestration",
-            "connect_upload",
-            "external_distribution",
+            "state_11_manual_release", "build_and_publish", "commit_and_push_release_candidate",
+            "commit_artifacts", "push_changes", "security_review", "prepush-review",
+            "lead-orchestration", "connect_upload", "external_distribution",
         ] {
             assert!(forbidden_stage_kind(Some(stage), None).is_some(), "{stage}");
         }
-        assert_eq!(
-            forbidden_stage_kind(
-                Some("state_10_implementation_refined"),
-                Some("implementation")
-            ),
-            None
-        );
+        assert_eq!(forbidden_stage_kind(Some("state_10_implementation_refined"), Some("implementation")), None);
     }
 
     #[test]
     fn continuation_capability_requires_catalog_opt_in_and_live_session() {
         let catalog = cap_catalog(json!({
-            "enabled": true,
-            "allowed_triggers": ["operator_mcp", "lead_auto"],
+            "enabled": true, "allowed_triggers": ["operator_mcp", "lead_auto"],
             "live_handle_continuation": { "enabled": true, "require_live_session": true }
         }));
         assert!(cap_check(Some(&catalog), "live_handle_continuation", true, true, false).is_none());
@@ -2244,25 +2072,16 @@ mod tests {
     #[test]
     fn continuation_capability_gates_output_only_recovery() {
         let catalog = cap_catalog(json!({
-            "enabled": true,
-            "allowed_triggers": ["operator_mcp", "lead_auto"],
-            "output_only_recovery": {
-                "enabled": true, "allowed_triggers": ["operator_mcp"],
-                "require_live_session": true, "source_edit_allowance": false
-            },
-            "provider_session_resurrection": {
-                "enabled": true, "require_recorded_provider_session_id": true
-            }
+            "enabled": true, "allowed_triggers": ["operator_mcp", "lead_auto"],
+            "output_only_recovery": { "enabled": true, "allowed_triggers": ["operator_mcp"], "require_live_session": true, "source_edit_allowance": false },
+            "provider_session_resurrection": { "enabled": true, "require_recorded_provider_session_id": true }
         }));
         assert!(cap_check(Some(&catalog), "output_only_recovery", true, true, false).is_none());
         assert_cap_reason(Some(&catalog), "output_only_recovery", false, true, false, "live_session_required");
         assert!(cap_check(Some(&catalog), "output_only_recovery", false, true, true).is_none());
         let source_edit_catalog = cap_catalog(json!({
             "enabled": true, "allowed_triggers": ["operator_mcp"],
-            "output_only_recovery": {
-                "enabled": true, "allowed_triggers": ["operator_mcp"],
-                "require_live_session": true, "source_edit_allowance": true
-            }
+            "output_only_recovery": { "enabled": true, "allowed_triggers": ["operator_mcp"], "require_live_session": true, "source_edit_allowance": true }
         }));
         assert_cap_reason(Some(&source_edit_catalog), "output_only_recovery", true, true, false, "output_only_source_edit_allowance_not_supported");
     }
@@ -2270,248 +2089,143 @@ mod tests {
     #[test]
     fn continuation_capability_gates_provider_session_resurrection() {
         let catalog = cap_catalog(json!({
-            "enabled": true,
-            "allowed_triggers": ["operator_mcp", "lead_auto"],
+            "enabled": true, "allowed_triggers": ["operator_mcp", "lead_auto"],
             "live_handle_continuation": { "enabled": true, "require_live_session": true },
             "provider_session_resurrection": {
                 "enabled": true, "allowed_triggers": ["operator_mcp"],
-                "require_recorded_provider_session_id": true,
-                "fail_closed_when_unsupported": true
+                "require_recorded_provider_session_id": true, "fail_closed_when_unsupported": true
             }
         }));
         assert!(cap_check(Some(&catalog), "provider_session_resurrection", false, true, true).is_none());
         assert_cap_reason(Some(&catalog), "provider_session_resurrection", false, false, true, "provider_session_id_required");
         assert_cap_reason(Some(&catalog), "provider_session_resurrection", false, true, false, "provider_session_resurrection_unsupported");
-        let disabled_catalog = cap_catalog(json!({
-            "enabled": true, "allowed_triggers": ["operator_mcp"],
-            "provider_session_resurrection": { "enabled": false }
-        }));
-        assert_cap_reason(Some(&disabled_catalog), "provider_session_resurrection", false, true, true, "provider_session_resurrection_disabled");
+        let disabled = cap_catalog(json!({ "enabled": true, "allowed_triggers": ["operator_mcp"], "provider_session_resurrection": { "enabled": false } }));
+        assert_cap_reason(Some(&disabled), "provider_session_resurrection", false, true, true, "provider_session_resurrection_disabled");
     }
 
     #[tokio::test]
     async fn provider_session_resurrection_adapter_support_uses_runtime_manager() {
         let runtime = acp::AcpRuntimeManager::new();
         for provider in ["claude", "claude_acp"] {
-            assert!(
-                provider_session_resurrection_adapter_supported(Some(provider), Some(&runtime))
-                    .await
-            );
+            assert!(provider_session_resurrection_adapter_supported(Some(provider), Some(&runtime)).await);
         }
         for provider in ["codex", "auggie", "junie", "claude_code", "unknown"] {
-            assert!(
-                !provider_session_resurrection_adapter_supported(Some(provider), Some(&runtime))
-                    .await
-            );
+            assert!(!provider_session_resurrection_adapter_supported(Some(provider), Some(&runtime)).await);
         }
         assert!(!provider_session_resurrection_adapter_supported(None, Some(&runtime)).await);
         assert!(!provider_session_resurrection_adapter_supported(Some("claude"), None).await);
     }
 
     #[test]
-    fn max_input_len_constant_is_reasonable() {
-        assert_eq!(MAX_INPUT_LEN, 200);
-        assert_eq!(MAX_IDEMPOTENCY_KEY_LEN, 256);
-    }
+    fn max_input_len_constant_is_reasonable() { assert_eq!((MAX_INPUT_LEN, MAX_IDEMPOTENCY_KEY_LEN), (200, 256)); }
 
     #[test]
-    fn saturation_error_code_is_correct() {
-        assert_eq!(ERR_SATURATION_CAPACITY_EXCEEDED, -32051);
-    }
+    fn saturation_error_code_is_correct() { assert_eq!(ERR_SATURATION_CAPACITY_EXCEEDED, -32051); }
 
     #[test]
     fn saturation_caps_are_positive() {
-        assert!(db::repos::agent_work_continuations::QUEUE_DEPTH_MAX > 0);
-        assert!(db::repos::agent_work_continuations::CONCURRENCY_MAX > 0);
-        assert!(
-            db::repos::agent_work_continuations::QUEUE_DEPTH_MAX
-                >= db::repos::agent_work_continuations::CONCURRENCY_MAX
-        );
+        assert!(db::repos::agent_work_continuations::QUEUE_DEPTH_MAX > 0 && db::repos::agent_work_continuations::CONCURRENCY_MAX > 0);
+        assert!(db::repos::agent_work_continuations::QUEUE_DEPTH_MAX >= db::repos::agent_work_continuations::CONCURRENCY_MAX);
     }
 
     #[test]
     fn sec_med_001_lead_fields_rejected_on_operator_mcp() {
         let has_lead = |v: &Value| {
-            v.get("lead_decision_artifact_id").is_some()
-                || v.get("lead_decision_artifact_sha256").is_some()
-                || v.get("continuation_instruction_sha256").is_some()
+            ["lead_decision_artifact_id", "lead_decision_artifact_sha256", "continuation_instruction_sha256"].iter().any(|k| v.get(*k).is_some())
         };
-        for field in [
-            "lead_decision_artifact_id",
-            "lead_decision_artifact_sha256",
-            "continuation_instruction_sha256",
-        ] {
+        for field in ["lead_decision_artifact_id", "lead_decision_artifact_sha256", "continuation_instruction_sha256"] {
             let mut params = json!({});
             params[field] = Value::String("somevalue".to_string());
             assert!(has_lead(&params));
         }
-        assert!(!has_lead(&json!({
-            "agent_execution_id": "ae-id", "mode": "live_handle_continuation",
-            "trigger_kind": "operator_mcp", "idempotency_key": "key-1"
-        })));
+        assert!(!has_lead(&json!({ "agent_execution_id": "ae-id", "mode": "live_handle_continuation", "trigger_kind": "operator_mcp", "idempotency_key": "key-1" })));
     }
 
     #[test]
     fn sec_med_001_error_code_is_distinct() {
-        for code in [-32044_i64, -32051, -32010, -32022, -32026, -32027] {
-            assert_ne!(-32028_i64, code);
-        }
+        for code in [-32044_i64, -32051, -32010, -32022, -32026, -32027] { assert_ne!(-32028_i64, code); }
     }
 
     #[test]
     fn sec_med_002_redacted_record_omits_sensitive_fields() {
         let r = domain::continuation::ContinuationRecord {
-            id: "cont-id".into(),
-            run_id: "run-id".into(),
-            stage_execution_id: "se-id".into(),
-            agent_execution_id: "ae-id".into(),
-            command_journal_id: "journal-id".into(),
-            mode: "live_handle_continuation".into(),
-            trigger_kind: "operator_mcp".into(),
-            status: "accepted".into(),
-            failure_reason: None,
-            reconciliation_status: None,
+            id: "cont-id".into(), run_id: "run-id".into(), stage_execution_id: "se-id".into(),
+            agent_execution_id: "ae-id".into(), command_journal_id: "journal-id".into(),
+            mode: "live_handle_continuation".into(), trigger_kind: "operator_mcp".into(), status: "accepted".into(),
+            failure_reason: None, reconciliation_status: None,
             resurrection_phase: Some(domain::continuation::ResurrectionPhase::Prompting),
-            idempotency_scope: "scope-secret".into(),
-            idempotency_key: "key-secret".into(),
-            request_fingerprint_sha256: "a".repeat(64),
-            canonical_request_artifact_id: None,
-            attach_receipt_artifact_id: None,
-            evidence_bundle_artifact_id: None,
-            worktree_readback_artifact_id: None,
-            continuation_report_artifact_id: None,
-            response_fingerprint_sha256: None,
-            response_artifact_id: None,
-            result_or_no_progress_artifact_id: None,
-            conflict_count: 0,
+            idempotency_scope: "scope-secret".into(), idempotency_key: "key-secret".into(),
+            request_fingerprint_sha256: "a".repeat(64), canonical_request_artifact_id: None,
+            attach_receipt_artifact_id: None, evidence_bundle_artifact_id: None,
+            worktree_readback_artifact_id: None, continuation_report_artifact_id: None,
+            response_fingerprint_sha256: None, response_artifact_id: None,
+            result_or_no_progress_artifact_id: None, conflict_count: 0,
             lead_decision_artifact_id: Some("lead-art-id".into()),
             lead_decision_artifact_sha256: Some("b".repeat(64)),
             continuation_instruction_sha256: Some("c".repeat(64)),
             budget_json: Some(r#"{"max_turns":5}"#.into()),
-            created_at: "2026-01-01T00:00:00Z".into(),
-            updated_at: "2026-01-01T00:00:00Z".into(),
+            created_at: "2026-01-01T00:00:00Z".into(), updated_at: "2026-01-01T00:00:00Z".into(),
         };
         let v = super::redacted_record(&r);
-        for redacted in [
-            "idempotency_scope",
-            "idempotency_key",
-            "lead_decision_artifact_id",
-            "lead_decision_artifact_sha256",
-            "continuation_instruction_sha256",
-            "budget_json",
-        ] {
+        for redacted in ["idempotency_scope", "idempotency_key", "lead_decision_artifact_id", "lead_decision_artifact_sha256", "continuation_instruction_sha256", "budget_json"] {
             assert!(v.get(redacted).is_none(), "{redacted} must be redacted");
         }
-        assert_eq!(v["id"], "cont-id");
-        assert_eq!(v["status"], "accepted");
+        assert_eq!((v["id"].as_str(), v["status"].as_str()), (Some("cont-id"), Some("accepted")));
         assert_eq!(v["request_fingerprint_sha256"], "a".repeat(64));
     }
 
     #[test]
     fn sec_med_002_redacted_candidate_omits_provider_session_id() {
         let c = domain::continuation::ContinuationCandidate {
-            agent_execution_id: "ae-id".into(),
-            run_id: "run-id".into(),
-            stage_execution_id: "se-id".into(),
-            agent_role: "code_writer".into(),
-            provider_session_id: Some("sess-secret".into()),
-            status: "completed".into(),
-            eligible: true,
-            disabled_reason: None,
+            agent_execution_id: "ae-id".into(), run_id: "run-id".into(), stage_execution_id: "se-id".into(),
+            agent_role: "code_writer".into(), provider_session_id: Some("sess-secret".into()),
+            status: "completed".into(), eligible: true, disabled_reason: None,
         };
         let v = super::redacted_candidate(&c);
         assert!(v.get("provider_session_id").is_none());
-        assert_eq!(v["agent_execution_id"], "ae-id");
-        assert_eq!(v["eligible"], true);
+        assert_eq!((v["agent_execution_id"].as_str(), v["eligible"].as_bool()), (Some("ae-id"), Some(true)));
     }
 
     #[test]
     fn continue_work_schema_has_additional_properties_false() {
-        assert_eq!(
-            find_spec("agents.continue_work")
-                .input_schema
-                .get("additionalProperties"),
-            Some(&Value::Bool(false))
-        );
+        assert_eq!(find_spec("agents.continue_work").input_schema.get("additionalProperties"), Some(&Value::Bool(false)));
     }
 
     #[test]
     fn allowed_fields_set_matches_schema_properties() {
         let schema_props: std::collections::HashSet<String> = find_spec("agents.continue_work")
-            .input_schema["properties"]
-            .as_object()
-            .expect("properties")
-            .keys()
-            .cloned()
-            .collect();
+            .input_schema["properties"].as_object().expect("properties").keys().cloned().collect();
         let allowed: std::collections::HashSet<String> = [
-            "agent_execution_id",
-            "run_id",
-            "stage_execution_id",
-            "session_generation_id",
-            "provider_session_id",
-            "continuation_mode",
-            "mode",
-            "trigger_kind",
-            "idempotency_key",
-            "operator_instruction",
-            "max_turns",
-            "max_wall_clock_seconds",
-            "blockers",
-            "lead_decision_artifact_id",
-            "lead_decision_artifact_sha256",
-            "continuation_instruction_sha256",
-        ]
-        .into_iter()
-        .map(str::to_string)
-        .collect();
+            "agent_execution_id", "run_id", "stage_execution_id", "session_generation_id",
+            "provider_session_id", "continuation_mode", "mode", "trigger_kind", "idempotency_key",
+            "operator_instruction", "max_turns", "max_wall_clock_seconds", "blockers",
+            "lead_decision_artifact_id", "lead_decision_artifact_sha256", "continuation_instruction_sha256",
+        ].into_iter().map(str::to_string).collect();
         assert_eq!(schema_props, allowed);
     }
 
     #[test]
-    fn empty_idempotency_key_is_rejected() {
-        assert!("".is_empty());
-        assert!(!"valid-key".is_empty());
-    }
+    fn empty_idempotency_key_is_rejected() { assert!("".is_empty() && !"valid-key".is_empty()); }
 
     #[test]
     fn agent_already_running_guard_covers_non_terminal_statuses() {
-        for s in ["completed", "failed"] {
-            assert!(matches!(s, "completed" | "failed"));
-        }
-        for s in ["running", "starting", "queued", "pending", "created"] {
-            assert!(!matches!(s, "completed" | "failed"));
-        }
+        for s in ["completed", "failed"] { assert!(matches!(s, "completed" | "failed")); }
+        for s in ["running", "starting", "queued", "pending", "created"] { assert!(!matches!(s, "completed" | "failed")); }
     }
 
     #[test]
     fn agent_already_running_error_code_is_distinct() {
-        for code in [
-            -32020_i64,
-            -32028,
-            -32029,
-            -32030,
-            ERR_SATURATION_CAPACITY_EXCEEDED,
-            ERR_IDEMPOTENCY_CONFLICT,
-        ] {
+        for code in [-32020_i64, -32028, -32029, -32030, ERR_SATURATION_CAPACITY_EXCEEDED, ERR_IDEMPOTENCY_CONFLICT] {
             assert_ne!(-32031_i64, code);
         }
     }
 
     #[test]
     fn agent_execution_id_must_be_valid_uuid_format() {
-        for id in [
-            "550e8400-e29b-41d4-a716-446655440000",
-            "00000000-0000-0000-0000-000000000000",
-        ] {
+        for id in ["550e8400-e29b-41d4-a716-446655440000", "00000000-0000-0000-0000-000000000000"] {
             assert!(uuid::Uuid::parse_str(id).is_ok());
         }
-        for id in [
-            "not-a-uuid",
-            "../../etc/passwd",
-            "gggggggg-gggg-gggg-gggg-gggggggggggg",
-            "",
-        ] {
+        for id in ["not-a-uuid", "../../etc/passwd", "gggggggg-gggg-gggg-gggg-gggggggggggg", ""] {
             assert!(uuid::Uuid::parse_str(id).is_err());
         }
     }
@@ -2519,12 +2233,8 @@ mod tests {
     #[test]
     fn sec_med_002_agent_lead_auto_opaque_rejection_has_constant_shape() {
         let r = super::lead_auto_agent_opaque_rejection();
-        assert_eq!(r["outcome"], "rejected");
-        assert_eq!(r["error"]["code"], -32020);
-        assert_eq!(
-            r["error"]["data"]["failure_reason"],
-            "not_found_or_access_denied"
-        );
+        assert_eq!((r["outcome"].as_str(), r["error"]["code"].as_i64()), (Some("rejected"), Some(-32020)));
+        assert_eq!(r["error"]["data"]["failure_reason"], "not_found_or_access_denied");
         for absent in ["agent_status", "actual_run_id", "actual_stage_execution_id"] {
             assert!(r["error"]["data"].get(absent).is_none());
         }
@@ -2539,9 +2249,7 @@ mod tests {
             (auth::PrincipalClass::Operator, "operator_mcp", false),
         ] {
             let principal = auth::Principal::new("p", class);
-            let is_agent_lead_auto = matches!(principal.class, auth::PrincipalClass::Agent)
-                && trigger_kind == "lead_auto";
-            assert_eq!(is_agent_lead_auto, expect_opaque);
+            assert_eq!(matches!(principal.class, auth::PrincipalClass::Agent) && trigger_kind == "lead_auto", expect_opaque);
         }
     }
 }
