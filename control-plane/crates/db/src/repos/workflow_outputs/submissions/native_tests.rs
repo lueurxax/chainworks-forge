@@ -209,6 +209,28 @@ async fn admit_on_owner(
     Ok(())
 }
 
+async fn set_policy_rules(pg: &PgPool, store: &str, run: RunId, sql: &'static str) -> Result<()> {
+    let changed = sqlx::query(sql).bind(store).bind(run.to_string()).execute(pg).await?;
+    ensure!(changed.rows_affected() == 1);
+    Ok(())
+}
+
+async fn update_origin_work_item(pg: &PgPool, store: &str, agent: &str, sql: &'static str) -> Result<()> {
+    sqlx::query(sql).bind(store).bind(agent).execute(pg).await?;
+    Ok(())
+}
+
+async fn check_empty_submissions(pool: &PgPool, e: &Execution) -> Result<()> {
+    with_exhausted_pool(pool, 3, "empty submissions waited for pool", async {
+        ensure!(outputs::current_submission(pool, e.run, &e.stage, &e.agent, &e.agent, 0).await?.is_none());
+        ensure!(outputs::interrupted_submission(pool, e.run, &e.stage, &e.agent, &e.agent, 0).await?.is_none());
+        ensure!(outputs::interrupted_submission(pool, e.run, &e.stage, "foreign", &e.agent, 0).await.is_err());
+        ensure!(outputs::interrupted_submission(pool, e.run, &e.stage, &e.agent, &e.agent, 1).await.is_err());
+        anyhow::Ok(())
+    })
+    .await
+}
+
 async fn exercise(
     pool: &PgPool,
     pg: &PgPool,
@@ -236,30 +258,7 @@ async fn exercise(
     };
     let request = agent_request(e, "owned", &values);
     admit_on_owner(pool, &record, &[]).await?;
-    with_exhausted_pool(pool, 3, "empty submissions waited for pool", async {
-        ensure!(
-            outputs::current_submission(pool, e.run, &e.stage, &e.agent, &e.agent, 0)
-                .await?
-                .is_none()
-        );
-        ensure!(
-            outputs::interrupted_submission(pool, e.run, &e.stage, &e.agent, &e.agent, 0)
-                .await?
-                .is_none()
-        );
-        ensure!(
-            outputs::interrupted_submission(pool, e.run, &e.stage, "foreign", &e.agent, 0)
-                .await
-                .is_err()
-        );
-        ensure!(
-            outputs::interrupted_submission(pool, e.run, &e.stage, &e.agent, &e.agent, 1)
-                .await
-                .is_err()
-        );
-        anyhow::Ok(())
-    })
-    .await?;
+    check_empty_submissions(pool, e).await?;
     // Use the observed attempt as the CAS basis. Restoring a hard-coded
     // zero can invalidate the original claim after testing the wrong row.
     let original = record.active().facts().attempt_count;
@@ -362,24 +361,24 @@ async fn exercise(
     .await
     .unwrap_err();
     ensure_err!(conflict, OutputError, OutputError::IdempotencyConflict);
-    sqlx::query(
+    update_origin_work_item(
+        pg,
+        id,
+        &e.agent,
         "UPDATE public.workflow_output_submission_origins SET source_work_item_id='other'
         WHERE store_id=$1 AND agent_execution_id=$2",
     )
-    .bind(id)
-    .bind(&e.agent)
-    .execute(pg)
     .await?;
     ensure!(read().await.is_err());
     ensure!(submit(8888).await.is_err());
     ensure!(outputs::submit(pool, &request).await.is_err());
-    sqlx::query(
+    update_origin_work_item(
+        pg,
+        id,
+        &e.agent,
         "UPDATE public.workflow_output_submission_origins SET source_work_item_id=$2
         WHERE store_id=$1 AND agent_execution_id=$2",
     )
-    .bind(id)
-    .bind(&e.agent)
-    .execute(pg)
     .await?;
     ensure!(read().await?.context("restored origin")?.outputs == values);
     record.revoke().await?;
@@ -566,29 +565,18 @@ async fn check_seed_policy(
     .bind(e.run.to_string())
     .fetch_one(pg)
     .await?;
-    let changed = sqlx::query(
+    set_policy_rules(
+        pg,
+        store,
+        e.run,
         "UPDATE public.publication_guards
             SET facts=JSONB_SET(facts,'{rules_json}',TO_JSONB('[]'::TEXT))
             WHERE store_id=$1 AND relation='review_source_access_policies' AND identity=$2",
     )
-    .bind(store)
-    .bind(e.run.to_string())
-    .execute(pg)
     .await?;
-    ensure!(changed.rows_affected() == 1);
-    let invalid = access::admit_confined_release(pool, &record, &[])
-        .await
-        .unwrap_err();
-    ensure!(
-        access::configure(pool, e.run, 1, &[rule("input.idea", true)])
-            .await
-            .is_err()
-    );
-    ensure_err!(
-        invalid,
-        access::AccessError,
-        access::AccessError::StaleAuthorization
-    );
+    let invalid = access::admit_confined_release(pool, &record, &[]).await.unwrap_err();
+    ensure!(access::configure(pool, e.run, 1, &[rule("input.idea", true)]).await.is_err());
+    ensure_err!(invalid, access::AccessError, access::AccessError::StaleAuthorization);
     sqlx::query(
         "UPDATE public.publication_guards SET facts=$3::JSONB
         WHERE store_id=$1 AND relation='review_source_access_policies' AND identity=$2",
@@ -603,21 +591,16 @@ async fn check_seed_policy(
     submit(300).await?;
     access::configure(pool, e.run, 2, &[rule("input.idea", false)]).await?;
     expect_denial(submit(400).await)?;
-    let removed = sqlx::query(
+    set_policy_rules(
+        pg,
+        store,
+        e.run,
         "DELETE FROM public.publication_guards
         WHERE store_id=$1 AND relation='review_source_access_policies' AND identity=$2",
     )
-    .bind(store)
-    .bind(e.run.to_string())
-    .execute(pg)
     .await?;
-    ensure!(removed.rows_affected() == 1);
     let unconfirmed = submit(500).await.unwrap_err();
-    ensure_err!(
-        unconfirmed,
-        review_storage::StorageError,
-        review_storage::StorageError::Integrity
-    );
+    ensure_err!(unconfirmed, review_storage::StorageError, review_storage::StorageError::Integrity);
     ensure!(*arrivals.lock().unwrap() == [200]);
     Ok(())
 }
@@ -654,13 +637,8 @@ async fn graph_fixture(pool: &PgPool, e: &Execution) -> Result<i64> {
     let first = outputs::commit(
         pool,
         &CommitOutputs {
-            run_id: e.run,
-            stage_execution_id: &e.stage,
             agent_execution_id: None,
-            expected_generation: 0,
-            idempotency_key: "sources",
-            inputs: &[],
-            outputs: &seeds,
+            ..agent_request(e, "sources", &seeds)
         },
     )
     .await?;
@@ -690,13 +668,9 @@ async fn graph_fixture(pool: &PgPool, e: &Execution) -> Result<i64> {
     let second = outputs::commit(
         pool,
         &CommitOutputs {
-            run_id: e.run,
-            stage_execution_id: &e.stage,
             agent_execution_id: Some(&agent),
             expected_generation: first,
-            idempotency_key: "wrapper",
-            inputs: &[],
-            outputs: &wrapper,
+            ..agent_request(e, "wrapper", &wrapper)
         },
     )
     .await?;
