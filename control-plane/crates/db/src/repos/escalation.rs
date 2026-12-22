@@ -1988,701 +1988,310 @@ pub async fn open_drift_pause(pool: &PgPool, ledger_id: &str) -> Result<()> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn payload_json_shape_rejects_unknown_top_level_keys() {
-        // Allowlist schema: any key not in the permitted set is rejected, including
-        // lowercase secret names, uppercase variants, alternate spellings, and arbitrary keys.
-        let rejected_cases = [
-            // Former denylist keys — still rejected
-            (r#"{"message": "some text"}"#, "message"),
-            (r#"{"output": "text"}"#, "output"),
-            (r#"{"transcript": "text"}"#, "transcript"),
-            (r#"{"prompt": "text"}"#, "prompt"),
-            (r#"{"body": "text"}"#, "body"),
-            (r#"{"content": "text"}"#, "content"),
-            (r#"{"text": "text"}"#, "text"),
-            (r#"{"digest_inputs": {}, "message": "leak"}"#, "message"),
-            // Uppercase variants — previously accepted by denylist, now rejected
-            (r#"{"Message": "text"}"#, "Message"),
-            (r#"{"Output": "text"}"#, "Output"),
-            (r#"{"CONTENT": "text"}"#, "CONTENT"),
-            // Alternate secret spellings — previously accepted, now rejected
-            (r#"{"msg": "text"}"#, "msg"),
-            (r#"{"secret": "value"}"#, "secret"),
-            (r#"{"api_key": "sk-..."}"#, "api_key"),
-            (r#"{"token": "abc"}"#, "token"),
-            (r#"{"password": "x"}"#, "password"),
-            (r#"{"stack_trace": "x"}"#, "stack_trace"),
-            (r#"{"raw": "x"}"#, "raw"),
-            (r#"{"err": "x"}"#, "err"),
-            (r#"{"reasoning": "x"}"#, "reasoning"),
-            (r#"{"headers": {}}"#, "headers"),
-            // Arbitrary unknown key
-            (r#"{"data": "x"}"#, "data"),
-            (r#"{"extra_field": 1}"#, "extra_field"),
-        ];
-        for (case, key_hint) in &rejected_cases {
-            let err = validate_payload_json_shape(case).unwrap_err();
-            assert!(
-                err.to_string().contains("unknown top-level key")
-                    || err.to_string().contains("unknown key"),
-                "expected unknown-key rejection for key '{key_hint}' in: {case}, got: {err}"
-            );
+    const SHA256_FULL: &str = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789";
+    const SHA3_256_FULL: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    const HMAC_SHA256_FULL: &str = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
+
+    fn assert_rejected(cases: &[&str], expected_any: &[&str], label: &str) {
+        for case in cases {
+            let msg = match validate_payload_json_shape(case) {
+                Ok(_) => panic!("{label}: expected rejection for: {case}"),
+                Err(err) => err.to_string(),
+            };
+            if !expected_any.is_empty() {
+                assert!(
+                    expected_any.iter().any(|needle| msg.contains(needle)),
+                    "{label}: unexpected error for {case}, expected one of {expected_any:?}, got: {msg}"
+                );
+            }
+        }
+    }
+
+    fn assert_accepted(cases: &[String], label: &str) {
+        for case in cases {
+            validate_payload_json_shape(case)
+                .unwrap_or_else(|e| panic!("{label}: should accept '{case}', got: {e}"));
         }
     }
 
     #[test]
-    fn payload_json_shape_allows_permitted_keys() {
-        // All hash values use proper algorithm-length hex strings (SEC-MED-001).
-        let sha256_full = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"; // 64 hex
-        let allowed_cases = [
-            format!(r#"{{"digest_inputs": {{"failure_kind": "contract_output_failure"}}, "redacted_evidence_ref": "sha256:{sha256_full}"}}"#),
-            r#"{"tier_id": "primary_retry", "tier_kind_raw": "same_backend_retry", "chain_attempt_index": 1}"#.to_string(),
-            format!(r#"{{"redacted_evidence_ref": "sha256:{sha256_full}"}}"#),
-            r#"{}"#.to_string(),
-            r#"{"event_kind_raw": "escalation.tier_selected", "policy_id": "p1"}"#.to_string(),
-            format!(r#"{{"digest_inputs": {{"failure_kind": "x", "output_settlement_state": "missing", "validation_evidence_kind": "hash", "redacted_message_fragment_hash": "sha256:{sha256_full}"}}}}"#),
-            r#"{"trigger_raw": "stale_no_output", "pause_reason_raw": null, "digest_version": "redaction_v1"}"#.to_string(),
-        ];
-        for case in &allowed_cases {
-            validate_payload_json_shape(case).expect("should accept permitted keys");
-        }
-    }
-
-    #[test]
-    fn payload_json_shape_rejects_malformed_json() {
-        let err = validate_payload_json_shape("not json").unwrap_err();
-        let msg = err.to_string();
-        // SEC-004 duplicate-key scan runs first and produces "payload_json rejected: ..." for
-        // malformed input; the downstream parser produces "not valid JSON" if the scan passes.
-        assert!(
-            msg.contains("not valid JSON") || msg.contains("payload_json rejected"),
-            "expected JSON parse rejection; got: {msg}"
-        );
-    }
-
-    #[test]
-    fn payload_json_shape_rejects_non_object_top_level() {
-        // Top level must be a JSON object — arrays, strings, numbers, booleans, and null are rejected.
-        let non_object_cases = [
-            (r#"[1,2,3]"#, "array"),
-            (r#"null"#, "null"),
-            (r#""some string""#, "string"),
-            (r#"42"#, "number"),
-            (r#"true"#, "bool"),
-        ];
-        for (case, kind) in &non_object_cases {
-            let err = validate_payload_json_shape(case).unwrap_err();
-            assert!(
-                err.to_string().contains("must be a JSON object"),
-                "expected object-required error for {kind}: {case}, got: {err}"
-            );
-        }
-    }
-
-    #[test]
-    fn payload_json_shape_rejects_unknown_digest_input_keys() {
-        // digest_inputs sub-keys also follow a strict allowlist.
-        let bad_digest_cases = [
+    fn payload_json_shape_allowlist_syntax_and_types_matrix() {
+        let unknown_key_cases = [
+            // Former denylist keys, uppercase variants, alternate spellings, arbitrary keys
+            r#"{"message": "some text"}"#,
+            r#"{"output": "text"}"#,
+            r#"{"transcript": "text"}"#,
+            r#"{"prompt": "text"}"#,
+            r#"{"body": "text"}"#,
+            r#"{"content": "text"}"#,
+            r#"{"text": "text"}"#,
+            r#"{"digest_inputs": {}, "message": "leak"}"#,
+            r#"{"Message": "text"}"#,
+            r#"{"Output": "text"}"#,
+            r#"{"CONTENT": "text"}"#,
+            r#"{"msg": "text"}"#,
+            r#"{"secret": "value"}"#,
+            r#"{"api_key": "sk-..."}"#,
+            r#"{"token": "abc"}"#,
+            r#"{"password": "x"}"#,
+            r#"{"stack_trace": "x"}"#,
+            r#"{"raw": "x"}"#,
+            r#"{"err": "x"}"#,
+            r#"{"reasoning": "x"}"#,
+            r#"{"headers": {}}"#,
+            r#"{"data": "x"}"#,
+            r#"{"extra_field": 1}"#,
+            r#"{"data": [{"content": "raw text"}]}"#,
+            // Unknown digest_inputs sub-keys
             r#"{"digest_inputs": {"message": "raw stack trace"}}"#,
             r#"{"digest_inputs": {"failure_kind": "x", "output": "leak"}}"#,
             r#"{"digest_inputs": {"unknown_key": "x"}}"#,
             r#"{"digest_inputs": {"FAILURE_KIND": "x"}}"#,
         ];
-        for case in &bad_digest_cases {
-            let err = validate_payload_json_shape(case).unwrap_err();
-            assert!(
-                err.to_string().contains("unknown key")
-                    || err.to_string().contains("unknown top-level key"),
-                "expected unknown-key error for digest_inputs case: {case}, got: {err}"
-            );
-        }
-    }
+        assert_rejected(
+            &unknown_key_cases,
+            &["unknown top-level key", "unknown key"],
+            "unknown key",
+        );
 
-    #[test]
-    fn payload_json_shape_rejects_non_object_data_at_top_level() {
-        // A key like "data" is not in the allowlist — rejected for the unknown key, not nested content.
-        let err =
-            validate_payload_json_shape(r#"{"data": [{"content": "raw text"}]}"#).unwrap_err();
-        assert!(
-            err.to_string().contains("unknown top-level key")
-                || err.to_string().contains("unknown key"),
-            "got: {err}"
+        assert_rejected(
+            &["not json"],
+            &["not valid JSON", "payload_json rejected"],
+            "malformed JSON",
+        );
+
+        assert_rejected(
+            &[
+                r#"[1,2,3]"#,
+                r#"null"#,
+                r#""some string""#,
+                r#"42"#,
+                r#"true"#,
+                r#"{"digest_inputs": "raw string"}"#,
+                r#"{"digest_inputs": [1,2]}"#,
+                r#"{"digest_inputs": 42}"#,
+            ],
+            &["must be a JSON object"],
+            "non-object",
+        );
+
+        let wrong_type_cases = [
+            r#"{"chain_attempt_index": "not_a_number"}"#,
+            r#"{"chain_attempt_index": null}"#,
+            r#"{"chain_attempt_index": {"nested": "value"}}"#,
+            r#"{"chain_attempt_index": [1, 2]}"#,
+            r#"{"pause_reason_raw": 42}"#,
+            r#"{"pause_reason_raw": true}"#,
+            r#"{"pause_reason_raw": {}}"#,
+            r#"{"pause_reason_raw": [1]}"#,
+            r#"{"tier_id": {"nested": "object"}}"#,
+            r#"{"tier_id": [1, 2, 3]}"#,
+            r#"{"tier_id": 42}"#,
+            r#"{"tier_id": true}"#,
+            r#"{"tier_id": null}"#,
+            r#"{"redacted_evidence_ref": {"raw": "evidence transcript here"}}"#,
+            r#"{"policy_id": null}"#,
+            r#"{"digest_version": [1, 2]}"#,
+            r#"{"event_kind_raw": 0}"#,
+            r#"{"trigger_raw": false}"#,
+            r#"{"digest_inputs": {"failure_kind": 42}}"#,
+            r#"{"digest_inputs": {"failure_kind": null}}"#,
+            r#"{"digest_inputs": {"failure_kind": {"nested": "object"}}}"#,
+            r#"{"digest_inputs": {"redacted_message_fragment_hash": [1, 2]}}"#,
+            r#"{"digest_inputs": {"output_settlement_state": true}}"#,
+        ];
+        assert_rejected(&wrong_type_cases, &["must be"], "wrong value type");
+
+        assert_accepted(
+            &[
+                format!(r#"{{"digest_inputs": {{"failure_kind": "contract_output_failure"}}, "redacted_evidence_ref": "sha256:{SHA256_FULL}"}}"#),
+                r#"{"tier_id": "primary_retry", "tier_kind_raw": "same_backend_retry", "chain_attempt_index": 1}"#.to_string(),
+                format!(r#"{{"redacted_evidence_ref": "sha256:{SHA256_FULL}"}}"#),
+                r#"{}"#.to_string(),
+                r#"{"event_kind_raw": "escalation.tier_selected", "policy_id": "p1"}"#.to_string(),
+                format!(r#"{{"digest_inputs": {{"failure_kind": "x", "output_settlement_state": "missing", "validation_evidence_kind": "hash", "redacted_message_fragment_hash": "sha256:{SHA256_FULL}"}}}}"#),
+                r#"{"trigger_raw": "stale_no_output", "pause_reason_raw": null, "digest_version": "redaction_v1"}"#.to_string(),
+                r#"{"pause_reason_raw": null}"#.to_string(),
+                r#"{"pause_reason_raw": "escalation_chain_exhausted"}"#.to_string(),
+                r#"{"chain_attempt_index": 0}"#.to_string(),
+                r#"{"chain_attempt_index": 999}"#.to_string(),
+            ],
+            "permitted keys",
         );
     }
 
     #[test]
-    fn payload_json_shape_rejects_non_object_digest_inputs() {
-        // digest_inputs must be an object, not a string or array.
-        let bad_cases = [
-            r#"{"digest_inputs": "raw string"}"#,
-            r#"{"digest_inputs": [1,2]}"#,
-            r#"{"digest_inputs": 42}"#,
-        ];
-        for case in &bad_cases {
-            let err = validate_payload_json_shape(case).unwrap_err();
-            assert!(
-                err.to_string().contains("must be a JSON object"),
-                "expected object-required error for digest_inputs: {case}, got: {err}"
-            );
-        }
-    }
-
-    #[test]
-    fn payload_json_shape_rejects_wrong_value_types() {
-        // Value-type enforcement: each permitted key has a required type.
-        let cases = [
-            // chain_attempt_index must be a number
-            (
-                r#"{"chain_attempt_index": "not_a_number"}"#,
-                "chain_attempt_index",
-            ),
-            (r#"{"chain_attempt_index": null}"#, "chain_attempt_index"),
-            (
-                r#"{"chain_attempt_index": {"nested": "value"}}"#,
-                "chain_attempt_index",
-            ),
-            (r#"{"chain_attempt_index": [1, 2]}"#, "chain_attempt_index"),
-            // pause_reason_raw must be string or null — not number, bool, object, or array
-            (r#"{"pause_reason_raw": 42}"#, "pause_reason_raw"),
-            (r#"{"pause_reason_raw": true}"#, "pause_reason_raw"),
-            (r#"{"pause_reason_raw": {}}"#, "pause_reason_raw"),
-            (r#"{"pause_reason_raw": [1]}"#, "pause_reason_raw"),
-            // String-typed keys must not accept nested objects, arrays, numbers, or booleans
-            (r#"{"tier_id": {"nested": "object"}}"#, "tier_id"),
-            (r#"{"tier_id": [1, 2, 3]}"#, "tier_id"),
-            (r#"{"tier_id": 42}"#, "tier_id"),
-            (r#"{"tier_id": true}"#, "tier_id"),
-            (r#"{"tier_id": null}"#, "tier_id"),
-            (
-                r#"{"redacted_evidence_ref": {"raw": "evidence transcript here"}}"#,
-                "redacted_evidence_ref",
-            ),
-            (r#"{"policy_id": null}"#, "policy_id"),
-            (r#"{"digest_version": [1, 2]}"#, "digest_version"),
-            (r#"{"event_kind_raw": 0}"#, "event_kind_raw"),
-            (r#"{"trigger_raw": false}"#, "trigger_raw"),
-            // digest_inputs sub-keys must be strings
-            (r#"{"digest_inputs": {"failure_kind": 42}}"#, "failure_kind"),
-            (
-                r#"{"digest_inputs": {"failure_kind": null}}"#,
-                "failure_kind",
-            ),
-            (
-                r#"{"digest_inputs": {"failure_kind": {"nested": "object"}}}"#,
-                "failure_kind",
-            ),
-            (
-                r#"{"digest_inputs": {"redacted_message_fragment_hash": [1, 2]}}"#,
-                "redacted_message_fragment_hash",
-            ),
-            (
-                r#"{"digest_inputs": {"output_settlement_state": true}}"#,
-                "output_settlement_state",
-            ),
-        ];
-        for (case, field_hint) in &cases {
-            let err = validate_payload_json_shape(case).unwrap_err();
-            assert!(
-                err.to_string().contains("must be"),
-                "expected type error for field '{field_hint}' in: {case}, got: {err}"
-            );
-        }
-    }
-
-    // --- SEC-01 negative tests: redacted_evidence_ref and redacted_message_fragment_hash ---
-
-    #[test]
-    fn payload_json_shape_rejects_raw_text_in_redacted_evidence_ref() {
-        // Raw transcripts, sentences with spaces, and prompt text must be rejected.
-        let cases = [
-            r#"{"redacted_evidence_ref": "This is a raw transcript from the agent session."}"#,
-            r#"{"redacted_evidence_ref": "Bearer sk-secret-token-value"}"#,
-            r#"{"redacted_evidence_ref": "error: connection timed out\nretrying..."}"#,
-            r#"{"redacted_evidence_ref": "some text with spaces"}"#,
-            r#"{"redacted_evidence_ref": "key=value&other=param"}"#,
-        ];
-        for case in &cases {
-            let err = validate_payload_json_shape(case).unwrap_err();
-            assert!(
-                err.to_string().contains("hash/ref identifier")
-                    || err.to_string().contains("safe identifier")
-                    || err.to_string().contains("no whitespace"),
-                "expected safe-identifier rejection for redacted_evidence_ref in: {case}, got: {err}"
-            );
-        }
-    }
-
-    #[test]
-    fn payload_json_shape_rejects_oversized_redacted_evidence_ref() {
-        // Values exceeding PAYLOAD_EVIDENCE_REF_MAX (256 bytes) must be rejected.
-        let long_ref = format!(
-            r#"{{"redacted_evidence_ref": "sha256:{}" }}"#,
-            "a".repeat(300)
+    fn payload_json_shape_hash_ref_and_size_matrix() {
+        assert_accepted(
+            &[
+                format!(r#"{{"redacted_evidence_ref": "sha256:{SHA256_FULL}"}}"#),
+                format!(r#"{{"redacted_evidence_ref": "sha3-256:{SHA3_256_FULL}"}}"#),
+                r#"{"redacted_evidence_ref": "ref/artifact-path.1"}"#.to_string(),
+                format!(r#"{{"digest_inputs": {{"redacted_message_fragment_hash": "sha256:{SHA256_FULL}"}}}}"#),
+                format!(r#"{{"digest_inputs": {{"redacted_message_fragment_hash": "hmac-sha256:{HMAC_SHA256_FULL}"}}}}"#),
+            ],
+            "valid hash/ref",
         );
-        let err = validate_payload_json_shape(&long_ref).unwrap_err();
-        assert!(
-            err.to_string().contains("exceeds maximum") || err.to_string().contains("256"),
-            "expected byte-cap rejection for long redacted_evidence_ref; got: {err}"
+
+        assert_rejected(
+            &[
+                r#"{"redacted_evidence_ref": "This is a raw transcript from the agent session."}"#,
+                r#"{"redacted_evidence_ref": "Bearer sk-secret-token-value"}"#,
+                r#"{"redacted_evidence_ref": "error: connection timed out\nretrying..."}"#,
+                r#"{"redacted_evidence_ref": "some text with spaces"}"#,
+                r#"{"redacted_evidence_ref": "key=value&other=param"}"#,
+                r#"{"digest_inputs": {"redacted_message_fragment_hash": "raw transcript content here"}}"#,
+                r#"{"digest_inputs": {"redacted_message_fragment_hash": "api key: sk-abc123"}}"#,
+                r#"{"digest_inputs": {"redacted_message_fragment_hash": "multi\nline\nvalue"}}"#,
+            ],
+            &["hash/ref identifier", "hash identifier", "safe identifier", "no whitespace"],
+            "raw text in hash/ref",
         );
-    }
 
-    #[test]
-    fn payload_json_shape_rejects_raw_text_in_redacted_message_fragment_hash() {
-        // Raw evidence, prompts, or whitespace must be rejected in this hash field.
-        let cases = [
-            r#"{"digest_inputs": {"redacted_message_fragment_hash": "raw transcript content here"}}"#,
-            r#"{"digest_inputs": {"redacted_message_fragment_hash": "api key: sk-abc123"}}"#,
-            r#"{"digest_inputs": {"redacted_message_fragment_hash": "multi\nline\nvalue"}}"#,
-        ];
-        for case in &cases {
-            let err = validate_payload_json_shape(case).unwrap_err();
-            assert!(
-                err.to_string().contains("hash identifier")
-                    || err.to_string().contains("safe identifier")
-                    || err.to_string().contains("no whitespace"),
-                "expected identifier-format rejection for redacted_message_fragment_hash in: {case}, got: {err}"
-            );
-        }
-    }
+        let long_ref = format!(r#"{{"redacted_evidence_ref": "sha256:{}" }}"#, "a".repeat(300));
+        assert_rejected(&[&long_ref], &["exceeds maximum", "256"], "oversized evidence_ref");
 
-    #[test]
-    fn payload_json_shape_rejects_oversized_redacted_message_fragment_hash() {
-        // Values exceeding PAYLOAD_FRAGMENT_HASH_MAX (128 bytes) must be rejected.
         let long_hash = format!(
             r#"{{"digest_inputs": {{"redacted_message_fragment_hash": "sha256:{}"}} }}"#,
             "a".repeat(200)
         );
-        let err = validate_payload_json_shape(&long_hash).unwrap_err();
-        assert!(
-            err.to_string().contains("exceeds maximum") || err.to_string().contains("128"),
-            "expected byte-cap rejection for long redacted_message_fragment_hash; got: {err}"
-        );
-    }
+        assert_rejected(&[&long_hash], &["exceeds maximum", "128"], "oversized fragment_hash");
 
-    #[test]
-    fn payload_json_shape_rejects_oversized_string_value_under_permitted_key() {
-        // A value exceeding PAYLOAD_STRING_VALUE_MAX (512 bytes) under any permitted string key
-        // must be rejected — even if the key is in the allowlist.
-        let long_val = "x".repeat(600);
-        let case = format!(r#"{{"tier_id": "{long_val}"}}"#);
-        let err = validate_payload_json_shape(&case).unwrap_err();
-        assert!(
-            err.to_string().contains("exceeds maximum") || err.to_string().contains("512"),
-            "expected byte-cap rejection for oversized tier_id; got: {err}"
-        );
-    }
+        let long_val = format!(r#"{{"tier_id": "{}"}}"#, "x".repeat(600));
+        assert_rejected(&[&long_val], &["exceeds maximum", "512"], "oversized tier_id");
 
-    #[test]
-    fn payload_json_shape_accepts_valid_hash_ref_formats() {
-        // SEC-MED-001: valid hash/ref values must use algorithm-appropriate minimum hex lengths.
-        // sha256/sha3-256/hmac-sha256: 64 hex, sha3-384: 96 hex, sha3-512: 128 hex, blake2/3: 64 hex.
-        let sha256_full = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"; // 64 hex
-        let sha3_256_full = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"; // 64 hex
-        let hmac_sha256_full = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"; // 64 hex
-        let valid_cases = [
-            format!(r#"{{"redacted_evidence_ref": "sha256:{sha256_full}"}}"#),
-            format!(r#"{{"redacted_evidence_ref": "sha3-256:{sha3_256_full}"}}"#),
-            r#"{"redacted_evidence_ref": "ref/artifact-path.1"}"#.to_string(),
-            format!(
-                r#"{{"digest_inputs": {{"redacted_message_fragment_hash": "sha256:{sha256_full}"}}}}"#
-            ),
-            format!(
-                r#"{{"digest_inputs": {{"redacted_message_fragment_hash": "hmac-sha256:{hmac_sha256_full}"}}}}"#
-            ),
-        ];
-        for case in &valid_cases {
-            validate_payload_json_shape(case)
-                .unwrap_or_else(|e| panic!("should accept valid hash/ref '{case}', got: {e}"));
-        }
-    }
-
-    #[test]
-    fn payload_json_shape_rejects_short_hex_digests() {
-        // SEC-MED-001: short hex values must be rejected even if they start with a valid prefix.
-        // Real SHA-256 digests are always 64 hex chars; shorter values cannot be real digests.
-        let short_cases = [
-            (
+        // SEC-MED-001: short hex digests must be rejected even with a valid prefix.
+        assert_rejected(
+            &[
                 r#"{"redacted_evidence_ref": "sha256:abcdef01"}"#,
-                "8-char sha256 hex",
-            ),
-            (
                 r#"{"redacted_evidence_ref": "sha256:abc123def456"}"#,
-                "12-char sha256 hex",
-            ),
-            (
                 r#"{"redacted_evidence_ref": "sha256:abcdef0123456789"}"#,
-                "16-char sha256 hex",
-            ),
-            (
                 r#"{"redacted_evidence_ref": "sha3-256:abc"}"#,
-                "3-char sha3-256 hex",
-            ),
-            (
                 r#"{"digest_inputs": {"redacted_message_fragment_hash": "sha256:abcdef0123"}}"#,
-                "10-char sha256 hex in digest_inputs",
-            ),
-            (
                 r#"{"digest_inputs": {"redacted_message_fragment_hash": "hmac-sha256:abc123"}}"#,
-                "6-char hmac-sha256 hex in digest_inputs",
-            ),
-        ];
-        for (case, description) in &short_cases {
-            let result = validate_payload_json_shape(case);
-            assert!(
-                result.is_err(),
-                "expected rejection of short hex digest ({description}) in: {case}"
-            );
-        }
-    }
+            ],
+            &[],
+            "short hex digest",
+        );
 
-    #[test]
-    fn payload_json_shape_accepts_null_pause_reason_raw() {
-        validate_payload_json_shape(r#"{"pause_reason_raw": null}"#)
-            .expect("null is permitted for pause_reason_raw");
-        validate_payload_json_shape(r#"{"pause_reason_raw": "escalation_chain_exhausted"}"#)
-            .expect("string is permitted for pause_reason_raw");
-    }
-
-    #[test]
-    fn payload_json_shape_accepts_numeric_chain_attempt_index() {
-        validate_payload_json_shape(r#"{"chain_attempt_index": 0}"#)
-            .expect("integer 0 is a valid chain_attempt_index");
-        validate_payload_json_shape(r#"{"chain_attempt_index": 999}"#)
-            .expect("integer 999 is a valid chain_attempt_index");
-    }
-
-    // --- SEC-02 negative tests: credential/path shapes rejected by prefix validation ---
-
-    #[test]
-    fn payload_json_shape_rejects_credential_and_path_shapes_in_redacted_evidence_ref() {
-        // SEC-003: bare API-key patterns, URL schemes, and absolute paths must be rejected
-        // because they do not start with an approved hash/ref prefix.
-        let cases = [
-            (
+        // SEC-003: bare credentials, URLs, paths, and prefix-disguised bypasses.
+        assert_rejected(
+            &[
                 r#"{"redacted_evidence_ref": "sk-abc123def456"}"#,
-                "bare API key",
-            ),
-            (
                 r#"{"redacted_evidence_ref": "https://example.com/path"}"#,
-                "URL scheme",
-            ),
-            (
                 r#"{"redacted_evidence_ref": "/Users/user/file.txt"}"#,
-                "absolute path",
-            ),
-            (
                 r#"{"redacted_evidence_ref": "plain-identifier"}"#,
-                "plain identifier without prefix",
-            ),
-            (r#"{"redacted_evidence_ref": "abc123"}"#, "no prefix at all"),
-        ];
-        for (case, description) in &cases {
-            let err = validate_payload_json_shape(case).unwrap_err();
-            assert!(
-                err.to_string().contains("hash/ref") || err.to_string().contains("approved"),
-                "expected prefix rejection for {description} in: {case}, got: {err}"
-            );
-        }
-    }
-
-    #[test]
-    fn payload_json_shape_rejects_credential_prefixed_bypass_patterns_in_redacted_evidence_ref() {
-        // SEC-003: values that start with an approved prefix but have non-hex suffixes must be
-        // rejected. This covers the bypass patterns where a credential, URL, or path is disguised
-        // behind a valid prefix (e.g. sha256:sk-..., sha256:https://..., sha256:/Users/...).
-        let cases = [
-            (
+                r#"{"redacted_evidence_ref": "abc123"}"#,
                 r#"{"redacted_evidence_ref": "sha256:sk-abc123"}"#,
-                "sha256-prefixed API key",
-            ),
-            (
                 r#"{"redacted_evidence_ref": "sha256:https://host/path"}"#,
-                "sha256-prefixed URL scheme",
-            ),
-            (
                 r#"{"redacted_evidence_ref": "sha256:/Users/user/file"}"#,
-                "sha256-prefixed absolute path",
-            ),
-            (
                 r#"{"redacted_evidence_ref": "sha3-256:sk-secret"}"#,
-                "sha3-256-prefixed API key",
-            ),
-            (
                 r#"{"redacted_evidence_ref": "hmac-sha256:Bearer token"}"#,
-                "hmac-sha256-prefixed bearer token",
-            ),
-        ];
-        for (case, description) in &cases {
-            let err = validate_payload_json_shape(case).unwrap_err();
-            assert!(
-                err.to_string().contains("hash/ref") || err.to_string().contains("approved"),
-                "expected prefix-bypass rejection for {description} in: {case}, got: {err}"
-            );
-        }
-    }
-
-    #[test]
-    fn payload_json_shape_rejects_credential_shapes_in_redacted_message_fragment_hash() {
-        // SEC-003: non-hash values in redacted_message_fragment_hash must be rejected.
-        let cases = [
-            (
                 r#"{"digest_inputs": {"redacted_message_fragment_hash": "sk-abc123"}}"#,
-                "bare API key",
-            ),
-            (
                 r#"{"digest_inputs": {"redacted_message_fragment_hash": "https://x.com"}}"#,
-                "URL scheme",
-            ),
-            (
                 r#"{"digest_inputs": {"redacted_message_fragment_hash": "/absolute/path"}}"#,
-                "absolute path",
-            ),
-            (
                 r#"{"digest_inputs": {"redacted_message_fragment_hash": "ref/artifact.1"}}"#,
-                "ref prefix not approved for hash field",
-            ),
-            (
                 r#"{"digest_inputs": {"redacted_message_fragment_hash": "plain-value"}}"#,
-                "plain value",
-            ),
-        ];
-        for (case, description) in &cases {
-            let err = validate_payload_json_shape(case).unwrap_err();
-            assert!(
-                err.to_string().contains("hash identifier") || err.to_string().contains("approved"),
-                "expected hash-prefix rejection for {description} in: {case}, got: {err}"
-            );
-        }
-    }
-
-    #[test]
-    fn payload_json_shape_rejects_credential_prefixed_bypass_patterns_in_hash_field() {
-        // SEC-003: credential-prefixed bypass patterns for redacted_message_fragment_hash.
-        // sha256: prefix is approved, but suffix must be pure hex — rejecting sk-..., URLs, paths.
-        let cases = [
-            (
                 r#"{"digest_inputs": {"redacted_message_fragment_hash": "sha256:sk-abc123"}}"#,
-                "sha256-prefixed API key",
-            ),
-            (
                 r#"{"digest_inputs": {"redacted_message_fragment_hash": "sha256:https://host/path"}}"#,
-                "sha256-prefixed URL",
-            ),
-            (
                 r#"{"digest_inputs": {"redacted_message_fragment_hash": "sha256:/Users/secret"}}"#,
-                "sha256-prefixed absolute path",
-            ),
-        ];
-        for (case, description) in &cases {
-            let err = validate_payload_json_shape(case).unwrap_err();
-            assert!(
-                err.to_string().contains("hash identifier") || err.to_string().contains("approved"),
-                "expected hash-prefix bypass rejection for {description} in: {case}, got: {err}"
-            );
-        }
+            ],
+            &["hash/ref", "hash identifier", "approved"],
+            "credential/path/bypass in hash/ref",
+        );
     }
 
     #[test]
-    fn payload_json_shape_rejects_whitespace_in_identifier_fields() {
-        // SEC-002: identifier/enum fields must not carry whitespace (prevents raw prose/credentials).
-        let cases = [
-            (r#"{"tier_id": "tier id with spaces"}"#, "tier_id"),
-            (
+    fn payload_json_shape_identifiers_and_duplicate_keys_matrix() {
+        // SEC-002: identifier fields (top-level and digest_inputs) must not carry whitespace.
+        assert_rejected(
+            &[
+                r#"{"tier_id": "tier id with spaces"}"#,
                 r#"{"trigger_raw": "trigger raw with spaces"}"#,
-                "trigger_raw",
-            ),
-            (r#"{"policy_id": "policy id"}"#, "policy_id"),
-            (r#"{"event_kind_raw": "event kind raw"}"#, "event_kind_raw"),
-            (r#"{"tier_kind_raw": "kind with space"}"#, "tier_kind_raw"),
-            (
+                r#"{"policy_id": "policy id"}"#,
+                r#"{"event_kind_raw": "event kind raw"}"#,
+                r#"{"tier_kind_raw": "kind with space"}"#,
                 r#"{"digest_version": "version with spaces"}"#,
-                "digest_version",
-            ),
-            (
                 r#"{"pause_reason_raw": "pause reason with spaces"}"#,
-                "pause_reason_raw",
-            ),
-        ];
-        for (case, field_hint) in &cases {
-            let err = validate_payload_json_shape(case).unwrap_err();
-            assert!(
-                err.to_string().contains("identifier") || err.to_string().contains("whitespace"),
-                "expected whitespace rejection for field '{field_hint}' in: {case}, got: {err}"
-            );
-        }
-    }
+                r#"{"digest_inputs": {"failure_kind": "raw failure description here"}}"#,
+                r#"{"digest_inputs": {"output_settlement_state": "state with spaces"}}"#,
+                r#"{"digest_inputs": {"validation_evidence_kind": "kind with space"}}"#,
+            ],
+            &["identifier", "whitespace"],
+            "whitespace in identifier",
+        );
 
-    #[test]
-    fn payload_json_shape_rejects_whitespace_in_digest_input_identifier_fields() {
-        // SEC-002: digest_inputs identifier fields must not carry whitespace.
-        let cases = [
-            r#"{"digest_inputs": {"failure_kind": "raw failure description here"}}"#,
-            r#"{"digest_inputs": {"output_settlement_state": "state with spaces"}}"#,
-            r#"{"digest_inputs": {"validation_evidence_kind": "kind with space"}}"#,
-        ];
-        for case in &cases {
-            let err = validate_payload_json_shape(case).unwrap_err();
-            assert!(
-                err.to_string().contains("identifier") || err.to_string().contains("whitespace"),
-                "expected whitespace rejection for digest_inputs identifier field in: {case}, got: {err}"
-            );
-        }
-    }
-
-    #[test]
-    fn payload_json_shape_rejects_credential_shaped_identifier_values() {
-        // SEC-P058-003: has_credential_pattern() is applied to the _ => branch that covers
-        // tier_id, tier_kind_raw, policy_id, event_kind_raw, trigger_raw, and digest_version.
-        // sk-*, token-, key-, secret-, absolute paths, and URL schemes must be rejected even
-        // when the value passes the no-whitespace identifier check.
-        let cases = [
-            (r#"{"tier_id": "sk-abc123def456"}"#, "tier_id sk- API key"),
-            (r#"{"tier_id": "token-xyzabcdef"}"#, "tier_id token- prefix"),
-            (r#"{"tier_id": "key-some-value"}"#, "tier_id key- prefix"),
-            (r#"{"tier_id": "secret-value"}"#, "tier_id secret- prefix"),
-            (r#"{"policy_id": "sk-prod-secret"}"#, "policy_id sk- prefix"),
-            (
+        // SEC-P058-003 + MEDIUM-001: credential/path/URL patterns in identifier fields.
+        assert_rejected(
+            &[
+                r#"{"tier_id": "sk-abc123def456"}"#,
+                r#"{"tier_id": "token-xyzabcdef"}"#,
+                r#"{"tier_id": "key-some-value"}"#,
+                r#"{"tier_id": "secret-value"}"#,
+                r#"{"policy_id": "sk-prod-secret"}"#,
                 r#"{"policy_id": "token-abc123"}"#,
-                "policy_id token- prefix",
-            ),
-            (
                 r#"{"event_kind_raw": "sk-testkey"}"#,
-                "event_kind_raw sk- prefix",
-            ),
-            (
                 r#"{"trigger_raw": "key-trigger"}"#,
-                "trigger_raw key- prefix",
-            ),
-            (
                 r#"{"digest_version": "token-v1"}"#,
-                "digest_version token- prefix",
-            ),
-            (
                 r#"{"tier_kind_raw": "sk-tier"}"#,
-                "tier_kind_raw sk- prefix",
-            ),
-            // Absolute Unix paths must be rejected from identifier fields.
-            (
                 r#"{"tier_id": "/Users/user/secret"}"#,
-                "tier_id absolute path",
-            ),
-            (r#"{"policy_id": "/home/user/key"}"#, "policy_id /home path"),
-            (r#"{"trigger_raw": "/etc/passwd"}"#, "trigger_raw /etc path"),
-            // URL schemes must be rejected from identifier fields.
-            (
+                r#"{"policy_id": "/home/user/key"}"#,
+                r#"{"trigger_raw": "/etc/passwd"}"#,
                 r#"{"tier_id": "https://example.com/tier"}"#,
-                "tier_id URL scheme",
-            ),
-            (
                 r#"{"policy_id": "http://internal/policy"}"#,
-                "policy_id http URL",
-            ),
-        ];
-        for (case, description) in &cases {
-            let err = validate_payload_json_shape(case).unwrap_err();
-            assert!(
-                err.to_string().contains("credential") || err.to_string().contains("path")
-                    || err.to_string().contains("identifier") || err.to_string().contains("URL"),
-                "SEC-P058-003: expected credential/path rejection for {description}: {case}, got: {err}"
-            );
-        }
-    }
-
-    // SEC-004 + HIGH-001 regression: duplicate-key smuggling must be rejected at the
-    // canonicalization stage. Previously we collapsed duplicate keys (keeping last); now we
-    // reject them outright so neither the credential-first nor the credential-last ordering
-    // can bypass the boundary.
-    #[test]
-    fn canonicalize_rejects_duplicate_keys_credential_first() {
-        // Duplicate key: first value is a bare credential, second is a safe hash.
-        // SEC-004 must reject this before reaching the value validation.
-        let smuggled = r#"{"redacted_evidence_ref":"sk-secret-token","redacted_evidence_ref":"sha256:abcdef01"}"#;
-        let err = canonicalize_and_validate_payload_json(smuggled).unwrap_err();
-        assert!(
-            err.to_string().contains("duplicate"),
-            "expected duplicate-key rejection; got: {err}"
-        );
-    }
-
-    #[test]
-    fn canonicalize_rejects_when_last_duplicate_value_is_unsafe() {
-        // If either duplicate value is unsafe, the whole payload is rejected (now at the
-        // duplicate-key detection stage rather than the value-validation stage).
-        let unsafe_last = r#"{"redacted_evidence_ref":"sha256:abcdef01","redacted_evidence_ref":"sk-unsafe-credential"}"#;
-        let err = canonicalize_and_validate_payload_json(unsafe_last).unwrap_err();
-        assert!(
-            err.to_string().contains("duplicate")
-                || err.to_string().contains("hash/ref")
-                || err.to_string().contains("approved"),
-            "expected rejection when last duplicate value is unsafe; got: {err}"
-        );
-    }
-
-    // MEDIUM-001 regression: has_credential_pattern must apply to digest_inputs typed fields.
-    #[test]
-    fn payload_json_shape_rejects_credential_shapes_in_digest_inputs_typed_fields() {
-        let cases = [
-            (
                 r#"{"digest_inputs": {"failure_kind": "sk-api-key"}}"#,
-                "failure_kind sk- prefix",
-            ),
-            (
                 r#"{"digest_inputs": {"output_settlement_state": "token-abc123"}}"#,
-                "output_settlement_state token- prefix",
-            ),
-            (
                 r#"{"digest_inputs": {"validation_evidence_kind": "/Users/user/secret"}}"#,
-                "validation_evidence_kind absolute path",
+                r#"{"digest_inputs": {"failure_kind": "https://leak.example.com"}}"#,
+            ],
+            &["credential", "path", "identifier", "URL", "MEDIUM-001"],
+            "credential/path/URL in identifier",
+        );
+
+        // SEC-004 + HIGH-001: duplicate-key smuggling rejected regardless of ordering.
+        for (payload, expected_any, label) in [
+            (
+                r#"{"redacted_evidence_ref":"sk-secret-token","redacted_evidence_ref":"sha256:abcdef01"}"#,
+                &["duplicate"][..],
+                "credential-first duplicate",
             ),
             (
-                r#"{"digest_inputs": {"failure_kind": "https://leak.example.com"}}"#,
-                "failure_kind URL scheme",
+                r#"{"redacted_evidence_ref":"sha256:abcdef01","redacted_evidence_ref":"sk-unsafe-credential"}"#,
+                &["duplicate", "hash/ref", "approved"][..],
+                "credential-last duplicate",
             ),
-        ];
-        for (case, description) in &cases {
-            let err = validate_payload_json_shape(case).unwrap_err();
+        ] {
+            let err = canonicalize_and_validate_payload_json(payload).unwrap_err().to_string();
             assert!(
-                err.to_string().contains("credential")
-                    || err.to_string().contains("path")
-                    || err.to_string().contains("MEDIUM-001"),
-                "MEDIUM-001: expected credential/path rejection for {description}: {case}, got: {err}"
+                expected_any.iter().any(|needle| err.contains(needle)),
+                "{label}: got: {err}"
             );
         }
-    }
 
-    // MEDIUM-002 regression: check_identifier_field rejects credential/path/URL shapes.
-    #[test]
-    fn check_identifier_field_rejects_credential_and_path_shapes() {
-        let reject_cases = [
-            ("sk-api-key-value", "sk- prefix"),
-            ("token-abc123", "token- prefix"),
-            ("/Users/user/secret", "absolute path"),
-            ("https://example.com/tier", "URL scheme"),
-            ("AKIA1234ABCD", "AWS key prefix"),
-            ("ghp_abcdef12345", "GitHub PAT prefix"),
-        ];
-        for (value, description) in &reject_cases {
-            let err = check_identifier_field("test_field", value).unwrap_err();
+        // MEDIUM-002: check_identifier_field rejects credential/path/URL shapes and accepts safe ids.
+        for value in [
+            "sk-api-key-value",
+            "token-abc123",
+            "/Users/user/secret",
+            "https://example.com/tier",
+            "AKIA1234ABCD",
+            "ghp_abcdef12345",
+        ] {
+            let err = check_identifier_field("test_field", value).unwrap_err().to_string();
             assert!(
-                err.to_string().contains("credential")
-                    || err.to_string().contains("path")
-                    || err.to_string().contains("MEDIUM-002"),
-                "MEDIUM-002: expected rejection for {description}: {value}, got: {err}"
+                err.contains("credential") || err.contains("path") || err.contains("MEDIUM-002"),
+                "MEDIUM-002: expected rejection for '{value}', got: {err}"
             );
         }
-        // Safe identifiers must still be accepted.
-        let accept_cases = [
+        for value in [
             "same_backend_retry",
             "contract_output_failure",
             "code_writer_default_escalation",
             "escalation.tier_selected",
             "primary_retry",
-        ];
-        for value in &accept_cases {
-            check_identifier_field("test_field", value).unwrap_or_else(|e| {
-                panic!("MEDIUM-002: should accept safe identifier '{value}', got: {e}")
-            });
+        ] {
+            check_identifier_field("test_field", value)
+                .unwrap_or_else(|e| panic!("MEDIUM-002: should accept '{value}', got: {e}"));
         }
     }
 }
