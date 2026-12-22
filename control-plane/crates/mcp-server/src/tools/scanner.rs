@@ -1131,46 +1131,25 @@ mod tests {
 
     static SHUTDOWN_FLAG_MUTEX: OnceLock<Mutex<()>> = OnceLock::new();
     fn shutdown_flag_lock() -> std::sync::MutexGuard<'static, ()> {
-        SHUTDOWN_FLAG_MUTEX
-            .get_or_init(|| Mutex::new(()))
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
+        SHUTDOWN_FLAG_MUTEX.get_or_init(|| Mutex::new(())).lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn far_deadline() -> Instant {
-        Instant::now() + Duration::from_secs(30)
-    }
-
-    fn past_deadline() -> Instant {
-        Instant::now() - Duration::from_millis(1)
-    }
-
-    fn not_cancelled() -> Arc<AtomicBool> {
-        Arc::new(AtomicBool::new(false))
-    }
+    fn far_deadline() -> Instant { Instant::now() + Duration::from_secs(30) }
+    fn past_deadline() -> Instant { Instant::now() - Duration::from_millis(1) }
+    fn not_cancelled() -> Arc<AtomicBool> { Arc::new(AtomicBool::new(false)) }
 
     fn make_target(path: PathBuf) -> ScanRootTarget {
-        ScanRootTarget {
-            path: std::fs::canonicalize(&path).unwrap_or(path),
-            root_kind: RootKind::DiagnosticTestRoot,
-        }
+        ScanRootTarget { path: std::fs::canonicalize(&path).unwrap_or(path), root_kind: RootKind::DiagnosticTestRoot }
     }
 
     fn temp_with_files(files: &[(&str, &[u8])]) -> TempDir {
         let dir = TempDir::new().unwrap();
-        for (name, bytes) in files {
-            std::fs::write(dir.path().join(name), bytes).unwrap();
-        }
+        for (name, bytes) in files { std::fs::write(dir.path().join(name), bytes).unwrap(); }
         dir
     }
 
     fn scan_dir(path: &Path, limit: usize) -> ScanResult {
-        scan_diagnostic_test_root(
-            &make_target(path.to_path_buf()),
-            limit,
-            far_deadline(),
-            &not_cancelled(),
-        )
+        scan_diagnostic_test_root(&make_target(path.to_path_buf()), limit, far_deadline(), &not_cancelled())
     }
 
     fn assemble_default_dto(result: ScanResult, include_dry_run: bool) -> serde_json::Value {
@@ -1185,16 +1164,12 @@ mod tests {
         let target = ScanRootTarget { path, root_kind: RootKind::DiagnosticTestRoot };
         let result = scan_diagnostic_test_root(&target, 500, far_deadline(), &not_cancelled());
         assert_eq!(result.status, InventoryStatus::Error);
-        if let Some(code) = expected_code {
-            assert_eq!(result.errors[0].code, code);
-        }
+        if let Some(code) = expected_code { assert_eq!(result.errors[0].code, code); }
         assert!(result.rows.is_empty());
     }
 
     fn write_numbered_files(dir: &Path, prefix: &str, count: usize) {
-        for i in 0..count {
-            std::fs::write(dir.join(format!("{prefix}{i}.txt")), b"x").unwrap();
-        }
+        for i in 0..count { std::fs::write(dir.join(format!("{prefix}{i}.txt")), b"x").unwrap(); }
     }
 
     fn make_fifo(path: &Path) {
@@ -1205,8 +1180,7 @@ mod tests {
     fn load_status_by_field_matrix_fixture() -> serde_json::Value {
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../../docs/evidence/089/temp-inventory/contracts/status-by-field-matrix.fixture.json");
-        let raw = std::fs::read_to_string(&path)
-            .unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+        let raw = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
         serde_json::from_str(&raw).expect("fixture must be valid JSON")
     }
 
@@ -1264,8 +1238,7 @@ mod tests {
 
     #[test]
     fn p089_status_by_field_matrix_fixture_age_thresholds_match_scanner_constants() {
-        let fixture = load_status_by_field_matrix_fixture();
-        let thresholds = &fixture["age_thresholds_seconds"];
+        let thresholds = &load_status_by_field_matrix_fixture()["age_thresholds_seconds"];
         assert_eq!(thresholds["AGE_ACTIVE_SECS"], AGE_ACTIVE_SECS);
         assert_eq!(thresholds["AGE_RECENT_SECS"], AGE_RECENT_SECS);
         assert_eq!(thresholds["AGE_TERMINAL_SECS"], AGE_TERMINAL_SECS);
@@ -1278,38 +1251,13 @@ mod tests {
         let hours_ts = (Utc::now() - chrono::Duration::hours(2)).to_rfc3339();
         let days_ts = (Utc::now() - chrono::Duration::days(2)).to_rfc3339();
         let weeks_ts = (Utc::now() - chrono::Duration::days(30)).to_rfc3339();
-
         for (condition, ts, rk) in [
-            (
-                "root_kind = legacy_chainworks_tmp (any age)",
-                None,
-                RootKind::LegacyChainworksTmp,
-            ),
-            (
-                "last-touched timestamp missing or unparsable",
-                None,
-                RootKind::RunMetaRoot,
-            ),
-            (
-                "touched under 1 hour ago",
-                Some(now_ts.as_str()),
-                RootKind::RunMetaRoot,
-            ),
-            (
-                "touched under 24 hours ago",
-                Some(hours_ts.as_str()),
-                RootKind::RunMetaRoot,
-            ),
-            (
-                "touched under 7 days ago",
-                Some(days_ts.as_str()),
-                RootKind::RunMetaRoot,
-            ),
-            (
-                "touched 7 days ago or older",
-                Some(weeks_ts.as_str()),
-                RootKind::RunMetaRoot,
-            ),
+            ("root_kind = legacy_chainworks_tmp (any age)", None, RootKind::LegacyChainworksTmp),
+            ("last-touched timestamp missing or unparsable", None, RootKind::RunMetaRoot),
+            ("touched under 1 hour ago", Some(now_ts.as_str()), RootKind::RunMetaRoot),
+            ("touched under 24 hours ago", Some(hours_ts.as_str()), RootKind::RunMetaRoot),
+            ("touched under 7 days ago", Some(days_ts.as_str()), RootKind::RunMetaRoot),
+            ("touched 7 days ago or older", Some(weeks_ts.as_str()), RootKind::RunMetaRoot),
         ] {
             let (cls, rec) = classify_row(ts, rk);
             assert_mapping_entry_matches(&fixture, condition, cls, rec);
@@ -1328,51 +1276,31 @@ mod tests {
         let result = scan_dir(dir.path(), 10);
         assert_eq!(result.rows.len(), 1);
         let row = &result.rows[0];
-        assert_ne!(
-            row.lifecycle_classification,
-            LifecycleClassification::Unknown
-        );
+        assert_ne!(row.lifecycle_classification, LifecycleClassification::Unknown);
         assert_eq!(row.status_token, "complete");
-        assert!(row.dry_run_recommendation.is_some());
-        assert_ne!(
-            row.dry_run_recommendation,
-            Some(DryRunRecommendation::NoRecommendation)
-        );
+        assert!(row.dry_run_recommendation.is_some() && row.dry_run_recommendation != Some(DryRunRecommendation::NoRecommendation));
     }
 
     #[test]
     fn p089_assemble_scan_dto_summary_counts_reflect_row_classifications() {
         let dir = temp_with_files(&[("fresh.txt", b"data")]);
         let dto = assemble_default_dto(scan_dir(dir.path(), 10), true);
-        assert_eq!(dto["summary"]["active_or_recent_count"], 1);
-        assert_eq!(dto["summary"]["dry_run_candidate_count"], 0);
+        assert_eq!((&dto["summary"]["active_or_recent_count"], &dto["summary"]["dry_run_candidate_count"]), (&serde_json::json!(1), &serde_json::json!(0)));
         let row = &dto["rows"][0];
-        assert_eq!(row["artifact_kind"], "diagnostic_fixture");
-        assert_eq!(row["manifest_state"], "unknown");
-        assert!(row["active_process_evidence"].is_null());
-        assert!(row["owner"].is_null());
-        assert!(row["owner_inference"].is_null());
-        assert_eq!(
-            dto["dry_run"]["recommendation_counts"]["would_keep_active"],
-            1
-        );
+        assert_eq!((row["artifact_kind"].as_str(), row["manifest_state"].as_str()), (Some("diagnostic_fixture"), Some("unknown")));
+        assert!(row["active_process_evidence"].is_null() && row["owner"].is_null() && row["owner_inference"].is_null());
+        assert_eq!(dto["dry_run"]["recommendation_counts"]["would_keep_active"], 1);
     }
 
     #[test]
     fn p089_nested_entry_error_is_bounded_on_its_row() {
-        let dir = TempDir::new().unwrap();
-        let outside = TempDir::new().unwrap();
+        let (dir, outside) = (TempDir::new().unwrap(), TempDir::new().unwrap());
         let tree = dir.path().join("tree");
         std::fs::create_dir(&tree).unwrap();
         std::os::unix::fs::symlink(outside.path(), tree.join("escape")).unwrap();
-
         let result = scan_dir(dir.path(), 10);
         assert_eq!(result.rows.len(), 1);
-        assert_eq!(
-            result.rows[0].lifecycle_classification,
-            LifecycleClassification::ScanError
-        );
-        assert_eq!(result.rows[0].status_token, "partial");
+        assert_eq!((result.rows[0].lifecycle_classification, result.rows[0].status_token.as_str()), (LifecycleClassification::ScanError, "partial"));
         assert_eq!(result.rows[0].partial_errors, vec!["internal_error"]);
         assert!(result.rows[0].partial_errors.len() <= SCAN_PARTIAL_ERRORS_MAX_PER_ROW);
     }
@@ -1395,41 +1323,29 @@ mod tests {
     fn p089_scan_permit_guard_resource_exhausted_when_context_full() {
         let key = "test-context-exhausted";
         let _guard = ScanPermitGuard::try_acquire(key).expect("first acquire");
-        assert_eq!(
-            ScanPermitGuard::try_acquire(key).err(),
-            Some(ScanPermitError::ResourceExhausted)
-        );
+        assert_eq!(ScanPermitGuard::try_acquire(key).err(), Some(ScanPermitError::ResourceExhausted));
     }
 
     #[test]
     fn p089_scan_permit_guard_concurrent_first_acquire_never_exceeds_context_max() {
         use std::sync::atomic::AtomicUsize;
-        let key = "test-context-concurrent-race";
-        let attempts = 32;
+        let (key, attempts) = ("test-context-concurrent-race", 32);
         let barrier = Arc::new(std::sync::Barrier::new(attempts));
         let concurrent = Arc::new(AtomicUsize::new(0));
         let peak = Arc::new(AtomicUsize::new(0));
-        let handles: Vec<_> = (0..attempts)
-            .map(|_| {
-                let (b, c, p) = (
-                    Arc::clone(&barrier),
-                    Arc::clone(&concurrent),
-                    Arc::clone(&peak),
-                );
-                std::thread::spawn(move || {
-                    b.wait();
-                    if let Ok(_guard) = ScanPermitGuard::try_acquire(key) {
-                        let now = c.fetch_add(1, Ordering::SeqCst) + 1;
-                        p.fetch_max(now, Ordering::SeqCst);
-                        std::thread::sleep(Duration::from_millis(5));
-                        c.fetch_sub(1, Ordering::SeqCst);
-                    }
-                })
+        let handles: Vec<_> = (0..attempts).map(|_| {
+            let (b, c, p) = (Arc::clone(&barrier), Arc::clone(&concurrent), Arc::clone(&peak));
+            std::thread::spawn(move || {
+                b.wait();
+                if let Ok(_guard) = ScanPermitGuard::try_acquire(key) {
+                    let now = c.fetch_add(1, Ordering::SeqCst) + 1;
+                    p.fetch_max(now, Ordering::SeqCst);
+                    std::thread::sleep(Duration::from_millis(5));
+                    c.fetch_sub(1, Ordering::SeqCst);
+                }
             })
-            .collect();
-        for h in handles {
-            h.join().unwrap();
-        }
+        }).collect();
+        for h in handles { h.join().unwrap(); }
         assert!(peak.load(Ordering::SeqCst) <= SCAN_CONTEXT_PERMIT_MAX);
     }
 
@@ -1446,10 +1362,7 @@ mod tests {
             _ = tokio::time::sleep(Duration::from_millis(20)) => true,
         };
         assert!(timed_out);
-        assert_eq!(
-            ScanPermitGuard::try_acquire(key).err(),
-            Some(ScanPermitError::ResourceExhausted)
-        );
+        assert_eq!(ScanPermitGuard::try_acquire(key).err(), Some(ScanPermitError::ResourceExhausted));
         handle.await.unwrap();
         assert!(ScanPermitGuard::try_acquire(key).is_ok());
     }
@@ -1460,9 +1373,7 @@ mod tests {
     fn p089_scan_empty_root_returns_zero_rows() {
         let dir = TempDir::new().unwrap();
         let result = scan_dir(dir.path(), 500);
-        assert_eq!(result.rows.len(), 0);
-        assert_eq!(result.status, InventoryStatus::Complete);
-        assert!(!result.truncated);
+        assert_eq!((result.rows.len(), result.status, result.truncated), (0, InventoryStatus::Complete, false));
     }
 
     #[test]
@@ -1470,8 +1381,7 @@ mod tests {
         let dir = temp_with_files(&[("file1.txt", b"hello"), ("file2.txt", b"world")]);
         std::fs::create_dir(dir.path().join("subdir")).unwrap();
         let result = scan_dir(dir.path(), 500);
-        assert_eq!(result.rows.len(), 3);
-        assert_eq!(result.status, InventoryStatus::Complete);
+        assert_eq!((result.rows.len(), result.status), (3, InventoryStatus::Complete));
     }
 
     #[test]
@@ -1480,68 +1390,45 @@ mod tests {
         let result = scan_dir(dir.path(), 500);
         assert_eq!(result.rows.len(), 1);
         let display = &result.rows[0].path_display;
-        assert!(!display.contains(dir.path().to_string_lossy().as_ref()));
-        assert!(display.starts_with("<redacted:"));
+        assert!(!display.contains(dir.path().to_string_lossy().as_ref()) && display.starts_with("<redacted:"));
     }
 
     #[test]
     fn p089_scan_path_hash_is_64_hex_chars() {
         let dir = temp_with_files(&[("f.txt", b"x")]);
-        let result = scan_dir(dir.path(), 500);
-        let row = &result.rows[0];
+        let row = &scan_dir(dir.path(), 500).rows[0];
         assert_eq!(row.path_hash.len(), 64);
-        assert!(row
-            .path_hash
-            .chars()
-            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
+        assert!(row.path_hash.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
         assert!((12..=20).contains(&row.path_hash_short.len()));
     }
 
     #[test]
     fn p089_scan_symlinked_dir_not_descended() {
-        let dir = TempDir::new().unwrap();
-        let target_dir = temp_with_files(&[("secret.txt", b"in linked dir")]);
+        let (dir, target_dir) = (TempDir::new().unwrap(), temp_with_files(&[("secret.txt", b"in linked dir")]));
         std::os::unix::fs::symlink(target_dir.path(), dir.path().join("link_to_dir")).unwrap();
-
         let result = scan_dir(dir.path(), 500);
-        assert_eq!(result.rows.len(), 0);
-        assert!(!result.errors.is_empty());
+        assert!(result.rows.is_empty() && !result.errors.is_empty());
     }
 
     #[test]
     fn p089_scan_symlinked_file_produces_link_metadata_row() {
-        let dir = TempDir::new().unwrap();
-        let target_dir = temp_with_files(&[(
-            "real_target.txt",
-            b"target file content that must never be read",
-        )]);
+        let (dir, target_dir) = (TempDir::new().unwrap(), temp_with_files(&[("real_target.txt", b"target file content that must never be read")]));
         let target_file = target_dir.path().join("real_target.txt");
         std::os::unix::fs::symlink(&target_file, dir.path().join("link_to_file")).unwrap();
-
         let result = scan_dir(dir.path(), 500);
         assert_eq!(result.rows.len(), 1);
         let row = &result.rows[0];
         assert_eq!(row.status_token, "complete");
-        assert!(row.partial_errors.is_empty());
-        assert!(row.path_display.starts_with("<redacted:"));
-        let target_real_size = std::fs::metadata(&target_file).unwrap().len();
-        assert_ne!(
-            row.estimated_size_bytes.parse::<u64>().unwrap(),
-            target_real_size
-        );
+        assert!(row.partial_errors.is_empty() && row.path_display.starts_with("<redacted:"));
+        assert_ne!(row.estimated_size_bytes.parse::<u64>().unwrap(), std::fs::metadata(&target_file).unwrap().len());
     }
 
     #[test]
     fn p089_scan_dangling_symlink_produces_link_metadata_row() {
         let dir = TempDir::new().unwrap();
-        std::os::unix::fs::symlink(
-            dir.path().join("does-not-exist"),
-            dir.path().join("dangling_link"),
-        )
-        .unwrap();
+        std::os::unix::fs::symlink(dir.path().join("does-not-exist"), dir.path().join("dangling_link")).unwrap();
         let result = scan_dir(dir.path(), 500);
-        assert_eq!(result.rows.len(), 1);
-        assert_eq!(result.rows[0].status_token, "complete");
+        assert_eq!((result.rows.len(), result.rows[0].status_token.as_str()), (1, "complete"));
     }
 
     #[test]
@@ -1554,46 +1441,29 @@ mod tests {
     #[test]
     fn p089_scan_cancellation_respected() {
         let dir = temp_with_files(&[("f0.txt", b"x"), ("f1.txt", b"x")]);
-        let cancelled = Arc::new(AtomicBool::new(true));
-        let result = scan_diagnostic_test_root(
-            &make_target(dir.path().to_path_buf()),
-            500,
-            far_deadline(),
-            &cancelled,
-        );
+        let result = scan_diagnostic_test_root(&make_target(dir.path().to_path_buf()), 500, far_deadline(), &Arc::new(AtomicBool::new(true)));
         assert_eq!(result.status, InventoryStatus::Cancelled);
-        assert!(result.errors.iter().any(|e| {
-            e.code == InventoryErrorCode::Cancelled && e.phase == Some("enumeration")
-        }));
+        assert!(result.errors.iter().any(|e| e.code == InventoryErrorCode::Cancelled && e.phase == Some("enumeration")));
     }
 
     #[test]
     fn p089_scan_past_deadline_returns_timeout() {
         let dir = temp_with_files(&[("f0.txt", b"x"), ("f1.txt", b"x")]);
-        let result = scan_diagnostic_test_root(
-            &make_target(dir.path().to_path_buf()),
-            500,
-            past_deadline(),
-            &not_cancelled(),
-        );
+        let result = scan_diagnostic_test_root(&make_target(dir.path().to_path_buf()), 500, past_deadline(), &not_cancelled());
         assert_eq!(result.status, InventoryStatus::Timeout);
-        assert!(result.errors.iter().any(|e| {
-            e.code == InventoryErrorCode::DeadlineExceeded && e.phase == Some("enumeration")
-        }));
+        assert!(result.errors.iter().any(|e| e.code == InventoryErrorCode::DeadlineExceeded && e.phase == Some("enumeration")));
     }
 
     #[test]
     fn p089_scan_estimated_bytes_is_decimal_string() {
         let dir = temp_with_files(&[("f.txt", b"hello world")]);
-        let result = scan_dir(dir.path(), 500);
-        assert!(ByteCountString::new(&result.rows[0].estimated_size_bytes).is_ok());
+        assert!(ByteCountString::new(&scan_dir(dir.path(), 500).rows[0].estimated_size_bytes).is_ok());
     }
 
     #[test]
     fn p089_scan_mutation_guard_no_mutations_in_result() {
         let dir = temp_with_files(&[("f.txt", b"data")]);
-        let dto = assemble_default_dto(scan_dir(dir.path(), 500), true);
-        let guard = &dto["mutation_guard"];
+        let guard = &assemble_default_dto(scan_dir(dir.path(), 500), true)["mutation_guard"];
         for flag in ["no_delete", "no_prune", "no_chmod", "no_persist", "no_retry"] {
             assert_eq!(guard[flag], true, "mutation_guard.{flag} must be true");
         }
@@ -1613,10 +1483,7 @@ mod tests {
 
     #[test]
     fn p089_scan_nonexistent_root_returns_error_status() {
-        assert_raw_root_error(
-            PathBuf::from("/tmp/p089_nonexistent_test_root_xyz_abc"),
-            Some(InventoryErrorCode::RootUnreadable),
-        );
+        assert_raw_root_error(PathBuf::from("/tmp/p089_nonexistent_test_root_xyz_abc"), Some(InventoryErrorCode::RootUnreadable));
     }
 
     #[test]
@@ -1627,8 +1494,7 @@ mod tests {
 
     #[test]
     fn p089_scan_symlinked_root_returns_error() {
-        let real_dir = temp_with_files(&[("secret.txt", b"content")]);
-        let container = TempDir::new().unwrap();
+        let (real_dir, container) = (temp_with_files(&[("secret.txt", b"content")]), TempDir::new().unwrap());
         let link_path = container.path().join("symlink_root");
         std::os::unix::fs::symlink(real_dir.path(), &link_path).unwrap();
         assert_raw_root_error(link_path, Some(InventoryErrorCode::InvalidRootOverride));
@@ -1637,8 +1503,7 @@ mod tests {
     #[test]
     fn p089_scan_correlation_key_equals_path_hash() {
         let dir = temp_with_files(&[("f.txt", b"x")]);
-        let result = scan_dir(dir.path(), 500);
-        let row = &result.rows[0];
+        let row = &scan_dir(dir.path(), 500).rows[0];
         assert_eq!(row.correlation_key, row.path_hash);
         assert_eq!(row.path_hash.len(), 64);
     }
@@ -1648,31 +1513,22 @@ mod tests {
     #[test]
     fn p089_scan_multi_root_empty_targets_returns_complete() {
         let result = scan_multi_root(&[], 500, far_deadline(), &not_cancelled());
-        assert_eq!(result.status, InventoryStatus::Complete);
-        assert_eq!(result.rows.len(), 0);
-        assert_eq!(result.summary_estimated_bytes, 0);
-        assert!(!result.truncated);
+        assert_eq!((result.status, result.rows.len(), result.summary_estimated_bytes, result.truncated), (InventoryStatus::Complete, 0, 0, false));
     }
 
     #[test]
     fn p089_scan_multi_root_aggregates_rows_from_two_roots() {
         let _guard = shutdown_flag_lock();
-        let dir1 = temp_with_files(&[("a.txt", b"aaa")]);
-        let dir2 = temp_with_files(&[("b.txt", b"bbb")]);
-        let targets = [
-            make_target(dir1.path().to_path_buf()),
-            make_target(dir2.path().to_path_buf()),
-        ];
+        let (dir1, dir2) = (temp_with_files(&[("a.txt", b"aaa")]), temp_with_files(&[("b.txt", b"bbb")]));
+        let targets = [make_target(dir1.path().to_path_buf()), make_target(dir2.path().to_path_buf())];
         let result = scan_multi_root(&targets, 500, far_deadline(), &not_cancelled());
-        assert_eq!(result.status, InventoryStatus::Complete);
-        assert_eq!(result.rows.len(), 2);
+        assert_eq!((result.status, result.rows.len()), (InventoryStatus::Complete, 2));
         assert!(result.summary_estimated_bytes > 0);
     }
 
     #[test]
     fn p089_scan_multi_root_respects_limit_across_roots() {
-        let dir1 = TempDir::new().unwrap();
-        let dir2 = TempDir::new().unwrap();
+        let (dir1, dir2) = (TempDir::new().unwrap(), TempDir::new().unwrap());
         write_numbered_files(dir1.path(), "f", 5);
         write_numbered_files(dir2.path(), "g", 5);
         let targets = [make_target(dir1.path().to_path_buf()), make_target(dir2.path().to_path_buf())];
@@ -1685,25 +1541,16 @@ mod tests {
         let dir = temp_with_files(&[("good.txt", b"x")]);
         let targets = [
             make_target(dir.path().to_path_buf()),
-            ScanRootTarget {
-                path: PathBuf::from("/tmp/p089_multi_root_nonexistent_xyz"),
-                root_kind: RootKind::DiagnosticTestRoot,
-            },
+            ScanRootTarget { path: PathBuf::from("/tmp/p089_multi_root_nonexistent_xyz"), root_kind: RootKind::DiagnosticTestRoot },
         ];
         let result = scan_multi_root(&targets, 500, far_deadline(), &not_cancelled());
-        assert!(!result.errors.is_empty());
-        assert!(matches!(
-            result.status,
-            InventoryStatus::Partial | InventoryStatus::Error
-        ));
+        assert!(!result.errors.is_empty() && matches!(result.status, InventoryStatus::Partial | InventoryStatus::Error));
     }
 
     #[test]
     fn p089_context_semaphore_map_evicts_idle_entries() {
         let base_key = "p089-eviction-regression-";
-        for i in 0..10 {
-            drop(ScanPermitGuard::try_acquire(&format!("{base_key}{i}")).expect("acquire"));
-        }
+        for i in 0..10 { drop(ScanPermitGuard::try_acquire(&format!("{base_key}{i}")).expect("acquire")); }
         let _trigger_guard = ScanPermitGuard::try_acquire(&format!("{base_key}trigger"));
         let pool = CONTEXT_SEMAPHORES.get_or_init(|| Mutex::new(HashMap::new()));
         let map = pool.lock().unwrap_or_else(|e| e.into_inner());
@@ -1716,16 +1563,10 @@ mod tests {
         let _guard = shutdown_flag_lock();
         let _scan_guard = scan_execution_test_lock();
         GLOBAL_SHUTDOWN_REQUESTED.store(false, Ordering::SeqCst);
-
         let dir = TempDir::new().unwrap();
         write_numbered_files(dir.path(), "f", 20);
         GLOBAL_SHUTDOWN_REQUESTED.store(true, Ordering::SeqCst);
-        let result = scan_diagnostic_test_root_impl(
-            &make_target(dir.path().to_path_buf()),
-            500,
-            far_deadline(),
-            &not_cancelled(),
-        );
+        let result = scan_diagnostic_test_root_impl(&make_target(dir.path().to_path_buf()), 500, far_deadline(), &not_cancelled());
         GLOBAL_SHUTDOWN_REQUESTED.store(false, Ordering::SeqCst);
         assert_eq!(result.status, InventoryStatus::Cancelled);
     }
@@ -1742,16 +1583,12 @@ mod tests {
 
     #[test]
     fn p089_scan_root_symlink_swap_rejected() {
-        let real_dir = temp_with_files(&[("escaped.txt", b"escaped content")]);
-        let container = TempDir::new().unwrap();
+        let (real_dir, container) = (temp_with_files(&[("escaped.txt", b"escaped content")]), TempDir::new().unwrap());
         let scan_target = container.path().join("scan_target");
         std::fs::create_dir(&scan_target).unwrap();
         std::fs::write(scan_target.join("benign.txt"), b"ok").unwrap();
-
         let baseline = scan_dir(&scan_target, 500);
-        assert_eq!(baseline.status, InventoryStatus::Complete);
-        assert_eq!(baseline.rows.len(), 1);
-
+        assert_eq!((baseline.status, baseline.rows.len()), (InventoryStatus::Complete, 1));
         std::fs::remove_dir_all(&scan_target).unwrap();
         std::os::unix::fs::symlink(real_dir.path(), &scan_target).unwrap();
         assert_raw_root_error(scan_target, Some(InventoryErrorCode::InvalidRootOverride));
@@ -1759,30 +1596,17 @@ mod tests {
 
     #[test]
     fn p089_scan_nested_dir_symlink_swap_rejected() {
-        let real_dir = temp_with_files(&[("escaped.txt", b"escaped content")]);
-        let container = TempDir::new().unwrap();
+        let (real_dir, container) = (temp_with_files(&[("escaped.txt", b"escaped content")]), TempDir::new().unwrap());
         let subdir = container.path().join("subdir");
         std::fs::create_dir(&subdir).unwrap();
         std::fs::write(subdir.join("child.txt"), b"child").unwrap();
-
         let baseline = scan_dir(container.path(), 500);
         assert_eq!(baseline.status, InventoryStatus::Complete);
-        let row_bytes: u64 = baseline
-            .rows
-            .iter()
-            .map(|r| r.estimated_size_bytes.parse::<u64>().unwrap_or(0))
-            .sum();
-        assert!(row_bytes > 0);
-
+        assert!(baseline.rows.iter().map(|r| r.estimated_size_bytes.parse::<u64>().unwrap_or(0)).sum::<u64>() > 0);
         std::fs::remove_dir_all(&subdir).unwrap();
         std::os::unix::fs::symlink(real_dir.path(), &subdir).unwrap();
-
         let result = scan_dir(container.path(), 500);
-        assert!(!result.errors.is_empty());
-        assert!(result
-            .rows
-            .iter()
-            .all(|r| !r.path_display.contains("escaped")));
+        assert!(!result.errors.is_empty() && result.rows.iter().all(|r| !r.path_display.contains("escaped")));
     }
 
     #[test]
@@ -1794,23 +1618,16 @@ mod tests {
             std::fs::create_dir(&current).unwrap();
         }
         std::fs::write(current.join("leaf.txt"), b"leaf content").unwrap();
-
         let result = scan_dir(container.path(), 500);
-        assert!(result.error_count_observed > 0);
-        assert!(matches!(
-            result.status,
-            InventoryStatus::Complete | InventoryStatus::Partial
-        ));
+        assert!(result.error_count_observed > 0 && matches!(result.status, InventoryStatus::Complete | InventoryStatus::Partial));
     }
 
     #[test]
     fn p089_scan_root_intermediate_symlink_component_rejected() {
-        let outside = TempDir::new().unwrap();
+        let (outside, container) = (TempDir::new().unwrap(), TempDir::new().unwrap());
         let escaped_leaf = outside.path().join("leaf");
         std::fs::create_dir(&escaped_leaf).unwrap();
         std::fs::write(escaped_leaf.join("escaped.txt"), b"escaped").unwrap();
-
-        let container = TempDir::new().unwrap();
         let link = container.path().join("link_to_outside");
         std::os::unix::fs::symlink(outside.path(), &link).unwrap();
         assert_raw_root_error(link.join("leaf"), None);
@@ -1821,25 +1638,15 @@ mod tests {
         let container = TempDir::new().unwrap();
         make_fifo(&container.path().join("not_a_dir"));
         let parent_cstr = CString::new(container.path().as_os_str().as_bytes()).unwrap();
-        let parent_fd = unsafe {
-            libc::open(
-                parent_cstr.as_ptr(),
-                libc::O_RDONLY | libc::O_CLOEXEC | libc::O_DIRECTORY,
-            )
-        };
+        let parent_fd = unsafe { libc::open(parent_cstr.as_ptr(), libc::O_RDONLY | libc::O_CLOEXEC | libc::O_DIRECTORY) };
         assert!(parent_fd >= 0);
         let parent_owned = OwnedFd::new(parent_fd);
-        let err = open_child_dir_at(parent_owned.raw(), b"not_a_dir")
-            .err()
-            .expect("FIFO must be rejected");
+        let err = open_child_dir_at(parent_owned.raw(), b"not_a_dir").err().expect("FIFO must be rejected");
         let raw = err.raw_os_error().unwrap_or(0);
         assert!(
             raw == libc::ENOTDIR
                 || raw == libc::ENXIO
-                || matches!(
-                    err.kind(),
-                    io::ErrorKind::Other | io::ErrorKind::InvalidInput | io::ErrorKind::NotFound
-                )
+                || matches!(err.kind(), io::ErrorKind::Other | io::ErrorKind::InvalidInput | io::ErrorKind::NotFound)
         );
     }
 
@@ -1847,10 +1654,6 @@ mod tests {
     fn p089_scan_child_fifo_produces_bounded_error_not_hang() {
         let container = temp_with_files(&[("regular.txt", b"ok")]);
         make_fifo(&container.path().join("trap_fifo"));
-        let result = scan_dir(container.path(), 500);
-        assert!(matches!(
-            result.status,
-            InventoryStatus::Complete | InventoryStatus::Partial
-        ));
+        assert!(matches!(scan_dir(container.path(), 500).status, InventoryStatus::Complete | InventoryStatus::Partial));
     }
 }
