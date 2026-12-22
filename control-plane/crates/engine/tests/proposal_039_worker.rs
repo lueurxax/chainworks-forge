@@ -8,9 +8,9 @@ use async_trait::async_trait;
 use db::repos::run_continuations::{self as continuations, Continuation, Reservation};
 use domain::run_carry_forward::ContentDigest;
 use engine::run_carry_forward::{
-    MaterializationReceiptV1, PreparationContext, PreparationFinalizer, PreparationJob,
-    PreparationLane, PreparationObserver, PreparationTicket, PreparedManifest, PreviewOptions,
-    WorkspacePlanner, WorkspacePreview,
+    preview as preview_types, MaterializationReceiptV1, PreparationContext, PreparationFinalizer,
+    PreparationJob, PreparationLane, PreparationObserver, PreparationTicket, PreparedManifest,
+    PreviewOptions, WorkspacePlanner, WorkspacePreview,
 };
 use sqlx::PgPool;
 use std::{

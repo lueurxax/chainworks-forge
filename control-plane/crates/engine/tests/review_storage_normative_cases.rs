@@ -175,6 +175,7 @@ async fn revoke_source(pool: &PgPool, run: RunId, recipient: &Recipient, source:
         &[PolicyRule { recipient: recipient.clone(), source_name: source.into(), allowed: false }],
     )
     .await
+    .map(|_| ())
 }
 
 fn principal(run_id: RunId, id: &str) -> Recipient {
@@ -487,8 +488,10 @@ async fn case_same_destination_one_winner() -> Result<()> {
     let (pool, run, stage) = setup_owner().await?;
     let a = BTreeMap::from([("proposal_review_a".into(), "winner bytes".into())]);
     let b = BTreeMap::from([("proposal_review_a".into(), "loser bytes".into())]);
-    let pa = outputs::prepare(&pool, &commit_req(run, &stage, "cand-a", 0, &[], &a)).await?;
-    let pb = outputs::prepare(&pool, &commit_req(run, &stage, "cand-b", 0, &[], &b)).await?;
+    let req_a = commit_req(run, &stage, "cand-a", 0, &[], &a);
+    let pa = outputs::prepare(&pool, &req_a).await?;
+    let req_b = commit_req(run, &stage, "cand-b", 0, &[], &b);
+    let pb = outputs::prepare(&pool, &req_b).await?;
     assert_eq!(commit_prepared_with_tx(&pool, "cand-a", &pa, true).await?, 1);
     assert!(commit_prepared_with_tx(&pool, "cand-b", &pb, false).await.is_err());
     assert_eq!(outputs::current_generation(&pool, run).await?, 1);
@@ -741,7 +744,8 @@ async fn case_route_transfer_fences_old_candidate() -> Result<()> {
     commit_one(&pool, run, &stage, "g1", 0, &[], "proposal_review_a", "producing-g1").await?;
     commit_one(&pool, run, &stage, "g2", 1, &[], "proposal_review_b", "g2-body").await?;
     let stale_vals = BTreeMap::from([("proposal_review_c".into(), "stale".into())]);
-    let old_cand = outputs::prepare(&pool, &commit_req(run, &stage, "stale-cand", 2, &[], &stale_vals)).await?;
+    let old_req = commit_req(run, &stage, "stale-cand", 2, &[], &stale_vals);
+    let old_cand = outputs::prepare(&pool, &old_req).await?;
 
     crate::pg_fixture::reject_other_backend(&pool, run).await?;
     let transfer = crate::pg_fixture::interrupt_epoch(&pool, run).await?;
@@ -939,7 +943,8 @@ async fn case_expired_lease_and_binary_scope_cleanup() -> Result<()> {
     assert_eq!((bodies::read(&root, &ref_a).await?, bodies::read(&root, &ref_b).await?), (binary.to_vec(), binary.to_vec()));
 
     let vals = BTreeMap::from([("proposal_review_a".into(), "lease-body".into())]);
-    let cand = outputs::prepare(&pool, &commit_req(run, &stage, "lease-op", 0, &[], &vals)).await?;
+    let req = commit_req(run, &stage, "lease-op", 0, &[], &vals);
+    let cand = outputs::prepare(&pool, &req).await?;
     let cand_id: String = sqlx::query_scalar("SELECT candidate_id FROM review_storage_candidates WHERE run_id=$1 AND idempotency_key='lease-op'")
         .bind(run.to_string()).fetch_one(&pool).await?;
     sqlx::query("UPDATE review_storage_candidates SET lease_until_ms=0 WHERE candidate_id=$1").bind(&cand_id).execute(&pool).await?;
