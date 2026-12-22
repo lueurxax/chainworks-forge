@@ -439,12 +439,19 @@ mod tests {
             assert_eq!(as_str_fn(val), expected, "as_str mismatch for {val:?}");
             let json = serde_json::to_string(&val).expect("serialize");
             assert_eq!(json, format!("\"{expected}\""));
-            if check_roundtrip { assert_eq!(val, serde_json::from_str::<T>(&json).expect("deserialize")); }
+            if check_roundtrip {
+                assert_eq!(val, serde_json::from_str::<T>(&json).expect("deserialize"));
+            }
         }
     }
 
-    fn pair_strs<T>(pairs: &[(T, &'static str)]) -> Vec<&'static str> { pairs.iter().map(|(_, s)| *s).collect() }
-    fn reject_override(path: &str) { assert_eq!(validate_test_root_override(path), Err(InventoryErrorCode::InvalidRootOverride)); }
+    fn pair_strs<T>(pairs: &[(T, &'static str)]) -> Vec<&'static str> {
+        pairs.iter().map(|(_, s)| *s).collect()
+    }
+
+    fn reject_override(path: &str) {
+        assert_eq!(validate_test_root_override(path), Err(InventoryErrorCode::InvalidRootOverride));
+    }
 
     fn load_fixture() -> serde_json::Value {
         let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -461,38 +468,114 @@ mod tests {
             .collect()
     }
 
-    #[test] fn p089_temp_inventory_byte_count_string_accepts_zero() { assert_eq!(ByteCountString::new("0").expect("zero").as_str(), "0"); }
-    #[test] fn p089_temp_inventory_byte_count_string_accepts_positive() { assert_eq!(ByteCountString::new("12345").expect("positive").as_str(), "12345"); }
-    #[test] fn p089_temp_inventory_byte_count_string_accepts_over_2gb() { assert_eq!(ByteCountString::new("3000000000").expect(">2GB").as_str(), "3000000000"); }
-    #[test] fn p089_temp_inventory_byte_count_string_rejects_empty() { assert_eq!(ByteCountString::new(""), Err(ByteCountStringError::Empty)); }
-    #[test] fn p089_temp_inventory_byte_count_string_rejects_negative() { assert_eq!(ByteCountString::new("-1"), Err(ByteCountStringError::Negative)); }
-    #[test] fn p089_temp_inventory_byte_count_string_rejects_non_decimal() {
-        for bad in ["1.5", "1e9", "abc"] { assert_eq!(ByteCountString::new(bad), Err(ByteCountStringError::NonDecimal)); }
+    #[test]
+    fn p089_temp_inventory_byte_count_string_accepts_zero() {
+        assert_eq!(ByteCountString::new("0").expect("zero").as_str(), "0");
     }
-    #[test] fn p089_temp_inventory_byte_count_string_rejects_leading_zero() {
-        for bad in ["01", "007"] { assert_eq!(ByteCountString::new(bad), Err(ByteCountStringError::LeadingZero)); }
+
+    #[test]
+    fn p089_temp_inventory_byte_count_string_accepts_positive() {
+        assert_eq!(ByteCountString::new("12345").expect("positive").as_str(), "12345");
     }
-    #[test] fn p089_temp_inventory_byte_count_string_roundtrip_serde() {
+
+    #[test]
+    fn p089_temp_inventory_byte_count_string_accepts_over_2gb() {
+        assert_eq!(ByteCountString::new("3000000000").expect(">2GB").as_str(), "3000000000");
+    }
+
+    #[test]
+    fn p089_temp_inventory_byte_count_string_rejects_empty() {
+        assert_eq!(ByteCountString::new(""), Err(ByteCountStringError::Empty));
+    }
+
+    #[test]
+    fn p089_temp_inventory_byte_count_string_rejects_negative() {
+        assert_eq!(ByteCountString::new("-1"), Err(ByteCountStringError::Negative));
+    }
+
+    #[test]
+    fn p089_temp_inventory_byte_count_string_rejects_non_decimal() {
+        for bad in ["1.5", "1e9", "abc"] {
+            assert_eq!(ByteCountString::new(bad), Err(ByteCountStringError::NonDecimal));
+        }
+    }
+
+    #[test]
+    fn p089_temp_inventory_byte_count_string_rejects_leading_zero() {
+        for bad in ["01", "007"] {
+            assert_eq!(ByteCountString::new(bad), Err(ByteCountStringError::LeadingZero));
+        }
+    }
+
+    #[test]
+    fn p089_temp_inventory_byte_count_string_roundtrip_serde() {
         let s = ByteCountString::new("1099511627776").expect("valid");
         let json = serde_json::to_string(&s).expect("serialize");
         assert_eq!(json, "\"1099511627776\"");
         assert_eq!(serde_json::from_str::<ByteCountString>(&json).unwrap(), s);
     }
-    #[test] fn p089_temp_inventory_byte_count_string_serde_rejects_empty() { assert!(serde_json::from_str::<ByteCountString>("\"\"").is_err()); }
-    #[test] fn p089_temp_inventory_byte_count_string_serde_rejects_negative() { assert!(serde_json::from_str::<ByteCountString>("\"-1\"").is_err()); }
-    #[test] fn p089_temp_inventory_byte_count_string_serde_rejects_leading_zero() { assert!(serde_json::from_str::<ByteCountString>("\"07\"").is_err()); }
-    #[test] fn p089_temp_inventory_byte_count_string_serde_rejects_non_decimal() {
-        for s in ["\"1e9\"", "\"1.5\"", "\"0x1\"", "\"abc\""] { assert!(serde_json::from_str::<ByteCountString>(s).is_err(), "must reject {s}"); }
-    }
-    #[test] fn p089_temp_inventory_byte_count_string_serde_rejects_numeric_value() { assert!(serde_json::from_str::<ByteCountString>("42").is_err()); }
 
-    #[test] fn p089_temp_inventory_inventory_status_serde_roundtrip() { assert_enum_wire(InventoryStatus::ALL, InventoryStatus::as_str, true); }
-    #[test] fn p089_temp_inventory_enabled_state_serde_roundtrip() { assert_enum_wire(EnabledState::ALL, EnabledState::as_str, false); }
-    #[test] fn p089_temp_inventory_lifecycle_classification_serde_roundtrip() { assert_enum_wire(LifecycleClassification::ALL, LifecycleClassification::as_str, true); }
-    #[test] fn p089_temp_inventory_dry_run_recommendation_serde_roundtrip() { assert_enum_wire(DryRunRecommendation::ALL, DryRunRecommendation::as_str, true); }
-    #[test] fn p089_temp_inventory_mutation_guard_status_serde_roundtrip() { assert_enum_wire(MutationGuardStatus::ALL, MutationGuardStatus::as_str, false); }
-    #[test] fn p089_temp_inventory_root_kind_serde_roundtrip() { assert_enum_wire(RootKind::ALL, RootKind::as_str, true); }
-    #[test] fn p089_temp_inventory_error_code_serde_roundtrip() { assert_enum_wire(InventoryErrorCode::ALL, InventoryErrorCode::as_str, false); }
+    #[test]
+    fn p089_temp_inventory_byte_count_string_serde_rejects_empty() {
+        assert!(serde_json::from_str::<ByteCountString>("\"\"").is_err());
+    }
+
+    #[test]
+    fn p089_temp_inventory_byte_count_string_serde_rejects_negative() {
+        assert!(serde_json::from_str::<ByteCountString>("\"-1\"").is_err());
+    }
+
+    #[test]
+    fn p089_temp_inventory_byte_count_string_serde_rejects_leading_zero() {
+        assert!(serde_json::from_str::<ByteCountString>("\"07\"").is_err());
+    }
+
+    #[test]
+    fn p089_temp_inventory_byte_count_string_serde_rejects_non_decimal() {
+        for s in ["\"1e9\"", "\"1.5\"", "\"0x1\"", "\"abc\""] {
+            assert!(serde_json::from_str::<ByteCountString>(s).is_err(), "must reject {s}");
+        }
+    }
+
+    #[test]
+    fn p089_temp_inventory_byte_count_string_serde_rejects_numeric_value() {
+        assert!(serde_json::from_str::<ByteCountString>("42").is_err());
+    }
+
+    #[test]
+    fn p089_temp_inventory_inventory_status_serde_roundtrip() {
+        assert_enum_wire(InventoryStatus::ALL, InventoryStatus::as_str, true);
+    }
+
+    #[test]
+    fn p089_temp_inventory_enabled_state_serde_roundtrip() {
+        assert_enum_wire(EnabledState::ALL, EnabledState::as_str, false);
+    }
+
+    #[test]
+    fn p089_temp_inventory_lifecycle_classification_serde_roundtrip() {
+        assert_enum_wire(LifecycleClassification::ALL, LifecycleClassification::as_str, true);
+    }
+
+    #[test]
+    fn p089_temp_inventory_dry_run_recommendation_serde_roundtrip() {
+        assert_enum_wire(DryRunRecommendation::ALL, DryRunRecommendation::as_str, true);
+    }
+
+    #[test]
+    fn p089_temp_inventory_mutation_guard_status_serde_roundtrip() {
+        assert_enum_wire(MutationGuardStatus::ALL, MutationGuardStatus::as_str, false);
+    }
+
+    #[test]
+    fn p089_temp_inventory_root_kind_serde_roundtrip() {
+        assert_enum_wire(RootKind::ALL, RootKind::as_str, true);
+    }
+
+    #[test]
+    fn p089_temp_inventory_error_code_serde_roundtrip() {
+        assert_enum_wire(InventoryErrorCode::ALL, InventoryErrorCode::as_str, false);
+    }
 
     #[test]
     fn p089_temp_inventory_mode_from_env_str() {
@@ -507,7 +590,10 @@ mod tests {
         }
     }
 
-    #[test] fn p089_temp_inventory_mode_default_is_disabled() { assert_eq!(InventoryMode::default(), InventoryMode::Disabled); }
+    #[test]
+    fn p089_temp_inventory_mode_default_is_disabled() {
+        assert_eq!(InventoryMode::default(), InventoryMode::Disabled);
+    }
 
     #[test]
     fn p089_temp_inventory_request_bounds_are_consistent() {
@@ -528,7 +614,10 @@ mod tests {
         assert_eq!((PATH_HASH_HEX_LEN, PATH_HASH_SHORT_MIN_LEN, PATH_HASH_SHORT_MAX_LEN), (64, 12, 20));
     }
 
-    #[test] fn p089_temp_inventory_schema_version_constant() { assert_eq!(TEMP_ARTIFACT_INVENTORY_SCHEMA_VERSION, "temp_artifact_inventory_v1"); }
+    #[test]
+    fn p089_temp_inventory_schema_version_constant() {
+        assert_eq!(TEMP_ARTIFACT_INVENTORY_SCHEMA_VERSION, "temp_artifact_inventory_v1");
+    }
 
     #[test]
     fn p089_temp_inventory_disabled_mode_no_scan_contract() {
@@ -544,12 +633,16 @@ mod tests {
         assert!(hash.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
     }
 
-    #[test] fn p089_temp_inventory_path_hash_deterministic_within_process() {
+    #[test]
+    fn p089_temp_inventory_path_hash_deterministic_within_process() {
         assert_eq!(compute_path_hash(b"/tmp/test", RootKind::RunMetaRoot), compute_path_hash(b"/tmp/test", RootKind::RunMetaRoot));
     }
-    #[test] fn p089_temp_inventory_path_hash_different_paths_differ() {
+
+    #[test]
+    fn p089_temp_inventory_path_hash_different_paths_differ() {
         assert_ne!(compute_path_hash(b"/tmp/a", RootKind::RunMetaRoot), compute_path_hash(b"/tmp/b", RootKind::RunMetaRoot));
     }
+
     #[test]
     fn p089_temp_inventory_redaction_key_initialized_eagerly_and_stable() {
         init_process_path_hash_key();
@@ -558,46 +651,89 @@ mod tests {
         init_process_path_hash_key();
         assert_eq!(first, compute_path_hash(b"/tmp/startup-order-check", RootKind::Unknown));
     }
-    #[test] fn p089_temp_inventory_path_hash_different_root_kinds_differ() {
+
+    #[test]
+    fn p089_temp_inventory_path_hash_different_root_kinds_differ() {
         assert_ne!(compute_path_hash(b"/tmp/test", RootKind::RunMetaRoot), compute_path_hash(b"/tmp/test", RootKind::ControlPlaneCache));
     }
-    #[test] fn p089_temp_inventory_path_hash_nul_separator_prevents_collision() {
+
+    #[test]
+    fn p089_temp_inventory_path_hash_nul_separator_prevents_collision() {
         assert_ne!(compute_path_hash(b"/tmp/ab", RootKind::Unknown), compute_path_hash(b"/tmp/a", RootKind::Unknown));
     }
+
     #[test]
     fn p089_temp_inventory_path_hash_distinct_non_utf8_paths_differ() {
         let (a, b): (&[u8], &[u8]) = (b"/tmp/\xff", b"/tmp/\xfe");
         assert_eq!(String::from_utf8_lossy(a), String::from_utf8_lossy(b));
         assert_ne!(compute_path_hash(a, RootKind::Unknown), compute_path_hash(b, RootKind::Unknown));
     }
+
     #[test]
     fn p089_temp_inventory_path_hash_short_starts_at_12() {
         let hash = compute_path_hash(b"/tmp/test", RootKind::DiagnosticTestRoot);
         let short = compute_path_hash_short(&hash, &[]);
         assert_eq!((short.len(), short.as_str()), (PATH_HASH_SHORT_MIN_LEN, &hash[..PATH_HASH_SHORT_MIN_LEN]));
     }
+
     #[test]
     fn p089_temp_inventory_path_hash_short_extends_on_collision() {
         let hash = compute_path_hash(b"/tmp/collision", RootKind::DiagnosticTestRoot);
         let short = compute_path_hash_short(&hash, &[&hash[..PATH_HASH_SHORT_MIN_LEN]]);
         assert!(short.len() > PATH_HASH_SHORT_MIN_LEN && short.len() <= PATH_HASH_SHORT_MAX_LEN);
     }
+
     #[test]
     fn p089_temp_inventory_path_hash_short_caps_at_20_on_all_collisions() {
         let hash = compute_path_hash(b"/tmp/cap", RootKind::DiagnosticTestRoot);
-        let collisions: Vec<&str> = (PATH_HASH_SHORT_MIN_LEN..PATH_HASH_SHORT_MAX_LEN).step_by(2).map(|l| &hash[..l]).collect();
+        let collisions: Vec<&str> = (PATH_HASH_SHORT_MIN_LEN..PATH_HASH_SHORT_MAX_LEN)
+            .step_by(2)
+            .map(|l| &hash[..l])
+            .collect();
         assert_eq!(compute_path_hash_short(&hash, &collisions).len(), PATH_HASH_SHORT_MAX_LEN);
     }
 
-    #[test] fn p089_temp_inventory_test_root_override_accepts_absolute_path() {
-        for p in ["/tmp/chainworks-test", "/var/folders/test"] { assert!(validate_test_root_override(p).is_ok()); }
+    #[test]
+    fn p089_temp_inventory_test_root_override_accepts_absolute_path() {
+        for p in ["/tmp/chainworks-test", "/var/folders/test"] {
+            assert!(validate_test_root_override(p).is_ok());
+        }
     }
-    #[test] fn p089_temp_inventory_test_root_override_rejects_empty() { reject_override(""); }
-    #[test] fn p089_temp_inventory_test_root_override_rejects_relative_path() { for bad in ["relative/path", "./current"] { reject_override(bad); } }
-    #[test] fn p089_temp_inventory_test_root_override_rejects_tilde() { reject_override("~/Desktop"); }
-    #[test] fn p089_temp_inventory_test_root_override_rejects_traversal() { for bad in ["/tmp/foo/../bar", "/tmp/../etc"] { reject_override(bad); } }
-    #[test] fn p089_temp_inventory_test_root_override_rejects_nul_byte() { reject_override("/tmp/test\x00/injected"); }
-    #[test] fn p089_temp_inventory_test_root_override_rejects_over_4096_bytes() { reject_override(&format!("/{}", "a".repeat(INVENTORY_TEST_ROOT_MAX_UTF8_BYTES))); }
+
+    #[test]
+    fn p089_temp_inventory_test_root_override_rejects_empty() {
+        reject_override("");
+    }
+
+    #[test]
+    fn p089_temp_inventory_test_root_override_rejects_relative_path() {
+        for bad in ["relative/path", "./current"] {
+            reject_override(bad);
+        }
+    }
+
+    #[test]
+    fn p089_temp_inventory_test_root_override_rejects_tilde() {
+        reject_override("~/Desktop");
+    }
+
+    #[test]
+    fn p089_temp_inventory_test_root_override_rejects_traversal() {
+        for bad in ["/tmp/foo/../bar", "/tmp/../etc"] {
+            reject_override(bad);
+        }
+    }
+
+    #[test]
+    fn p089_temp_inventory_test_root_override_rejects_nul_byte() {
+        reject_override("/tmp/test\x00/injected");
+    }
+
+    #[test]
+    fn p089_temp_inventory_test_root_override_rejects_over_4096_bytes() {
+        reject_override(&format!("/{}", "a".repeat(INVENTORY_TEST_ROOT_MAX_UTF8_BYTES)));
+    }
+
     #[test]
     fn p089_temp_inventory_test_root_override_accepts_exactly_4096_bytes() {
         let path = format!("/{}", "a".repeat(INVENTORY_TEST_ROOT_MAX_UTF8_BYTES - 1));
@@ -605,25 +741,75 @@ mod tests {
         assert!(validate_test_root_override(&path).is_ok());
     }
 
-    #[test] fn p089_temp_inventory_validate_limit_accepts_bounds() { assert!([0, 250, 500].into_iter().all(|v| validate_inventory_limit(v).is_ok())); }
-    #[test] fn p089_temp_inventory_validate_limit_rejects_out_of_range() { assert!([-1, 501].into_iter().all(|v| validate_inventory_limit(v).is_err())); }
-    #[test] fn p089_temp_inventory_validate_timeout_ms_accepts_bounds() { assert!([1, 2500, 5000].into_iter().all(|v| validate_inventory_timeout_ms(v).is_ok())); }
-    #[test] fn p089_temp_inventory_validate_timeout_ms_rejects_out_of_range() { assert!([0, 5001, -1].into_iter().all(|v| validate_inventory_timeout_ms(v).is_err())); }
+    #[test]
+    fn p089_temp_inventory_validate_limit_accepts_bounds() {
+        assert!([0, 250, 500].into_iter().all(|v| validate_inventory_limit(v).is_ok()));
+    }
+
+    #[test]
+    fn p089_temp_inventory_validate_limit_rejects_out_of_range() {
+        assert!([-1, 501].into_iter().all(|v| validate_inventory_limit(v).is_err()));
+    }
+
+    #[test]
+    fn p089_temp_inventory_validate_timeout_ms_accepts_bounds() {
+        assert!([1, 2500, 5000].into_iter().all(|v| validate_inventory_timeout_ms(v).is_ok()));
+    }
+
+    #[test]
+    fn p089_temp_inventory_validate_timeout_ms_rejects_out_of_range() {
+        assert!([0, 5001, -1].into_iter().all(|v| validate_inventory_timeout_ms(v).is_err()));
+    }
 
     #[test]
     fn p089_temp_inventory_validate_run_id_accepts_canonical_uuid_ids() {
-        for id in ["2c74aef7-739c-4ac6-baa0-f67ca36cc7ef", "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"] { assert!(validate_run_id(id).is_ok()); }
+        for id in ["2c74aef7-739c-4ac6-baa0-f67ca36cc7ef", "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"] {
+            assert!(validate_run_id(id).is_ok());
+        }
     }
-    #[test] fn p089_temp_inventory_validate_run_id_rejects_empty() { assert!(validate_run_id("").is_err()); }
-    #[test] fn p089_temp_inventory_validate_run_id_rejects_absolute_path() { assert!(["/etc", "/tmp/evil"].into_iter().all(|s| validate_run_id(s).is_err())); }
-    #[test] fn p089_temp_inventory_validate_run_id_rejects_traversal() { assert!(["../../../etc", "foo/../bar"].into_iter().all(|s| validate_run_id(s).is_err())); }
-    #[test] fn p089_temp_inventory_validate_run_id_rejects_path_separator() { assert!(validate_run_id("foo/bar").is_err()); }
-    #[test] fn p089_temp_inventory_validate_run_id_rejects_nul_byte() { assert!(validate_run_id("foo\x00bar").is_err()); }
-    #[test] fn p089_temp_inventory_validate_run_id_rejects_dot_components() { assert!([".", ".."].into_iter().all(|s| validate_run_id(s).is_err())); }
-    #[test] fn p089_temp_inventory_validate_run_id_rejects_non_uuid_path_components() {
-        for bad in ["test-run-scoped-12345", "nonexistent-run-xyz", "abc123"] { assert!(validate_run_id(bad).is_err()); }
+
+    #[test]
+    fn p089_temp_inventory_validate_run_id_rejects_empty() {
+        assert!(validate_run_id("").is_err());
     }
-    #[test] fn p089_temp_inventory_validate_run_id_rejects_overlong() { assert!(validate_run_id(&"a".repeat(RUN_ID_MAX_BYTES + 1)).is_err()); }
+
+    #[test]
+    fn p089_temp_inventory_validate_run_id_rejects_absolute_path() {
+        assert!(["/etc", "/tmp/evil"].into_iter().all(|s| validate_run_id(s).is_err()));
+    }
+
+    #[test]
+    fn p089_temp_inventory_validate_run_id_rejects_traversal() {
+        assert!(["../../../etc", "foo/../bar"].into_iter().all(|s| validate_run_id(s).is_err()));
+    }
+
+    #[test]
+    fn p089_temp_inventory_validate_run_id_rejects_path_separator() {
+        assert!(validate_run_id("foo/bar").is_err());
+    }
+
+    #[test]
+    fn p089_temp_inventory_validate_run_id_rejects_nul_byte() {
+        assert!(validate_run_id("foo\x00bar").is_err());
+    }
+
+    #[test]
+    fn p089_temp_inventory_validate_run_id_rejects_dot_components() {
+        assert!([".", ".."].into_iter().all(|s| validate_run_id(s).is_err()));
+    }
+
+    #[test]
+    fn p089_temp_inventory_validate_run_id_rejects_non_uuid_path_components() {
+        for bad in ["test-run-scoped-12345", "nonexistent-run-xyz", "abc123"] {
+            assert!(validate_run_id(bad).is_err());
+        }
+    }
+
+    #[test]
+    fn p089_temp_inventory_validate_run_id_rejects_overlong() {
+        assert!(validate_run_id(&"a".repeat(RUN_ID_MAX_BYTES + 1)).is_err());
+    }
+
     #[test]
     fn p089_temp_inventory_validate_run_id_accepts_max_length() {
         let ok_id = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";

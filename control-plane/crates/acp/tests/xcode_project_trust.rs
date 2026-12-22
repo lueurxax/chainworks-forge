@@ -570,10 +570,10 @@ async fn legacy_repository_slots_never_authorize_and_old_device_slots_are_not_sc
         let before = f.snapshot();
         let legacy_bytes = fs::read(&path).unwrap();
         f.assert_err(&f.project, "project_trust_required").await;
-        assert_eq!(f.snapshot(), before);
         if old_device {
             assert_eq!(f.store().revoke(&f.project, "operator").unwrap_err().to_string(), "project_trust_required");
         }
+        assert_eq!(f.snapshot(), before);
         f.grant(&f.project);
         assert_eq!(fs::read(&path).unwrap(), legacy_bytes);
         assert!(f.store().check(&f.project).await.is_ok());

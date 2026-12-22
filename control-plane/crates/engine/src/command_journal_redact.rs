@@ -219,7 +219,8 @@ mod tests {
     fn test_redact_start_run_preserves_ids_and_paths() {
         let cmd = sample_start_run(true);
         let original: Value = serde_json::from_str(&serde_json::to_string(&cmd).unwrap()).unwrap();
-        let (o, r) = (inner(&original), inner(&round_trip(&cmd)));
+        let redacted = round_trip(&cmd);
+        let (o, r) = (inner(&original), inner(&redacted));
         for field in ["idea_id", "workflow_id", "workflow_title", "workspace_root", "artifact_root", "workflow_yaml_path", "agent_catalog_yaml_path"] {
             assert_eq!(o[field], r[field]);
         }
