@@ -149,19 +149,57 @@ impl Fixture {
 
     async fn close(self) -> Result<()> {
         shutdown(&self.db).await;
-        sqlx::query("DELETE FROM public.work_item_completions WHERE store_id=$1")
-            .bind(&self.id)
-            .execute(&self.pg)
-            .await?;
-        sqlx::query("DELETE FROM public.run_progress WHERE store_id=$1")
-            .bind(&self.id)
-            .execute(&self.pg)
-            .await?;
-        sqlx::query("DELETE FROM public.session_stores WHERE store_id=$1")
-            .bind(&self.id)
-            .execute(&self.pg)
-            .await?;
+        for sql in [
+            "DELETE FROM public.work_item_completions WHERE store_id=$1",
+            "DELETE FROM public.run_progress WHERE store_id=$1",
+            "DELETE FROM public.session_stores WHERE store_id=$1",
+        ] {
+            sqlx::query(sql).bind(&self.id).execute(&self.pg).await?;
+        }
         Ok(())
+    }
+
+    async fn reopen_and_flush(&mut self) -> Result<()> {
+        self.reopen().await?;
+        session_store::flush_execution(&self.db).await
+    }
+
+    async fn finish_advance(
+        &self,
+        claim: &writer::owner::AdvanceClaim,
+        item: &WorkItem,
+        finish: work_items::AdvanceAttemptFinish,
+    ) -> Result<()> {
+        let fut = work_items::finish_advance_attempt(&self.db, &item.id, item.attempt_count, finish);
+        assert!(claim.owner.scope(fut).await?);
+        Ok(())
+    }
+
+    async fn set_scheduled(&self, id: &str, expr: &'static str) -> Result<()> {
+        let sql = match expr {
+            "created_at" => "UPDATE public.work_items SET scheduled_at=created_at WHERE store_id=$1 AND id=$2",
+            "future" => "UPDATE public.work_items SET scheduled_at='2099-01-01T00:00:00Z' WHERE store_id=$1 AND id=$2",
+            _ => anyhow::bail!("unexpected schedule expr: {expr}"),
+        };
+        sqlx::query(sql).bind(&self.id).bind(id).execute(&self.pg).await?;
+        Ok(())
+    }
+
+    async fn new_manual_gate(&self) -> Result<(domain::stage::StageExecution, domain::approval::Approval)> {
+        use domain::approval::{Approval, ApprovalDecision};
+        let mut stage = next_attempt(self).await?;
+        stage.stage_type = Some("manual_gate".into());
+        let approval = Approval {
+            id: domain::ids::ApprovalId::new(),
+            run_id: self.run.id,
+            stage_id: stage.stage_id.clone(),
+            decision: ApprovalDecision::Requested,
+            requested_at: Utc::now(),
+            decided_at: None,
+            expires_at: None,
+            comment: None,
+        };
+        Ok((stage, approval))
     }
 
     async fn reopen(&mut self) -> Result<()> {
@@ -411,17 +449,7 @@ async fn pending_export() -> Result<(Fixture, WorkItem, WorkItem)> {
         }))
         .await?;
     drop(permit);
-    assert!(
-        claim
-            .owner
-            .scope(work_items::finish_advance_attempt(
-                &f.db,
-                &parent.id,
-                1,
-                work_items::AdvanceAttemptFinish::Completed
-            ))
-            .await?
-    );
+    f.finish_advance(&claim, &parent, work_items::AdvanceAttemptFinish::Completed).await?;
     f.reopen().await?;
     let child = work_items::find_by_id(&f.db, &commit.id).await?.unwrap();
     Ok((f, child, sibling))
@@ -437,11 +465,7 @@ async fn export_does_not_retry_a_superseded_cursor_or_damaged_content() -> Resul
     body["cursor_sha256"] = json!(sha256_hex(b"superseded"));
     body["seal"] = json!(seal(&get(&f.db).unwrap(), &body)?);
     item.payload_json = serde_json::to_string(&body)?;
-    let error = claim
-        .owner
-        .scope(before_advance(&f.db, &item, f.run.id))
-        .await
-        .unwrap_err();
+    let error = claim.owner.scope(before_advance(&f.db, &item, f.run.id)).await.unwrap_err();
     assert_eq!(error.to_string(), "transition_effects_superseded");
     assert!(!error.is::<PublicationPending>());
     assert!(!f._root.path().join("artifacts/active-index.json").exists());
@@ -449,8 +473,7 @@ async fn export_does_not_retry_a_superseded_cursor_or_damaged_content() -> Resul
     for rejected in [StorageError::Missing, StorageError::Integrity] {
         assert!(!export_failure(rejected.into()).is::<PublicationPending>());
     }
-    let outage =
-        anyhow::Error::new(StorageError::Unavailable).context("read_postgresql_transition");
+    let outage = anyhow::Error::new(StorageError::Unavailable).context("read_postgresql_transition");
     assert!(export_failure(outage).is::<PublicationPending>());
     f.close().await
 }
@@ -464,68 +487,30 @@ async fn export_io_failure_keeps_original_barrier_and_retries_after_restart() ->
     std::fs::create_dir_all(&state)?;
     let (item, claim, permit) = f.claim().await?.into_parts();
     assert_eq!(item.id, child.id);
-    let error = claim
-        .owner
-        .scope(before_advance(&f.db, &item, f.run.id))
-        .await
-        .unwrap_err();
+    let error = claim.owner.scope(before_advance(&f.db, &item, f.run.id)).await.unwrap_err();
     assert!(index.is_file(), "the first file must have been published");
     assert!(error.is::<PublicationPending>(), "{error:#}");
     assert!(error.chain().any(|e| e.is::<std::io::Error>()));
     drop(permit);
-    assert!(
-        claim
-            .owner
-            .scope(work_items::finish_advance_attempt(
-                &f.db,
-                &item.id,
-                item.attempt_count,
-                work_items::AdvanceAttemptFinish::Retry(error.to_string())
-            ))
-            .await?
-    );
+    f.finish_advance(&claim, &item, work_items::AdvanceAttemptFinish::Retry(error.to_string())).await?;
     drop(claim);
     std::fs::remove_dir(&state)?;
     f.reopen().await?;
-    let revision = f.progress_json().await?;
-    assert_eq!(revision, f.initial_progress, "progress bypassed export");
-    sqlx::query("UPDATE public.work_items SET scheduled_at=created_at WHERE store_id=$1 AND id=$2")
-        .bind(&f.id)
-        .bind(&item.id)
-        .execute(&f.pg)
-        .await?;
+    assert_eq!(f.progress_json().await?, f.initial_progress, "progress bypassed export");
+    f.set_scheduled(&item.id, "created_at").await?;
     let (retry, owner, permit) = f.claim().await?.into_parts();
     assert_eq!(retry.id, item.id);
     assert_eq!(retry.payload_json, item.payload_json);
     assert_eq!(retry.attempt_count, item.attempt_count + 1);
-    owner
-        .owner
-        .scope(before_advance(&f.db, &retry, f.run.id))
-        .await?;
+    owner.owner.scope(before_advance(&f.db, &retry, f.run.id)).await?;
     let projection = crate::repos::artifact_contracts::find_run_state_projection(&f.db, f.run.id)
         .await?
         .unwrap();
-    for (path, expected) in [
-        (index, projection.active_index_json),
-        (state, projection.run_state_json),
-    ] {
-        assert_eq!(
-            serde_json::from_slice::<Value>(&std::fs::read(path)?)?,
-            expected
-        );
+    for (path, expected) in [(index, projection.active_index_json), (state, projection.run_state_json)] {
+        assert_eq!(serde_json::from_slice::<Value>(&std::fs::read(path)?)?, expected);
     }
     drop(permit);
-    assert!(
-        owner
-            .owner
-            .scope(work_items::finish_advance_attempt(
-                &f.db,
-                &retry.id,
-                retry.attempt_count,
-                work_items::AdvanceAttemptFinish::Completed
-            ))
-            .await?
-    );
+    f.finish_advance(&owner, &retry, work_items::AdvanceAttemptFinish::Completed).await?;
     let (next, _claim, _permit) = f.claim().await?.into_parts();
     assert_eq!(next.id, sibling.id);
     f.close().await
@@ -542,10 +527,7 @@ async fn export_obligation_survives_restart_before_processing_the_child() -> Res
     let (selected, claim, permit) = f.claim().await?.into_parts();
     assert_eq!(selected.id, child.id, "sibling bypassed export");
     assert_eq!(initial, f.initial_progress);
-    claim
-        .owner
-        .scope(before_advance(&f.db, &selected, f.run.id))
-        .await?;
+    claim.owner.scope(before_advance(&f.db, &selected, f.run.id)).await?;
     // This export worker selects another export. Lose the reply after the
     // second COMMIT. Only the original attempt can reconcile its child.
     let updated = runs::find_by_id(&f.db, f.run.id).await?.unwrap();
@@ -556,101 +538,58 @@ async fn export_obligation_survives_restart_before_processing_the_child() -> Res
     let grandchild = claim
         .owner
         .scope(with_parent(&selected, async {
-            prepare(&f.db, &updated, "next", Some(0))
-                .await?
-                .unwrap()
-                .commit(&f.db, &updated, &next_cursor)
-                .await
+            prepare(&f.db, &updated, "next", Some(0)).await?.unwrap().commit(&f.db, &updated, &next_cursor).await
         }))
         .await?;
     drop(permit);
-    assert!(
-        claim
-            .owner
-            .scope(work_items::finish_advance_attempt(
-                &f.db,
-                &selected.id,
-                selected.attempt_count,
-                work_items::AdvanceAttemptFinish::Retry("transition_publication_pending".into())
-            ))
-            .await?
-    );
+    f.finish_advance(
+        &claim,
+        &selected,
+        work_items::AdvanceAttemptFinish::Retry("transition_publication_pending".into()),
+    )
+    .await?;
     drop(claim);
     let guards: Vec<Value> = sqlx::query_scalar(
         "SELECT to_jsonb(g) FROM public.publication_guards g WHERE store_id=$1
-            AND relation='control_workflow_transition_cursors'")
-        .bind(&f.id).fetch_all(&f.pg).await?;
-    let queue: Vec<Value> = sqlx::query_scalar(
-        "SELECT to_jsonb(w) FROM public.work_items w WHERE store_id=$1")
-        .bind(&f.id).fetch_all(&f.pg).await?;
-    continuation::verify_cursors(&f.id,&guards,&queue)?;
+            AND relation='control_workflow_transition_cursors'",
+    )
+    .bind(&f.id)
+    .fetch_all(&f.pg)
+    .await?;
+    let queue: Vec<Value> = sqlx::query_scalar("SELECT to_jsonb(w) FROM public.work_items w WHERE store_id=$1")
+        .bind(&f.id)
+        .fetch_all(&f.pg)
+        .await?;
+    continuation::verify_cursors(&f.id, &guards, &queue)?;
     let mut missing = queue.clone();
     missing.retain(|row| row["id"] != grandchild.id);
-    assert!(continuation::verify_cursors(&f.id,&guards,&missing).is_err());
+    assert!(continuation::verify_cursors(&f.id, &guards, &missing).is_err());
     let mut stale = queue.clone();
     stale.iter_mut().find(|row| row["id"] == selected.id).unwrap()["attempt_count"] = json!(2);
-    assert!(continuation::verify_cursors(&f.id,&guards,&stale).is_err());
+    assert!(continuation::verify_cursors(&f.id, &guards, &stale).is_err());
     let mut changed = queue;
     let original = changed.iter_mut().find(|row| row["id"] == selected.id).unwrap();
     let mut payload: Value = serde_json::from_str(original["payload_json"].as_str().unwrap())?;
     payload["export_cursor"]["current_state_id"] = json!("foreign");
     payload["seal"] = seal(&get(&f.db).unwrap(), &payload)?.into();
     original["payload_json"] = json!(payload.to_string());
-    assert!(continuation::verify_cursors(&f.id,&guards,&changed).is_err());
+    assert!(continuation::verify_cursors(&f.id, &guards, &changed).is_err());
     f.reopen().await?;
-    sqlx::query("UPDATE public.work_items SET scheduled_at='2099-01-01T00:00:00Z' WHERE store_id=$1 AND id=$2")
-        .bind(&f.id).bind(&selected.id).execute(&f.pg).await?;
-    let blocked =
-        work_items::claim_noninvoke_prefix(&f.db, &AdvanceClaims::default(), || false).await?;
+    f.set_scheduled(&selected.id, "future").await?;
+    let blocked = work_items::claim_noninvoke_prefix(&f.db, &AdvanceClaims::default(), || false).await?;
     assert!(matches!(blocked, NoninvokeClaimPrefix::Empty));
-    sqlx::query("UPDATE public.work_items SET scheduled_at=created_at WHERE store_id=$1 AND id=$2")
-        .bind(&f.id)
-        .bind(&selected.id)
-        .execute(&f.pg)
-        .await?;
-    let (retry, owner, permit) = f
-        .claim()
-        .await
-        .context("two exports blocked each other")?
-        .into_parts();
+    f.set_scheduled(&selected.id, "created_at").await?;
+    let (retry, owner, permit) = f.claim().await.context("two exports blocked each other")?.into_parts();
     assert_eq!(retry.id, selected.id);
     assert_eq!(retry.attempt_count, 2);
-    assert!(
-        owner
-            .owner
-            .scope(already_committed(&f.db, &retry, f.run.id))
-            .await?
-    );
+    assert!(owner.owner.scope(already_committed(&f.db, &retry, f.run.id)).await?);
     drop(permit);
-    assert!(
-        owner
-            .owner
-            .scope(work_items::finish_advance_attempt(
-                &f.db,
-                &retry.id,
-                retry.attempt_count,
-                work_items::AdvanceAttemptFinish::Completed
-            ))
-            .await?
-    );
+    f.finish_advance(&owner, &retry, work_items::AdvanceAttemptFinish::Completed).await?;
     let (selected, claim, permit) = f.claim().await?.into_parts();
     assert_eq!(selected.id, grandchild.id);
-    claim
-        .owner
-        .scope(before_advance(&f.db, &selected, f.run.id))
-        .await?;
+    claim.owner.scope(before_advance(&f.db, &selected, f.run.id)).await?;
     drop(permit);
-    assert!(
-        claim
-            .owner
-            .scope(work_items::finish_advance_attempt(
-                &f.db,
-                &selected.id,
-                selected.attempt_count,
-                work_items::AdvanceAttemptFinish::Completed
-            ))
-            .await?
-    );
+    f.finish_advance(&claim, &selected, work_items::AdvanceAttemptFinish::Completed).await?;
     let (next, _claim, _permit) = f.claim().await?.into_parts();
     assert_eq!(next.id, sibling.id);
     f.close().await
@@ -764,21 +703,9 @@ async fn next_attempt(f: &Fixture) -> Result<domain::stage::StageExecution> {
 #[ignore = "isolated PostgreSQL"]
 async fn manual_gate_commit_is_visible_but_decision_waits_for_exact_revision() -> Result<()> {
     use crate::repos::stages;
-    use domain::approval::{Approval, ApprovalDecision};
     let f = Fixture::new().await?;
     let (parent, claim, permit) = f.claim().await?.into_parts();
-    let mut stage = next_attempt(&f).await?;
-    stage.stage_type = Some("manual_gate".into());
-    let approval = Approval {
-        id: domain::ids::ApprovalId::new(),
-        run_id: f.run.id,
-        stage_id: stage.stage_id.clone(),
-        decision: ApprovalDecision::Requested,
-        requested_at: Utc::now(),
-        decided_at: None,
-        expires_at: None,
-        comment: None,
-    };
+    let (stage, approval) = f.new_manual_gate().await?;
     let store = get(&f.db).unwrap();
     let held = f.acquire_conns(0).await?;
     let gate = claim.owner.scope(with_parent(&parent, async {
@@ -869,8 +796,7 @@ async fn bare_end_commits_run_stage_and_checkpoint_before_projection_delivery() 
     }))).await??;
     drop(held);
     drop(permit);
-    f.reopen().await?;
-    session_store::flush_execution(&f.db).await?;
+    f.reopen_and_flush().await?;
     let run = runs::find_by_id(&f.db, f.run.id).await?.unwrap();
     assert_eq!(run.status, RunStatus::Completed);
     assert_eq!(run.completed_at, Some(at));
@@ -1054,22 +980,14 @@ async fn advance_stage_cannot_use_another_or_retired_retry_authority() -> Result
 async fn versioned_checkpoint_closes_projection_with_claim_while_local_pool_is_unavailable(
 ) -> Result<()> {
     use crate::repos::{artifact_contracts, stages};
-    use domain::approval::{Approval, ApprovalDecision};
     for manual in [false, true] {
         let mut f = Fixture::provision(false, false, true).await?;
         let (parent, claim, permit) = f.claim().await?.into_parts();
-        let mut stage = next_attempt(&f).await?;
+        let (stage, approval) = f.new_manual_gate().await?;
         let held = f.acquire_conns(0).await?;
-        let expected = if manual {
-            "waiting_approval"
-        } else {
-            "completed"
-        };
+        let expected = if manual { "waiting_approval" } else { "completed" };
         tokio::time::timeout(Duration::from_secs(3), claim.owner.scope(with_parent(&parent,async {
             if manual {
-                stage.stage_type=Some("manual_gate".into());
-                let approval=Approval{id:domain::ids::ApprovalId::new(),run_id:f.run.id,stage_id:stage.stage_id.clone(),
-                    decision:ApprovalDecision::Requested,requested_at:Utc::now(),decided_at:None,expires_at:None,comment:None};
                 stages::insert(&f.db,&stage).await?;
                 assert!(stages::enter_claimed_gate(&f.db,&f.run,&stage,&approval).await?);
             } else {
@@ -1121,21 +1039,13 @@ async fn versioned_checkpoint_closes_projection_with_claim_while_local_pool_is_u
         }))).await??;
         drop(held);
         drop(permit);
-        f.reopen().await?;
-        session_store::flush_execution(&f.db).await?;
+        f.reopen_and_flush().await?;
         let local:(String,String,i64,i64)=sqlx::query_as(
             "SELECT r.status,s.status,r.pending_approvals,(SELECT COUNT(*) FROM approval_inbox WHERE run_id=r.run_id)
              FROM run_summaries r JOIN stage_summaries s USING(run_id) WHERE s.stage_execution_id=$1")
             .bind(stage.id.to_string()).fetch_one(&f.db).await?;
-        assert_eq!(
-            local,
-            (
-                expected.into(),
-                expected.into(),
-                i64::from(manual),
-                i64::from(manual)
-            )
-        );
+        let m = i64::from(manual);
+        assert_eq!(local, (expected.into(), expected.into(), m, m));
         let deferred:i64=sqlx::query_scalar("SELECT count(*) FROM projection_invalidation_log
                 WHERE is_consumed=0 AND projection_name IN ('artifact_noise_summary','runtime_health_summary')")
             .fetch_one(&f.db).await?;
@@ -1177,8 +1087,7 @@ async fn startup_readback_uses_the_frozen_run_without_claiming_progress() -> Res
         .context("missing startup summary")?;
     assert!(!image.projection_lag);
     drop(held);
-    f.reopen().await?;
-    session_store::flush_execution(&f.db).await?;
+    f.reopen_and_flush().await?;
     let count: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM run_summaries s JOIN run_state_projections p USING(run_id)
         WHERE s.run_id=$1 AND forge.field(p.run_state_json,'$.status')=s.status",
@@ -1201,10 +1110,7 @@ async fn ordinary_progress_materializes_and_acknowledges_only_its_revision() -> 
     let before: i64 = sqlx::query_scalar(
         "SELECT revision FROM public.run_progress WHERE store_id=$1 AND run_id=$2",
     )
-    .bind(&f.id)
-    .bind(&key)
-    .fetch_one(&f.pg)
-    .await?;
+    .bind(&f.id).bind(&key).fetch_one(&f.pg).await?;
     tokio::time::timeout(Duration::from_secs(3), async {
         assert!(progress::publish(&f.db, run).await?);
         progress::flush(&f.db, &owner).await?;
@@ -1258,26 +1164,12 @@ async fn ordinary_progress_materializes_and_acknowledges_only_its_revision() -> 
 async fn manual_grant_commits_operator_receipts_and_wake_without_a_local_connection() -> Result<()>
 {
     use crate::repos::{command_idempotency, command_journal::ApprovalGrant, stages};
-    use domain::{
-        approval::{Approval, ApprovalDecision},
-        commands::{
-            ApprovalResolutionDecision, CallerContext, Command, PrincipalClass, ResolveApprovalCmd,
-        },
+    use domain::commands::{
+        ApprovalResolutionDecision, CallerContext, Command, PrincipalClass, ResolveApprovalCmd,
     };
     let mut f = Fixture::provision(false, false, true).await?;
     let (parent, claim, permit) = f.claim().await?.into_parts();
-    let mut stage = next_attempt(&f).await?;
-    stage.stage_type = Some("manual_gate".into());
-    let approval = Approval {
-        id: domain::ids::ApprovalId::new(),
-        run_id: f.run.id,
-        stage_id: stage.stage_id.clone(),
-        decision: ApprovalDecision::Requested,
-        requested_at: Utc::now(),
-        decided_at: None,
-        expires_at: None,
-        comment: None,
-    };
+    let (stage, approval) = f.new_manual_gate().await?;
     let writer = writer::shared_writer_for(&f.db).await.unwrap();
     let held = f.acquire_conns(0).await?;
     claim
@@ -1406,8 +1298,7 @@ async fn manual_grant_commits_operator_receipts_and_wake_without_a_local_connect
     assert!(!matches!(writer.grant_manual(&grant).await, Ok(Some(_))));
     assert_eq!(count().await?, 4);
     drop(held);
-    f.reopen().await?;
-    session_store::flush_execution(&f.db).await?;
+    f.reopen_and_flush().await?;
     let saved:(String,String,i64,String,String,String)=sqlx::query_as(
         "SELECT r.status,a.decision,s.pending_approvals,j.result_status,l.lease_state,a.comment
         FROM runs r JOIN approvals a ON a.run_id=r.id JOIN run_summaries s ON s.run_id=r.id
