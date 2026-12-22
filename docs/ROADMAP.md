@@ -3,8 +3,8 @@
 Small planning index for active sequencing. This is not a proposal and does not replace the reference docs.
 
 Detailed context:
-- [2026-05-06 main roadmap update](roadmap/2026-05-06-main-roadmap-update.md)
-- [Agent mission context and skills hardening program](roadmap/2026-08-30-agent-mission-context-and-skills-hardening-program.md)
+- [2026-05-06 main roadmap update](https://github.com/lueurxax/chainworks-forge/blob/3dc91e088504cee81510d40f468ecef246bf0913/docs/roadmap/2026-05-06-main-roadmap-update.md)
+- [Agent mission context and skills hardening program](https://github.com/lueurxax/chainworks-forge/blob/3dc91e088504cee81510d40f468ecef246bf0913/docs/roadmap/2026-08-30-agent-mission-context-and-skills-hardening-program.md)
 - Current stabilization direction: keep the UI boundary closed, preserve local storage liveness, prove retry/recovery behavior, and improve operator usability without reopening client-owned orchestration.
 
 ## Operating mode
@@ -89,7 +89,7 @@ These are not active workstreams:
 
 ## Now
 
-P070 blocked-run recovery is decomposed into [four bounded prerequisite lanes](roadmap/2026-09-20-p070-unblocking-decomposition.md): rollback contract, daemon inventory adapter, release-authority mapping, and dependency/freeze reconciliation. Child launches are authorized; manual approvals, reviewed integration and exact-base evidence still gate parent reassessment. This does not replace P070-A or reopen the full consolidation scope.
+P070 blocked-run recovery is decomposed into [four bounded prerequisite lanes](https://github.com/lueurxax/chainworks-forge/blob/3dc91e088504cee81510d40f468ecef246bf0913/docs/roadmap/2026-09-20-p070-unblocking-decomposition.md): rollback contract, daemon inventory adapter, release-authority mapping, and dependency/freeze reconciliation. Child launches are authorized; manual approvals, reviewed integration and exact-base evidence still gate parent reassessment. This does not replace P070-A or reopen the full consolidation scope.
 
 Keep this queue small and execute it in order:
 
@@ -99,7 +99,7 @@ Keep this queue small and execute it in order:
 - **P070-A** narrow typed invocation/settlement seam.
   - Extract only the typed boundary needed by P095 while preserving external behavior.
   - Do not implement the full P070 consolidation and do not add more P079/P086/P088/P095 branching to central `executor.rs` or `orchestrator.rs`.
-  - Separate blocked-run prerequisite: [rollback-disposition contract extraction](roadmap/2026-09-20-p070-first-architecture-prerequisite.md). First bounded step toward removing MCP's GraphQL dependency; scope selected only, not implemented. Inventory and request-correlation relocation remain separate steps, and neither existing P070 run is automatically unblocked.
+  - Separate blocked-run prerequisite: [rollback-disposition contract extraction](https://github.com/lueurxax/chainworks-forge/blob/3dc91e088504cee81510d40f468ecef246bf0913/docs/roadmap/2026-09-20-p070-first-architecture-prerequisite.md). First bounded step toward removing MCP's GraphQL dependency; scope selected only, not implemented. Inventory and request-correlation relocation remain separate steps, and neither existing P070 run is automatically unblocked.
 - **P095** two-phase agent invocation and deferred output settlement.
   - This remains proposal-level design and starts only after, or directly on, P070-A.
   - First implementation scope is `code_writer` only: work turn, deterministic server readback, output collection, then settlement.
@@ -116,7 +116,7 @@ After the current typed-seam and code-writer slice stabilizes:
   - Continue only after P070-A and P095 prove the seam in natural runs.
   - Do not use P070 to add product features.
 - **Bounded low-authority Agent Skills migration.**
-  - Take one small slice from the [program note](roadmap/2026-08-30-agent-mission-context-and-skills-hardening-program.md) behind a fresh reviewed proposal.
+  - Take one small slice from the [program note](https://github.com/lueurxax/chainworks-forge/blob/3dc91e088504cee81510d40f468ecef246bf0913/docs/roadmap/2026-08-30-agent-mission-context-and-skills-hardening-program.md) behind a fresh reviewed proposal.
   - Keep deterministic evals in PR gates and repeated live-provider evals in Steward/nightly operation; high-authority bundles require separate proposals.
 - **P093** [agent work continuation expansion and soak](proposals/093-agent-work-continuation-expansion-soak.md).
   - This number belongs to continuation scale/soak work, not timeline UX.
@@ -197,7 +197,7 @@ Existing conditional baseline:
 - Additional ACP runtime/provider expansion only after the stabilization window.
 - Additional UI polish only after P032/P036/P093 remain stable under dogfood.
 - Additional storage migration work only if storage/read-path exit criteria fail under real runs.
-- Deferred Agent Skills and eval hardening only through the bounded [program sequence](roadmap/2026-08-30-agent-mission-context-and-skills-hardening-program.md); the preserved full design is source inventory, not one implementation proposal.
+- Deferred Agent Skills and eval hardening only through the bounded [program sequence](https://github.com/lueurxax/chainworks-forge/blob/3dc91e088504cee81510d40f468ecef246bf0913/docs/roadmap/2026-08-30-agent-mission-context-and-skills-hardening-program.md); the preserved full design is source inventory, not one implementation proposal.
 
 ## Current critical path
 

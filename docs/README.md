@@ -16,9 +16,11 @@ If you are new to the repo, read these in order:
 ## Planning and Roadmap
 
 - [ROADMAP.md](ROADMAP.md) — short active sequencing index
-- [roadmap/](roadmap) — dated roadmap updates and planning context
-- [roadmap/2026-05-06-main-roadmap-update.md](roadmap/2026-05-06-main-roadmap-update.md) — historical May 2026 sequencing and June status note
-- [roadmap/2026-08-30-agent-mission-context-and-skills-hardening-program.md](roadmap/2026-08-30-agent-mission-context-and-skills-hardening-program.md) — bounded proposal sequence for deferred Agent Skills and eval hardening
+- [roadmap/](https://github.com/lueurxax/chainworks-forge/tree/3dc91e088504cee81510d40f468ecef246bf0913/docs/roadmap) — archived dated roadmap updates and planning context
+- [roadmap/2026-05-06-main-roadmap-update.md](https://github.com/lueurxax/chainworks-forge/blob/3dc91e088504cee81510d40f468ecef246bf0913/docs/roadmap/2026-05-06-main-roadmap-update.md) — archived historical May 2026 sequencing and June status note
+- [roadmap/2026-08-30-agent-mission-context-and-skills-hardening-program.md](https://github.com/lueurxax/chainworks-forge/blob/3dc91e088504cee81510d40f468ecef246bf0913/docs/roadmap/2026-08-30-agent-mission-context-and-skills-hardening-program.md) — archived bounded proposal sequence for deferred Agent Skills and eval hardening
+
+Historical [P113/P114 reviews and audits](https://github.com/lueurxax/chainworks-forge/tree/3dc91e088504cee81510d40f468ecef246bf0913/docs/reviews), [plans and specs](https://github.com/lueurxax/chainworks-forge/tree/3dc91e088504cee81510d40f468ecef246bf0913/docs/superpowers), [incident notes](https://github.com/lueurxax/chainworks-forge/tree/3dc91e088504cee81510d40f468ecef246bf0913/docs/incidents), and the [Nov 29 repository-size study](https://github.com/lueurxax/chainworks-forge/blob/3dc91e088504cee81510d40f468ecef246bf0913/docs/research/2026-11-29-repository-size-and-agent-context.md) are archived at `3dc91e088504cee81510d40f468ecef246bf0913`.
 
 Earlier implementation plans remain available in Git. See
 [P024 run surfaces](https://github.com/lueurxax/chainworks-forge/blob/ffce8f65b7e2b025e3f5e60dd34c9b97bd2d7d77/docs/superpowers/plans/2026-04-03-proposal-024-implementation.md),
