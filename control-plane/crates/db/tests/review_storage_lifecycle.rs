@@ -122,6 +122,7 @@ async fn deny_rule(pool: &sqlx::PgPool, run: RunId, version: i64, recipient: &Re
 }
 
 async fn role_pool(dsn: &str, username: &str) -> Result<sqlx::PgPool> {
+    use std::str::FromStr;
     Ok(sqlx::postgres::PgPoolOptions::new()
         .max_connections(2)
         .connect_with(sqlx::postgres::PgConnectOptions::from_str(dsn)?.username(username))
