@@ -24,7 +24,6 @@ fn make_workflow_conflict(
     }
 }
 
-
 fn base_resolve_conflict_cmd(
     run_id: RunId,
     conflict_id: String,
@@ -39,6 +38,28 @@ fn base_resolve_conflict_cmd(
         operator_instruction: None,
         loop_budget_extension: None,
     }
+}
+
+fn wc_operator_caller() -> CallerContext {
+    CallerContext::mcp(
+        "operator-test",
+        &PrincipalClass::Operator,
+        "workflow_conflicts.resolve",
+    )
+}
+
+async fn wc_seed_conflict(
+    pool: &sqlx::PgPool,
+    run_id: RunId,
+    current_state_id: &str,
+    candidate: CandidateTransitionEvaluation,
+    status: WorkflowConflictStatus,
+) -> WorkflowConflictRecord {
+    let conflict = make_workflow_conflict(run_id, current_state_id, candidate, status);
+    workflow_conflicts::upsert_conflict_by_fingerprint(pool, &conflict)
+        .await
+        .unwrap();
+    conflict
 }
 
 async fn seed_exhausted_impl_loop_conflict(
@@ -67,23 +88,20 @@ async fn seed_exhausted_impl_loop_conflict(
         from_state_id: current_state_id.into(),
         to_state_id: current_state_id.into(),
         required_artifacts: vec!["implementation_self_assessment_v2".into()],
-        missing_artifacts: Vec::new(),
-        missing_fields: Vec::new(),
         source_artifact_ids: vec!["implementation_self_assessment_v2".into()],
         sanitized_diagnostic: Some(
             "Loop budget exhausted for implementation_progress_count: 50/50 iterations".into(),
         ),
         ..crate::test_records::test_transition_evaluation()
     };
-    let conflict = make_workflow_conflict(
+    let conflict = wc_seed_conflict(
+        pool,
         run_id,
         current_state_id,
         candidate,
         WorkflowConflictStatus::OperatorConfirmationRequired,
-    );
-    workflow_conflicts::upsert_conflict_by_fingerprint(pool, &conflict)
-        .await
-        .unwrap();
+    )
+    .await;
     (
         run_id,
         completed_stage_id,
@@ -91,6 +109,101 @@ async fn seed_exhausted_impl_loop_conflict(
         current_state_id,
         transition_id,
     )
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn wc_seed_mediation(
+    pool: &sqlx::PgPool,
+    id: &str,
+    run_id: &str,
+    conflict_id: &str,
+    conflict_fingerprint: &str,
+    status: domain::mediation::LeadMediationStatus,
+    sanitized_progress: Option<&str>,
+    confirmation_subject_id: Option<&str>,
+    agent_execution_id: Option<String>,
+    now: chrono::DateTime<Utc>,
+) {
+    let mediation = domain::mediation::LeadConflictMediationRecord {
+        id: id.to_string(),
+        run_id: run_id.to_string(),
+        conflict_id: conflict_id.to_string(),
+        conflict_fingerprint: conflict_fingerprint.to_string(),
+        lead_agent_id: "lead_agent".to_string(),
+        status,
+        sanitized_progress: sanitized_progress.map(str::to_string),
+        confirmation_subject_id: confirmation_subject_id.map(str::to_string),
+        agent_execution_id,
+        created_at: now,
+        updated_at: now,
+        ..crate::test_records::lead_mediation()
+    };
+    db::repos::lead_conflict_mediations::insert(pool, &mediation)
+        .await
+        .expect("insert mediation");
+}
+
+async fn wc_seed_mediation_exec(
+    pool: &sqlx::PgPool,
+    base_stage_id: Option<StageExecutionId>,
+    status: AgentStatus,
+    mediation_id: &str,
+    started_at: chrono::DateTime<Utc>,
+    completed_at: Option<chrono::DateTime<Utc>>,
+) -> AgentExecutionId {
+    let mut exec = match base_stage_id {
+        Some(stage_id) => {
+            let mut e = make_agent_execution(stage_id, status);
+            e.id = AgentExecutionId::new();
+            e.stage_execution_id = None;
+            e
+        }
+        None => AgentExecution {
+            id: AgentExecutionId::new(),
+            agent_id: "lead_agent".into(),
+            provider: "claude".into(),
+            status,
+            ..crate::test_records::agent_execution()
+        },
+    };
+    exec.owner_kind = Some("lead_conflict_mediation".into());
+    exec.owner_id = Some(mediation_id.to_string());
+    exec.lead_mediation_record_id = Some(mediation_id.to_string());
+    exec.started_at = started_at;
+    exec.completed_at = completed_at;
+    let exec_id = exec.id;
+    agent_executions::insert(pool, &exec)
+        .await
+        .expect("insert mediation-owned agent_execution");
+    exec_id
+}
+
+#[allow(clippy::too_many_arguments)]
+fn wc_confirmation(
+    id: &str,
+    mediation_record_id: &str,
+    requested_at: chrono::DateTime<Utc>,
+    deadline_at: chrono::DateTime<Utc>,
+    readback_ref: Option<&str>,
+    scope_key: &str,
+) -> domain::mediation::LeadMediationConfirmation {
+    domain::mediation::LeadMediationConfirmation {
+        id: id.to_string(),
+        mediation_record_id: mediation_record_id.to_string(),
+        run_id: "run-002".to_string(),
+        conflict_id: "conflict-002".to_string(),
+        conflict_fingerprint: "fp-002".to_string(),
+        status: domain::mediation::MediationConfirmationStatus::Pending,
+        suggested_action: Some("confirm_lead_resolution".to_string()),
+        requested_at,
+        deadline_at: Some(deadline_at),
+        readback_ref: readback_ref.map(str::to_string),
+        idempotency_scope_key: Some(scope_key.to_string()),
+        resolved_at: None,
+        resolved_by_principal_id: None,
+        resolution_decision: None,
+        resolution_comment: None,
+    }
 }
 
 #[tokio::test]
@@ -121,15 +234,15 @@ async fn proposal_017_operator_can_select_loop_budget_candidate_transition() {
     .unwrap();
 
     let handler = make_command_handler(pool.clone());
-    let caller = CallerContext::mcp(
-        "operator-test",
-        &PrincipalClass::Operator,
-        "workflow_conflicts.resolve",
-    );
     let commanded = handler
         .handle(
-            Command::ResolveWorkflowConflictTransition(base_resolve_conflict_cmd(run_id, conflict_id.clone(), transition_id.into(), "operator confirmed one more implementation pass".into())),
-            caller,
+            Command::ResolveWorkflowConflictTransition(base_resolve_conflict_cmd(
+                run_id,
+                conflict_id.clone(),
+                transition_id.into(),
+                "operator confirmed one more implementation pass".into(),
+            )),
+            wc_operator_caller(),
         )
         .await
         .unwrap();
@@ -152,19 +265,10 @@ async fn proposal_017_operator_can_select_loop_budget_candidate_transition() {
         .expect("selected transition cursor should be recorded");
     assert_eq!(cursor.cursor_status, "operator_transition_selected");
     assert_eq!(cursor.resume_policy, "continue_from_selected_transition");
-    assert_eq!(
-        cursor.selected_transition_id.as_deref(),
-        Some(transition_id)
-    );
-    assert_eq!(
-        cursor.selected_next_state_id.as_deref(),
-        Some(current_state_id)
-    );
+    assert_eq!(cursor.selected_transition_id.as_deref(), Some(transition_id));
+    assert_eq!(cursor.selected_next_state_id.as_deref(), Some(current_state_id));
     assert_eq!(cursor.conflict_id.as_deref(), Some(conflict_id.as_str()));
-    assert_eq!(
-        cursor.candidate_transition_hash.as_deref(),
-        Some(candidate_hash.as_str())
-    );
+    assert_eq!(cursor.candidate_transition_hash.as_deref(), Some(candidate_hash.as_str()));
 
     let stages = stages::list_by_run(&pool, run_id).await.unwrap();
     let pending = stages
@@ -186,20 +290,19 @@ async fn proposal_017_operator_conflict_resolution_instruction_creates_retry_bin
     let pool = test_pool().await;
     let (run_id, completed_stage_id, conflict, current_state_id, transition_id) =
         seed_exhausted_impl_loop_conflict(&pool, Some("Implementation Continued")).await;
-    let conflict_id = conflict.conflict_id.clone();
-
     let handler = make_command_handler(pool.clone());
     let commanded = handler
         .handle(
             Command::ResolveWorkflowConflictTransition(ResolveWorkflowConflictTransitionCmd {
                 operator_instruction: Some("  Refine only the documented P041 blockers.  ".into()),
-                ..base_resolve_conflict_cmd(run_id, conflict_id.clone(), transition_id.into(), "operator confirmed one more implementation pass".into())
+                ..base_resolve_conflict_cmd(
+                    run_id,
+                    conflict.conflict_id.clone(),
+                    transition_id.into(),
+                    "operator confirmed one more implementation pass".into(),
+                )
             }),
-            CallerContext::mcp(
-                "operator-test",
-                &PrincipalClass::Operator,
-                "workflow_conflicts.resolve",
-            ),
+            wc_operator_caller(),
         )
         .await
         .unwrap();
@@ -222,26 +325,20 @@ async fn proposal_017_operator_conflict_resolution_instruction_creates_retry_bin
         .await
         .unwrap();
     assert_eq!(bindings.len(), 1);
-    assert_eq!(bindings[0].binding_id, retry_instruction_binding_id);
-    assert_eq!(
-        bindings[0].instruction_text,
-        "Refine only the documented P041 blockers."
-    );
-    assert_eq!(
-        bindings[0].scope_kind,
-        RetryInstructionScopeKind::FullStageRetry
-    );
-    assert_eq!(bindings[0].stage_id, current_state_id);
-    assert_eq!(bindings[0].source_stage_execution_id, completed_stage_id);
-    assert_eq!(bindings[0].retry_stage_execution_id, pending.id);
-    assert_eq!(bindings[0].retry_attempt_number, pending.attempt_number);
-    assert_eq!(bindings[0].created_by_principal_id, "operator-test");
-    assert_eq!(bindings[0].created_by_principal_class, "operator");
+    let b = &bindings[0];
+    assert_eq!(b.binding_id, retry_instruction_binding_id);
+    assert_eq!(b.instruction_text, "Refine only the documented P041 blockers.");
+    assert_eq!(b.scope_kind, RetryInstructionScopeKind::FullStageRetry);
+    assert_eq!(b.stage_id, current_state_id);
+    assert_eq!(b.source_stage_execution_id, completed_stage_id);
+    assert_eq!(b.retry_stage_execution_id, pending.id);
+    assert_eq!(b.retry_attempt_number, pending.attempt_number);
+    assert_eq!(b.created_by_principal_id, "operator-test");
+    assert_eq!(b.created_by_principal_class, "operator");
 
-    let deliveries =
-        retry_operator_instructions::list_deliveries_by_binding(&pool, &bindings[0].binding_id)
-            .await
-            .unwrap();
+    let deliveries = retry_operator_instructions::list_deliveries_by_binding(&pool, &b.binding_id)
+        .await
+        .unwrap();
     assert!(
         deliveries.is_empty(),
         "workflow conflict resolution defers full-stage delivery to orchestrator fanout"
@@ -253,26 +350,21 @@ async fn proposal_017_conflict_instruction_validation_rejects_before_state_mutat
     let pool = test_pool().await;
     let (run_id, _completed_stage_id, conflict, current_state_id, transition_id) =
         seed_exhausted_impl_loop_conflict(&pool, None).await;
-
-    let handler = make_command_handler(pool.clone());
-    let result = handler
+    let err = make_command_handler(pool.clone())
         .handle(
             Command::ResolveWorkflowConflictTransition(ResolveWorkflowConflictTransitionCmd {
                 operator_instruction: Some("   ".into()),
-                ..base_resolve_conflict_cmd(run_id, conflict.conflict_id.clone(), transition_id.into(), "operator confirmed one more implementation pass".into())
+                ..base_resolve_conflict_cmd(
+                    run_id,
+                    conflict.conflict_id.clone(),
+                    transition_id.into(),
+                    "operator confirmed one more implementation pass".into(),
+                )
             }),
-            CallerContext::mcp(
-                "operator-test",
-                &PrincipalClass::Operator,
-                "workflow_conflicts.resolve",
-            ),
+            wc_operator_caller(),
         )
-        .await;
-
-    let err = match result {
-        Ok(_) => panic!("empty operator instruction must be rejected"),
-        Err(err) => err,
-    };
+        .await
+        .expect_err("empty operator instruction must be rejected");
     assert!(
         err.to_string().contains("operator_instruction validation"),
         "unexpected error: {err}"
@@ -289,13 +381,11 @@ async fn proposal_017_conflict_instruction_validation_rejects_before_state_mutat
 #[tokio::test]
 async fn proposal_017_conflict_instruction_requires_new_retry_stage() {
     let pool = test_pool().await;
-
     let idea_id = IdeaId::new();
     let run_id = RunId::new();
     let current_state_id = "review";
     let target_state_id = "complete";
     let transition_id = "review__to__complete__0";
-
     seed_run_at(&pool, idea_id, run_id, RunStatus::Blocked, current_state_id).await;
 
     let mut running_target = make_stage(StageExecutionId::new(), run_id, StageStatus::Running);
@@ -309,43 +399,33 @@ async fn proposal_017_conflict_instruction_requires_new_retry_stage() {
         to_state_id: target_state_id.into(),
         condition_expression_id: Some("ready".into()),
         result: CandidateTransitionResult::Matched,
-        missing_artifacts: Vec::new(),
-        missing_fields: Vec::new(),
-        source_artifact_ids: Vec::new(),
         ..crate::test_records::test_transition_evaluation()
     };
-    let conflict = make_workflow_conflict(
+    let conflict = wc_seed_conflict(
+        &pool,
         run_id,
         current_state_id,
         candidate,
         WorkflowConflictStatus::OperatorConfirmationRequired,
-    );
-    workflow_conflicts::upsert_conflict_by_fingerprint(&pool, &conflict)
-        .await
-        .unwrap();
-
-    let handler = make_command_handler(pool.clone());
-    let result = handler
+    )
+    .await;
+    let err = make_command_handler(pool.clone())
         .handle(
             Command::ResolveWorkflowConflictTransition(ResolveWorkflowConflictTransitionCmd {
                 operator_instruction: Some("Apply one more refine instruction.".into()),
-                ..base_resolve_conflict_cmd(run_id, conflict.conflict_id.clone(), transition_id.into(), "operator selected matched transition".into())
+                ..base_resolve_conflict_cmd(
+                    run_id,
+                    conflict.conflict_id.clone(),
+                    transition_id.into(),
+                    "operator selected matched transition".into(),
+                )
             }),
-            CallerContext::mcp(
-                "operator-test",
-                &PrincipalClass::Operator,
-                "workflow_conflicts.resolve",
-            ),
+            wc_operator_caller(),
         )
-        .await;
-
-    let err = match result {
-        Ok(_) => panic!("instruction must not be silently dropped"),
-        Err(err) => err,
-    };
+        .await
+        .expect_err("instruction must not be silently dropped");
     assert!(
-        err.to_string()
-            .contains("requires a newly created retry stage"),
+        err.to_string().contains("requires a newly created retry stage"),
         "unexpected error: {err}"
     );
     let stored_run = runs::find_by_id(&pool, run_id).await.unwrap().unwrap();
@@ -356,12 +436,10 @@ async fn proposal_017_conflict_instruction_requires_new_retry_stage() {
 #[tokio::test]
 async fn proposal_017_operator_cannot_select_plain_not_matched_transition() {
     let pool = test_pool().await;
-
     let idea_id = IdeaId::new();
     let run_id = RunId::new();
     let current_state_id = "state_4_proposal_reviewed";
     let transition_id = "state_4_proposal_reviewed__to__state_6_implementation_approval__1";
-
     seed_run_at(&pool, idea_id, run_id, RunStatus::Blocked, current_state_id).await;
 
     let candidate = CandidateTransitionEvaluation {
@@ -370,39 +448,30 @@ async fn proposal_017_operator_cannot_select_plain_not_matched_transition() {
         to_state_id: "state_6_implementation_approval".into(),
         condition_expression_id: Some("proposal_review_passed".into()),
         required_artifacts: vec!["proposal_review_summary".into()],
-        missing_artifacts: Vec::new(),
-        missing_fields: Vec::new(),
         source_artifact_ids: vec!["proposal_review_summary".into()],
         sanitized_diagnostic: Some("condition evaluated to false".into()),
         ..crate::test_records::test_transition_evaluation()
     };
-    let conflict = make_workflow_conflict(
+    let conflict = wc_seed_conflict(
+        &pool,
         run_id,
         current_state_id,
         candidate,
         WorkflowConflictStatus::OperatorConfirmationRequired,
-    );
-    workflow_conflicts::upsert_conflict_by_fingerprint(&pool, &conflict)
-        .await
-        .unwrap();
-
-    let handler = make_command_handler(pool.clone());
-    let caller = CallerContext::mcp(
-        "operator-test",
-        &PrincipalClass::Operator,
-        "workflow_conflicts.resolve",
-    );
-    let result = handler
+    )
+    .await;
+    let error = make_command_handler(pool.clone())
         .handle(
-            Command::ResolveWorkflowConflictTransition(base_resolve_conflict_cmd(run_id, conflict.conflict_id.clone(), transition_id.into(), "try approving anyway".into())),
-            caller,
+            Command::ResolveWorkflowConflictTransition(base_resolve_conflict_cmd(
+                run_id,
+                conflict.conflict_id.clone(),
+                transition_id.into(),
+                "try approving anyway".into(),
+            )),
+            wc_operator_caller(),
         )
-        .await;
-    let error = match result {
-        Ok(_) => panic!("plain not_matched transitions must not be operator-selectable"),
-        Err(error) => error,
-    };
-
+        .await
+        .expect_err("plain not_matched transitions must not be operator-selectable");
     assert!(
         error
             .to_string()
@@ -448,9 +517,9 @@ async fn workflow_conflict_resolution_extends_loop_budget_atomically() {
     completed_stage.label = "Implementation reviewed against proposal".into();
     stages::insert(&pool, &completed_stage).await.unwrap();
 
+    let transition_id = "state_9_implementation_reviewed__to__state_10_implementation_refined__1";
     let candidates = vec![CandidateTransitionEvaluation {
-        transition_id: "state_9_implementation_reviewed__to__state_10_implementation_refined__1"
-            .into(),
+        transition_id: transition_id.into(),
         from_state_id: "state_9_implementation_reviewed".into(),
         to_state_id: "state_10_implementation_refined".into(),
         condition_expression_id: Some("transition_condition_1".into()),
@@ -491,8 +560,7 @@ async fn workflow_conflict_resolution_extends_loop_budget_atomically() {
         .await
         .unwrap();
 
-    let handler = make_command_handler(pool.clone());
-    handler
+    make_command_handler(pool.clone())
         .handle(
             Command::ResolveWorkflowConflictTransition(ResolveWorkflowConflictTransitionCmd {
                 loop_budget_extension: Some(WorkflowLoopBudgetExtensionCmd {
@@ -501,21 +569,14 @@ async fn workflow_conflict_resolution_extends_loop_budget_atomically() {
                     reason: "operator granted more implementation refinement budget".into(),
                     target_conflict_id: Some(conflict_id.clone()),
                 }),
-                ..base_resolve_conflict_cmd(run_id, conflict_id.clone(), "state_9_implementation_reviewed__to__state_10_implementation_refined__1"
-                        .into(), "grant 20 more cycles".into())
+                ..base_resolve_conflict_cmd(
+                    run_id,
+                    conflict_id.clone(),
+                    transition_id.into(),
+                    "grant 20 more cycles".into(),
+                )
             }),
-            CallerContext {
-                surface: domain::commands::CallerSurface::Mcp,
-                principal_id: "operator-test".into(),
-                principal_class: PrincipalClass::Operator,
-                caller_tool: "workflow_conflicts.resolve".into(),
-                request_id: None,
-                caller_class: None,
-                token_id: None,
-                mcp_idempotency_key: None,
-                mcp_idempotency_request_hash: None,
-                boundary_row_id: None,
-            },
+            wc_operator_caller(),
         )
         .await
         .unwrap();
@@ -545,10 +606,7 @@ async fn workflow_conflict_resolution_extends_loop_budget_atomically() {
         &conflict_id,
     );
     let resolution: serde_json::Value = serde_json::from_str(&resolution_json).unwrap();
-    assert_eq!(
-        resolution["loop_budget_extension"]["new_max"],
-        serde_json::json!(22)
-    );
+    assert_eq!(resolution["loop_budget_extension"]["new_max"], serde_json::json!(22));
 }
 
 // ── P017 Phase B: Lead mediation integration tests ──────────────────────
@@ -559,49 +617,38 @@ async fn workflow_conflict_resolution_extends_loop_budget_atomically() {
 async fn p017_mediation_record_lifecycle() {
     let pool = test_pool().await;
     let now = Utc::now();
+    wc_seed_mediation(
+        &pool,
+        "med-001",
+        "run-001",
+        "conflict-001",
+        "fp-001",
+        domain::mediation::LeadMediationStatus::Pending,
+        Some("Queued for lead mediation"),
+        None,
+        None,
+        now,
+    )
+    .await;
 
-    let mediation = domain::mediation::LeadConflictMediationRecord {
-        id: "med-001".to_string(),
-        run_id: "run-001".to_string(),
-        conflict_id: "conflict-001".to_string(),
-        conflict_fingerprint: "fp-001".to_string(),
-        lead_agent_id: "lead_agent".to_string(),
-        status: domain::mediation::LeadMediationStatus::Pending,
-        sanitized_progress: Some("Queued for lead mediation".to_string()),
-        created_at: now,
-        updated_at: now,
-        ..crate::test_records::lead_mediation()
-    };
-
-    db::repos::lead_conflict_mediations::insert(&pool, &mediation)
-        .await
-        .expect("insert mediation");
-
-    // Verify find_by_id
     let found = db::repos::lead_conflict_mediations::find_by_id(&pool, "med-001")
         .await
         .expect("find_by_id")
         .expect("should exist");
-    assert_eq!(
-        found.status,
-        domain::mediation::LeadMediationStatus::Pending
-    );
+    assert_eq!(found.status, domain::mediation::LeadMediationStatus::Pending);
     assert_eq!(found.lead_agent_id, "lead_agent");
 
-    // Verify find_active_for_conflict
     let active =
         db::repos::lead_conflict_mediations::find_active_for_conflict(&pool, "run-001", "fp-001")
             .await
             .expect("find_active_for_conflict");
     assert!(active.is_some(), "should find active mediation");
 
-    // Verify list_by_run
     let list = db::repos::lead_conflict_mediations::list_by_run(&pool, "run-001")
         .await
         .expect("list_by_run");
     assert_eq!(list.len(), 1);
 
-    // Settle the mediation
     let settlement_svc =
         engine::mediation::settlement::MediationSettlementService::new(pool.clone());
     settlement_svc
@@ -609,99 +656,56 @@ async fn p017_mediation_record_lifecycle() {
         .await
         .expect("settle_confirmed");
 
-    // Verify terminal status
     let settled = db::repos::lead_conflict_mediations::find_by_id(&pool, "med-001")
         .await
         .expect("find settled")
         .expect("should exist");
-    assert_eq!(
-        settled.status,
-        domain::mediation::LeadMediationStatus::Settled
-    );
-    assert_eq!(
-        settled.settlement_result.as_deref(),
-        Some("confirmed_by_operator")
-    );
+    assert_eq!(settled.status, domain::mediation::LeadMediationStatus::Settled);
+    assert_eq!(settled.settlement_result.as_deref(), Some("confirmed_by_operator"));
     assert!(settled.settled_at.is_some());
 
-    // Verify no longer active
     let no_active =
         db::repos::lead_conflict_mediations::find_active_for_conflict(&pool, "run-001", "fp-001")
             .await
             .expect("find_active after settlement");
-    assert!(
-        no_active.is_none(),
-        "settled mediation should not be active"
-    );
+    assert!(no_active.is_none(), "settled mediation should not be active");
 }
 
 /// P017 R2 / REL-001: Run cancellation must atomically transition every
 /// active `lead_conflict_mediations` row for the run into `canceled`,
 /// alongside `agent_executions::cancel_running_by_run_tx`.
-///
-/// Without this cascade, a mediation-owned `AgentExecution` ends up
-/// `canceled` while its `LeadConflictMediationRecord` lingers in
-/// `queued` / `running` / `operator_confirmation_required`, splitting
-/// durable mediation truth across two tables and corrupting late-output,
-/// resume, and operator readback semantics.
 #[tokio::test]
 async fn p017_mediation_cancel_run_cascade() {
     let pool = test_pool().await;
     let now = Utc::now();
-
-    // ── Arrange: idea + run + mediation-owned AgentExecution + active mediation ──
     let idea_id = IdeaId::new();
-    ideas::insert(&pool, &make_idea(idea_id))
-        .await
-        .expect("insert idea");
-
     let run_id = RunId::new();
-    let run = make_run(run_id, idea_id, RunStatus::Running);
-    runs::insert(&pool, &run).await.expect("insert run");
-
-    // Mediation-owned execution: stage_execution_id is None (the entire point
-    // of P017's owner-aware model).
-    let mediation_id = "med-cancel-001".to_string();
-    let agent_exec_id = AgentExecutionId::new();
-    let mediation_execution = AgentExecution {
-        id: agent_exec_id,
-        agent_id: "lead_agent".into(),
-        provider: "claude".into(),
-        started_at: now,
-        status: AgentStatus::Running,
-        owner_kind: Some("lead_conflict_mediation".into()),
-        owner_id: Some(mediation_id.clone()),
-        lead_mediation_record_id: Some(mediation_id.clone()),
-        ..crate::test_records::agent_execution()
-    };
-    agent_executions::insert(&pool, &mediation_execution)
+    ideas::insert(&pool, &make_idea(idea_id)).await.expect("insert idea");
+    runs::insert(&pool, &make_run(run_id, idea_id, RunStatus::Running))
         .await
-        .expect("insert mediation-owned agent_execution");
+        .expect("insert run");
 
-    // Active mediation in `running` status, linked to the agent_execution.
-    let mediation = domain::mediation::LeadConflictMediationRecord {
-        id: mediation_id.clone(),
-        run_id: run_id.to_string(),
-        conflict_id: "conflict-cancel-001".into(),
-        conflict_fingerprint: "fp-cancel-001".into(),
-        lead_agent_id: "lead_agent".into(),
-        status: domain::mediation::LeadMediationStatus::Running,
-        sanitized_progress: Some("Lead is mediating".into()),
-        agent_execution_id: Some(agent_exec_id.to_string()),
-        created_at: now,
-        updated_at: now,
-        ..crate::test_records::lead_mediation()
-    };
-    db::repos::lead_conflict_mediations::insert(&pool, &mediation)
-        .await
-        .expect("insert active mediation");
+    let mediation_id = "med-cancel-001";
+    let agent_exec_id =
+        wc_seed_mediation_exec(&pool, None, AgentStatus::Running, mediation_id, now, None).await;
+    wc_seed_mediation(
+        &pool,
+        mediation_id,
+        &run_id.to_string(),
+        "conflict-cancel-001",
+        "fp-cancel-001",
+        domain::mediation::LeadMediationStatus::Running,
+        Some("Lead is mediating"),
+        None,
+        Some(agent_exec_id.to_string()),
+        now,
+    )
+    .await;
 
-    // ── Act: cancel the run via the canonical settlement entry-point ──
     engine::cancellation::begin_settlement(&pool, run_id, now)
         .await
         .expect("begin_settlement");
 
-    // ── Assert: the mediation-owned agent_execution is canceled ──
     let exec_after = agent_executions::find_by_id(&pool, agent_exec_id)
         .await
         .expect("find agent_execution")
@@ -712,8 +716,7 @@ async fn p017_mediation_cancel_run_cascade() {
         "mediation-owned agent_execution must be cancelled"
     );
 
-    // ── Assert: the linked mediation record is also canceled ──
-    let mediation_after = db::repos::lead_conflict_mediations::find_by_id(&pool, &mediation_id)
+    let mediation_after = db::repos::lead_conflict_mediations::find_by_id(&pool, mediation_id)
         .await
         .expect("find mediation")
         .expect("mediation row");
@@ -722,10 +725,7 @@ async fn p017_mediation_cancel_run_cascade() {
         domain::mediation::LeadMediationStatus::Canceled,
         "linked mediation must be cancelled in the same cascade (REL-001)"
     );
-    assert!(
-        mediation_after.settled_at.is_some(),
-        "cancelled mediation must record settled_at"
-    );
+    assert!(mediation_after.settled_at.is_some(), "cancelled mediation must record settled_at");
     assert_eq!(
         mediation_after.settlement_result.as_deref(),
         Some("cancelled"),
@@ -737,11 +737,11 @@ async fn p017_mediation_cancel_run_cascade() {
         "cascade should record recovery_action=run_cancelled"
     );
 
-    // ── Assert: idempotency — re-running cancellation is a no-op for the mediation ──
+    // Idempotency: re-running cancellation is a no-op for the mediation.
     engine::cancellation::begin_settlement(&pool, run_id, now)
         .await
         .expect("idempotent begin_settlement");
-    let mediation_again = db::repos::lead_conflict_mediations::find_by_id(&pool, &mediation_id)
+    let mediation_again = db::repos::lead_conflict_mediations::find_by_id(&pool, mediation_id)
         .await
         .expect("find mediation")
         .expect("mediation row");
@@ -752,31 +752,20 @@ async fn p017_mediation_cancel_run_cascade() {
     );
 }
 
-/// P017 R2 / ARCH-001 equivalence proof: prove that the substitute fields
-/// (join via `stage_executions.run_id` for stage-owned executions, join
-/// via `lead_conflict_mediations.run_id` for mediation-owned executions,
-/// and `lead_mediation_record_id` as the stable mediation_owner_token)
-/// behave identically to the literal `run_id` and `mediation_owner_token`
-/// columns the audit named — across cancellation, readback, and
-/// idempotency operations.
-///
-/// See `docs/reference/workflow-conflict-evidence/phase-b-mediation-execution-fields-equivalence.md`
-/// for the full rationale; this test is the executable proof.
+/// P017 R2 / ARCH-001 equivalence proof: substitute fields behave identically
+/// to literal `run_id` and `mediation_owner_token` across cancellation,
+/// readback, and idempotency operations.
 #[tokio::test]
 async fn p017_mediation_execution_fields_equivalence() {
     let pool = test_pool().await;
     let now = Utc::now();
-
-    // ── Arrange: idea + run + stage-owned + mediation-owned (attempt 1 + retry) ──
     let idea_id = IdeaId::new();
-    ideas::insert(&pool, &make_idea(idea_id))
-        .await
-        .expect("insert idea");
     let run_id = RunId::new();
-    let run = make_run(run_id, idea_id, RunStatus::Running);
-    runs::insert(&pool, &run).await.expect("insert run");
+    ideas::insert(&pool, &make_idea(idea_id)).await.expect("insert idea");
+    runs::insert(&pool, &make_run(run_id, idea_id, RunStatus::Running))
+        .await
+        .expect("insert run");
 
-    // Stage-owned execution
     let stage_id = StageExecutionId::new();
     stages::insert(&pool, &make_stage(stage_id, run_id, StageStatus::Running))
         .await
@@ -787,97 +776,76 @@ async fn p017_mediation_execution_fields_equivalence() {
         .await
         .expect("insert stage exec");
 
-    // Mediation + two mediation-owned executions (an attempt and a retry).
-    let mediation_id = "med-equiv-001".to_string();
-    let mediation = domain::mediation::LeadConflictMediationRecord {
-        id: mediation_id.clone(),
-        run_id: run_id.to_string(),
-        conflict_id: "conflict-equiv-001".into(),
-        conflict_fingerprint: "fp-equiv-001".into(),
-        lead_agent_id: "lead_agent".into(),
-        status: domain::mediation::LeadMediationStatus::Running,
-        created_at: now,
-        updated_at: now,
-        ..crate::test_records::lead_mediation()
-    };
-    db::repos::lead_conflict_mediations::insert(&pool, &mediation)
-        .await
-        .expect("insert mediation");
+    let mediation_id = "med-equiv-001";
+    wc_seed_mediation(
+        &pool,
+        mediation_id,
+        &run_id.to_string(),
+        "conflict-equiv-001",
+        "fp-equiv-001",
+        domain::mediation::LeadMediationStatus::Running,
+        None,
+        None,
+        None,
+        now,
+    )
+    .await;
+    let med_exec_one_id = wc_seed_mediation_exec(
+        &pool,
+        Some(stage_id),
+        AgentStatus::Failed,
+        mediation_id,
+        now,
+        Some(now),
+    )
+    .await;
+    let med_exec_two_id = wc_seed_mediation_exec(
+        &pool,
+        Some(stage_id),
+        AgentStatus::Running,
+        mediation_id,
+        now + chrono::Duration::seconds(1),
+        None,
+    )
+    .await;
 
-    let mut med_exec_one = make_agent_execution(stage_id, AgentStatus::Failed);
-    med_exec_one.stage_execution_id = None;
-    med_exec_one.owner_kind = Some("lead_conflict_mediation".into());
-    med_exec_one.owner_id = Some(mediation_id.clone());
-    med_exec_one.lead_mediation_record_id = Some(mediation_id.clone());
-    med_exec_one.completed_at = Some(now);
-    let med_exec_one_id = med_exec_one.id;
-    agent_executions::insert(&pool, &med_exec_one)
-        .await
-        .expect("insert mediation exec 1");
-
-    let mut med_exec_two = make_agent_execution(stage_id, AgentStatus::Running);
-    med_exec_two.id = AgentExecutionId::new();
-    med_exec_two.stage_execution_id = None;
-    med_exec_two.owner_kind = Some("lead_conflict_mediation".into());
-    med_exec_two.owner_id = Some(mediation_id.clone());
-    med_exec_two.lead_mediation_record_id = Some(mediation_id.clone());
-    med_exec_two.started_at = now + chrono::Duration::seconds(1);
-    let med_exec_two_id = med_exec_two.id;
-    agent_executions::insert(&pool, &med_exec_two)
-        .await
-        .expect("insert mediation exec 2 (retry)");
-
-    // ── Property 1: direct identity ─────────────────────────────────────
-    // For stage-owned execution, run_id is recoverable via stage_executions.
-    let stage_run_id_via_join =
-        sqlx::query_scalar::<_, String>("SELECT run_id FROM stage_executions WHERE id = $1")
-            .bind(stage_id.to_string())
+    // Property 1: direct identity via join columns.
+    for (sql, bind_id, msg) in [
+        (
+            "SELECT run_id FROM stage_executions WHERE id = $1",
+            stage_id.to_string(),
+            "stage-owned exec: stage_executions.run_id must resolve to the owning run id",
+        ),
+        (
+            "SELECT run_id FROM lead_conflict_mediations WHERE id = $1",
+            mediation_id.to_string(),
+            "mediation-owned exec: lead_conflict_mediations.run_id must resolve to the owning run id",
+        ),
+    ] {
+        let resolved = sqlx::query_scalar::<_, String>(sql)
+            .bind(bind_id)
             .fetch_one(&pool)
             .await
-            .expect("query stage run_id");
-    assert_eq!(
-        stage_run_id_via_join,
-        run_id.to_string(),
-        "stage-owned exec: stage_executions.run_id must resolve to the owning run id"
-    );
+            .expect("query owner run_id");
+        assert_eq!(resolved, run_id.to_string(), "{msg}");
+    }
 
-    // For mediation-owned execution(s), run_id is recoverable via
-    // lead_conflict_mediations.run_id keyed on lead_mediation_record_id.
-    let med_run_id_via_join =
-        sqlx::query_scalar::<_, String>("SELECT run_id FROM lead_conflict_mediations WHERE id = $1")
-            .bind(&mediation_id)
-            .fetch_one(&pool)
-            .await
-            .expect("query mediation run_id");
-    assert_eq!(
-        med_run_id_via_join,
-        run_id.to_string(),
-        "mediation-owned exec: lead_conflict_mediations.run_id must resolve to the owning run id"
-    );
-
-    // ── Property 2: cancellation cascade visits both owner kinds ────────
+    // Property 2: cancellation cascade visits both owner kinds.
     engine::cancellation::begin_settlement(&pool, run_id, now)
         .await
         .expect("begin_settlement");
-    for exec_id in [stage_exec_id, med_exec_one_id, med_exec_two_id] {
+    for exec_id in [stage_exec_id, med_exec_two_id] {
         let after = agent_executions::find_by_id(&pool, exec_id)
             .await
             .expect("find exec")
             .expect("exec exists");
-        // Only Running rows are cancelled; Failed terminal rows stay Failed.
-        let exec_was_running = matches!(
-            (exec_id == stage_exec_id, exec_id == med_exec_two_id),
-            (true, _) | (_, true)
+        assert_eq!(
+            after.status,
+            AgentStatus::Cancelled,
+            "running exec {exec_id} must be cancelled by the cascade"
         );
-        if exec_was_running {
-            assert_eq!(
-                after.status,
-                AgentStatus::Cancelled,
-                "running exec {exec_id} must be cancelled by the cascade"
-            );
-        }
     }
-    let mediation_after = db::repos::lead_conflict_mediations::find_by_id(&pool, &mediation_id)
+    let mediation_after = db::repos::lead_conflict_mediations::find_by_id(&pool, mediation_id)
         .await
         .expect("find mediation")
         .expect("mediation row");
@@ -887,7 +855,7 @@ async fn p017_mediation_execution_fields_equivalence() {
         "mediation must be cancelled in same transaction (REL-001 cross-link)"
     );
 
-    // ── Property 3: readback works for both owner kinds ─────────────────
+    // Property 3: readback works for both owner kinds.
     let by_run = agent_executions::list_by_run(&pool, run_id)
         .await
         .expect("list_by_run");
@@ -899,38 +867,25 @@ async fn p017_mediation_execution_fields_equivalence() {
         );
     }
 
-    // list_by_mediation_id returns only the mediation-owned rows ordered
-    // by started_at ASC. Both share the same lead_mediation_record_id
-    // (the mediation_owner_token equivalent).
-    let by_mediation = db::repos::agent_executions::list_by_mediation_id(&pool, &mediation_id)
+    let by_mediation = db::repos::agent_executions::list_by_mediation_id(&pool, mediation_id)
         .await
         .expect("list_by_mediation_id");
-    assert_eq!(
-        by_mediation.len(),
-        2,
-        "list_by_mediation_id must return only the mediation-owned rows"
-    );
-    assert_eq!(
-        by_mediation[0].id, med_exec_one_id,
-        "ordered by started_at ASC: attempt 1 first"
-    );
-    assert_eq!(
-        by_mediation[1].id, med_exec_two_id,
-        "ordered by started_at ASC: attempt 2 (retry) second"
-    );
+    assert_eq!(by_mediation.len(), 2, "list_by_mediation_id must return only the mediation-owned rows");
+    assert_eq!(by_mediation[0].id, med_exec_one_id, "ordered by started_at ASC: attempt 1 first");
+    assert_eq!(by_mediation[1].id, med_exec_two_id, "ordered by started_at ASC: attempt 2 (retry) second");
     for exec in &by_mediation {
         assert_eq!(
             exec.lead_mediation_record_id.as_deref(),
-            Some(mediation_id.as_str()),
+            Some(mediation_id),
             "lead_mediation_record_id is the stable mediation_owner_token across attempts"
         );
     }
 
-    // ── Property 4: idempotency — second cancel is a no-op ──────────────
+    // Property 4: idempotency — second cancel is a no-op.
     engine::cancellation::begin_settlement(&pool, run_id, now)
         .await
         .expect("idempotent cancel");
-    let mediation_again = db::repos::lead_conflict_mediations::find_by_id(&pool, &mediation_id)
+    let mediation_again = db::repos::lead_conflict_mediations::find_by_id(&pool, mediation_id)
         .await
         .expect("find mediation")
         .expect("mediation row");
@@ -951,103 +906,72 @@ async fn p017_mediation_execution_fields_equivalence() {
 async fn p017_confirmation_lifecycle_and_expiry() {
     let pool = test_pool().await;
     let now = Utc::now();
+    wc_seed_mediation(
+        &pool,
+        "med-002",
+        "run-002",
+        "conflict-002",
+        "fp-002",
+        domain::mediation::LeadMediationStatus::OperatorConfirmationRequired,
+        Some("Awaiting operator confirmation"),
+        Some("conf-002"),
+        None,
+        now,
+    )
+    .await;
 
-    // Insert a mediation record first (confirmations reference it)
-    let mediation = domain::mediation::LeadConflictMediationRecord {
-        id: "med-002".to_string(),
-        run_id: "run-002".to_string(),
-        conflict_id: "conflict-002".to_string(),
-        conflict_fingerprint: "fp-002".to_string(),
-        lead_agent_id: "lead_agent".to_string(),
-        status: domain::mediation::LeadMediationStatus::OperatorConfirmationRequired,
-        sanitized_progress: Some("Awaiting operator confirmation".to_string()),
-        confirmation_subject_id: Some("conf-002".to_string()),
-        created_at: now,
-        updated_at: now,
-        ..crate::test_records::lead_mediation()
-    };
-    db::repos::lead_conflict_mediations::insert(&pool, &mediation)
-        .await
-        .expect("insert mediation");
-
-    // Insert a pending confirmation
-    let confirmation = domain::mediation::LeadMediationConfirmation {
-        id: "conf-002".to_string(),
-        mediation_record_id: "med-002".to_string(),
-        run_id: "run-002".to_string(),
-        conflict_id: "conflict-002".to_string(),
-        conflict_fingerprint: "fp-002".to_string(),
-        status: domain::mediation::MediationConfirmationStatus::Pending,
-        suggested_action: Some("confirm_lead_resolution".to_string()),
-        requested_at: now,
-        deadline_at: Some(now + chrono::Duration::hours(1)),
-        readback_ref: Some("report://run-002/mediation/med-002".to_string()),
-        idempotency_scope_key: Some("scope-002".to_string()),
-        resolved_at: None,
-        resolved_by_principal_id: None,
-        resolution_decision: None,
-        resolution_comment: None,
-    };
+    let confirmation = wc_confirmation(
+        "conf-002",
+        "med-002",
+        now,
+        now + chrono::Duration::hours(1),
+        Some("report://run-002/mediation/med-002"),
+        "scope-002",
+    );
     db::repos::lead_mediation_confirmations::insert(&pool, &confirmation)
         .await
         .expect("insert confirmation");
 
-    // Verify list_pending returns the confirmation
     let pending = db::repos::lead_mediation_confirmations::list_pending(&pool)
         .await
         .expect("list_pending");
     assert_eq!(pending.len(), 1);
     assert_eq!(pending[0].id, "conf-002");
 
-    // Resolve the confirmation
-    {
-        let mut tx = pool.begin().await.expect("begin tx");
-        db::repos::lead_mediation_confirmations::resolve_tx(
-            &mut tx,
-            "conf-002",
-            "confirm",
-            Some("Approved by operator"),
-            "principal-001",
-            now,
-        )
-        .await
-        .expect("resolve confirmation");
-        tx.commit().await.expect("commit");
-    }
+    let mut tx = pool.begin().await.expect("begin tx");
+    db::repos::lead_mediation_confirmations::resolve_tx(
+        &mut tx,
+        "conf-002",
+        "confirm",
+        Some("Approved by operator"),
+        "principal-001",
+        now,
+    )
+    .await
+    .expect("resolve confirmation");
+    tx.commit().await.expect("commit");
 
-    // Verify resolved confirmation is no longer in pending list
-    let pending_after = db::repos::lead_mediation_confirmations::list_pending(&pool)
-        .await
-        .expect("list_pending after resolve");
     assert!(
-        pending_after.is_empty(),
+        db::repos::lead_mediation_confirmations::list_pending(&pool)
+            .await
+            .expect("list_pending after resolve")
+            .is_empty(),
         "resolved should not be in pending"
     );
 
-    // Test expiry: insert a confirmation with a past deadline
     let past = now - chrono::Duration::hours(2);
-    let expired_conf = domain::mediation::LeadMediationConfirmation {
-        id: "conf-expired".to_string(),
-        mediation_record_id: "med-002".to_string(),
-        run_id: "run-002".to_string(),
-        conflict_id: "conflict-002".to_string(),
-        conflict_fingerprint: "fp-002".to_string(),
-        status: domain::mediation::MediationConfirmationStatus::Pending,
-        suggested_action: Some("confirm_lead_resolution".to_string()),
-        requested_at: past,
-        deadline_at: Some(past + chrono::Duration::minutes(30)),
-        readback_ref: None,
-        idempotency_scope_key: Some("scope-expired".to_string()),
-        resolved_at: None,
-        resolved_by_principal_id: None,
-        resolution_decision: None,
-        resolution_comment: None,
-    };
+    let expired_conf = wc_confirmation(
+        "conf-expired",
+        "med-002",
+        past,
+        past + chrono::Duration::minutes(30),
+        None,
+        "scope-expired",
+    );
     db::repos::lead_mediation_confirmations::insert(&pool, &expired_conf)
         .await
         .expect("insert expired confirmation");
 
-    // Run expiry using the atomic find + expire_one_tx pattern (MF-PRE-ENABLE-001).
     let candidates =
         db::repos::lead_mediation_confirmations::find_pending_past_deadline(&pool, now)
             .await
@@ -1055,23 +979,19 @@ async fn p017_confirmation_lifecycle_and_expiry() {
     assert_eq!(candidates.len(), 1);
     assert_eq!(candidates[0].id, "conf-expired");
 
-    // Expire atomically inside a transaction.
-    {
-        let mut tx = pool.begin().await.expect("begin tx");
-        let rows =
-            db::repos::lead_mediation_confirmations::expire_one_tx(&mut tx, &candidates[0].id, now)
-                .await
-                .expect("expire_one_tx");
-        assert_eq!(rows, 1, "should expire exactly one row");
-        tx.commit().await.expect("commit");
-    }
+    let mut tx = pool.begin().await.expect("begin tx");
+    let rows =
+        db::repos::lead_mediation_confirmations::expire_one_tx(&mut tx, &candidates[0].id, now)
+            .await
+            .expect("expire_one_tx");
+    assert_eq!(rows, 1, "should expire exactly one row");
+    tx.commit().await.expect("commit");
 
-    // Verify expired confirmation is no longer pending
-    let pending_final = db::repos::lead_mediation_confirmations::list_pending(&pool)
-        .await
-        .expect("list_pending after expiry");
     assert!(
-        pending_final.is_empty(),
+        db::repos::lead_mediation_confirmations::list_pending(&pool)
+            .await
+            .expect("list_pending after expiry")
+            .is_empty(),
         "expired should not be in pending list"
     );
 }
@@ -1082,31 +1002,20 @@ async fn p017_confirmation_lifecycle_and_expiry() {
 fn p017_lead_resolver_ambiguous_match_fails_closed() {
     use engine::mediation::lead_resolver::*;
 
+    let entry = |lead_id: &str, contract_ref: &str| LeadResolverEntry {
+        workflow_source_path: "workflows/a.yaml".to_string(),
+        catalog_source_path: "agents/a.yaml".to_string(),
+        lead_agent_id: lead_id.to_string(),
+        lead_resolution_contract_ref: contract_ref.to_string(),
+        mapping_owner: "test".to_string(),
+        entry_attested_by: "test".to_string(),
+        reviewed_at: "2026-04-24".to_string(),
+        phase_c_removal_condition: "Phase C authoritative".to_string(),
+    };
     let map = PhaseBLeadResolverMap {
         schema_version: "phase_b_lead_resolver_v1".to_string(),
         mapping_version: "1".to_string(),
-        entries: vec![
-            LeadResolverEntry {
-                workflow_source_path: "workflows/a.yaml".to_string(),
-                catalog_source_path: "agents/a.yaml".to_string(),
-                lead_agent_id: "lead_1".to_string(),
-                lead_resolution_contract_ref: "contract_1".to_string(),
-                mapping_owner: "test".to_string(),
-                entry_attested_by: "test".to_string(),
-                reviewed_at: "2026-04-24".to_string(),
-                phase_c_removal_condition: "Phase C authoritative".to_string(),
-            },
-            LeadResolverEntry {
-                workflow_source_path: "workflows/a.yaml".to_string(),
-                catalog_source_path: "agents/a.yaml".to_string(),
-                lead_agent_id: "lead_2".to_string(),
-                lead_resolution_contract_ref: "contract_2".to_string(),
-                mapping_owner: "test".to_string(),
-                entry_attested_by: "test".to_string(),
-                reviewed_at: "2026-04-24".to_string(),
-                phase_c_removal_condition: "Phase C authoritative".to_string(),
-            },
-        ],
+        entries: vec![entry("lead_1", "contract_1"), entry("lead_2", "contract_2")],
         mapping_owner: "test".to_string(),
         entry_attestation_rule: "Test".to_string(),
         staleness_review_trigger: "30 days".to_string(),
@@ -1117,14 +1026,9 @@ fn p017_lead_resolver_ambiguous_match_fails_closed() {
     let resolver = PhaseBLeadResolver::from_map(map);
     match resolver.resolve("workflows/a.yaml", "agents/a.yaml") {
         LeadResolution::FailedClosed { reason } => {
-            assert!(
-                reason.contains("Ambiguous"),
-                "Expected ambiguous match failure, got: {reason}"
-            );
+            assert!(reason.contains("Ambiguous"), "Expected ambiguous match failure, got: {reason}");
         }
-        LeadResolution::Resolved { .. } => {
-            panic!("Should fail closed on ambiguous match");
-        }
+        LeadResolution::Resolved { .. } => panic!("Should fail closed on ambiguous match"),
     }
 }
 
@@ -1159,18 +1063,19 @@ fn p017_phase_b_checked_in_lead_resolver_resolves_bundled_workflows() {
 fn p017_conflict_status_terminal_or_operator_classification() {
     use domain::workflow_conflict::WorkflowConflictStatus;
 
-    // Unresolved is the only status eligible for mediation initiation
     assert!(
         !WorkflowConflictStatus::Unresolved.is_terminal_or_operator(),
         "Unresolved should be eligible for mediation"
     );
-
-    // All others should be ineligible
-    assert!(WorkflowConflictStatus::LeadMediationPending.is_terminal_or_operator());
-    assert!(WorkflowConflictStatus::OperatorConfirmationRequired.is_terminal_or_operator());
-    assert!(WorkflowConflictStatus::Resolved.is_terminal_or_operator());
-    assert!(WorkflowConflictStatus::Superseded.is_terminal_or_operator());
-    assert!(WorkflowConflictStatus::TerminalUnverifiable.is_terminal_or_operator());
+    for status in [
+        WorkflowConflictStatus::LeadMediationPending,
+        WorkflowConflictStatus::OperatorConfirmationRequired,
+        WorkflowConflictStatus::Resolved,
+        WorkflowConflictStatus::Superseded,
+        WorkflowConflictStatus::TerminalUnverifiable,
+    ] {
+        assert!(status.is_terminal_or_operator());
+    }
 }
 
 /// P017 B2-003: Verify MediationSettlementService settle_expired correctly
@@ -1179,22 +1084,19 @@ fn p017_conflict_status_terminal_or_operator_classification() {
 async fn p017_settlement_service_expire_path() {
     let pool = test_pool().await;
     let now = Utc::now();
-
-    let mediation = domain::mediation::LeadConflictMediationRecord {
-        id: "med-expire".to_string(),
-        run_id: "run-expire".to_string(),
-        conflict_id: "conflict-expire".to_string(),
-        conflict_fingerprint: "fp-expire".to_string(),
-        lead_agent_id: "lead_agent".to_string(),
-        status: domain::mediation::LeadMediationStatus::OperatorConfirmationRequired,
-        sanitized_progress: Some("Awaiting confirmation".to_string()),
-        created_at: now,
-        updated_at: now,
-        ..crate::test_records::lead_mediation()
-    };
-    db::repos::lead_conflict_mediations::insert(&pool, &mediation)
-        .await
-        .expect("insert mediation");
+    wc_seed_mediation(
+        &pool,
+        "med-expire",
+        "run-expire",
+        "conflict-expire",
+        "fp-expire",
+        domain::mediation::LeadMediationStatus::OperatorConfirmationRequired,
+        Some("Awaiting confirmation"),
+        None,
+        None,
+        now,
+    )
+    .await;
 
     let settlement_svc =
         engine::mediation::settlement::MediationSettlementService::new(pool.clone());
@@ -1202,12 +1104,8 @@ async fn p017_settlement_service_expire_path() {
         .settle_expired("med-expire", now)
         .await
         .expect("settle_expired");
-
     assert_eq!(outcome.settlement_result, "confirmation_deadline_expired");
-    assert_eq!(
-        outcome.recovery_action.as_deref(),
-        Some("clone_or_manual_fallback")
-    );
+    assert_eq!(outcome.recovery_action.as_deref(), Some("clone_or_manual_fallback"));
 
     let settled = db::repos::lead_conflict_mediations::find_by_id(&pool, "med-expire")
         .await
