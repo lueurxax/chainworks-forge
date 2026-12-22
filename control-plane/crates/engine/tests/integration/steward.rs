@@ -33,13 +33,35 @@ async fn stw_seed_ten_runs(pool: &sqlx::PgPool, duration_secs: i64) -> IdeaId {
     idea_id
 }
 
+async fn stw_write_and_seed_done_run(
+    pool: &sqlx::PgPool,
+    idea_id: IdeaId,
+    wf_path: &std::path::Path,
+    cat_path: &std::path::Path,
+) -> RunId {
+    let run_id = RunId::new();
+    let mut run = make_run(run_id, idea_id, RunStatus::Running);
+    run.current_state = Some("done".into());
+    run.workflow_yaml_path = Some(wf_path.to_string_lossy().into_owned());
+    run.agent_catalog_yaml_path = Some(cat_path.to_string_lossy().into_owned());
+    runs::insert(pool, &run).await.unwrap();
+    run_id
+}
+
+fn stw_write_fixtures(dir: &std::path::Path) -> (std::path::PathBuf, std::path::PathBuf) {
+    let wf = dir.join("workflow.yaml");
+    let cat = dir.join("catalog.yaml");
+    std::fs::write(&wf, workflow_fixtures::STEWARD_WORKFLOW).unwrap();
+    std::fs::write(&cat, workflow_fixtures::STEWARD_CATALOG).unwrap();
+    (wf, cat)
+}
+
 #[tokio::test]
 async fn steward_pipeline_tests_persists_analysis_and_deterministic_artifacts() {
     let pool = test_pool().await;
     let idea_id = IdeaId::new();
     ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
     let completed_at = Utc::now();
-
     for idx in 0..10 {
         let run = stw_completed_run(
             RunId::new(),
@@ -49,7 +71,6 @@ async fn steward_pipeline_tests_persists_analysis_and_deterministic_artifacts() 
         );
         runs::insert(&pool, &run).await.unwrap();
     }
-
     let mut legacy = make_run(RunId::new(), idea_id, RunStatus::Completed);
     legacy.completed_at = Some(completed_at - chrono::Duration::seconds(20));
     runs::insert(&pool, &legacy).await.unwrap();
@@ -63,61 +84,35 @@ async fn steward_pipeline_tests_persists_analysis_and_deterministic_artifacts() 
     )
     .await
     .unwrap();
-
     assert_eq!(analysis.status.to_string(), "completed");
     assert_eq!(analysis.cohort_quality.to_string(), "strong");
     assert_eq!(analysis.run_count, 5);
     assert_eq!(
         serde_json::from_str::<serde_json::Value>(&analysis.cohort_keys_json).unwrap(),
-        serde_json::json!({
-            "risk_class": "high",
-            "workflow_family": "mvp_live"
-        })
+        serde_json::json!({"risk_class": "high", "workflow_family": "mvp_live"})
     );
-    assert_eq!(
-        analysis.agent_catalog_snapshot_hash,
-        runtime_inputs.agent_catalog_hash
-    );
-    assert_eq!(
-        analysis.steward_config_snapshot_hash,
-        runtime_inputs.steward_config_hash
-    );
+    assert_eq!(analysis.agent_catalog_snapshot_hash, runtime_inputs.agent_catalog_hash);
+    assert_eq!(analysis.steward_config_snapshot_hash, runtime_inputs.steward_config_hash);
 
     let persisted = db::repos::steward::find_analysis(&pool, &analysis.id)
         .await
         .unwrap()
         .expect("analysis should persist");
-    assert_eq!(
-        persisted.metrics_snapshot_artifact_id,
-        analysis.metrics_snapshot_artifact_id
-    );
+    assert_eq!(persisted.metrics_snapshot_artifact_id, analysis.metrics_snapshot_artifact_id);
 
-    let root = analysis_root(artifact_base.path(), &analysis.id);
-    let metrics_path = root
+    let steward_dir = analysis_root(artifact_base.path(), &analysis.id)
         .join("active-catalog-io")
-        .join("steward")
-        .join("metrics-window.json");
-    let metrics_json = std::fs::read_to_string(metrics_path).unwrap();
-    let metrics: serde_json::Value = serde_json::from_str(&metrics_json).unwrap();
+        .join("steward");
+    let metrics: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(steward_dir.join("metrics-window.json")).unwrap()).unwrap();
     assert_eq!(metrics["run_count"], 5);
     assert_eq!(metrics["legacy_pre_p049_excluded_count"], 1);
-
-    let workflow_snapshot_path = root
-        .join("active-catalog-io")
-        .join("steward")
-        .join("workflow-snapshot.json");
     let workflow_snapshot: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(workflow_snapshot_path).unwrap()).unwrap();
-    assert_eq!(
-        workflow_snapshot["primary_workflow_family"],
-        serde_json::json!("mvp_live")
-    );
+        serde_json::from_str(&std::fs::read_to_string(steward_dir.join("workflow-snapshot.json")).unwrap()).unwrap();
+    assert_eq!(workflow_snapshot["primary_workflow_family"], serde_json::json!("mvp_live"));
     assert_eq!(workflow_snapshot["snapshot_count"], serde_json::json!(1));
     assert!(
-        root.join("active-catalog-io")
-            .join("steward")
-            .join("catalog-snapshot.json")
-            .exists(),
+        steward_dir.join("catalog-snapshot.json").exists(),
         "analysis must materialize current daemon-owned catalog snapshot"
     );
 }
@@ -127,10 +122,9 @@ async fn steward_pipeline_tests_persists_failed_analysis_when_deterministic_slic
     let pool = test_pool().await;
     let idea_id = IdeaId::new();
     ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-
-    let completed_at = Utc::now();
-    let run = stw_completed_run(RunId::new(), idea_id, completed_at, "{not-json");
-    runs::insert(&pool, &run).await.unwrap();
+    runs::insert(&pool, &stw_completed_run(RunId::new(), idea_id, Utc::now(), "{not-json"))
+        .await
+        .unwrap();
 
     let result = engine::steward::run_steward_analysis(
         &pool,
@@ -138,7 +132,6 @@ async fn steward_pipeline_tests_persists_failed_analysis_when_deterministic_slic
         engine::steward::StewardAnalysisRequest::manual(tempfile::tempdir().unwrap().path()),
     )
     .await;
-
     assert!(result.is_err());
     let failed = db::repos::steward::list_analyses(
         &pool,
@@ -148,11 +141,7 @@ async fn steward_pipeline_tests_persists_failed_analysis_when_deterministic_slic
     .await
     .unwrap();
     assert_eq!(failed.len(), 1);
-    assert!(failed[0]
-        .error_summary
-        .as_deref()
-        .unwrap_or_default()
-        .contains("parse workflow snapshot"));
+    assert!(failed[0].error_summary.as_deref().unwrap_or_default().contains("parse workflow snapshot"));
 }
 
 #[tokio::test]
@@ -161,24 +150,9 @@ async fn steward_pipeline_tests_detects_degradation_and_persists_recommendation(
     let idea_id = IdeaId::new();
     ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
     let completed_at = Utc::now();
-
-    for idx in 0..5 {
-        insert_steward_completed_run(
-            &pool,
-            idea_id,
-            completed_at - chrono::Duration::seconds(idx),
-            200,
-        )
-        .await;
-    }
-    for idx in 5..10 {
-        insert_steward_completed_run(
-            &pool,
-            idea_id,
-            completed_at - chrono::Duration::seconds(idx),
-            100,
-        )
-        .await;
+    for idx in 0..10 {
+        let secs = if idx < 5 { 200 } else { 100 };
+        insert_steward_completed_run(&pool, idea_id, completed_at - chrono::Duration::seconds(idx), secs).await;
     }
 
     let mut runtime_inputs = steward_test_runtime_inputs();
@@ -198,21 +172,16 @@ async fn steward_pipeline_tests_detects_degradation_and_persists_recommendation(
     )
     .await
     .unwrap();
-
     assert_eq!(analysis.degradation_count, 1);
-    let recommendations = db::repos::steward::list_recommendations(&pool, &analysis.id)
-        .await
-        .unwrap();
+    let recommendations = db::repos::steward::list_recommendations(&pool, &analysis.id).await.unwrap();
     assert_eq!(recommendations.len(), 1);
     assert_eq!(recommendations[0].target_metric, "lead_time_median_seconds");
 
-    let alerts_path =
-        analysis_root(artifact_base.path(), &analysis.id).join("degradation-alerts.json");
-    let alerts_json = std::fs::read_to_string(&alerts_path).unwrap();
-    assert!(
-        !alerts_json.contains("analysis_id"),
-        "deterministic alert artifacts must not embed random analysis ids"
-    );
+    let alerts_json = std::fs::read_to_string(
+        analysis_root(artifact_base.path(), &analysis.id).join("degradation-alerts.json"),
+    )
+    .unwrap();
+    assert!(!alerts_json.contains("analysis_id"), "deterministic alert artifacts must not embed random analysis ids");
     let second = engine::steward::run_steward_analysis(
         &pool,
         &runtime_inputs,
@@ -328,13 +297,9 @@ async fn steward_metrics_tests_use_domain_decisions_and_frozen_stage_families() 
     )
     .await
     .unwrap();
-
     assert_eq!(metrics.approval_rejection_rate, 0.5);
     assert_eq!(metrics.cost_by_stage_family.get("proposal"), Some(&10));
-    assert_eq!(
-        metrics.cost_by_stage_family.get("implementation"),
-        Some(&20)
-    );
+    assert_eq!(metrics.cost_by_stage_family.get("implementation"), Some(&20));
     assert_eq!(metrics.cost_by_stage_family.get("audit"), Some(&30));
 }
 
@@ -500,53 +465,36 @@ agents:
     let adapter = Arc::new(ClaudeAgentAdapter::new_with_binary(
         script.to_string_lossy().into_owned(),
     )) as Arc<dyn acp::adapters::AcpAdapter>;
-    let acp = Arc::new(AcpRuntimeManager::new_with_adapters(vec![adapter]));
     let executor = BackgroundExecutor::new_with_steward_runtime_inputs(
         pool.clone(),
         work_queue.clone(),
         orchestrator,
-        acp,
+        Arc::new(AcpRuntimeManager::new_with_adapters(vec![adapter])),
         events,
         Arc::new(runtime_inputs),
     );
-
     let artifact_base = temp_root.join("artifacts");
     work_queue
         .enqueue(
-            db::work_item::WorkItemKind::StewardAnalysis,
+            WorkItemKind::StewardAnalysis,
             None,
             None,
-            serde_json::json!({
-                "reason": "manual",
-                "artifact_base": artifact_base.to_string_lossy()
-            }),
+            serde_json::json!({"reason": "manual", "artifact_base": artifact_base.to_string_lossy()}),
         )
         .await
         .unwrap();
 
     assert!(process_due_item(&executor).await.unwrap());
-    let analyses = db::repos::steward::list_analyses(&pool, 10, None)
-        .await
-        .unwrap();
+    let analyses = db::repos::steward::list_analyses(&pool, 10, None).await.unwrap();
     assert_eq!(analyses.len(), 1);
-    assert!(
-        analyses[0].health_report_artifact_id.is_some(),
-        "Steward ACP analysis status={} error={:?}",
-        analyses[0].status,
-        analyses[0].error_summary
-    );
-    assert!(
-        analyses[0].audit_report_artifact_id.is_some(),
-        "Steward ACP analysis status={} error={:?}",
-        analyses[0].status,
-        analyses[0].error_summary
-    );
-    assert!(
-        analyses[0].agent_tuning_artifact_id.is_some(),
-        "Steward ACP analysis status={} error={:?}",
-        analyses[0].status,
-        analyses[0].error_summary
-    );
+    let analysis = &analyses[0];
+    for id in [
+        &analysis.health_report_artifact_id,
+        &analysis.audit_report_artifact_id,
+        &analysis.agent_tuning_artifact_id,
+    ] {
+        assert!(id.is_some(), "Steward ACP analysis status={} error={:?}", analysis.status, analysis.error_summary);
+    }
 }
 
 // The scheduler's indexed cutoff delays claims of freshly queued work.
@@ -593,40 +541,21 @@ async fn steward_trigger_tests_manual_command_enqueues_shared_work_item() {
 async fn steward_trigger_tests_completed_run_consumes_config_change_pending_first() {
     let pool = test_pool().await;
     let idea_id = IdeaId::new();
-    let run_id = RunId::new();
     ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-
     let temp = tempfile::tempdir().unwrap();
-    let workflow_path = temp.path().join("workflow.yaml");
-    let catalog_path = temp.path().join("catalog.yaml");
-    std::fs::write(&workflow_path, workflow_fixtures::STEWARD_WORKFLOW).unwrap();
-    std::fs::write(&catalog_path, workflow_fixtures::STEWARD_CATALOG).unwrap();
+    let (workflow_path, catalog_path) = stw_write_fixtures(temp.path());
+    let run_id = stw_write_and_seed_done_run(&pool, idea_id, &workflow_path, &catalog_path).await;
+    db::repos::steward::mark_config_change_pending(&pool, Some("config-hash"), Some("catalog-hash"))
+        .await
+        .unwrap();
 
-    let mut run = make_run(run_id, idea_id, RunStatus::Running);
-    run.current_state = Some("done".into());
-    run.workflow_yaml_path = Some(workflow_path.to_string_lossy().into_owned());
-    run.agent_catalog_yaml_path = Some(catalog_path.to_string_lossy().into_owned());
-    runs::insert(&pool, &run).await.unwrap();
-    db::repos::steward::mark_config_change_pending(
-        &pool,
-        Some("config-hash"),
-        Some("catalog-hash"),
-    )
-    .await
-    .unwrap();
-
-    let orchestrator = test_orchestrator(&pool);
-    orchestrator.advance_run(run_id).await.unwrap();
-
+    test_orchestrator(&pool).advance_run(run_id).await.unwrap();
     let item = claim_steward_item(&pool).await;
-    assert_eq!(item.kind, db::work_item::WorkItemKind::StewardAnalysis);
+    assert_eq!(item.kind, WorkItemKind::StewardAnalysis);
     let payload: serde_json::Value = serde_json::from_str(&item.payload_json).unwrap();
     assert_eq!(payload["reason"], "config_change");
     assert!(
-        db::repos::steward::take_config_change_pending(&pool)
-            .await
-            .unwrap()
-            .is_none(),
+        db::repos::steward::take_config_change_pending(&pool).await.unwrap().is_none(),
         "config-change pending flag must be consumed once"
     );
 }
@@ -636,35 +565,18 @@ async fn steward_trigger_tests_post_run_hook_honors_interval() {
     let pool = test_pool().await;
     let idea_id = IdeaId::new();
     ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-    db::repos::steward::set_post_run_trigger_config(&pool, true, 2)
-        .await
-        .unwrap();
-
+    db::repos::steward::set_post_run_trigger_config(&pool, true, 2).await.unwrap();
     let temp = tempfile::tempdir().unwrap();
-    let workflow_path = temp.path().join("workflow.yaml");
-    let catalog_path = temp.path().join("catalog.yaml");
-    std::fs::write(&workflow_path, workflow_fixtures::STEWARD_WORKFLOW).unwrap();
-    std::fs::write(&catalog_path, workflow_fixtures::STEWARD_CATALOG).unwrap();
-
+    let (workflow_path, catalog_path) = stw_write_fixtures(temp.path());
     let orchestrator = test_orchestrator(&pool);
 
     for idx in 0..2 {
-        let run_id = RunId::new();
-        let mut run = make_run(run_id, idea_id, RunStatus::Running);
-        run.current_state = Some("done".into());
-        run.workflow_yaml_path = Some(workflow_path.to_string_lossy().into_owned());
-        run.agent_catalog_yaml_path = Some(catalog_path.to_string_lossy().into_owned());
-        runs::insert(&pool, &run).await.unwrap();
+        let run_id = stw_write_and_seed_done_run(&pool, idea_id, &workflow_path, &catalog_path).await;
         orchestrator.advance_run(run_id).await.unwrap();
-
         if idx == 0 {
-            for item in work_items::list_by_status(&pool, WorkItemStatus::Pending)
-                .await
-                .unwrap()
-            {
+            for item in work_items::list_by_status(&pool, WorkItemStatus::Pending).await.unwrap() {
                 if item.kind == WorkItemKind::StewardAnalysis {
-                    let payload: serde_json::Value =
-                        serde_json::from_str(&item.payload_json).unwrap();
+                    let payload: serde_json::Value = serde_json::from_str(&item.payload_json).unwrap();
                     assert_ne!(
                         payload["completed_run_id"],
                         run_id.to_string(),
@@ -674,7 +586,7 @@ async fn steward_trigger_tests_post_run_hook_honors_interval() {
             }
         } else {
             let item = claim_steward_item(&pool).await;
-            assert_eq!(item.kind, db::work_item::WorkItemKind::StewardAnalysis);
+            assert_eq!(item.kind, WorkItemKind::StewardAnalysis);
             let payload: serde_json::Value = serde_json::from_str(&item.payload_json).unwrap();
             assert_eq!(payload["reason"], "post_run_hook");
             assert_eq!(payload["completed_run_id"], run_id.to_string());
