@@ -6177,18 +6177,7 @@ fn runtime_event_id(
 // boundary-no-op: share test data construction for existing boundary assertions.
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn p117_force_reconcile_returns_the_verified_settlement_tool() {
-        let denied = super::p083_command_error(
-            "sideEffectsForceReconcile",
-            &engine::release::connect_recovery::ConnectReconciliationRequired.to_string(),
-        );
-        assert_eq!(denied.message, "side_effect_not_reconcilable");
-        let fields = denied.extensions.unwrap();
-        assert_eq!(fields.get("recommended_mcp_tool"),
-            Some(&async_graphql::Value::from("effects.clear_after_manual_verification")));
-    }
-
+    use super::*;
     use crate::test_fixtures::artifact_readback::{
         persist_blocked_implementation_summary, persist_rollout_contract_readback, RolloutFixture,
     };
@@ -6200,27 +6189,23 @@ mod tests {
     use crate::test_fixtures::validation::{
         seed_validation_attempt, validation_failure_payload, validation_failure_record,
     };
-    const VALIDATION_FAILURE_ID: &str = "33333333-3333-3333-3333-333333333333";
-    use super::*;
-
     use async_graphql::Request;
     use chrono::Utc;
     use db::repos::{
-        artifacts, audit_log, ideas, projections, provider_sessions, runs, stages, steward,
-        workflow_conflicts,
+        approvals, artifacts, audit_log, ideas, projections, provider_sessions, runs, stages,
+        steward, workflow_conflicts,
     };
     use db::write_class::{ReplayPolicy, WriteClass, WriteLane, WriteOperation, WriteResult};
+    use domain::approval::{Approval, ApprovalDecision};
     use domain::artifact::{Artifact, ArtifactFormat};
-
     use domain::idea::Idea;
-    use domain::ids::{ArtifactId, IdeaId, RunId};
-
+    use domain::ids::{ApprovalId, ArtifactId, IdeaId, RunId};
+    use domain::mediation::{LeadConflictMediationRecord, LeadMediationStatus};
+    use domain::stage::{StageExecution, StageStatus};
     use domain::steward::{
         CohortQuality, StewardAnalysis, StewardAnalysisRunLink, StewardAnalysisStatus,
         StewardRecommendation,
     };
-
-    use domain::mediation::{LeadConflictMediationRecord, LeadMediationStatus};
     use domain::workflow_conflict::{
         candidate_transition_hash, workflow_conflict_fingerprint, CandidateTransitionEvaluation,
         CandidateTransitionResult, WorkflowConflictReason, WorkflowConflictRecord,
@@ -6233,415 +6218,78 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
 
-    /// Shared in-process `LifecycleReporter` for tests. Every `build_schema`
-    /// call now requires a reporter per P042 §5.2; tests get a default one
-    /// seeded in `NotStarted` unless they need a specific transition.
+    const VALIDATION_FAILURE_ID: &str = "33333333-3333-3333-3333-333333333333";
+    const P093_CODEX_PROVIDER_ALIASES: [&str; 5] =
+        ["codex", "codex_acp", "codex_cli", "codex_cli_acp", "openai_codex"];
+    const P093_NON_CODEX_PROVIDER_ALIASES: [&str; 12] = [
+        "claude", "claude_acp", "claude_agent", "claude_agent_acp",
+        // Historical provider identifiers must remain opaque in timeline readback.
+        "gemini", "gemini_acp", "gemini_cli", "gemini_cli_acp",
+        "auggie", "auggie_acp", "junie", "junie_acp",
+    ];
+    const P072_UI_POLICY_JSON: &str = r#"{
+        "schema_version": 2,
+        "principals": [
+            {
+                "token": "default-token",
+                "id": "default-operator",
+                "class": "operator",
+                "surface_policies": {
+                    "graphql": {
+                        "allow_queries": true,
+                        "allow_subscriptions": true,
+                        "allowed_mutations": ["approveApproval", "rejectApproval"]
+                    },
+                    "mcp": { "allowed_tools": ["runs.list", "runs.get"] }
+                }
+            },
+            {
+                "token": "ui-token",
+                "id": "ui_operator",
+                "class": "operator",
+                "surface_policies": {
+                    "graphql": {
+                        "allow_queries": true,
+                        "allow_subscriptions": true,
+                        "allowed_mutations": ["approveApproval", "rejectApproval"]
+                    },
+                    "mcp": { "allowed_tools": [] }
+                }
+            }
+        ]
+    }"#;
+    static P087_GQL_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    macro_rules! check_json {
+        ($val:expr, $($key:expr => $expected:expr),+ $(,)?) => {{
+            let __v = &$val;
+            $(
+                assert_eq!(__v[$key], $expected, "field {} mismatch in {__v}", $key);
+            )+
+        }};
+    }
+
     fn test_reporter() -> LifecycleReporter {
         LifecycleReporter::new(0, "test", event_bus::new_bus(16))
     }
 
-    #[tokio::test]
-    async fn runtime_timeline_p093_review_context_quarantine_keeps_queries_and_stops_mutation_entry() {
-        let pool = test_pool().await;
-        let idea_id = IdeaId::new();
-        let run_id = RunId::new();
-        ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-        runs::insert(&pool, &make_run(run_id, idea_id)).await.unwrap();
-        sqlx::query("INSERT INTO review_source_quarantine(run_id,reason) VALUES($1,'unconfined_provider_source_conflict')")
-            .bind(run_id.to_string()).execute(&pool).await.unwrap();
-        let schema = build_schema(pool.clone(), make_command_handler(pool.clone()),
-            event_bus::new_bus(64), auth::PrincipalTable::test_fixture(), test_reporter());
-        let query = schema.execute(Request::new(format!("{{ run(id: \"{run_id}\") {{ id }} }}"))
-            .data(test_principal())).await;
-        assert!(query.errors.is_empty(), "authorized history query must remain available: {:?}", query.errors);
-        assert_eq!(query.data.into_json().unwrap()["run"]["id"], run_id.to_string());
-        // A malformed resolver argument proves the quarantine fence runs before
-        // resolver work rather than depending on a later database write error.
-        let denied = schema.execute(Request::new(
-            "mutation { approveApproval(approvalId: \"not-a-uuid\", requestId: \"a0000000-0000-4000-8000-000000000003\") { journalId } }"
-        ).data(test_principal())).await;
-        assert!(denied.errors.iter().any(|e| e.message == "unconfined_provider_source_conflict"), "{denied:?}");
-        let journals: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM command_journal").fetch_one(&pool).await.unwrap();
-        assert_eq!(journals, 0, "quarantine must stop the mutation before command effects");
-        let audit_before: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM audit_log").fetch_one(&pool).await.unwrap();
-        let forbidden = schema.execute(Request::new(
-            "mutation { approveApproval(approvalId: \"not-a-uuid\", requestId: \"a0000000-0000-4000-8000-000000000003\") { journalId } }"
-        ).data(auth::Principal::new("observer", auth::PrincipalClass::Observer))
-            .data(Arc::new(auth::boundary::BoundaryPolicy::from_embedded_with_mode(
-                auth::boundary::PolicyMode::Enforce).unwrap()))).await;
-        assert!(!forbidden.errors.is_empty());
-        assert!(forbidden.errors.iter().all(|e| e.message != "unconfined_provider_source_conflict"),
-            "quarantine must preserve authorization denials: {forbidden:?}");
-        let audit_after: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM audit_log").fetch_one(&pool).await.unwrap();
-        assert_eq!(audit_after, audit_before + 1, "enforced authorization denial retains its durable audit");
+    fn test_principal() -> auth::Principal {
+        auth::Principal::new("test-operator", auth::PrincipalClass::Operator)
     }
 
-    #[test]
-    fn mutation_name_converter_covers_approval_mutations() {
-        for m in [MutationName::ApproveApproval, MutationName::RejectApproval, MutationName::ApprovalsResolve] {
-            assert_eq!(capability_id_for(m), domain::CapabilityToolId::ApprovalsResolve);
-        }
+    fn observer_principal() -> auth::Principal {
+        auth::Principal::new("test-observer", auth::PrincipalClass::Observer)
     }
 
-    #[tokio::test]
-    async fn graphql_mutation_root_exposes_only_approval_mutations() {
-        let pool = test_pool().await;
-        let sdl = test_schema(&pool).sdl();
-        for present in ["approveApproval(", "rejectApproval(", "approvalsResolve(", "enum ApprovalResolution"] {
-            assert!(sdl.contains(present));
-        }
-        for absent in ["startRun(", "approveStage(", "rejectStage(", "retryStage(", "overrideLegacyDiscoveryPolicy(", "cancelRun("] {
-            assert!(!sdl.contains(absent), "{absent} must not be present on GraphQL MutationRoot");
-        }
-    }
-
-    #[tokio::test]
-    async fn p083_graphql_sdl_exposes_caller_request_id_scalar_and_identity_hold_query() {
-        let pool = test_pool().await;
-        let sdl = test_schema(&pool).sdl();
-        for frag in [
-            "scalar CallerRequestId", "type DenialPayload", "enum DenialReason",
-            "union RunsCancelPayload = RunsCancelSuccess | DenialPayload",
-            "union ApprovalsResolvePayload = ApprovalsResolveSuccess | DenialPayload",
-            "union ProviderSessionShutdownPayload = ProviderSessionShutdownSuccess | DenialPayload",
-            "union P083RollbackExecutionPayload = P083RollbackExecutionSuccess | DenialPayload",
-            "union P083SetEnforcementModePayload = P083SetEnforcementModeSuccess | DenialPayload",
-            "union RunsRetryPayload = RunsRetrySuccess | DenialPayload",
-            "union StagesRetryPayload = StagesRetrySuccess | DenialPayload",
-            "union SideEffectsForceReconcilePayload = SideEffectsForceReconcileSuccess | DenialPayload",
-            "runsCancel(", "approvalsResolve(", "providerSessionShutdown(", "p083RollbackExecution(",
-            "p083SetEnforcementMode(", "runsRetry(", "stagesRetry(", "sideEffectsForceReconcile(",
-            "p083MarkProviderSessionProcessAbsent(", "callerRequestId: CallerRequestId!", "p083IdentityHoldSessions(",
-        ] {
-            assert!(sdl.contains(frag), "{frag} missing from SDL");
-        }
-        assert!(!sdl.contains("callerRequestId: String!"), "P083 lifecycle mutations must use CallerRequestId, not String");
-    }
-
-    #[tokio::test]
-    async fn p083_identity_hold_sessions_query_returns_authoritative_redacted_readback() {
-        let pool = test_pool().await;
-        let (_, run_id) = seed_run(&pool, make_run).await;
-        let sid = "p083-held-session-1";
-        provider_sessions::insert(&pool, sid, &run_id.to_string(), None, "claude").await.unwrap();
-        provider_sessions::set_process_identity(&pool, sid, 4242, "raw-process-start-identity").await.unwrap();
-        provider_sessions::insert_cancellation_intent(&pool, sid, 7, "operator_cancel", 1234, None).await.unwrap();
-        assert!(provider_sessions::hold_identity_ambiguous(&pool, sid, 7).await.unwrap());
-        let json = operator_json(&test_schema(&pool), format!(
-            r#"query {{ p083IdentityHoldSessions(runId: "{run_id}") {{ providerSessionId providerName cancellationEpoch lastSeenPid processStartIdentityHash liveProbeStatus liveProbeDetail latestReceiptId reasonDetail }} }}"#
-        )).await;
-        let sessions = json["p083IdentityHoldSessions"].as_array().unwrap();
-        assert_eq!(sessions.len(), 1);
-        let s = &sessions[0];
-        assert_eq!(s["providerSessionId"], serde_json::json!(sid));
-        assert_eq!(s["providerName"], serde_json::json!("claude"));
-        assert_eq!(s["cancellationEpoch"], serde_json::json!(7));
-        assert_eq!(s["lastSeenPid"], serde_json::json!(4242));
-        assert_eq!(s["reasonDetail"], serde_json::json!("operator_cancel"));
-        let iref = s["processStartIdentityHash"].as_str().unwrap();
-        assert_eq!(iref.len(), 64);
-        assert_ne!(iref, "raw-process-start-identity");
-        assert!(matches!(s["liveProbeStatus"].as_str(), Some("match" | "mismatch" | "absent" | "unverifiable")), "bounded live probe status: {s:?}");
-        assert!(!s["liveProbeDetail"].as_str().unwrap().is_empty(), "live probe detail required");
-    }
-
-    #[tokio::test]
-    async fn runtime_timeline_p093_readback_fields_are_in_schema() {
-        let pool = test_pool().await;
-        let sdl = test_schema(&pool).sdl();
-        for field in ["timelineRawDetail(", "rawDetail", "rawDetailBytes", "rawDetailTruncated", "rawDetailHandle", "rawDetailDigest", "fullRawAvailable", "detailDigest", "detailCharCount", "chunkCount", "isStreaming", "isTerminal", "stateLabel"] {
-            assert!(sdl.contains(field), "schema should expose {field}");
-        }
-    }
-
-    #[test]
-    fn runtime_timeline_p093_event_synthesizes_metadata_without_swift_inference() {
-        let event = GqlRuntimeEvent::from_parts(
-            ID("run-1".into()), "state_10".into(), "code_writer".into(), "claude".into(),
-            "meaningful_progress".into(), Some("Agent response".into()), Some("chunk".into()),
-            Some("text_chunk".into()), Some("session-1".into()), "2026-05-21T08:44:47Z".into(),
-        );
-        assert!(event.id.as_str().starts_with("rte_"));
-        assert_eq!(event.raw_detail.as_deref(), Some("chunk"));
-        assert_eq!(event.raw_detail_bytes, Some(5));
-        assert_eq!(event.detail_char_count, Some(5));
-        assert_eq!(event.chunk_count, Some(1));
-        assert!(event.is_streaming);
-        assert!(!event.is_terminal);
-        assert_eq!(event.state_label.as_deref(), Some("state_10"));
-        assert!(event.full_raw_available);
-        assert!(!event.raw_detail_truncated);
-        assert!(event.raw_detail_digest.as_deref().unwrap().starts_with("sha256:"));
-    }
-
-    async fn seed_p093_run(pool: &PgPool, stage_id: &str, label: &str, agent_id: &str, provider: &str) -> (RunId, domain::ids::StageExecutionId, domain::agent::AgentExecution) {
-        let idea_id = IdeaId::new();
-        let run_id = RunId::new();
-        ideas::insert(pool, &make_idea(idea_id)).await.unwrap();
-        let mut run = make_run(run_id, idea_id);
-        run.status = domain::run::RunStatus::Running;
-        runs::insert(pool, &run).await.unwrap();
-        let stage = make_stage_execution(run_id, stage_id, label, Utc::now());
-        let stage_id_val = stage.id;
-        stages::insert(pool, &stage).await.unwrap();
-        let execution = make_agent_execution(stage_id_val, agent_id, provider, Utc::now());
-        db::repos::agent_executions::insert(pool, &execution).await.unwrap();
-        (run_id, stage_id_val, execution)
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    async fn insert_p093_raw_detail(
-        pool: &PgPool, handle: &str, run_id: &str, exec_id: &str, session: &str,
-        event_id: &str, raw: &str, digest: &str, status: &str, expires_at: Option<String>,
-    ) {
-        pg_test_support::execute!(
-            pool,
-            "INSERT INTO timeline_raw_details (handle, run_id, agent_execution_id, session_generation_id, timeline_event_id, raw_detail, raw_detail_bytes, raw_detail_digest, status, expires_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
-            handle, run_id, exec_id, session, event_id, raw, raw.len() as i64, digest, status, expires_at
+    fn assert_err_contains(resp: &async_graphql::Response, needle: &str, ctx: &str) {
+        assert!(
+            resp.errors.iter().any(|e| e.message.contains(needle)),
+            "{ctx} (expected '{needle}'): {resp:?}"
         );
     }
 
-    #[tokio::test]
-    async fn runtime_timeline_p093_live_over_budget_event_persists_resolvable_raw_detail() {
-        use async_graphql::futures_util::StreamExt;
-        let pool = test_pool().await;
-        let bus = event_bus::new_bus(16);
-        let (run_id, stage_execution_id, _) = seed_p093_run(&pool, "state_10", "Implementation", "code_writer", "claude").await;
-        let schema = test_schema_with(&pool, bus.clone(), auth::PrincipalTable::test_fixture());
-        let raw = format!("{}{}", "a".repeat(530_000), "tail-marker");
-        let mut outputs: std::collections::BTreeMap<String,String>=(0..1024).map(|index|(format!("input-{index}"),"test".into())).collect();
-        outputs.insert("private_input".into(),raw.clone());
-        db::repos::review_source_access::configure(&pool,run_id,0,&[]).await.unwrap();
-        db::repos::workflow_outputs::commit(&pool,&db::repos::workflow_outputs::CommitOutputs {
-            run_id,stage_execution_id:&stage_execution_id.to_string(),agent_execution_id:None,
-            expected_generation:0,idempotency_key:"timeline-source",inputs:&[],outputs:&outputs,
-        }).await.unwrap();
-        let expected_digest = sha256_digest(&raw);
-        let mut stream = schema.execute_stream(
-            Request::new(r#"subscription($runId: ID!) { runtimeStatusChanged(runId: $runId) { rawDetail rawDetailBytes rawDetailTruncated rawDetailHandle rawDetailDigest fullRawAvailable } }"#)
-                .variables(Variables::from_json(serde_json::json!({ "runId": run_id.to_string() })))
-                .data(test_principal()),
-        );
-        let (bus_for_event, raw_for_event) = (bus.clone(), raw.clone());
-        tokio::spawn(async move {
-            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-            let _ = bus_for_event.send(DomainEvent::RuntimeTimelineEvent {
-                run_id, stage_id: "state_10".into(), agent_id: "code_writer".into(), provider: "claude".into(),
-                event_kind: "meaningful_progress".into(), title: "Agent response".into(), detail: Some(raw_for_event),
-                surface_label: "text_chunk".into(), session_generation_id: Some("session-code_writer".into()),
-            });
-        });
-
-        let frame = tokio::time::timeout(std::time::Duration::from_secs(5), stream.next()).await
-            .expect("runtime timeline subscription frame timed out")
-            .expect("runtime timeline subscription ended");
-        assert!(frame.errors.is_empty(), "runtime timeline over-budget event should stream without errors: {frame:?}");
-        let json = frame.data.into_json().unwrap();
-        let event = &json["runtimeStatusChanged"];
-        assert_eq!(event["rawDetailTruncated"], serde_json::json!(true));
-        assert_eq!(event["rawDetailBytes"], serde_json::json!(524_288));
-        assert_eq!(event["rawDetailDigest"], serde_json::json!(expected_digest));
-        assert_eq!(event["fullRawAvailable"], serde_json::json!(true));
-        let retained = event["rawDetail"].as_str().unwrap();
-        assert_eq!(retained.len(), 524_288);
-        assert!(retained.ends_with("tail-marker"));
-        let handle = event["rawDetailHandle"].as_str().expect("over-budget live event should expose daemon raw-detail handle");
-
-        let resolved_json = operator_json(&schema, format!(r#"query {{ timelineRawDetail(handle: "{handle}") {{ status rawDetail rawDetailBytes rawDetailDigest errorReason }} }}"#)).await;
-        let resolved = &resolved_json["timelineRawDetail"];
-        assert_eq!(resolved["status"], serde_json::json!("available"));
-        assert_eq!(resolved["rawDetailBytes"], serde_json::json!(raw.len()));
-        assert_eq!(resolved["rawDetailDigest"], serde_json::json!(expected_digest));
-        assert_eq!(resolved["rawDetail"], serde_json::json!(raw));
-        assert!(resolved["errorReason"].is_null());
-        let mut outside = test_principal();
-        outside.run_scope = Some([RunId::new().to_string()].into_iter().collect());
-        let scoped = schema.execute(Request::new(format!(
-            r#"{{ timelineRawDetail(handle:"{handle}") {{ status rawDetailDigest }} }}"#
-        )).data(outside)).await;
-        assert!(scoped.errors.is_empty());
-        assert_eq!(scoped.data.into_json().unwrap()["timelineRawDetail"]["status"],"missing");
-        let principal = test_principal();
-        let rule = db::repos::review_source_access::PolicyRule {
-            recipient: db::repos::review_source_access::Recipient::Principal {
-                run_id,
-                principal_id: principal.id.clone(),
-            },
-            source_name: "private_input".into(),
-            allowed: false,
-        };
-        db::repos::review_source_access::configure(&pool, run_id, 1, &[rule]).await.unwrap();
-        let hidden = schema.execute(Request::new(format!(
-            r#"{{ known: timelineRawDetail(handle: "{handle}") {{ status rawDetail rawDetailDigest errorReason }}
-                   absent: timelineRawDetail(handle: "unknown") {{ status rawDetail rawDetailDigest errorReason }} }}"#
-        )).data(principal)).await;
-        assert!(hidden.errors.is_empty());
-        let hidden = hidden.data.into_json().unwrap();
-        assert_eq!(hidden["known"]["status"], hidden["absent"]["status"]);
-        assert_eq!(hidden["known"], hidden["absent"]);
-
-        for detail in ["tail-marker".into(), raw] {
-            bus.send(DomainEvent::RuntimeTimelineEvent {
-                run_id, stage_id: "state_10".into(), agent_id: "code_writer".into(),
-                provider: "claude".into(), event_kind: "meaningful_progress".into(),
-                title: "Agent response".into(), detail: Some(detail),
-                surface_label: "text_chunk".into(), session_generation_id: Some("session-code_writer".into()),
-            }).unwrap();
-            assert!(tokio::time::timeout(std::time::Duration::from_millis(150), stream.next()).await.is_err(),
-                "revoked open stream should emit no frame");
-        }
-
-    }
-
-    #[tokio::test]
-    async fn runtime_timeline_p093_raw_detail_resolver_covers_status_matrix() {
-        let pool = test_pool().await;
-        let schema = test_schema(&pool);
-        let raw = "full retained raw response";
-        let digest = sha256_digest(raw);
-        let (run_id, _, execution) = seed_p093_run(&pool, "state_10", "Implementation", "code_writer", "claude").await;
-        let (run_str, exec_str) = (run_id.to_string(), execution.id.to_string());
-        for (handle, status, detail, digest_override) in [
-            ("trd_available", "available", raw, digest.as_str()),
-            ("trd_stale", "stale", "", "sha256:empty"),
-            ("trd_unauthorized", "unauthorized", "", "sha256:empty"),
-            ("trd_unavailable", "unavailable", "", "sha256:empty"),
-            ("trd_status_mismatch", "digest_mismatch", raw, digest.as_str()),
-            ("trd_digest_mismatch", "available", raw, "sha256:not-the-content"),
-        ] {
-            insert_p093_raw_detail(&pool, handle, &run_str, &exec_str, "session-code_writer", &format!("rte_{handle}"), detail, digest_override, status, None).await;
-        }
-        let response = operator_request(&schema, r#"query {
-          available: timelineRawDetail(handle: "trd_available") { status rawDetail rawDetailBytes rawDetailDigest errorReason }
-          missing: timelineRawDetail(handle: "trd_missing") { status errorReason }
-          stale: timelineRawDetail(handle: "trd_stale") { status errorReason }
-          unauthorized: timelineRawDetail(handle: "trd_unauthorized") { status errorReason }
-          unavailable: timelineRawDetail(handle: "trd_unavailable") { status errorReason }
-          statusMismatch: timelineRawDetail(handle: "trd_status_mismatch") { status errorReason }
-          digestMismatch: timelineRawDetail(handle: "trd_digest_mismatch") { status errorReason }
-        }"#).await;
-        assert!(response.errors.is_empty(), "raw detail resolver should fail closed through result statuses: {response:?}");
-        let json = response.data.into_json().unwrap();
-        assert_eq!(json["available"]["rawDetail"], serde_json::json!(raw));
-        assert_eq!(json["available"]["rawDetailDigest"], serde_json::json!(digest));
-        for (alias, status, reason) in [
-            ("available", Some("available"), None),
-            ("missing", None, Some("handle_not_found")),
-            ("stale", Some("stale"), Some("handle_expired")),
-            ("unauthorized", Some("unauthorized"), Some("event_not_authorized")),
-            ("unavailable", Some("unavailable"), Some("storage_unavailable")),
-            ("statusMismatch", Some("digest_mismatch"), None),
-            ("digestMismatch", None, Some("digest_validation_failed")),
-        ] {
-            if let Some(s) = status { assert_eq!(json[alias]["status"], serde_json::json!(s)); }
-            if let Some(r) = reason { assert_eq!(json[alias]["errorReason"], serde_json::json!(r)); }
-        }
-    }
-
-    #[tokio::test]
-    async fn runtime_timeline_p093_raw_detail_resolver_enforces_expiry_and_scope() {
-        let pool = test_pool().await;
-        let (run_id, _, execution) = seed_p093_run(&pool, "state_10", "Implementation", "code_writer", "claude").await;
-        let (run_str, exec_str) = (run_id.to_string(), execution.id.to_string());
-        let raw = "full scoped raw detail";
-        let digest = sha256_digest(raw);
-        let future = (Utc::now() + chrono::Duration::minutes(5)).to_rfc3339();
-        let past = (Utc::now() - chrono::Duration::minutes(5)).to_rfc3339();
-        for (handle, r, sess, ev, exp) in [
-            ("trd_scoped", run_str.as_str(), "session-code_writer", "rte_scoped", Some(future)),
-            ("trd_expired", run_str.as_str(), "session-code_writer", "rte_expired", Some(past)),
-            ("trd_wrong_session", run_str.as_str(), "session-other", "rte_wrong_session", None),
-            ("trd_wrong_run", &RunId::new().to_string(), "session-code_writer", "rte_wrong_run", None),
-        ] {
-            insert_p093_raw_detail(&pool, handle, r, &exec_str, sess, ev, raw, &digest, "available", exp).await;
-        }
-        let schema = test_schema(&pool);
-        let json = operator_json(&schema, r#"query {
-          scoped: timelineRawDetail(handle: "trd_scoped") { status rawDetail errorReason }
-          expired: timelineRawDetail(handle: "trd_expired") { status rawDetail errorReason }
-          wrongSession: timelineRawDetail(handle: "trd_wrong_session") { status rawDetail errorReason }
-          wrongRun: timelineRawDetail(handle: "trd_wrong_run") { status rawDetail errorReason }
-        }"#).await;
-        assert_eq!(json["scoped"]["status"], serde_json::json!("available"));
-        assert_eq!(json["scoped"]["rawDetail"], serde_json::json!(raw));
-        for (alias, status, reason) in [
-            ("expired", "stale", "handle_expired"),
-            ("wrongSession", "unauthorized", "event_not_authorized"),
-            ("wrongRun", "unauthorized", "run_not_authorized"),
-        ] {
-            assert_eq!(json[alias]["status"], serde_json::json!(status));
-            assert_eq!(json[alias]["errorReason"], serde_json::json!(reason));
-        }
-        assert!(json["wrongRun"]["rawDetail"].is_null());
-    }
-
-    async fn seed_p036_run(pool: &PgPool, verified: bool, configure: impl FnOnce(&mut domain::run::Run)) -> RunId {
-        let (idea_id, run_id) = (IdeaId::new(), RunId::new());
-        ideas::insert(pool, &make_idea(idea_id)).await.unwrap();
-        let (workflow_path, catalog_path) = ("../../../examples/workflows/full-mvp-live.yaml", "../../../examples/agents/agents.yaml");
-        let mut run = make_run(run_id, idea_id);
-        run.status = domain::run::RunStatus::Running;
-        run.workflow_yaml_path = Some(workflow_path.into());
-        run.agent_catalog_yaml_path = Some(catalog_path.into());
-        if verified { set_verified_snapshots(&mut run, workflow_path, catalog_path); }
-        configure(&mut run);
-        runs::insert(pool, &run).await.unwrap();
-        run_id
-    }
-
-    #[tokio::test]
-    async fn runtime_timeline_p093_active_agent_selector_uses_backend_stage_order() {
-        let pool = test_pool().await;
-        let run_id = seed_p036_run(&pool, true, |_| {}).await;
-        let (later, earlier) = (Utc::now() + chrono::Duration::seconds(30), Utc::now());
-        let proposal_stage = make_stage_execution(run_id, "state_2_proposal_drafted", "Proposal drafted", later);
-        let implementation_stage = make_stage_execution(run_id, "state_10_implementation_refined", "Implementation refined", earlier);
-        stages::insert(&pool, &proposal_stage).await.unwrap();
-        stages::insert(&pool, &implementation_stage).await.unwrap();
-        db::repos::agent_executions::insert(&pool, &make_agent_execution(proposal_stage.id, "proposal_writer", "codex", later)).await.unwrap();
-        db::repos::agent_executions::insert(&pool, &make_agent_execution(implementation_stage.id, "code_writer", "claude", earlier)).await.unwrap();
-        projections::rebuild_all_for_run(&pool, run_id).await.unwrap();
-
-        let schema = test_schema(&pool);
-        let json = operator_json(&schema, format!(r#"query {{ activeAgentExecutions(runId: "{run_id}") {{ agentId agentTitle stageLabel taskLabel selectionOrder selectionUnavailableReason }} }}"#)).await;
-        let agents = json["activeAgentExecutions"].as_array().unwrap();
-        assert_eq!(agents[0]["agentId"], serde_json::json!("proposal_writer"));
-        assert_eq!(agents[0]["agentTitle"], serde_json::json!("Proposal Writer"));
-        assert_eq!(agents[0]["stageLabel"], serde_json::json!("Proposal drafted"));
-        assert_eq!(agents[0]["selectionOrder"], serde_json::json!(0));
-        assert_eq!(agents[0]["selectionUnavailableReason"], serde_json::Value::Null);
-        assert_eq!(agents[1]["agentId"], serde_json::json!("code_writer"));
-        assert_eq!(agents[1]["selectionOrder"], serde_json::json!(1));
-    }
-
-    #[tokio::test]
-    async fn runtime_timeline_p093_active_agent_selector_uses_receipts_start_time_and_agent_id_tiebreak() {
-        let pool = test_pool().await;
-        let run_id = seed_p036_run(&pool, true, |_| {}).await;
-        let started = Utc::now();
-        let stage = make_stage_execution(run_id, "state_10_implementation_refined", "Implementation refined", started);
-        stages::insert(&pool, &stage).await.unwrap();
-        let zeta = make_agent_execution(stage.id, "zeta_writer", "claude", started);
-        let alpha = make_agent_execution(stage.id, "alpha_writer", "codex", started);
-        let beta = make_agent_execution(stage.id, "beta_writer", "auggie", started - chrono::Duration::seconds(30));
-        for exec in [&zeta, &alpha, &beta] { db::repos::agent_executions::insert(&pool, exec).await.unwrap(); }
-        projections::rebuild_all_for_run(&pool, run_id).await.unwrap();
-
-        let last_event_at_ms = 1_777_000_123_000_i64;
-        insert_runtime_receipt(&pool, zeta.id.to_string(), "claude", 2, last_event_at_ms - 5_000).await;
-        insert_runtime_receipt(&pool, alpha.id.to_string(), "codex", 7, last_event_at_ms).await;
-        insert_runtime_receipt(&pool, beta.id.to_string(), "auggie", 3, last_event_at_ms - 10_000).await;
-
-        let schema = test_schema(&pool);
-        let json = operator_json(&schema, format!(r#"query {{ activeAgentExecutions(runId: "{run_id}") {{ agentId eventCount lastEventAt selectionOrder }} }}"#)).await;
-        let agents = json["activeAgentExecutions"].as_array().unwrap();
-        assert_eq!(agents[0]["agentId"], serde_json::json!("beta_writer"));
-        assert_eq!(agents[0]["eventCount"], serde_json::json!(3));
-        assert_eq!(agents[1]["agentId"], serde_json::json!("alpha_writer"));
-        assert_eq!(agents[1]["eventCount"], serde_json::json!(7));
-        assert_eq!(agents[1]["lastEventAt"], serde_json::json!(chrono::DateTime::<Utc>::from_timestamp_millis(last_event_at_ms).unwrap().to_rfc3339()));
-        assert_eq!(agents[2]["agentId"], serde_json::json!("zeta_writer"));
-        assert_eq!(agents[2]["eventCount"], serde_json::json!(2));
+    async fn operator_request(schema: &AppSchema, query: impl Into<String>) -> async_graphql::Response {
+        schema.execute(Request::new(query).data(test_principal())).await
     }
 
     async fn operator_json(schema: &AppSchema, query: impl Into<String>) -> serde_json::Value {
@@ -6650,12 +6298,91 @@ mod tests {
         resp.data.into_json().unwrap()
     }
 
-    async fn operator_request(schema: &AppSchema, query: impl Into<String>) -> async_graphql::Response {
-        schema.execute(Request::new(query).data(test_principal())).await
+    async fn exec_as(
+        schema: &AppSchema,
+        principal: auth::Principal,
+        query: impl Into<String>,
+    ) -> async_graphql::Response {
+        schema.execute(Request::new(query).data(principal)).await
     }
 
-    fn test_principal() -> auth::Principal {
-        auth::Principal::new("test-operator", auth::PrincipalClass::Operator)
+    async fn test_pool() -> sqlx::PgPool {
+        let pool = crate::pg_fixture::open("").await.expect("isolated PostgreSQL owner");
+        let writer = Arc::new(db::writer::DbWriter::new(pool.clone()));
+        db::writer::register_shared_writer(&pool, writer)
+            .await
+            .expect("register shared DbWriter for test pool");
+        pool
+    }
+
+    async fn p043_test_pool() -> sqlx::PgPool {
+        let path = std::env::temp_dir()
+            .join(format!("chainworks-p043-{}.sqlite", uuid::Uuid::new_v4()));
+        let pool = crate::pg_fixture::open(&path.to_string_lossy())
+            .await
+            .expect("P043 file-backed pool failed");
+        let writer = Arc::new(db::writer::DbWriter::new(pool.clone()));
+        db::writer::register_shared_writer(&pool, writer)
+            .await
+            .expect("P043 register shared DbWriter");
+        pool
+    }
+
+    fn make_command_handler(pool: sqlx::PgPool) -> Arc<CommandHandler> {
+        Arc::new(CommandHandler::new(pool.clone(), event_bus::new_bus(64), WorkQueue::new(pool)))
+    }
+
+    // boundary-no-op: schema tests use the same handler, event buses, principals and reporter.
+    fn test_schema(pool: &PgPool) -> AppSchema {
+        test_schema_with(pool, event_bus::new_bus(64), auth::PrincipalTable::test_fixture())
+    }
+
+    fn test_schema_with(
+        pool: &PgPool,
+        events: event_bus::EventSender,
+        principals: auth::PrincipalTable,
+    ) -> AppSchema {
+        build_schema(
+            pool.clone(),
+            make_command_handler(pool.clone()),
+            events,
+            principals,
+            test_reporter(),
+        )
+    }
+
+    fn boundary_schema(
+        pool: PgPool,
+        principals: auth::PrincipalTable,
+        mode: auth::boundary::PolicyMode,
+    ) -> AppSchema {
+        let live_handle = P046LivePrincipalHandle::new(principals.clone());
+        build_schema_opts(
+            pool.clone(),
+            make_command_handler(pool),
+            event_bus::new_bus(64),
+            principals,
+            test_reporter(),
+            None,
+            Some(Arc::new(auth::boundary::BoundaryPolicy::from_embedded_with_mode(mode).unwrap())),
+            default_p046_config(),
+            live_handle,
+            Default::default(),
+        )
+    }
+
+    fn daemon_status_schema(
+        pool: PgPool,
+        bus: event_bus::EventSender,
+        reporter: LifecycleReporter,
+    ) -> AppSchema {
+        Schema::build(QueryRoot, MutationRoot, SubscriptionRoot)
+            .data(pool.clone())
+            .data(make_command_handler(pool))
+            .data(bus)
+            .data(auth::PrincipalTable::test_fixture())
+            .data(reporter)
+            .finish()
     }
 
     fn make_run(id: RunId, idea_id: IdeaId) -> domain::run::Run {
@@ -6664,7 +6391,7 @@ mod tests {
             status: domain::run::RunStatus::Ready,
             artifact_root: "/tmp/art".into(),
             delivery_configuration_json: Some(
-                "{\"repo_identifier\":\"repo-3\",\"repo_root\":\"/repo-3\",\"base_branch\":\"main\",\"worktree_base_path\":\"/tmp/worktrees\",\"target_branch\":\"cw/release\"}"
+                r#"{"repo_identifier":"repo-3","repo_root":"/repo-3","base_branch":"main","worktree_base_path":"/tmp/worktrees","target_branch":"cw/release"}"#
                     .into(),
             ),
             ..crate::test_records::test_run(idea_id)
@@ -6684,8 +6411,8 @@ mod tests {
         stage_id: &str,
         label: &str,
         started_at: chrono::DateTime<Utc>,
-    ) -> domain::stage::StageExecution {
-        domain::stage::StageExecution {
+    ) -> StageExecution {
+        StageExecution {
             stage_id: stage_id.into(),
             label: label.into(),
             started_at,
@@ -6709,6 +6436,78 @@ mod tests {
         }
     }
 
+    fn make_approval(run_id: RunId, stage_id: &str) -> Approval {
+        Approval { stage_id: stage_id.to_string(), ..crate::test_records::test_approval(run_id) }
+    }
+
+    fn make_manual_gate_stage(run_id: RunId, stage_id: &str) -> StageExecution {
+        StageExecution {
+            stage_id: stage_id.to_string(),
+            label: stage_id.to_string(),
+            status: StageStatus::WaitingApproval,
+            iteration: 0,
+            stage_type: Some("manual_gate".into()),
+            ..crate::test_records::test_stage(run_id)
+        }
+    }
+
+    fn assert_enum_values(json: &serde_json::Value, alias: &str, expected: &[&str]) {
+        let actual: Vec<&str> = json[alias]["enumValues"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{alias} enumValues should be present"))
+            .iter()
+            .map(|v| v["name"].as_str().unwrap_or_else(|| panic!("{alias} name should be string")))
+            .collect();
+        assert_eq!(actual, expected.to_vec(), "{alias} enum values drifted");
+    }
+
+    fn private_principal_file() -> (tempfile::TempDir, tempfile::NamedTempFile) {
+        let dir = tempfile::tempdir().unwrap();
+        #[cfg(unix)]
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        let file = tempfile::NamedTempFile::new_in(dir.path()).unwrap();
+        (dir, file)
+    }
+
+    fn load_principal_json(json: &str, token: &str) -> (auth::PrincipalTable, auth::Principal) {
+        let (_dir, file) = private_principal_file();
+        fs::write(file.path(), json).unwrap();
+        #[cfg(unix)]
+        fs::set_permissions(file.path(), fs::Permissions::from_mode(0o600)).unwrap();
+        let table = auth::PrincipalTable::load_or_bootstrap(file.path()).unwrap();
+        let principal = auth::resolve_bearer(token, &table).unwrap();
+        (table, principal)
+    }
+
+    fn p072_schema(pool: &PgPool) -> (AppSchema, auth::Principal, auth::Principal) {
+        let (table, default_operator) = load_principal_json(P072_UI_POLICY_JSON, "default-token");
+        let ui_operator = auth::resolve_bearer("ui-token", &table).unwrap();
+        (test_schema_with(pool, event_bus::new_bus(64), table), default_operator, ui_operator)
+    }
+
+    fn p072_legacy_table(token: &str, id: &str, class: &str) -> (auth::PrincipalTable, auth::Principal) {
+        let json = format!(r#"{{"principals":[{{"token":"{token}","id":"{id}","class":"{class}"}}]}}"#);
+        load_principal_json(&json, token)
+    }
+
+    fn p072_query_policy_table(
+        token: &str,
+        id: &str,
+        class: auth::PrincipalClass,
+        allow_queries: bool,
+    ) -> (auth::PrincipalTable, auth::Principal) {
+        let class_name = match class {
+            auth::PrincipalClass::Operator => "operator",
+            auth::PrincipalClass::Agent => "agent",
+            auth::PrincipalClass::Observer => "observer",
+            auth::PrincipalClass::ReadOnlyOperator => "read_only_operator",
+        };
+        let json = format!(
+            r#"{{"schema_version":3,"principals":[{{"token":"{token}","id":"{id}","class":"{class_name}","surface_policies":{{"graphql":{{"allow_queries":{allow_queries},"allow_subscriptions":true,"allowed_mutations":["approveApproval","rejectApproval"]}},"mcp":{{"allowed_tools":[]}}}}}}]}}"#
+        );
+        load_principal_json(&json, token)
+    }
+
     async fn insert_runtime_receipt(
         pool: &PgPool,
         agent_execution_id: String,
@@ -6719,13 +6518,7 @@ mod tests {
         let now = Utc::now().to_rfc3339();
         pg_test_support::execute!(
             pool,
-            r#"
-            INSERT INTO agent_execution_runtime_receipts
-                (runtime_receipt_id, agent_execution_id, prompt_kind, turn_index,
-                 provider, transport_family, status, event_count, last_event_kind,
-                 last_event_at_ms, receipt_json, created_at, updated_at)
-            VALUES ($1, $2, 'original', 0, $3, 'acp', 'running', $4, 'text_chunk', $5, '{}', $6, $7)
-            "#,
+            "INSERT INTO agent_execution_runtime_receipts (runtime_receipt_id, agent_execution_id, prompt_kind, turn_index, provider, transport_family, status, event_count, last_event_kind, last_event_at_ms, receipt_json, created_at, updated_at) VALUES ($1, $2, 'original', 0, $3, 'acp', 'running', $4, 'text_chunk', $5, '{}', $6, $7)",
             format!("{agent_execution_id}:original:0"),
             agent_execution_id,
             provider,
@@ -6755,11 +6548,7 @@ mod tests {
         WorkflowConflictRecord {
             conflict_id: uuid::Uuid::new_v4().to_string(),
             conflict_fingerprint: workflow_conflict_fingerprint(
-                &run_id.to_string(),
-                "review",
-                &reason,
-                &candidate_hash,
-                &[],
+                &run_id.to_string(), "review", &reason, &candidate_hash, &[],
             ),
             run_id: run_id.to_string(),
             stage_execution_id: None,
@@ -6802,18 +6591,8 @@ mod tests {
             chosen_next_state_label: Some("Release".into()),
             operator_rationale: Some("PRIVATE rationale must not leave storage".into()),
             sanitized_progress: Some("Lead mediation selected a release transition.".into()),
-            validation_errors_json: Some(
-                serde_json::json!([{"field": "summary", "message": "safe validation note"}])
-                    .to_string(),
-            ),
-            cost_summary_json: Some(
-                serde_json::json!({
-                    "total_cost_cents": 42,
-                    "input_tokens": 100,
-                    "output_tokens": 25
-                })
-                .to_string(),
-            ),
+            validation_errors_json: Some(r#"[{"field":"summary","message":"safe validation note"}]"#.into()),
+            cost_summary_json: Some(r#"{"total_cost_cents":42,"input_tokens":100,"output_tokens":25}"#.into()),
             metric_event_id: Some("metric-1".into()),
             superseded_by_event_ref: Some("event-2".into()),
             agent_execution_id: Some("agent-exec-1".into()),
@@ -6824,72 +6603,639 @@ mod tests {
         }
     }
 
-    async fn test_pool() -> sqlx::PgPool {
-        let pool = crate::pg_fixture::open("")
-            .await
-            .expect("isolated PostgreSQL owner");
-        let writer = Arc::new(db::writer::DbWriter::new(pool.clone()));
-        db::writer::register_shared_writer(&pool, writer)
-            .await
-            .expect("register shared DbWriter for test pool");
-        pool
+    async fn seed_p017_mediation(pool: &PgPool, mediation_id: &str) -> (RunId, WorkflowConflictRecord) {
+        let (_, run_id) = seed_run(pool, make_run).await;
+        let mut conflict = make_workflow_conflict(run_id);
+        conflict.status = WorkflowConflictStatus::OperatorConfirmationRequired;
+        conflict.mediation_record_id = Some(mediation_id.into());
+        workflow_conflicts::upsert_conflict_by_fingerprint(pool, &conflict).await.unwrap();
+        db::repos::lead_conflict_mediations::insert(
+            pool, &make_lead_mediation_record(run_id, &conflict, mediation_id),
+        ).await.unwrap();
+        (run_id, conflict)
     }
 
-    async fn p043_test_pool() -> sqlx::PgPool {
-        let path =
-            std::env::temp_dir().join(format!("chainworks-p043-{}.sqlite", uuid::Uuid::new_v4()));
-        let pool = crate::pg_fixture::open(&format!("{}", path.to_string_lossy()))
-            .await
-            .expect("P043 file-backed pool failed");
-        let writer = Arc::new(db::writer::DbWriter::new(pool.clone()));
-        db::writer::register_shared_writer(&pool, writer)
-            .await
-            .expect("P043 register shared DbWriter");
-        pool
-    }
-
-    fn make_command_handler(pool: sqlx::PgPool) -> Arc<CommandHandler> {
-        let events = event_bus::new_bus(64);
-        let work_queue = WorkQueue::new(pool.clone());
-        Arc::new(CommandHandler::new(pool, events, work_queue))
-    }
-
-    // boundary-no-op: schema tests use the same handler, event buses, principals and reporter.
-    fn test_schema(pool: &PgPool) -> AppSchema {
-        test_schema_with(
-            pool,
-            event_bus::new_bus(64),
-            auth::PrincipalTable::test_fixture(),
-        )
-    }
-
-    fn test_schema_with(
+    async fn seed_p093_run(
         pool: &PgPool,
-        events: event_bus::EventSender,
-        principals: auth::PrincipalTable,
-    ) -> AppSchema {
-        build_schema(
-            pool.clone(),
-            make_command_handler(pool.clone()),
-            events,
-            principals,
-            test_reporter(),
-        )
+        stage_id: &str,
+        label: &str,
+        agent_id: &str,
+        provider: &str,
+    ) -> (RunId, domain::ids::StageExecutionId, domain::agent::AgentExecution) {
+        let (idea_id, run_id) = (IdeaId::new(), RunId::new());
+        ideas::insert(pool, &make_idea(idea_id)).await.unwrap();
+        let mut run = make_run(run_id, idea_id);
+        run.status = domain::run::RunStatus::Running;
+        runs::insert(pool, &run).await.unwrap();
+        let stage = make_stage_execution(run_id, stage_id, label, Utc::now());
+        let stage_id_val = stage.id;
+        stages::insert(pool, &stage).await.unwrap();
+        let execution = make_agent_execution(stage_id_val, agent_id, provider, Utc::now());
+        db::repos::agent_executions::insert(pool, &execution).await.unwrap();
+        (run_id, stage_id_val, execution)
     }
 
-    fn assert_enum_values(json: &serde_json::Value, alias: &str, expected: &[&str]) {
-        let values = json[alias]["enumValues"]
-            .as_array()
-            .unwrap_or_else(|| panic!("{alias} enumValues should be present"));
-        let actual: Vec<&str> = values
-            .iter()
-            .map(|value| {
-                value["name"]
-                    .as_str()
-                    .unwrap_or_else(|| panic!("{alias} enum value name should be a string"))
-            })
-            .collect();
-        assert_eq!(actual, expected.to_vec(), "{alias} enum values drifted");
+    #[allow(clippy::too_many_arguments)]
+    async fn insert_p093_raw_detail(
+        pool: &PgPool, handle: &str, run_id: &str, exec_id: &str, session: &str,
+        event_id: &str, raw: &str, digest: &str, status: &str, expires_at: Option<String>,
+    ) {
+        pg_test_support::execute!(
+            pool,
+            "INSERT INTO timeline_raw_details (handle, run_id, agent_execution_id, session_generation_id, timeline_event_id, raw_detail, raw_detail_bytes, raw_detail_digest, status, expires_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
+            handle, run_id, exec_id, session, event_id, raw, raw.len() as i64, digest, status, expires_at
+        );
+    }
+
+    async fn seed_p036_run(
+        pool: &PgPool,
+        verified: bool,
+        configure: impl FnOnce(&mut domain::run::Run),
+    ) -> RunId {
+        let (idea_id, run_id) = (IdeaId::new(), RunId::new());
+        ideas::insert(pool, &make_idea(idea_id)).await.unwrap();
+        let (workflow_path, catalog_path) =
+            ("../../../examples/workflows/full-mvp-live.yaml", "../../../examples/agents/agents.yaml");
+        let mut run = make_run(run_id, idea_id);
+        run.status = domain::run::RunStatus::Running;
+        run.workflow_yaml_path = Some(workflow_path.into());
+        run.agent_catalog_yaml_path = Some(catalog_path.into());
+        if verified { set_verified_snapshots(&mut run, workflow_path, catalog_path); }
+        configure(&mut run);
+        runs::insert(pool, &run).await.unwrap();
+        run_id
+    }
+
+    async fn seed_p031_run_with_root(pool: &PgPool, prefix: &str) -> (RunId, PathBuf) {
+        let (idea_id, run_id) = (IdeaId::new(), RunId::new());
+        let root = std::env::temp_dir().join(format!("{prefix}-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        ideas::insert(pool, &make_idea(idea_id)).await.unwrap();
+        let mut run = make_run(run_id, idea_id);
+        run.artifact_root = root.to_string_lossy().into_owned();
+        run.workspace_root = run.artifact_root.clone();
+        runs::insert(pool, &run).await.unwrap();
+        (run_id, root)
+    }
+
+    async fn write_markdown_artifact(
+        pool: &PgPool,
+        run_id: RunId,
+        root: &Path,
+        name: &str,
+        content: &str,
+        size_bytes: Option<i64>,
+    ) -> ArtifactId {
+        let path = root.join(name);
+        fs::write(&path, content).unwrap();
+        let id = ArtifactId::new();
+        artifacts::insert(pool, &Artifact {
+            id,
+            stage_id: "proposal".into(),
+            agent_id: "proposal_writer".into(),
+            name: name.into(),
+            contract_id: "proposal_markdown_v1".into(),
+            format: ArtifactFormat::Markdown,
+            file_path: path.to_string_lossy().into_owned(),
+            size_bytes,
+            provider: "test".into(),
+            ..crate::test_records::test_artifact(run_id)
+        }).await.unwrap();
+        id
+    }
+
+    async fn insert_release_report_artifact(
+        pool: &PgPool,
+        run_id: RunId,
+        stage_id: &str,
+        file_path: String,
+        size_bytes: i64,
+    ) -> ArtifactId {
+        let id = ArtifactId::new();
+        artifacts::insert(pool, &Artifact {
+            id,
+            stage_id: stage_id.into(),
+            agent_id: "release".into(),
+            name: "release-report".into(),
+            contract_id: "release_report_v1".into(),
+            file_path,
+            size_bytes: Some(size_bytes),
+            provider: "test".into(),
+            report_kind: Some("release".into()),
+            report_version: Some(1),
+            ..crate::test_records::test_artifact(run_id)
+        }).await.unwrap();
+        id
+    }
+
+    async fn seed_validation_failure_artifact(
+        pool: &PgPool,
+        run_id: RunId,
+        stage_execution_id: domain::ids::StageExecutionId,
+        agent_execution_id: domain::ids::AgentExecutionId,
+        path_name: &str,
+        bytes: &[u8],
+    ) {
+        let payload_path = std::env::temp_dir().join(path_name);
+        fs::write(&payload_path, bytes).unwrap();
+        let artifact = Artifact {
+            stage_id: "stage_1".into(),
+            agent_id: "validation_agent".into(),
+            name: "validation_failure_validation_agent".into(),
+            contract_id: "validation_failure_record".into(),
+            file_path: payload_path.to_string_lossy().to_string(),
+            provider: "system".into(),
+            report_kind: Some("validation_failure".into()),
+            ..crate::test_records::test_artifact(run_id)
+        };
+        artifacts::insert(pool, &artifact).await.unwrap();
+        db::repos::validation::insert(
+            pool,
+            &validation_failure_record(VALIDATION_FAILURE_ID, artifact.id, run_id, stage_execution_id, agent_execution_id),
+        ).await.unwrap();
+    }
+
+    async fn next_sub_json(
+        stream: &mut (impl async_graphql::futures_util::Stream<Item = async_graphql::Response> + Unpin),
+        timeout_secs: u64,
+        ctx_msg: &str,
+    ) -> serde_json::Value {
+        use async_graphql::futures_util::StreamExt;
+        let frame = tokio::time::timeout(std::time::Duration::from_secs(timeout_secs), stream.next())
+            .await
+            .unwrap_or_else(|_| panic!("{ctx_msg} timed out"))
+            .unwrap_or_else(|| panic!("{ctx_msg} ended"));
+        assert!(frame.errors.is_empty(), "{ctx_msg} must succeed: {frame:?}");
+        frame.data.into_json().unwrap()
+    }
+
+    async fn sub_with_event(
+        pool: &PgPool,
+        bus: event_bus::EventSender,
+        query: impl Into<String>,
+        event: DomainEvent,
+        ctx: &str,
+    ) -> serde_json::Value {
+        let schema = test_schema_with(pool, bus.clone(), auth::PrincipalTable::test_fixture());
+        let mut stream = schema.execute_stream(Request::new(query).data(test_principal()));
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            let _ = bus.send(event);
+        });
+        next_sub_json(&mut stream, 5, ctx).await
+    }
+
+    async fn seed_manual_approval_run(pool: &PgPool) -> (RunId, Approval) {
+        let (_, run_id) = seed_run(pool, make_run).await;
+        stages::insert(pool, &make_manual_gate_stage(run_id, "state_6")).await.unwrap();
+        let approval = make_approval(run_id, "state_6");
+        approvals::insert(pool, &approval).await.unwrap();
+        (run_id, approval)
+    }
+
+    fn approve_gql(approval_id: ApprovalId, key: &str, fields: &str) -> String {
+        format!(r#"mutation {{ approveApproval(approvalId: "{approval_id}", requestId: "{key}") {{ {fields} }} }}"#)
+    }
+
+    fn reject_gql(approval_id: ApprovalId, key: &str, fields: &str) -> String {
+        format!(r#"mutation {{ rejectApproval(approvalId: "{approval_id}", reason: "stale reject", requestId: "{key}") {{ {fields} }} }}"#)
+    }
+
+    async fn assert_terminal_conflict_zero_journal(
+        pool: &PgPool,
+        schema: &AppSchema,
+        principal: auth::Principal,
+        mutation: String,
+        op_name: &str,
+    ) -> serde_json::Value {
+        let before: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM command_journal").fetch_one(pool).await.unwrap();
+        let resp = exec_as(schema, principal, mutation).await;
+        assert!(resp.errors.is_empty(), "{op_name} must return typed conflict payload: {resp:?}");
+        let payload = resp.data.into_json().unwrap()[op_name].clone();
+        check_json!(payload, "conflictResultCode" => "approval_not_actionable");
+        check_json!(payload["approval"], "decision" => "granted");
+        let jid = payload["journalId"].as_str().expect("conflict payload must include journalId");
+        assert_ne!(jid, "00000000-0000-0000-0000-000000000000");
+        uuid::Uuid::parse_str(jid).expect("conflict journalId must be a valid UUID");
+        let after: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM command_journal").fetch_one(pool).await.unwrap();
+        assert_eq!(before.0, after.0, "P081 AC17: already-resolved conflict must produce zero new command_journal rows");
+        payload
+    }
+
+    async fn assert_plan_resolvers_fail_closed(pool: &PgPool, run_id: RunId) {
+        let stage = make_stage_execution(run_id, "state_2_proposal_drafted", "Proposal drafted", Utc::now());
+        let execution = make_agent_execution(stage.id, "proposal_writer", "codex_acp", Utc::now());
+        stages::insert(pool, &stage).await.unwrap();
+        db::repos::agent_executions::insert(pool, &execution).await.unwrap();
+        projections::rebuild_all_for_run(pool, run_id).await.unwrap();
+        let json = operator_json(&test_schema(pool), format!(r#"query {{
+          runStageTopology(runId: "{run_id}") {{ stageId label }}
+          activeAgentExecutions(runId: "{run_id}") {{ provider taskLabel selectionOrder selectionUnavailableReason }}
+        }}"#)).await;
+        assert_eq!(json["runStageTopology"], serde_json::json!([]));
+        assert_eq!(json["activeAgentExecutions"].as_array().unwrap().len(), 1);
+        check_json!(
+            json["activeAgentExecutions"][0],
+            "provider" => "codex",
+            "taskLabel" => serde_json::Value::Null,
+            "selectionOrder" => serde_json::Value::Null,
+            "selectionUnavailableReason" => "snapshot_unavailable",
+        );
+    }
+
+    async fn force_p081_audit_budget_safe_mode(pool: &PgPool) {
+        let now_ms = Utc::now().timestamp_millis();
+        let payload = "x".repeat(16_100);
+        let entry = audit_log::AuditEntry {
+            id: "p081-graphql-budget-safe-mode",
+            request_id: "p081-graphql-budget-safe-mode",
+            timestamp_ms: now_ms,
+            event_type: "policy_denied",
+            principal_id: Some("test-operator"),
+            principal_class: Some("operator"),
+            caller_class: Some("ui_operator"),
+            token_id: None,
+            transport: "graphql_mutation",
+            action_attempted: "approveApproval",
+            decision: "deny",
+            denial_reason_code: None,
+            row_id: Some("p081.audit_budget.safe_mode"),
+            env_gate_state: None,
+            source_ip_hash_or_local_process_id: None,
+            boundary_policy_mode: "enforce",
+            fixture_version: "p081-boundary-matrix-v1",
+            payload: &payload,
+            original_payload_bytes: None,
+            diagnostic_truncated: false,
+            checkpoint_id: None,
+            created_at_ms: now_ms,
+        };
+        audit_log::append(pool, &entry).await.unwrap();
+        assert_eq!(audit_log::health_snapshot(pool).await.unwrap().payload_budget_state, "read_only_safe_mode");
+    }
+
+    async fn assert_daemon_sub_error(principal: Option<auth::Principal>, expected_err: &str) {
+        use async_graphql::futures_util::StreamExt;
+        let (pool, bus) = (test_pool().await, event_bus::new_bus(16));
+        let schema = daemon_status_schema(pool, bus.clone(), LifecycleReporter::new(14, "dev", bus));
+        let req = Request::new("subscription { daemonStatusChanged { state } }");
+        let mut stream = schema.execute_stream(if let Some(p) = principal { req.data(p) } else { req });
+        let frame = tokio::time::timeout(std::time::Duration::from_secs(1), stream.next())
+            .await
+            .expect("subscription should produce a frame, not hang")
+            .expect("stream should not end before emitting the error");
+        assert!(!frame.errors.is_empty(), "subscription must surface an error, got {frame:?}");
+        assert!(
+            frame.errors.iter().any(|e| e.message.to_lowercase().contains(expected_err)),
+            "error must mention '{expected_err}': {:?}", frame.errors
+        );
+    }
+
+    #[test]
+    fn p117_force_reconcile_returns_the_verified_settlement_tool() {
+        let denied = super::p083_command_error(
+            "sideEffectsForceReconcile",
+            &engine::release::connect_recovery::ConnectReconciliationRequired.to_string(),
+        );
+        assert_eq!(denied.message, "side_effect_not_reconcilable");
+        assert_eq!(
+            denied.extensions.unwrap().get("recommended_mcp_tool"),
+            Some(&async_graphql::Value::from("effects.clear_after_manual_verification"))
+        );
+    }
+
+    #[tokio::test]
+    async fn runtime_timeline_p093_review_context_quarantine_keeps_queries_and_stops_mutation_entry() {
+        let pool = test_pool().await;
+        let (_, run_id) = seed_run(&pool, make_run).await;
+        sqlx::query("INSERT INTO review_source_quarantine(run_id,reason) VALUES($1,'unconfined_provider_source_conflict')")
+            .bind(run_id.to_string()).execute(&pool).await.unwrap();
+        let schema = test_schema(&pool);
+        let q = operator_json(&schema, format!("{{ run(id: \"{run_id}\") {{ id }} }}")).await;
+        assert_eq!(q["run"]["id"], run_id.to_string());
+        let mut_q = "mutation { approveApproval(approvalId: \"not-a-uuid\", requestId: \"a0000000-0000-4000-8000-000000000003\") { journalId } }";
+        let denied = operator_request(&schema, mut_q).await;
+        assert_err_contains(&denied, "unconfined_provider_source_conflict", "quarantine stops mutation");
+        let journals: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM command_journal").fetch_one(&pool).await.unwrap();
+        assert_eq!(journals, 0, "quarantine must stop the mutation before command effects");
+        let audit_before: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM audit_log").fetch_one(&pool).await.unwrap();
+        let forbidden = schema.execute(
+            Request::new(mut_q)
+                .data(observer_principal())
+                .data(Arc::new(auth::boundary::BoundaryPolicy::from_embedded_with_mode(auth::boundary::PolicyMode::Enforce).unwrap()))
+        ).await;
+        assert!(!forbidden.errors.is_empty());
+        assert!(forbidden.errors.iter().all(|e| e.message != "unconfined_provider_source_conflict"));
+        let audit_after: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM audit_log").fetch_one(&pool).await.unwrap();
+        assert_eq!(audit_after, audit_before + 1, "enforced authorization denial retains its durable audit");
+    }
+
+    #[test]
+    fn mutation_name_converter_covers_approval_mutations() {
+        for m in [MutationName::ApproveApproval, MutationName::RejectApproval, MutationName::ApprovalsResolve] {
+            assert_eq!(capability_id_for(m), domain::CapabilityToolId::ApprovalsResolve);
+        }
+    }
+
+    #[tokio::test]
+    async fn graphql_mutation_root_exposes_only_approval_mutations() {
+        let sdl = test_schema(&test_pool().await).sdl();
+        for present in ["approveApproval(", "rejectApproval(", "approvalsResolve(", "enum ApprovalResolution"] {
+            assert!(sdl.contains(present), "missing {present}");
+        }
+        for absent in ["startRun(", "approveStage(", "rejectStage(", "retryStage(", "overrideLegacyDiscoveryPolicy(", "cancelRun("] {
+            assert!(!sdl.contains(absent), "{absent} must not be present on GraphQL MutationRoot");
+        }
+    }
+
+    #[tokio::test]
+    async fn p083_graphql_sdl_exposes_caller_request_id_scalar_and_identity_hold_query() {
+        let sdl = test_schema(&test_pool().await).sdl();
+        for frag in [
+            "scalar CallerRequestId", "type DenialPayload", "enum DenialReason",
+            "union RunsCancelPayload = RunsCancelSuccess | DenialPayload",
+            "union ApprovalsResolvePayload = ApprovalsResolveSuccess | DenialPayload",
+            "union ProviderSessionShutdownPayload = ProviderSessionShutdownSuccess | DenialPayload",
+            "union P083RollbackExecutionPayload = P083RollbackExecutionSuccess | DenialPayload",
+            "union P083SetEnforcementModePayload = P083SetEnforcementModeSuccess | DenialPayload",
+            "union RunsRetryPayload = RunsRetrySuccess | DenialPayload",
+            "union StagesRetryPayload = StagesRetrySuccess | DenialPayload",
+            "union SideEffectsForceReconcilePayload = SideEffectsForceReconcileSuccess | DenialPayload",
+            "runsCancel(", "approvalsResolve(", "providerSessionShutdown(", "p083RollbackExecution(",
+            "p083SetEnforcementMode(", "runsRetry(", "stagesRetry(", "sideEffectsForceReconcile(",
+            "p083MarkProviderSessionProcessAbsent(", "callerRequestId: CallerRequestId!", "p083IdentityHoldSessions(",
+        ] {
+            assert!(sdl.contains(frag), "{frag} missing from SDL");
+        }
+        assert!(!sdl.contains("callerRequestId: String!"));
+    }
+
+    #[tokio::test]
+    async fn p083_identity_hold_sessions_query_returns_authoritative_redacted_readback() {
+        let pool = test_pool().await;
+        let (_, run_id) = seed_run(&pool, make_run).await;
+        let sid = "p083-held-session-1";
+        provider_sessions::insert(&pool, sid, &run_id.to_string(), None, "claude").await.unwrap();
+        provider_sessions::set_process_identity(&pool, sid, 4242, "raw-process-start-identity").await.unwrap();
+        provider_sessions::insert_cancellation_intent(&pool, sid, 7, "operator_cancel", 1234, None).await.unwrap();
+        assert!(provider_sessions::hold_identity_ambiguous(&pool, sid, 7).await.unwrap());
+        let json = operator_json(&test_schema(&pool), format!(
+            r#"query {{ p083IdentityHoldSessions(runId: "{run_id}") {{ providerSessionId providerName cancellationEpoch lastSeenPid processStartIdentityHash liveProbeStatus liveProbeDetail latestReceiptId reasonDetail }} }}"#
+        )).await;
+        let sessions = json["p083IdentityHoldSessions"].as_array().unwrap();
+        assert_eq!(sessions.len(), 1);
+        let s = &sessions[0];
+        check_json!(
+            s,
+            "providerSessionId" => sid,
+            "providerName" => "claude",
+            "cancellationEpoch" => 7,
+            "lastSeenPid" => 4242,
+            "reasonDetail" => "operator_cancel",
+        );
+        let iref = s["processStartIdentityHash"].as_str().unwrap();
+        assert_eq!(iref.len(), 64);
+        assert_ne!(iref, "raw-process-start-identity");
+        assert!(matches!(s["liveProbeStatus"].as_str(), Some("match" | "mismatch" | "absent" | "unverifiable")));
+        assert!(!s["liveProbeDetail"].as_str().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn runtime_timeline_p093_readback_fields_are_in_schema() {
+        let sdl = test_schema(&test_pool().await).sdl();
+        for field in [
+            "timelineRawDetail(", "rawDetail", "rawDetailBytes", "rawDetailTruncated",
+            "rawDetailHandle", "rawDetailDigest", "fullRawAvailable", "detailDigest",
+            "detailCharCount", "chunkCount", "isStreaming", "isTerminal", "stateLabel",
+        ] {
+            assert!(sdl.contains(field), "schema should expose {field}");
+        }
+    }
+
+    #[test]
+    fn runtime_timeline_p093_event_synthesizes_metadata_without_swift_inference() {
+        let event = GqlRuntimeEvent::from_parts(
+            ID("run-1".into()), "state_10".into(), "code_writer".into(), "claude".into(),
+            "meaningful_progress".into(), Some("Agent response".into()), Some("chunk".into()),
+            Some("text_chunk".into()), Some("session-1".into()), "2026-05-21T08:44:47Z".into(),
+        );
+        assert!(event.id.as_str().starts_with("rte_"));
+        assert_eq!(event.raw_detail.as_deref(), Some("chunk"));
+        assert_eq!((event.raw_detail_bytes, event.detail_char_count, event.chunk_count), (Some(5), Some(5), Some(1)));
+        assert_eq!((event.is_streaming, event.is_terminal, event.full_raw_available, event.raw_detail_truncated), (true, false, true, false));
+        assert_eq!(event.state_label.as_deref(), Some("state_10"));
+        assert!(event.raw_detail_digest.as_deref().unwrap().starts_with("sha256:"));
+    }
+
+    #[tokio::test]
+    async fn runtime_timeline_p093_live_over_budget_event_persists_resolvable_raw_detail() {
+        use async_graphql::futures_util::StreamExt;
+        let pool = test_pool().await;
+        let bus = event_bus::new_bus(16);
+        let (run_id, stage_execution_id, _) = seed_p093_run(&pool, "state_10", "Implementation", "code_writer", "claude").await;
+        let schema = test_schema_with(&pool, bus.clone(), auth::PrincipalTable::test_fixture());
+        let raw = format!("{}{}", "a".repeat(530_000), "tail-marker");
+        let mut outputs: std::collections::BTreeMap<String, String> =
+            (0..1024).map(|index| (format!("input-{index}"), "test".into())).collect();
+        outputs.insert("private_input".into(), raw.clone());
+        db::repos::review_source_access::configure(&pool, run_id, 0, &[]).await.unwrap();
+        db::repos::workflow_outputs::commit(&pool, &db::repos::workflow_outputs::CommitOutputs {
+            run_id, stage_execution_id: &stage_execution_id.to_string(), agent_execution_id: None,
+            expected_generation: 0, idempotency_key: "timeline-source", inputs: &[], outputs: &outputs,
+        }).await.unwrap();
+        let expected_digest = sha256_digest(&raw);
+        let mut stream = schema.execute_stream(
+            Request::new(r#"subscription($runId: ID!) { runtimeStatusChanged(runId: $runId) { rawDetail rawDetailBytes rawDetailTruncated rawDetailHandle rawDetailDigest fullRawAvailable } }"#)
+                .variables(Variables::from_json(serde_json::json!({ "runId": run_id.to_string() })))
+                .data(test_principal()),
+        );
+        let (bus_for_event, raw_for_event) = (bus.clone(), raw.clone());
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            let _ = bus_for_event.send(DomainEvent::RuntimeTimelineEvent {
+                run_id, stage_id: "state_10".into(), agent_id: "code_writer".into(), provider: "claude".into(),
+                event_kind: "meaningful_progress".into(), title: "Agent response".into(), detail: Some(raw_for_event),
+                surface_label: "text_chunk".into(), session_generation_id: Some("session-code_writer".into()),
+            });
+        });
+        let event = &next_sub_json(&mut stream, 5, "runtime timeline over-budget").await["runtimeStatusChanged"];
+        check_json!(
+            event,
+            "rawDetailTruncated" => true,
+            "rawDetailBytes" => 524_288,
+            "rawDetailDigest" => expected_digest,
+            "fullRawAvailable" => true,
+        );
+        let retained = event["rawDetail"].as_str().unwrap();
+        assert!(retained.len() == 524_288 && retained.ends_with("tail-marker"));
+        let handle = event["rawDetailHandle"].as_str().expect("daemon raw-detail handle");
+        let resolved = &operator_json(&schema, format!(r#"query {{ timelineRawDetail(handle: "{handle}") {{ status rawDetail rawDetailBytes rawDetailDigest errorReason }} }}"#)).await["timelineRawDetail"];
+        check_json!(
+            resolved,
+            "status" => "available",
+            "rawDetailBytes" => raw.len(),
+            "rawDetailDigest" => expected_digest,
+            "rawDetail" => raw,
+            "errorReason" => serde_json::Value::Null,
+        );
+        let mut outside = test_principal();
+        outside.run_scope = Some([RunId::new().to_string()].into_iter().collect());
+        let scoped = exec_as(&schema, outside, format!(r#"{{ timelineRawDetail(handle:"{handle}") {{ status rawDetailDigest }} }}"#)).await;
+        assert!(scoped.errors.is_empty());
+        assert_eq!(scoped.data.into_json().unwrap()["timelineRawDetail"]["status"], "missing");
+        let principal = test_principal();
+        let rule = db::repos::review_source_access::PolicyRule {
+            recipient: db::repos::review_source_access::Recipient::Principal { run_id, principal_id: principal.id.clone() },
+            source_name: "private_input".into(),
+            allowed: false,
+        };
+        db::repos::review_source_access::configure(&pool, run_id, 1, &[rule]).await.unwrap();
+        let hidden = exec_as(&schema, principal, format!(
+            r#"{{ known: timelineRawDetail(handle: "{handle}") {{ status rawDetail rawDetailDigest errorReason }}
+                 absent: timelineRawDetail(handle: "unknown") {{ status rawDetail rawDetailDigest errorReason }} }}"#
+        )).await;
+        assert!(hidden.errors.is_empty());
+        let hidden = hidden.data.into_json().unwrap();
+        assert_eq!(hidden["known"], hidden["absent"]);
+        for detail in ["tail-marker".into(), raw] {
+            bus.send(DomainEvent::RuntimeTimelineEvent {
+                run_id, stage_id: "state_10".into(), agent_id: "code_writer".into(), provider: "claude".into(),
+                event_kind: "meaningful_progress".into(), title: "Agent response".into(), detail: Some(detail),
+                surface_label: "text_chunk".into(), session_generation_id: Some("session-code_writer".into()),
+            }).unwrap();
+            assert!(tokio::time::timeout(std::time::Duration::from_millis(150), stream.next()).await.is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn runtime_timeline_p093_raw_detail_resolver_covers_status_matrix() {
+        let pool = test_pool().await;
+        let raw = "full retained raw response";
+        let digest = sha256_digest(raw);
+        let (run_id, _, execution) = seed_p093_run(&pool, "state_10", "Implementation", "code_writer", "claude").await;
+        let (run_str, exec_str) = (run_id.to_string(), execution.id.to_string());
+        for (handle, status, detail, d) in [
+            ("trd_available", "available", raw, digest.as_str()),
+            ("trd_stale", "stale", "", "sha256:empty"),
+            ("trd_unauthorized", "unauthorized", "", "sha256:empty"),
+            ("trd_unavailable", "unavailable", "", "sha256:empty"),
+            ("trd_status_mismatch", "digest_mismatch", raw, digest.as_str()),
+            ("trd_digest_mismatch", "available", raw, "sha256:not-the-content"),
+        ] {
+            insert_p093_raw_detail(&pool, handle, &run_str, &exec_str, "session-code_writer", &format!("rte_{handle}"), detail, d, status, None).await;
+        }
+        let json = operator_json(&test_schema(&pool), r#"query {
+          available: timelineRawDetail(handle: "trd_available") { status rawDetail rawDetailBytes rawDetailDigest errorReason }
+          missing: timelineRawDetail(handle: "trd_missing") { status errorReason }
+          stale: timelineRawDetail(handle: "trd_stale") { status errorReason }
+          unauthorized: timelineRawDetail(handle: "trd_unauthorized") { status errorReason }
+          unavailable: timelineRawDetail(handle: "trd_unavailable") { status errorReason }
+          statusMismatch: timelineRawDetail(handle: "trd_status_mismatch") { status errorReason }
+          digestMismatch: timelineRawDetail(handle: "trd_digest_mismatch") { status errorReason }
+        }"#).await;
+        check_json!(json["available"], "rawDetail" => raw, "rawDetailDigest" => digest);
+        for (alias, status, reason) in [
+            ("available", Some("available"), None),
+            ("missing", None, Some("handle_not_found")),
+            ("stale", Some("stale"), Some("handle_expired")),
+            ("unauthorized", Some("unauthorized"), Some("event_not_authorized")),
+            ("unavailable", Some("unavailable"), Some("storage_unavailable")),
+            ("statusMismatch", Some("digest_mismatch"), None),
+            ("digestMismatch", None, Some("digest_validation_failed")),
+        ] {
+            if let Some(s) = status { assert_eq!(json[alias]["status"], s); }
+            if let Some(r) = reason { assert_eq!(json[alias]["errorReason"], r); }
+        }
+    }
+
+    #[tokio::test]
+    async fn runtime_timeline_p093_raw_detail_resolver_enforces_expiry_and_scope() {
+        let pool = test_pool().await;
+        let (run_id, _, execution) = seed_p093_run(&pool, "state_10", "Implementation", "code_writer", "claude").await;
+        let (run_str, exec_str) = (run_id.to_string(), execution.id.to_string());
+        let raw = "full scoped raw detail";
+        let digest = sha256_digest(raw);
+        let future = (Utc::now() + chrono::Duration::minutes(5)).to_rfc3339();
+        let past = (Utc::now() - chrono::Duration::minutes(5)).to_rfc3339();
+        for (handle, r, sess, ev, exp) in [
+            ("trd_scoped", run_str.as_str(), "session-code_writer", "rte_scoped", Some(future)),
+            ("trd_expired", run_str.as_str(), "session-code_writer", "rte_expired", Some(past)),
+            ("trd_wrong_session", run_str.as_str(), "session-other", "rte_wrong_session", None),
+            ("trd_wrong_run", &RunId::new().to_string(), "session-code_writer", "rte_wrong_run", None),
+        ] {
+            insert_p093_raw_detail(&pool, handle, r, &exec_str, sess, ev, raw, &digest, "available", exp).await;
+        }
+        let json = operator_json(&test_schema(&pool), r#"query {
+          scoped: timelineRawDetail(handle: "trd_scoped") { status rawDetail errorReason }
+          expired: timelineRawDetail(handle: "trd_expired") { status rawDetail errorReason }
+          wrongSession: timelineRawDetail(handle: "trd_wrong_session") { status rawDetail errorReason }
+          wrongRun: timelineRawDetail(handle: "trd_wrong_run") { status rawDetail errorReason }
+        }"#).await;
+        check_json!(json["scoped"], "status" => "available", "rawDetail" => raw);
+        for (alias, status, reason) in [
+            ("expired", "stale", "handle_expired"),
+            ("wrongSession", "unauthorized", "event_not_authorized"),
+            ("wrongRun", "unauthorized", "run_not_authorized"),
+        ] {
+            check_json!(json[alias], "status" => status, "errorReason" => reason);
+        }
+        assert!(json["wrongRun"]["rawDetail"].is_null());
+    }
+
+    #[tokio::test]
+    async fn runtime_timeline_p093_active_agent_selector_uses_backend_stage_order() {
+        let pool = test_pool().await;
+        let run_id = seed_p036_run(&pool, true, |_| {}).await;
+        let (later, earlier) = (Utc::now() + chrono::Duration::seconds(30), Utc::now());
+        let p_stage = make_stage_execution(run_id, "state_2_proposal_drafted", "Proposal drafted", later);
+        let i_stage = make_stage_execution(run_id, "state_10_implementation_refined", "Implementation refined", earlier);
+        for s in [&p_stage, &i_stage] { stages::insert(&pool, s).await.unwrap(); }
+        db::repos::agent_executions::insert(&pool, &make_agent_execution(p_stage.id, "proposal_writer", "codex", later)).await.unwrap();
+        db::repos::agent_executions::insert(&pool, &make_agent_execution(i_stage.id, "code_writer", "claude", earlier)).await.unwrap();
+        projections::rebuild_all_for_run(&pool, run_id).await.unwrap();
+        let json = operator_json(&test_schema(&pool), format!(r#"query {{ activeAgentExecutions(runId: "{run_id}") {{ agentId agentTitle stageLabel taskLabel selectionOrder selectionUnavailableReason }} }}"#)).await;
+        let agents = json["activeAgentExecutions"].as_array().unwrap();
+        check_json!(
+            agents[0],
+            "agentId" => "proposal_writer",
+            "agentTitle" => "Proposal Writer",
+            "stageLabel" => "Proposal drafted",
+            "selectionOrder" => 0,
+            "selectionUnavailableReason" => serde_json::Value::Null,
+        );
+        check_json!(agents[1], "agentId" => "code_writer", "selectionOrder" => 1);
+    }
+
+    #[tokio::test]
+    async fn runtime_timeline_p093_active_agent_selector_uses_receipts_start_time_and_agent_id_tiebreak() {
+        let pool = test_pool().await;
+        let run_id = seed_p036_run(&pool, true, |_| {}).await;
+        let started = Utc::now();
+        let stage = make_stage_execution(run_id, "state_10_implementation_refined", "Implementation refined", started);
+        stages::insert(&pool, &stage).await.unwrap();
+        let zeta = make_agent_execution(stage.id, "zeta_writer", "claude", started);
+        let alpha = make_agent_execution(stage.id, "alpha_writer", "codex", started);
+        let beta = make_agent_execution(stage.id, "beta_writer", "auggie", started - chrono::Duration::seconds(30));
+        for exec in [&zeta, &alpha, &beta] { db::repos::agent_executions::insert(&pool, exec).await.unwrap(); }
+        projections::rebuild_all_for_run(&pool, run_id).await.unwrap();
+        let ts = 1_777_000_123_000_i64;
+        for (id, prov, cnt, at) in [
+            (zeta.id, "claude", 2, ts - 5_000),
+            (alpha.id, "codex", 7, ts),
+            (beta.id, "auggie", 3, ts - 10_000),
+        ] {
+            insert_runtime_receipt(&pool, id.to_string(), prov, cnt, at).await;
+        }
+        let json = operator_json(&test_schema(&pool), format!(r#"query {{ activeAgentExecutions(runId: "{run_id}") {{ agentId eventCount lastEventAt selectionOrder }} }}"#)).await;
+        let agents = json["activeAgentExecutions"].as_array().unwrap();
+        check_json!(agents[0], "agentId" => "beta_writer", "eventCount" => 3);
+        check_json!(
+            agents[1],
+            "agentId" => "alpha_writer",
+            "eventCount" => 7,
+            "lastEventAt" => chrono::DateTime::<Utc>::from_timestamp_millis(ts).unwrap().to_rfc3339(),
+        );
+        check_json!(agents[2], "agentId" => "zeta_writer", "eventCount" => 2);
     }
 
     #[tokio::test]
@@ -6907,19 +7253,19 @@ mod tests {
             "INSERT INTO worktree_mutation_barriers (id, run_id, worktree_resource_key, owner_id, owner_kind, status, reason, expires_at, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
             "barrier-1", run_id.to_string(), format!("run-worktree:{run_id}"), "main-sync", "main_sync", "pending", "active reader", &now, &now,
         );
-        let run_id_string = run_id.to_string();
+        let run_id_s = run_id.to_string();
         db::repos::command_journal::record(
-            &pool, "journal-1", "MainSyncRequest", "{}", Some(&run_id_string), Utc::now(),
+            &pool, "journal-1", "MainSyncRequest", "{}", Some(&run_id_s), Utc::now(),
             Some("mcp"), Some("operator"), Some("operator"), Some("runs.main_sync.request"),
             None, None, None, None,
         ).await.unwrap();
         let json = operator_json(&test_schema(&pool), format!(r#"{{ run(id: "{run_id}") {{ mainSyncReadbackJson knowledgeCapsuleReadbackJson }} }}"#)).await;
-        let main_sync = &json["run"]["mainSyncReadbackJson"];
-        assert_eq!(main_sync["schema_version"], "p064_main_sync_readback_v1", "unexpected P064 readback payload: {json}");
-        assert_eq!(main_sync["latest_attempt"]["status"], "waiting_for_barrier");
-        assert_eq!(main_sync["active_barrier"]["owner_kind"], "main_sync");
-        assert_eq!(main_sync["commands"]["pending_commands"][0]["command_type"], "MainSyncRequest");
-        assert_eq!(json["run"]["knowledgeCapsuleReadbackJson"]["schema_version"], "p064_knowledge_capsule_readback_v1");
+        let ms = &json["run"]["mainSyncReadbackJson"];
+        check_json!(ms, "schema_version" => "p064_main_sync_readback_v1");
+        check_json!(ms["latest_attempt"], "status" => "waiting_for_barrier");
+        check_json!(ms["active_barrier"], "owner_kind" => "main_sync");
+        check_json!(ms["commands"]["pending_commands"][0], "command_type" => "MainSyncRequest");
+        check_json!(json["run"]["knowledgeCapsuleReadbackJson"], "schema_version" => "p064_knowledge_capsule_readback_v1");
     }
 
     #[tokio::test]
@@ -6928,7 +7274,7 @@ mod tests {
         let (idea_id, run_id) = (IdeaId::new(), RunId::new());
         ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
         let (repo, worktrees) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        std::process::Command::new("git").args(["init", "--initial-branch", "main"]).current_dir(repo.path()).output().expect("git init should run");
+        std::process::Command::new("git").args(["init", "--initial-branch", "main"]).current_dir(repo.path()).output().expect("git init");
         let delivery_json = format!(
             r#"{{"repo_identifier":"repo-2","repo_root":"{}","base_branch":"main","worktree_base_path":"{}","target_branch":"cw/release","release_target_id":"app-store"}}"#,
             repo.path().display(), worktrees.path().display()
@@ -6937,7 +7283,7 @@ mod tests {
         run.delivery_configuration_json = Some(delivery_json.clone());
         runs::insert(&pool, &run).await.unwrap();
         let json = operator_json(&test_schema(&pool), format!(r#"query {{ run(id: "{run_id}") {{ id deliveryConfigurationJson }} }}"#)).await;
-        assert_eq!(json["run"]["deliveryConfigurationJson"], serde_json::json!(delivery_json));
+        assert_eq!(json["run"]["deliveryConfigurationJson"], delivery_json);
     }
 
     #[tokio::test]
@@ -6946,11 +7292,13 @@ mod tests {
         let (_, run_id) = seed_run(&pool, make_run).await;
         persist_blocked_implementation_summary(&pool, run_id, "verification blocked by environment", "cargo test: blocked").await;
         let json = operator_json(&test_schema(&pool), format!(r#"query {{ run(id: "{run_id}") {{ id implementationSelfAssessmentSummary {{ status implementationComplete verificationGreen blockingRemainingCodeTaskCount testsRun }} }} }}"#)).await;
-        let s = &json["run"]["implementationSelfAssessmentSummary"];
-        assert_eq!(s["status"], serde_json::json!("blocked"));
-        assert_eq!(s["implementationComplete"], serde_json::json!(true));
-        assert_eq!(s["verificationGreen"], serde_json::json!(false));
-        assert_eq!(s["blockingRemainingCodeTaskCount"], serde_json::json!(0));
+        check_json!(
+            json["run"]["implementationSelfAssessmentSummary"],
+            "status" => "blocked",
+            "implementationComplete" => true,
+            "verificationGreen" => false,
+            "blockingRemainingCodeTaskCount" => 0,
+        );
     }
 
     #[tokio::test]
@@ -6960,12 +7308,15 @@ mod tests {
         persist_blocked_implementation_summary(&pool, run_id, "verification blocked by environment", "cargo test: blocked").await;
         projections::rebuild_all_for_run(&pool, run_id).await.unwrap();
         let json = operator_json(&test_schema(&pool), r#"query { runs { id totalStages implementationSelfAssessmentSummary { status } rolloutContractReadbackJson sideEffectReadbackJson closeoutReadinessSummaryJson } }"#).await;
-        let run_json = json["runs"].as_array().unwrap().iter().find(|r| r["id"] == serde_json::json!(run_id.to_string())).expect("run appears in active run list");
-        assert_eq!(run_json["totalStages"], serde_json::json!(0));
-        assert!(run_json["implementationSelfAssessmentSummary"].is_null(), "GraphQL runs list must not perform per-row implementation summary enrichment");
-        assert!(run_json["rolloutContractReadbackJson"].is_null());
-        assert!(run_json["sideEffectReadbackJson"].is_null());
-        assert!(run_json["closeoutReadinessSummaryJson"].is_null());
+        let row = json["runs"].as_array().unwrap().iter().find(|r| r["id"] == run_id.to_string()).expect("run in list");
+        check_json!(
+            row,
+            "totalStages" => 0,
+            "implementationSelfAssessmentSummary" => serde_json::Value::Null,
+            "rolloutContractReadbackJson" => serde_json::Value::Null,
+            "sideEffectReadbackJson" => serde_json::Value::Null,
+            "closeoutReadinessSummaryJson" => serde_json::Value::Null,
+        );
     }
 
     #[tokio::test]
@@ -6975,10 +7326,13 @@ mod tests {
         workflow_conflicts::upsert_conflict_by_fingerprint(&pool, &make_workflow_conflict(run_id)).await.unwrap();
         let json = operator_json(&test_schema(&pool), format!(r#"query {{ run(id: "{run_id}") {{ id workflowConflict {{ reason status currentStateId candidateTransitions {{ transitionId result missingArtifacts }} }} }} }}"#)).await;
         let c = &json["run"]["workflowConflict"];
-        assert_eq!(c["reason"], serde_json::json!("REQUIRED_ARTIFACT_OR_FIELD_MISSING_FOR_TRANSITION"));
-        assert_eq!(c["status"], serde_json::json!("UNRESOLVED"));
-        assert_eq!(c["currentStateId"], serde_json::json!("review"));
-        assert_eq!(c["candidateTransitions"][0]["result"], serde_json::json!("MISSING_INPUT"));
+        check_json!(
+            c,
+            "reason" => "REQUIRED_ARTIFACT_OR_FIELD_MISSING_FOR_TRANSITION",
+            "status" => "UNRESOLVED",
+            "currentStateId" => "review",
+        );
+        check_json!(c["candidateTransitions"][0], "result" => "MISSING_INPUT");
     }
 
     #[tokio::test]
@@ -7000,55 +7354,52 @@ mod tests {
         conflict.conflict_fingerprint = workflow_conflict_fingerprint(&run_id.to_string(), "review", &conflict.reason, &conflict.candidate_transition_hash, &[]);
         workflow_conflicts::upsert_conflict_by_fingerprint(&pool, &conflict).await.unwrap();
         let json = operator_json(&test_schema(&pool), format!(r#"query {{ run(id: "{run_id}") {{ workflowConflict {{ suggestedOperatorAction }} }} }}"#)).await;
-        assert_eq!(json["run"]["workflowConflict"]["suggestedOperatorAction"], serde_json::json!("choose_transition_or_provide_refine_instruction"));
+        assert_eq!(json["run"]["workflowConflict"]["suggestedOperatorAction"], "choose_transition_or_provide_refine_instruction");
     }
 
     #[tokio::test]
     async fn proposal_017_run_query_exposes_sanitized_lead_mediation_readback() {
         let pool = test_pool().await;
-        let (_, run_id) = seed_run(&pool, make_run).await;
         let mediation_id = "mediation-p017-readback";
-        let mut conflict = make_workflow_conflict(run_id);
-        conflict.status = WorkflowConflictStatus::OperatorConfirmationRequired;
-        conflict.mediation_record_id = Some(mediation_id.into());
-        workflow_conflicts::upsert_conflict_by_fingerprint(&pool, &conflict).await.unwrap();
-        db::repos::lead_conflict_mediations::insert(&pool, &make_lead_mediation_record(run_id, &conflict, mediation_id)).await.unwrap();
+        let (run_id, conflict) = seed_p017_mediation(&pool, mediation_id).await;
         let schema = test_schema(&pool);
         assert!(!schema.sdl().contains("operatorRationale"));
         let json = operator_json(&schema, format!(r#"query {{ run(id: "{run_id}") {{ workflowConflict {{ mediationRecordId leadMediation {{ id conflictId leadAgentId status resolutionMode chosenAction chosenNextStateId chosenNextStateLabel sanitizedProgress statusUpdates {{ status sanitizedProgress updatedAt attemptNumber }} validationErrors confirmationSubjectId supersededByEventRef costSummary }} }} }} }}"#)).await;
         let m = &json["run"]["workflowConflict"]["leadMediation"];
-        assert_eq!(m["id"], serde_json::json!(mediation_id));
-        assert_eq!(m["conflictId"], serde_json::json!(conflict.conflict_id));
-        assert_eq!(m["leadAgentId"], serde_json::json!("lead-agent-1"));
-        assert_eq!(m["status"], serde_json::json!("operator_confirmation_required"));
-        assert_eq!(m["resolutionMode"], serde_json::json!("operator_confirmation"));
-        assert_eq!(m["chosenAction"], serde_json::json!("advance"));
-        assert_eq!(m["chosenNextStateId"], serde_json::json!("release"));
-        assert_eq!(m["chosenNextStateLabel"], serde_json::json!("Release"));
-        assert_eq!(m["sanitizedProgress"], serde_json::json!("Lead mediation selected a release transition."));
-        assert_eq!(m["statusUpdates"][0]["status"], serde_json::json!("operator_confirmation_required"));
-        assert_eq!(m["statusUpdates"][0]["sanitizedProgress"], serde_json::json!("Lead mediation selected a release transition."));
-        assert_eq!(m["statusUpdates"][0]["attemptNumber"], serde_json::json!(1));
+        check_json!(
+            m,
+            "id" => mediation_id,
+            "conflictId" => conflict.conflict_id,
+            "leadAgentId" => "lead-agent-1",
+            "status" => "operator_confirmation_required",
+            "resolutionMode" => "operator_confirmation",
+            "chosenAction" => "advance",
+            "chosenNextStateId" => "release",
+            "chosenNextStateLabel" => "Release",
+            "sanitizedProgress" => "Lead mediation selected a release transition.",
+            "confirmationSubjectId" => "confirmation-1",
+            "supersededByEventRef" => "event-2",
+        );
+        check_json!(
+            m["statusUpdates"][0],
+            "status" => "operator_confirmation_required",
+            "sanitizedProgress" => "Lead mediation selected a release transition.",
+            "attemptNumber" => 1,
+        );
         assert!(m["statusUpdates"][0]["updatedAt"].is_string());
-        assert_eq!(m["confirmationSubjectId"], serde_json::json!("confirmation-1"));
-        assert_eq!(m["supersededByEventRef"], serde_json::json!("event-2"));
-        assert_eq!(m["validationErrors"][0]["field"], serde_json::json!("summary"));
-        assert_eq!(m["costSummary"]["total_cost_cents"], serde_json::json!(42));
+        check_json!(m["validationErrors"][0], "field" => "summary");
+        check_json!(m["costSummary"], "total_cost_cents" => 42);
         let serialized = serde_json::to_string(&json).unwrap();
-        for forbidden in ["operatorRationale", "operator_rationale", "PRIVATE rationale"] { assert!(!serialized.contains(forbidden)); }
+        for forbidden in ["operatorRationale", "operator_rationale", "PRIVATE rationale"] {
+            assert!(!serialized.contains(forbidden));
+        }
     }
 
-    /// P017 R2 / API-001: every mediation-owned `agent_executions` row must surface under `workflowConflict.leadMediation.executionAttempts`.
     #[tokio::test]
     async fn proposal_017_run_query_exposes_lead_mediation_execution_attempts() {
         let pool = test_pool().await;
-        let (_, run_id) = seed_run(&pool, make_run).await;
         let mediation_id = "mediation-p017-attempts";
-        let mut conflict = make_workflow_conflict(run_id);
-        conflict.status = WorkflowConflictStatus::OperatorConfirmationRequired;
-        conflict.mediation_record_id = Some(mediation_id.into());
-        workflow_conflicts::upsert_conflict_by_fingerprint(&pool, &conflict).await.unwrap();
-        db::repos::lead_conflict_mediations::insert(&pool, &make_lead_mediation_record(run_id, &conflict, mediation_id)).await.unwrap();
+        let (run_id, _) = seed_p017_mediation(&pool, mediation_id).await;
         let exec_one = domain::agent::AgentExecution {
             id: domain::ids::AgentExecutionId::new(), agent_id: "lead-agent-1".into(), provider: "claude".into(),
             model: Some("sonnet".into()), started_at: Utc::now(), completed_at: Some(Utc::now()),
@@ -7057,32 +7408,35 @@ mod tests {
             ..crate::test_records::agent_execution()
         };
         let exec_two = domain::agent::AgentExecution {
-            id: domain::ids::AgentExecutionId::new(), started_at: exec_one.started_at + chrono::Duration::seconds(1),
-            status: domain::agent::AgentStatus::Completed, ..exec_one.clone()
+            id: domain::ids::AgentExecutionId::new(),
+            started_at: exec_one.started_at + chrono::Duration::seconds(1),
+            status: domain::agent::AgentStatus::Completed,
+            ..exec_one.clone()
         };
         for e in [&exec_one, &exec_two] { db::repos::agent_executions::insert(&pool, e).await.unwrap(); }
         let json = operator_json(&test_schema(&pool), format!(r#"query {{ run(id: "{run_id}") {{ workflowConflict {{ leadMediation {{ statusUpdates {{ attemptNumber }} executionAttempts {{ agentExecutionId ownerKind ownerId mediationRecordId stageExecutionId agentId provider model status startedAt completedAt attemptNumber runtimeFacts watchdog cost transcriptRef artifacts {{ id }} }} }} }} }} }}"#)).await;
         let mediation = &json["run"]["workflowConflict"]["leadMediation"];
         let attempts = mediation["executionAttempts"].as_array().expect("executionAttempts array");
-        assert_eq!(attempts.len(), 2, "two attempts expected");
+        assert_eq!(attempts.len(), 2);
         for a in attempts {
-            assert_eq!(a["ownerKind"], serde_json::json!("lead_conflict_mediation"));
-            assert_eq!(a["ownerId"], serde_json::json!(mediation_id));
-            assert_eq!(a["mediationRecordId"], serde_json::json!(mediation_id));
-            assert!(a["stageExecutionId"].is_null(), "mediation-owned attempt has no stage execution id");
-            assert_eq!(a["agentId"], serde_json::json!("lead-agent-1"));
-            assert_eq!(a["provider"], serde_json::json!("claude"));
+            check_json!(
+                a,
+                "ownerKind" => "lead_conflict_mediation",
+                "ownerId" => mediation_id,
+                "mediationRecordId" => mediation_id,
+                "stageExecutionId" => serde_json::Value::Null,
+                "agentId" => "lead-agent-1",
+                "provider" => "claude",
+            );
             assert!(a["startedAt"].is_string());
         }
-        assert_eq!(attempts[0]["agentExecutionId"], serde_json::json!(exec_one.id.to_string()));
-        assert_eq!(attempts[0]["attemptNumber"], serde_json::json!(1));
-        assert_eq!(attempts[0]["status"], serde_json::json!("failed"));
-        assert_eq!(attempts[1]["agentExecutionId"], serde_json::json!(exec_two.id.to_string()));
-        assert_eq!(attempts[1]["attemptNumber"], serde_json::json!(2));
-        assert_eq!(attempts[1]["status"], serde_json::json!("completed"));
-        assert_eq!(mediation["statusUpdates"][0]["attemptNumber"], serde_json::json!(2));
+        check_json!(attempts[0], "agentExecutionId" => exec_one.id.to_string(), "attemptNumber" => 1, "status" => "failed");
+        check_json!(attempts[1], "agentExecutionId" => exec_two.id.to_string(), "attemptNumber" => 2, "status" => "completed");
+        assert_eq!(mediation["statusUpdates"][0]["attemptNumber"], 2);
         let serialized = serde_json::to_string(&json).unwrap();
-        for forbidden in ["operatorRationale", "operator_rationale", "PRIVATE rationale"] { assert!(!serialized.contains(forbidden)); }
+        for forbidden in ["operatorRationale", "operator_rationale", "PRIVATE rationale"] {
+            assert!(!serialized.contains(forbidden));
+        }
     }
 
     #[tokio::test]
@@ -7091,13 +7445,14 @@ mod tests {
         let (_, run_id) = seed_run(&pool, make_run).await;
         workflow_conflicts::upsert_conflict_by_fingerprint(&pool, &make_workflow_conflict(run_id)).await.unwrap();
         projections::rebuild_all_for_run(&pool, run_id).await.unwrap();
-
-        let schema = test_schema(&pool);
-        let json = operator_json(&schema, r#"query Runs { runs { id workflowConflict { reason status currentStateId } } }"#).await;
-        let run_json = json["runs"].as_array().unwrap().iter().find(|run| run["id"] == serde_json::json!(run_id.to_string())).expect("run appears in active run list");
-        assert_eq!(run_json["workflowConflict"]["reason"], serde_json::json!("REQUIRED_ARTIFACT_OR_FIELD_MISSING_FOR_TRANSITION"));
-        assert_eq!(run_json["workflowConflict"]["status"], serde_json::json!("UNRESOLVED"));
-        assert_eq!(run_json["workflowConflict"]["currentStateId"], serde_json::json!("review"));
+        let json = operator_json(&test_schema(&pool), r#"query Runs { runs { id workflowConflict { reason status currentStateId } } }"#).await;
+        let run_json = json["runs"].as_array().unwrap().iter().find(|r| r["id"] == run_id.to_string()).expect("run in list");
+        check_json!(
+            run_json["workflowConflict"],
+            "reason" => "REQUIRED_ARTIFACT_OR_FIELD_MISSING_FOR_TRANSITION",
+            "status" => "UNRESOLVED",
+            "currentStateId" => "review",
+        );
     }
 
     #[tokio::test]
@@ -7106,19 +7461,20 @@ mod tests {
         let (idea_id, run_id) = (IdeaId::new(), RunId::new());
         ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
         let mut run = make_run(run_id, idea_id);
-        run.delivery_preflight_json = Some(serde_json::json!({"passed": true, "checks": [{"id": "repo_root_exists", "label": "Repository root exists", "passed": true, "detail": null}]}).to_string());
+        run.delivery_preflight_json = Some(r#"{"passed":true,"checks":[{"id":"repo_root_exists","label":"Repository root exists","passed":true,"detail":null}]}"#.into());
         runs::insert(&pool, &run).await.unwrap();
         persist_rollout_contract_readback(&pool, run_id, RolloutFixture::Released).await;
-
-        let schema = test_schema(&pool);
-        let json = operator_json(&schema, format!(r#"query RunById {{ run(id: "{run_id}") {{ id deliveryPreflightJson rolloutContractReadbackJson }} }}"#)).await;
+        let json = operator_json(&test_schema(&pool), format!(r#"query RunById {{ run(id: "{run_id}") {{ id deliveryPreflightJson rolloutContractReadbackJson }} }}"#)).await;
         assert!(json["run"]["deliveryPreflightJson"].as_str().unwrap().contains("repo_root_exists"));
         let rcr = &json["run"]["rolloutContractReadbackJson"];
-        assert_eq!(rcr["schemaVersion"], serde_json::json!("operator_readback_v1"));
-        assert_eq!(rcr["backendDecision"], serde_json::json!("release"));
-        assert_eq!(rcr["sourceLane"], serde_json::json!("graphql"));
-        assert_eq!(rcr["rollbackDisposition"]["dataLossRisk"], serde_json::json!("none"));
-        assert_eq!(rcr["adoptionMetric"]["name"], serde_json::json!("new_applicable_proposals_with_passing_rollout_contract_percent"));
+        check_json!(
+            rcr,
+            "schemaVersion" => "operator_readback_v1",
+            "backendDecision" => "release",
+            "sourceLane" => "graphql",
+        );
+        check_json!(rcr["rollbackDisposition"], "dataLossRisk" => "none");
+        check_json!(rcr["adoptionMetric"], "name" => "new_applicable_proposals_with_passing_rollout_contract_percent");
     }
 
     #[tokio::test]
@@ -7132,10 +7488,9 @@ mod tests {
         run.completed_at = Some(started_at);
         runs::insert(&pool, &run).await.unwrap();
         let mut stage = make_stage_execution(run_id, "repair_readback", "Repair readback", started_at);
-        stage.status = domain::stage::StageStatus::Completed;
+        stage.status = StageStatus::Completed;
         stage.completed_at = Some(started_at);
         stages::insert(&pool, &stage).await.unwrap();
-
         let cases = [
             ("historical", "gemini", "gemini", "UNKNOWN", "UNKNOWN"),
             ("test-fixture", "fixture", "fixture", "FIXTURE", "FIXTURE"),
@@ -7143,26 +7498,23 @@ mod tests {
             ("antigravity", "antigravity", "antigravity", "ANTIGRAVITY", "ANTIGRAVITY"),
         ];
         for (role, provider, adapter, _, _) in cases {
-            let mut execution = make_agent_execution(stage.id, role, provider, started_at);
-            execution.status = domain::agent::AgentStatus::Completed;
-            execution.completed_at = Some(started_at);
-            db::repos::agent_executions::insert(&pool, &execution).await.unwrap();
-            sqlx::query("INSERT INTO output_contract_repair_events (repair_attempt_id, run_id, stage_execution_id, agent_execution_id, session_generation_id, role, provider_family, adapter_family, required_output_mode, initial_failure_class, status, presentation_category, final_output_settlement, created_at, updated_at) VALUES ($1, $2, $3, $4, 'session', $5, $6, $7, 'strict_structured', 'missing_required_outputs', 'recovered', 'recovered', 'valid_outputs_from_repair', $8, $9)")
-                .bind(format!("repair-{role}")).bind(run_id.to_string()).bind(stage.id.to_string()).bind(execution.id.to_string())
-                .bind(role).bind(provider).bind(adapter).bind(started_at.to_rfc3339()).bind(started_at.to_rfc3339())
-                .execute(&pool).await.unwrap();
+            let mut exec = make_agent_execution(stage.id, role, provider, started_at);
+            exec.status = domain::agent::AgentStatus::Completed;
+            exec.completed_at = Some(started_at);
+            db::repos::agent_executions::insert(&pool, &exec).await.unwrap();
+            pg_test_support::execute!(
+                &pool,
+                "INSERT INTO output_contract_repair_events (repair_attempt_id, run_id, stage_execution_id, agent_execution_id, session_generation_id, role, provider_family, adapter_family, required_output_mode, initial_failure_class, status, presentation_category, final_output_settlement, created_at, updated_at) VALUES ($1, $2, $3, $4, 'session', $5, $6, $7, 'strict_structured', 'missing_required_outputs', 'recovered', 'recovered', 'valid_outputs_from_repair', $8, $9)",
+                format!("repair-{role}"), run_id.to_string(), stage.id.to_string(), exec.id.to_string(),
+                role, provider, adapter, started_at.to_rfc3339(), started_at.to_rfc3339(),
+            );
         }
         projections::rebuild_all_for_run(&pool, run_id).await.unwrap();
-
-        let schema = test_schema(&pool);
-        let json = operator_json(&schema, format!(r#"query {{ stages(runId: "{run_id}") {{ executions {{ outputContractRepair {{ role providerFamily provider_family: providerFamilyRaw adapterFamily adapter_family: adapterFamilyRaw }} }} }} }}"#)).await;
+        let json = operator_json(&test_schema(&pool), format!(r#"query {{ stages(runId: "{run_id}") {{ executions {{ outputContractRepair {{ role providerFamily provider_family: providerFamilyRaw adapterFamily adapter_family: adapterFamilyRaw }} }} }} }}"#)).await;
         let executions = json["stages"][0]["executions"].as_array().unwrap();
-        for (role, provider, adapter, classified_provider, classified_adapter) in cases {
-            let repair = executions.iter().map(|e| &e["outputContractRepair"]).find(|r| r["role"] == role).expect("repair evidence for role");
-            assert_eq!(repair["providerFamily"], classified_provider);
-            assert_eq!(repair["adapterFamily"], classified_adapter);
-            assert_eq!(repair["provider_family"], provider);
-            assert_eq!(repair["adapter_family"], adapter);
+        for (role, provider, adapter, cp, ca) in cases {
+            let repair = executions.iter().map(|e| &e["outputContractRepair"]).find(|r| r["role"] == role).expect("repair evidence");
+            check_json!(repair, "providerFamily" => cp, "adapterFamily" => ca, "provider_family" => provider, "adapter_family" => adapter);
         }
     }
 
@@ -7171,17 +7523,17 @@ mod tests {
         let pool = p043_test_pool().await;
         let (_, run_id) = seed_run(&pool, make_run).await;
         let (stage_execution_id, _) = seed_validation_attempt(&pool, run_id).await;
-
-        let schema = test_schema(&pool);
-        let json = operator_json(&schema, format!(r#"query StageExecutions {{
+        let json = operator_json(&test_schema(&pool), format!(r#"query StageExecutions {{
           stages(runId: "{run_id}") {{ id executions {{ backendProfileId requestedMcpExtensionsJson predictedMcpRuntimeIdsJson actualMcpRuntimeIdsJson mcpBlockingIssuesJson }} }}
           agentExecutions(stageExecutionId: "{stage_execution_id}") {{ backendProfileId actualMcpObservationJson }}
         }}"#)).await;
-        let execution = &json["stages"][0]["executions"][0];
-        assert_eq!(execution["backendProfileId"], serde_json::json!("codex_with_mcp"));
-        assert_eq!(execution["requestedMcpExtensionsJson"], serde_json::json!(r#"["filesystem"]"#));
-        assert_eq!(execution["actualMcpRuntimeIdsJson"], serde_json::json!(r#"["fs-runtime"]"#));
-        assert_eq!(json["agentExecutions"][0]["actualMcpObservationJson"], serde_json::json!(r#"{"source":"provider_session_new_response"}"#));
+        check_json!(
+            json["stages"][0]["executions"][0],
+            "backendProfileId" => "codex_with_mcp",
+            "requestedMcpExtensionsJson" => r#"["filesystem"]"#,
+            "actualMcpRuntimeIdsJson" => r#"["fs-runtime"]"#,
+        );
+        check_json!(json["agentExecutions"][0], "actualMcpObservationJson" => r#"{"source":"provider_session_new_response"}"#);
     }
 
     #[tokio::test]
@@ -7189,7 +7541,7 @@ mod tests {
         let pool = test_pool().await;
         let run_id = seed_p036_run(&pool, true, |r| r.current_state = Some("state_2_proposal_drafted".into())).await;
         let stage_execution_id = domain::ids::StageExecutionId::new();
-        stages::insert(&pool, &domain::stage::StageExecution {
+        stages::insert(&pool, &StageExecution {
             id: stage_execution_id, stage_id: "state_2_proposal_drafted".into(), label: "Proposal drafted".into(),
             attempt_number: 2, owner_agent: Some("proposal_writer".into()), provider: Some("codex".into()), model: Some("gpt-5.5".into()),
             ..crate::test_records::test_stage(run_id)
@@ -7205,44 +7557,24 @@ mod tests {
             ..crate::test_records::test_artifact(run_id)
         }).await.unwrap();
         projections::rebuild_all_for_run(&pool, run_id).await.unwrap();
-
-        let schema = test_schema(&pool);
-        let json = operator_json(&schema, format!(r#"query P036StageTopology {{ runStageTopology(runId: "{run_id}") {{ stageId label ownerAgentTitle status isCurrent artifactCount transitions {{ toStageId toLabel detail }} occurrences {{ agentId agentTitle taskName status provider model }} }} }}"#)).await;
+        let json = operator_json(&test_schema(&pool), format!(r#"query P036StageTopology {{ runStageTopology(runId: "{run_id}") {{ stageId label ownerAgentTitle status isCurrent artifactCount transitions {{ toStageId toLabel detail }} occurrences {{ agentId agentTitle taskName status provider model }} }} }}"#)).await;
         let topology = json["runStageTopology"].as_array().unwrap();
-        assert!(topology.len() > 2, "topology should come from the frozen workflow snapshot");
-        assert_eq!(topology[0]["stageId"], serde_json::json!("state_1_idea_received"));
-        let proposal = topology.iter().find(|stage| stage["stageId"] == serde_json::json!("state_2_proposal_drafted")).expect("proposal stage should be present");
-        assert_eq!(proposal["label"], serde_json::json!("Proposal drafted"));
-        assert_eq!(proposal["ownerAgentTitle"], serde_json::json!("Proposal Writer"));
-        assert_eq!(proposal["status"], serde_json::json!("running"));
-        assert_eq!(proposal["isCurrent"], serde_json::json!(true));
-        assert_eq!(proposal["artifactCount"], serde_json::json!(1));
-        assert_eq!(proposal["occurrences"][0]["agentId"], serde_json::json!("proposal_writer"));
-        assert_eq!(proposal["occurrences"][0]["status"], serde_json::json!("running"));
-        assert_eq!(proposal["transitions"][0]["toStageId"], serde_json::json!("state_3_initial_proposal_approval"));
-        let refined_index = topology.iter().position(|s| s["stageId"] == serde_json::json!("state_10_implementation_refined")).expect("implementation refined stage should be present");
-        let complete_index = topology.iter().position(|s| s["stageId"] == serde_json::json!("state_12_workflow_complete")).expect("workflow complete stage should be present");
-        assert!(complete_index < refined_index, "topology order must preserve the pre-slice breadth-first traversal");
-    }
-
-    async fn assert_plan_resolvers_fail_closed(pool: &PgPool, run_id: RunId) {
-        let stage = make_stage_execution(run_id, "state_2_proposal_drafted", "Proposal drafted", Utc::now());
-        let execution = make_agent_execution(stage.id, "proposal_writer", "codex_acp", Utc::now());
-        stages::insert(pool, &stage).await.unwrap();
-        db::repos::agent_executions::insert(pool, &execution).await.unwrap();
-        projections::rebuild_all_for_run(pool, run_id).await.unwrap();
-
-        let schema = test_schema(pool);
-        let json = operator_json(&schema, format!(r#"query {{
-          runStageTopology(runId: "{run_id}") {{ stageId label }}
-          activeAgentExecutions(runId: "{run_id}") {{ provider taskLabel selectionOrder selectionUnavailableReason }}
-        }}"#)).await;
-        assert_eq!(json["runStageTopology"], serde_json::json!([]));
-        assert_eq!(json["activeAgentExecutions"].as_array().unwrap().len(), 1);
-        assert_eq!(json["activeAgentExecutions"][0]["provider"], "codex");
-        assert!(json["activeAgentExecutions"][0]["taskLabel"].is_null());
-        assert!(json["activeAgentExecutions"][0]["selectionOrder"].is_null());
-        assert_eq!(json["activeAgentExecutions"][0]["selectionUnavailableReason"], "snapshot_unavailable");
+        assert!(topology.len() > 2);
+        assert_eq!(topology[0]["stageId"], "state_1_idea_received");
+        let proposal = topology.iter().find(|s| s["stageId"] == "state_2_proposal_drafted").expect("proposal stage");
+        check_json!(
+            proposal,
+            "label" => "Proposal drafted",
+            "ownerAgentTitle" => "Proposal Writer",
+            "status" => "running",
+            "isCurrent" => true,
+            "artifactCount" => 1,
+        );
+        check_json!(proposal["occurrences"][0], "agentId" => "proposal_writer", "status" => "running");
+        check_json!(proposal["transitions"][0], "toStageId" => "state_3_initial_proposal_approval");
+        let refined = topology.iter().position(|s| s["stageId"] == "state_10_implementation_refined").unwrap();
+        let complete = topology.iter().position(|s| s["stageId"] == "state_12_workflow_complete").unwrap();
+        assert!(complete < refined);
     }
 
     #[tokio::test]
@@ -7267,8 +7599,10 @@ mod tests {
     async fn planned_readback_fails_closed_for_tampered_snapshot_quartet() {
         let pool = test_pool().await;
         let run_id = seed_p036_run(&pool, true, |r| r.catalog_snapshot_hash = Some("0".repeat(64))).await;
-        let schema = test_schema(&pool);
-        assert_eq!(operator_json(&schema, format!(r#"query {{ runStageTopology(runId: "{run_id}") {{ stageId label }} }}"#)).await["runStageTopology"], serde_json::json!([]));
+        assert_eq!(
+            operator_json(&test_schema(&pool), format!(r#"query {{ runStageTopology(runId: "{run_id}") {{ stageId label }} }}"#)).await["runStageTopology"],
+            serde_json::json!([])
+        );
     }
 
     #[tokio::test]
@@ -7279,20 +7613,10 @@ mod tests {
         let execution = make_agent_execution(stage.id, "proposal_writer", "codex", Utc::now());
         stages::insert(&pool, &stage).await.unwrap();
         projections::rebuild_all_for_run(&pool, run_id).await.unwrap();
-
         let rows = p093_active_agent_executions(&pool, run_id, vec![execution]).await.unwrap();
         assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].selection_order, None);
-        assert_eq!(rows[0].task_label, None);
-        assert_eq!(rows[0].selection_unavailable_reason.as_deref(), Some("snapshot_unavailable"));
+        assert_eq!((rows[0].selection_order, rows[0].task_label.as_deref(), rows[0].selection_unavailable_reason.as_deref()), (None, None, Some("snapshot_unavailable")));
     }
-
-    const P093_CODEX_PROVIDER_ALIASES: [&str; 5] = ["codex", "codex_acp", "codex_cli", "codex_cli_acp", "openai_codex"];
-    const P093_NON_CODEX_PROVIDER_ALIASES: [&str; 12] = [
-        "claude", "claude_acp", "claude_agent", "claude_agent_acp",
-        // Historical provider identifiers must remain opaque in timeline readback.
-        "gemini", "gemini_acp", "gemini_cli", "gemini_cli_acp", "auggie", "auggie_acp", "junie", "junie_acp",
-    ];
 
     #[test]
     fn active_agent_provider_normalization_is_codex_only_and_resolver_local() {
@@ -7301,7 +7625,7 @@ mod tests {
             assert_eq!(p093_active_provider_for_readback(provider), provider);
         }
         let execution = make_agent_execution(domain::ids::StageExecutionId::new(), "proposal_writer", "codex_acp", Utc::now());
-        assert_eq!(GqlAgentExecution::from(execution).provider, "codex_acp", "storage/stage-scoped conversion must remain byte-identical");
+        assert_eq!(GqlAgentExecution::from(execution).provider, "codex_acp");
     }
 
     #[tokio::test]
@@ -7312,37 +7636,31 @@ mod tests {
             r.current_state = Some("state_2_proposal_drafted".into());
             frozen_before = Some((r.workflow_snapshot_json.clone(), r.catalog_snapshot_json.clone(), r.workflow_snapshot_hash.clone(), r.catalog_snapshot_hash.clone()));
         }).await;
-        let frozen_before = frozen_before.unwrap();
-
         let stage = make_stage_execution(run_id, "state_2_proposal_drafted", "Proposal drafted", Utc::now());
         stages::insert(&pool, &stage).await.unwrap();
         for provider in P093_CODEX_PROVIDER_ALIASES.into_iter().chain(P093_NON_CODEX_PROVIDER_ALIASES).chain(["unknown-provider"]) {
             db::repos::agent_executions::insert(&pool, &make_agent_execution(stage.id, "proposal_writer", provider, Utc::now())).await.unwrap();
         }
         projections::rebuild_all_for_run(&pool, run_id).await.unwrap();
-
         let stored = db::repos::agent_executions::list_by_run(&pool, run_id).await.unwrap();
         let stored_by_id: HashMap<_, _> = stored.iter().map(|e| (e.id.to_string(), e.provider.clone())).collect();
-        fn expected_active(p: &str) -> &str { if P093_CODEX_PROVIDER_ALIASES.contains(&p) { "codex" } else { p } }
+        let expected_active = |p: &str| if P093_CODEX_PROVIDER_ALIASES.contains(&p) { "codex" } else { p };
         for row in p093_active_agent_executions(&pool, run_id, stored.clone()).await.unwrap() {
             assert_eq!(row.provider, expected_active(&stored_by_id[row.id.as_str()]));
         }
         for execution in &stored {
             assert_eq!(GqlAgentExecution::from(execution.clone()).provider, execution.provider);
         }
-
-        let schema = test_schema(&pool);
-        let json = operator_json(&schema, format!(r#"query {{ activeAgentExecutions(runId: "{run_id}") {{ id provider }} agentExecutions(stageExecutionId: "{}") {{ id provider }} }}"#, stage.id)).await;
-        let collect_map = |key: &str| json[key].as_array().unwrap().iter().map(|r| (r["id"].as_str().unwrap().to_string(), r["provider"].as_str().unwrap().to_string())).collect::<HashMap<_, _>>();
-        let (active_by_id, stage_scoped_by_id) = (collect_map("activeAgentExecutions"), collect_map("agentExecutions"));
-        assert_eq!(active_by_id.len(), stored_by_id.len());
-        assert_eq!(stage_scoped_by_id.len(), stored_by_id.len());
-        for (id, stored_provider) in &stored_by_id {
-            assert_eq!(active_by_id[id].as_str(), expected_active(stored_provider));
-            assert_eq!(stage_scoped_by_id[id].as_str(), stored_provider.as_str());
+        let json = operator_json(&test_schema(&pool), format!(r#"query {{ activeAgentExecutions(runId: "{run_id}") {{ id provider }} agentExecutions(stageExecutionId: "{}") {{ id provider }} }}"#, stage.id)).await;
+        let collect = |key: &str| json[key].as_array().unwrap().iter().map(|r| (r["id"].as_str().unwrap().to_string(), r["provider"].as_str().unwrap().to_string())).collect::<HashMap<_, _>>();
+        let (active_map, stage_map) = (collect("activeAgentExecutions"), collect("agentExecutions"));
+        assert_eq!((active_map.len(), stage_map.len()), (stored_by_id.len(), stored_by_id.len()));
+        for (id, prov) in &stored_by_id {
+            assert_eq!(active_map[id].as_str(), expected_active(prov));
+            assert_eq!(stage_map[id].as_str(), prov.as_str());
         }
-        let persisted = runs::find_by_id(&pool, run_id).await.unwrap().unwrap();
-        assert_eq!((persisted.workflow_snapshot_json, persisted.catalog_snapshot_json, persisted.workflow_snapshot_hash, persisted.catalog_snapshot_hash), frozen_before);
+        let p = runs::find_by_id(&pool, run_id).await.unwrap().unwrap();
+        assert_eq!((p.workflow_snapshot_json, p.catalog_snapshot_json, p.workflow_snapshot_hash, p.catalog_snapshot_hash), frozen_before.unwrap());
     }
 
     #[tokio::test]
@@ -7353,32 +7671,8 @@ mod tests {
         approvals::insert(&pool, &crate::test_records::test_approval(run_id)).await.unwrap();
         projections::rebuild_all_for_run(&pool, run_id).await.unwrap();
         let json = operator_json(&test_schema(&pool), format!(r#"query {{ run(id: "{run_id}") {{ id projectionPresent projectionUpdatedAt projectionLag totalStages failedStages pendingApprovals }} stage(id: "{stage_execution_id}") {{ id }} }}"#)).await;
-        assert_eq!(json["run"]["projectionPresent"], serde_json::json!(true));
+        check_json!(json["run"], "projectionPresent" => true, "projectionLag" => false, "totalStages" => 1, "failedStages" => 1, "pendingApprovals" => 1);
         assert!(json["run"]["projectionUpdatedAt"].is_string());
-        assert_eq!(json["run"]["projectionLag"], serde_json::json!(false));
-        assert_eq!(json["run"]["totalStages"], serde_json::json!(1));
-        assert_eq!(json["run"]["failedStages"], serde_json::json!(1));
-        assert_eq!(json["run"]["pendingApprovals"], serde_json::json!(1));
-    }
-
-    async fn seed_validation_failure_artifact(
-        pool: &PgPool,
-        run_id: RunId,
-        stage_execution_id: domain::ids::StageExecutionId,
-        agent_execution_id: domain::ids::AgentExecutionId,
-        path_name: &str,
-        bytes: &[u8],
-    ) {
-        let payload_path = std::env::temp_dir().join(path_name);
-        std::fs::write(&payload_path, bytes).unwrap();
-        let artifact = Artifact {
-            stage_id: "stage_1".into(), agent_id: "validation_agent".into(),
-            name: "validation_failure_validation_agent".into(), contract_id: "validation_failure_record".into(),
-            file_path: payload_path.to_string_lossy().to_string(), provider: "system".into(),
-            report_kind: Some("validation_failure".into()), ..crate::test_records::test_artifact(run_id)
-        };
-        artifacts::insert(pool, &artifact).await.unwrap();
-        db::repos::validation::insert(pool, &validation_failure_record(VALIDATION_FAILURE_ID, artifact.id, run_id, stage_execution_id, agent_execution_id)).await.unwrap();
     }
 
     #[tokio::test]
@@ -7392,12 +7686,8 @@ mod tests {
         let fields = "id projectionPresent projectionUpdatedAt projectionLag hasArtifacts hasPendingApproval hasValidationFailure";
         let json = operator_json(&test_schema(&pool), format!(r#"query {{ stages(runId: "{run_id}") {{ {fields} }} stage(id: "{stage_execution_id}") {{ {fields} }} }}"#)).await;
         for row in [&json["stages"][0], &json["stage"]] {
-            assert_eq!(row["projectionPresent"], serde_json::json!(true));
+            check_json!(row, "projectionPresent" => true, "projectionLag" => false, "hasArtifacts" => true, "hasPendingApproval" => true, "hasValidationFailure" => true);
             assert!(row["projectionUpdatedAt"].is_string());
-            assert_eq!(row["projectionLag"], serde_json::json!(false));
-            assert_eq!(row["hasArtifacts"], serde_json::json!(true));
-            assert_eq!(row["hasPendingApproval"], serde_json::json!(true));
-            assert_eq!(row["hasValidationFailure"], serde_json::json!(true));
         }
     }
 
@@ -7406,8 +7696,8 @@ mod tests {
         let pool = p043_test_pool().await;
         let (_, run_id) = seed_run(&pool, make_run).await;
         projections::rebuild_all_for_run(&pool, run_id).await.unwrap();
-        let response = exec_as(&test_schema(&pool), observer_principal(), "query { runs { id } }").await;
-        assert!(response.errors.iter().any(|e| e.message.contains("forbidden")), "P043 V1 reads must reject non-operator principals: {response:?}");
+        let resp = exec_as(&test_schema(&pool), observer_principal(), "query { runs { id } }").await;
+        assert_err_contains(&resp, "forbidden", "P043 V1 reads must reject non-operator principals");
     }
 
     #[tokio::test]
@@ -7421,58 +7711,38 @@ mod tests {
         runs::insert(&pool, &run).await.unwrap();
         let schema = test_schema(&pool);
         assert_eq!(operator_json(&schema, "{ runs { id } }").await["runs"], serde_json::json!([]));
-        assert_eq!(operator_json(&schema, "{ runs(includeTerminal: true) { id status } }").await["runs"][0]["id"], serde_json::json!(run_id.to_string()));
-    }
-
-    async fn next_sub_json(
-        stream: &mut (impl async_graphql::futures_util::Stream<Item = async_graphql::Response> + Unpin),
-        timeout_secs: u64,
-        ctx_msg: &str,
-    ) -> serde_json::Value {
-        use async_graphql::futures_util::StreamExt;
-        let frame = tokio::time::timeout(std::time::Duration::from_secs(timeout_secs), stream.next()).await
-            .unwrap_or_else(|_| panic!("{ctx_msg} timed out"))
-            .unwrap_or_else(|| panic!("{ctx_msg} ended"));
-        assert!(frame.errors.is_empty(), "{ctx_msg} must succeed: {frame:?}");
-        frame.data.into_json().unwrap()
+        assert_eq!(operator_json(&schema, "{ runs(includeTerminal: true) { id status } }").await["runs"][0]["id"], run_id.to_string());
     }
 
     #[tokio::test]
     async fn proposal_043_run_subscription_uses_projection_summary_fields() {
         let pool = p043_test_pool().await;
-        let bus = event_bus::new_bus(16);
         let (_, run_id) = seed_run(&pool, make_run).await;
         seed_validation_attempt(&pool, run_id).await;
         approvals::insert(&pool, &crate::test_records::test_approval(run_id)).await.unwrap();
         projections::rebuild_all_for_run(&pool, run_id).await.unwrap();
-        let schema = test_schema_with(&pool, bus.clone(), auth::PrincipalTable::test_fixture());
-        let mut stream = schema.execute_stream(Request::new(format!(r#"subscription {{ runStatusChanged(runId: "{run_id}") {{ id projectionPresent projectionUpdatedAt projectionLag totalStages pendingApprovals }} }}"#)).data(test_principal()));
-        tokio::spawn(async move {
-            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-            let _ = bus.send(DomainEvent::RunStatusChanged { run_id, status: domain::run::RunStatus::Ready });
-        });
-        let r = &next_sub_json(&mut stream, 5, "P043 run subscription").await["runStatusChanged"];
-        assert_eq!(r["projectionPresent"], serde_json::json!(true));
+        let r = &sub_with_event(
+            &pool, event_bus::new_bus(16),
+            format!(r#"subscription {{ runStatusChanged(runId: "{run_id}") {{ id projectionPresent projectionUpdatedAt projectionLag totalStages pendingApprovals }} }}"#),
+            DomainEvent::RunStatusChanged { run_id, status: domain::run::RunStatus::Ready },
+            "P043 run subscription",
+        ).await["runStatusChanged"];
+        check_json!(r, "projectionPresent" => true, "projectionLag" => false, "totalStages" => 1, "pendingApprovals" => 1);
         assert!(r["projectionUpdatedAt"].is_string());
-        assert_eq!(r["projectionLag"], serde_json::json!(false));
-        assert_eq!(r["totalStages"], serde_json::json!(1));
-        assert_eq!(r["pendingApprovals"], serde_json::json!(1));
     }
 
     #[tokio::test]
     async fn run_subscription_refreshes_on_runtime_progress_events() {
         let pool = p043_test_pool().await;
-        let bus = event_bus::new_bus(16);
         let (_, run_id) = seed_run(&pool, make_run).await;
         projections::rebuild_all_for_run(&pool, run_id).await.unwrap();
-        let schema = test_schema_with(&pool, bus.clone(), auth::PrincipalTable::test_fixture());
-        let mut stream = schema.execute_stream(Request::new(format!(r#"subscription {{ runStatusChanged(runId: "{run_id}") {{ id status freshnessState }} }}"#)).data(test_principal()));
-        tokio::spawn(async move {
-            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-            let _ = bus.send(DomainEvent::RuntimeStatusChanged { run_id, stage_id: "state_9".into(), agent_id: "code_writer".into(), provider: "codex".into(), event_kind: "session_started".into() });
-        });
-        let json = next_sub_json(&mut stream, 5, "runtime progress run subscription").await;
-        assert_eq!(json["runStatusChanged"]["id"], serde_json::json!(run_id.to_string()));
+        let json = sub_with_event(
+            &pool, event_bus::new_bus(16),
+            format!(r#"subscription {{ runStatusChanged(runId: "{run_id}") {{ id status freshnessState }} }}"#),
+            DomainEvent::RuntimeStatusChanged { run_id, stage_id: "state_9".into(), agent_id: "code_writer".into(), provider: "codex".into(), event_kind: "session_started".into() },
+            "runtime progress run subscription",
+        ).await;
+        assert_eq!(json["runStatusChanged"]["id"], run_id.to_string());
     }
 
     #[tokio::test]
@@ -7480,49 +7750,38 @@ mod tests {
         let pool = p043_test_pool().await;
         let bus = event_bus::new_bus(16);
         let (_, run_id) = seed_run(&pool, make_run).await;
-        let schema = test_schema_with(&pool, bus.clone(), auth::PrincipalTable::test_fixture());
         let fields = "eventKind sequenceCursor projectionGeneration gapDetected requiresFullRefetch";
-        let mut live_stream = schema.execute_stream(Request::new(format!(r#"subscription {{ runtimeStatusChanged(runId: "{run_id}") {{ {fields} }} }}"#)).data(test_principal()));
-        tokio::spawn(async move {
-            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-            let _ = bus.send(DomainEvent::RuntimeStatusChanged { run_id, stage_id: "state_9".into(), agent_id: "code_writer".into(), provider: "codex".into(), event_kind: "session_started".into() });
-        });
-        let live = &next_sub_json(&mut live_stream, 5, "runtime status subscription").await["runtimeStatusChanged"];
-        assert_eq!(live["eventKind"], "session_started");
-        assert!(live["sequenceCursor"].as_str().unwrap_or_default().starts_with("seq-"), "live subscription payload must carry sequenceCursor");
+        let live = &sub_with_event(
+            &pool, bus.clone(),
+            format!(r#"subscription {{ runtimeStatusChanged(runId: "{run_id}") {{ {fields} }} }}"#),
+            DomainEvent::RuntimeStatusChanged { run_id, stage_id: "state_9".into(), agent_id: "code_writer".into(), provider: "codex".into(), event_kind: "session_started".into() },
+            "runtime status subscription",
+        ).await["runtimeStatusChanged"];
+        check_json!(live, "eventKind" => "session_started", "gapDetected" => false, "requiresFullRefetch" => false);
+        assert!(live["sequenceCursor"].as_str().unwrap_or_default().starts_with("seq-"));
         assert!(live["projectionGeneration"].as_i64().unwrap_or(0) > 0);
-        assert_eq!(live["gapDetected"], false);
-        assert_eq!(live["requiresFullRefetch"], false);
-
+        let schema = test_schema_with(&pool, bus, auth::PrincipalTable::test_fixture());
         let mut gap_stream = schema.execute_stream(Request::new(format!(r#"subscription {{ runtimeStatusChanged(replayCursor: "seq-999999999") {{ {fields} }} }}"#)).data(test_principal()));
         let gap = &next_sub_json(&mut gap_stream, 1, "gap frame").await["runtimeStatusChanged"];
-        assert_eq!(gap["eventKind"], "subscription_gap_detected");
-        assert_eq!(gap["gapDetected"], true);
-        assert_eq!(gap["requiresFullRefetch"], true);
+        check_json!(gap, "eventKind" => "subscription_gap_detected", "gapDetected" => true, "requiresFullRefetch" => true);
     }
 
     #[tokio::test]
     async fn proposal_043_stage_subscription_uses_projection_decision_flags() {
         let pool = p043_test_pool().await;
-        let bus = event_bus::new_bus(16);
         let (_, run_id) = seed_run(&pool, make_run).await;
         let (stage_execution_id, agent_execution_id) = seed_validation_attempt(&pool, run_id).await;
         approvals::insert(&pool, &crate::test_records::test_approval(run_id)).await.unwrap();
         seed_validation_failure_artifact(&pool, run_id, stage_execution_id, agent_execution_id, &format!("p043-sub-artifact-{run_id}.json"), br#"{"ok":true}"#).await;
         projections::rebuild_all_for_run(&pool, run_id).await.unwrap();
-        let schema = test_schema_with(&pool, bus.clone(), auth::PrincipalTable::test_fixture());
-        let mut stream = schema.execute_stream(Request::new(format!(r#"subscription {{ stageStatusChanged(runId: "{run_id}") {{ id projectionPresent projectionUpdatedAt projectionLag hasArtifacts hasPendingApproval hasValidationFailure }} }}"#)).data(test_principal()));
-        tokio::spawn(async move {
-            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-            let _ = bus.send(DomainEvent::StageStatusChanged { run_id, stage_execution_id, status: domain::stage::StageStatus::Failed });
-        });
-        let s = &next_sub_json(&mut stream, 5, "P043 stage subscription").await["stageStatusChanged"];
-        assert_eq!(s["projectionPresent"], serde_json::json!(true));
+        let s = &sub_with_event(
+            &pool, event_bus::new_bus(16),
+            format!(r#"subscription {{ stageStatusChanged(runId: "{run_id}") {{ id projectionPresent projectionUpdatedAt projectionLag hasArtifacts hasPendingApproval hasValidationFailure }} }}"#),
+            DomainEvent::StageStatusChanged { run_id, stage_execution_id, status: StageStatus::Failed },
+            "P043 stage subscription",
+        ).await["stageStatusChanged"];
+        check_json!(s, "projectionPresent" => true, "projectionLag" => false, "hasArtifacts" => true, "hasPendingApproval" => true, "hasValidationFailure" => true);
         assert!(s["projectionUpdatedAt"].is_string());
-        assert_eq!(s["projectionLag"], serde_json::json!(false));
-        assert_eq!(s["hasArtifacts"], serde_json::json!(true));
-        assert_eq!(s["hasPendingApproval"], serde_json::json!(true));
-        assert_eq!(s["hasValidationFailure"], serde_json::json!(true));
     }
 
     #[tokio::test]
@@ -7530,19 +7789,19 @@ mod tests {
         let pool = p043_test_pool().await;
         let bus = event_bus::new_bus(16);
         let (_, run_id) = seed_run(&pool, make_run).await;
-        let approval_id = domain::ids::ApprovalId::new();
-        approvals::insert(&pool, &domain::approval::Approval { id: approval_id, ..crate::test_records::test_approval(run_id) }).await.unwrap();
+        let approval_id = ApprovalId::new();
+        approvals::insert(&pool, &Approval { id: approval_id, ..crate::test_records::test_approval(run_id) }).await.unwrap();
         let schema = test_schema_with(&pool, bus.clone(), auth::PrincipalTable::test_fixture());
         let mut stream = schema.execute_stream(Request::new(r#"subscription { approvalResolved { id decision decidedAt } }"#).data(test_principal()));
-        let pool_for_event = pool.clone();
+        let pool_ev = pool.clone();
         tokio::spawn(async move {
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-            approvals::resolve(&pool_for_event, approval_id, domain::approval::ApprovalDecision::Granted, Utc::now(), Some("approved".into())).await.unwrap();
-            let _ = bus.send(DomainEvent::ApprovalResolved { approval_id, decision: domain::approval::ApprovalDecision::Granted });
+            approvals::resolve(&pool_ev, approval_id, ApprovalDecision::Granted, Utc::now(), Some("approved".into())).await.unwrap();
+            let _ = bus.send(DomainEvent::ApprovalResolved { approval_id, decision: ApprovalDecision::Granted });
         });
         let json = next_sub_json(&mut stream, 5, "P043 approvalResolved subscription").await;
-        assert_eq!(json["approvalResolved"]["decision"], serde_json::json!("granted"));
-        assert!(json["approvalResolved"]["decidedAt"].is_string(), "resolved approval subscription must expose decidedAt: {json:?}");
+        check_json!(json["approvalResolved"], "decision" => "granted");
+        assert!(json["approvalResolved"]["decidedAt"].is_string());
     }
 
     #[tokio::test]
@@ -7552,31 +7811,23 @@ mod tests {
         let (stage_execution_id, _) = seed_validation_attempt(&pool, run_id).await;
         let json = operator_json(&test_schema(&pool), format!(r#"query {{ run(id: "{run_id}") {{ projectionPresent projectionUpdatedAt projectionLag pendingApprovals }} stage(id: "{stage_execution_id}") {{ projectionPresent projectionUpdatedAt projectionLag hasPendingApproval }} }}"#)).await;
         for row in [&json["run"], &json["stage"]] {
-            assert_eq!(row["projectionPresent"], serde_json::json!(false));
-            assert_eq!(row["projectionUpdatedAt"], serde_json::Value::Null);
-            assert_eq!(row["projectionLag"], serde_json::json!(true));
-            assert_ne!(row["projectionLag"], serde_json::json!(false));
+            check_json!(row, "projectionPresent" => false, "projectionUpdatedAt" => serde_json::Value::Null, "projectionLag" => true);
         }
     }
 
     #[tokio::test]
     async fn proposal_031_schema_exposes_required_enum_values() {
-        let pool = test_pool().await;
-        let schema = test_schema(&pool);
-        let response = operator_request(&schema, r#"query P031EnumContract {
+        let json = operator_json(&test_schema(&test_pool().await), r#"query P031EnumContract {
           freshness: __type(name: "FreshnessState") { enumValues { name } }
           disabledReason: __type(name: "DisabledReasonCode") { enumValues { name } }
           writePath: __type(name: "WritePathState") { enumValues { name } }
           payloadAvailability: __type(name: "PayloadAvailabilityState") { enumValues { name } }
           payloadUnavailableReason: __type(name: "PayloadUnavailableReasonCode") { enumValues { name } }
         }"#).await;
-        assert!(response.errors.is_empty(), "P031 enum contract introspection must succeed: {response:?}");
-        let json = response.data.into_json().unwrap();
         assert_enum_values(&json, "freshness", &["live", "refreshing", "projection_lag", "stale", "unavailable", "unauthorized"]);
         assert_enum_values(&json, "disabledReason", &[
             "WRITE_PATH_NOT_AVAILABLE", "MANAGED_OUTSIDE_UI", "AMBIGUOUS_APPROVAL_IDENTITY",
             "STALE_READ", "PROJECTION_LAG", "UNAUTHORIZED", "UNSUPPORTED_ACTION",
-            // P081 boundary policy reason codes
             "APPROVAL_NOT_ACTIONABLE", "OBSERVER_SCOPE", "NON_APPROVAL_MUTATION", "CAPABILITY_OUT_OF_SCOPE",
         ]);
         assert_enum_values(&json, "writePath", &["available", "read_only_diagnostic", "write_path_not_available", "external_transport_required", "hidden"]);
@@ -7586,15 +7837,13 @@ mod tests {
 
     #[tokio::test]
     async fn proposal_075_storage_health_is_typed_graphql_contract() {
-        let pool = test_pool().await;
-        let schema = test_schema(&pool);
+        let schema = test_schema(&test_pool().await);
         let sdl = schema.sdl();
         for needle in ["type StorageHealth", "type DbWriterHealth", "type EvidenceSpoolSummary", "enum StorageDbState"] {
             assert!(sdl.contains(needle));
         }
         assert!(!sdl.contains("storageHealth: JSON"));
-
-        let response = operator_request(&schema, r#"query P075StorageHealthTyped {
+        let json = operator_json(&schema, r#"query P075StorageHealthTyped {
           storageHealth {
             updatedAt staleAfterMs isStale dbState
             writer { alive lanes { lane capacity queuedDepth queuedDepthRatio } }
@@ -7603,72 +7852,45 @@ mod tests {
             thresholds { metric warn critical unit action }
           }
         }"#).await;
-        assert!(response.errors.is_empty(), "P075 typed storageHealth query must succeed: {response:?}");
-        let json = response.data.into_json().unwrap();
         assert_eq!(json["storageHealth"]["staleAfterMs"], 5000);
-        assert!(json["storageHealth"]["writer"]["lanes"].as_array().is_some_and(|lanes| lanes.len() >= 6));
-        assert!(json["storageHealth"]["thresholds"].as_array().is_some_and(|thresholds| !thresholds.is_empty()));
+        assert!(json["storageHealth"]["writer"]["lanes"].as_array().is_some_and(|l| l.len() >= 6));
+        assert!(json["storageHealth"]["thresholds"].as_array().is_some_and(|t| !t.is_empty()));
     }
 
     #[tokio::test]
     async fn proposal_075_storage_health_reads_live_dbwriter_heartbeat() {
         let pool = test_pool().await;
         let writer = db::writer::DbWriter::new(pool.clone());
-        let result = writer
-            .submit(
-                WriteOperation {
-                    class: WriteClass::A,
-                    lane: WriteLane::CriticalBarrier,
-                    operation_name: "graphql_storage_health_live_writer_test",
-                    expected_rows: 1,
-                    batchable: false,
-                    barrier: true,
-                    deadline: std::time::Duration::from_secs(5),
-                    deadline_reason: None,
-                    idempotency_key: "graphql-storage-health-live-writer".into(),
-                    replay_policy: ReplayPolicy::NaturalKey,
-                    observed_at: None,
-                },
-                |pool| async move {
-                    let mut tx = db::pool::begin_immediate_with_retry(
-                        &pool,
-                        "graphql_storage_health_live_writer_test",
-                    )
-                    .await?;
-                    sqlx::query(
-                        "CREATE TEMP TABLE p075_graphql_storage_health_probe (id TEXT PRIMARY KEY) ON COMMIT DROP",
-                    )
-                    .execute(&mut *tx)
-                    .await?;
-                    sqlx::query(
-                        "INSERT INTO p075_graphql_storage_health_probe (id) VALUES ('probe') ON CONFLICT(id) DO NOTHING",
-                    )
-                    .execute(&mut *tx)
-                    .await?;
-                    tx.commit().await?;
-                    Ok(1)
-                },
-            )
-            .await;
+        let result = writer.submit(
+            WriteOperation {
+                class: WriteClass::A, lane: WriteLane::CriticalBarrier,
+                operation_name: "graphql_storage_health_live_writer_test",
+                expected_rows: 1, batchable: false, barrier: true,
+                deadline: std::time::Duration::from_secs(5), deadline_reason: None,
+                idempotency_key: "graphql-storage-health-live-writer".into(),
+                replay_policy: ReplayPolicy::NaturalKey, observed_at: None,
+            },
+            |pool| async move {
+                let mut tx = db::pool::begin_immediate_with_retry(&pool, "graphql_storage_health_live_writer_test").await?;
+                sqlx::query("CREATE TEMP TABLE p075_graphql_storage_health_probe (id TEXT PRIMARY KEY) ON COMMIT DROP").execute(&mut *tx).await?;
+                sqlx::query("INSERT INTO p075_graphql_storage_health_probe (id) VALUES ('probe') ON CONFLICT(id) DO NOTHING").execute(&mut *tx).await?;
+                tx.commit().await?;
+                Ok(1)
+            },
+        ).await;
         assert_eq!(result, WriteResult::Committed);
-
         for _ in 0..30 {
             if writer.is_alive() { break; }
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         }
         assert!(writer.is_alive(), "DbWriter heartbeat should become live");
-
-        let schema = build_schema_with_storage_writer(pool.clone(), make_command_handler(pool.clone()), event_bus::new_bus(64), auth::PrincipalTable::test_fixture(), test_reporter(), writer.heartbeat.clone());
-        let json = operator_json(&schema, r#"query P075StorageHealthWriter { storageHealth { isStale writer { alive totalQueued lastHeartbeatAt lastDrainAt writeLockWaitP50Ms writeLockWaitP95Ms transactionDurationP95Ms lanes { lane queuedDepth } } } }"#).await;
-        assert_eq!(json["storageHealth"]["writer"]["alive"], true);
-        assert_eq!(json["storageHealth"]["isStale"], false);
-        for key in ["lastHeartbeatAt", "lastDrainAt"] {
-            assert!(json["storageHealth"]["writer"][key].as_str().is_some());
-        }
-        for key in ["writeLockWaitP50Ms", "writeLockWaitP95Ms", "transactionDurationP95Ms"] {
-            assert!(json["storageHealth"]["writer"][key].as_f64().is_some());
-        }
-        assert!(json["storageHealth"]["writer"]["lanes"].as_array().is_some_and(|lanes| lanes.len() == 6));
+        let schema = build_schema_with_storage_writer(pool.clone(), make_command_handler(pool), event_bus::new_bus(64), auth::PrincipalTable::test_fixture(), test_reporter(), writer.heartbeat.clone());
+        let sh = &operator_json(&schema, r#"query P075StorageHealthWriter { storageHealth { isStale writer { alive totalQueued lastHeartbeatAt lastDrainAt writeLockWaitP50Ms writeLockWaitP95Ms transactionDurationP95Ms lanes { lane queuedDepth } } } }"#).await["storageHealth"];
+        check_json!(sh, "isStale" => false);
+        check_json!(sh["writer"], "alive" => true);
+        for k in ["lastHeartbeatAt", "lastDrainAt"] { assert!(sh["writer"][k].as_str().is_some()); }
+        for k in ["writeLockWaitP50Ms", "writeLockWaitP95Ms", "transactionDurationP95Ms"] { assert!(sh["writer"][k].as_f64().is_some()); }
+        assert!(sh["writer"]["lanes"].as_array().is_some_and(|l| l.len() == 6));
     }
 
     #[tokio::test]
@@ -7677,99 +7899,33 @@ mod tests {
         let (_, run_id) = seed_run(&pool, make_run).await;
         let (stage_execution_id, _) = seed_validation_attempt(&pool, run_id).await;
         let schema = test_schema(&pool);
-
-        let query = format!(r#"query P031Freshness {{ run(id: "{run_id}") {{ freshnessState projectionLag }} stage(id: "{stage_execution_id}") {{ freshnessState projectionLag }} }}"#);
-        let lagging_json = operator_json(&schema, query.as_str()).await;
-        assert_eq!(lagging_json["run"]["freshnessState"], serde_json::json!("projection_lag"));
-        assert_eq!(lagging_json["stage"]["freshnessState"], serde_json::json!("projection_lag"));
-
+        let q = format!(r#"query P031Freshness {{ run(id: "{run_id}") {{ freshnessState projectionLag }} stage(id: "{stage_execution_id}") {{ freshnessState projectionLag }} }}"#);
+        let lag = operator_json(&schema, q.as_str()).await;
+        check_json!(lag["run"], "freshnessState" => "projection_lag");
+        check_json!(lag["stage"], "freshnessState" => "projection_lag");
         projections::rebuild_all_for_run(&pool, run_id).await.unwrap();
-        let live_json = operator_json(&schema, query.as_str()).await;
-        assert_eq!(live_json["run"]["freshnessState"], serde_json::json!("live"));
-        assert_eq!(live_json["stage"]["freshnessState"], serde_json::json!("live"));
+        let live = operator_json(&schema, q.as_str()).await;
+        check_json!(live["run"], "freshnessState" => "live");
+        check_json!(live["stage"], "freshnessState" => "live");
     }
 
     #[tokio::test]
     async fn proposal_031_approval_inbox_is_diagnostic_read_only() {
         let pool = p043_test_pool().await;
-        let (idea_id, run_id, approval_id) = (IdeaId::new(), RunId::new(), domain::ids::ApprovalId::new());
+        let (idea_id, run_id, approval_id) = (IdeaId::new(), RunId::new(), ApprovalId::new());
         ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
         runs::insert(&pool, &make_run(run_id, idea_id)).await.unwrap();
-        approvals::insert(&pool, &domain::approval::Approval { id: approval_id, ..crate::test_records::test_approval(run_id) }).await.unwrap();
+        approvals::insert(&pool, &Approval { id: approval_id, ..crate::test_records::test_approval(run_id) }).await.unwrap();
         projections::rebuild_approval_inbox(&pool, run_id).await.unwrap();
-
-        let schema = test_schema(&pool);
-        let json = operator_json(&schema, r#"query P031ApprovalDiagnostics { approvalInbox { id freshnessState disabledReasonCode writePathState diagnosticId serverDebugDetail } }"#).await;
-        let approval = &json["approvalInbox"][0];
-        assert_eq!(approval["freshnessState"], serde_json::json!("live"));
-        assert_eq!(approval["disabledReasonCode"], serde_json::Value::Null);
-        assert_eq!(approval["writePathState"], serde_json::json!("available"));
-        assert_eq!(approval["diagnosticId"], serde_json::json!(approval_id.to_string()));
-        assert!(approval["serverDebugDetail"].is_null(), "serverDebugDetail must be null for Phase 0 approval rows");
-    }
-
-    async fn seed_p031_run_with_root(pool: &PgPool, prefix: &str) -> (RunId, PathBuf) {
-        let idea_id = IdeaId::new();
-        let run_id = RunId::new();
-        let root = std::env::temp_dir().join(format!("{prefix}-{}", uuid::Uuid::new_v4()));
-        fs::create_dir_all(&root).unwrap();
-        ideas::insert(pool, &make_idea(idea_id)).await.unwrap();
-        let mut run = make_run(run_id, idea_id);
-        run.artifact_root = root.to_string_lossy().into_owned();
-        run.workspace_root = run.artifact_root.clone();
-        runs::insert(pool, &run).await.unwrap();
-        (run_id, root)
-    }
-
-    async fn insert_markdown_artifact(
-        pool: &PgPool,
-        run_id: RunId,
-        name: &str,
-        file_path: String,
-        size_bytes: Option<i64>,
-    ) -> ArtifactId {
-        let id = ArtifactId::new();
-        artifacts::insert(
-            pool,
-            &Artifact {
-                id,
-                stage_id: "proposal".into(),
-                agent_id: "proposal_writer".into(),
-                name: name.into(),
-                contract_id: "proposal_markdown_v1".into(),
-                format: ArtifactFormat::Markdown,
-                file_path,
-                size_bytes,
-                provider: "test".into(),
-                ..crate::test_records::test_artifact(run_id)
-            },
-        )
-        .await
-        .unwrap();
-        id
-    }
-
-    async fn insert_release_report_artifact(pool: &PgPool, run_id: RunId) -> ArtifactId {
-        let id = ArtifactId::new();
-        artifacts::insert(
-            pool,
-            &Artifact {
-                id,
-                stage_id: "report".into(),
-                agent_id: "release".into(),
-                name: "Release report".into(),
-                contract_id: "release_report_v1".into(),
-                file_path: "/tmp/report.json".into(),
-                size_bytes: Some(64),
-                provider: "test".into(),
-                report_kind: Some("release".into()),
-                report_version: Some(1),
-                ..crate::test_records::test_artifact(run_id)
-            },
-        )
-        .await
-        .unwrap();
-        id
+        let ap = &operator_json(&test_schema(&pool), r#"query P031ApprovalDiagnostics { approvalInbox { id freshnessState disabledReasonCode writePathState diagnosticId serverDebugDetail } }"#).await["approvalInbox"][0];
+        check_json!(
+            ap,
+            "freshnessState" => "live",
+            "disabledReasonCode" => serde_json::Value::Null,
+            "writePathState" => "available",
+            "diagnosticId" => approval_id.to_string(),
+            "serverDebugDetail" => serde_json::Value::Null,
+        );
     }
 
     #[tokio::test]
@@ -7777,152 +7933,111 @@ mod tests {
         let pool = p043_test_pool().await;
         let idea_id = IdeaId::new();
         let (run_id, other_run_id) = (RunId::new(), RunId::new());
-        let (approval_id, other_approval_id) = (ApprovalId::new(), ApprovalId::new());
+        let (approval_id, other_id) = (ApprovalId::new(), ApprovalId::new());
         ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-        runs::insert(&pool, &make_run(run_id, idea_id)).await.unwrap();
-        runs::insert(&pool, &make_run(other_run_id, idea_id)).await.unwrap();
-        approvals::insert(&pool, &Approval { id: approval_id, ..crate::test_records::test_approval(run_id) }).await.unwrap();
-        approvals::insert(&pool, &Approval { id: other_approval_id, stage_id: "stage_2".into(), ..crate::test_records::test_approval(other_run_id) }).await.unwrap();
-        projections::rebuild_approval_inbox(&pool, run_id).await.unwrap();
-        projections::rebuild_approval_inbox(&pool, other_run_id).await.unwrap();
-
-        let schema = test_schema(&pool);
-        let json = operator_json(&schema, format!(r#"query P031RunScopedApprovalDiagnostics {{ approvalInbox(runId: "{run_id}") {{ id runId stageId writePathState }} }}"#)).await;
+        for (r, a, st) in [(run_id, approval_id, "stage_1"), (other_run_id, other_id, "stage_2")] {
+            runs::insert(&pool, &make_run(r, idea_id)).await.unwrap();
+            approvals::insert(&pool, &Approval { id: a, stage_id: st.into(), ..crate::test_records::test_approval(r) }).await.unwrap();
+            projections::rebuild_approval_inbox(&pool, r).await.unwrap();
+        }
+        let json = operator_json(&test_schema(&pool), format!(r#"query P031RunScopedApprovalDiagnostics {{ approvalInbox(runId: "{run_id}") {{ id runId stageId writePathState }} }}"#)).await;
         assert_eq!(json["approvalInbox"].as_array().unwrap().len(), 1);
-        assert_eq!(json["approvalInbox"][0]["id"], serde_json::json!(approval_id.to_string()));
-        assert_eq!(json["approvalInbox"][0]["runId"], serde_json::json!(run_id.to_string()));
+        check_json!(json["approvalInbox"][0], "id" => approval_id.to_string(), "runId" => run_id.to_string());
     }
 
     #[tokio::test]
     async fn proposal_031_report_artifacts_are_metadata_only_payloads() {
         let pool = p043_test_pool().await;
         let (_, run_id) = seed_run(&pool, make_run).await;
-        let artifact_id = insert_release_report_artifact(&pool, run_id).await;
+        let artifact_id = insert_release_report_artifact(&pool, run_id, "report", "/tmp/report.json".into(), 64).await;
         projections::upsert_artifact_index_entry(&pool, run_id).await.unwrap();
-
-        let schema = test_schema(&pool);
-        let json = operator_json(&schema, format!(r#"query P031ReportPayloadMetadata {{ artifacts(runId: "{run_id}") {{ id freshnessState payloadAvailabilityState payloadUnavailableReasonCode diagnosticId serverDebugDetail }} }}"#)).await;
-        let artifact = &json["artifacts"][0];
-        assert_eq!(artifact["freshnessState"], serde_json::json!("live"));
-        assert_eq!(artifact["payloadAvailabilityState"], serde_json::json!("metadata_only"));
-        assert_eq!(artifact["payloadUnavailableReasonCode"], serde_json::json!("PAYLOAD_DEFERRED_BY_P031"));
-        assert_eq!(artifact["diagnosticId"], serde_json::json!(artifact_id.to_string()));
-        assert!(artifact["serverDebugDetail"].is_string());
+        let a = &operator_json(&test_schema(&pool), format!(r#"query P031ReportPayloadMetadata {{ artifacts(runId: "{run_id}") {{ id freshnessState payloadAvailabilityState payloadUnavailableReasonCode diagnosticId serverDebugDetail }} }}"#)).await["artifacts"][0];
+        check_json!(
+            a,
+            "freshnessState" => "live",
+            "payloadAvailabilityState" => "metadata_only",
+            "payloadUnavailableReasonCode" => "PAYLOAD_DEFERRED_BY_P031",
+            "diagnosticId" => artifact_id.to_string(),
+        );
+        assert!(a["serverDebugDetail"].is_string());
     }
 
     #[tokio::test]
     async fn proposal_031_artifact_payload_text_is_server_owned_readback() {
         let pool = p043_test_pool().await;
-        let (run_id, artifact_root) = seed_p031_run_with_root(&pool, "p031-artifact-payload").await;
-        let artifact_path = artifact_root.join("proposal.md");
-        fs::write(&artifact_path, "# Proposal\n\nGraphQL payload").unwrap();
-        let artifact_id = insert_markdown_artifact(&pool, run_id, "proposal.md", artifact_path.to_string_lossy().into_owned(), Some(24)).await;
+        let (run_id, root) = seed_p031_run_with_root(&pool, "p031-artifact-payload").await;
+        let artifact_id = write_markdown_artifact(&pool, run_id, &root, "proposal.md", "# Proposal\n\nGraphQL payload", Some(24)).await;
         projections::upsert_artifact_index_entry(&pool, run_id).await.unwrap();
-
-        let schema = test_schema(&pool);
-        let json = operator_json(&schema, format!(r#"query P031ArtifactPayloadReadback {{ artifacts(runId: "{run_id}") {{ id format payloadAvailabilityState payloadUnavailableReasonCode payloadText }} }}"#)).await;
-        let artifact = &json["artifacts"][0];
-        assert_eq!(artifact["id"], serde_json::json!(artifact_id.to_string()));
-        assert_eq!(artifact["format"], serde_json::json!("markdown"));
-        assert_eq!(artifact["payloadAvailabilityState"], serde_json::json!("available"));
-        assert!(artifact["payloadUnavailableReasonCode"].is_null());
-        assert_eq!(artifact["payloadText"], serde_json::json!("# Proposal\n\nGraphQL payload"));
-        let _ = fs::remove_dir_all(&artifact_root);
+        let a = &operator_json(&test_schema(&pool), format!(r#"query P031ArtifactPayloadReadback {{ artifacts(runId: "{run_id}") {{ id format payloadAvailabilityState payloadUnavailableReasonCode payloadText }} }}"#)).await["artifacts"][0];
+        check_json!(
+            a,
+            "id" => artifact_id.to_string(),
+            "format" => "markdown",
+            "payloadAvailabilityState" => "available",
+            "payloadUnavailableReasonCode" => serde_json::Value::Null,
+            "payloadText" => "# Proposal\n\nGraphQL payload",
+        );
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[tokio::test]
     async fn proposal_031_artifact_query_reads_selected_payload_only() {
         let pool = p043_test_pool().await;
-        let (run_id, artifact_root) = seed_p031_run_with_root(&pool, "p031-selected-artifact").await;
-        let artifact_path = artifact_root.join("selected.md");
-        fs::write(&artifact_path, "# Selected\n\nOnly this artifact").unwrap();
-        let artifact_id = insert_markdown_artifact(&pool, run_id, "selected.md", artifact_path.to_string_lossy().into_owned(), Some(29)).await;
-
-        let schema = test_schema(&pool);
-        let json = operator_json(&schema, format!(r#"query P031SelectedArtifactPayload {{ artifact(id: "{artifact_id}") {{ id payloadAvailabilityState payloadText }} }}"#)).await;
-        let artifact = &json["artifact"];
-        assert_eq!(artifact["id"], serde_json::json!(artifact_id.to_string()));
-        assert_eq!(artifact["payloadAvailabilityState"], serde_json::json!("available"));
-        assert_eq!(artifact["payloadText"], serde_json::json!("# Selected\n\nOnly this artifact"));
-        let _ = fs::remove_dir_all(&artifact_root);
+        let (run_id, root) = seed_p031_run_with_root(&pool, "p031-selected-artifact").await;
+        let artifact_id = write_markdown_artifact(&pool, run_id, &root, "selected.md", "# Selected\n\nOnly this artifact", Some(29)).await;
+        let a = &operator_json(&test_schema(&pool), format!(r#"query P031SelectedArtifactPayload {{ artifact(id: "{artifact_id}") {{ id payloadAvailabilityState payloadText }} }}"#)).await["artifact"];
+        check_json!(a, "id" => artifact_id.to_string(), "payloadAvailabilityState" => "available", "payloadText" => "# Selected\n\nOnly this artifact");
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[tokio::test]
     async fn proposal_031_artifact_payload_text_is_capped_for_bulk_readback() {
         let pool = p043_test_pool().await;
-        let (run_id, artifact_root) = seed_p031_run_with_root(&pool, "p031-artifact-preview").await;
-        let artifact_path = artifact_root.join("large.md");
-        let payload = format!(
-            "{}tail-marker",
-            "large artifact preview line\n".repeat((P031_ARTIFACT_PAYLOAD_PREVIEW_MAX_BYTES / 28) + 256)
-        );
-        fs::write(&artifact_path, &payload).unwrap();
-        insert_markdown_artifact(&pool, run_id, "large.md", artifact_path.to_string_lossy().into_owned(), Some(payload.len() as i64)).await;
+        let (run_id, root) = seed_p031_run_with_root(&pool, "p031-artifact-preview").await;
+        let payload = format!("{}tail-marker", "large artifact preview line\n".repeat((P031_ARTIFACT_PAYLOAD_PREVIEW_MAX_BYTES / 28) + 256));
+        write_markdown_artifact(&pool, run_id, &root, "large.md", &payload, Some(payload.len() as i64)).await;
         projections::upsert_artifact_index_entry(&pool, run_id).await.unwrap();
-
-        let schema = test_schema(&pool);
-        let json = operator_json(&schema, format!(r#"query P031ArtifactPayloadPreview {{ artifacts(runId: "{run_id}") {{ payloadAvailabilityState payloadText serverDebugDetail }} }}"#)).await;
-        let artifact = &json["artifacts"][0];
-        let preview = artifact["payloadText"].as_str().unwrap();
-        assert_eq!(artifact["payloadAvailabilityState"], serde_json::json!("available"));
-        assert!(preview.len() <= P031_ARTIFACT_PAYLOAD_PREVIEW_MAX_BYTES);
-        assert!(preview.starts_with("large artifact preview line"));
-        assert!(!preview.contains("tail-marker"));
-        assert!(artifact["serverDebugDetail"].as_str().unwrap().contains("preview capped"));
-        let _ = fs::remove_dir_all(&artifact_root);
+        let a = &operator_json(&test_schema(&pool), format!(r#"query P031ArtifactPayloadPreview {{ artifacts(runId: "{run_id}") {{ payloadAvailabilityState payloadText serverDebugDetail }} }}"#)).await["artifacts"][0];
+        let preview = a["payloadText"].as_str().unwrap();
+        check_json!(a, "payloadAvailabilityState" => "available");
+        assert!(preview.len() <= P031_ARTIFACT_PAYLOAD_PREVIEW_MAX_BYTES && preview.starts_with("large artifact preview line") && !preview.contains("tail-marker"));
+        assert!(a["serverDebugDetail"].as_str().unwrap().contains("preview capped"));
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[tokio::test]
     async fn proposal_031_artifact_payload_text_has_bulk_response_budget() {
         let pool = p043_test_pool().await;
-        let (run_id, artifact_root) = seed_p031_run_with_root(&pool, "p031-artifact-bulk-preview").await;
-        let payload = format!(
-            "{}tail-marker",
-            "bulk artifact preview line\n".repeat((P031_ARTIFACT_PAYLOAD_PREVIEW_MAX_BYTES / 27) + 8)
-        );
-        for index in 0..10 {
-            let artifact_path = artifact_root.join(format!("large-{index}.md"));
-            fs::write(&artifact_path, &payload).unwrap();
-            insert_markdown_artifact(&pool, run_id, &format!("large-{index}.md"), artifact_path.to_string_lossy().into_owned(), Some(0)).await;
+        let (run_id, root) = seed_p031_run_with_root(&pool, "p031-artifact-bulk-preview").await;
+        let payload = format!("{}tail-marker", "bulk artifact preview line\n".repeat((P031_ARTIFACT_PAYLOAD_PREVIEW_MAX_BYTES / 27) + 8));
+        for i in 0..10 {
+            write_markdown_artifact(&pool, run_id, &root, &format!("large-{i}.md"), &payload, Some(0)).await;
         }
         projections::upsert_artifact_index_entry(&pool, run_id).await.unwrap();
-
-        let schema = test_schema(&pool);
-        let json = operator_json(&schema, format!(r#"query P031ArtifactPayloadBulkBudget {{ artifacts(runId: "{run_id}") {{ payloadAvailabilityState payloadUnavailableReasonCode payloadText serverDebugDetail }} }}"#)).await;
+        let json = operator_json(&test_schema(&pool), format!(r#"query P031ArtifactPayloadBulkBudget {{ artifacts(runId: "{run_id}") {{ payloadAvailabilityState payloadUnavailableReasonCode payloadText serverDebugDetail }} }}"#)).await;
         let items = json["artifacts"].as_array().unwrap();
         assert_eq!(items.iter().filter(|a| a["payloadAvailabilityState"] == "available").count(), 8);
         assert_eq!(items.iter().filter(|a| a["payloadAvailabilityState"] == "payload_deferred").count(), 2);
-        let total_bytes: usize = items.iter().filter_map(|a| a["payloadText"].as_str()).map(str::len).sum();
-        assert!(total_bytes <= P031_ARTIFACT_PAYLOAD_BULK_PREVIEW_MAX_BYTES);
-        assert!(items.iter().any(|a| {
-            a["payloadUnavailableReasonCode"] == "PAYLOAD_DEFERRED_BY_P031"
-                && a["serverDebugDetail"].as_str().unwrap().contains("bulk artifact list reached its payload preview budget")
-        }));
-        let _ = fs::remove_dir_all(&artifact_root);
+        let total: usize = items.iter().filter_map(|a| a["payloadText"].as_str()).map(str::len).sum();
+        assert!(total <= P031_ARTIFACT_PAYLOAD_BULK_PREVIEW_MAX_BYTES);
+        assert!(items.iter().any(|a| a["payloadUnavailableReasonCode"] == "PAYLOAD_DEFERRED_BY_P031" && a["serverDebugDetail"].as_str().unwrap().contains("bulk artifact list reached its payload preview budget")));
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[tokio::test]
     async fn proposal_031_artifact_metadata_query_does_not_consume_payload_budget() {
         let pool = p043_test_pool().await;
-        let (run_id, artifact_root) = seed_p031_run_with_root(&pool, "p031-artifact-metadata-budget").await;
+        let (run_id, root) = seed_p031_run_with_root(&pool, "p031-artifact-metadata-budget").await;
         let payload = "metadata-only artifact preview line\n".repeat((P031_ARTIFACT_PAYLOAD_PREVIEW_MAX_BYTES / 36) + 8);
-        for index in 0..10 {
-            let artifact_path = artifact_root.join(format!("metadata-{index}.md"));
-            fs::write(&artifact_path, &payload).unwrap();
-            insert_markdown_artifact(&pool, run_id, &format!("metadata-{index}.md"), artifact_path.to_string_lossy().into_owned(), Some(payload.len() as i64)).await;
+        for i in 0..10 {
+            write_markdown_artifact(&pool, run_id, &root, &format!("metadata-{i}.md"), &payload, Some(payload.len() as i64)).await;
         }
         projections::upsert_artifact_index_entry(&pool, run_id).await.unwrap();
-
-        let schema = test_schema(&pool);
-        let json = operator_json(&schema, format!(r#"query P031ArtifactMetadataList {{ artifacts(runId: "{run_id}") {{ id payloadAvailabilityState payloadUnavailableReasonCode serverDebugDetail }} }}"#)).await;
+        let json = operator_json(&test_schema(&pool), format!(r#"query P031ArtifactMetadataList {{ artifacts(runId: "{run_id}") {{ id payloadAvailabilityState payloadUnavailableReasonCode serverDebugDetail }} }}"#)).await;
         let items = json["artifacts"].as_array().unwrap();
         assert_eq!(items.len(), 10);
-        assert!(items.iter().all(|a| {
-            a["payloadAvailabilityState"] == "available"
-                && a["payloadUnavailableReasonCode"].is_null()
-                && a["serverDebugDetail"].is_null()
-        }));
-        let _ = fs::remove_dir_all(&artifact_root);
+        assert!(items.iter().all(|a| a["payloadAvailabilityState"] == "available" && a["payloadUnavailableReasonCode"].is_null() && a["serverDebugDetail"].is_null()));
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[tokio::test]
@@ -7930,26 +8045,16 @@ mod tests {
         let pool = p043_test_pool().await;
         let (_, run_id) = seed_run(&pool, make_run).await;
         approvals::insert(&pool, &Approval { id: ApprovalId::new(), ..crate::test_records::test_approval(run_id) }).await.unwrap();
-        insert_release_report_artifact(&pool, run_id).await;
+        insert_release_report_artifact(&pool, run_id, "report", "/tmp/report.json".into(), 64).await;
         projections::rebuild_approval_inbox(&pool, run_id).await.unwrap();
         projections::upsert_artifact_index_entry(&pool, run_id).await.unwrap();
-
         let schema = test_schema(&pool);
-        let approval_response = exec_as(
-            &schema,
-            observer_principal(),
-            r#"query P031ApprovalDiagnosticsObserverDenied { approvalInbox { diagnosticId serverDebugDetail disabledReasonCode writePathState } }"#,
-        )
-        .await;
-        assert!(approval_response.errors.iter().any(|e| e.message.contains("forbidden")), "{approval_response:?}");
-
-        let artifact_response = exec_as(
-            &schema,
-            observer_principal(),
+        for query in [
+            r#"query P031ApprovalDiagnosticsObserverDenied { approvalInbox { diagnosticId serverDebugDetail disabledReasonCode writePathState } }"#.to_string(),
             format!(r#"query P031ReportDiagnosticsObserverDenied {{ artifacts(runId: "{run_id}") {{ diagnosticId serverDebugDetail payloadAvailabilityState payloadUnavailableReasonCode }} }}"#),
-        )
-        .await;
-        assert!(artifact_response.errors.iter().any(|e| e.message.contains("forbidden")), "{artifact_response:?}");
+        ] {
+            assert_err_contains(&exec_as(&schema, observer_principal(), query).await, "forbidden", "observer denied");
+        }
     }
 
     #[tokio::test]
@@ -7973,7 +8078,7 @@ mod tests {
         let pool = test_pool().await;
         let (_, run_id) = seed_run(&pool, make_run).await;
         let (stage_execution_id, now) = (domain::ids::StageExecutionId::new(), Utc::now());
-        db::repos::stages::insert(&pool, &domain::stage::StageExecution {
+        stages::insert(&pool, &StageExecution {
             id: stage_execution_id, stage_id: "implement".into(), label: "Implement".into(),
             iteration: 0, attempt_number: 2, started_at: now, owner_agent: Some("code_writer".into()),
             provider: Some("junie".into()), ..crate::test_records::test_stage(run_id)
@@ -7987,7 +8092,7 @@ mod tests {
             authority_state: domain::retry_authority::RetryAuthorityState::Active,
             created_at: now, updated_at: now, terminal_reason: None,
         }).await.unwrap();
-        for (key, invoke_id, auth_id, agent_id, reason, mode, cur_extra, prov, fields, diag) in [
+        for (key, invoke_id, auth_id, agent_id, reason, mode, cur, prov, fields, diag) in [
             ("p092:graphql", "invoke-p092", Some("p091-auth-test"), Some("agent-p092"),
              "valid_retry_invoke_completion_recovered", "diagnostic",
              serde_json::json!({"run_id": run_id.to_string(), "target_stage_execution_id": stage_execution_id.to_string(), "retry_authority_id": "p091-auth-test", "completed_agent_execution_id": "agent-p092", "invoke_work_item_id": "invoke-p092"}),
@@ -8003,7 +8108,7 @@ mod tests {
                 idempotency_key: key.into(), run_id, invoke_work_item_id: invoke_id.into(),
                 retry_authority_id: auth_id.map(str::to_string), target_stage_execution_id: Some(stage_execution_id),
                 completed_agent_execution_id: agent_id.map(str::to_string), reason_code: reason.into(),
-                mode: mode.into(), repaired: false, current_json: cur_extra,
+                mode: mode.into(), repaired: false, current_json: cur,
                 provenance_json: Some(prov), repaired_fields_json: Some(fields), diagnostic_json: Some(diag),
                 created_at: now, updated_at: now,
             }).await.unwrap();
@@ -8015,16 +8120,15 @@ mod tests {
             serde_json::json!([{"stage_execution_id": stage_execution_id.to_string(), "reason": "pending_approval"}]).to_string(),
             now.to_rfc3339(),
         );
-        let json = operator_json(&test_schema(&pool), format!(r#"query {{ run(id: "{run_id}") {{ retryAuthorityJson retryAuthorityHistoryJson p091OrphanRepairReadbackJson }} }}"#)).await;
-        assert_eq!(json["run"]["retryAuthorityJson"]["id"], serde_json::json!("p091-auth-test"));
-        assert_eq!(json["run"]["retryAuthorityHistoryJson"][0]["target_stage_execution_id"], serde_json::json!(stage_execution_id.to_string()));
-        assert_eq!(json["run"]["retryAuthorityJson"]["retry_payload_recovery"]["reason_code"], serde_json::json!("valid_retry_invoke_completion_recovered"));
-        assert_eq!(json["run"]["retryAuthorityHistoryJson"][0]["retry_payload_recovery"]["current"]["invoke_work_item_id"], serde_json::json!("invoke-p092"));
-        let missing = json["run"]["retryAuthorityHistoryJson"].as_array().unwrap().iter()
-            .find(|e| e["authority_state"] == serde_json::json!("missing_authority")).expect("missing-authority P092 history row");
-        assert_eq!(missing["retry_payload_recovery"]["reason_code"], serde_json::json!("retry_authority_missing_for_targeted_invoke"));
-        assert_eq!(missing["retry_payload_recovery"]["current"]["retry_authority_id"], serde_json::Value::Null);
-        assert_eq!(json["run"]["p091OrphanRepairReadbackJson"]["latest_pass"]["excluded_total"], serde_json::json!(1));
+        let run = &operator_json(&test_schema(&pool), format!(r#"query {{ run(id: "{run_id}") {{ retryAuthorityJson retryAuthorityHistoryJson p091OrphanRepairReadbackJson }} }}"#)).await["run"];
+        check_json!(run["retryAuthorityJson"], "id" => "p091-auth-test");
+        check_json!(run["retryAuthorityJson"]["retry_payload_recovery"], "reason_code" => "valid_retry_invoke_completion_recovered");
+        check_json!(run["retryAuthorityHistoryJson"][0], "target_stage_execution_id" => stage_execution_id.to_string());
+        check_json!(run["retryAuthorityHistoryJson"][0]["retry_payload_recovery"]["current"], "invoke_work_item_id" => "invoke-p092");
+        let missing = run["retryAuthorityHistoryJson"].as_array().unwrap().iter().find(|e| e["authority_state"] == "missing_authority").expect("missing-authority row");
+        check_json!(missing["retry_payload_recovery"], "reason_code" => "retry_authority_missing_for_targeted_invoke");
+        check_json!(missing["retry_payload_recovery"]["current"], "retry_authority_id" => serde_json::Value::Null);
+        check_json!(run["p091OrphanRepairReadbackJson"]["latest_pass"], "excluded_total" => 1);
     }
 
     #[tokio::test]
@@ -8032,15 +8136,11 @@ mod tests {
         let pool = test_pool().await;
         let (idea_id, run_id) = (IdeaId::new(), RunId::new());
         ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-        let log = serde_json::json!([
-            {"agent_execution_id": "ae-1", "agent_id": "writer", "prior_status": "running", "terminal_status": "cancelled", "session_close_attempted": true, "session_close_succeeded": true, "settled_at": "2026-04-15T10:00:00Z"},
-            {"agent_execution_id": "ae-2", "agent_id": "reviewer", "prior_status": "running", "terminal_status": "cancelled", "session_close_attempted": true, "session_close_succeeded": false, "settled_at": "2026-04-15T10:00:02Z"}
-        ]);
-        runs::insert(&pool, &domain::run::Run { status: domain::run::RunStatus::Cancelling, cancellation_settlement_log: Some(log.to_string()), ..make_run(run_id, idea_id) }).await.unwrap();
+        let log = r#"[{"agent_execution_id":"ae-1","agent_id":"writer","prior_status":"running","terminal_status":"cancelled","session_close_attempted":true,"session_close_succeeded":true,"settled_at":"2026-04-15T10:00:00Z"},{"agent_execution_id":"ae-2","agent_id":"reviewer","prior_status":"running","terminal_status":"cancelled","session_close_attempted":true,"session_close_succeeded":false,"settled_at":"2026-04-15T10:00:02Z"}]"#;
+        runs::insert(&pool, &domain::run::Run { status: domain::run::RunStatus::Cancelling, cancellation_settlement_log: Some(log.into()), ..make_run(run_id, idea_id) }).await.unwrap();
         projections::rebuild_all_for_run(&pool, run_id).await.unwrap();
-        let json = operator_json(&test_schema(&pool), "query { runs { id cancellationSettlementSummary cancellationSettlementLog } }").await;
-        assert_eq!(json["runs"][0]["cancellationSettlementSummary"], serde_json::json!("2/2 agents settled, 1 sessions closed"));
-        assert!(json["runs"][0]["cancellationSettlementLog"].is_null());
+        let row = &operator_json(&test_schema(&pool), "query { runs { id cancellationSettlementSummary cancellationSettlementLog } }").await["runs"][0];
+        check_json!(row, "cancellationSettlementSummary" => "2/2 agents settled, 1 sessions closed", "cancellationSettlementLog" => serde_json::Value::Null);
     }
 
     #[tokio::test]
@@ -8052,11 +8152,9 @@ mod tests {
         seed_validation_failure_artifact(&pool, run_id, stage_execution_id, agent_execution_id, &format!("validation-failure-{run_id}.json"), &bytes).await;
         projections::rebuild_all_for_run(&pool, run_id).await.unwrap();
         let json = operator_json(&test_schema(&pool), format!(r#"query {{ artifacts(runId: "{run_id}") {{ name reportKind validationFailureRecord {{ failureSummary failureClass sessionReuseDisposition sessionResetReason outputResults {{ outputName missingFields }} }} }} }}"#)).await;
-        let vf = &json["artifacts"].as_array().unwrap().iter().find(|a| a["reportKind"] == serde_json::json!("validation_failure")).expect("validation failure artifact")["validationFailureRecord"];
-        assert_eq!(vf["failureSummary"], serde_json::json!("report: Missing required fields: summary"));
+        let vf = &json["artifacts"].as_array().unwrap().iter().find(|a| a["reportKind"] == "validation_failure").expect("validation failure artifact")["validationFailureRecord"];
+        check_json!(vf, "failureSummary" => "report: Missing required fields: summary", "sessionReuseDisposition" => "reused", "sessionResetReason" => "operator_reset");
         assert_eq!(vf["outputResults"][0]["missingFields"], serde_json::json!(["summary"]));
-        assert_eq!(vf["sessionReuseDisposition"], serde_json::json!("reused"));
-        assert_eq!(vf["sessionResetReason"], serde_json::json!("operator_reset"));
     }
 
     #[tokio::test]
@@ -8065,7 +8163,7 @@ mod tests {
         let now = Utc::now();
         let analysis = StewardAnalysis {
             id: "analysis-1".into(), created_at: now, window_start: now, window_end: now, run_count: 5,
-            cohort_keys_json: serde_json::json!({"workflow_family": "mvp_live", "risk_class": "high"}).to_string(),
+            cohort_keys_json: r#"{"workflow_family":"mvp_live","risk_class":"high"}"#.into(),
             cohort_quality: CohortQuality::Weak, status: StewardAnalysisStatus::Inconclusive,
             degradation_count: 1, improvement_count: 0,
             workflow_snapshot_artifact_hash: "workflow-hash".into(), agent_catalog_snapshot_hash: "catalog-hash".into(),
@@ -8098,7 +8196,6 @@ mod tests {
     #[tokio::test]
     async fn proposal_041_graphql_readback_parity_surfaces() {
         for fixture_id in p041_selected_fixtures() {
-            // Skip if engine-side parity replay has not produced report/replay/DB yet.
             let (report_path, replay_path) = (p041_report_path(fixture_id), p041_replay_path(fixture_id));
             if !report_path.is_file() || !replay_path.is_file() {
                 eprintln!("P041 readback: skipping fixture '{fixture_id}' — missing {}.", report_path.display());
@@ -8113,18 +8210,18 @@ mod tests {
                 eprintln!("P041 readback: skipping fixture '{fixture_id}' — DB {} is missing.", db_path.display());
                 return;
             }
-            let pool = crate::pg_fixture::open(&format!("{}", db_path.to_string_lossy())).await.expect("open P041 fixture DB");
-            db::writer::register_shared_writer(&pool, Arc::new(db::writer::DbWriter::new(pool.clone()))).await.expect("register P041 fixture shared writer");
+            let pool = crate::pg_fixture::open(&db_path.to_string_lossy()).await.expect("open P041 fixture DB");
+            db::writer::register_shared_writer(&pool, Arc::new(db::writer::DbWriter::new(pool.clone()))).await.expect("register P041 writer");
             let data = operator_json(&test_schema(&pool), format!(
                 r#"query {{ run(id: "{run_id}") {{ id status workflowId }} runs(ideaId: "{idea_id}") {{ id totalStages completedStages failedStages pendingApprovals }} stages(runId: "{run_id}") {{ stageId label status }} artifacts(runId: "{run_id}") {{ name contractId reportKind }} runQueueSummary(runId: "{run_id}") {{ runId pending running completed failed cancelled total }} stageQueueSummary(stageExecutionId: "{first_stage_exec_id}") {{ stageExecutionId pending running completed failed cancelled total }} }}"#
             )).await;
-            let actual = normalize_p041_graphql_actual(data, run_id, first_stage_exec_id);
+            let actual = normalize_p041_graphql_actual(data, run_id);
             update_p041_surface(&mut report, "graphql_readback", actual, "graphql-server::schema::build_schema", "P041 fixture-bound GraphQL readback diverged from expected client truth.");
             write_p041_report(fixture_id, &report);
         }
     }
 
-    fn normalize_p041_graphql_actual(data: serde_json::Value, run_id: &str, _first_stage_exec_id: &str) -> serde_json::Value {
+    fn normalize_p041_graphql_actual(data: serde_json::Value, run_id: &str) -> serde_json::Value {
         let mut stages: Vec<_> = data["stages"].as_array().cloned().unwrap_or_default().into_iter()
             .map(|s| serde_json::json!({ "stage_id": s["stageId"], "label": s["label"], "status": s["status"] })).collect();
         stages.sort_by(|a, b| a["stage_id"].as_str().unwrap_or_default().cmp(b["stage_id"].as_str().unwrap_or_default()));
@@ -8139,7 +8236,7 @@ mod tests {
             "query": "P041FixtureReadback",
             "run": { "id": "$run_id", "status": data["run"]["status"], "workflow_id": data["run"]["workflowId"] },
             "runs_by_idea": data["runs"].as_array().cloned().unwrap_or_default().into_iter().map(|r| serde_json::json!({
-                "id": if r["id"] == serde_json::json!(run_id) { serde_json::json!("$run_id") } else { r["id"].clone() },
+                "id": if r["id"] == run_id { serde_json::json!("$run_id") } else { r["id"].clone() },
                 "total_stages": r["totalStages"], "completed_stages": r["completedStages"],
                 "failed_stages": r["failedStages"], "pending_approvals": r["pendingApprovals"],
             })).collect::<Vec<_>>(),
@@ -8148,8 +8245,6 @@ mod tests {
             "stage_queue_summary": { "stage_execution_id": "$first_stage_id", "pending": stage_qs["pending"], "running": stage_qs["running"] },
         })
     }
-
-    // ── P050 GraphQL readback proof ──
 
     #[tokio::test]
     async fn test_graphql_run_exposes_chainworks_meta_root() {
@@ -8160,357 +8255,111 @@ mod tests {
         run.chainworks_meta_root = Some(format!(".chainworks/runs/{run_id}"));
         runs::insert(&pool, &run).await.unwrap();
         let data = operator_json(&test_schema(&pool), format!(r#"{{ run(id: "{run_id}") {{ chainworksMetaRoot }} }}"#)).await;
-        let meta_root = data["run"]["chainworksMetaRoot"].as_str().expect("GraphQL run query must expose chainworksMetaRoot");
-        assert!(meta_root.contains(".chainworks/runs/"), "chainworksMetaRoot must contain per-run path, got: {meta_root:?}");
-    }
-
-    // ───────────────────────────────────────────────────────────────────
-    // Proposal 029 §4.4.b / §9.1 — `journalId` surfacing on mutations
-    // ───────────────────────────────────────────────────────────────────
-    //
-    // Every GraphQL mutation that invokes `CommandHandler` returns a
-    // dedicated payload wrapper that exposes `journalId: ID!`. These tests
-    // cover the success path for every command mutation plus two denial
-    // paths:
-    //
-    //   - `test_graphql_start_run_started_variant_includes_journal_id`
-    //   - `test_graphql_start_run_blocked_variant_includes_journal_id`
-    //   - `test_graphql_approve_stage_returns_payload_with_approval_and_journal_id`
-    //   - `test_graphql_retry_stage_returns_payload_with_retried_and_journal_id`
-    //   - `test_graphql_cancel_run_returns_payload_with_cancelled_and_journal_id`
-    //   - `test_response_omits_journal_id_when_capability_check_fails`
-    //
-    // See also AC-11 at proposal §8.
-
-    use db::repos::approvals;
-    use domain::approval::{Approval, ApprovalDecision};
-    use domain::ids::ApprovalId;
-    use domain::stage::{StageExecution, StageStatus};
-
-    fn make_approval(run_id: RunId, stage_id: &str) -> Approval {
-        Approval {
-            stage_id: stage_id.to_string(),
-            ..crate::test_records::test_approval(run_id)
-        }
-    }
-
-    fn make_manual_gate_stage(run_id: RunId, stage_id: &str) -> StageExecution {
-        StageExecution {
-            stage_id: stage_id.to_string(),
-            label: stage_id.to_string(),
-            status: StageStatus::WaitingApproval,
-            iteration: 0,
-            stage_type: Some("manual_gate".into()),
-            ..crate::test_records::test_stage(run_id)
-        }
-    }
-
-    fn private_principal_file() -> (tempfile::TempDir, tempfile::NamedTempFile) {
-        let directory = tempfile::tempdir().unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o700)).unwrap();
-        }
-        let file = tempfile::NamedTempFile::new_in(directory.path()).unwrap();
-        (directory, file)
-    }
-
-    fn p072_schema(pool: &PgPool) -> (AppSchema, auth::Principal, auth::Principal) {
-        let (principal_table, default_operator, ui_operator) = p072_principal_table();
-        (test_schema_with(pool, event_bus::new_bus(64), principal_table), default_operator, ui_operator)
-    }
-
-    fn p072_principal_table() -> (auth::PrincipalTable, auth::Principal, auth::Principal) {
-        let (_principal_dir, file) = private_principal_file();
-        fs::write(
-            file.path(),
-            r#"{
-              "schema_version": 2,
-              "principals": [
-                {
-                  "token": "default-token",
-                  "id": "default-operator",
-                  "class": "operator",
-                  "surface_policies": {
-                    "graphql": {
-                      "allow_queries": true,
-                      "allow_subscriptions": true,
-                      "allowed_mutations": ["approveApproval", "rejectApproval"]
-                    },
-                    "mcp": {
-                      "allowed_tools": ["runs.list", "runs.get"]
-                    }
-                  }
-                },
-                {
-                  "token": "ui-token",
-                  "id": "ui_operator",
-                  "class": "operator",
-                  "surface_policies": {
-                    "graphql": {
-                      "allow_queries": true,
-                      "allow_subscriptions": true,
-                      "allowed_mutations": ["approveApproval", "rejectApproval"]
-                    },
-                    "mcp": {
-                      "allowed_tools": []
-                    }
-                  }
-                }
-              ]
-            }"#,
-        )
-        .unwrap();
-        let table = auth::PrincipalTable::load_or_bootstrap(file.path()).unwrap();
-        let default_operator = auth::resolve_bearer("default-token", &table).unwrap();
-        let ui_operator = auth::resolve_bearer("ui-token", &table).unwrap();
-        (table, default_operator, ui_operator)
-    }
-
-    fn observer_principal() -> auth::Principal {
-        auth::Principal::new("test-observer", auth::PrincipalClass::Observer)
-    }
-
-    fn p072_legacy_table(token: &str, id: &str, class: &str) -> (auth::PrincipalTable, auth::Principal) {
-        let (_dir, file) = private_principal_file();
-        fs::write(file.path(), format!(r#"{{"principals":[{{"token":"{token}","id":"{id}","class":"{class}"}}]}}"#)).unwrap();
-        let table = auth::PrincipalTable::load_or_bootstrap(file.path()).unwrap();
-        let principal = auth::resolve_bearer(token, &table).unwrap();
-        (table, principal)
-    }
-
-    fn p072_legacy_default_operator_table() -> (auth::PrincipalTable, auth::Principal) {
-        p072_legacy_table("legacy-default-token", "default-operator", "operator")
-    }
-
-    fn p072_legacy_custom_operator_table() -> (auth::PrincipalTable, auth::Principal) {
-        p072_legacy_table("legacy-custom-token", "custom-operator", "operator")
-    }
-
-    fn p072_legacy_agent_table() -> (auth::PrincipalTable, auth::Principal) {
-        p072_legacy_table("legacy-agent-token", "legacy-agent", "agent")
-    }
-
-    fn p072_query_policy_table(token: &str, id: &str, class: auth::PrincipalClass, allow_queries: bool) -> (auth::PrincipalTable, auth::Principal) {
-        let class_name = match class {
-            auth::PrincipalClass::Operator => "operator", auth::PrincipalClass::Agent => "agent",
-            auth::PrincipalClass::Observer => "observer", auth::PrincipalClass::ReadOnlyOperator => "read_only_operator",
-        };
-        let dir = tempfile::tempdir().unwrap();
-        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
-        let path = dir.path().join("principals.json");
-        fs::write(&path, format!(r#"{{"schema_version":3,"principals":[{{"token":"{token}","id":"{id}","class":"{class_name}","surface_policies":{{"graphql":{{"allow_queries":{allow_queries},"allow_subscriptions":true,"allowed_mutations":["approveApproval","rejectApproval"]}},"mcp":{{"allowed_tools":[]}}}}}}]}}"#)).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
-        let table = auth::PrincipalTable::load_or_bootstrap(&path).unwrap();
-        let principal = auth::resolve_bearer(token, &table).unwrap();
-        (table, principal)
+        assert!(data["run"]["chainworksMetaRoot"].as_str().expect("chainworksMetaRoot").contains(".chainworks/runs/"));
     }
 
     #[tokio::test]
-    async fn test_graphql_boundary_allow_still_honors_live_query_denial() {
-        for mode in [auth::boundary::PolicyMode::Shadow, auth::boundary::PolicyMode::Enforce] {
-            let pool = test_pool().await;
-            let (principal_table, principal) = p072_query_policy_table("query-denied-operator-token-xxxxxxxx", "query-denied-operator", auth::PrincipalClass::Operator, false);
-            let schema = boundary_schema(pool, principal_table, mode.clone());
-            let response = schema.execute(Request::new("{ daemonStatus { state } }").data(principal)).await;
-            assert!(!response.errors.is_empty(), "allow_queries=false must deny operator reads after BoundaryPolicy {mode:?} allow: {response:?}");
-        }
-    }
-
-    fn boundary_schema(pool: PgPool, principals: auth::PrincipalTable, mode: auth::boundary::PolicyMode) -> AppSchema {
-        let live_handle = P046LivePrincipalHandle::new(principals.clone());
-        build_schema_opts(
-            pool.clone(), make_command_handler(pool), event_bus::new_bus(64), principals, test_reporter(), None,
-            Some(Arc::new(auth::boundary::BoundaryPolicy::from_embedded_with_mode(mode).unwrap())),
-            default_p046_config(), live_handle, Default::default(),
-        )
-    }
-
-    #[tokio::test]
-    async fn test_graphql_observer_opt_in_still_honors_live_query_denial() {
-        for mode in [auth::boundary::PolicyMode::Shadow, auth::boundary::PolicyMode::Enforce] {
-            let pool = test_pool().await;
-            let (principal_table, principal) = p072_query_policy_table("query-denied-observer-token-xxxxxxxx", "query-denied-observer", auth::PrincipalClass::Observer, false);
-            let schema = boundary_schema(pool, principal_table, mode.clone());
-            let response = schema.execute(Request::new("{ operatorAlerts { id } }").data(principal)).await;
-            assert!(!response.errors.is_empty(), "allow_queries=false must deny observer opt-in reads after BoundaryPolicy {mode:?} allow: {response:?}");
+    async fn test_graphql_boundary_and_observer_honor_live_query_denial() {
+        for (tok, id, class, query, label) in [
+            ("query-denied-operator-token-xxxxxxxx", "query-denied-operator", auth::PrincipalClass::Operator, "{ daemonStatus { state } }", "operator"),
+            ("query-denied-observer-token-xxxxxxxx", "query-denied-observer", auth::PrincipalClass::Observer, "{ operatorAlerts { id } }", "observer"),
+        ] {
+            for mode in [auth::boundary::PolicyMode::Shadow, auth::boundary::PolicyMode::Enforce] {
+                let pool = test_pool().await;
+                let (table, principal) = p072_query_policy_table(tok, id, class, false);
+                let resp = exec_as(&boundary_schema(pool, table, mode.clone()), principal, query).await;
+                assert!(!resp.errors.is_empty(), "allow_queries=false must deny {label} after BoundaryPolicy {mode:?} allow: {resp:?}");
+            }
         }
     }
 
     #[tokio::test]
     async fn proposal_081_boundary_runtime_graphql_readback_is_bounded() {
-        let pool = test_pool().await;
-        let schema = boundary_schema(pool, auth::PrincipalTable::test_fixture(), auth::boundary::PolicyMode::ReadOnlySafeMode);
-        let json = operator_json(&schema, "{ boundaryRuntime }").await;
-        let readback = &json["boundaryRuntime"];
-        assert_eq!(readback["schemaVersion"], "boundary_runtime.v1");
-        assert_eq!(readback["matrixId"], "p081-boundary-matrix-v1");
-        assert_eq!(readback["policyInjected"], true);
-        assert_eq!(readback["policyMode"], "read_only_safe_mode");
-        assert_eq!(readback["safeModeActive"], true);
+        let schema = boundary_schema(test_pool().await, auth::PrincipalTable::test_fixture(), auth::boundary::PolicyMode::ReadOnlySafeMode);
+        let readback = &operator_json(&schema, "{ boundaryRuntime }").await["boundaryRuntime"];
+        check_json!(
+            readback,
+            "schemaVersion" => "boundary_runtime.v1",
+            "matrixId" => "p081-boundary-matrix-v1",
+            "policyInjected" => true,
+            "policyMode" => "read_only_safe_mode",
+            "safeModeActive" => true,
+        );
         let ah = &readback["auditLogHealth"];
-        assert_eq!(ah["schemaVersion"], "audit_log_health.v1");
-        assert_eq!(ah["writable"], true);
-        assert_eq!(ah["retentionMinDays"], 90);
-        assert_eq!(ah["shadowCoverageReportRef"], "docs/evidence/boundary-policy-shadow-coverage/report.json");
-        let ah_obj = ah.as_object().expect("audit health object");
-        assert!(ah_obj.contains_key("lastWriteOkAtMs"));
+        check_json!(
+            ah,
+            "schemaVersion" => "audit_log_health.v1",
+            "writable" => true,
+            "retentionMinDays" => 90,
+            "shadowCoverageReportRef" => "docs/evidence/boundary-policy-shadow-coverage/report.json",
+        );
+        let obj = ah.as_object().expect("audit health object");
+        assert!(obj.contains_key("lastWriteOkAtMs"));
         for k in ["rowCount", "cleanupEligibleRowCount", "cleanupProtectedRowCount", "payloadBudgetBytes", "payloadUsedBytes", "consecutiveFailures", "cumulativeFailures", "budgetBytes", "usedBytes", "payloadBudgetUsedPercent", "halfOpenProbeSuccessCount"] {
-            assert!(ah_obj.contains_key(k) && ah[k].as_i64().is_some(), "expected integer key {k}");
+            assert!(obj.contains_key(k) && ah[k].as_i64().is_some(), "expected integer key {k}");
         }
         for k in ["cleanupState", "payloadBudgetState", "integrityState"] {
             assert!(ah[k].as_str().is_some(), "expected string key {k}");
         }
-        assert!(readback.get("rows").is_none(), "boundaryRuntime must not expose raw audit rows");
+        assert!(readback.get("rows").is_none());
     }
 
     #[tokio::test]
     async fn proposal_081_operator_alerts_surface_safe_mode_without_raw_audit_rows() {
-        let pool = test_pool().await;
-        let schema = boundary_schema(pool, auth::PrincipalTable::test_fixture(), auth::boundary::PolicyMode::ReadOnlySafeMode);
-        let json = operator_json(&schema, r#"{ operatorAlerts }"#).await;
-        let safe_mode = json["operatorAlerts"].as_array().expect("alerts array").iter().find(|a| a["dedupeKey"] == "p081.boundary.safe_mode_active").expect("safe-mode alert must be present");
-        assert_eq!(safe_mode["schemaVersion"], "operator_alert_v1");
-        assert_eq!(safe_mode["severity"], "critical");
-        assert_eq!(safe_mode["active"], true);
-        assert_eq!(safe_mode["silenceable"], false);
-        assert_eq!(safe_mode["lifecycle"]["state"], "active_unacknowledged");
-        assert_eq!(safe_mode["nativeDelivery"]["dedupePolicy"], "dedupe_key_until_clear");
-        assert_eq!(safe_mode["boundaryRuntime"]["safeModeActive"], serde_json::Value::Bool(true));
-        assert!(!safe_mode.to_string().contains("\"rows\""), "operatorAlerts must not expose raw audit rows");
+        let schema = boundary_schema(test_pool().await, auth::PrincipalTable::test_fixture(), auth::boundary::PolicyMode::ReadOnlySafeMode);
+        let json = operator_json(&schema, "{ operatorAlerts }").await;
+        let sm = json["operatorAlerts"].as_array().unwrap().iter().find(|a| a["dedupeKey"] == "p081.boundary.safe_mode_active").expect("safe-mode alert");
+        check_json!(sm, "schemaVersion" => "operator_alert_v1", "severity" => "critical", "active" => true, "silenceable" => false);
+        check_json!(sm["lifecycle"], "state" => "active_unacknowledged");
+        check_json!(sm["nativeDelivery"], "dedupePolicy" => "dedupe_key_until_clear");
+        check_json!(sm["boundaryRuntime"], "safeModeActive" => true);
+        assert!(!sm.to_string().contains("\"rows\""));
     }
 
     #[tokio::test]
     async fn proposal_081_subscription_runtime_readback_exposes_cursor_gap_contract() {
-        let pool = test_pool().await;
-        let schema = boundary_schema(pool, auth::PrincipalTable::test_fixture(), auth::boundary::PolicyMode::Enforce);
-        let json = operator_json(&schema, "{ boundaryRuntime }").await;
-        let sub = &json["boundaryRuntime"]["subscriptionReplay"];
-        assert_eq!(sub["schemaVersion"], "subscription_replay_runtime_v1");
-        assert!(sub["sequenceCursor"].as_str().is_some());
-        assert!(sub["projectionGeneration"].as_i64().is_some());
-        assert_eq!(sub["gapDetected"], serde_json::Value::Bool(false));
-        assert_eq!(sub["requiresFullRefetch"], serde_json::Value::Bool(false));
-        assert_eq!(sub["retentionMinutes"], 15);
-        assert_eq!(sub["retentionEventCount"], 10_000);
-
-        let inside = p081_subscription_replay_readback(Some("seq-95"), 90, 100, 7);
-        assert_eq!(inside["gapDetected"], serde_json::Value::Bool(false));
-        assert_eq!(inside["requiresFullRefetch"], serde_json::Value::Bool(false));
-        assert_eq!(inside["projectionGeneration"], 7);
-
-        let outside = p081_subscription_replay_readback(Some("seq-89"), 90, 100, 7);
-        assert_eq!(outside["gapDetected"], serde_json::Value::Bool(true));
-        assert_eq!(outside["requiresFullRefetch"], serde_json::Value::Bool(true));
+        let schema = boundary_schema(test_pool().await, auth::PrincipalTable::test_fixture(), auth::boundary::PolicyMode::Enforce);
+        let sub = &operator_json(&schema, "{ boundaryRuntime }").await["boundaryRuntime"]["subscriptionReplay"];
+        check_json!(sub, "schemaVersion" => "subscription_replay_runtime_v1", "gapDetected" => false, "requiresFullRefetch" => false, "retentionMinutes" => 15, "retentionEventCount" => 10_000);
+        assert!(sub["sequenceCursor"].as_str().is_some() && sub["projectionGeneration"].as_i64().is_some());
+        check_json!(p081_subscription_replay_readback(Some("seq-95"), 90, 100, 7), "gapDetected" => false, "requiresFullRefetch" => false, "projectionGeneration" => 7);
+        check_json!(p081_subscription_replay_readback(Some("seq-89"), 90, 100, 7), "gapDetected" => true, "requiresFullRefetch" => true);
     }
 
     #[tokio::test]
     async fn proposal_081_observer_operator_alerts_redact_fields_without_graphql_errors() {
-        let pool = test_pool().await;
-        let schema = boundary_schema(pool, auth::PrincipalTable::test_fixture(), auth::boundary::PolicyMode::ReadOnlySafeMode);
+        let schema = boundary_schema(test_pool().await, auth::PrincipalTable::test_fixture(), auth::boundary::PolicyMode::ReadOnlySafeMode);
         let redactions = P081GraphqlRedactionCollector::default();
-        let mut response = schema.execute(Request::new(r#"{ operatorAlerts }"#).data(observer_principal()).data(redactions.clone())).await;
-        attach_p081_collected_redactions(&mut response, &redactions);
-
-        assert!(response.errors.is_empty(), "observer opt-in read must redact fields without a response-level GraphQL error: {response:?}");
-        let data = response.data.into_json().unwrap();
-        let safe_mode = data["operatorAlerts"].as_array().expect("alerts array").iter().find(|a| a["dedupeKey"] == "p081.boundary.safe_mode_active").expect("safe-mode alert must be present");
-        assert_eq!(safe_mode["message"], serde_json::Value::Null, "observer-sensitive alert message must be field-null redacted");
-        assert_eq!(safe_mode["nativeDelivery"], serde_json::Value::Null, "observer-sensitive native delivery metadata must be redacted");
-        let async_graphql::Value::List(ext) = response.extensions.get("redactions").expect("extensions.redactions must be present") else { panic!("extensions.redactions must be list"); };
-        assert!(ext.iter().any(|r| matches!(r, async_graphql::Value::Object(obj) if matches!(obj.get("redactionMode"), Some(async_graphql::Value::String(v)) if v == "field_null_redacted"))), "observer redaction must use camelCase field_null_redacted extension metadata");
-    }
-
-    async fn seed_manual_approval_run(pool: &PgPool) -> (RunId, Approval) {
-        let (_, run_id) = seed_run(pool, make_run).await;
-        stages::insert(pool, &make_manual_gate_stage(run_id, "state_6"))
-            .await
-            .unwrap();
-        let approval = make_approval(run_id, "state_6");
-        approvals::insert(pool, &approval).await.unwrap();
-        (run_id, approval)
-    }
-
-    async fn exec_as(
-        schema: &AppSchema,
-        principal: auth::Principal,
-        query: impl Into<String>,
-    ) -> async_graphql::Response {
-        schema.execute(Request::new(query).data(principal)).await
-    }
-
-    fn approve_gql(approval_id: ApprovalId, key: &str, fields: &str) -> String {
-        format!(r#"mutation {{ approveApproval(approvalId: "{approval_id}", requestId: "{key}") {{ {fields} }} }}"#)
-    }
-
-    fn reject_gql(approval_id: ApprovalId, key: &str, fields: &str) -> String {
-        format!(r#"mutation {{ rejectApproval(approvalId: "{approval_id}", reason: "stale reject", requestId: "{key}") {{ {fields} }} }}"#)
-    }
-
-    async fn assert_terminal_conflict_zero_journal(
-        pool: &PgPool,
-        schema: &AppSchema,
-        principal: auth::Principal,
-        mutation: String,
-        op_name: &str,
-    ) -> serde_json::Value {
-        let before: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM command_journal")
-            .fetch_one(pool)
-            .await
-            .unwrap();
-        let resp = exec_as(schema, principal, mutation).await;
-        assert!(resp.errors.is_empty(), "{op_name} must return typed conflict payload: {resp:?}");
-        let json = resp.data.into_json().unwrap();
-        let payload = &json[op_name];
-        assert_eq!(payload["conflictResultCode"], serde_json::json!("approval_not_actionable"));
-        assert_eq!(payload["approval"]["decision"], serde_json::json!("granted"));
-        let jid = payload["journalId"].as_str().expect("conflict payload must include journalId");
-        assert_ne!(jid, "00000000-0000-0000-0000-000000000000");
-        uuid::Uuid::parse_str(jid).expect("conflict journalId must be a valid UUID");
-        let after: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM command_journal")
-            .fetch_one(pool)
-            .await
-            .unwrap();
-        assert_eq!(before.0, after.0, "P081 AC17: already-resolved conflict must produce zero new command_journal rows");
-        payload.clone()
+        let mut resp = schema.execute(Request::new("{ operatorAlerts }").data(observer_principal()).data(redactions.clone())).await;
+        attach_p081_collected_redactions(&mut resp, &redactions);
+        assert!(resp.errors.is_empty(), "{resp:?}");
+        let data = resp.data.into_json().unwrap();
+        let sm = data["operatorAlerts"].as_array().unwrap().iter().find(|a| a["dedupeKey"] == "p081.boundary.safe_mode_active").expect("safe-mode alert");
+        check_json!(sm, "message" => serde_json::Value::Null, "nativeDelivery" => serde_json::Value::Null);
+        let async_graphql::Value::List(ext) = resp.extensions.get("redactions").expect("extensions.redactions") else { panic!("redactions must be list"); };
+        assert!(ext.iter().any(|r| matches!(r, async_graphql::Value::Object(o) if matches!(o.get("redactionMode"), Some(async_graphql::Value::String(v)) if v == "field_null_redacted"))));
     }
 
     #[tokio::test]
     async fn test_graphql_approve_approval_uses_p072_ui_operator_policy() {
         let pool = test_pool().await;
         let (run_id, approval) = seed_manual_approval_run(&pool).await;
-        let (schema, default_operator, ui_operator) = p072_schema(&pool);
-
-        let r1 = exec_as(
-            &schema,
-            default_operator,
-            approve_gql(approval.id, "a0000000-0000-4000-8000-000000000001", "approval { id } journalId"),
-        )
-        .await;
-        assert!(r1.errors.is_empty(), "default-operator must allow approveApproval: {r1:?}");
-
+        let (schema, default_op, ui_op) = p072_schema(&pool);
+        let r1 = exec_as(&schema, default_op, approve_gql(approval.id, "a0000000-0000-4000-8000-000000000001", "approval { id } journalId")).await;
+        assert!(r1.errors.is_empty(), "{r1:?}");
         let ui_approval = make_approval(run_id, "state_6");
-        let ui_approval_id = ui_approval.id;
         approvals::insert(&pool, &ui_approval).await.unwrap();
-        let r2 = exec_as(
-            &schema,
-            ui_operator,
-            approve_gql(
-                ui_approval.id,
-                "a0000000-0000-4000-8000-000000000002",
-                "approval { id decision availableActions disabledReasonCode writePathState } journalId",
-            ),
-        )
-        .await;
-        assert!(r2.errors.is_empty(), "ui_operator approveApproval must succeed: {r2:?}");
+        let r2 = exec_as(&schema, ui_op, approve_gql(ui_approval.id, "a0000000-0000-4000-8000-000000000002", "approval { id decision availableActions disabledReasonCode writePathState } journalId")).await;
+        assert!(r2.errors.is_empty(), "{r2:?}");
         let data = r2.data.into_json().unwrap();
-        let a = &data["approveApproval"]["approval"];
-        assert_eq!(a["id"], serde_json::json!(ui_approval_id.to_string()));
-        assert_eq!(a["decision"], serde_json::json!("granted"));
-        assert_eq!(a["availableActions"], serde_json::json!([]));
-        assert_eq!(a["writePathState"], serde_json::json!("write_path_not_available"));
-        assert_eq!(a["disabledReasonCode"], serde_json::json!("UNSUPPORTED_ACTION"));
+        check_json!(
+            data["approveApproval"]["approval"],
+            "id" => ui_approval.id.to_string(),
+            "decision" => "granted",
+            "availableActions" => serde_json::json!([]),
+            "writePathState" => "write_path_not_available",
+            "disabledReasonCode" => "UNSUPPORTED_ACTION",
+        );
         assert!(data["approveApproval"]["journalId"].is_string());
     }
 
@@ -8519,33 +8368,19 @@ mod tests {
         let pool = test_pool().await;
         let (_, approval) = seed_manual_approval_run(&pool).await;
         force_p081_audit_budget_safe_mode(&pool).await;
-        let schema = test_schema(&pool);
-
-        let denied = operator_request(
-            &schema,
-            approve_gql(approval.id, "a0000000-0000-4000-8000-000000000003", "approval { id decision } journalId"),
-        )
-        .await;
-        assert!(
-            denied.errors.iter().any(|e| format!("{e:?}").contains("AUDIT_BUDGET_EXHAUSTED")),
-            "audit budget safe mode must deny approval mutation: {denied:?}"
-        );
-        assert_eq!(
-            approvals::find_by_id(&pool, approval.id).await.unwrap().unwrap().decision,
-            ApprovalDecision::Pending
-        );
+        let denied = operator_request(&test_schema(&pool), approve_gql(approval.id, "a0000000-0000-4000-8000-000000000003", "approval { id decision } journalId")).await;
+        assert!(denied.errors.iter().any(|e| format!("{e:?}").contains("AUDIT_BUDGET_EXHAUSTED")), "{denied:?}");
+        assert_eq!(approvals::find_by_id(&pool, approval.id).await.unwrap().unwrap().decision, ApprovalDecision::Pending);
     }
 
     #[tokio::test]
     async fn test_graphql_ui_principals_denied_non_approval_mutations() {
         let pool = test_pool().await;
         let _ = seed_manual_approval_run(&pool).await;
-        let (schema, default_operator, ui_operator) = p072_schema(&pool);
-
-        for principal in [default_operator, ui_operator] {
+        let (schema, default_op, ui_op) = p072_schema(&pool);
+        for principal in [default_op, ui_op] {
             for query in ["mutation { startRun }", "mutation { retryStage }", "mutation { cancelRun }"] {
-                let response = exec_as(&schema, principal.clone(), query).await;
-                assert!(!response.errors.is_empty(), "P072 UI principals must be denied non-approval mutation: {response:?}");
+                assert!(!exec_as(&schema, principal.clone(), query).await.errors.is_empty());
             }
         }
     }
@@ -8554,23 +8389,22 @@ mod tests {
     async fn test_graphql_legacy_default_operator_denied_non_approval_mutations() {
         let pool = test_pool().await;
         ideas::insert(&pool, &make_idea(IdeaId::new())).await.unwrap();
-        let (principal_table, principal) = p072_legacy_default_operator_table();
-        let schema = test_schema_with(&pool, event_bus::new_bus(64), principal_table);
-        let response = exec_as(&schema, principal, "mutation { startRun }").await;
-        assert!(!response.errors.is_empty());
+        let (table, principal) = p072_legacy_table("legacy-default-token", "default-operator", "operator");
+        let schema = test_schema_with(&pool, event_bus::new_bus(64), table);
+        assert!(!exec_as(&schema, principal, "mutation { startRun }").await.errors.is_empty());
     }
 
     #[tokio::test]
     async fn test_graphql_missing_graphql_surface_policy_principals_denied_non_approval_mutations() {
         let pool = test_pool().await;
         ideas::insert(&pool, &make_idea(IdeaId::new())).await.unwrap();
-        for ((principal_table, principal), label) in [
-            (p072_legacy_custom_operator_table(), "custom operator"),
-            (p072_legacy_agent_table(), "agent"),
+        for (tok, id, class, label) in [
+            ("legacy-custom-token", "custom-operator", "operator", "custom operator"),
+            ("legacy-agent-token", "legacy-agent", "agent", "agent"),
         ] {
-            let schema = test_schema_with(&pool, event_bus::new_bus(64), principal_table);
-            let response = exec_as(&schema, principal, "mutation { startRun }").await;
-            assert!(!response.errors.is_empty(), "{label} must not see removed startRun: {response:?}");
+            let (table, principal) = p072_legacy_table(tok, id, class);
+            let resp = exec_as(&test_schema_with(&pool, event_bus::new_bus(64), table), principal, "mutation { startRun }").await;
+            assert!(!resp.errors.is_empty(), "{label} must not see removed startRun: {resp:?}");
             let count: i64 = pg_test_support::scalar!(&pool, "SELECT COUNT(*) FROM command_journal WHERE command_type = 'StartRun'");
             assert_eq!(count, 0, "{label} denial must not create a command_journal row");
         }
@@ -8580,68 +8414,29 @@ mod tests {
     async fn test_graphql_approve_approval_rejects_missing_or_resolved_approval() {
         let pool = test_pool().await;
         let (_, approval) = seed_manual_approval_run(&pool).await;
-        let (schema, _, ui_operator) = p072_schema(&pool);
-
-        let missing = exec_as(
-            &schema,
-            ui_operator.clone(),
-            approve_gql(ApprovalId::new(), "a0000000-0000-4000-8000-000000000004", "approval { id } journalId"),
-        )
-        .await;
-        assert!(!missing.errors.is_empty());
-
-        let first = exec_as(
-            &schema,
-            ui_operator.clone(),
-            approve_gql(approval.id, "a0000000-0000-4000-8000-000000000005", "approval { id decision } journalId"),
-        )
-        .await;
-        assert!(first.errors.is_empty(), "first approveApproval must succeed: {first:?}");
-
-        let second = exec_as(
-            &schema,
-            ui_operator,
-            approve_gql(approval.id, "a0000000-0000-4000-8000-000000000006", "approval { id decision } journalId conflictResultCode"),
-        )
-        .await;
-        assert!(second.errors.is_empty(), "terminal approval must return typed conflict code: {second:?}");
-        assert_eq!(
-            second.data.into_json().unwrap()["approveApproval"]["conflictResultCode"],
-            serde_json::json!("approval_not_actionable")
-        );
+        let (schema, _, ui_op) = p072_schema(&pool);
+        assert!(!exec_as(&schema, ui_op.clone(), approve_gql(ApprovalId::new(), "a0000000-0000-4000-8000-000000000004", "approval { id } journalId")).await.errors.is_empty());
+        assert!(exec_as(&schema, ui_op.clone(), approve_gql(approval.id, "a0000000-0000-4000-8000-000000000005", "approval { id decision } journalId")).await.errors.is_empty());
+        let second = exec_as(&schema, ui_op, approve_gql(approval.id, "a0000000-0000-4000-8000-000000000006", "approval { id decision } journalId conflictResultCode")).await;
+        assert!(second.errors.is_empty(), "{second:?}");
+        assert_eq!(second.data.into_json().unwrap()["approveApproval"]["conflictResultCode"], "approval_not_actionable");
     }
 
     #[tokio::test]
     async fn proposal_085_approval_conflict_result_code_uses_real_failed_journal_id() {
         let pool = test_pool().await;
         let (_, approval) = seed_manual_approval_run(&pool).await;
-        let (schema, _, ui_operator) = p072_schema(&pool);
-
+        let (schema, _, ui_op) = p072_schema(&pool);
         let fields = "approval { id decision } journalId conflictResultCode";
-        let first = exec_as(
-            &schema,
-            ui_operator.clone(),
-            approve_gql(approval.id, "a0000000-0000-4000-8000-000000000007", fields),
-        )
-        .await;
-        assert!(first.errors.is_empty(), "first approveApproval must succeed: {first:?}");
-        assert_eq!(first.data.into_json().unwrap()["approveApproval"]["conflictResultCode"], serde_json::Value::Null);
-
-        assert_terminal_conflict_zero_journal(
-            &pool,
-            &schema,
-            ui_operator,
-            approve_gql(approval.id, "a0000000-0000-4000-8000-000000000008", fields),
-            "approveApproval",
-        )
-        .await;
+        let first = exec_as(&schema, ui_op.clone(), approve_gql(approval.id, "a0000000-0000-4000-8000-000000000007", fields)).await;
+        assert!(first.errors.is_empty(), "{first:?}");
+        assert!(first.data.into_json().unwrap()["approveApproval"]["conflictResultCode"].is_null());
+        assert_terminal_conflict_zero_journal(&pool, &schema, ui_op, approve_gql(approval.id, "a0000000-0000-4000-8000-000000000008", fields), "approveApproval").await;
     }
 
     #[tokio::test]
     async fn proposal_085_conflict_enum_matches_backend_emitted_codes() {
-        let pool = test_pool().await;
-        let schema = test_schema(&pool);
-        let json = operator_json(&schema, r#"query P085ConflictEnumContract { conflict: __type(name: "MutationConflictResultCode") { enumValues { name } } }"#).await;
+        let json = operator_json(&test_schema(&test_pool().await), r#"query P085ConflictEnumContract { conflict: __type(name: "MutationConflictResultCode") { enumValues { name } } }"#).await;
         assert_enum_values(&json, "conflict", &["already_resolved", "approval_not_actionable"]);
     }
 
@@ -8649,66 +8444,27 @@ mod tests {
     async fn proposal_085_reject_conflict_result_code_uses_real_failed_journal_id() {
         let pool = test_pool().await;
         let (_, approval) = seed_manual_approval_run(&pool).await;
-        let (schema, _, ui_operator) = p072_schema(&pool);
-
-        let approve = exec_as(
-            &schema,
-            ui_operator.clone(),
-            approve_gql(approval.id, "a0000000-0000-4000-8000-000000000009", "approval { id decision } journalId conflictResultCode"),
-        )
-        .await;
-        assert!(approve.errors.is_empty(), "{approve:?}");
-
+        let (schema, _, ui_op) = p072_schema(&pool);
+        assert!(exec_as(&schema, ui_op.clone(), approve_gql(approval.id, "a0000000-0000-4000-8000-000000000009", "approval { id decision } journalId conflictResultCode")).await.errors.is_empty());
         let payload = assert_terminal_conflict_zero_journal(
-            &pool,
-            &schema,
-            ui_operator,
-            reject_gql(
-                approval.id,
-                "a0000000-0000-4000-8000-000000000010",
-                "approval { id decision availableActions disabledReasonCode writePathState } journalId conflictResultCode",
-            ),
+            &pool, &schema, ui_op,
+            reject_gql(approval.id, "a0000000-0000-4000-8000-000000000010", "approval { id decision availableActions disabledReasonCode writePathState } journalId conflictResultCode"),
             "rejectApproval",
-        )
-        .await;
-        assert_eq!(payload["approval"]["availableActions"], serde_json::json!([]));
-        assert_eq!(payload["approval"]["disabledReasonCode"], serde_json::json!("UNSUPPORTED_ACTION"));
-        assert_eq!(payload["approval"]["writePathState"], serde_json::json!("write_path_not_available"));
+        ).await;
+        check_json!(payload["approval"], "availableActions" => serde_json::json!([]), "disabledReasonCode" => "UNSUPPORTED_ACTION", "writePathState" => "write_path_not_available");
     }
 
     #[tokio::test]
     async fn proposal_085_backend_artifact_projection_state_matrix() {
         let pool = test_pool().await;
-        let (run_id, artifact_root) = seed_p031_run_with_root(&pool, "p085-affordance-matrix").await;
+        let (run_id, root) = seed_p031_run_with_root(&pool, "p085-affordance-matrix").await;
         let outside_root = std::env::temp_dir().join(format!("p085-affordance-outside-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&outside_root).unwrap();
-        let outside_path = outside_root.join("outside.md");
-        fs::write(&outside_path, "outside payload").unwrap();
-        artifacts::insert(&pool, &Artifact {
-            stage_id: "report".into(), agent_id: "release".into(), name: "release-report".into(),
-            contract_id: "release_report_v1".into(),
-            file_path: artifact_root.join("report.json").to_string_lossy().into_owned(),
-            size_bytes: Some(64), provider: "test".into(), report_kind: Some("release".into()), report_version: Some(1),
-            ..crate::test_records::test_artifact(run_id)
-        }).await.unwrap();
-        for index in 0..10 {
-            let path = artifact_root.join(format!("payload-{index}.md"));
-            fs::write(&path, format!("payload {index}")).unwrap();
-            artifacts::insert(&pool, &Artifact {
-                stage_id: "artifact".into(), agent_id: "writer".into(), name: format!("payload-{index}.md"),
-                contract_id: "proposal_markdown_v1".into(), format: ArtifactFormat::Markdown,
-                file_path: path.to_string_lossy().into_owned(),
-                size_bytes: Some(P031_ARTIFACT_PAYLOAD_PREVIEW_MAX_BYTES as i64), provider: "test".into(),
-                ..crate::test_records::test_artifact(run_id)
-            }).await.unwrap();
+        insert_release_report_artifact(&pool, run_id, "report", root.join("report.json").to_string_lossy().into_owned(), 64).await;
+        for i in 0..10 {
+            write_markdown_artifact(&pool, run_id, &root, &format!("payload-{i}.md"), &format!("payload {i}"), Some(P031_ARTIFACT_PAYLOAD_PREVIEW_MAX_BYTES as i64)).await;
         }
-        let unavailable_id = ArtifactId::new();
-        artifacts::insert(&pool, &Artifact {
-            id: unavailable_id, stage_id: "artifact".into(), agent_id: "writer".into(), name: "outside.md".into(),
-            contract_id: "proposal_markdown_v1".into(), format: ArtifactFormat::Markdown,
-            file_path: outside_path.to_string_lossy().into_owned(), size_bytes: Some(16), provider: "test".into(),
-            ..crate::test_records::test_artifact(run_id)
-        }).await.unwrap();
+        let unavailable_id = write_markdown_artifact(&pool, run_id, &outside_root, "outside.md", "outside payload", Some(16)).await;
         projections::upsert_artifact_index_entry(&pool, run_id).await.unwrap();
         let schema = test_schema(&pool);
         let data = operator_json(&schema, format!(r#"query {{ artifacts(runId: "{run_id}") {{ name payloadAvailabilityState payloadUnavailableReasonCode payloadText freshnessState diagnosticId serverDebugDetail }} }}"#)).await;
@@ -8716,13 +8472,10 @@ mod tests {
         assert!(items.iter().any(|a| a["payloadAvailabilityState"] == "available" && a["payloadText"].is_string() && a["freshnessState"] == "live"));
         assert!(items.iter().any(|a| a["payloadAvailabilityState"] == "metadata_only" && a["payloadUnavailableReasonCode"] == "PAYLOAD_DEFERRED_BY_P031" && a["diagnosticId"].is_string() && a["serverDebugDetail"].as_str().is_some_and(|d| d.contains(P085_NO_DEADLINE_JUSTIFICATION))));
         assert!(items.iter().any(|a| a["payloadAvailabilityState"] == "payload_deferred" && a["payloadUnavailableReasonCode"] == "PAYLOAD_DEFERRED_BY_P031" && a["serverDebugDetail"].as_str().is_some_and(|d| d.contains("payload preview budget") && d.contains(P085_NO_DEADLINE_JUSTIFICATION))));
-        let detail_json = operator_json(&schema, format!(r#"query {{ artifact(id: "{unavailable_id}") {{ payloadAvailabilityState payloadUnavailableReasonCode payloadText serverDebugDetail }} }}"#)).await;
-        let a = &detail_json["artifact"];
-        assert_eq!(a["payloadAvailabilityState"], serde_json::json!("unavailable"));
-        assert_eq!(a["payloadUnavailableReasonCode"], serde_json::json!("NOT_AVAILABLE"));
-        assert!(a["payloadText"].is_null());
+        let a = &operator_json(&schema, format!(r#"query {{ artifact(id: "{unavailable_id}") {{ payloadAvailabilityState payloadUnavailableReasonCode payloadText serverDebugDetail }} }}"#)).await["artifact"];
+        check_json!(a, "payloadAvailabilityState" => "unavailable", "payloadUnavailableReasonCode" => "NOT_AVAILABLE", "payloadText" => serde_json::Value::Null);
         assert!(a["serverDebugDetail"].as_str().is_some_and(|d| d.contains("outside the selected run")));
-        let _ = fs::remove_dir_all(&artifact_root);
+        let _ = fs::remove_dir_all(&root);
         let _ = fs::remove_dir_all(&outside_root);
     }
 
@@ -8730,66 +8483,51 @@ mod tests {
     async fn proposal_085_graphql_backend_projection_and_authorization_contract() {
         let pool = test_pool().await;
         let (_, run_id) = seed_run(&pool, make_run).await;
-        let (approval_id, artifact_id) = (ApprovalId::new(), ArtifactId::new());
+        let approval_id = ApprovalId::new();
         stages::insert(&pool, &make_manual_gate_stage(run_id, "stage_1")).await.unwrap();
         approvals::insert(&pool, &Approval { id: approval_id, ..crate::test_records::test_approval(run_id) }).await.unwrap();
-        artifacts::insert(&pool, &Artifact {
-            id: artifact_id, stage_id: "stage_1".into(), agent_id: "release".into(), name: "release-report".into(),
-            contract_id: "release_report_v1".into(), file_path: "/tmp/release-report.json".into(), size_bytes: Some(128),
-            provider: "test".into(), report_kind: Some("release".into()), report_version: Some(1),
-            ..crate::test_records::test_artifact(run_id)
-        }).await.unwrap();
+        let artifact_id = insert_release_report_artifact(&pool, run_id, "stage_1", "/tmp/release-report.json".into(), 128).await;
         projections::rebuild_approval_inbox(&pool, run_id).await.unwrap();
         projections::upsert_artifact_index_entry(&pool, run_id).await.unwrap();
-        let (schema, _, ui_operator) = p072_schema(&pool);
+        let (schema, _, ui_op) = p072_schema(&pool);
         let query = format!(r#"query {{ approvalInbox(runId: "{run_id}") {{ id decision availableActions disabledReasonCode writePathState freshnessState diagnosticId serverDebugDetail }} artifacts(runId: "{run_id}") {{ id payloadAvailabilityState payloadUnavailableReasonCode freshnessState diagnosticId serverDebugDetail }} }}"#);
-        let allowed = exec_as(&schema, ui_operator, query.clone()).await;
+        let allowed = exec_as(&schema, ui_op, query.as_str()).await;
         assert!(allowed.errors.is_empty(), "{allowed:?}");
         let json = allowed.data.into_json().unwrap();
-        let ap = &json["approvalInbox"][0];
-        assert_eq!(ap["id"], serde_json::json!(approval_id.to_string()));
-        assert_eq!(ap["decision"], serde_json::json!("pending"));
-        assert_eq!(ap["availableActions"], serde_json::json!(["approve", "reject"]));
-        assert_eq!(ap["writePathState"], serde_json::json!("available"));
-        assert_eq!(ap["freshnessState"], serde_json::json!("live"));
-        assert_eq!(ap["diagnosticId"], serde_json::json!(approval_id.to_string()));
-        assert!(ap["serverDebugDetail"].is_null());
-        let ar = &json["artifacts"][0];
-        assert_eq!(ar["id"], serde_json::json!(artifact_id.to_string()));
-        assert_eq!(ar["payloadAvailabilityState"], serde_json::json!("metadata_only"));
-        assert_eq!(ar["payloadUnavailableReasonCode"], serde_json::json!("PAYLOAD_DEFERRED_BY_P031"));
-        assert_eq!(ar["freshnessState"], serde_json::json!("live"));
-        assert_eq!(ar["diagnosticId"], serde_json::json!(artifact_id.to_string()));
-        assert!(ar["serverDebugDetail"].is_string());
-        let denied = exec_as(&schema, observer_principal(), query).await;
-        assert!(denied.errors.iter().any(|e| e.message.contains("forbidden")), "{denied:?}");
+        check_json!(
+            json["approvalInbox"][0],
+            "id" => approval_id.to_string(),
+            "decision" => "pending",
+            "availableActions" => serde_json::json!(["approve", "reject"]),
+            "writePathState" => "available",
+            "freshnessState" => "live",
+            "diagnosticId" => approval_id.to_string(),
+            "serverDebugDetail" => serde_json::Value::Null,
+        );
+        check_json!(
+            json["artifacts"][0],
+            "id" => artifact_id.to_string(),
+            "payloadAvailabilityState" => "metadata_only",
+            "payloadUnavailableReasonCode" => "PAYLOAD_DEFERRED_BY_P031",
+            "freshnessState" => "live",
+            "diagnosticId" => artifact_id.to_string(),
+        );
+        assert!(json["artifacts"][0]["serverDebugDetail"].is_string());
+        assert_err_contains(&exec_as(&schema, observer_principal(), query).await, "forbidden", "observer denied");
     }
 
     #[tokio::test]
     async fn test_graphql_reject_approval_uses_p072_ui_operator_policy() {
         let pool = test_pool().await;
         let (run_id, approval) = seed_manual_approval_run(&pool).await;
-        let (schema, default_operator, ui_operator) = p072_schema(&pool);
-
-        let r1 = exec_as(
-            &schema,
-            default_operator,
-            reject_gql(approval.id, "a0000000-0000-4000-8000-000000000011", "approval { id } journalId"),
-        )
-        .await;
-        assert!(r1.errors.is_empty(), "{r1:?}");
-
+        let (schema, default_op, ui_op) = p072_schema(&pool);
+        assert!(exec_as(&schema, default_op, reject_gql(approval.id, "a0000000-0000-4000-8000-000000000011", "approval { id } journalId")).await.errors.is_empty());
         let ui_approval = make_approval(run_id, "state_6");
         approvals::insert(&pool, &ui_approval).await.unwrap();
-        let r2 = exec_as(
-            &schema,
-            ui_operator,
-            reject_gql(ui_approval.id, "a0000000-0000-4000-8000-000000000012", "approval { id decision } journalId"),
-        )
-        .await;
+        let r2 = exec_as(&schema, ui_op, reject_gql(ui_approval.id, "a0000000-0000-4000-8000-000000000012", "approval { id decision } journalId")).await;
         assert!(r2.errors.is_empty(), "{r2:?}");
         let data = r2.data.into_json().unwrap();
-        assert_eq!(data["rejectApproval"]["approval"]["decision"], serde_json::json!("rejected"));
+        assert_eq!(data["rejectApproval"]["approval"]["decision"], "rejected");
         assert!(data["rejectApproval"]["journalId"].is_string());
     }
 
@@ -8797,96 +8535,19 @@ mod tests {
     async fn test_p072_ui_principals_allow_queries() {
         let pool = test_pool().await;
         let (_, run_id) = seed_run(&pool, make_run).await;
-        let (schema, default_operator, ui_operator) = p072_schema(&pool);
-        for (principal, label) in [(ui_operator, "ui_operator"), (default_operator, "default-operator")] {
-            let res = exec_as(&schema, principal, format!(r#"{{ run(id: "{run_id}") {{ id }} }}"#)).await;
-            assert!(res.errors.is_empty(), "{label} query must succeed: {res:?}");
+        let (schema, default_op, ui_op) = p072_schema(&pool);
+        for principal in [ui_op, default_op] {
+            assert!(exec_as(&schema, principal, format!(r#"{{ run(id: "{run_id}") {{ id }} }}"#)).await.errors.is_empty());
         }
-    }
-
-    // ── P042 §5.2: daemonStatus query + daemonStatusChanged subscription ──
-
-    fn operator_principal() -> auth::Principal {
-        auth::Principal::new("test-operator", auth::PrincipalClass::Operator)
     }
 
     #[tokio::test]
     async fn p089_temp_artifact_inventory_query_is_operator_only() {
         let schema = Schema::build(QueryRoot, MutationRoot, SubscriptionRoot).finish();
-        let query = r#"{
-              tempArtifactInventory(input: {
-                runId: "00000000-0000-0000-0000-000000000089"
-              }) {
-                schemaVersion
-                status
-              }
-            }"#;
-
-        let missing_principal = schema.execute(Request::new(query)).await;
-        assert!(
-            missing_principal
-                .errors
-                .iter()
-                .any(|error| error.message.contains("unauthorized")),
-            "missing principal must be rejected: {missing_principal:?}"
-        );
-
-        let observer = schema
-            .execute(Request::new(query).data(observer_principal()))
-            .await;
-        assert!(
-            observer
-                .errors
-                .iter()
-                .any(|error| error.message.contains("forbidden")),
-            "observer must be rejected: {observer:?}"
-        );
-
-        let operator = schema
-            .execute(Request::new(query).data(operator_principal()))
-            .await;
-        assert!(
-            operator.errors.is_empty(),
-            "operator must reach the read-only resolver: {operator:?}"
-        );
-    }
-
-    async fn force_p081_audit_budget_safe_mode(pool: &PgPool) {
-        let now_ms = Utc::now().timestamp_millis();
-        let payload = "x".repeat(16_100);
-        let entry = audit_log::AuditEntry {
-            id: "p081-graphql-budget-safe-mode",
-            request_id: "p081-graphql-budget-safe-mode",
-            timestamp_ms: now_ms,
-            event_type: "policy_denied",
-            principal_id: Some("test-operator"),
-            principal_class: Some("operator"),
-            caller_class: Some("ui_operator"),
-            token_id: None,
-            transport: "graphql_mutation",
-            action_attempted: "approveApproval",
-            decision: "deny",
-            denial_reason_code: None,
-            row_id: Some("p081.audit_budget.safe_mode"),
-            env_gate_state: None,
-            source_ip_hash_or_local_process_id: None,
-            boundary_policy_mode: "enforce",
-            fixture_version: "p081-boundary-matrix-v1",
-            payload: &payload,
-            original_payload_bytes: None,
-            diagnostic_truncated: false,
-            checkpoint_id: None,
-            created_at_ms: now_ms,
-        };
-        audit_log::append(pool, &entry).await.unwrap();
-        let health = audit_log::health_snapshot(pool).await.unwrap();
-        assert_eq!(health.payload_budget_state, "read_only_safe_mode");
-    }
-
-    fn daemon_status_schema(pool: PgPool, bus: event_bus::EventSender, reporter: LifecycleReporter) -> AppSchema {
-        Schema::build(QueryRoot, MutationRoot, SubscriptionRoot)
-            .data(pool.clone()).data(make_command_handler(pool)).data(bus)
-            .data(auth::PrincipalTable::test_fixture()).data(reporter).finish()
+        let query = r#"{ tempArtifactInventory(input: { runId: "00000000-0000-0000-0000-000000000089" }) { schemaVersion status } }"#;
+        assert_err_contains(&schema.execute(Request::new(query)).await, "unauthorized", "missing principal");
+        assert_err_contains(&exec_as(&schema, observer_principal(), query).await, "forbidden", "observer");
+        assert!(operator_request(&schema, query).await.errors.is_empty());
     }
 
     #[tokio::test]
@@ -8896,61 +8557,57 @@ mod tests {
         reporter.set_state(domain::lifecycle::DaemonLifecycleState::Starting);
         reporter.set_state(domain::lifecycle::DaemonLifecycleState::Ready);
         reporter.set_xcode_broker_health(domain::lifecycle::XcodeBrokerHealthSnapshot {
-            state: domain::lifecycle::XcodeBrokerHealthState::Degraded, reason_code: "xcode_mcp_capacity_backpressure".to_string(),
-            can_acquire_new_xcode_leases: false, active_lease_count: 2, initialize_queue_depth: 8,
-            last_transition_at: "2026-04-25T09:00:00Z".to_string(),
-            operator_message: "Xcode MCP bridge pool is applying capacity backpressure.".to_string(),
-            pool_id: "pool-test".to_string(), active_leases: 2, queued_leases: 8, max_active_leases: 2, max_queued_leases: 8,
+            state: domain::lifecycle::XcodeBrokerHealthState::Degraded,
+            reason_code: "xcode_mcp_capacity_backpressure".into(),
+            can_acquire_new_xcode_leases: false,
+            active_lease_count: 2, initialize_queue_depth: 8,
+            last_transition_at: "2026-04-25T09:00:00Z".into(),
+            operator_message: "Xcode MCP bridge pool is applying capacity backpressure.".into(),
+            pool_id: "pool-test".into(), active_leases: 2, queued_leases: 8,
+            max_active_leases: 2, max_queued_leases: 8,
             broker_disabled: false, backend_available: true, observation_persistence_failures: 0,
             stale_lease_count: 1, backend_session_count: 1, helper_cleanup_reaped_leases_total: 2,
         });
-        let schema = daemon_status_schema(pool, bus, reporter);
-        let response = schema.execute(Request::new(r#"{ daemonStatus { state schemaVersion binarySchemaVersion buildSha pid lastStateChangeAt json xcodeBrokerHealth { state reasonCode canAcquireNewXcodeLeases activeLeaseCount initializeQueueDepth lastTransitionAt operatorMessage poolId activeLeases queuedLeases maxActiveLeases maxQueuedLeases brokerDisabled backendAvailable observationPersistenceFailures staleLeaseCount backendSessionCount helperCleanupReapedLeasesTotal } } }"#).data(operator_principal())).await;
-        assert!(response.errors.is_empty(), "daemonStatus errored: {response:?}");
-        let data = response.data.into_json().unwrap();
-        assert_eq!(data["daemonStatus"]["state"], "READY");
-        assert_eq!(data["daemonStatus"]["binarySchemaVersion"], 14);
-        assert_eq!(data["daemonStatus"]["buildSha"], "cafe-babe");
-        let health = &data["daemonStatus"]["xcodeBrokerHealth"];
-        assert_eq!(health["state"], "DEGRADED");
-        assert_eq!(health["reasonCode"], "xcode_mcp_capacity_backpressure");
-        assert_eq!(health["canAcquireNewXcodeLeases"], false);
-        assert_eq!(health["activeLeaseCount"], 2);
-        assert_eq!(health["initializeQueueDepth"], 8);
-        assert_eq!(health["lastTransitionAt"], "2026-04-25T09:00:00Z");
-        assert_eq!(health["operatorMessage"], "Xcode MCP bridge pool is applying capacity backpressure.");
-        assert_eq!(health["poolId"], "pool-test");
-        assert_eq!(health["activeLeases"], 2);
-        assert_eq!(health["queuedLeases"], 8);
-        assert_eq!(health["maxActiveLeases"], 2);
-        assert_eq!(health["maxQueuedLeases"], 8);
-        assert_eq!(health["brokerDisabled"], false);
-        assert_eq!(health["backendAvailable"], true);
-        assert_eq!(health["observationPersistenceFailures"], 0);
-        assert_eq!(health["staleLeaseCount"], 1);
-        assert_eq!(health["backendSessionCount"], 1);
-        assert_eq!(health["helperCleanupReapedLeasesTotal"], 2);
-        let parsed: serde_json::Value = serde_json::from_str(data["daemonStatus"]["json"].as_str().unwrap()).unwrap();
-        assert_eq!(parsed["state"], "ready");
-        assert_eq!(parsed["binary_schema_version"], 14);
-        assert_eq!(parsed["xcode_broker_health"]["reason_code"], "xcode_mcp_capacity_backpressure");
-        assert_eq!(parsed["xcode_broker_health"]["can_acquire_new_xcode_leases"], false);
-        assert_eq!(parsed["xcode_broker_health"]["stale_lease_count"], 1);
+        let ds = &operator_json(&daemon_status_schema(pool, bus, reporter), r#"{ daemonStatus { state schemaVersion binarySchemaVersion buildSha pid lastStateChangeAt json xcodeBrokerHealth { state reasonCode canAcquireNewXcodeLeases activeLeaseCount initializeQueueDepth lastTransitionAt operatorMessage poolId activeLeases queuedLeases maxActiveLeases maxQueuedLeases brokerDisabled backendAvailable observationPersistenceFailures staleLeaseCount backendSessionCount helperCleanupReapedLeasesTotal } } }"#).await["daemonStatus"];
+        check_json!(ds, "state" => "READY", "binarySchemaVersion" => 14, "buildSha" => "cafe-babe");
+        check_json!(
+            ds["xcodeBrokerHealth"],
+            "state" => "DEGRADED",
+            "reasonCode" => "xcode_mcp_capacity_backpressure",
+            "canAcquireNewXcodeLeases" => false,
+            "activeLeaseCount" => 2,
+            "initializeQueueDepth" => 8,
+            "lastTransitionAt" => "2026-04-25T09:00:00Z",
+            "operatorMessage" => "Xcode MCP bridge pool is applying capacity backpressure.",
+            "poolId" => "pool-test",
+            "activeLeases" => 2,
+            "queuedLeases" => 8,
+            "maxActiveLeases" => 2,
+            "maxQueuedLeases" => 8,
+            "brokerDisabled" => false,
+            "backendAvailable" => true,
+            "observationPersistenceFailures" => 0,
+            "staleLeaseCount" => 1,
+            "backendSessionCount" => 1,
+            "helperCleanupReapedLeasesTotal" => 2,
+        );
+        let parsed: serde_json::Value = serde_json::from_str(ds["json"].as_str().unwrap()).unwrap();
+        check_json!(parsed, "state" => "ready", "binary_schema_version" => 14);
+        check_json!(parsed["xcode_broker_health"], "reason_code" => "xcode_mcp_capacity_backpressure", "can_acquire_new_xcode_leases" => false, "stale_lease_count" => 1);
     }
 
     #[test]
     fn p111_daemon_installation_reads_its_own_override() {
-        let directory = tempfile::tempdir().unwrap();
-        let root = directory.path().canonicalize().unwrap();
-        let executable = root.join("daemon-agy");
-        fs::write(&executable, "#!/bin/sh\nexit 0\n").unwrap();
-        fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
-
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let exe = root.join("daemon-agy");
+        fs::write(&exe, "#!/bin/sh\nexit 0\n").unwrap();
+        fs::set_permissions(&exe, fs::Permissions::from_mode(0o700)).unwrap();
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "schema::tests::p111_daemon_installation_fixture", "--ignored"])
             .current_dir(&root).env("CHAINWORKS_ANTIGRAVITY_ACP_BINARY", "./daemon-agy").output().unwrap();
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        assert!(output.status.success() && stdout.contains("1 passed"), "{stdout}\n{}", String::from_utf8_lossy(&output.stderr));
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success() && stdout.contains("1 passed"), "{stdout}\n{}", String::from_utf8_lossy(&out.stderr));
     }
 
     #[tokio::test]
@@ -8958,15 +8615,11 @@ mod tests {
     async fn p111_daemon_installation_fixture() {
         let schema = Schema::build(QueryRoot, MutationRoot, SubscriptionRoot).data(auth::PrincipalTable::test_fixture()).data(test_reporter()).finish();
         let query = "{ daemonStatus { json antigravityInstallation { path available } } }";
-        let denied = schema.execute(Request::new(query).data(observer_principal())).await;
-        assert!(denied.errors.iter().any(|error| error.message.contains("forbidden")), "{denied:?}");
-
+        assert_err_contains(&exec_as(&schema, observer_principal(), query).await, "forbidden", "observer denied");
         let path = std::env::current_dir().unwrap().join("daemon-agy");
         for (permissions, available) in [(0o700, true), (0o600, false)] {
             fs::set_permissions(&path, fs::Permissions::from_mode(permissions)).unwrap();
-            let response = schema.execute(Request::new(query).data(operator_principal())).await;
-            assert!(response.errors.is_empty(), "{response:?}");
-            let json = response.data.into_json().unwrap();
+            let json = operator_json(&schema, query).await;
             assert_eq!(json["daemonStatus"]["antigravityInstallation"], serde_json::json!({ "path": path, "available": available }));
             assert!(!json["daemonStatus"]["json"].as_str().unwrap().contains("daemon-agy"));
         }
@@ -8975,10 +8628,8 @@ mod tests {
     #[tokio::test]
     async fn daemon_status_query_is_operator_only() {
         let (pool, bus) = (test_pool().await, event_bus::new_bus(16));
-        let reporter = LifecycleReporter::new(14, "dev", bus.clone());
-        let schema = daemon_status_schema(pool, bus, reporter);
-        let response = schema.execute(Request::new("{ daemonStatus { state } }").data(observer_principal())).await;
-        assert!(response.errors.iter().any(|e| e.message.contains("forbidden")), "observer must be denied, got {response:?}");
+        let schema = daemon_status_schema(pool, bus.clone(), LifecycleReporter::new(14, "dev", bus));
+        assert_err_contains(&exec_as(&schema, observer_principal(), "{ daemonStatus { state } }").await, "forbidden", "observer denied");
     }
 
     #[tokio::test]
@@ -8986,48 +8637,24 @@ mod tests {
         let (pool, bus) = (test_pool().await, event_bus::new_bus(16));
         let reporter = LifecycleReporter::new(14, "dev", bus.clone());
         reporter.set_failed(domain::lifecycle::FailureKind::MigrationFailed, "test failure", Some("/tmp/bk.sqlite".into()));
-        let schema = daemon_status_schema(pool, bus, reporter);
-        let response = schema.execute(Request::new("{ daemonStatus { state failure { kind detail backupPath } json } }").data(operator_principal())).await;
-        assert!(response.errors.is_empty(), "{response:?}");
-        let data = response.data.into_json().unwrap();
-        assert_eq!(data["daemonStatus"]["state"], "FAILED");
-        assert_eq!(data["daemonStatus"]["failure"]["kind"], "MIGRATION_FAILED");
-        assert_eq!(data["daemonStatus"]["failure"]["detail"], "test failure");
-        assert_eq!(data["daemonStatus"]["failure"]["backupPath"], "/tmp/bk.sqlite");
-        let parsed: serde_json::Value = serde_json::from_str(data["daemonStatus"]["json"].as_str().unwrap()).unwrap();
-        assert_eq!(parsed["failure"]["kind"], "migration_failed");
-        assert_eq!(parsed["failure"]["backup_path"], "/tmp/bk.sqlite");
+        let ds = &operator_json(&daemon_status_schema(pool, bus, reporter), "{ daemonStatus { state failure { kind detail backupPath } json } }").await["daemonStatus"];
+        check_json!(ds, "state" => "FAILED");
+        check_json!(ds["failure"], "kind" => "MIGRATION_FAILED", "detail" => "test failure", "backupPath" => "/tmp/bk.sqlite");
+        let parsed: serde_json::Value = serde_json::from_str(ds["json"].as_str().unwrap()).unwrap();
+        check_json!(parsed["failure"], "kind" => "migration_failed", "backup_path" => "/tmp/bk.sqlite");
     }
 
     #[tokio::test]
     async fn daemon_status_changed_subscription_receives_transitions() {
-        use async_graphql::futures_util::StreamExt;
         let (pool, bus) = (test_pool().await, event_bus::new_bus(16));
         let reporter = LifecycleReporter::new(14, "dev", bus.clone());
         let schema = daemon_status_schema(pool, bus, reporter.clone());
-        let mut stream = schema.execute_stream(Request::new("subscription { daemonStatusChanged { state } }").data(operator_principal()));
+        let mut stream = schema.execute_stream(Request::new("subscription { daemonStatusChanged { state } }").data(test_principal()));
         tokio::spawn(async move {
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
             reporter.set_state(domain::lifecycle::DaemonLifecycleState::Starting);
         });
-        let frame = tokio::time::timeout(std::time::Duration::from_secs(5), stream.next()).await
-            .expect("subscription frame timed out").expect("subscription stream ended");
-        assert_eq!(frame.data.into_json().unwrap()["daemonStatusChanged"]["state"], "STARTING");
-    }
-
-    async fn assert_daemon_sub_error(principal: Option<auth::Principal>, expected_err: &str) {
-        use async_graphql::futures_util::StreamExt;
-        let (pool, bus) = (test_pool().await, event_bus::new_bus(16));
-        let reporter = LifecycleReporter::new(14, "dev", bus.clone());
-        let schema = daemon_status_schema(pool, bus, reporter);
-        let req = Request::new("subscription { daemonStatusChanged { state } }");
-        let req = if let Some(p) = principal { req.data(p) } else { req };
-        let mut stream = schema.execute_stream(req);
-        let frame = tokio::time::timeout(std::time::Duration::from_secs(1), stream.next()).await
-            .expect("subscription should produce a frame, not hang")
-            .expect("stream should not end before emitting the error");
-        assert!(!frame.errors.is_empty(), "subscription must surface an error, got {frame:?}");
-        assert!(frame.errors.iter().any(|e| e.message.to_lowercase().contains(expected_err)), "error must mention '{expected_err}': {:?}", frame.errors);
+        assert_eq!(next_sub_json(&mut stream, 5, "daemonStatusChanged").await["daemonStatusChanged"]["state"], "STARTING");
     }
 
     #[tokio::test]
@@ -9040,9 +8667,6 @@ mod tests {
         assert_daemon_sub_error(Some(observer_principal()), "forbidden").await;
     }
 
-    // Mutex to serialise tests that mutate CHAINWORKS_STORAGE_TIERING_READ_PATH_LIVENESS_MODE.
-    static P087_GQL_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
     #[tokio::test]
     async fn proposal_087_graphql_storage_health_circuit_open_returns_hot_read_circuit_open_error() {
         let _env_lock = P087_GQL_ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
@@ -9052,9 +8676,9 @@ mod tests {
         for _ in 0..3 { guard.record_violation("timeout").await.unwrap(); }
         let resp = operator_request(&test_schema(&pool), "{ storageHealth { projections { pendingInvalidations } } }").await;
         std::env::remove_var("CHAINWORKS_STORAGE_TIERING_READ_PATH_LIVENESS_MODE");
-        assert!(!resp.errors.is_empty(), "circuit-open must surface a GraphQL error, got: {:?}", resp.data);
-        let error_str = format!("{:?}", resp.errors);
-        assert!(error_str.contains("HOT_READ_CIRCUIT_OPEN") || error_str.contains("circuit"), "error must identify circuit-open: {error_str}");
+        assert!(!resp.errors.is_empty(), "{:?}", resp.data);
+        let err = format!("{:?}", resp.errors);
+        assert!(err.contains("HOT_READ_CIRCUIT_OPEN") || err.contains("circuit"), "{err}");
     }
 
     #[tokio::test]
@@ -9063,13 +8687,11 @@ mod tests {
         let guard = db::hot_read_guard::HotReadGuard::new(pool.clone(), "storage.health");
         for _ in 0..3 { guard.record_violation("timeout").await.unwrap(); }
         let (_, _, failures, _, _, _) = db::repos::hot_read_circuit::get_circuit_state(&pool, "storage.health").await.unwrap();
-        assert!(failures >= 3, "violation calls must be persisted in hot_read_circuit_states; got {failures}");
+        assert!(failures >= 3, "got {failures}");
     }
 
-    /// Validate that the exact Swift storageDiagnosticsQuery executes without schema errors.
     #[tokio::test]
     async fn proposal_087_swift_storage_diagnostics_query_matches_graphql_schema() {
-        let pool = test_pool().await;
         let query = r#"{ storageHealth { updatedAt staleAfterMs isStale dbState
           writer { alive lastHeartbeatAt lastDrainAt totalQueued lanes { lane capacity queuedDepth queuedDepthRatio oldestQueuedAgeMs rejectedTotal droppedTotal } writeLockWaitP50Ms writeLockWaitP95Ms transactionDurationP95Ms busyRetryRatePerMinute busyRetryExhaustedTotal rejectedTotal droppedTelemetryTotal }
           wal { available unavailableReason sizeBytes warnSizeBytes criticalSizeBytes lastCheckpointAt checkpointDurationP95Ms }
@@ -9081,65 +8703,50 @@ mod tests {
           hotReadGuards { governedSurface circuitStatus consecutiveSuccesses lastViolationKind wouldOpen lastOpenedAtMs updatedAtMs latencyMs }
           maintenanceOperations { id operationKind status idempotencyKey slotGeneration startedAtMs completedAtMs error createdAtMs updatedAtMs }
           degraded { severity reason message } rollout } }"#;
-        let response = operator_request(&test_schema(&pool), query).await;
-        assert!(response.errors.is_empty(), "Swift storageDiagnosticsQuery must execute without schema errors: {:?}", response.errors);
+        assert!(operator_request(&test_schema(&test_pool().await), query).await.errors.is_empty());
     }
 
-    /// Executable negative introspection: proves StorageHealth.projections is ProjectionStorageHealth (OBJECT).
     #[tokio::test]
     async fn proposal_087_graphql_storage_health_projections_type_is_projection_storage_health() {
-        let pool = test_pool().await;
-        let schema = test_schema(&pool);
+        let schema = test_schema(&test_pool().await);
         let data = operator_json(&schema, r#"{ __type(name: "StorageHealth") { fields { name type { name kind ofType { name kind } } } } }"#).await;
-        let projections_field = data["__type"]["fields"].as_array().expect("StorageHealth fields")
-            .iter().find(|f| f["name"] == "projections").expect("projections field");
-        let (kind, name) = if projections_field["type"]["kind"] == "NON_NULL" {
-            (&projections_field["type"]["ofType"]["kind"], &projections_field["type"]["ofType"]["name"])
-        } else { (&projections_field["type"]["kind"], &projections_field["type"]["name"]) };
-        assert_eq!(kind.as_str().unwrap_or(""), "OBJECT");
-        assert_eq!(name.as_str().unwrap_or(""), "ProjectionStorageHealth");
+        let field = data["__type"]["fields"].as_array().unwrap().iter().find(|f| f["name"] == "projections").expect("projections field");
+        let ty = if field["type"]["kind"] == "NON_NULL" { &field["type"]["ofType"] } else { &field["type"] };
+        check_json!(ty, "kind" => "OBJECT", "name" => "ProjectionStorageHealth");
         let freshness = operator_json(&schema, r#"{ __type(name: "ProjectionFreshnessV1") { fields { name } } }"#).await;
         let names: Vec<&str> = freshness["__type"]["fields"].as_array().unwrap().iter().filter_map(|f| f["name"].as_str()).collect();
-        for req in ["projectionName", "sourceName"] { assert!(names.contains(&req), "ProjectionFreshnessV1 missing {req}; got {names:?}"); }
-    }
-
-    async fn run_p046_retry_case(label: &str, make_err: impl Fn() -> anyhow::Error) -> (anyhow::Error, u32) {
-        let calls = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
-        let cc = calls.clone();
-        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
-        let res = p046_retry_db(label, deadline, || {
-            let cc = cc.clone();
-            let err = make_err();
-            async move { cc.fetch_add(1, std::sync::atomic::Ordering::SeqCst); Err::<(), _>(err) }
-        }).await;
-        (res.expect_err("must return Err"), calls.load(std::sync::atomic::Ordering::SeqCst))
+        for req in ["projectionName", "sourceName"] { assert!(names.contains(&req), "missing {req}: {names:?}"); }
     }
 
     #[tokio::test]
-    async fn p046_retry_db_exhaustion_returns_transient_db_unavailable() {
-        let (err, calls) = run_p046_retry_case("test_exhaustion_field", || anyhow::Error::new(sqlx::Error::PoolTimedOut)).await;
-        assert!(err.to_string().starts_with("transient_db_unavailable"), "got: {err}");
-        assert_eq!(calls, 3, "policy requires exactly 3 total attempts before exhaustion");
-    }
-
-    #[tokio::test]
-    async fn p046_retry_db_non_transient_error_propagates_immediately() {
-        let (err, calls) = run_p046_retry_case("test_nontransient_field", || anyhow::anyhow!("schema mismatch: unexpected column")).await;
-        assert!(!err.to_string().starts_with("transient_db_unavailable"), "got: {err}");
-        assert_eq!(calls, 1, "non-transient errors must not be retried");
+    async fn p046_retry_db_policy_cases() {
+        for (label, transient, want_calls, want_prefix) in [
+            ("test_exhaustion_field", true, 3, true),
+            ("test_nontransient_field", false, 1, false),
+        ] {
+            let calls = Arc::new(std::sync::atomic::AtomicU32::new(0));
+            let cc = calls.clone();
+            let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+            let err = p046_retry_db(label, deadline, || {
+                let cc = cc.clone();
+                let e = if transient { anyhow::Error::new(sqlx::Error::PoolTimedOut) } else { anyhow::anyhow!("schema mismatch: unexpected column") };
+                async move { cc.fetch_add(1, std::sync::atomic::Ordering::SeqCst); Err::<(), _>(e) }
+            }).await.expect_err("must return Err");
+            assert_eq!(err.to_string().starts_with("transient_db_unavailable"), want_prefix, "got: {err}");
+            assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), want_calls);
+        }
     }
 
     #[tokio::test]
     async fn p080_graphql_read_only_operator_surface_policy_query_denied() {
         let pool = test_pool().await;
         db::repos::p080::seed_rollout_control_if_absent(&pool).await.unwrap();
-        let (_dir, file) = private_principal_file();
-        fs::write(file.path(), r#"{"schema_version":2,"principals":[{"token":"ro-deny-token","id":"p080-ro-deny","class":"read_only_operator","surface_policies":{"graphql":{"allow_queries":false,"allow_subscriptions":false,"allowed_mutations":[]},"mcp":{"allowed_tools":["p080.diagnostics.get.v1"]}}}]}"#).unwrap();
-        let table = auth::PrincipalTable::load_or_bootstrap(file.path()).unwrap();
-        let ro_principal = auth::resolve_bearer("ro-deny-token", &table).unwrap();
-        let result = test_schema_with(&pool, event_bus::new_bus(64), table).execute(Request::new("{ p080Diagnostics { schemaVersion } }").data(ro_principal)).await;
-        assert!(!result.errors.is_empty(), "p080Diagnostics must be denied when allow_queries is false");
-        assert!(result.errors[0].message.contains("surface policy"), "got: {}", result.errors[0].message);
+        let (table, ro) = load_principal_json(
+            r#"{"schema_version":2,"principals":[{"token":"ro-deny-token","id":"p080-ro-deny","class":"read_only_operator","surface_policies":{"graphql":{"allow_queries":false,"allow_subscriptions":false,"allowed_mutations":[]},"mcp":{"allowed_tools":["p080.diagnostics.get.v1"]}}}]}"#,
+            "ro-deny-token",
+        );
+        let resp = exec_as(&test_schema_with(&pool, event_bus::new_bus(64), table), ro, "{ p080Diagnostics { schemaVersion } }").await;
+        assert_err_contains(&resp, "surface policy", "allow_queries=false");
     }
 
     fn strip_graphql_docstrings(sdl: &str) -> String {
@@ -9148,15 +8755,14 @@ mod tests {
 
     fn extract_sdl_block(sdl_no_docs: &str, keyword: &str, name: &str) -> String {
         let header = format!("{keyword} {name} {{");
-        let start = sdl_no_docs.find(&header).unwrap_or_else(|| panic!("SDL missing `{header}`"));
-        let body_start = start + header.len();
-        let (bytes, mut depth, mut i) = (sdl_no_docs.as_bytes(), 1i32, body_start);
+        let start = sdl_no_docs.find(&header).unwrap_or_else(|| panic!("SDL missing `{header}`")) + header.len();
+        let (bytes, mut depth, mut i) = (sdl_no_docs.as_bytes(), 1i32, start);
         while i < bytes.len() && depth > 0 {
             match bytes[i] { b'{' => depth += 1, b'}' => depth -= 1, _ => {} }
             i += 1;
         }
-        assert!(depth == 0, "unbalanced braces while extracting `{header}`");
-        sdl_no_docs[body_start..i - 1].to_string()
+        assert!(depth == 0, "unbalanced braces in `{header}`");
+        sdl_no_docs[start..i - 1].to_string()
     }
 
     fn normalized_sdl_lines(block: &str) -> std::collections::BTreeSet<String> {
@@ -9165,11 +8771,9 @@ mod tests {
 
     fn p089_contract_path(file: &str) -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).parent().and_then(Path::parent).and_then(Path::parent)
-            .expect("graphql crate should be under control-plane/crates")
+            .expect("graphql crate under control-plane/crates")
             .join("docs/evidence/089/temp-inventory/contracts").join(file)
     }
-
-    fn sdl_fixture_root() -> PathBuf { p089_contract_path("graphql-sdl.fixture.graphql") }
 
     fn p089_live_sdl() -> String {
         strip_graphql_docstrings(&Schema::build(QueryRoot, MutationRoot, SubscriptionRoot).finish().sdl())
@@ -9178,8 +8782,7 @@ mod tests {
     #[test]
     fn p089_graphql_sdl_fixture_matches_shipped_schema() {
         let live_sdl = p089_live_sdl();
-        let fixture_path = sdl_fixture_root();
-        let fixture_sdl = strip_graphql_docstrings(&std::fs::read_to_string(&fixture_path).unwrap_or_else(|e| panic!("read {}: {e}", fixture_path.display())));
+        let fixture_sdl = strip_graphql_docstrings(&fs::read_to_string(p089_contract_path("graphql-sdl.fixture.graphql")).unwrap());
         for scalar in ["ByteCountString", "DateTime", "JSON"] {
             let needle = format!("scalar {scalar}");
             assert!(fixture_sdl.contains(&needle) && live_sdl.contains(&needle), "missing `{needle}`");
@@ -9200,45 +8803,36 @@ mod tests {
 
     #[test]
     fn p089_enum_value_projection_matrix_fixture_matches_shipped_projection() {
-        let fixture: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(p089_contract_path("enum-value-projection-matrix.fixture.json")).unwrap()).expect("valid JSON");
+        let fixture: serde_json::Value = serde_json::from_str(&fs::read_to_string(p089_contract_path("enum-value-projection-matrix.fixture.json")).unwrap()).unwrap();
         let live_sdl = p089_live_sdl();
-        for (domain_key, gql_enum_name) in [
+        for (domain_key, gql_enum) in [
             ("inventory_status", "InventoryStatus"), ("enabled_state", "InventoryEnabledState"),
             ("inventory_mode", "InventoryMode"), ("lifecycle_classification", "LifecycleClassification"),
             ("dry_run_recommendation", "DryRunRecommendation"), ("mutation_guard_status", "MutationGuardStatus"),
             ("root_kind", "RootKind"), ("error_code", "InventoryErrorCode"),
         ] {
-            let mapping = fixture.get(domain_key).and_then(|v| v.as_object()).unwrap_or_else(|| panic!("fixture missing {domain_key:?}"));
-            let live_values = normalized_sdl_lines(&extract_sdl_block(&live_sdl, "enum", gql_enum_name));
-            for gql_value in mapping.values() {
-                let s = gql_value.as_str().expect("enum value must be string");
-                assert!(live_values.contains(s), "{domain_key}: live enum {gql_enum_name} missing {s:?}");
-            }
-            assert_eq!(mapping.len(), live_values.len(), "{domain_key} count mismatch for {gql_enum_name}");
+            let mapping = fixture.get(domain_key).and_then(|v| v.as_object()).unwrap();
+            let live_values = normalized_sdl_lines(&extract_sdl_block(&live_sdl, "enum", gql_enum));
+            for v in mapping.values() { assert!(live_values.contains(v.as_str().unwrap())); }
+            assert_eq!(mapping.len(), live_values.len(), "{domain_key} count mismatch");
         }
     }
 
     #[test]
     fn p089_datetime_nullability_parity_fixture_matches_shipped_graphql_schema() {
-        let fixture: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(p089_contract_path("datetime-nullability-parity.fixture.json")).unwrap()).expect("valid JSON");
+        let fixture: serde_json::Value = serde_json::from_str(&fs::read_to_string(p089_contract_path("datetime-nullability-parity.fixture.json")).unwrap()).unwrap();
         let live_sdl = p089_live_sdl();
-        for (fixture_key, gql_type, expected_line) in [
+        for (key, gql_type, expected_line) in [
             ("generatedAt", "TempArtifactInventory", "generatedAt: DateTime"),
             ("limitsApplied.scanDeadlineAt", "TempArtifactInventoryLimitsApplied", "scanDeadlineAt: DateTime"),
             ("rows[].lastTouchedAt", "TempArtifactRow", "lastTouchedAt: DateTime"),
             ("dryRun.generatedAt", "TempArtifactDryRun", "generatedAt: DateTime"),
         ] {
-            let claimed_nullable = fixture["fields"][fixture_key]["nullable_in_graphql"].as_bool().unwrap_or_else(|| panic!("missing nullable_in_graphql for {fixture_key}"));
+            let claimed = fixture["fields"][key]["nullable_in_graphql"].as_bool().unwrap();
             let live_lines = normalized_sdl_lines(&extract_sdl_block(&live_sdl, "type", gql_type));
-            let non_null_line = format!("{expected_line}!");
-            let actually_nullable = if claimed_nullable {
-                assert!(live_lines.contains(expected_line) && !live_lines.contains(&non_null_line), "{fixture_key}: expected nullable {expected_line}");
-                true
-            } else {
-                assert!(live_lines.contains(&non_null_line), "{fixture_key}: expected non-null {non_null_line}");
-                false
-            };
-            assert_eq!(claimed_nullable, actually_nullable, "{fixture_key}: nullability mismatch");
+            let non_null = format!("{expected_line}!");
+            if claimed { assert!(live_lines.contains(expected_line) && !live_lines.contains(&non_null)); }
+            else { assert!(live_lines.contains(&non_null)); }
         }
     }
 }
