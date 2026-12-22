@@ -223,6 +223,39 @@ impl Fixture {
         );
         Ok(())
     }
+
+    async fn finish(&self, observed: Result<()>) -> Result<()> {
+        let cleanup = self.close().await;
+        observed?;
+        cleanup
+    }
+
+    async fn seed_advances(&self, ids: &[String], due: DateTime<Utc>) -> Result<()> {
+        for id in ids {
+            let run = RunId::new();
+            self.advance(id, run, run, due).await?;
+        }
+        Ok(())
+    }
+
+    async fn claim_primary(&self) -> Result<Vec<PreparedAdvanceClaim>> {
+        advance_items(claim_noninvoke_prefix(&self.pool, &self.claims, || false).await?)
+    }
+
+    async fn claim_peer(&self) -> Result<Vec<PreparedAdvanceClaim>> {
+        advance_items(claim_noninvoke_prefix(&self.peer, &self.peer_claims, || false).await?)
+    }
+
+    async fn assert_pending(&self, id: &str, check_clean: bool, msg: &str) -> Result<()> {
+        let item = self.item(id).await?;
+        anyhow::ensure!(
+            item.status == WorkItemStatus::Pending
+                && item.attempt_count == 0
+                && (!check_clean || item.last_error.is_none()),
+            "{msg}"
+        );
+        Ok(())
+    }
 }
 
 fn advance_items(result: NoninvokeClaimPrefix) -> Result<Vec<PreparedAdvanceClaim>> {
@@ -242,23 +275,20 @@ fn new_ids(count: usize) -> Vec<String> {
         .collect()
 }
 
+fn due_past() -> DateTime<Utc> {
+    Utc::now() - chrono::Duration::seconds(3)
+}
+
 #[tokio::test]
 async fn advance_prefix_cap8_counts_durable_and_live_roots_across_pool_aliases() -> Result<()> {
     let fixture = Fixture::open().await?;
     let observed: Result<()> = async {
-        let expected_capacity = 8;
-        let prefix_size = 4;
+        let (expected_capacity, prefix_size) = (8, 4);
         let work_ids = new_ids(expected_capacity + 1);
-        let due = Utc::now() - chrono::Duration::seconds(3);
-        for id in &work_ids {
-            let run = RunId::new();
-            fixture.advance(id, run, run, due).await?;
-        }
-        let mut primary =
-            advance_items(claim_noninvoke_prefix(&fixture.pool, &fixture.claims, || false).await?)?;
-        let peer = advance_items(
-            claim_noninvoke_prefix(&fixture.peer, &fixture.peer_claims, || false).await?,
-        )?;
+        let due = due_past();
+        fixture.seed_advances(&work_ids, due).await?;
+        let mut primary = fixture.claim_primary().await?;
+        let peer = fixture.claim_peer().await?;
         anyhow::ensure!(
             ids(&primary) == work_ids[..prefix_size]
                 && ids(&peer) == work_ids[prefix_size..expected_capacity],
@@ -275,14 +305,9 @@ async fn advance_prefix_cap8_counts_durable_and_live_roots_across_pool_aliases()
             ),
             "ninth Advance exceeded cap8"
         );
-        let ninth = fixture.item(&work_ids[expected_capacity]).await?;
-        anyhow::ensure!(
-            ninth.status == WorkItemStatus::Pending && ninth.attempt_count == 0,
-            "skipped ninth item spent an attempt"
-        );
+        fixture.assert_pending(&work_ids[expected_capacity], false, "skipped ninth item spent an attempt").await?;
 
-        // A terminal durable row must not free a slot while its real root is
-        // still held. This isolates ownership from the durable Running count.
+        // A terminal durable row must not free a slot while its real root is still held.
         let (first, owner, root) = primary.remove(0).into_parts();
         let completed = owner
             .owner
@@ -305,9 +330,7 @@ async fn advance_prefix_cap8_counts_durable_and_live_roots_across_pool_aliases()
             "completed row bypassed its still-live physical root"
         );
         let other_id = uuid::Uuid::new_v4().to_string();
-        fixture
-            .other(&other_id, WorkItemKind::StewardAnalysis, due)
-            .await?;
+        fixture.other(&other_id, WorkItemKind::StewardAnalysis, due).await?;
         match claim_noninvoke_prefix(&fixture.peer, &fixture.peer_claims, || false).await? {
             NoninvokeClaimPrefix::Other(item) => {
                 anyhow::ensure!(
@@ -325,21 +348,17 @@ async fn advance_prefix_cap8_counts_durable_and_live_roots_across_pool_aliases()
             owner.owner.drained() && fixture.claims.remove_if_same(owner.owner.key(), &owner),
             "first actual root did not release"
         );
-        let last =
-            advance_items(claim_noninvoke_prefix(&fixture.pool, &fixture.claims, || false).await?)?;
+        let last = fixture.claim_primary().await?;
         anyhow::ensure!(
             ids(&last) == vec![work_ids[expected_capacity].clone()],
             "released slot admitted wrong identity or more than one row"
         );
         fixture.settle(&fixture.claims, primary).await?;
         fixture.settle(&fixture.peer_claims, peer).await?;
-        fixture.settle(&fixture.claims, last).await?;
-        Ok(())
+        fixture.settle(&fixture.claims, last).await
     }
     .await;
-    let cleanup = fixture.close().await;
-    observed?;
-    cleanup
+    fixture.finish(observed).await
 }
 
 #[tokio::test]
@@ -348,56 +367,37 @@ async fn advance_prefix_run_fences_use_both_column_and_payload_identities() -> R
         let fixture = Fixture::open().await?;
         let observed: Result<()> = async {
             let work_ids = new_ids(3);
-            let first_run = RunId::new();
-            let second_run = RunId::new();
-            let unrelated = RunId::new();
-            let due = Utc::now() - chrono::Duration::seconds(3);
-            if second_column_targets_first_payload {
-                fixture
-                    .advance(&work_ids[0], first_run, second_run, due)
-                    .await?;
-                fixture
-                    .advance(&work_ids[1], second_run, unrelated, due)
-                    .await?;
+            let (first_run, second_run, unrelated, other) =
+                (RunId::new(), RunId::new(), RunId::new(), RunId::new());
+            let due = due_past();
+            let (p0, c1, p1) = if second_column_targets_first_payload {
+                (second_run, second_run, unrelated)
             } else {
-                fixture
-                    .advance(&work_ids[0], first_run, first_run, due)
-                    .await?;
-                fixture
-                    .advance(&work_ids[1], second_run, first_run, due)
-                    .await?;
-            }
-            let other = RunId::new();
+                (first_run, second_run, first_run)
+            };
+            fixture.advance(&work_ids[0], first_run, p0, due).await?;
+            fixture.advance(&work_ids[1], c1, p1, due).await?;
             fixture.advance(&work_ids[2], other, other, due).await?;
-            let prepared = advance_items(
-                claim_noninvoke_prefix(&fixture.pool, &fixture.claims, || false).await?,
-            )?;
+            let prepared = fixture.claim_primary().await?;
             anyhow::ensure!(
                 ids(&prepared) == vec![work_ids[0].clone(), work_ids[2].clone()],
                 "in-batch run union admitted an overlapping column/payload target"
             );
-            let skipped = fixture.item(&work_ids[1]).await?;
-            anyhow::ensure!(
-                skipped.status == WorkItemStatus::Pending && skipped.attempt_count == 0,
-                "ineligible same-run row spent an attempt"
-            );
+            fixture.assert_pending(&work_ids[1], false, "ineligible same-run row spent an attempt").await?;
             fixture.settle(&fixture.claims, prepared).await?;
-            let released = advance_items(
-                claim_noninvoke_prefix(&fixture.peer, &fixture.peer_claims, || false).await?,
-            )?;
+            let released = fixture.claim_peer().await?;
             anyhow::ensure!(
                 ids(&released) == vec![work_ids[1].clone()],
                 "same-run row did not become eligible after exact root completion"
             );
-            fixture.settle(&fixture.peer_claims, released).await?;
-            Ok(())
+            fixture.settle(&fixture.peer_claims, released).await
         }
         .await;
-        let cleanup = fixture.close().await;
-        observed.with_context(|| {
-            format!("column/payload fence case {second_column_targets_first_payload}")
-        })?;
-        cleanup?;
+        fixture
+            .finish(observed.with_context(|| {
+                format!("column/payload fence case {second_column_targets_first_payload}")
+            }))
+            .await?;
     }
     Ok(())
 }
@@ -414,16 +414,11 @@ async fn advance_prefix_restored_store_identity_does_not_replace_alias_owner() -
     };
     let observed: Result<()> = async {
         let id = uuid::Uuid::new_v4().to_string();
-        let run = RunId::new();
-        let due = Utc::now() - chrono::Duration::seconds(3);
+        let (run, due) = (RunId::new(), due_past());
         original.advance(&id, run, run, due).await?;
         restored.advance(&id, run, run, due).await?;
-        let first = advance_items(
-            claim_noninvoke_prefix(&original.pool, &original.claims, || false).await?,
-        )?;
-        let copy = advance_items(
-            claim_noninvoke_prefix(&restored.pool, &restored.claims, || false).await?,
-        )?;
+        let first = original.claim_primary().await?;
+        let copy = restored.claim_primary().await?;
         anyhow::ensure!(
             ids(&first) == vec![id.clone()] && ids(&copy) == vec![id.clone()],
             "independent copied identity was blocked"
@@ -433,31 +428,31 @@ async fn advance_prefix_restored_store_identity_does_not_replace_alias_owner() -
             "restored store replaced the original namespace"
         );
         let stale_before = Utc::now() + chrono::Duration::minutes(10);
-        let still_owned = requeue_stale_running_advance_items(
-            &original.peer,
-            stale_before,
-            due,
-            "fixture-prefix-same-store-recovery",
-        )
-        .await?;
         anyhow::ensure!(
-            still_owned == 0,
+            requeue_stale_running_advance_items(
+                &original.peer,
+                stale_before,
+                due,
+                "fixture-prefix-same-store-recovery",
+            )
+            .await?
+                == 0,
             "alias recovery evaded original physical owner"
         );
         restored.settle(&restored.claims, copy).await?;
-        let after_copy = requeue_stale_running_advance_items(
-            &original.peer,
-            stale_before,
-            due,
-            "fixture-prefix-copy-release",
-        )
-        .await?;
         anyhow::ensure!(
-            after_copy == 0 && !first[0].claim().owner.drained(),
+            requeue_stale_running_advance_items(
+                &original.peer,
+                stale_before,
+                due,
+                "fixture-prefix-copy-release",
+            )
+            .await?
+                == 0
+                && !first[0].claim().owner.drained(),
             "releasing restored owner removed original live fence"
         );
-        original.settle(&original.claims, first).await?;
-        Ok(())
+        original.settle(&original.claims, first).await
     }
     .await;
     let restored_cleanup = restored.close().await;
@@ -473,7 +468,7 @@ async fn advance_prefix_first_other_retains_original_single_item_path() -> Resul
         let fixture = Fixture::open().await?;
         let observed: Result<()> = async {
             let work_ids = new_ids(2);
-            let due = Utc::now() - chrono::Duration::seconds(3);
+            let due = due_past();
             fixture.other(&work_ids[0], kind.clone(), due).await?;
             let run = RunId::new();
             fixture.advance(&work_ids[1], run, run, due).await?;
@@ -491,27 +486,14 @@ async fn advance_prefix_first_other_retains_original_single_item_path() -> Resul
                 }
                 _ => anyhow::bail!("first eligible nonAdvance was skipped or batched"),
             }
-            let waiting = fixture.item(&work_ids[1]).await?;
-            anyhow::ensure!(
-                waiting.status == WorkItemStatus::Pending
-                    && waiting.attempt_count == 0
-                    && fixture.claims.all().is_empty(),
-                "first coordinator path touched a later Advance"
-            );
-            let next = advance_items(
-                claim_noninvoke_prefix(&fixture.pool, &fixture.claims, || false).await?,
-            )?;
-            anyhow::ensure!(
-                ids(&next) == vec![work_ids[1].clone()],
-                "next ordinary Advance identity changed"
-            );
-            fixture.settle(&fixture.claims, next).await?;
-            Ok(())
+            fixture.assert_pending(&work_ids[1], false, "first coordinator path touched a later Advance").await?;
+            anyhow::ensure!(fixture.claims.all().is_empty(), "first coordinator path touched a later Advance");
+            let next = fixture.claim_primary().await?;
+            anyhow::ensure!(ids(&next) == vec![work_ids[1].clone()], "next ordinary Advance identity changed");
+            fixture.settle(&fixture.claims, next).await
         }
         .await;
-        let cleanup = fixture.close().await;
-        observed?;
-        cleanup?;
+        fixture.finish(observed).await?;
     }
     Ok(())
 }
@@ -521,28 +503,21 @@ async fn advance_prefix_stops_before_other_typed_materialization_after_prefix() 
     let fixture = Fixture::open().await?;
     let observed: Result<()> = async {
         let work_ids = new_ids(3);
-        let due = Utc::now() - chrono::Duration::seconds(3);
-        let first_run = RunId::new();
-        fixture
-            .advance(&work_ids[0], first_run, first_run, due)
-            .await?;
-        // Native AdvanceRun and ordinary work use disjoint ordinal ranges.
-        // Set distinct due times so the malformed row is exactly second.
+        let due = due_past();
+        let (first_run, last_run) = (RunId::new(), RunId::new());
+        fixture.advance(&work_ids[0], first_run, first_run, due).await?;
+        // Distinct due times place the malformed coordinator exactly second.
         fixture
             .other(&work_ids[1], WorkItemKind::StewardAnalysis, due + chrono::Duration::milliseconds(1))
             .await?;
-        // Eligible metadata is intact, but converting this coordinator's run
-        // identity would fail. A nonempty prefix must stop before conversion.
         sqlx::query("UPDATE work_items SET run_id='not-a-run-uuid' WHERE id=$1")
             .bind(&work_ids[1])
             .execute(&fixture.pool)
             .await?;
-        let last_run = RunId::new();
         fixture
             .advance(&work_ids[2], last_run, last_run, due + chrono::Duration::milliseconds(2))
             .await?;
-        let first =
-            advance_items(claim_noninvoke_prefix(&fixture.pool, &fixture.claims, || false).await?)?;
+        let first = fixture.claim_primary().await?;
         anyhow::ensure!(
             ids(&first) == vec![work_ids[0].clone()],
             "prefix skipped or materialized the first eligible coordinator"
@@ -557,26 +532,17 @@ async fn advance_prefix_stops_before_other_typed_materialization_after_prefix() 
             raw == ("pending".into(), 0, "{}".into(), "not-a-run-uuid".into()),
             "coordinator was mutated merely to detect the batch boundary"
         );
-        let last = fixture.item(&work_ids[2]).await?;
-        anyhow::ensure!(
-            last.status == WorkItemStatus::Pending && last.attempt_count == 0,
-            "later Advance jumped over coordinator boundary"
-        );
+        fixture.assert_pending(&work_ids[2], false, "later Advance jumped over coordinator boundary").await?;
         fixture.settle(&fixture.claims, first).await?;
         let ordinary = claim_noninvoke_prefix(&fixture.pool, &fixture.claims, || false).await;
         anyhow::ensure!(
-            ordinary
-                .err()
-                .is_some_and(|error| error.to_string().contains("parse work item run_id")),
+            ordinary.err().is_some_and(|error| error.to_string().contains("parse work item run_id")),
             "first coordinator no longer uses original typed materialization/error path"
         );
-        fixture.barrier().await?;
-        Ok(())
+        fixture.barrier().await
     }
     .await;
-    let cleanup = fixture.close().await;
-    observed?;
-    cleanup
+    fixture.finish(observed).await
 }
 
 #[tokio::test]
@@ -586,30 +552,17 @@ async fn advance_prefix_refreshes_clock_for_each_selection_and_due_repair() -> R
         let work_ids = new_ids(3);
         let first_now = Utc::now();
         let next_now = first_now + chrono::Duration::seconds(1);
-        let already_due = first_now - chrono::Duration::seconds(3);
-        for id in &work_ids[..2] {
-            let run = RunId::new();
-            fixture.advance(id, run, run, already_due).await?;
-        }
+        fixture.seed_advances(&work_ids[..2], first_now - chrono::Duration::seconds(3)).await?;
         fixture
-            .other(
-                &work_ids[2],
-                WorkItemKind::StartupRepair,
-                first_now + chrono::Duration::milliseconds(500),
-            )
+            .other(&work_ids[2], WorkItemKind::StartupRepair, first_now + chrono::Duration::milliseconds(500))
             .await?;
         let mut samples = 0;
         let first = advance_items(
-            claim_noninvoke_prefix_with_clock(
-                &fixture.pool,
-                &fixture.claims,
-                || false,
-                || {
-                    let now = if samples == 0 { first_now } else { next_now };
-                    samples += 1;
-                    now
-                },
-            )
+            claim_noninvoke_prefix_with_clock(&fixture.pool, &fixture.claims, || false, || {
+                let now = if samples == 0 { first_now } else { next_now };
+                samples += 1;
+                now
+            })
             .await?,
         )?;
         anyhow::ensure!(
@@ -620,31 +573,15 @@ async fn advance_prefix_refreshes_clock_for_each_selection_and_due_repair() -> R
             .bind(&work_ids[0])
             .fetch_one(&fixture.reader)
             .await?;
-        anyhow::ensure!(
-            started == first_now.to_rfc3339(),
-            "first item's exact sampled start time changed"
-        );
+        anyhow::ensure!(started == first_now.to_rfc3339(), "first item's exact sampled start time changed");
         for id in &work_ids[1..] {
-            let pending = fixture.item(id).await?;
-            anyhow::ensure!(
-                pending.status == WorkItemStatus::Pending && pending.attempt_count == 0,
-                "due repair boundary spent another attempt"
-            );
+            fixture.assert_pending(id, false, "due repair boundary spent another attempt").await?;
         }
         fixture.settle(&fixture.claims, first).await?;
-        match claim_noninvoke_prefix_with_clock(
-            &fixture.pool,
-            &fixture.claims,
-            || false,
-            || next_now,
-        )
-        .await?
-        {
+        match claim_noninvoke_prefix_with_clock(&fixture.pool, &fixture.claims, || false, || next_now).await? {
             NoninvokeClaimPrefix::Other(item) => {
                 anyhow::ensure!(
-                    item.id == work_ids[2]
-                        && item.kind == WorkItemKind::StartupRepair
-                        && item.attempt_count == 1,
+                    item.id == work_ids[2] && item.kind == WorkItemKind::StartupRepair && item.attempt_count == 1,
                     "due repair lost its global fence"
                 );
                 complete(&fixture.pool, &item.id).await?;
@@ -652,34 +589,18 @@ async fn advance_prefix_refreshes_clock_for_each_selection_and_due_repair() -> R
             _ => anyhow::bail!("due repair was bypassed after first root drained"),
         }
         let next = advance_items(
-            claim_noninvoke_prefix_with_clock(
-                &fixture.pool,
-                &fixture.claims,
-                || false,
-                || next_now,
-            )
-            .await?,
+            claim_noninvoke_prefix_with_clock(&fixture.pool, &fixture.claims, || false, || next_now).await?,
         )?;
-        anyhow::ensure!(
-            ids(&next) == vec![work_ids[1].clone()],
-            "repair completion changed remaining FIFO identity"
-        );
-        let later_started: String =
-            sqlx::query_scalar("SELECT started_at FROM work_items WHERE id=$1")
-                .bind(&work_ids[1])
-                .fetch_one(&fixture.reader)
-                .await?;
-        anyhow::ensure!(
-            later_started == next_now.to_rfc3339(),
-            "later claim reused first clock sample"
-        );
-        fixture.settle(&fixture.claims, next).await?;
-        Ok(())
+        anyhow::ensure!(ids(&next) == vec![work_ids[1].clone()], "repair completion changed remaining FIFO identity");
+        let later_started: String = sqlx::query_scalar("SELECT started_at FROM work_items WHERE id=$1")
+            .bind(&work_ids[1])
+            .fetch_one(&fixture.reader)
+            .await?;
+        anyhow::ensure!(later_started == next_now.to_rfc3339(), "later claim reused first clock sample");
+        fixture.settle(&fixture.claims, next).await
     }
     .await;
-    let cleanup = fixture.close().await;
-    observed?;
-    cleanup
+    fixture.finish(observed).await
 }
 
 #[tokio::test]
@@ -687,64 +608,34 @@ async fn advance_prefix_missing_fourth_owner_rejects_before_commit_without_roots
     let fixture = Fixture::open().await?;
     let observed: Result<()> = async {
         let work_ids = new_ids(4);
-        let due = Utc::now() - chrono::Duration::seconds(3);
-        for id in &work_ids {
-            let run = RunId::new();
-            fixture.advance(id, run, run, due).await?;
-        }
-        let controls = Arc::new(Controls {
-            remove_fourth: true,
-            ..Controls::default()
-        });
+        fixture.seed_advances(&work_ids, due_past()).await?;
+        let controls = Arc::new(Controls { remove_fourth: true, ..Controls::default() });
         let actual = CONTROLS
-            .scope(
-                controls.clone(),
-                claim_noninvoke_prefix(&fixture.pool, &fixture.claims, || false),
-            )
+            .scope(controls.clone(), claim_noninvoke_prefix(&fixture.pool, &fixture.claims, || false))
             .await;
         fixture.barrier().await?;
         anyhow::ensure!(
-            controls
-                .removed_fourth
-                .load(std::sync::atomic::Ordering::SeqCst),
+            controls.removed_fourth.load(std::sync::atomic::Ordering::SeqCst),
             "fixture never removed the actual fourth reservation"
         );
         anyhow::ensure!(
-            actual
-                .err()
-                .is_some_and(|error| error.to_string()
-                    == "Advance prefix captured owner missing before commit"),
+            actual.err().is_some_and(|e| e.to_string() == "Advance prefix captured owner missing before commit"),
             "missing-owner rejection did not come from complete real precommit resolution"
         );
         let owners = controls.owners.lock().unwrap().clone();
         anyhow::ensure!(
-            owners.len() == 4
-                && owners.iter().all(WriteOwner::drained)
-                && fixture.claims.all().is_empty(),
+            owners.len() == 4 && owners.iter().all(WriteOwner::drained) && fixture.claims.all().is_empty(),
             "failed full-vector resolution leaked a root or claim entry"
         );
         for id in &work_ids {
-            let pending = fixture.item(id).await?;
-            anyhow::ensure!(
-                pending.status == WorkItemStatus::Pending
-                    && pending.attempt_count == 0
-                    && pending.last_error.is_none(),
-                "missing fourth owner left partial durable claim"
-            );
+            fixture.assert_pending(id, true, "missing fourth owner left partial durable claim").await?;
         }
-        let recovered =
-            advance_items(claim_noninvoke_prefix(&fixture.pool, &fixture.claims, || false).await?)?;
-        anyhow::ensure!(
-            ids(&recovered) == work_ids,
-            "ordinary retry changed original queue identities"
-        );
-        fixture.settle(&fixture.claims, recovered).await?;
-        Ok(())
+        let recovered = fixture.claim_primary().await?;
+        anyhow::ensure!(ids(&recovered) == work_ids, "ordinary retry changed original queue identities");
+        fixture.settle(&fixture.claims, recovered).await
     }
     .await;
-    let cleanup = fixture.close().await;
-    observed?;
-    cleanup
+    fixture.finish(observed).await
 }
 
 #[tokio::test]
@@ -752,37 +643,24 @@ async fn advance_prefix_precommit_caller_abort_rolls_back_after_physical_drain()
     let fixture = Fixture::open().await?;
     let observed: Result<()> = async {
         let work_ids = new_ids(4);
-        let due = Utc::now() - chrono::Duration::seconds(3);
-        for id in &work_ids {
-            let run = RunId::new();
-            fixture.advance(id, run, run, due).await?;
-        }
+        fixture.seed_advances(&work_ids, due_past()).await?;
         let pause = Arc::new(CommitPause::default());
-        let controls = Arc::new(Controls {
-            pause: Some(pause.clone()),
-            ..Controls::default()
-        });
-        let pool = fixture.pool.clone();
-        let claims = fixture.claims.clone();
-        let task_controls = controls.clone();
-        let caller = tokio::spawn(CONTROLS.scope(task_controls, async move {
+        let controls = Arc::new(Controls { pause: Some(pause.clone()), ..Controls::default() });
+        let (pool, claims) = (fixture.pool.clone(), fixture.claims.clone());
+        let caller = tokio::spawn(CONTROLS.scope(controls.clone(), async move {
             claim_noninvoke_prefix(&pool, &claims, || false).await
         }));
-        let entered =
-            tokio::time::timeout(std::time::Duration::from_secs(10), pause.entered.notified())
-                .await
-                .is_ok();
+        let entered = tokio::time::timeout(std::time::Duration::from_secs(10), pause.entered.notified())
+            .await
+            .is_ok();
         let owners = controls.owners.lock().unwrap().clone();
-        let all_roots_held_before_abort =
-            owners.len() == 4 && owners.iter().all(|owner| !owner.drained());
+        let all_roots_held_before_abort = owners.len() == 4 && owners.iter().all(|owner| !owner.drained());
         caller.abort();
         let joined = caller.await;
         pause.proceed.notify_one();
         fixture.barrier().await?;
         anyhow::ensure!(
-            entered
-                && all_roots_held_before_abort
-                && joined.err().is_some_and(|error| error.is_cancelled()),
+            entered && all_roots_held_before_abort && joined.err().is_some_and(|e| e.is_cancelled()),
             "real caller did not reach prepared-root boundary before actual cancellation"
         );
         anyhow::ensure!(
@@ -790,27 +668,14 @@ async fn advance_prefix_precommit_caller_abort_rolls_back_after_physical_drain()
             "cancelled uncommitted roots survived physical writer drain"
         );
         for id in &work_ids {
-            let pending = fixture.item(id).await?;
-            anyhow::ensure!(
-                pending.status == WorkItemStatus::Pending
-                    && pending.attempt_count == 0
-                    && pending.last_error.is_none(),
-                "precommit caller abort left a durable partial prefix"
-            );
+            fixture.assert_pending(id, true, "precommit caller abort left a durable partial prefix").await?;
         }
-        let recovered =
-            advance_items(claim_noninvoke_prefix(&fixture.pool, &fixture.claims, || false).await?)?;
-        anyhow::ensure!(
-            ids(&recovered) == work_ids,
-            "ordinary retry after cancellation changed exact IDs"
-        );
-        fixture.settle(&fixture.claims, recovered).await?;
-        Ok(())
+        let recovered = fixture.claim_primary().await?;
+        anyhow::ensure!(ids(&recovered) == work_ids, "ordinary retry after cancellation changed exact IDs");
+        fixture.settle(&fixture.claims, recovered).await
     }
     .await;
-    let cleanup = fixture.close().await;
-    observed?;
-    cleanup
+    fixture.finish(observed).await
 }
 
 #[tokio::test]
