@@ -2130,43 +2130,48 @@ mod tests {
     };
     use crate::test_fixtures::pool::test_pool;
     use crate::test_fixtures::run::make_idea;
-
     use chrono::Utc;
-    use db::repos::{artifact_contracts, artifacts, ideas, rollout_contract_checks, runs};
-    use domain::artifact::{Artifact, ArtifactFormat};
-    use domain::artifact_contracts::{
-        parse_implementation_self_assessment_v2, ContractParseContext,
-        IMPLEMENTATION_SELF_ASSESSMENT_ARTIFACT_PATH,
-        IMPLEMENTATION_SELF_ASSESSMENT_V2_CONTRACT_ID,
-    };
-    use domain::ids::{ArtifactId, IdeaId, RunId};
+    use db::repos::{ideas, runs};
+    use domain::ids::{IdeaId, RunId};
     use domain::run::{Run, RunStatus};
-    use engine::event_bus;
-    use engine::work_queue::WorkQueue;
+    use engine::{event_bus, work_queue::WorkQueue};
+    use serde_json::{json, Value};
 
     fn make_run(id: RunId, idea_id: IdeaId) -> Run {
         Run {
-            id,
-            status: RunStatus::Ready,
-            artifact_root: "/tmp/art".into(),
-            delivery_configuration_json: Some(
-                "{\"repo_identifier\":\"repo-3\",\"repo_root\":\"/repo-3\",\"base_branch\":\"main\",\"worktree_base_path\":\"/tmp/worktrees\",\"target_branch\":\"cw/release\"}"
-                    .into(),
-            ),
+            id, status: RunStatus::Ready, artifact_root: "/tmp/art".into(),
+            delivery_configuration_json: Some("{\"repo_identifier\":\"repo-3\",\"repo_root\":\"/repo-3\",\"base_branch\":\"main\",\"worktree_base_path\":\"/tmp/worktrees\",\"target_branch\":\"cw/release\"}".into()),
             delivery_preflight_json: Some(r#"{"passed":true,"checks":[{"id":"repo_root_exists","passed":true}]}"#.into()),
+            ..crate::test_records::test_run(idea_id)
+        }
+    }
+
+    fn make_run_with_snapshots(id: RunId, idea_id: IdeaId) -> Run {
+        Run {
+            id, workflow_id: "wf-snap".into(), workflow_title: "Snapshot Run".into(),
+            artifact_root: "/tmp/art".into(), current_state: Some("state_1".into()),
+            workflow_yaml_path: Some("/workspace/workflows/main.yaml".into()),
+            agent_catalog_yaml_path: Some("/workspace/agents/agents.yaml".into()),
+            worktree_root: Some("/tmp/worktrees/cw-abc123".into()),
+            base_branch: Some("main".into()), target_branch: Some("cw/feature".into()),
+            delivery_configuration_json: Some(r#"{"repo_identifier":"repo-3"}"#.into()),
+            delivery_preflight_json: Some(r#"{"passed":true}"#.into()),
+            workflow_snapshot_hash: Some("sha256:wf-hash".into()),
+            catalog_snapshot_hash: Some("sha256:cat-hash".into()),
+            workflow_snapshot_json: Some(r#"{"states":{"state_1":{"owner":"code_writer"}}}"#.into()),
+            catalog_snapshot_json: Some(r#"{"escalation_policies":[{"policy_id":"p1","secret_tier_data":"must-not-leak"}]}"#.into()),
+            drift_details_json: Some(r#"{"policy_hash_mismatch":true}"#.into()),
+            chainworks_meta_root: Some("/Users/user/Documents/Chainworks Forge/.chainworks".into()),
             ..crate::test_records::test_run(idea_id)
         }
     }
 
     fn canonical_repo_path(rel: &str) -> String {
         let raw = format!("{}/../../../{rel}", env!("CARGO_MANIFEST_DIR"));
-        std::fs::canonicalize(&raw)
-            .unwrap_or_else(|_| std::path::PathBuf::from(&raw))
-            .to_string_lossy()
-            .to_string()
+        std::fs::canonicalize(&raw).unwrap_or_else(|_| PathBuf::from(&raw)).to_string_lossy().to_string()
     }
 
-    fn make_command_handler(pool: sqlx::PgPool) -> CommandHandler {
+    fn make_command_handler(pool: PgPool) -> CommandHandler {
         CommandHandler::new(pool.clone(), event_bus::new_bus(64), WorkQueue::new(pool))
     }
 
@@ -2182,57 +2187,40 @@ mod tests {
         run
     }
 
-    async fn exec_as(
-        pool: &PgPool,
-        tool: &str,
-        params: serde_json::Value,
-        principal: &auth::Principal,
-    ) -> serde_json::Value {
-        execute(tool, params, pool, &make_command_handler(pool.clone()), principal)
-            .await
-            .unwrap()
+    async fn exec_as(pool: &PgPool, tool: &str, params: Value, principal: &auth::Principal) -> Value {
+        execute(tool, params, pool, &make_command_handler(pool.clone()), principal).await.unwrap()
     }
-
-    async fn exec_op(pool: &PgPool, tool: &str, params: serde_json::Value) -> serde_json::Value {
-        exec_as(pool, tool, params, &test_principal()).await
-    }
-
-    async fn exec_get(pool: &PgPool, run_id: RunId) -> serde_json::Value {
-        exec_op(pool, "runs.get", serde_json::json!({ "run_id": run_id.to_string() })).await
-    }
-
-    async fn exec_list(pool: &PgPool) -> serde_json::Value {
-        exec_op(pool, "runs.list", serde_json::json!({})).await
-    }
-
+    async fn exec_op(pool: &PgPool, tool: &str, params: Value) -> Value { exec_as(pool, tool, params, &test_principal()).await }
+    async fn exec_get(pool: &PgPool, run_id: RunId) -> Value { exec_op(pool, "runs.get", json!({ "run_id": run_id.to_string() })).await }
+    async fn exec_list(pool: &PgPool) -> Value { exec_op(pool, "runs.list", json!({})).await }
     async fn insert_ledger(pool: &PgPool, ledger: &domain::escalation::EscalationLedger) {
         db::repos::escalation::insert_ledger(pool, ledger).await.unwrap();
     }
-
     async fn command_journal_count(pool: &PgPool) -> i64 {
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM command_journal")
-            .fetch_one(pool)
-            .await
-            .expect("count command_journal")
+        sqlx::query_scalar("SELECT COUNT(*) FROM command_journal").fetch_one(pool).await.expect("count")
     }
-
-    async fn assert_p083_denied(tool: &str, params: serde_json::Value, expected_code: &str) {
+    async fn assert_p083_denied(tool: &str, params: Value, expected_code: &str) {
         let pool = test_pool().await;
         let result = exec_op(&pool, tool, params).await;
-        assert_eq!(result["status"], "denied");
-        assert_eq!(result["denial"]["code"], expected_code);
+        assert_eq!((result["status"].as_str(), result["denial"]["code"].as_str()), (Some("denied"), Some(expected_code)));
         assert_eq!(command_journal_count(&pool).await, 0);
+    }
+
+    fn make_ledger(run_id: RunId, status: &str) -> domain::escalation::EscalationLedger {
+        domain::escalation::EscalationLedger {
+            id: uuid::Uuid::new_v4().to_string(),
+            stage_id: "state_10_implementation".into(), agent_id: "code_writer".into(),
+            policy_id: "code_writer_default_escalation".into(), policy_hash: "sha256:abc123".into(),
+            status_raw: status.into(), created_at: Utc::now(), updated_at: Utc::now(),
+            ..crate::test_records::test_escalation_ledger(run_id)
+        }
     }
 
     #[tokio::test]
     #[ignore = "requires an isolated PostgreSQL execution store"]
     async fn operator_response_reads_committed_transport_without_local_readers() -> anyhow::Result<()> {
         let root = tempfile::tempdir()?;
-        let pool = crate::pg_fixture::open(&format!(
-            "{}",
-            root.path().join("operator.sqlite").display()
-        ))
-        .await?;
+        let pool = crate::pg_fixture::open(&root.path().join("operator.sqlite").display().to_string()).await?;
         let writer = std::sync::Arc::new(db::writer::DbWriter::new(pool.clone()));
         db::writer::register_shared_writer(&pool, writer.clone()).await?;
         let idea_id = IdeaId::new();
@@ -2246,28 +2234,14 @@ mod tests {
         db::review_storage::verify_backend(&pg).await?;
         crate::pg_fixture::require_owner(&pool, pg.clone()).await?;
         let operator = test_principal();
-        let response = || {
-            super::attach_implementation_self_assessment_summary(
-                &pool,
-                serde_json::to_value(&run).unwrap(),
-                true,
-                &operator,
-                None,
-            )
-        };
+        let response = || super::attach_implementation_self_assessment_summary(&pool, serde_json::to_value(&run).unwrap(), true, &operator, None);
         let mut held = Vec::new();
-        for _ in 0..pool.options().get_max_connections() {
-            held.push(pool.acquire().await?);
-        }
+        for _ in 0..pool.options().get_max_connections() { held.push(pool.acquire().await?); }
         let value = tokio::time::timeout(std::time::Duration::from_secs(5), response()).await??;
         let rollout = &value["rollout_contract_readback"];
         assert_eq!(rollout["artifact_transport"], "versioned_api");
         assert_eq!(rollout["p117_full_cutover_status"], "hold");
         assert!(rollout["p083_shutdown_queue_rank"].is_null());
-        let migrations = rollout["applied_migrations"].as_array().unwrap();
-        // Logical migration_plan_v1 identities survive the PostgreSQL cutover.
-        // Keep the original digests independent of the installed ledger and
-        // descriptor constants. The deployment has no archived DDL to open.
         let definitions = [
             ("087_p083_001_artifact_lineage_report_kind.sql", "3ccb22b756dcd9dad5d651f2cb0c0ce4b6d50e6baf2fcd160dc28ede7eb41994"),
             ("088_p083_002_command_idempotency_generations.sql", "4ec5aff57d1abe698393c2b05636022b7830545bdc8b686eb2142a49bd182581"),
@@ -2278,18 +2252,15 @@ mod tests {
             ("093_p083_007_provider_cancellation_intent_and_process_fate.sql", "85f89614adfe72cd251ae30faa53a07938e342d8667094ec7569606955702900"),
             ("094_p083_008_signal_dispatching_state.sql", "749d02ae23713f4a6e0a31ef9a2516d6ae0cf5d3d7db5a93089a5de48ece5356"),
         ];
+        let migrations = rollout["applied_migrations"].as_array().unwrap();
         assert_eq!(migrations.len(), definitions.len());
-        for (migration, (name, digest)) in migrations.iter().zip(definitions) {
-            assert_eq!(migration["filename"], format!("control-plane/crates/db/migrations/{name}"));
-            assert_eq!(migration["logical_id"], name[4..].trim_end_matches(".sql"));
-            assert_eq!(migration["sha256"], digest);
-            assert_eq!(migration["schema_version"], "migration_plan_v1");
-            assert!(migration["applied_at"].as_str().is_some_and(|s| !s.is_empty()));
-            assert_eq!(migration["state"], "applied");
-            assert_eq!(migration["verification_query_result"], "zero_rows");
+        for (m, (name, digest)) in migrations.iter().zip(definitions) {
+            assert_eq!(m["filename"], format!("control-plane/crates/db/migrations/{name}"));
+            assert_eq!(m["logical_id"], name[4..].trim_end_matches(".sql"));
+            assert_eq!((m["sha256"].as_str(), m["schema_version"].as_str(), m["state"].as_str(), m["verification_query_result"].as_str()), (Some(digest), Some("migration_plan_v1"), Some("applied"), Some("zero_rows")));
+            assert!(m["applied_at"].as_str().is_some_and(|s| !s.is_empty()));
         }
-        let authority = db::review_storage::backend_for(&pool).await?.expect("fixture owner");
-        authority.close().await;
+        db::review_storage::backend_for(&pool).await?.expect("fixture owner").close().await;
         pg.close().await;
         assert!(tokio::time::timeout(std::time::Duration::from_secs(5), response()).await?.is_err());
         drop(held);
@@ -2300,370 +2271,150 @@ mod tests {
 
     #[tokio::test]
     async fn p083_mcp_rollback_rejects_unknown_property_before_command_journal() {
-        assert_p083_denied(
-            "p083.rollback_execution",
-            serde_json::json!({
-                "target_enforcement_mode": "disabled",
-                "caller_request_id": "11111111-1111-4111-8111-111111111111",
-                "unexpected": true
-            }),
-            "additional_properties_rejected",
-        )
-        .await;
+        assert_p083_denied("p083.rollback_execution", json!({
+            "target_enforcement_mode": "disabled",
+            "caller_request_id": "11111111-1111-4111-8111-111111111111", "unexpected": true
+        }), "additional_properties_rejected").await;
     }
 
     #[tokio::test]
     async fn p083_mcp_rollback_rejects_invalid_target_before_command_journal() {
-        assert_p083_denied(
-            "p083.rollback_execution",
-            serde_json::json!({
-                "target_enforcement_mode": "enforce",
-                "caller_request_id": "22222222-2222-4222-8222-222222222222"
-            }),
-            "rollback_target_invalid",
-        )
-        .await;
+        assert_p083_denied("p083.rollback_execution", json!({
+            "target_enforcement_mode": "enforce",
+            "caller_request_id": "22222222-2222-4222-8222-222222222222"
+        }), "rollback_target_invalid").await;
     }
 
     #[tokio::test]
     async fn p083_mcp_set_enforcement_rejects_unknown_property_before_command_journal() {
-        assert_p083_denied(
-            "p083.set_enforcement_mode",
-            serde_json::json!({
-                "target_mode": "permissive",
-                "caller_request_id": "33333333-3333-4333-8333-333333333333",
-                "extra": "ignored-before-fix"
-            }),
-            "additional_properties_rejected",
-        )
-        .await;
+        assert_p083_denied("p083.set_enforcement_mode", json!({
+            "target_mode": "permissive",
+            "caller_request_id": "33333333-3333-4333-8333-333333333333", "extra": "ignored-before-fix"
+        }), "additional_properties_rejected").await;
     }
 
     #[test]
     fn resume_escalation_chain_schema_exposes_optional_operator_instruction() {
-        let schema = tool_specs()
-            .into_iter()
-            .find(|t| t.name == "runs.resume_escalation_chain")
-            .expect("runs.resume_escalation_chain tool spec")
-            .input_schema;
-        assert_eq!(
-            schema["properties"]["operator_instruction"]["type"],
-            "string"
-        );
-        assert_eq!(
-            schema["properties"]["operator_instruction"]["maxLength"],
-            2000
-        );
-        assert_eq!(
-            schema["required"]
-                .as_array()
-                .map(|f| f.iter().any(|x| x == "operator_instruction")),
-            Some(false)
-        );
+        let schema = tool_specs().into_iter().find(|t| t.name == "runs.resume_escalation_chain").expect("spec").input_schema;
+        assert_eq!(schema["properties"]["operator_instruction"]["type"], "string");
+        assert_eq!(schema["properties"]["operator_instruction"]["maxLength"], 2000);
+        assert_eq!(schema["required"].as_array().map(|f| f.iter().any(|x| x == "operator_instruction")), Some(false));
     }
 
     #[tokio::test]
     async fn runs_start_persists_delivery_configuration_json() {
-        let start_schema = tool_specs()
-            .into_iter()
-            .find(|t| t.name == "runs.start")
-            .expect("runs.start tool spec")
-            .input_schema;
-        assert_eq!(
-            start_schema["properties"]["review_routing_json"]["type"],
-            "string"
-        );
-        assert_eq!(
-            start_schema["required"]
-                .as_array()
-                .map(|a| a.iter().any(|v| v == "idempotency_key")),
-            Some(true)
-        );
-
+        let start_schema = tool_specs().into_iter().find(|t| t.name == "runs.start").expect("spec").input_schema;
+        assert_eq!(start_schema["properties"]["review_routing_json"]["type"], "string");
+        assert_eq!(start_schema["required"].as_array().map(|a| a.iter().any(|v| v == "idempotency_key")), Some(true));
         let pool = test_pool().await;
         let idea_id = IdeaId::new();
         ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-        let repo = tempfile::tempdir().unwrap();
+        let (repo, worktrees) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         for args in [
-            vec!["init", "--initial-branch", "main"],
-            vec![
-                "-c",
-                "user.name=Chainworks Test",
-                "-c",
-                "user.email=chainworks-test@example.invalid",
-                "commit",
-                "--allow-empty",
-                "-m",
-                "initial",
-            ],
+            &["init", "--initial-branch", "main"][..],
+            &["-c", "user.name=Chainworks Test", "-c", "user.email=chainworks-test@example.invalid", "commit", "--allow-empty", "-m", "initial"][..],
         ] {
-            std::process::Command::new("git")
-                .args(args)
-                .current_dir(repo.path())
-                .output()
-                .unwrap();
+            std::process::Command::new("git").args(args).current_dir(repo.path()).output().unwrap();
         }
-        let worktrees = tempfile::tempdir().unwrap();
         let delivery_json = format!(
             r#"{{"repo_identifier":"repo-1","repo_root":"{}","base_branch":"main","worktree_base_path":"{}","target_branch":"cw/release","release_target_id":"app-store","release_mode":"sandbox"}}"#,
-            repo.path().display(),
-            worktrees.path().display()
+            repo.path().display(), worktrees.path().display()
         );
-        let workspace_root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../..")
-            .canonicalize()
-            .unwrap();
-        let result = exec_op(
-            &pool,
-            "runs.start",
-            serde_json::json!({
-                "idea_id": idea_id.to_string(),
-                "workflow_id": "wf-start",
-                "workflow_title": "Start Run",
-                "workspace_root": workspace_root.to_string_lossy(),
-                "artifact_root": workspace_root.join(".test_chainworks_artifacts_tmp").to_string_lossy(),
-                "workflow_yaml_path": canonical_repo_path("examples/workflows/workflow.yaml"),
-                "agent_catalog_yaml_path": canonical_repo_path("examples/agents/agents.yaml"),
-                "idempotency_key": uuid::Uuid::new_v4().to_string(),
-                "delivery_configuration_json": delivery_json,
-                "review_routing_json": r#"{"mode":"legacy_fixed","force_include":[],"force_exclude":[]}"#
-            }),
-        )
-        .await;
-        let run_id = result["id"]
-            .as_str()
-            .unwrap_or_else(|| panic!("missing id: {result}"));
-        let run = runs::find_by_id(&pool, run_id.parse().unwrap())
-            .await
-            .unwrap()
-            .unwrap();
+        let ws = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..").canonicalize().unwrap();
+        let result = exec_op(&pool, "runs.start", json!({
+            "idea_id": idea_id.to_string(), "workflow_id": "wf-start", "workflow_title": "Start Run",
+            "workspace_root": ws.to_string_lossy(),
+            "artifact_root": ws.join(".test_chainworks_artifacts_tmp").to_string_lossy(),
+            "workflow_yaml_path": canonical_repo_path("examples/workflows/workflow.yaml"),
+            "agent_catalog_yaml_path": canonical_repo_path("examples/agents/agents.yaml"),
+            "idempotency_key": uuid::Uuid::new_v4().to_string(),
+            "delivery_configuration_json": delivery_json,
+            "review_routing_json": r#"{"mode":"legacy_fixed","force_include":[],"force_exclude":[]}"#
+        })).await;
+        let run = runs::find_by_id(&pool, result["id"].as_str().unwrap().parse().unwrap()).await.unwrap().unwrap();
         assert_eq!(run.delivery_configuration_json, Some(delivery_json));
         assert_eq!(
-            run.review_routing_json
-                .as_deref()
-                .and_then(|j| serde_json::from_str::<domain::routing::ReviewRoutingOptions>(j).ok())
-                .map(|o| o.mode),
-            Some(domain::routing::ReviewRoutingMode::LegacyFixed)
+            run.review_routing_json.as_deref().and_then(|j| serde_json::from_str::<domain::routing::ReviewRoutingOptions>(j).ok()).map(|o| o.mode),
+            Some(domain::routing::ReviewRoutingMode::LegacyFixed),
         );
     }
 
     #[tokio::test]
-    async fn runs_start_rejects_workflow_yaml_symlink_escape_from_existing_workspace() {
+    async fn runs_start_path_confinement_and_symlink_escape() {
+        let (workspace, resources, outside) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let artifact_root = workspace.path().join(".chainworks");
+        std::fs::create_dir_all(&artifact_root).unwrap();
+        let (res_wf, res_cat, out_wf) = (resources.path().join("full-mvp-live.yaml"), resources.path().join("agents.yaml"), outside.path().join("workflow.yaml"));
+        for p in [&res_wf, &out_wf] { std::fs::write(p, "states: {}\n").unwrap(); }
+        std::fs::write(&res_cat, "agents: []\n").unwrap();
+        let res_root = Some(resources.path().canonicalize().unwrap());
+        let (_, _, resolved_wf, resolved_cat) = canonicalize_run_start_paths_with_resource_root(
+            &workspace.path().to_string_lossy(), &artifact_root.to_string_lossy(),
+            &res_wf.to_string_lossy(), &res_cat.to_string_lossy(), res_root.clone(),
+        ).unwrap();
+        assert_eq!((PathBuf::from(resolved_wf), PathBuf::from(resolved_cat)), (res_wf.canonicalize().unwrap(), res_cat.canonicalize().unwrap()));
+        let err = canonicalize_run_start_paths_with_resource_root(
+            &workspace.path().to_string_lossy(), &artifact_root.to_string_lossy(),
+            &out_wf.to_string_lossy(), &res_cat.to_string_lossy(), res_root,
+        ).unwrap_err();
+        assert!(err.to_string().contains("escapes canonical workspace_root"));
+
+        let escaped = workspace.path().join("workflow-link.yaml");
+        std::os::unix::fs::symlink(&out_wf, &escaped).unwrap();
         let pool = test_pool().await;
         let idea_id = IdeaId::new();
         ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-        let (workspace, outside) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        let artifact_root = workspace.path().join(".chainworks");
-        std::fs::create_dir_all(&artifact_root).unwrap();
-        let catalog_path = workspace.path().join("agents.yaml");
-        let outside_workflow = outside.path().join("workflow.yaml");
-        let escaped_workflow = workspace.path().join("workflow-link.yaml");
-        std::fs::write(&catalog_path, "agents: []\n").unwrap();
-        std::fs::write(&outside_workflow, "states: {}\n").unwrap();
-        std::os::unix::fs::symlink(&outside_workflow, &escaped_workflow).unwrap();
-
-        let error = execute(
-            "runs.start",
-            serde_json::json!({
-                "idea_id": idea_id.to_string(),
-                "workflow_id": "wf-start",
-                "workflow_title": "Start Run",
-                "workspace_root": workspace.path().to_string_lossy(),
-                "artifact_root": artifact_root.to_string_lossy(),
-                "workflow_yaml_path": escaped_workflow.to_string_lossy(),
-                "agent_catalog_yaml_path": catalog_path.to_string_lossy(),
-                "idempotency_key": uuid::Uuid::new_v4().to_string()
-            }),
-            &pool,
-            &make_command_handler(pool.clone()),
-            &test_principal(),
-        )
-        .await
-        .unwrap_err();
-        assert!(error
-            .to_string()
-            .contains("escapes canonical workspace_root"));
-    }
-
-    #[test]
-    fn run_start_paths_allow_packaged_resource_workflow_and_catalog() {
-        let (workspace, resources) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        let artifact_root = workspace.path().join(".chainworks");
-        std::fs::create_dir_all(&artifact_root).unwrap();
-        let (workflow, catalog) = (
-            resources.path().join("full-mvp-live.yaml"),
-            resources.path().join("agents.yaml"),
-        );
-        std::fs::write(&workflow, "states: {}\n").unwrap();
-        std::fs::write(&catalog, "agents: []\n").unwrap();
-        let (_, _, resolved_workflow, resolved_catalog) =
-            canonicalize_run_start_paths_with_resource_root(
-                &workspace.path().to_string_lossy(),
-                &artifact_root.to_string_lossy(),
-                &workflow.to_string_lossy(),
-                &catalog.to_string_lossy(),
-                Some(resources.path().canonicalize().unwrap()),
-            )
-            .unwrap();
-        assert_eq!(
-            PathBuf::from(resolved_workflow),
-            workflow.canonicalize().unwrap()
-        );
-        assert_eq!(
-            PathBuf::from(resolved_catalog),
-            catalog.canonicalize().unwrap()
-        );
-    }
-
-    #[test]
-    fn run_start_paths_still_reject_non_resource_workflow_escape() {
-        let (workspace, resources, outside) = (
-            tempfile::tempdir().unwrap(),
-            tempfile::tempdir().unwrap(),
-            tempfile::tempdir().unwrap(),
-        );
-        let artifact_root = workspace.path().join(".chainworks");
-        std::fs::create_dir_all(&artifact_root).unwrap();
-        let (workflow, catalog) = (
-            outside.path().join("workflow.yaml"),
-            resources.path().join("agents.yaml"),
-        );
-        std::fs::write(&workflow, "states: {}\n").unwrap();
-        std::fs::write(&catalog, "agents: []\n").unwrap();
-        let error = canonicalize_run_start_paths_with_resource_root(
-            &workspace.path().to_string_lossy(),
-            &artifact_root.to_string_lossy(),
-            &workflow.to_string_lossy(),
-            &catalog.to_string_lossy(),
-            Some(resources.path().canonicalize().unwrap()),
-        )
-        .unwrap_err();
-        assert!(error
-            .to_string()
-            .contains("escapes canonical workspace_root"));
-    }
-
-    #[tokio::test]
-    async fn runs_get_returns_cancellation_settlement_log() {
-        let pool = test_pool().await;
-        let idea_id = IdeaId::new();
-        ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-        let log_json = serde_json::json!([{
-            "agent_execution_id": "ae-1", "agent_id": "writer", "prior_status": "running",
-            "terminal_status": "cancelled", "session_close_attempted": true,
-            "session_close_succeeded": true, "settled_at": "2026-04-15T10:00:00Z"
-        }]);
-        let run = Run {
-            cancellation_settlement_log: Some(log_json.to_string()),
-            ..make_run(RunId::new(), idea_id)
-        };
-        runs::insert(&pool, &run).await.unwrap();
-        let result = exec_get(&pool, run.id).await;
-        let parsed: serde_json::Value =
-            serde_json::from_str(result["cancellation_settlement_log"].as_str().unwrap()).unwrap();
-        assert_eq!(parsed, log_json);
+        let err = execute("runs.start", json!({
+            "idea_id": idea_id.to_string(), "workflow_id": "wf-start", "workflow_title": "Start Run",
+            "workspace_root": workspace.path().to_string_lossy(), "artifact_root": artifact_root.to_string_lossy(),
+            "workflow_yaml_path": escaped.to_string_lossy(), "agent_catalog_yaml_path": res_cat.to_string_lossy(),
+            "idempotency_key": uuid::Uuid::new_v4().to_string()
+        }), &pool, &make_command_handler(pool.clone()), &test_principal()).await.unwrap_err();
+        assert!(err.to_string().contains("escapes canonical workspace_root"));
     }
 
     #[tokio::test]
     async fn runs_get_returns_implementation_self_assessment_summary() {
         let pool = test_pool().await;
         let run = seed_idea_and_run(&pool).await;
-        persist_blocked_implementation_summary(
-            &pool,
-            run.id,
-            "verification blocked by environment",
-            "cargo test: blocked",
-        )
-        .await;
+        persist_blocked_implementation_summary(&pool, run.id, "verification blocked by environment", "cargo test: blocked").await;
         persist_rollout_contract_readback(&pool, run.id, RolloutFixture::Released).await;
         let result = exec_get(&pool, run.id).await;
-        let summary = &result["implementation_self_assessment_summary"];
-        assert_eq!(summary["status"], "blocked");
-        assert_eq!(summary["implementation_complete"], true);
-        assert_eq!(summary["verification_green"], false);
-        assert_eq!(
-            result["rollout_contract_readback"]["schema_version"],
-            "operator_readback_v1"
-        );
-        assert_eq!(
-            result["rollout_contract_readback"]["backend_decision"],
-            "release"
-        );
+        let s = &result["implementation_self_assessment_summary"];
+        assert_eq!((s["status"].as_str(), s["implementation_complete"].as_bool(), s["verification_green"].as_bool()), (Some("blocked"), Some(true), Some(false)));
+        assert_eq!((result["rollout_contract_readback"]["schema_version"].as_str(), result["rollout_contract_readback"]["backend_decision"].as_str()), (Some("operator_readback_v1"), Some("release")));
     }
 
     #[tokio::test]
     async fn delivery_preflight_mcp_readback_tests() {
         let pool = test_pool().await;
         let run = seed_idea_and_run(&pool).await;
-        let result = exec_get(&pool, run.id).await;
-        assert!(result["delivery_preflight_json"]
-            .as_str()
-            .unwrap()
-            .contains("repo_root_exists"));
+        assert!(exec_get(&pool, run.id).await["delivery_preflight_json"].as_str().unwrap().contains("repo_root_exists"));
     }
 
     #[tokio::test]
-    async fn runs_list_returns_projection_summary_not_full_log() {
+    async fn runs_get_and_list_settlement_log_and_projection_summaries() {
+        db::repos::storage_health::reset_read_path_metrics_for_tests();
         let pool = test_pool().await;
         let idea_id = IdeaId::new();
         ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-        let run = Run {
-            status: RunStatus::Cancelling,
-            cancellation_settlement_log: Some(serde_json::json!([
-                { "agent_execution_id": "ae-1", "agent_id": "writer", "prior_status": "running", "terminal_status": "cancelled", "session_close_attempted": true, "session_close_succeeded": true, "settled_at": "2026-04-15T10:00:00Z" },
-                { "agent_execution_id": "ae-2", "agent_id": "reviewer", "prior_status": "running", "terminal_status": "cancelled", "session_close_attempted": true, "session_close_succeeded": false, "settled_at": "2026-04-15T10:00:02Z" }
-            ]).to_string()),
-            ..make_run(RunId::new(), idea_id)
-        };
+        let log_json = json!([
+            { "agent_execution_id": "ae-1", "agent_id": "writer", "prior_status": "running", "terminal_status": "cancelled", "session_close_attempted": true, "session_close_succeeded": true, "settled_at": "2026-04-15T10:00:00Z" },
+            { "agent_execution_id": "ae-2", "agent_id": "reviewer", "prior_status": "running", "terminal_status": "cancelled", "session_close_attempted": true, "session_close_succeeded": false, "settled_at": "2026-04-15T10:00:02Z" }
+        ]);
+        let run = Run { status: RunStatus::Cancelling, cancellation_settlement_log: Some(log_json.to_string()), ..make_run(RunId::new(), idea_id) };
         runs::insert(&pool, &run).await.unwrap();
-        db::repos::projections::rebuild_all_for_run(&pool, run.id)
-            .await
-            .unwrap();
-        let result = exec_list(&pool).await;
-        let item = result.as_array().unwrap().first().unwrap();
-        assert_eq!(
-            item["cancellation_settlement_summary"],
-            "2/2 agents settled, 1 sessions closed"
-        );
+        persist_blocked_implementation_summary(&pool, run.id, "verification blocked by environment", "cargo test: blocked").await;
+        db::repos::projections::rebuild_all_for_run(&pool, run.id).await.unwrap();
+        let parsed: Value = serde_json::from_str(exec_get(&pool, run.id).await["cancellation_settlement_log"].as_str().unwrap()).unwrap();
+        assert_eq!(parsed, log_json);
+        let list = exec_list(&pool).await;
+        let item = &list.as_array().unwrap()[0];
+        assert_eq!(item["cancellation_settlement_summary"], "2/2 agents settled, 1 sessions closed");
         assert!(item.get("cancellation_settlement_log").is_none());
-    }
-
-    #[tokio::test]
-    async fn runs_list_includes_implementation_self_assessment_summary() {
-        let pool = test_pool().await;
-        let run = seed_idea_and_run(&pool).await;
-        persist_blocked_implementation_summary(
-            &pool,
-            run.id,
-            "verification blocked by environment",
-            "cargo test: blocked",
-        )
-        .await;
-        db::repos::projections::rebuild_all_for_run(&pool, run.id)
-            .await
-            .unwrap();
-        let result = exec_list(&pool).await;
-        assert_eq!(
-            result.as_array().unwrap()[0]["implementation_self_assessment_summary"]["status"],
-            "blocked"
-        );
-    }
-
-    #[tokio::test]
-    async fn runs_list_records_production_read_latency_metric() {
-        db::repos::storage_health::reset_read_path_metrics_for_tests();
-        let pool = test_pool().await;
-        let run = seed_idea_and_run(&pool).await;
-        db::repos::projections::rebuild_all_for_run(&pool, run.id)
-            .await
-            .unwrap();
-        exec_list(&pool).await;
-        let health = db::repos::storage_health::storage_health(&pool)
-            .await
-            .unwrap();
-        assert!(health["readPath"]["runsList"]["sampleCount"]
-            .as_u64()
-            .is_some_and(|n| n >= 1));
+        assert_eq!(item["implementation_self_assessment_summary"]["status"], "blocked");
+        let health = db::repos::storage_health::storage_health(&pool).await.unwrap();
+        assert!(health["readPath"]["runsList"]["sampleCount"].as_u64().is_some_and(|n| n >= 1));
         assert!(health["readPath"]["runsList"]["p95Ms"].as_u64().is_some());
     }
 
@@ -2672,137 +2423,63 @@ mod tests {
         let pool = test_pool().await;
         let idea_id = IdeaId::new();
         ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-        for _ in 0..35 {
-            runs::insert(&pool, &make_run(RunId::new(), idea_id))
-                .await
-                .unwrap();
-        }
-        let expected: Vec<_> = db::repos::projections::list_active_projection(&pool)
-            .await
-            .unwrap()
-            .into_iter()
-            .map(|row| row.id)
-            .collect();
-        let handler = make_command_handler(pool.clone());
+        for _ in 0..35 { runs::insert(&pool, &make_run(RunId::new(), idea_id)).await.unwrap(); }
+        let expected: Vec<_> = db::repos::projections::list_active_projection(&pool).await.unwrap().into_iter().map(|r| r.id).collect();
         let principal = test_principal();
-        let result = execute(
-            "runs.list",
-            serde_json::json!({}),
-            &pool,
-            &handler,
-            &principal,
-        )
-        .await
-        .unwrap();
-        let returned: Vec<_> = result
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|row| row["id"].as_str().unwrap())
-            .collect();
+        let returned: Vec<_> = exec_list(&pool).await.as_array().unwrap().iter().map(|r| r["id"].as_str().unwrap().to_string()).collect();
         assert_eq!(returned, expected);
-        let commits:i64=sqlx::query_scalar("SELECT count(DISTINCT xmin::text) FROM public.principal_release_admissions
-            WHERE store_id=current_setting('chainworks.store_id')").fetch_one(&pool).await.unwrap();
-        assert_eq!(commits,3,"35 independently audited rows fit in three writer transactions");
-        let receipts: Vec<(String, String, i64, String)> = sqlx::query_as(
-            "SELECT run_id,principal_id,policy_version,sources_json FROM public.principal_release_admissions
-                WHERE store_id=current_setting('chainworks.store_id') ORDER BY run_id",
-        ).fetch_all(&pool).await.unwrap();
-        // Ordering is asserted on the MCP result above. The release locks
-        // sort by identity to avoid lock inversion between adjacent pages.
-        let mut ids=expected.clone();
+        let commits: i64 = sqlx::query_scalar("SELECT count(DISTINCT xmin::text) FROM public.principal_release_admissions WHERE store_id=current_setting('chainworks.store_id')").fetch_one(&pool).await.unwrap();
+        assert_eq!(commits, 3);
+        let receipts: Vec<(String, String, i64, String)> = sqlx::query_as("SELECT run_id,principal_id,policy_version,sources_json FROM public.principal_release_admissions WHERE store_id=current_setting('chainworks.store_id') ORDER BY run_id").fetch_all(&pool).await.unwrap();
+        let mut ids = expected;
         ids.sort();
-        assert_eq!(receipts.len(),ids.len());
-        for ((run, reader, version, sources), expected_run) in receipts.into_iter().zip(ids) {
-            assert_eq!(run,expected_run);
-            assert_eq!(reader,principal.id);
-            assert_eq!((version, sources.as_str()), (0, "[]"));
+        assert_eq!(receipts.len(), ids.len());
+        for ((run, reader, version, sources), want) in receipts.into_iter().zip(ids) {
+            assert_eq!((run, reader, version, sources.as_str()), (want, principal.id.clone(), 0, "[]"));
         }
     }
 
     #[tokio::test]
-    async fn runs_list_releases_the_next_page_while_the_first_waits_for_its_policy() -> Result<()> {
-        assert_independent_list_receipts(17, false).await
-    }
-
-    #[tokio::test]
-    async fn runs_list_checks_individual_policies_concurrently_on_a_single_page() -> Result<()> {
-        assert_independent_list_receipts(2, true).await
-    }
-
-    async fn assert_independent_list_receipts(count: usize, protected: bool) -> Result<()> {
-        let pool = test_pool().await;
-        for _ in 0..count {
-            let idea = IdeaId::new();
-            ideas::insert(&pool, &make_idea(idea)).await?;
-            let run = make_run(RunId::new(), idea);
-            runs::insert(&pool, &run).await?;
-            if protected {
-                let version = db::repos::review_source_access::configure(&pool, run.id, 0, &[]).await?;
-                assert_eq!(version, 1);
-            }
-        }
-        let rows = db::repos::projections::list_active_projection(&pool).await?;
-        assert_eq!(rows.len(), count);
-        let mut hold = pool.begin().await?;
-        // A plain capture can read through this lock. The receipt insert
-        // must wait for the exact policy row before it can return any data.
-        sqlx::query(
-            "SELECT identity FROM public.publication_guards
-            WHERE store_id=current_setting('chainworks.store_id')
-              AND relation='review_source_access_policies' AND identity=$1 FOR UPDATE",
-        )
-        .bind(&rows[0].id)
-        .fetch_one(&mut *hold)
-        .await?;
-        let principal = test_principal();
-        let mut response = Box::pin(list::read(&pool, &principal));
-        let next = async {
-            loop {
-                let ids: Vec<String> = sqlx::query_scalar(
-                    "SELECT run_id FROM public.principal_release_admissions
-                    WHERE store_id=current_setting('chainworks.store_id')",
-                )
-                .fetch_all(&pool)
-                .await?;
-                if !ids.is_empty() {
-                    return Ok::<_, sqlx::Error>(ids);
+    async fn runs_list_independent_receipts_matrix() -> Result<()> {
+        for (count, protected) in [(17, false), (2, true)] {
+            let pool = test_pool().await;
+            for _ in 0..count {
+                let run = seed_idea_and_run(&pool).await;
+                if protected {
+                    assert_eq!(db::repos::review_source_access::configure(&pool, run.id, 0, &[]).await?, 1);
                 }
-                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
             }
-        };
-        let observed = tokio::select! {
-            _ = &mut response => panic!("list returned through a locked release policy"),
-            ids = tokio::time::timeout(std::time::Duration::from_secs(1), next) => ids,
-        };
-        hold.rollback().await?;
-        // A protected run commits both the local diagnostic receipt and
-        // its IdeaSeed provenance in the same release transaction.
-        let per_run = if protected { 2 } else { 1 };
-        assert_eq!(observed??, vec![rows[count - 1].id.clone(); per_run]);
-        let released = response.await?;
-        assert_eq!(released.len(), rows.len());
-        for (row, value) in rows.iter().zip(released) {
-            assert_eq!(value["id"], row.id);
-        }
-        let audit: (i64, i64, i64) = sqlx::query_as(
-            "SELECT count(*), count(DISTINCT run_id), count(DISTINCT xmin::text)
-               FROM public.principal_release_admissions WHERE store_id=current_setting('chainworks.store_id')")
-            .fetch_one(&pool).await?;
-        assert_eq!(audit, ((count * per_run) as i64, count as i64, 2));
-        if protected {
-            let valid: Vec<bool> = sqlx::query_scalar(
-                "SELECT bool_and(policy_version=1 AND principal_id=$1)
-                        AND count(DISTINCT xmin::text)=1
-                        AND array_agg(jsonb_array_length(sources_json::jsonb)
-                                      ORDER BY jsonb_array_length(sources_json::jsonb))=ARRAY[0,1]
-                 FROM public.principal_release_admissions
-                 WHERE store_id=current_setting('chainworks.store_id') GROUP BY run_id",
-            )
-            .bind(&principal.id)
-            .fetch_all(&pool)
-            .await?;
-            assert_eq!(valid, [true, true]);
+            let rows = db::repos::projections::list_active_projection(&pool).await?;
+            assert_eq!(rows.len(), count);
+            let mut hold = pool.begin().await?;
+            sqlx::query("SELECT identity FROM public.publication_guards WHERE store_id=current_setting('chainworks.store_id') AND relation='review_source_access_policies' AND identity=$1 FOR UPDATE")
+                .bind(&rows[0].id).fetch_one(&mut *hold).await?;
+            let principal = test_principal();
+            let mut response = Box::pin(list::read(&pool, &principal));
+            let next = async {
+                loop {
+                    let ids: Vec<String> = sqlx::query_scalar("SELECT run_id FROM public.principal_release_admissions WHERE store_id=current_setting('chainworks.store_id')").fetch_all(&pool).await?;
+                    if !ids.is_empty() { return Ok::<_, sqlx::Error>(ids); }
+                    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                }
+            };
+            let observed = tokio::select! {
+                _ = &mut response => panic!("list returned through a locked release policy"),
+                ids = tokio::time::timeout(std::time::Duration::from_secs(1), next) => ids,
+            };
+            hold.rollback().await?;
+            let per_run = if protected { 2 } else { 1 };
+            assert_eq!(observed??, vec![rows[count - 1].id.clone(); per_run]);
+            let released = response.await?;
+            assert_eq!(released.len(), rows.len());
+            for (row, value) in rows.iter().zip(released) { assert_eq!(value["id"], row.id); }
+            let audit: (i64, i64, i64) = sqlx::query_as("SELECT count(*), count(DISTINCT run_id), count(DISTINCT xmin::text) FROM public.principal_release_admissions WHERE store_id=current_setting('chainworks.store_id')").fetch_one(&pool).await?;
+            assert_eq!(audit, ((count * per_run) as i64, count as i64, 2));
+            if protected {
+                let valid: Vec<bool> = sqlx::query_scalar("SELECT bool_and(policy_version=1 AND principal_id=$1) AND count(DISTINCT xmin::text)=1 AND array_agg(jsonb_array_length(sources_json::jsonb) ORDER BY jsonb_array_length(sources_json::jsonb))=ARRAY[0,1] FROM public.principal_release_admissions WHERE store_id=current_setting('chainworks.store_id') GROUP BY run_id")
+                    .bind(&principal.id).fetch_all(&pool).await?;
+                assert_eq!(valid, [true, true]);
+            }
         }
         Ok(())
     }
@@ -2810,99 +2487,40 @@ mod tests {
     #[tokio::test]
     async fn runs_list_mixed_policy_rows_keep_individual_visibility_and_scope() {
         use db::repos::review_source_access::{configure, PolicyRule, Recipient};
-
         let pool = test_pool().await;
-        let protected_idea = IdeaId::new();
-        let public_idea = IdeaId::new();
-        for id in [protected_idea, public_idea] {
-            ideas::insert(&pool, &make_idea(id)).await.unwrap();
-        }
-        let protected = make_run(RunId::new(), protected_idea);
-        let sibling = make_run(RunId::new(), protected_idea);
-        let public = make_run(RunId::new(), public_idea);
-        for run in [&protected, &sibling, &public] {
-            runs::insert(&pool, run).await.unwrap();
-        }
+        let (protected_idea, public_idea) = (IdeaId::new(), IdeaId::new());
+        for id in [protected_idea, public_idea] { ideas::insert(&pool, &make_idea(id)).await.unwrap(); }
+        let (protected, sibling, public) = (make_run(RunId::new(), protected_idea), make_run(RunId::new(), protected_idea), make_run(RunId::new(), public_idea));
+        for run in [&protected, &sibling, &public] { runs::insert(&pool, run).await.unwrap(); }
         let principal = test_principal();
-        configure(
-            &pool,
-            protected.id,
-            0,
-            &[PolicyRule {
-                recipient: Recipient::Principal {
-                    run_id: protected.id,
-                    principal_id: principal.id.clone(),
-                },
-                source_name: "idea".into(),
-                allowed: false,
-            }],
-        )
-        .await
-        .unwrap();
-        let handler = make_command_handler(pool.clone());
-        let rows = execute(
-            "runs.list",
-            serde_json::json!({}),
-            &pool,
-            &handler,
-            &principal,
-        )
-        .await
-        .unwrap();
+        configure(&pool, protected.id, 0, &[PolicyRule {
+            recipient: Recipient::Principal { run_id: protected.id, principal_id: principal.id.clone() },
+            source_name: "idea".into(), allowed: false,
+        }]).await.unwrap();
+        let rows = exec_op(&pool, "runs.list", json!({})).await;
         for row in rows.as_array().unwrap() {
             if row["id"] == public.id.to_string() {
                 assert!(row["workspace_root"].is_string());
                 assert_eq!(row["side_effect_readback"]["unresolved_count"], 0);
-                assert_eq!(
-                    row["code_writer_completion_receipts"],
-                    serde_json::json!([])
-                );
+                assert_eq!(row["code_writer_completion_receipts"], json!([]));
             } else {
                 assert_eq!(row["diagnostics_reason_code"], "source_not_found");
-                assert!(row.get("workspace_root").is_none());
-                assert!(row.get("side_effect_readback").is_none());
+                assert!(row.get("workspace_root").is_none() && row.get("side_effect_readback").is_none());
             }
         }
-        let receipts: Vec<(String, String, i64, String)> = sqlx::query_as(
-            "SELECT run_id,principal_id,policy_version,sources_json
-               FROM public.principal_release_admissions
-              WHERE store_id=current_setting('chainworks.store_id')",
-        )
-        .fetch_all(&pool)
-        .await
-        .unwrap();
-        assert_eq!(
-            receipts,
-            [(public.id.to_string(), principal.id.clone(), 0, "[]".into())]
-        );
-        let copied: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM review_source_release_admissions")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-        assert_eq!(copied, 0, "principal receipt was written twice");
+        let receipts: Vec<(String, String, i64, String)> = sqlx::query_as("SELECT run_id,principal_id,policy_version,sources_json FROM public.principal_release_admissions WHERE store_id=current_setting('chainworks.store_id')").fetch_all(&pool).await.unwrap();
+        assert_eq!(receipts, [(public.id.to_string(), principal.id.clone(), 0, "[]".into())]);
+        let copied: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM review_source_release_admissions").fetch_one(&pool).await.unwrap();
+        assert_eq!(copied, 0);
         let mut restricted = principal;
         restricted.run_scope = Some(vec![public.id.to_string()]);
-        assert!(execute(
-            "runs.list",
-            serde_json::json!({}),
-            &pool,
-            &handler,
-            &restricted
-        )
-        .await
-        .is_err());
+        assert!(execute("runs.list", json!({}), &pool, &make_command_handler(pool.clone()), &restricted).await.is_err());
         let agent = auth::Principal::new("agent", auth::PrincipalClass::Agent);
-        let rows = execute("runs.list", serde_json::json!({}), &pool, &handler, &agent)
-            .await
-            .unwrap();
+        let rows = exec_as(&pool, "runs.list", json!({}), &agent).await;
         assert_eq!(rows.as_array().unwrap().len(), 3);
         for row in rows.as_array().unwrap() {
-            assert!(row.get("workspace_root").is_none());
-            assert!(row.get("side_effect_readback").is_none());
-            assert_eq!(
-                row["diagnostics_reason_code"].is_null(),
-                row["id"] == public.id.to_string()
-            );
+            assert!(row.get("workspace_root").is_none() && row.get("side_effect_readback").is_none());
+            assert_eq!(row["diagnostics_reason_code"].is_null(), row["id"] == public.id.to_string());
         }
     }
 
@@ -2916,151 +2534,65 @@ mod tests {
         for index in 0..120 {
             let run = make_run(RunId::new(), idea_id);
             runs::insert(&pool, &run).await.unwrap();
-            pg_test_support::execute!(
-                &pool,
-                r#"INSERT INTO run_summaries
-                   (run_id, idea_id, workflow_title, status, total_stages, completed_stages,
-                    failed_stages, pending_approvals, started_at, updated_at)
-                   VALUES ($1, $2, $3, 'ready', $4, 0, 0, 0, $5, $5)"#,
-                run.id.to_string(),
-                idea_id.to_string(),
-                format!("Workflow {index}"),
-                (index % 4) as i64,
-                &now,
-            );
+            pg_test_support::execute!(&pool, "INSERT INTO run_summaries (run_id, idea_id, workflow_title, status, total_stages, completed_stages, failed_stages, pending_approvals, started_at, updated_at) VALUES ($1, $2, $3, 'ready', $4, 0, 0, 0, $5, $5)", run.id.to_string(), idea_id.to_string(), format!("Workflow {index}"), (index % 4) as i64, &now);
         }
-        let handler = make_command_handler(pool.clone());
         let mut durations_ms = Vec::new();
         for _ in 0..8 {
             let started = std::time::Instant::now();
-            let result = execute(
-                "runs.list",
-                serde_json::json!({}),
-                &pool,
-                &handler,
-                &test_principal(),
-            )
-            .await
-            .unwrap();
-            assert_eq!(result.as_array().unwrap().len(), 120);
+            assert_eq!(exec_list(&pool).await.as_array().unwrap().len(), 120);
             durations_ms.push(started.elapsed().as_millis() as u64);
         }
         durations_ms.sort_unstable();
         let p95 = durations_ms[durations_ms.len() - 1];
-        eprintln!("runs.list served 120 projected rows per request in {durations_ms:?} ms");
-        assert!(
-            p95 <= 500,
-            "projection-backed runs.list p95 must stay under 500 ms, got {p95} ms from samples {durations_ms:?}"
-        );
-        let health = db::repos::storage_health::storage_health(&pool)
-            .await
-            .unwrap();
+        assert!(p95 <= 500, "p95={p95}ms {durations_ms:?}");
+        let health = db::repos::storage_health::storage_health(&pool).await.unwrap();
         assert_eq!(health["readPath"]["runsList"]["sampleCount"], 8);
-        assert!(
-            health["readPath"]["runsList"]["p95Ms"]
-                .as_u64()
-                .unwrap_or(u64::MAX)
-                <= 500
-        );
+        assert!(health["readPath"]["runsList"]["p95Ms"].as_u64().unwrap_or(u64::MAX) <= 500);
     }
 
     #[test]
     fn proposal_064_parsers_accept_frozen_contract_values() {
-        assert_eq!(
-            parse_main_sync_trigger_reason("before_review").unwrap(),
-            MainSyncTriggerReason::BeforeReview
-        );
-        assert_eq!(
-            parse_main_sync_mode("manual_only").unwrap(),
-            MainSyncMode::ManualOnly
-        );
-        assert_eq!(
-            parse_main_sync_recovery_decision("retry_sync").unwrap(),
-            MainSyncRecoveryDecision::RetrySync
-        );
-    }
-
-    fn make_ledger(run_id: RunId, status: &str) -> domain::escalation::EscalationLedger {
-        domain::escalation::EscalationLedger {
-            id: uuid::Uuid::new_v4().to_string(),
-            stage_id: "state_10_implementation".to_string(),
-            agent_id: "code_writer".to_string(),
-            policy_id: "code_writer_default_escalation".to_string(),
-            policy_hash: "sha256:abc123".to_string(),
-            status_raw: status.to_string(),
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
-            ..crate::test_records::test_escalation_ledger(run_id)
-        }
+        assert_eq!(parse_main_sync_trigger_reason("before_review").unwrap(), MainSyncTriggerReason::BeforeReview);
+        assert_eq!(parse_main_sync_mode("manual_only").unwrap(), MainSyncMode::ManualOnly);
+        assert_eq!(parse_main_sync_recovery_decision("retry_sync").unwrap(), MainSyncRecoveryDecision::RetrySync);
     }
 
     #[tokio::test]
     async fn runs_get_returns_escalation_readback_key() {
         let pool = test_pool().await;
         let run = seed_idea_and_run(&pool).await;
-        let readback = &exec_get(&pool, run.id).await["escalation_readback"];
-        assert!(!readback.is_null());
-        assert_eq!(readback["chains"].as_array().unwrap().len(), 0);
-        assert_eq!(readback["paused_chain_count"], 0);
-        assert_eq!(readback["has_active_escalation"], false);
-    }
-
-    fn parse_escalation_event_assert(ev: &serde_json::Value, expected_payload: &str) {
-        assert_eq!(ev["event_kind_raw"], "escalation.tier_selected");
-        assert_eq!(ev["tier_id"], "primary_retry");
-        assert_eq!(ev["tier_kind_raw"], "same_backend_retry");
-        assert_eq!(ev["trigger_raw"], "contract_output_failure");
-        assert_eq!(
-            serde_json::from_str::<serde_json::Value>(ev["payload_json"].as_str().unwrap()).unwrap(),
-            serde_json::from_str::<serde_json::Value>(expected_payload).unwrap(),
-        );
-        assert_eq!(ev["redaction_version"], "redaction_v1");
-    }
-
-    async fn seed_and_get_escalation(pool: &PgPool, ledger: &domain::escalation::EscalationLedger) -> serde_json::Value {
-        insert_ledger(pool, ledger).await;
-        exec_get(pool, ledger.run_id).await["escalation_readback"].clone()
-    }
-
-    #[tokio::test]
-    async fn runs_get_claim_start_ledger_does_not_set_has_active_escalation() {
-        let pool = test_pool().await;
-        let run = seed_idea_and_run(&pool).await;
-        let ledger = domain::escalation::EscalationLedger {
-            current_tier_id: Some("primary_retry".into()),
-            current_tier_kind_raw: Some("same_backend_retry".into()),
-            ..make_ledger(run.id, "active")
-        };
-        let readback = seed_and_get_escalation(&pool, &ledger).await;
-        assert_eq!(readback["has_active_escalation"], false);
-        assert_eq!(readback["chains_total"], 1);
-        assert_eq!(readback["paused_chain_count"], 0);
+        let rb = &exec_get(&pool, run.id).await["escalation_readback"];
+        assert!(!rb.is_null() && rb["chains"].as_array().unwrap().is_empty());
+        assert_eq!((rb["paused_chain_count"].as_i64(), rb["has_active_escalation"].as_bool()), (Some(0), Some(false)));
     }
 
     #[tokio::test]
     async fn runs_get_returns_escalation_readback_with_ledger() {
         let pool = test_pool().await;
+        let claim_run = seed_idea_and_run(&pool).await;
+        insert_ledger(&pool, &domain::escalation::EscalationLedger {
+            current_tier_id: Some("primary_retry".into()), current_tier_kind_raw: Some("same_backend_retry".into()),
+            ..make_ledger(claim_run.id, "active")
+        }).await;
+        let claim_rb = &exec_get(&pool, claim_run.id).await["escalation_readback"];
+        assert_eq!((claim_rb["has_active_escalation"].as_bool(), claim_rb["chains_total"].as_i64(), claim_rb["paused_chain_count"].as_i64()), (Some(false), Some(1), Some(0)));
+
         let run = seed_idea_and_run(&pool).await;
-        let ledger = domain::escalation::EscalationLedger {
-            current_tier_id: Some("human_pause".into()),
-            current_tier_kind_raw: Some("pause".into()),
-            chain_attempt_index: 3,
-            trigger_raw: Some("contract_output_failure".into()),
+        insert_ledger(&pool, &domain::escalation::EscalationLedger {
+            current_tier_id: Some("human_pause".into()), current_tier_kind_raw: Some("pause".into()),
+            chain_attempt_index: 3, trigger_raw: Some("contract_output_failure".into()),
             pause_reason_raw: Some("escalation_chain_exhausted".into()),
             operator_action_hint: Some("Extend the chain or accept terminal pause.".into()),
             runbook_anchor: Some("escalation/chain-exhausted".into()),
             ..make_ledger(run.id, "paused")
-        };
-        let readback = seed_and_get_escalation(&pool, &ledger).await;
-        assert_eq!(readback["paused_chain_count"], 1);
-        assert_eq!(readback["has_active_escalation"], true);
-        assert_eq!(readback["dominant_pause_reason_raw"], "escalation_chain_exhausted");
-        let chains = readback["chains"].as_array().unwrap();
+        }).await;
+        let rb = &exec_get(&pool, run.id).await["escalation_readback"];
+        assert_eq!((rb["paused_chain_count"].as_i64(), rb["has_active_escalation"].as_bool()), (Some(1), Some(true)));
+        assert_eq!(rb["dominant_pause_reason_raw"], "escalation_chain_exhausted");
+        let chains = rb["chains"].as_array().unwrap();
         assert_eq!(chains.len(), 1);
-        assert_eq!(chains[0]["status_raw"], "paused");
-        assert_eq!(chains[0]["policy_id"], "code_writer_default_escalation");
-        assert_eq!(chains[0]["chain_attempt_index"], 3);
-        assert!(chains[0]["events"].as_array().is_some() && chains[0]["execution_metas"].as_array().is_some());
+        assert_eq!((chains[0]["status_raw"].as_str(), chains[0]["policy_id"].as_str(), chains[0]["chain_attempt_index"].as_i64()), (Some("paused"), Some("code_writer_default_escalation"), Some(3)));
+        assert!(chains[0]["events"].is_array() && chains[0]["execution_metas"].is_array());
     }
 
     #[tokio::test]
@@ -3068,34 +2600,22 @@ mod tests {
         let pool = test_pool().await;
         let run = seed_idea_and_run(&pool).await;
         let ledger = domain::escalation::EscalationLedger {
-            policy_id: "policy_escalation_v1".into(),
-            policy_hash: "sha256:deadbeef".into(),
-            current_tier_id: Some("primary_retry".into()),
-            current_tier_kind_raw: Some("same_backend_retry".into()),
-            chain_attempt_index: 1,
-            trigger_raw: Some("contract_output_failure".into()),
+            policy_id: "policy_escalation_v1".into(), policy_hash: "sha256:deadbeef".into(),
+            current_tier_id: Some("primary_retry".into()), current_tier_kind_raw: Some("same_backend_retry".into()),
+            chain_attempt_index: 1, trigger_raw: Some("contract_output_failure".into()),
             ..make_ledger(run.id, "active")
         };
         insert_ledger(&pool, &ledger).await;
         let event_payload = r#"{"digest_inputs":{"failure_kind":"contract_output_failure"},"redacted_evidence_ref":"sha256:abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789","waiting_retry_after_until":"2026-05-25T12:00:00Z","external_acknowledgement_ref":"ack_p058_001"}"#;
-        db::repos::escalation::insert_event(
-            &pool,
-            &domain::escalation::EscalationEvent {
-                id: uuid::Uuid::new_v4().to_string(),
-                escalation_ledger_id: ledger.id.clone(),
-                payload_json: Some(event_payload.to_string()),
-                ..crate::test_records::test_escalation_event()
-            },
-        ).await.unwrap();
-
-        let readback = &exec_get(&pool, run.id).await["escalation_readback"];
-        assert_eq!(readback["run_id"].as_str().unwrap(), run.id.to_string());
-        assert_eq!(readback["has_active_escalation"], true);
-        assert_eq!(readback["paused_chain_count"], 0);
-        assert!(readback["dominant_pause_reason_raw"].is_null());
-        let chains = readback["chains"].as_array().unwrap();
-        assert_eq!(chains.len(), 1);
-        let chain = &chains[0];
+        db::repos::escalation::insert_event(&pool, &domain::escalation::EscalationEvent {
+            id: uuid::Uuid::new_v4().to_string(), escalation_ledger_id: ledger.id.clone(),
+            payload_json: Some(event_payload.into()), ..crate::test_records::test_escalation_event()
+        }).await.unwrap();
+        let rb = &exec_get(&pool, run.id).await["escalation_readback"];
+        assert_eq!(rb["run_id"].as_str(), Some(run.id.to_string().as_str()));
+        assert_eq!((rb["has_active_escalation"].as_bool(), rb["paused_chain_count"].as_i64()), (Some(true), Some(0)));
+        assert!(rb["dominant_pause_reason_raw"].is_null());
+        let chain = &rb["chains"][0];
         for (k, v) in [
             ("stage_id", "state_10_implementation"), ("agent_id", "code_writer"),
             ("policy_id", "policy_escalation_v1"), ("policy_hash", "sha256:deadbeef"),
@@ -3103,55 +2623,36 @@ mod tests {
             ("current_tier_kind_raw", "same_backend_retry"), ("trigger_raw", "contract_output_failure"),
             ("waiting_retry_after_until", "2026-05-25T12:00:00Z"),
             ("external_acknowledgement_ref", "ack_p058_001"), ("feature_flag_state", "in_flight_continue"),
-        ] {
-            assert_eq!(chain[k].as_str().unwrap(), v, "chain.{k}");
-        }
-        assert_eq!(chain["chain_attempt_index"], 1);
-        assert!(chain["pause_reason_raw"].is_null());
-        parse_escalation_event_assert(&chain["events"].as_array().unwrap()[0], event_payload);
-        let trace: serde_json::Value = serde_json::from_str(chain["escalation_trace_json_redacted"].as_str().unwrap()).unwrap();
-        assert_eq!(trace["schema_version"], "p058_escalation_trace_redacted_v1");
-        assert_eq!(trace["events"].as_array().unwrap().len(), 1);
+        ] { assert_eq!(chain[k].as_str(), Some(v), "chain.{k}"); }
+        assert!(chain["chain_attempt_index"] == 1 && chain["pause_reason_raw"].is_null());
+        let ev = &chain["events"][0];
+        for (k, v) in [
+            ("event_kind_raw", "escalation.tier_selected"), ("tier_id", "primary_retry"),
+            ("tier_kind_raw", "same_backend_retry"), ("trigger_raw", "contract_output_failure"),
+            ("redaction_version", "redaction_v1"),
+        ] { assert_eq!(ev[k].as_str(), Some(v), "ev.{k}"); }
+        assert_eq!(serde_json::from_str::<Value>(ev["payload_json"].as_str().unwrap()).unwrap(), serde_json::from_str::<Value>(event_payload).unwrap());
+        let trace: Value = serde_json::from_str(chain["escalation_trace_json_redacted"].as_str().unwrap()).unwrap();
+        assert_eq!((trace["schema_version"].as_str(), trace["events"].as_array().map(Vec::len)), (Some("p058_escalation_trace_redacted_v1"), Some(1)));
     }
 
     #[tokio::test]
     async fn runs_get_agent_principal_receives_summary_only_readback() {
         let pool = test_pool().await;
         let run = seed_idea_and_run(&pool).await;
-        let ledger = domain::escalation::EscalationLedger {
-            stage_id: "state_10".into(),
-            policy_id: "p1".into(),
-            policy_hash: "sha256:abc".into(),
-            current_tier_id: Some("human_pause".into()),
-            current_tier_kind_raw: Some("pause".into()),
-            chain_attempt_index: 1,
-            trigger_raw: Some("contract_output_failure".into()),
+        insert_ledger(&pool, &domain::escalation::EscalationLedger {
+            stage_id: "state_10".into(), policy_id: "p1".into(), policy_hash: "sha256:abc".into(),
+            current_tier_id: Some("human_pause".into()), current_tier_kind_raw: Some("pause".into()),
+            chain_attempt_index: 1, trigger_raw: Some("contract_output_failure".into()),
             pause_reason_raw: Some("escalation_chain_exhausted".into()),
             operator_action_hint: Some("Extend the chain.".into()),
             runbook_anchor: Some("escalation/chain-exhausted".into()),
             ..make_ledger(run.id, "paused")
-        };
-        db::repos::escalation::insert_ledger(&pool, &ledger)
-            .await
-            .unwrap();
-
-        for (id, class) in [
-            ("agent-x", auth::PrincipalClass::Agent),
-            ("obs-y", auth::PrincipalClass::Observer),
-        ] {
-            let p = auth::Principal::new(id, class);
-            let rb = &exec_as(
-                &pool,
-                "runs.get",
-                serde_json::json!({ "run_id": run.id.to_string() }),
-                &p,
-            )
-            .await["escalation_readback"];
-            assert_eq!(rb["has_active_escalation"], true);
-            assert_eq!(rb["paused_chain_count"], 1);
-            assert!(rb.get("dominant_pause_reason_raw").is_none());
-            assert_eq!(rb["chains_redacted"], true);
-            assert!(rb.get("chains").is_none());
+        }).await;
+        for (id, class) in [("agent-x", auth::PrincipalClass::Agent), ("obs-y", auth::PrincipalClass::Observer)] {
+            let rb = &exec_as(&pool, "runs.get", json!({ "run_id": run.id.to_string() }), &auth::Principal::new(id, class)).await["escalation_readback"];
+            assert_eq!((rb["has_active_escalation"].as_bool(), rb["paused_chain_count"].as_i64(), rb["chains_redacted"].as_bool()), (Some(true), Some(1), Some(true)));
+            assert!(rb.get("dominant_pause_reason_raw").is_none() && rb.get("chains").is_none());
         }
     }
 
@@ -3162,89 +2663,38 @@ mod tests {
         let ledger = make_ledger(run.id, "active");
         insert_ledger(&pool, &ledger).await;
         for _ in 0..(ESCALATION_MAX_EVENTS_PER_LEDGER + 5) {
-            db::repos::escalation::insert_event(
-                &pool,
-                &domain::escalation::EscalationEvent {
-                    id: uuid::Uuid::new_v4().to_string(),
-                    escalation_ledger_id: ledger.id.clone(),
-                    tier_id: None, tier_kind_raw: None, trigger_raw: None,
-                    ..crate::test_records::test_escalation_event()
-                },
-            ).await.unwrap();
+            db::repos::escalation::insert_event(&pool, &domain::escalation::EscalationEvent {
+                id: uuid::Uuid::new_v4().to_string(), escalation_ledger_id: ledger.id.clone(),
+                tier_id: None, tier_kind_raw: None, trigger_raw: None,
+                ..crate::test_records::test_escalation_event()
+            }).await.unwrap();
         }
-        let readback = build_escalation_readback_json(&pool, run.id).await.unwrap();
-        let chain = &readback["chains"].as_array().unwrap()[0];
+        let chain = &build_escalation_readback_json(&pool, run.id).await.unwrap()["chains"][0];
         assert_eq!(chain["events"].as_array().unwrap().len(), ESCALATION_MAX_EVENTS_PER_LEDGER);
         assert_eq!(chain["events_truncated"], true);
         assert!(chain["events_total"].as_u64().unwrap() as usize >= ESCALATION_MAX_EVENTS_PER_LEDGER);
     }
 
-    fn make_run_with_snapshots(id: RunId, idea_id: IdeaId) -> Run {
-        Run {
-            id,
-            workflow_id: "wf-snap".into(),
-            workflow_title: "Snapshot Run".into(),
-            artifact_root: "/tmp/art".into(),
-            current_state: Some("state_1".into()),
-            workflow_yaml_path: Some("/workspace/workflows/main.yaml".into()),
-            agent_catalog_yaml_path: Some("/workspace/agents/agents.yaml".into()),
-            worktree_root: Some("/tmp/worktrees/cw-abc123".into()),
-            base_branch: Some("main".into()),
-            target_branch: Some("cw/feature".into()),
-            delivery_configuration_json: Some(r#"{"repo_identifier":"repo-3"}"#.into()),
-            delivery_preflight_json: Some(r#"{"passed":true}"#.into()),
-            workflow_snapshot_hash: Some("sha256:wf-hash".into()),
-            catalog_snapshot_hash: Some("sha256:cat-hash".into()),
-            workflow_snapshot_json: Some(r#"{"states":{"state_1":{"owner":"code_writer"}}}"#.into()),
-            catalog_snapshot_json: Some(r#"{"escalation_policies":[{"policy_id":"p1","secret_tier_data":"must-not-leak"}]}"#.into()),
-            drift_details_json: Some(r#"{"policy_hash_mismatch":true}"#.into()),
-            chainworks_meta_root: Some("/Users/user/Documents/Chainworks Forge/.chainworks".into()),
-            ..crate::test_records::test_run(idea_id)
-        }
-    }
-
-    async fn seed_run_with_snapshots(pool: &PgPool) -> Run {
+    #[tokio::test]
+    async fn p058_sec001_runs_get_snapshot_redaction_matrix() {
+        let pool = test_pool().await;
         let idea_id = IdeaId::new();
-        ideas::insert(pool, &make_idea(idea_id)).await.unwrap();
+        ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
         let run = make_run_with_snapshots(RunId::new(), idea_id);
-        runs::insert(pool, &run).await.unwrap();
-        run
-    }
-
-    #[tokio::test]
-    async fn p058_sec001_runs_get_operator_receives_snapshot_fields() {
-        let pool = test_pool().await;
-        let run = seed_run_with_snapshots(&pool).await;
-        let result = exec_get(&pool, run.id).await;
-        for field in [
-            "catalog_snapshot_json",
-            "workflow_snapshot_json",
-            "delivery_configuration_json",
-            "chainworks_meta_root",
-            "workflow_yaml_path",
-        ] {
-            assert!(result.get(field).is_some(), "Operator must receive {field}");
+        runs::insert(&pool, &run).await.unwrap();
+        let op = exec_get(&pool, run.id).await;
+        for field in ["catalog_snapshot_json", "workflow_snapshot_json", "delivery_configuration_json", "chainworks_meta_root", "workflow_yaml_path"] {
+            assert!(op.get(field).is_some(), "Operator missing {field}");
         }
-    }
-
-    #[tokio::test]
-    async fn p058_sec001_runs_get_non_operator_snapshot_fields_redacted() {
-        let pool = test_pool().await;
-        let run = seed_run_with_snapshots(&pool).await;
-        let operator_only_fields = [
+        let op_only = [
             "catalog_snapshot_json", "workflow_snapshot_json", "delivery_configuration_json",
             "delivery_preflight_json", "drift_details_json", "chainworks_meta_root",
             "workflow_yaml_path", "agent_catalog_yaml_path", "worktree_root",
         ];
-        for (class_name, principal) in [
-            ("Agent", auth::Principal::new("agent-a", auth::PrincipalClass::Agent)),
-            ("Observer", auth::Principal::new("obs-b", auth::PrincipalClass::Observer)),
-        ] {
-            let result = exec_as(&pool, "runs.get", serde_json::json!({ "run_id": run.id.to_string() }), &principal).await;
-            for field in &operator_only_fields {
-                assert!(result.get(*field).is_none(), "{class_name} must not receive {field}");
-            }
-            assert!(result.get("escalation_readback").is_some());
+        for (id, class) in [("agent-a", auth::PrincipalClass::Agent), ("obs-b", auth::PrincipalClass::Observer)] {
+            let res = exec_as(&pool, "runs.get", json!({ "run_id": run.id.to_string() }), &auth::Principal::new(id, class)).await;
+            for field in op_only { assert!(res.get(field).is_none(), "{class:?} saw {field}"); }
+            assert!(res.get("escalation_readback").is_some());
         }
     }
 }
