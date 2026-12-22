@@ -3313,7 +3313,7 @@ mod tests {
         pool
     }
 
-    async fn scalar_i64(pool: &PgPool, sql: &str) -> i64 {
+    async fn scalar_i64(pool: &PgPool, sql: &'static str) -> i64 {
         sqlx::query_scalar(sql).fetch_one(pool).await.unwrap()
     }
 

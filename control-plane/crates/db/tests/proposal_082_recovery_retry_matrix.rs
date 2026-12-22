@@ -37,7 +37,7 @@ fn repair_key(journal_id: &str, work_item_id: &str) -> String {
     format!("p082-requeue:{journal_id}:{work_item_id}:1")
 }
 
-async fn query_opt_str(pool: &sqlx::PgPool, sql: &str, bind: &str) -> Option<String> {
+async fn query_opt_str(pool: &sqlx::PgPool, sql: &'static str, bind: &str) -> Option<String> {
     sqlx::query_scalar(sql)
         .bind(bind)
         .fetch_optional(pool)
@@ -45,7 +45,7 @@ async fn query_opt_str(pool: &sqlx::PgPool, sql: &str, bind: &str) -> Option<Str
         .expect("query optional string")
 }
 
-async fn query_count(pool: &sqlx::PgPool, sql: &str, bind: &str) -> i64 {
+async fn query_count(pool: &sqlx::PgPool, sql: &'static str, bind: &str) -> i64 {
     sqlx::query_scalar(sql)
         .bind(bind)
         .fetch_one(pool)

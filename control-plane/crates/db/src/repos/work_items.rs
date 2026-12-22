@@ -5584,7 +5584,7 @@ mod tests {
             ArtifactSourceGenerationClaim {
                 key,
                 current_session_generation_id: Some(generation),
-                claim_state: state,
+                claim_state: state.clone(),
                 superseding_work_item_id: None,
                 superseded_by_agent_execution_id: None,
                 supersession_journal_id: None,
@@ -5901,7 +5901,7 @@ mod tests {
         assert_eq!(failed.last_error.as_deref(), Some("xcode_target_not_found"));
 
         let advance = items.iter().find(|i| i.id == "advance-after-invoke:invoke-startup-failed").expect("advance");
-        assert_eq!((advance.kind, advance.status, advance.stage_id.as_deref()), (WorkItemKind::AdvanceRun, WorkItemStatus::Pending, None));
+        assert_eq!((advance.kind.clone(), advance.status.clone(), advance.stage_id.as_deref()), (WorkItemKind::AdvanceRun, WorkItemStatus::Pending, None));
         let payload: Value = serde_json::from_str(&advance.payload_json).expect("advance payload");
         assert_eq!(payload["run_id"], run_id.to_string());
         assert_eq!(payload["reason"], "invoke_agent_failed");
