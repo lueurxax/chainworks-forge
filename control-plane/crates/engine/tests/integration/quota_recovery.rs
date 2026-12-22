@@ -86,6 +86,26 @@ async fn upsert_quota_receipt(
     .unwrap();
 }
 
+fn qr_utc(ts: &str) -> chrono::DateTime<Utc> {
+    chrono::DateTime::parse_from_rfc3339(ts).unwrap().with_timezone(&Utc)
+}
+
+async fn qr_assert_no_retry_stage(pool: &sqlx::PgPool, run_id: RunId, ledger_id: &str, msg: &str) {
+    assert_eq!(
+        stages::list_by_run(pool, run_id)
+            .await
+            .unwrap()
+            .iter()
+            .filter(|s| s.stage_id == "implementation")
+            .count(),
+        1,
+        "{msg}"
+    );
+    let unconsumed = load_quota_ledger(pool, ledger_id).await;
+    assert!(!unconsumed.normal_budget_consumed);
+    assert_eq!(unconsumed.state, "reset_elapsed");
+}
+
 async fn assert_terminal_quota_preclaim_replay(valid_outputs: bool, same_owner: bool) {
     let pool = test_pool().await;
     let tmp = tempfile::tempdir().unwrap();
@@ -271,57 +291,30 @@ async fn quota_ledger_missing_facts_requires_explicit_retry_after_verified_reset
     // The operator has verified the original receipt deadline is in the past.
     let reset = Utc::now() - chrono::Duration::minutes(1);
     let (agent_id, ledger) = seed_quota_stage_and_ledger(
-        &pool,
-        run_id,
-        stage_id,
-        "proposal_refined",
-        "proposal_writer",
-        None,
-        Utc::now() - chrono::Duration::minutes(2),
-        reset,
-        Utc::now(),
-        false,
+        &pool, run_id, stage_id, "proposal_refined", "proposal_writer", None,
+        Utc::now() - chrono::Duration::minutes(2), reset, Utc::now(), false,
     )
     .await;
     let handler = make_command_handler(pool.clone());
     assert_eq!(
-        handler
-            .auto_resume_elapsed_quota_ledgers(Utc::now())
-            .await
-            .unwrap(),
+        handler.auto_resume_elapsed_quota_ledgers(Utc::now()).await.unwrap(),
         0,
         "NULL facts must not be treated as proof of quota failure for automatic retry"
     );
-    fixture_command(
-        &handler,
-        Command::RetryStage(retry_stage_command(run_id, "proposal_refined".into())),
-    )
-    .await
-    .unwrap();
+    fixture_command(&handler, Command::RetryStage(retry_stage_command(run_id, "proposal_refined".into())))
+        .await
+        .unwrap();
     let stages_after = stages::list_by_run(&pool, run_id).await.unwrap();
     assert_eq!(stages_after.len(), 2);
-    let target = stages_after
-        .iter()
-        .find(|stage| stage.attempt_number == 2)
-        .unwrap();
+    let target = stages_after.iter().find(|s| s.attempt_number == 2).unwrap();
     assert_eq!(target.status, StageStatus::Pending);
-    let authority = retry_stage_execution_authorities::find_active_by_run_stage(
-        &pool,
-        run_id,
-        "proposal_refined",
-    )
-    .await
-    .unwrap()
-    .unwrap();
-    assert_eq!(authority.target_stage_execution_id, target.id);
-    let after = agent_execution_runtime_facts::find_by_execution_id(&pool, agent_id)
+    let authority = retry_stage_execution_authorities::find_active_by_run_stage(&pool, run_id, "proposal_refined")
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(
-        after.failure_kind, None,
-        "normal retry must not fabricate historical facts"
-    );
+    assert_eq!(authority.target_stage_execution_id, target.id);
+    let after = agent_execution_runtime_facts::find_by_execution_id(&pool, agent_id).await.unwrap().unwrap();
+    assert_eq!(after.failure_kind, None, "normal retry must not fabricate historical facts");
     assert_eq!(after.retry_after, None);
     assert_eq!(after.quota_ledger_id, Some(ledger.id.clone()));
     let ledger_after = load_quota_ledger(&pool, &ledger.id).await;
@@ -332,77 +325,40 @@ async fn quota_ledger_missing_facts_requires_explicit_retry_after_verified_reset
 #[tokio::test]
 async fn quota_ledger_elapsed_auto_resume_schedules_stage_retry_once() {
     let pool = test_pool().await;
-
     let (idea_id, run_id, old_stage_exec_id) = new_stage_ids();
-
     seed_run_at(&pool, idea_id, run_id, RunStatus::Blocked, "implementation").await;
-
     let now = Utc::now();
     let (_, ledger) = seed_quota_stage_and_ledger(
-        &pool,
-        run_id,
-        old_stage_exec_id,
-        "implementation",
-        "code_writer",
-        None,
-        now - chrono::Duration::minutes(5),
-        now - chrono::Duration::minutes(1),
-        now,
-        true,
+        &pool, run_id, old_stage_exec_id, "implementation", "code_writer", None,
+        now - chrono::Duration::minutes(5), now - chrono::Duration::minutes(1), now, true,
     )
     .await;
 
     let handler = make_command_handler(pool.clone());
-    let scheduled = handler
-        .auto_resume_elapsed_quota_ledgers(Utc::now())
-        .await
-        .unwrap();
-    assert_eq!(scheduled, 1);
-
-    let old_after = stored_stage(&pool, old_stage_exec_id).await;
-    assert_eq!(old_after.status, StageStatus::Skipped);
-
+    assert_eq!(handler.auto_resume_elapsed_quota_ledgers(Utc::now()).await.unwrap(), 1);
+    assert_eq!(stored_stage(&pool, old_stage_exec_id).await.status, StageStatus::Skipped);
     let all_stages = stages::list_by_run(&pool, run_id).await.unwrap();
     let retry_stage = all_stages
         .iter()
         .find(|s| s.stage_id == "implementation" && s.attempt_number == 2)
         .expect("elapsed quota ledger should create retry attempt");
     assert_eq!(retry_stage.status, StageStatus::Pending);
-    assert_eq!(
-        retry_stage.retry_reason.as_deref(),
-        Some("quota_ledger_reset_elapsed_auto_retry")
-    );
-
-    let authority = retry_stage_execution_authorities::find_active_by_run_stage(
-        &pool,
-        run_id,
-        "implementation",
-    )
-    .await
-    .unwrap()
-    .expect("auto retry should create an active retry authority");
-    assert_eq!(authority.target_stage_execution_id, retry_stage.id);
-
-    let pending = work_items::list_by_status(&pool, WorkItemStatus::Pending)
+    assert_eq!(retry_stage.retry_reason.as_deref(), Some("quota_ledger_reset_elapsed_auto_retry"));
+    let authority = retry_stage_execution_authorities::find_active_by_run_stage(&pool, run_id, "implementation")
         .await
-        .unwrap();
+        .unwrap()
+        .expect("auto retry should create an active retry authority");
+    assert_eq!(authority.target_stage_execution_id, retry_stage.id);
+    let pending = work_items::list_by_status(&pool, WorkItemStatus::Pending).await.unwrap();
     assert_eq!(pending.len(), 1);
     assert_eq!(pending[0].kind, WorkItemKind::AdvanceRun);
-    assert!(pending[0]
-        .payload_json
-        .contains("quota_ledger_reset_elapsed_auto_retry"));
+    assert!(pending[0].payload_json.contains("quota_ledger_reset_elapsed_auto_retry"));
 
     let consumed = load_quota_ledger(&pool, &ledger.id).await;
     assert!(consumed.normal_budget_consumed);
     assert_eq!(consumed.state, "reset_elapsed_retry_scheduled");
     assert!(consumed.early_retry_journal_id.is_some());
-
-    let scheduled_again = handler
-        .auto_resume_elapsed_quota_ledgers(Utc::now())
-        .await
-        .unwrap();
-    assert_eq!(scheduled_again, 0);
-
+    assert_eq!(handler.auto_resume_elapsed_quota_ledgers(Utc::now()).await.unwrap(), 0);
     let retry_stage_count = stages::list_by_run(&pool, run_id)
         .await
         .unwrap()
@@ -415,30 +371,14 @@ async fn quota_ledger_elapsed_auto_resume_schedules_stage_retry_once() {
 #[tokio::test]
 async fn quota_ledger_elapsed_auto_resume_does_not_roll_clock_reset_into_next_day() {
     let pool = test_pool().await;
-    let failed_at = chrono::DateTime::parse_from_rfc3339("2026-08-31T22:41:36Z")
-        .unwrap()
-        .with_timezone(&Utc);
-    let retry_after = chrono::DateTime::parse_from_rfc3339("2026-09-01T02:40:00Z")
-        .unwrap()
-        .with_timezone(&Utc);
-    let poll_after_reset = chrono::DateTime::parse_from_rfc3339("2026-09-01T02:40:14Z")
-        .unwrap()
-        .with_timezone(&Utc);
-
+    let failed_at = qr_utc("2026-08-31T22:41:36Z");
+    let retry_after = qr_utc("2026-09-01T02:40:00Z");
+    let poll_after_reset = qr_utc("2026-09-01T02:40:14Z");
     let (idea_id, run_id, stage_exec_id) = new_stage_ids();
     seed_run_at(&pool, idea_id, run_id, RunStatus::Blocked, "implementation").await;
-
     let (agent_id, ledger) = seed_quota_stage_and_ledger(
-        &pool,
-        run_id,
-        stage_exec_id,
-        "implementation",
-        "code_writer",
-        None,
-        failed_at,
-        retry_after,
-        failed_at,
-        true,
+        &pool, run_id, stage_exec_id, "implementation", "code_writer", None,
+        failed_at, retry_after, failed_at, true,
     )
     .await;
     upsert_quota_receipt(
@@ -452,13 +392,11 @@ async fn quota_ledger_elapsed_auto_resume_does_not_roll_clock_reset_into_next_da
         }),
     )
     .await;
-
-    let scheduled = make_command_handler(pool.clone())
-        .auto_resume_elapsed_quota_ledgers(poll_after_reset)
-        .await
-        .unwrap();
-    assert_eq!(scheduled, 1, "elapsed quota reset must schedule a retry");
-
+    assert_eq!(
+        make_command_handler(pool.clone()).auto_resume_elapsed_quota_ledgers(poll_after_reset).await.unwrap(),
+        1,
+        "elapsed quota reset must schedule a retry"
+    );
     let ledger_after = load_quota_ledger(&pool, &ledger.id).await;
     assert_eq!(ledger_after.state, "reset_elapsed_retry_scheduled");
     assert!(ledger_after.normal_budget_consumed);
@@ -468,60 +406,24 @@ async fn quota_ledger_elapsed_auto_resume_does_not_roll_clock_reset_into_next_da
 #[tokio::test]
 async fn quota_ledger_auto_resume_reconciles_historical_daily_reset_before_retrying() {
     let pool = test_pool().await;
-    let failed_at = chrono::DateTime::parse_from_rfc3339("2026-08-15T17:36:32Z")
-        .unwrap()
-        .with_timezone(&Utc);
-    let original_retry_after = chrono::DateTime::parse_from_rfc3339("2026-08-15T21:40:00Z")
-        .unwrap()
-        .with_timezone(&Utc);
-    let incorrectly_deferred_retry_after =
-        chrono::DateTime::parse_from_rfc3339("2026-09-01T21:40:00Z")
-            .unwrap()
-            .with_timezone(&Utc);
-    let recovery_now = chrono::DateTime::parse_from_rfc3339("2026-09-01T09:17:56Z")
-        .unwrap()
-        .with_timezone(&Utc);
-
+    let failed_at = qr_utc("2026-08-15T17:36:32Z");
+    let original_retry_after = qr_utc("2026-08-15T21:40:00Z");
+    let incorrectly_deferred_retry_after = qr_utc("2026-09-01T21:40:00Z");
+    let recovery_now = qr_utc("2026-09-01T09:17:56Z");
     let (idea_id, run_id, stage_exec_id) = new_stage_ids();
-    seed_run_at(
-        &pool,
-        idea_id,
-        run_id,
-        RunStatus::Blocked,
-        "proposal_refined",
-    )
-    .await;
-
+    seed_run_at(&pool, idea_id, run_id, RunStatus::Blocked, "proposal_refined").await;
     let (agent_id, ledger) = seed_quota_stage_and_ledger(
-        &pool,
-        run_id,
-        stage_exec_id,
-        "proposal_refined",
-        "proposal_writer",
-        None,
-        failed_at,
-        original_retry_after,
-        failed_at,
-        true,
+        &pool, run_id, stage_exec_id, "proposal_refined", "proposal_writer", None,
+        failed_at, original_retry_after, failed_at, true,
     )
     .await;
     let mut tx = pool.begin().await.unwrap();
-    agent_retry_budget_ledger::defer_reset_elapsed_retry_tx(
-        &mut tx,
-        &ledger.id,
-        incorrectly_deferred_retry_after,
-        failed_at,
-    )
-    .await
-    .unwrap();
-    agent_execution_runtime_facts::update_provider_quota_retry_after_tx(
-        &mut tx,
-        agent_id,
-        incorrectly_deferred_retry_after,
-        failed_at,
-    )
-    .await
-    .unwrap();
+    agent_retry_budget_ledger::defer_reset_elapsed_retry_tx(&mut tx, &ledger.id, incorrectly_deferred_retry_after, failed_at)
+        .await
+        .unwrap();
+    agent_execution_runtime_facts::update_provider_quota_retry_after_tx(&mut tx, agent_id, incorrectly_deferred_retry_after, failed_at)
+        .await
+        .unwrap();
     tx.commit().await.unwrap();
     upsert_quota_receipt(
         &pool,
@@ -533,25 +435,16 @@ async fn quota_ledger_auto_resume_reconciles_historical_daily_reset_before_retry
         }),
     )
     .await;
-
-    let scheduled = make_command_handler(pool.clone())
-        .auto_resume_elapsed_quota_ledgers(recovery_now)
-        .await
-        .unwrap();
     assert_eq!(
-        scheduled, 1,
+        make_command_handler(pool.clone()).auto_resume_elapsed_quota_ledgers(recovery_now).await.unwrap(),
+        1,
         "historical quota reset should schedule one retry"
     );
-
     let ledger_after = load_quota_ledger(&pool, &ledger.id).await;
     assert_eq!(ledger_after.retry_after, Some(original_retry_after));
     assert_eq!(ledger_after.state, "reset_elapsed_retry_scheduled");
     assert!(ledger_after.normal_budget_consumed);
-
-    let facts_after = agent_execution_runtime_facts::find_by_execution_id(&pool, agent_id)
-        .await
-        .unwrap()
-        .unwrap();
+    let facts_after = agent_execution_runtime_facts::find_by_execution_id(&pool, agent_id).await.unwrap().unwrap();
     assert_eq!(facts_after.retry_after, Some(original_retry_after));
 }
 
@@ -560,28 +453,11 @@ async fn quota_ledger_auto_resume_defers_fallback_before_explicit_claude_reset()
     let pool = test_pool().await;
     let retry_now = Utc::now();
     let fallback_retry_after = retry_now - chrono::Duration::minutes(1);
-
     let (idea_id, run_id, stage_exec_id) = new_stage_ids();
-    seed_run_at(
-        &pool,
-        idea_id,
-        run_id,
-        RunStatus::Blocked,
-        "proposal_refined",
-    )
-    .await;
-
+    seed_run_at(&pool, idea_id, run_id, RunStatus::Blocked, "proposal_refined").await;
     let (agent_id, ledger) = seed_quota_stage_and_ledger(
-        &pool,
-        run_id,
-        stage_exec_id,
-        "proposal_refined",
-        "proposal_writer",
-        None,
-        fallback_retry_after,
-        fallback_retry_after,
-        fallback_retry_after,
-        true,
+        &pool, run_id, stage_exec_id, "proposal_refined", "proposal_writer", None,
+        fallback_retry_after, fallback_retry_after, fallback_retry_after, true,
     )
     .await;
     upsert_quota_receipt(
@@ -594,126 +470,59 @@ async fn quota_ledger_auto_resume_defers_fallback_before_explicit_claude_reset()
         }),
     )
     .await;
-
-    let scheduled = make_command_handler(pool.clone())
-        .auto_resume_elapsed_quota_ledgers(retry_now)
-        .await
-        .unwrap();
-    assert_eq!(scheduled, 0, "must not retry before the provider reset");
-
+    assert_eq!(
+        make_command_handler(pool.clone()).auto_resume_elapsed_quota_ledgers(retry_now).await.unwrap(),
+        0,
+        "must not retry before the provider reset"
+    );
     let ledger_after = load_quota_ledger(&pool, &ledger.id).await;
     assert_eq!(ledger_after.state, "waiting_for_reset");
     assert!(!ledger_after.normal_budget_consumed);
     assert!(ledger_after.retry_after.expect("explicit reset time") > retry_now);
-
-    let facts_after = agent_execution_runtime_facts::find_by_execution_id(&pool, agent_id)
-        .await
-        .unwrap()
-        .unwrap();
+    let facts_after = agent_execution_runtime_facts::find_by_execution_id(&pool, agent_id).await.unwrap().unwrap();
     assert_eq!(facts_after.retry_after, ledger_after.retry_after);
-    assert!(stages::list_by_run(&pool, run_id)
-        .await
-        .unwrap()
-        .iter()
-        .all(|stage| stage.attempt_number == 1));
+    assert!(stages::list_by_run(&pool, run_id).await.unwrap().iter().all(|s| s.attempt_number == 1));
 }
 
 #[tokio::test]
 async fn quota_ledger_elapsed_auto_resume_selects_current_stage_despite_newer_historical_ledger() {
     let pool = test_pool().await;
-
     let (idea_id, run_id, earlier_stage_exec_id) = new_stage_ids();
     let latest_stage_exec_id = StageExecutionId::new();
-
-    seed_run_at(
-        &pool,
-        idea_id,
-        run_id,
-        RunStatus::Blocked,
-        "proposal_refined",
-    )
-    .await;
-
+    seed_run_at(&pool, idea_id, run_id, RunStatus::Blocked, "proposal_refined").await;
     let now = Utc::now();
     let (_, earlier_ledger) = seed_quota_stage_and_ledger(
-        &pool,
-        run_id,
-        earlier_stage_exec_id,
-        "proposal_reviewed",
-        "proposal_reviewer",
-        Some(now - chrono::Duration::minutes(3)),
-        now - chrono::Duration::minutes(2),
-        now - chrono::Duration::minutes(2),
-        now,
-        true,
+        &pool, run_id, earlier_stage_exec_id, "proposal_reviewed", "proposal_reviewer",
+        Some(now - chrono::Duration::minutes(3)), now - chrono::Duration::minutes(2),
+        now - chrono::Duration::minutes(2), now, true,
     )
     .await;
     let (_, latest_ledger) = seed_quota_stage_and_ledger(
-        &pool,
-        run_id,
-        latest_stage_exec_id,
-        "proposal_refined",
-        "proposal_writer",
-        Some(now - chrono::Duration::minutes(15)),
-        now - chrono::Duration::minutes(10),
-        now - chrono::Duration::minutes(1),
-        now,
-        true,
+        &pool, run_id, latest_stage_exec_id, "proposal_refined", "proposal_writer",
+        Some(now - chrono::Duration::minutes(15)), now - chrono::Duration::minutes(10),
+        now - chrono::Duration::minutes(1), now, true,
     )
     .await;
 
-    let handler = make_command_handler(pool.clone());
-    assert_eq!(
-        handler
-            .auto_resume_elapsed_quota_ledgers(Utc::now())
-            .await
-            .unwrap(),
-        1
-    );
-
+    assert_eq!(make_command_handler(pool.clone()).auto_resume_elapsed_quota_ledgers(Utc::now()).await.unwrap(), 1);
     let stages_after = stages::list_by_run(&pool, run_id).await.unwrap();
-    assert!(stages_after
-        .iter()
-        .any(|stage| { stage.stage_id == "proposal_refined" && stage.attempt_number == 2 }));
-    assert!(!stages_after
-        .iter()
-        .any(|stage| { stage.stage_id == "proposal_reviewed" && stage.attempt_number == 2 }));
-
-    let mut tx = pool.begin().await.unwrap();
-    let earlier_after = agent_retry_budget_ledger::find_by_id_tx(&mut tx, &earlier_ledger.id)
-        .await
-        .unwrap();
-    let latest_after = agent_retry_budget_ledger::find_by_id_tx(&mut tx, &latest_ledger.id)
-        .await
-        .unwrap();
-    tx.commit().await.unwrap();
-    assert!(!earlier_after.normal_budget_consumed);
-    assert!(latest_after.normal_budget_consumed);
+    assert!(stages_after.iter().any(|s| s.stage_id == "proposal_refined" && s.attempt_number == 2));
+    assert!(!stages_after.iter().any(|s| s.stage_id == "proposal_reviewed" && s.attempt_number == 2));
+    assert!(!load_quota_ledger(&pool, &earlier_ledger.id).await.normal_budget_consumed);
+    assert!(load_quota_ledger(&pool, &latest_ledger.id).await.normal_budget_consumed);
 }
 
 #[tokio::test]
 async fn quota_ledger_elapsed_auto_resume_skips_when_run_has_active_work() {
     let pool = test_pool().await;
-
     let (idea_id, run_id, old_stage_exec_id) = new_stage_ids();
-
     seed_run_at(&pool, idea_id, run_id, RunStatus::Blocked, "implementation").await;
-
     let now = Utc::now();
     let (_, ledger) = seed_quota_stage_and_ledger(
-        &pool,
-        run_id,
-        old_stage_exec_id,
-        "implementation",
-        "code_writer",
-        None,
-        now - chrono::Duration::minutes(5),
-        now - chrono::Duration::minutes(1),
-        now,
-        true,
+        &pool, run_id, old_stage_exec_id, "implementation", "code_writer", None,
+        now - chrono::Duration::minutes(5), now - chrono::Duration::minutes(1), now, true,
     )
     .await;
-
     work_items::enqueue(
         &pool,
         &db::work_item::WorkItem {
@@ -736,74 +545,26 @@ async fn quota_ledger_elapsed_auto_resume_skips_when_run_has_active_work() {
     )
     .await
     .unwrap();
-
-    let handler = make_command_handler(pool.clone());
-    let scheduled = handler
-        .auto_resume_elapsed_quota_ledgers(Utc::now())
-        .await
-        .unwrap();
-    assert_eq!(scheduled, 0);
-
-    let all_stages = stages::list_by_run(&pool, run_id).await.unwrap();
-    assert_eq!(
-        all_stages
-            .iter()
-            .filter(|s| s.stage_id == "implementation")
-            .count(),
-        1
-    );
-
-    let unconsumed = load_quota_ledger(&pool, &ledger.id).await;
-    assert!(!unconsumed.normal_budget_consumed);
-    assert_eq!(unconsumed.state, "reset_elapsed");
+    assert_eq!(make_command_handler(pool.clone()).auto_resume_elapsed_quota_ledgers(Utc::now()).await.unwrap(), 0);
+    qr_assert_no_retry_stage(&pool, run_id, &ledger.id, "active work must block auto-resume").await;
 }
 
 #[tokio::test]
 async fn quota_ledger_elapsed_auto_resume_skips_settled_cancelled_run() {
     let pool = test_pool().await;
-
     let (idea_id, run_id, old_stage_exec_id) = new_stage_ids();
-
     ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
     let mut run = make_run(run_id, idea_id, RunStatus::Blocked);
     run.current_state = Some("implementation".into());
     run.cancellation_requested_at = Some(Utc::now() - chrono::Duration::minutes(10));
     run.cancellation_settled_at = Some(Utc::now() - chrono::Duration::minutes(9));
     runs::insert(&pool, &run).await.unwrap();
-
     let now = Utc::now();
     let (_, ledger) = seed_quota_stage_and_ledger(
-        &pool,
-        run_id,
-        old_stage_exec_id,
-        "implementation",
-        "code_writer",
-        None,
-        now - chrono::Duration::minutes(5),
-        now - chrono::Duration::minutes(1),
-        now,
-        true,
+        &pool, run_id, old_stage_exec_id, "implementation", "code_writer", None,
+        now - chrono::Duration::minutes(5), now - chrono::Duration::minutes(1), now, true,
     )
     .await;
-
-    let handler = make_command_handler(pool.clone());
-    let scheduled = handler
-        .auto_resume_elapsed_quota_ledgers(Utc::now())
-        .await
-        .unwrap();
-    assert_eq!(scheduled, 0);
-
-    let all_stages = stages::list_by_run(&pool, run_id).await.unwrap();
-    assert_eq!(
-        all_stages
-            .iter()
-            .filter(|s| s.stage_id == "implementation")
-            .count(),
-        1,
-        "auto-resume must not create a retry stage for a settled cancelled run"
-    );
-
-    let unconsumed = load_quota_ledger(&pool, &ledger.id).await;
-    assert!(!unconsumed.normal_budget_consumed);
-    assert_eq!(unconsumed.state, "reset_elapsed");
+    assert_eq!(make_command_handler(pool.clone()).auto_resume_elapsed_quota_ledgers(Utc::now()).await.unwrap(), 0);
+    qr_assert_no_retry_stage(&pool, run_id, &ledger.id, "auto-resume must not create a retry stage for a settled cancelled run").await;
 }
