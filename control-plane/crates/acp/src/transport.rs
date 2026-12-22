@@ -5209,39 +5209,27 @@ mod tests {
     }
 
     #[test]
-    fn permission_grant_preserves_provider_request_id_shape() {
+    fn permission_grant_selection_matrix() {
         let params = json!({"options": [{"kind": "allow_once", "optionId": "allow_once"}]});
-        assert_eq!(build_permission_grant(&json!(2), &params).expect("grant")["id"], json!(2));
-        assert_eq!(
-            build_permission_grant(&json!("provider-request-2"), &params).expect("grant")["id"],
-            json!("provider-request-2")
-        );
-    }
-
-    #[test]
-    fn permission_grant_keeps_allow_once_before_non_read_only_allow_always() {
-        let params = json!({"options": [
+        for id in [json!(2), json!("provider-request-2")] {
+            assert_eq!(build_permission_grant(&id, &params).expect("grant")["id"], id);
+        }
+        let non_ro = json!({"options": [
             {"kind": "allow_once", "name": "Yes", "optionId": "Yes"},
             {"kind": "reject_once", "name": "No", "optionId": "No"},
             {"kind": "allow_always", "name": "Always allow (\"/workspace/implementation/plan.md\")", "optionId": "Always allow (\"/workspace/implementation/plan.md\")"},
             {"kind": "allow_always", "name": "Always allow (\"/workspace/implementation/*\")", "optionId": "Always allow (\"/workspace/implementation/*\")"}
         ]});
-        let grant = build_permission_grant(&json!(2), &params).expect("grant should exist");
-        assert_eq!(grant["id"], json!(2));
-        assert_eq!(grant["result"]["outcome"]["optionId"], json!("Yes"));
-    }
-
-    #[test]
-    fn permission_grant_prefers_read_only_allow_always_to_avoid_repeated_junie_roundtrips() {
+        let grant = build_permission_grant(&json!(2), &non_ro).expect("grant should exist");
+        assert_eq!((&grant["id"], &grant["result"]["outcome"]["optionId"]), (&json!(2), &json!("Yes")));
         let ro = "Always allow all read-only commands (ls, cat, grep, etc.)";
-        let params = json!({"options": [
+        let ro_params = json!({"options": [
             {"kind": "allow_once", "name": "Yes", "optionId": "Yes"},
             {"kind": "reject_once", "name": "No", "optionId": "No"},
             {"kind": "allow_always", "name": ro, "optionId": ro}
         ]});
-        let grant = build_permission_grant(&json!(2), &params).expect("grant should exist");
-        assert_eq!(grant["id"], json!(2));
-        assert_eq!(grant["result"]["outcome"]["optionId"], json!(ro));
+        let ro_grant = build_permission_grant(&json!(2), &ro_params).expect("grant should exist");
+        assert_eq!((&ro_grant["id"], &ro_grant["result"]["outcome"]["optionId"]), (&json!(2), &json!(ro)));
     }
 
     #[test]
@@ -5613,15 +5601,11 @@ mod tests {
     }
 
     #[test]
-    fn prompt_error_is_returned_as_failure_transcript() {
-        let transcript = transcript_with_prompt_error(String::new(), "Internal error: You've hit your limit · resets 11:40pm (Asia/Nicosia)").expect("preserved");
-        assert!(transcript.contains("ACP session/prompt error") && transcript.contains("hit your limit"));
-    }
-
-    #[test]
-    fn prompt_error_appends_to_existing_streamed_transcript() {
-        let transcript = transcript_with_prompt_error("partial progress".into(), "quota exceeded").expect("preserved");
-        assert!(transcript.starts_with("partial progress\n\nACP session/prompt error") && transcript.ends_with("quota exceeded"));
+    fn prompt_error_transcript_matrix() {
+        let empty = transcript_with_prompt_error(String::new(), "Internal error: You've hit your limit · resets 11:40pm (Asia/Nicosia)").expect("preserved");
+        assert!(empty.contains("ACP session/prompt error") && empty.contains("hit your limit"));
+        let appended = transcript_with_prompt_error("partial progress".into(), "quota exceeded").expect("preserved");
+        assert!(appended.starts_with("partial progress\n\nACP session/prompt error") && appended.ends_with("quota exceeded"));
     }
 
     #[test]
@@ -5656,17 +5640,18 @@ mod tests {
     }
 
     #[test]
-    fn antigravity_capacity_prompt_error_is_provider_quota() {
-        let f = classify_prompt_error_response("antigravity", Some(500), "You have exhausted your capacity on this model.");
-        assert_eq!(f.failure_phase, "provider_quota");
-        assert!(f.message.contains("provider quota/capacity failure") && f.detail.contains("jsonrpc_error_code=500"));
-    }
-
-    #[test]
-    fn claude_session_limit_prompt_error_is_provider_quota() {
-        let f = classify_prompt_error_response("claude", Some(-32603), "Internal error: You've hit your session limit · resets 8pm (Asia/Nicosia)");
-        assert_eq!(f.failure_phase, "provider_quota");
-        assert!(f.message.contains("provider quota/capacity failure") && f.detail.contains("jsonrpc_error_code=-32603"));
+    fn provider_quota_prompt_error_matrix() {
+        for (provider, code, msg) in [
+            ("antigravity", 500, "You have exhausted your capacity on this model."),
+            ("claude", -32603, "Internal error: You've hit your session limit · resets 8pm (Asia/Nicosia)"),
+        ] {
+            let f = classify_prompt_error_response(provider, Some(code), msg);
+            assert_eq!(f.failure_phase, "provider_quota");
+            assert!(
+                f.message.contains("provider quota/capacity failure")
+                    && f.detail.contains(&format!("jsonrpc_error_code={code}"))
+            );
+        }
     }
 
     #[test]
@@ -5748,31 +5733,34 @@ mod tests {
     }
 
     #[test]
-    fn json_chainworks_output_extraction_caps_declared_payload_before_settlement() {
+    fn json_chainworks_output_extraction_matrix() {
         let output_path = "/tmp/run/implementation/progress.md";
-        let expected_outputs = vec![expected_output_with_root("implementation_progress", output_path, "Implementation progress", 4, None)];
-        let stream = json!({"CHAINWORKS_OUTPUT": {output_path: "abcdef"}}).to_string();
-        let artifacts = extract_output_envelopes(&stream, &expected_outputs);
-        assert_eq!(artifacts.len(), 1);
-        assert_eq!((artifacts[0].name.as_str(), artifacts[0].content.as_slice(), artifacts[0].source_kind), (output_path, b"abcde".as_slice(), DiscoveredArtifactSourceKind::ChainworksOutput));
-    }
-
-    #[test]
-    fn json_chainworks_output_is_extracted_from_fenced_final_text_with_trailing_prose() {
-        let expected_outputs = vec![expected_output("tests_result", "/tmp/run/implementation/tests-result.json", "tests result")];
-        let stream = "done\n```json\n{\"CHAINWORKS_OUTPUT\":{\"tests_result\":{\"status\":\"passed\",\"commands\":[]}}}\n```\nthanks";
-        let artifacts = extract_output_envelopes(stream, &expected_outputs);
-        assert_eq!((artifacts.len(), artifacts[0].name.as_str(), artifacts[0].source_kind), (1, "tests_result", DiscoveredArtifactSourceKind::ChainworksOutput));
-        assert_eq!(serde_json::from_slice::<Value>(&artifacts[0].content).unwrap(), json!({"status": "passed", "commands": []}));
-    }
-
-    #[test]
-    fn stringified_json_chainworks_output_is_extracted_from_final_text() {
-        let expected_outputs = vec![expected_output("implementation_self_assessment", "/tmp/run/implementation/self-assessment.json", "implementation self assessment")];
-        let stream = json!("{\"CHAINWORKS_OUTPUT\":{\"implementation_self_assessment\":{\"status\":\"needs_code_fixes\",\"remaining_code_tasks\":[]}}}").to_string();
-        let artifacts = extract_output_envelopes(&stream, &expected_outputs);
-        assert_eq!((artifacts.len(), artifacts[0].name.as_str(), artifacts[0].source_kind), (1, "implementation_self_assessment", DiscoveredArtifactSourceKind::ChainworksOutput));
-        assert_eq!(serde_json::from_slice::<Value>(&artifacts[0].content).unwrap(), json!({"status": "needs_code_fixes", "remaining_code_tasks": []}));
+        let capped = extract_output_envelopes(
+            &json!({"CHAINWORKS_OUTPUT": {output_path: "abcdef"}}).to_string(),
+            &[expected_output_with_root("implementation_progress", output_path, "Implementation progress", 4, None)],
+        );
+        assert_eq!(capped.len(), 1);
+        assert_eq!((capped[0].name.as_str(), capped[0].content.as_slice(), capped[0].source_kind), (output_path, b"abcde".as_slice(), DiscoveredArtifactSourceKind::ChainworksOutput));
+        for (name, path, label, stream, expected) in [
+            (
+                "tests_result",
+                "/tmp/run/implementation/tests-result.json",
+                "tests result",
+                "done\n```json\n{\"CHAINWORKS_OUTPUT\":{\"tests_result\":{\"status\":\"passed\",\"commands\":[]}}}\n```\nthanks".to_string(),
+                json!({"status": "passed", "commands": []}),
+            ),
+            (
+                "implementation_self_assessment",
+                "/tmp/run/implementation/self-assessment.json",
+                "implementation self assessment",
+                json!("{\"CHAINWORKS_OUTPUT\":{\"implementation_self_assessment\":{\"status\":\"needs_code_fixes\",\"remaining_code_tasks\":[]}}}").to_string(),
+                json!({"status": "needs_code_fixes", "remaining_code_tasks": []}),
+            ),
+        ] {
+            let artifacts = extract_output_envelopes(&stream, &[expected_output(name, path, label)]);
+            assert_eq!((artifacts.len(), artifacts[0].name.as_str(), artifacts[0].source_kind), (1, name, DiscoveredArtifactSourceKind::ChainworksOutput));
+            assert_eq!(serde_json::from_slice::<Value>(&artifacts[0].content).unwrap(), expected);
+        }
     }
 
     #[test]
@@ -5803,131 +5791,63 @@ mod tests {
     }
 
     #[test]
-    fn sec_med_001_sanitized_event_label_excludes_provider_controlled_content() {
+    fn sec_med_001_sanitized_event_label_matrix() {
         let label = p079_sanitized_event_label("42", "fs_write_canonical_output_path");
         assert!(label.contains("id=42") && label.contains("resource_kind="));
         assert!(!label.contains("title=") && !label.contains("options="));
+        let cred = p079_sanitized_event_label("req-99", "fs_write_canonical_output_path");
+        assert!(!cred.is_empty() && !cred.contains("/Users/") && !cred.contains("Bearer "));
     }
 
     #[test]
-    fn sec_med_001_sanitized_label_with_credential_like_resource_kind_is_safe() {
-        let label = p079_sanitized_event_label("req-99", "fs_write_canonical_output_path");
-        assert!(!label.is_empty() && !label.contains("/Users/") && !label.contains("Bearer "));
+    fn sec_p079_001_repair_grant_matrix() {
+        let path = json!({"file_path": "/tmp/.chainworks/proposals/current/proposal.md"});
+        let both = p079_write_params(path.clone(), json!([{"kind": "allow_always", "optionId": "Always allow write_file", "name": "Always allow write_file"}, {"kind": "allow_once", "optionId": "allow_once", "name": "Allow once"}]));
+        let g = build_p079_repair_permission_grant(&json!(5), &both).expect("grant");
+        assert_eq!((&g["id"], &g["result"]["outcome"]["optionId"]), (&json!(5), &json!("allow_once")));
+        let only_always = p079_write_params(path, json!([{"kind": "allow_always", "optionId": "Always allow write_file", "name": "Always allow write_file"}]));
+        assert!(build_p079_repair_permission_grant(&json!(6), &only_always).is_none());
+        assert!(build_p079_repair_permission_grant(&json!(7), &json!({"toolCall": {"name": "write_file"}, "options": []})).is_none());
+        let yes = json!({"toolCall": {"name": "write_file"}, "options": [{"kind": "reject_once", "optionId": "No", "name": "No"}, {"kind": "allow_once", "optionId": "Yes", "name": "Yes, once"}]});
+        assert_eq!(build_p079_repair_permission_grant(&json!(8), &yes).expect("grant")["result"]["outcome"]["optionId"], json!("Yes"));
     }
 
     #[test]
-    fn sec_p079_001_repair_grant_selects_allow_once_when_both_options_present() {
-        let params = p079_write_params(
-            json!({"file_path": "/tmp/.chainworks/proposals/current/proposal.md"}),
-            json!([{"kind": "allow_always", "optionId": "Always allow write_file", "name": "Always allow write_file"}, {"kind": "allow_once", "optionId": "allow_once", "name": "Allow once"}]),
-        );
-        let grant = build_p079_repair_permission_grant(&json!(5), &params).expect("grant");
-        assert_eq!((&grant["id"], &grant["result"]["outcome"]["optionId"]), (&json!(5), &json!("allow_once")));
+    fn sec_p079_002_extract_decision_fields_matrix() {
+        let extract = |name: String| p079_extract_decision_fields(&json!({"toolCall": {"name": name, "input": {"file_path": "/tmp/output.json"}}})).0;
+        let nl = extract("write_file\nX-Injected-Header: evil".into());
+        assert!(!nl.contains('\n') && !nl.contains('\r') && nl.starts_with("write_file"));
+        assert!(!extract("write_file\r\n\t\x07crafted".into()).chars().any(|c| c.is_ascii_control()));
+        assert!(extract("x".repeat(512)).len() <= 128);
     }
 
     #[test]
-    fn sec_p079_001_repair_grant_returns_none_when_only_allow_always_offered() {
-        let params = p079_write_params(
-            json!({"file_path": "/tmp/.chainworks/proposals/current/proposal.md"}),
-            json!([{"kind": "allow_always", "optionId": "Always allow write_file", "name": "Always allow write_file"}]),
-        );
-        assert!(build_p079_repair_permission_grant(&json!(6), &params).is_none());
-    }
-
-    #[test]
-    fn sec_p079_001_repair_grant_returns_none_when_no_options() {
-        let params = json!({"toolCall": {"name": "write_file"}, "options": []});
-        assert!(build_p079_repair_permission_grant(&json!(7), &params).is_none());
-    }
-
-    #[test]
-    fn sec_p079_001_repair_grant_selects_correct_allow_once_option_id() {
-        let params = json!({"toolCall": {"name": "write_file"}, "options": [{"kind": "reject_once", "optionId": "No", "name": "No"}, {"kind": "allow_once", "optionId": "Yes", "name": "Yes, once"}]});
-        let grant = build_p079_repair_permission_grant(&json!(8), &params).expect("grant");
-        assert_eq!(grant["result"]["outcome"]["optionId"], json!("Yes"));
-    }
-
-    #[test]
-    fn sec_p079_002_extract_decision_fields_strips_newlines_from_tool_name() {
-        let (tool_name, _) = p079_extract_decision_fields(&json!({"toolCall": {"name": "write_file\nX-Injected-Header: evil", "input": {"file_path": "/tmp/output.json"}}}));
-        assert!(!tool_name.contains('\n') && !tool_name.contains('\r') && tool_name.starts_with("write_file"));
-    }
-
-    #[test]
-    fn sec_p079_002_extract_decision_fields_strips_control_chars_from_tool_name() {
-        let (tool_name, _) = p079_extract_decision_fields(&json!({"toolCall": {"name": "write_file\r\n\t\x07crafted", "input": {"file_path": "/tmp/output.json"}}}));
-        assert!(!tool_name.chars().any(|c| c.is_ascii_control()));
-    }
-
-    #[test]
-    fn sec_p079_002_extract_decision_fields_caps_tool_name_length() {
-        let (tool_name, _) = p079_extract_decision_fields(&json!({"toolCall": {"name": "x".repeat(512), "input": {"file_path": "/tmp/output.json"}}}));
-        assert!(tool_name.len() <= 128);
-    }
-
-    #[test]
-    fn sec_p079_002_sanitize_method_name_preserves_legitimate_tool_names() {
-        for name in ["write_file", "str_replace_editor", "create_file", ""] {
+    fn sec_p079_sanitize_method_name_matrix() {
+        for name in ["write_file", "str_replace_editor", "create_file", "", "bash", "read_file", "list_directory", "create_file_editor"] {
             assert_eq!(p079_sanitize_method_name(name), name);
         }
-    }
-
-    #[test]
-    fn sec_p079_002_sanitize_method_name_utf8_safe_truncation_no_panic() {
-        let result = p079_sanitize_method_name(&"🔥".repeat(33));
-        assert!(result.len() <= 128 && std::str::from_utf8(result.as_bytes()).is_ok());
-    }
-
-    #[test]
-    fn sec_p079_002_sanitize_method_name_redacts_absolute_path() {
-        assert_eq!(p079_sanitize_method_name("/Users/user/.ssh/id_rsa"), "[REDACTED_PATH]");
-    }
-
-    #[test]
-    fn sec_p079_002_sanitize_method_name_redacts_bearer_credential() {
-        assert_eq!(p079_sanitize_method_name("Bearer eyJhbGciOiJIUzI1NiJ9"), "[REDACTED_CREDENTIAL]");
-    }
-
-    #[test]
-    fn sec_p079_med_004_sanitize_method_name_redacts_embedded_path() {
-        for input in ["write_file_/Users/user/.ssh/id_rsa", "read_/home/admin/credentials.json", "cat_/etc/passwd"] {
-            assert_eq!(p079_sanitize_method_name(input), "[REDACTED_PATH]");
+        let trunc = p079_sanitize_method_name(&"🔥".repeat(33));
+        assert!(trunc.len() <= 128 && std::str::from_utf8(trunc.as_bytes()).is_ok());
+        for input in ["/Users/user/.ssh/id_rsa", "write_file_/Users/user/.ssh/id_rsa", "read_/home/admin/credentials.json", "cat_/etc/passwd"] {
+            assert_eq!(p079_sanitize_method_name(input), "[REDACTED_PATH]", "{input}");
+        }
+        for input in ["Bearer eyJhbGciOiJIUzI1NiJ9", "sk-ant-api123456789abcdef", "sk-proj-secretvalue12345", "ghp_abcdef1234567890ghij", "xoxb-123456789-abcdef", "AKIA1234567890ABCDEF", "github_pat_secrettoken"] {
+            assert_eq!(p079_sanitize_method_name(input), "[REDACTED_CREDENTIAL]", "{input}");
         }
     }
 
     #[test]
-    fn sec_p079_med_004_sanitize_method_name_redacts_common_token_prefixes() {
-        for input in ["sk-ant-api123456789abcdef", "sk-proj-secretvalue12345", "ghp_abcdef1234567890ghij", "xoxb-123456789-abcdef", "AKIA1234567890ABCDEF", "github_pat_secrettoken"] {
-            assert_eq!(p079_sanitize_method_name(input), "[REDACTED_CREDENTIAL]");
+    fn sec_p079_posture_denied_matrix() {
+        let canonical = vec!["/canonical/output.md".to_string()];
+        for (input, denied) in [
+            (json!({"file_path": "/canonical/output.md", "path": "/other/non_canonical.md"}), true),
+            (json!({"file_path": "/canonical/output.md"}), false),
+            (json!({"file_path": "/canonical/output.md", "path": "/canonical/output.md"}), false),
+            (json!({"file_path": "/canonical/output.md", "new_file_path": "/etc/passwd"}), true),
+        ] {
+            let params = json!({"toolCall": {"name": "write_file", "input": input}});
+            assert_eq!(p079_posture_denied(&params, &canonical), denied, "{params}");
         }
-    }
-
-    #[test]
-    fn sec_p079_posture_denied_rejects_ambiguous_multi_path_request() {
-        let canonical = vec!["/canonical/output.md".to_string()];
-        let params = json!({"toolCall": {"name": "write_file", "input": {"file_path": "/canonical/output.md", "path": "/other/non_canonical.md"}}});
-        assert!(p079_posture_denied(&params, &canonical));
-    }
-
-    #[test]
-    fn sec_p079_posture_denied_allows_single_canonical_path() {
-        let canonical = vec!["/canonical/output.md".to_string()];
-        let params = json!({"toolCall": {"name": "write_file", "input": {"file_path": "/canonical/output.md"}}});
-        assert!(!p079_posture_denied(&params, &canonical));
-    }
-
-    #[test]
-    fn sec_p079_posture_denied_allows_duplicate_path_fields_with_same_value() {
-        let canonical = vec!["/canonical/output.md".to_string()];
-        let params = json!({"toolCall": {"name": "write_file", "input": {"file_path": "/canonical/output.md", "path": "/canonical/output.md"}}});
-        assert!(!p079_posture_denied(&params, &canonical));
-    }
-
-    #[test]
-    fn sec_p079_posture_denied_denies_canonical_first_with_non_canonical_second() {
-        let canonical = vec!["/canonical/output.md".to_string()];
-        let params = json!({"toolCall": {"name": "write_file", "input": {"file_path": "/canonical/output.md", "new_file_path": "/etc/passwd"}}});
-        assert!(p079_posture_denied(&params, &canonical));
     }
 
     #[test]
@@ -5938,13 +5858,6 @@ mod tests {
         }
         assert_eq!(cap_provider_request_id("sk-abc12"), cap_provider_request_id("sk-abc12"));
         assert_ne!(cap_provider_request_id("sk-abc12"), cap_provider_request_id("ghp_1234567"));
-    }
-
-    #[test]
-    fn sec_p079_med_004_sanitize_method_name_preserves_safe_tool_names() {
-        for name in ["write_file", "str_replace_editor", "bash", "read_file", "list_directory", "create_file_editor"] {
-            assert_eq!(p079_sanitize_method_name(name), name);
-        }
     }
 
     #[test]
