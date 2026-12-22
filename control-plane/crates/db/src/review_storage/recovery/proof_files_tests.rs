@@ -53,68 +53,65 @@ async fn inspect(path: &Path, m: &RecoveryManifest) -> Result<sessions::Snapshot
     inspect_into(path, m, root.path()).await
 }
 
-#[tokio::test]
-async fn proof_backup_covers_accepted_and_unaccepted_raw_payloads() -> Result<()> {
-    let root = tempfile::tempdir()?;
-    let source = root.path().join("source");
-    let pool = crate::pg_fixture::registered(&format!("{}", source.display())).await?;
-    let e = Execution::proof_producer(&pool).await?;
-    let accepted_bytes = vec![0xfe; 256 * 1024 + 17];
-    let (accepted_sha, descriptor) = upload_fixture(&pool, &e, &accepted_bytes).await?;
-    let values = BTreeMap::from([("a".to_owned(), descriptor)]);
-    let req = CommitOutputs {
+async fn accepted_event(pool: &PgPool, run: RunId) -> Result<i64> {
+    Ok(sqlx::query_scalar("SELECT event_id FROM review_storage_acceptances WHERE run_id=$1")
+        .bind(run.to_string()).fetch_one(pool).await?)
+}
+
+async fn archive_row(pool: &PgPool, event: i64) -> Result<(String, String)> {
+    Ok(sqlx::query_as(
+        "SELECT archive_path,manifest_hash FROM public.review_storage_event_archives
+         WHERE store_id=current_setting('chainworks.store_id') AND event_id=$1",
+    )
+    .bind(event).fetch_one(pool).await?)
+}
+
+async fn last_verified_backup(pool: &PgPool) -> Result<String> {
+    Ok(sqlx::query_scalar("SELECT backup_id FROM review_storage_last_verified_backup")
+        .fetch_one(pool).await?)
+}
+
+fn commit_req<'a>(
+    e: &'a Execution,
+    key: &'a str,
+    outputs: &'a BTreeMap<String, String>,
+) -> CommitOutputs<'a> {
+    CommitOutputs {
         run_id: e.run,
         stage_execution_id: &e.stage,
         agent_execution_id: Some(&e.agent),
         expected_generation: 0,
-        idempotency_key: "proof-backup",
+        idempotency_key: key,
         inputs: &[],
-        outputs: &values,
-    };
-    assert_eq!(outputs::commit(&pool, &req).await?, 1);
-    let recipient = Recipient::Principal {
-        run_id: e.run,
-        principal_id: "operator".into(),
-    };
-    let mut reader = proofs::open(&pool, recipient, 1, "a", &accepted_sha).await?;
-    let mut actual = Vec::new();
-    while let Some(chunk) = reader.next_chunk().await? {
-        actual.extend_from_slice(&chunk);
+        outputs,
     }
-    assert_eq!(actual, accepted_bytes);
+}
+
+#[tokio::test]
+async fn proof_backup_covers_accepted_and_unaccepted_raw_payloads() -> Result<()> {
+    let (root, pool, e) = fixture().await?;
+    let accepted_bytes = vec![0xfe; 256 * 1024 + 17];
+    let accepted_sha = accept(&pool, &e, &accepted_bytes).await?;
+    assert_eq!(read_proof(&pool, &e, &accepted_sha).await?, accepted_bytes);
     let draft = Execution::proof_producer(&pool).await?;
     let draft_bytes = b"private unaccepted proof in another run";
     let (draft_sha, _) = upload_fixture(&pool, &draft, draft_bytes).await?;
     let rows: Vec<Option<i64>> = sqlx::query_scalar(
         "SELECT accepted_generation FROM workflow_output_proofs ORDER BY accepted_generation NULLS FIRST",
-    )
-    .fetch_all(&pool)
-    .await?;
+    ).fetch_all(&pool).await?;
     assert_eq!(rows, vec![None, Some(1)]);
     let destination = root.path().join("backup");
-    let window = begin_backup(&pool, &destination).await?;
-    complete_backup(&pool, &window).await?;
-    let manifest: RecoveryManifest =
-        serde_json::from_slice(&tokio::fs::read(destination.join("manifest.json")).await?)?;
+    let manifest = backup(&pool, &destination).await?;
     let expected = BTreeMap::from([
-        (
-            format!("workflow-objects/proofs/{accepted_sha}"),
-            accepted_sha,
-        ),
+        (format!("workflow-objects/proofs/{accepted_sha}"), accepted_sha),
         (format!("workflow-objects/proofs/{draft_sha}"), draft_sha),
     ]);
-    let image=inspect(&destination,&manifest).await?;
-    let actual:BTreeMap<_,_>=proof_files::pinned_set(&image)?.into_keys()
-        .map(|hash|(format!("workflow-objects/proofs/{hash}"),hash)).collect();
-    assert_eq!(
-        actual, expected,
-        "verified backup omits required accepted/draft raw proof payloads"
-    );
+    let image = inspect(&destination, &manifest).await?;
+    let actual: BTreeMap<_, _> = proof_files::pinned_set(&image)?.into_keys()
+        .map(|hash| (format!("workflow-objects/proofs/{hash}"), hash)).collect();
+    assert_eq!(actual, expected, "verified backup omits required accepted/draft raw proof payloads");
     for (relative, hash) in &expected {
-        assert_eq!(
-            sha256_hex(&tokio::fs::read(destination.join("execution").join(relative)).await?),
-            *hash
-        );
+        assert_eq!(sha256_hex(&tokio::fs::read(destination.join("execution").join(relative)).await?), *hash);
     }
     pool.close().await;
     Ok(())
@@ -134,22 +131,7 @@ async fn fixture() -> Result<(tempfile::TempDir, PgPool, Execution)> {
 async fn accept(pool: &PgPool, execution: &Execution, bytes: &[u8]) -> Result<String> {
     let (hash, descriptor) = upload_fixture(pool, execution, bytes).await?;
     let values = BTreeMap::from([("a".to_owned(), descriptor)]);
-    assert_eq!(
-        outputs::commit(
-            pool,
-            &CommitOutputs {
-                run_id: execution.run,
-                stage_execution_id: &execution.stage,
-                agent_execution_id: Some(&execution.agent),
-                expected_generation: 0,
-                idempotency_key: "accepted-proof",
-                inputs: &[],
-                outputs: &values
-            }
-        )
-        .await?,
-        1
-    );
+    assert_eq!(outputs::commit(pool, &commit_req(execution, "accepted-proof", &values)).await?, 1);
     Ok(hash)
 }
 
@@ -185,19 +167,7 @@ async fn cold_snapshot_covers_private_external_draft_without_a_publication() -> 
     let body = "private response".repeat(1024);
     let hash = sha256_hex(body.as_bytes());
     let values = BTreeMap::from([("a".to_owned(), body.clone()), ("b".to_owned(), body)]);
-    outputs::submit(
-        &pool,
-        &CommitOutputs {
-            run_id: execution.run,
-            stage_execution_id: &execution.stage,
-            agent_execution_id: Some(&execution.agent),
-            expected_generation: 0,
-            idempotency_key: "draft-only",
-            inputs: &[],
-            outputs: &values,
-        },
-    )
-    .await?;
+    outputs::submit(&pool, &commit_req(&execution, "draft-only", &values)).await?;
     assert_eq!(outputs::current_generation(&pool, execution.run).await?, 0);
     let destination = root.path().join("backup");
     let manifest = backup(&pool, &destination).await?;
@@ -380,30 +350,19 @@ async fn proof_raw_integrity_rejects_missing_corrupt_short_and_long_payloads() -
         [bytes.as_slice(), b"extra"].concat(),
     ] {
         tokio::fs::write(&file, damaged).await?;
-        assert!(
-            inspect(&destination,&manifest)
-                .await
-                .is_err()
-        );
+        assert!(inspect(&destination, &manifest).await.is_err());
     }
     tokio::fs::remove_file(&file).await?;
-    assert!(
-        inspect(&destination,&manifest)
-            .await
-            .is_err()
-    );
+    assert!(inspect(&destination, &manifest).await.is_err());
     tokio::fs::write(&file, bytes).await?;
-    inspect(&destination,&manifest).await?;
+    inspect(&destination, &manifest).await?;
     pool.close().await;
     Ok(())
 }
 
 #[tokio::test]
 async fn proof_files_reject_fifo_symlinks_and_parent_redirection_without_blocking() -> Result<()> {
-    use std::{
-        ffi::CString,
-        os::unix::{ffi::OsStrExt, fs::symlink},
-    };
+    use std::{ffi::CString, os::unix::{ffi::OsStrExt, fs::symlink}};
     let (root, pool, execution) = fixture().await?;
     let bytes = b"do not follow proof links";
     let hash = accept(&pool, &execution, bytes).await?;
@@ -415,40 +374,23 @@ async fn proof_files_reject_fifo_symlinks_and_parent_redirection_without_blockin
     tokio::fs::write(&outside, bytes).await?;
     tokio::fs::remove_file(&file).await?;
     symlink(&outside, &file)?;
-    assert!(
-        inspect(&destination,&manifest)
-            .await
-            .is_err()
-    );
+    assert!(inspect(&destination, &manifest).await.is_err());
     tokio::fs::remove_file(&file).await?;
     let fifo = CString::new(file.as_os_str().as_bytes())?;
     assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
-    assert!(tokio::time::timeout(
-        Duration::from_secs(2),
-        inspect(&destination,&manifest)
-    )
-    .await?
-    .is_err());
+    assert!(tokio::time::timeout(Duration::from_secs(2), inspect(&destination, &manifest)).await?.is_err());
     tokio::fs::remove_file(&file).await?;
     tokio::fs::write(&file, bytes).await?;
     let saved = destination.join("saved-proofs");
     tokio::fs::rename(&directory, &saved).await?;
     symlink(&saved, &directory)?;
-    assert!(
-        inspect(&destination,&manifest)
-            .await
-            .is_err()
-    );
+    assert!(inspect(&destination, &manifest).await.is_err());
     tokio::fs::remove_file(&directory).await?;
     tokio::fs::rename(saved, &directory).await?;
     let evil_legacy = root.path().join("redirected-objects");
     tokio::fs::create_dir(&evil_legacy).await?;
     symlink(&directory, evil_legacy.join("proofs"))?;
-    assert!(
-        inspect_into(&destination,&manifest,&evil_legacy)
-            .await
-            .is_err()
-    );
+    assert!(inspect_into(&destination, &manifest, &evil_legacy).await.is_err());
     assert_eq!(tokio::fs::read(outside).await?, bytes);
     pool.close().await;
     Ok(())
@@ -460,18 +402,11 @@ async fn missing_proof_backup_preserves_last_verified_and_retry_is_safe() -> Res
     let bytes = b"last verified proof";
     let hash = accept(&pool, &execution, bytes).await?;
     backup(&pool, &root.path().join("good")).await?;
-    let good: String =
-        sqlx::query_scalar("SELECT backup_id FROM review_storage_last_verified_backup")
-            .fetch_one(&pool)
-            .await?;
+    let good = last_verified_backup(&pool).await?;
     tokio::fs::remove_file(proof_root(&pool).await?.join(&hash)).await?;
     let window = begin_backup(&pool, &root.path().join("incomplete")).await?;
     assert!(complete_backup(&pool, &window).await.is_err());
-    let after: String =
-        sqlx::query_scalar("SELECT backup_id FROM review_storage_last_verified_backup")
-            .fetch_one(&pool)
-            .await?;
-    assert_eq!(after, good);
+    assert_eq!(last_verified_backup(&pool).await?, good);
     assert!(!root.path().join("incomplete/last_verified_backup").exists());
     tokio::fs::write(proof_root(&pool).await?.join(&hash), bytes).await?;
     backup(&pool, &root.path().join("retry")).await?;
@@ -498,11 +433,7 @@ async fn proof_only_b_archive_restores_from_sidecar_without_original_raw_source(
     let manifest = backup(&pool, &destination).await?;
     let bytes = vec![0x73; 128 * 1024 + 3];
     let hash = accept(&pool, &execution, &bytes).await?;
-    let event: i64 =
-        sqlx::query_scalar("SELECT event_id FROM review_storage_acceptances WHERE run_id=$1")
-            .bind(execution.run.to_string())
-            .fetch_one(&pool)
-            .await?;
+    let event = accepted_event(&pool, execution.run).await?;
     assert!(event > manifest.frontier);
     archive_event(&pool, event, &crate::pg_fixture::archive_destination(&pool).await?).await?;
     let (_, path, candidate) = archived_candidate(&pool, &execution).await?;
@@ -527,56 +458,26 @@ async fn proof_only_b_archive_restores_from_sidecar_without_original_raw_source(
 async fn b_proof_archive_missing_refs_metadata_corruption_and_wrong_identity_hold() -> Result<()> {
     let (root, pool, execution) = fixture().await?;
     let hash = accept(&pool, &execution, b"archive B required bytes").await?;
-    let event: i64 =
-        sqlx::query_scalar("SELECT event_id FROM review_storage_acceptances WHERE run_id=$1")
-            .bind(execution.run.to_string())
-            .fetch_one(&pool)
-            .await?;
+    let event = accepted_event(&pool, execution.run).await?;
     archive_event(&pool, event, &crate::pg_fixture::archive_destination(&pool).await?).await?;
     let (_, path, candidate) = archived_candidate(&pool, &execution).await?;
     let mut omitted = candidate.clone();
     omitted.proofs.clear();
-    assert!(proof_files::restore_archive(&pool, &path, 1, &omitted)
-        .await
-        .is_err());
+    assert!(proof_files::restore_archive(&pool, &path, 1, &omitted).await.is_err());
     let mut changed = serde_json::to_value(&candidate)?;
     changed["proofs"][0]["agent_execution_id"] = json!("another-producer");
     let wrong: CapturedCandidate = serde_json::from_value(changed)?;
-    assert!(proof_files::restore_archive(&pool, &path, 1, &wrong)
-        .await
-        .is_err());
-    assert!(proof_files::restore_archive(&pool, &path, 2, &candidate)
-        .await
-        .is_err());
-    let raw = path
-        .with_file_name(format!(
-            "{}.proofs",
-            path.file_name().unwrap().to_string_lossy()
-        ))
-        .join(&hash);
+    assert!(proof_files::restore_archive(&pool, &path, 1, &wrong).await.is_err());
+    assert!(proof_files::restore_archive(&pool, &path, 2, &candidate).await.is_err());
+    let raw = path.with_file_name(format!("{}.proofs", path.file_name().unwrap().to_string_lossy())).join(&hash);
     let bytes = tokio::fs::read(&raw).await?;
     tokio::fs::write(&raw, vec![0; bytes.len()]).await?;
-    assert!(
-        proof_files::restore_archive(&pool, &path, 1, &candidate)
-            .await
-            .is_err(),
-        "live raw bytes must not substitute for archive corruption"
-    );
+    assert!(proof_files::restore_archive(&pool, &path, 1, &candidate).await.is_err(), "live raw bytes must not substitute for archive corruption");
     tokio::fs::remove_file(&raw).await?;
-    assert!(proof_files::restore_archive(&pool, &path, 1, &candidate)
-        .await
-        .is_err());
+    assert!(proof_files::restore_archive(&pool, &path, 1, &candidate).await.is_err());
     tokio::fs::write(&raw, bytes).await?;
-    sqlx::query("DELETE FROM workflow_output_proofs WHERE run_id=$1")
-        .bind(execution.run.to_string())
-        .execute(&pool)
-        .await?;
-    assert!(
-        proof_files::restore_archive(&pool, &path, 1, &candidate)
-            .await
-            .is_err(),
-        "omitted live metadata must not pass as a legacy archive"
-    );
+    sqlx::query("DELETE FROM workflow_output_proofs WHERE run_id=$1").bind(execution.run.to_string()).execute(&pool).await?;
+    assert!(proof_files::restore_archive(&pool, &path, 1, &candidate).await.is_err(), "omitted live metadata must not pass as a legacy archive");
     pool.close().await;
     Ok(())
 }
@@ -599,37 +500,14 @@ async fn failed_b_archive_keeps_prior_pointer_and_legacy_serialization_bytes() -
     assert_eq!(serde_json::to_vec(&candidate)?, legacy);
     let (root, pool, execution) = fixture().await?;
     let hash = accept(&pool, &execution, b"archive durable pointer").await?;
-    let event: i64 =
-        sqlx::query_scalar("SELECT event_id FROM review_storage_acceptances WHERE run_id=$1")
-            .bind(execution.run.to_string())
-            .fetch_one(&pool)
-            .await?;
+    let event = accepted_event(&pool, execution.run).await?;
     prior_archive(&pool, event, &root.path().join("good-archive")).await?;
-    let before: (String, String) = sqlx::query_as(
-        "SELECT archive_path,manifest_hash FROM public.review_storage_event_archives
-         WHERE store_id=current_setting('chainworks.store_id') AND event_id=$1",
-    )
-    .bind(event)
-    .fetch_one(&pool)
-    .await?;
+    let before = archive_row(&pool, event).await?;
     tokio::fs::remove_file(proof_root(&pool).await?.join(&hash)).await?;
     let destination = crate::pg_fixture::archive_destination(&pool).await?;
-    assert!(
-        archive_event(&pool, event, &destination)
-            .await
-            .is_err()
-    );
-    let after: (String, String) = sqlx::query_as(
-        "SELECT archive_path,manifest_hash FROM public.review_storage_event_archives
-         WHERE store_id=current_setting('chainworks.store_id') AND event_id=$1",
-    )
-    .bind(event)
-    .fetch_one(&pool)
-    .await?;
-    assert_eq!(after, before);
-    assert!(!destination
-        .join(Path::new(&before.0).file_name().unwrap())
-        .exists());
+    assert!(archive_event(&pool, event, &destination).await.is_err());
+    assert_eq!(archive_row(&pool, event).await?, before);
+    assert!(!destination.join(Path::new(&before.0).file_name().unwrap()).exists());
     pool.close().await;
     Ok(())
 }
@@ -640,10 +518,7 @@ async fn cancelled_proof_backup_retains_existing_lock_until_physical_copy_finish
     let bytes = b"physical backup ownership";
     let hash = accept(&pool, &execution, bytes).await?;
     backup(&pool, &root.path().join("good")).await?;
-    let prior: String =
-        sqlx::query_scalar("SELECT backup_id FROM review_storage_last_verified_backup")
-            .fetch_one(&pool)
-            .await?;
+    let prior = last_verified_backup(&pool).await?;
     let destination = root.path().join("paused-backup");
     let window = begin_backup(&pool, &destination).await?;
     let pause = proof_files::copy_test::on(destination.join("execution/workflow-objects/proofs"));
@@ -654,18 +529,8 @@ async fn cancelled_proof_backup_retains_existing_lock_until_physical_copy_finish
     task.abort();
     assert!(task.await.unwrap_err().is_cancelled());
     let lock = format!("backup-{}", window.backup_id);
-    assert_eq!(
-        super::super::cleanup::lifecycle_lock(&pool, &lock)
-            .await
-            .unwrap_err()
-            .to_string(),
-        "review_storage_lifecycle_busy"
-    );
-    let retained: String =
-        sqlx::query_scalar("SELECT backup_id FROM review_storage_last_verified_backup")
-            .fetch_one(&pool)
-            .await?;
-    assert_eq!(retained, prior);
+    assert_eq!(super::super::cleanup::lifecycle_lock(&pool, &lock).await.unwrap_err().to_string(), "review_storage_lifecycle_busy");
+    assert_eq!(last_verified_backup(&pool).await?, prior);
     assert!(!destination.join("manifest.json").exists());
     pause.release();
     // ACK is emitted after the blocking closure drops its open files and its
@@ -675,77 +540,39 @@ async fn cancelled_proof_backup_retains_existing_lock_until_physical_copy_finish
     cancel_backup(&pool, &window.backup_id).await?;
     let retry = root.path().join("retry-backup");
     backup(&pool, &retry).await?;
-    assert_eq!(
-        tokio::fs::read(retry.join(format!("execution/workflow-objects/proofs/{hash}"))).await?,
-        bytes
-    );
+    assert_eq!(tokio::fs::read(retry.join(format!("execution/workflow-objects/proofs/{hash}"))).await?, bytes);
     pool.close().await;
     Ok(())
 }
 
 #[tokio::test]
-async fn cancelled_b_archive_drains_physical_copy_before_retry_and_keeps_held_route() -> Result<()>
-{
+async fn cancelled_b_archive_drains_physical_copy_before_retry_and_keeps_held_route() -> Result<()> {
     let (root, pool, execution) = fixture().await?;
     let bytes = b"physical archive ownership";
     let hash = accept(&pool, &execution, bytes).await?;
-    let event: i64 =
-        sqlx::query_scalar("SELECT event_id FROM review_storage_acceptances WHERE run_id=$1")
-            .bind(execution.run.to_string())
-            .fetch_one(&pool)
-            .await?;
+    let event = accepted_event(&pool, execution.run).await?;
     prior_archive(&pool, event, &root.path().join("good-archive")).await?;
-    let prior: (String, String) = sqlx::query_as(
-        "SELECT archive_path,manifest_hash FROM public.review_storage_event_archives
-         WHERE store_id=current_setting('chainworks.store_id') AND event_id=$1",
-    )
-    .bind(event)
-    .fetch_one(&pool)
-    .await?;
-    sqlx::query(
-        "UPDATE review_storage_routes SET backend='postgresql_v1',state='held' WHERE run_id=$1",
-    )
-    .bind(execution.run.to_string())
-    .execute(&pool)
-    .await?;
+    let prior = archive_row(&pool, event).await?;
+    sqlx::query("UPDATE review_storage_routes SET backend='postgresql_v1',state='held' WHERE run_id=$1")
+        .bind(execution.run.to_string()).execute(&pool).await?;
     let destination = crate::pg_fixture::archive_destination(&pool).await?;
     let name = Path::new(&prior.0).file_name().unwrap().to_string_lossy();
     let pause = proof_files::copy_test::on(destination.join(format!("{name}.proofs")));
     let task_pool = pool.clone();
     let task_destination = destination.clone();
-    let task =
-        tokio::spawn(async move { archive_event(&task_pool, event, &task_destination).await });
+    let task = tokio::spawn(async move { archive_event(&task_pool, event, &task_destination).await });
     tokio::time::timeout(Duration::from_secs(10), pause.entered()).await?;
     task.abort();
     assert!(task.await.unwrap_err().is_cancelled());
-    assert_eq!(
-        proof_files::owner(&pool, &format!("archive-{event}"), &destination)
-            .await
-            .unwrap_err()
-            .to_string(),
-        "review_storage_lifecycle_busy"
-    );
-    let retained: (String, String) = sqlx::query_as(
-        "SELECT archive_path,manifest_hash FROM public.review_storage_event_archives
-         WHERE store_id=current_setting('chainworks.store_id') AND event_id=$1",
-    )
-    .bind(event)
-    .fetch_one(&pool)
-    .await?;
-    assert_eq!(retained, prior);
-    assert_eq!(
-        super::super::route(&pool, execution.run).await?.state,
-        "held"
-    );
+    assert_eq!(proof_files::owner(&pool, &format!("archive-{event}"), &destination).await.unwrap_err().to_string(), "review_storage_lifecycle_busy");
+    assert_eq!(archive_row(&pool, event).await?, prior);
+    assert_eq!(super::super::route(&pool, execution.run).await?.state, "held");
     assert!(!destination.join(name.as_ref()).exists());
     pause.release();
     tokio::time::timeout(Duration::from_secs(10), pause.finished()).await?;
     drop(proof_files::owner(&pool, &format!("archive-{event}"), &destination).await?);
     archive_event(&pool, event, &destination).await?;
-    assert_eq!(
-        super::super::route(&pool, execution.run).await?.state,
-        "held"
-    );
+    assert_eq!(super::super::route(&pool, execution.run).await?.state, "held");
     let (_, path, candidate) = archived_candidate(&pool, &execution).await?;
     assert_eq!(path.parent(), Some(destination.as_path()));
     tokio::fs::remove_file(proof_root(&pool).await?.join(&hash)).await?;
@@ -758,7 +585,7 @@ async fn cancelled_b_archive_drains_physical_copy_before_retry_and_keeps_held_ro
 #[tokio::test]
 #[ignore = "requires explicit isolated PostgreSQL fixture"]
 async fn postgres_mixed_b_archive_recovers_actual_pg_rows_and_raw_proof_loss() -> Result<()> {
-    let (root, pool, execution) = fixture().await?;
+    let (_root, pool, execution) = fixture().await?;
     let pg=crate::session_store::get(&pool).unwrap().pg.clone();
     crate::pg_fixture::require_route(&pool, execution.run, 1, "postgresql_v1").await?;
     let destination = crate::pg_fixture::backup_destination(&pool).await?;
@@ -768,31 +595,9 @@ async fn postgres_mixed_b_archive_recovers_actual_pg_rows_and_raw_proof_loss() -
     let bytes = vec![0x4e; 128 * 1024 + 29];
     let (hash, descriptor) = upload_fixture(&pool, &execution, &bytes).await?;
     let review = "exact historical mixed review body ".repeat(12);
-    let values = BTreeMap::from([
-        ("a".to_owned(), descriptor),
-        ("proposal_review_binary".to_owned(), review.clone()),
-    ]);
-    assert_eq!(
-        outputs::commit(
-            &pool,
-            &CommitOutputs {
-                run_id: execution.run,
-                stage_execution_id: &execution.stage,
-                agent_execution_id: Some(&execution.agent),
-                expected_generation: 0,
-                idempotency_key: "mixed-b-proof",
-                inputs: &[],
-                outputs: &values
-            }
-        )
-        .await?,
-        1
-    );
-    let event: i64 =
-        sqlx::query_scalar("SELECT event_id FROM review_storage_acceptances WHERE run_id=$1")
-            .bind(execution.run.to_string())
-            .fetch_one(&pool)
-            .await?;
+    let values = BTreeMap::from([("a".to_owned(), descriptor), ("proposal_review_binary".to_owned(), review.clone())]);
+    assert_eq!(outputs::commit(&pool, &commit_req(&execution, "mixed-b-proof", &values)).await?, 1);
+    let event = accepted_event(&pool, execution.run).await?;
     assert!(event > manifest.frontier);
     let candidates: i64 =
         sqlx::query_scalar("SELECT COUNT(*) FROM review_storage_candidates WHERE run_id=$1")
