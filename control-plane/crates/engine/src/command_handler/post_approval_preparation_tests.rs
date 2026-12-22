@@ -1679,7 +1679,7 @@ async fn advance_retry_run_public_typed_payload_is_claimed_and_completed() {
     assert_eq!(actual.payload_json, retry.payload_json);
     for old in &original.work {
         let cur = finished.work.iter().find(|i| i.id == old.id).unwrap();
-        assert_eq!((&cur.payload_json, cur.status, cur.attempt_count), (&old.payload_json, WorkItemStatus::Completed, 1));
+        assert_eq!((&cur.payload_json, cur.status.clone(), cur.attempt_count), (&old.payload_json, WorkItemStatus::Completed, 1));
     }
     assert!(finished.work.iter().all(|i| i.id == retry.id || (i.status == WorkItemStatus::Completed && i.attempt_count == 1)));
     assert_completed_run_and_done_stage(&finished, projection);
@@ -1692,7 +1692,7 @@ async fn advance_retry_run_public_typed_payload_is_claimed_and_completed() {
         }
         Err(error) => {
             assert_eq!(error, &AdvanceRunPayloadError::InvalidEnqueueReason);
-            assert_eq!((actual.status, actual.attempt_count, actual.last_error.as_deref()), (WorkItemStatus::Failed, 0, Some("advance_run_payload_invalid_enqueue_reason")));
+            assert_eq!((actual.status.clone(), actual.attempt_count, actual.last_error.as_deref()), (WorkItemStatus::Failed, 0, Some("advance_run_payload_invalid_enqueue_reason")));
             false
         }
     };

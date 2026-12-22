@@ -13690,7 +13690,7 @@ mod tests {
     fn write_selection_plan(
         tmp: &tempfile::TempDir,
         plan: &RunPlan,
-        bindings: &[&workflow::plan::DynamicCandidateBinding],
+        bindings: &[&domain::routing::CompiledDynamicAgentBinding],
     ) -> AgentSelectionPlanV1 {
         let routing_dir = tmp.path().join("routing");
         std::fs::create_dir_all(&routing_dir).unwrap();
