@@ -170,7 +170,14 @@ async fn type_fields_introspect(schema: &AppSchema, type_name: &str) -> Vec<serd
 }
 
 async fn type_field_names(schema: &AppSchema, type_name: &str) -> Vec<String> {
-    type_fields_introspect(schema, type_name).await.into_iter().filter_map(|f| f["name"].as_str().map(str::to_string)).collect()
+    let q = format!(r#"{{ __type(name: "{type_name}") {{ fields {{ name }} }} }}"#);
+    let resp = operator_request(schema, q).await;
+    assert!(resp.errors.is_empty(), "introspection failed: {:?}", resp.errors);
+    let data = resp.data.into_json().unwrap();
+    data["__type"]["fields"]
+        .as_array()
+        .map(|arr| arr.iter().filter_map(|f| f["name"].as_str().map(str::to_string)).collect())
+        .unwrap_or_default()
 }
 
 async fn query_health(schema: &AppSchema, run_id: &str, fields: &str) -> serde_json::Value {
