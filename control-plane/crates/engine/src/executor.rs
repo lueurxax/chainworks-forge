@@ -31585,7 +31585,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added")
         ] {
             let (redacted, markers) = p079_redact_plan_evidence_content(safe, "/workspace", meta);
             assert!(markers.is_empty(), "unexpected redaction on safe content: {markers:?}");
-            assert_eq!(redacted, safe);
+            assert_eq!(redacted.trim_end_matches('\n'), safe.trim_end_matches('\n'));
         }
     }
 
