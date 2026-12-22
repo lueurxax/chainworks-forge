@@ -7,21 +7,104 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
 };
+async fn reopen_pool(dir: &tempfile::TempDir) -> Result<PgPool> {
+    crate::pg_fixture::registered(&dir.path().join("forge.sqlite").display().to_string()).await
+}
+
 pub(super) async fn setup() -> Result<(tempfile::TempDir, PgPool, RunId)> {
     let dir = tempfile::tempdir()?;
-    let pool = crate::pg_fixture::registered(&format!(
-        "{}",
-        dir.path().join("forge.sqlite").display()
-    ))
-    .await?;
+    let pool = reopen_pool(&dir).await?;
     let run = RunId::new();
     let idea = IdeaId::new();
     sqlx::query("INSERT INTO ideas(id,title,body,created_at) VALUES($1,'lifecycle','test','now')")
-        .bind(idea.to_string())
-        .execute(&pool)
-        .await?;
-    sqlx::query("INSERT INTO runs(id,idea_id,workflow_id,workflow_title,workspace_root,artifact_root,started_at) VALUES($1,$2,'review_storage','review_storage','unused','unused','now')").bind(run.to_string()).bind(idea.to_string()).execute(&pool).await?;
+        .bind(idea.to_string()).execute(&pool).await?;
+    sqlx::query("INSERT INTO runs(id,idea_id,workflow_id,workflow_title,workspace_root,artifact_root,started_at) VALUES($1,$2,'review_storage','review_storage','unused','unused','now')")
+        .bind(run.to_string()).bind(idea.to_string()).execute(&pool).await?;
     Ok((dir, pool, run))
+}
+
+async fn setup_pg_stage(
+    max_conns: u32,
+    register_backup: bool,
+) -> Result<(tempfile::TempDir, PgPool, RunId, PgPool, String)> {
+    let (dir, pool, run) = setup().await?;
+    let pg = crate::pg_fixture::server_with(sqlx::postgres::PgPoolOptions::new().max_connections(max_conns)).await?;
+    storage::verify_backend(&pg).await?;
+    storage::install_backend(&pool, pg.clone()).await?;
+    if register_backup {
+        let backup_pg = pg.clone();
+        storage::backend::register_native_backup_loader(
+            &pool,
+            Arc::new(move || {
+                let pool = backup_pg.clone();
+                Box::pin(async move { Ok(storage::backend::BackupSession { pool, native: true }) })
+            }),
+        )
+        .await?;
+    }
+    crate::pg_fixture::require_route(&pool, run, 1, storage::POSTGRES_BACKEND).await?;
+    let stage = domain::ids::StageExecutionId::new().to_string();
+    sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at) VALUES($1,$2,'review','review','running','now')")
+        .bind(&stage).bind(run.to_string()).execute(&pool).await?;
+    Ok((dir, pool, run, pg, stage))
+}
+
+async fn begin_owned_backup(pool: &PgPool) -> Result<storage::recovery::BackupWindow> {
+    let root = owned_root(pool, "backups").await?;
+    storage::recovery::begin_backup(pool, &root.join(uuid::Uuid::new_v4().to_string())).await
+}
+
+async fn last_verified_id(pool: &PgPool) -> Result<String> {
+    Ok(sqlx::query_scalar("SELECT backup_id FROM review_storage_last_verified_backup WHERE singleton=1")
+        .fetch_one(pool)
+        .await?)
+}
+
+async fn window_deadline(pool: &PgPool, id: &str) -> Result<i64> {
+    Ok(sqlx::query_scalar("SELECT deadline_ms FROM review_storage_backup_windows WHERE backup_id=$1")
+        .bind(id)
+        .fetch_one(pool)
+        .await?)
+}
+
+async fn window_state(pool: &PgPool, id: &str) -> Result<String> {
+    Ok(sqlx::query_scalar("SELECT state FROM review_storage_backup_windows WHERE backup_id=$1")
+        .bind(id)
+        .fetch_one(pool)
+        .await?)
+}
+
+async fn reconcile_row(pool: &PgPool) -> Result<(String, String, i64)> {
+    Ok(sqlx::query_as(
+        "SELECT state,error_code,deadline_ms FROM review_storage_backup_windows WHERE backup_id='reconcile-fixture'",
+    )
+    .fetch_one(pool)
+    .await?)
+}
+
+async fn commit_one(
+    pool: &PgPool,
+    run: RunId,
+    stage: &str,
+    expected_generation: i64,
+    key: &str,
+    name: &str,
+    body: &str,
+) -> Result<i64> {
+    let values = BTreeMap::from([(name.into(), body.into())]);
+    crate::repos::workflow_outputs::commit(
+        pool,
+        &crate::repos::workflow_outputs::CommitOutputs {
+            run_id: run,
+            stage_execution_id: stage,
+            agent_execution_id: None,
+            expected_generation,
+            idempotency_key: key,
+            inputs: &[],
+            outputs: &values,
+        },
+    )
+    .await
 }
 async fn abandoned(pool: &PgPool, run: RunId, key: &str) -> Result<String> {
     let bytes = key.as_bytes();
@@ -89,32 +172,17 @@ async fn lifecycle_step_resumes_persisted_deletion_and_bounds_expired_selection(
 async fn lifecycle_worker_resumes_backup_after_reopen_and_allows_operator_cancellation(
 ) -> Result<()> {
     let (dir, pool, _run) = setup().await?;
-    let root = owned_root(&pool, "backups").await?;
-    let window =
-        storage::recovery::begin_backup(&pool, &root.join(uuid::Uuid::new_v4().to_string()))
-            .await?;
+    let window = begin_owned_backup(&pool).await?;
     let deadline = window.deadline_ms;
     sqlx::query("UPDATE review_storage_backup_windows SET state='capturing' WHERE backup_id=$1")
-        .bind(&window.backup_id)
-        .execute(&pool)
-        .await?;
+        .bind(&window.backup_id).execute(&pool).await?;
     pool.close().await;
-    let pool = crate::pg_fixture::registered(&format!(
-        "{}",
-        dir.path().join("forge.sqlite").display()
-    ))
-    .await?;
+    let pool = reopen_pool(&dir).await?;
     let (stop, rx) = tokio::sync::watch::channel(false);
     let worker = tokio::spawn(run_worker(pool.clone(), rx));
     tokio::time::timeout(std::time::Duration::from_secs(10), async {
         loop {
-            let state: String = sqlx::query_scalar(
-                "SELECT state FROM review_storage_backup_windows WHERE backup_id=$1",
-            )
-            .bind(&window.backup_id)
-            .fetch_one(&pool)
-            .await?;
-            if state == "verified" {
+            if window_state(&pool, &window.backup_id).await? == "verified" {
                 break Ok::<(), anyhow::Error>(());
             }
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
@@ -123,27 +191,11 @@ async fn lifecycle_worker_resumes_backup_after_reopen_and_allows_operator_cancel
     .await??;
     stop.send(true)?;
     worker.await?;
-    let actual: i64 = sqlx::query_scalar(
-        "SELECT deadline_ms FROM review_storage_backup_windows WHERE backup_id=$1",
-    )
-    .bind(&window.backup_id)
-    .fetch_one(&pool)
-    .await?;
-    assert_eq!(
-        actual, deadline,
-        "restart cannot extend the approved freeze"
-    );
-    let second =
-        storage::recovery::begin_backup(&pool, &root.join(uuid::Uuid::new_v4().to_string()))
-            .await?;
+    assert_eq!(window_deadline(&pool, &window.backup_id).await?, deadline, "restart cannot extend the approved freeze");
+    let second = begin_owned_backup(&pool).await?;
     cancel_pending_backup(&pool, &second.backup_id).await?;
     assert!(storage::recovery::pending_backup(&pool).await?.is_none());
-    let last: String = sqlx::query_scalar(
-        "SELECT backup_id FROM review_storage_last_verified_backup WHERE singleton=1",
-    )
-    .fetch_one(&pool)
-    .await?;
-    assert_eq!(last, window.backup_id);
+    assert_eq!(last_verified_id(&pool).await?, window.backup_id);
     Ok(())
 }
 
@@ -153,47 +205,11 @@ async fn operator_archive_and_physical_loss_restore_use_owned_paths_and_current_
 ) -> Result<()> {
     use crate::repos::{
         review_source_access::{self as access, PolicyRule, Recipient},
-        workflow_outputs::{self as outputs, CommitOutputs},
+        workflow_outputs as outputs,
     };
-    let (_dir, pool, run) = setup().await?;
-    let pg = crate::pg_fixture::server_with(sqlx::postgres::PgPoolOptions::new().max_connections(4)).await?;
-    storage::verify_backend(&pg).await?;
-    storage::install_backend(&pool, pg.clone()).await?;
-    let backup_pg = pg.clone();
-    storage::backend::register_native_backup_loader(
-        &pool,
-        Arc::new(move || {
-            let pg = backup_pg.clone();
-            Box::pin(async move {
-                Ok(storage::backend::BackupSession {
-                    pool: pg,
-                    native: true,
-                })
-            })
-        }),
-    )
-    .await?;
-    crate::pg_fixture::require_route(&pool, run, 1, storage::POSTGRES_BACKEND).await?;
-    let stage = domain::ids::StageExecutionId::new().to_string();
-    sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at) VALUES($1,$2,'review','review','running','now')").bind(&stage).bind(run.to_string()).execute(&pool).await?;
-    let a = BTreeMap::from([("proposal_review_a".into(), "backup A".into())]);
-    outputs::commit(
-        &pool,
-        &CommitOutputs {
-            run_id: run,
-            stage_execution_id: &stage,
-            agent_execution_id: None,
-            expected_generation: 0,
-            idempotency_key: "a",
-            inputs: &[],
-            outputs: &a,
-        },
-    )
-    .await?;
-    let root = owned_root(&pool, "backups").await?;
-    let window =
-        storage::recovery::begin_backup(&pool, &root.join(uuid::Uuid::new_v4().to_string()))
-            .await?;
+    let (_dir, pool, run, pg, stage) = setup_pg_stage(4, true).await?;
+    commit_one(&pool, run, &stage, 0, "a", "proposal_review_a", "backup A").await?;
+    let window = begin_owned_backup(&pool).await?;
     storage::recovery::complete_backup(&pool, &window).await?;
     let recipient = Recipient::Principal {
         run_id: run,
@@ -210,20 +226,7 @@ async fn operator_archive_and_physical_loss_restore_use_owned_paths_and_current_
         }],
     )
     .await?;
-    let b = BTreeMap::from([("proposal_review_b".into(), "archived B".into())]);
-    outputs::commit(
-        &pool,
-        &CommitOutputs {
-            run_id: run,
-            stage_execution_id: &stage,
-            agent_execution_id: None,
-            expected_generation: 1,
-            idempotency_key: "b",
-            inputs: &[],
-            outputs: &b,
-        },
-    )
-    .await?;
+    commit_one(&pool, run, &stage, 1, "b", "proposal_review_b", "archived B").await?;
     let event: i64 = sqlx::query_scalar(
         "SELECT event_id FROM review_storage_acceptances WHERE run_id=$1 AND generation=2",
     )
@@ -263,32 +266,9 @@ async fn operator_archive_and_physical_loss_restore_use_owned_paths_and_current_
 #[tokio::test]
 #[ignore = "requires explicit isolated PostgreSQL fixture"]
 async fn lifecycle_archive_batch_makes_progress_on_a_publication_burst() -> Result<()> {
-    use crate::repos::workflow_outputs::{self as outputs, CommitOutputs};
-    let (_dir, pool, run) = setup().await?;
-    let pg = crate::pg_fixture::server_with(sqlx::postgres::PgPoolOptions::new().max_connections(4)).await?;
-    storage::verify_backend(&pg).await?;
-    storage::install_backend(&pool, pg.clone()).await?;
-    crate::pg_fixture::require_route(&pool, run, 1, storage::POSTGRES_BACKEND).await?;
-    let stage = domain::ids::StageExecutionId::new().to_string();
-    sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at) VALUES($1,$2,'review','review','running','now')").bind(&stage).bind(run.to_string()).execute(&pool).await?;
+    let (_dir, pool, run, _pg, stage) = setup_pg_stage(4, false).await?;
     for i in 0..12 {
-        let values = BTreeMap::from([(
-            format!("proposal_review_{i}"),
-            format!("original archived body {i}"),
-        )]);
-        outputs::commit(
-            &pool,
-            &CommitOutputs {
-                run_id: run,
-                stage_execution_id: &stage,
-                agent_execution_id: None,
-                expected_generation: i,
-                idempotency_key: &format!("burst-{i}"),
-                inputs: &[],
-                outputs: &values,
-            },
-        )
-        .await?;
+        commit_one(&pool, run, &stage, i, &format!("burst-{i}"), &format!("proposal_review_{i}"), &format!("original archived body {i}")).await?;
     }
     let started = std::time::Instant::now();
     step(&pool).await?;
@@ -310,28 +290,8 @@ async fn lifecycle_archive_batch_makes_progress_on_a_publication_burst() -> Resu
 #[tokio::test]
 #[ignore = "requires explicit isolated PostgreSQL fixture"]
 async fn archive_receipt_requires_the_original_sqlite_acceptance_commitment() -> Result<()> {
-    use crate::repos::workflow_outputs::{self as outputs, CommitOutputs};
-    let (_dir, pool, run) = setup().await?;
-    let pg = crate::pg_fixture::server_with(sqlx::postgres::PgPoolOptions::new().max_connections(4)).await?;
-    storage::verify_backend(&pg).await?;
-    storage::install_backend(&pool, pg.clone()).await?;
-    crate::pg_fixture::require_route(&pool, run, 1, storage::POSTGRES_BACKEND).await?;
-    let stage = domain::ids::StageExecutionId::new().to_string();
-    sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at) VALUES($1,$2,'review','review','running','now')").bind(&stage).bind(run.to_string()).execute(&pool).await?;
-    let values = BTreeMap::from([("proposal_review_a".into(), "unaltered body".into())]);
-    outputs::commit(
-        &pool,
-        &CommitOutputs {
-            run_id: run,
-            stage_execution_id: &stage,
-            agent_execution_id: None,
-            expected_generation: 0,
-            idempotency_key: "a",
-            inputs: &[],
-            outputs: &values,
-        },
-    )
-    .await?;
+    let (_dir, pool, run, pg, stage) = setup_pg_stage(4, false).await?;
+    commit_one(&pool, run, &stage, 0, "a", "proposal_review_a", "unaltered body").await?;
     let (event, id): (i64, String) = sqlx::query_as(
         "SELECT event_id,candidate_id FROM review_storage_acceptances WHERE run_id=$1",
     )
@@ -365,22 +325,7 @@ async fn postgres_original_cleanup_replay_survives_stale_finisher_and_verified_b
 {
     use crate::repos::workflow_outputs::{self as outputs, CommitOutputs};
     use std::{os::fd::AsRawFd, os::unix::fs::OpenOptionsExt};
-    let (_dir, pool, run) = setup().await?;
-    let pg = crate::pg_fixture::server_with(sqlx::postgres::PgPoolOptions::new().max_connections(4)).await?;
-    storage::verify_backend(&pg).await?;
-    storage::install_backend(&pool, pg.clone()).await?;
-    let backup_pg = pg.clone();
-    storage::backend::register_native_backup_loader(
-        &pool,
-        Arc::new(move || {
-            let pool = backup_pg.clone();
-            Box::pin(async move { Ok(storage::backend::BackupSession { pool, native: true }) })
-        }),
-    )
-    .await?;
-    crate::pg_fixture::require_route(&pool, run, 1, storage::POSTGRES_BACKEND).await?;
-    let stage = domain::ids::StageExecutionId::new().to_string();
-    sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at) VALUES($1,$2,'review','review','running','now')").bind(&stage).bind(run.to_string()).execute(&pool).await?;
+    let (_dir, pool, run, _pg, stage) = setup_pg_stage(4, true).await?;
     let values = BTreeMap::from([(
         "proposal_review_a".into(),
         "same scoped bytes after collection".into(),
@@ -444,9 +389,7 @@ async fn postgres_original_cleanup_replay_survives_stale_finisher_and_verified_b
             .content,
         "same scoped bytes after collection"
     );
-    let backups = owned_root(&pool, "backups").await?;
-    let window =
-        recovery::begin_backup(&pool, &backups.join(uuid::Uuid::new_v4().to_string())).await?;
+    let window = begin_owned_backup(&pool).await?;
     recovery::complete_backup(&pool, &window).await?;
     Ok(())
 }
@@ -486,11 +429,9 @@ async fn backup_final_manifest_io_respects_original_deadline_and_preserves_last_
 {
     use std::{ffi::CString, io::Write, os::unix::ffi::OsStrExt};
     let (_dir, pool, _run) = setup().await?;
-    let root = owned_root(&pool, "backups").await?;
-    let good = recovery::begin_backup(&pool, &root.join(uuid::Uuid::new_v4().to_string())).await?;
+    let good = begin_owned_backup(&pool).await?;
     recovery::complete_backup(&pool, &good).await?;
-    let mut stalled =
-        recovery::begin_backup(&pool, &root.join(uuid::Uuid::new_v4().to_string())).await?;
+    let mut stalled = begin_owned_backup(&pool).await?;
     let budget = Duration::from_secs(5);
     let budget_started = std::time::Instant::now();
     let original_deadline = budget_started + budget;
@@ -565,28 +506,13 @@ async fn backup_final_manifest_io_respects_original_deadline_and_preserves_last_
             && elapsed < budget + Duration::from_millis(250),
         "final manifest filesystem I/O outlived the original deadline: {elapsed:?}"
     );
-    let persisted_deadline: i64 = sqlx::query_scalar(
-        "SELECT deadline_ms FROM review_storage_backup_windows WHERE backup_id=$1",
-    )
-    .bind(&stalled.backup_id)
-    .fetch_one(&pool)
-    .await?;
-    assert_eq!(persisted_deadline, stalled.deadline_ms);
-    let state: String =
-        sqlx::query_scalar("SELECT state FROM review_storage_backup_windows WHERE backup_id=$1")
-            .bind(&stalled.backup_id)
-            .fetch_one(&pool)
-            .await?;
+    assert_eq!(window_deadline(&pool, &stalled.backup_id).await?, stalled.deadline_ms);
     assert_eq!(
-        state, "failed",
+        window_state(&pool, &stalled.backup_id).await?,
+        "failed",
         "deadline expiry must release the durable barrier without another worker tick"
     );
-    let last: String = sqlx::query_scalar(
-        "SELECT backup_id FROM review_storage_last_verified_backup WHERE singleton=1",
-    )
-    .fetch_one(&pool)
-    .await?;
-    assert_eq!(last, good.backup_id);
+    assert_eq!(last_verified_id(&pool).await?, good.backup_id);
     Ok(())
 }
 
@@ -595,13 +521,7 @@ async fn backup_final_manifest_io_respects_original_deadline_and_preserves_last_
 async fn cleanup_tick_bounds_cumulative_remote_wait_and_keeps_sqlite_writer_available() -> Result<()>
 {
     use crate::repos::workflow_outputs::{self as outputs, CommitOutputs};
-    let (_dir, pool, run) = setup().await?;
-    let pg = crate::pg_fixture::server_with(sqlx::postgres::PgPoolOptions::new().max_connections(8)).await?;
-    storage::verify_backend(&pg).await?;
-    storage::install_backend(&pool, pg.clone()).await?;
-    crate::pg_fixture::require_route(&pool, run, 1, storage::POSTGRES_BACKEND).await?;
-    let stage = domain::ids::StageExecutionId::new().to_string();
-    sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at) VALUES($1,$2,'review','review','running','now')").bind(&stage).bind(run.to_string()).execute(&pool).await?;
+    let (_dir, pool, run, pg, stage) = setup_pg_stage(8, false).await?;
     for i in 0..3 {
         let values = BTreeMap::from([(
             format!("proposal_review_{i}"),
@@ -665,44 +585,14 @@ async fn cleanup_tick_bounds_cumulative_remote_wait_and_keeps_sqlite_writer_avai
 #[tokio::test]
 #[ignore = "requires explicit isolated PostgreSQL fixture"]
 async fn restore_fences_publication_before_first_manifest_read() -> Result<()> {
-    use crate::repos::workflow_outputs::{self as outputs, CommitOutputs};
     use std::{
         ffi::CString,
         io::Write,
         os::unix::{ffi::OsStrExt, fs::OpenOptionsExt},
     };
-    let (_dir, pool, run) = setup().await?;
-    let pg = crate::pg_fixture::server_with(sqlx::postgres::PgPoolOptions::new().max_connections(8)).await?;
-    storage::verify_backend(&pg).await?;
-    storage::install_backend(&pool, pg.clone()).await?;
-    let backup_pg = pg.clone();
-    storage::backend::register_native_backup_loader(
-        &pool,
-        Arc::new(move || {
-            let pool = backup_pg.clone();
-            Box::pin(async move { Ok(storage::backend::BackupSession { pool, native: true }) })
-        }),
-    )
-    .await?;
-    crate::pg_fixture::require_route(&pool, run, 1, storage::POSTGRES_BACKEND).await?;
-    let stage = domain::ids::StageExecutionId::new().to_string();
-    sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at) VALUES($1,$2,'review','review','running','now')").bind(&stage).bind(run.to_string()).execute(&pool).await?;
-    let values = BTreeMap::from([("proposal_review_a".into(), "healthy accepted A".into())]);
-    outputs::commit(
-        &pool,
-        &CommitOutputs {
-            run_id: run,
-            stage_execution_id: &stage,
-            agent_execution_id: None,
-            expected_generation: 0,
-            idempotency_key: "a",
-            inputs: &[],
-            outputs: &values,
-        },
-    )
-    .await?;
-    let root = owned_root(&pool, "backups").await?;
-    let good = recovery::begin_backup(&pool, &root.join(uuid::Uuid::new_v4().to_string())).await?;
+    let (_dir, pool, run, _pg, stage) = setup_pg_stage(8, true).await?;
+    commit_one(&pool, run, &stage, 0, "a", "proposal_review_a", "healthy accepted A").await?;
+    let good = begin_owned_backup(&pool).await?;
     recovery::complete_backup(&pool, &good).await?;
     let path = good.destination.join("manifest.json");
     let bytes = std::fs::read(&path)?;
@@ -752,23 +642,7 @@ async fn restore_fences_publication_before_first_manifest_read() -> Result<()> {
     let placement = additional_run(&pool).await;
     let transfer=sqlx::query("UPDATE review_storage_routes SET epoch=epoch+1 WHERE run_id=$1")
         .bind(run.to_string()).execute(&pool).await;
-    let b = BTreeMap::from([(
-        "proposal_review_b".into(),
-        "must not publish during restore".into(),
-    )]);
-    let publication = outputs::commit(
-        &pool,
-        &CommitOutputs {
-            run_id: run,
-            stage_execution_id: &stage,
-            agent_execution_id: None,
-            expected_generation: 1,
-            idempotency_key: "b",
-            inputs: &[],
-            outputs: &b,
-        },
-    )
-    .await;
+    let publication = commit_one(&pool, run, &stage, 1, "b", "proposal_review_b", "must not publish during restore").await;
     release.send(())?;
     tokio::task::spawn_blocking(move || writer.join().unwrap()).await??;
     let restored = restore.await?;
@@ -837,27 +711,14 @@ async fn active_backup_fences_all_postgres_route_changes(
 async fn restore_expected_point_and_orphan_restart_reconciliation_are_fail_closed() -> Result<()> {
     let (dir, pool, run) = setup().await?;
     crate::pg_fixture::require_route(&pool, run, 1, storage::POSTGRES_BACKEND).await?;
-    let root = owned_root(&pool, "backups").await?;
-    let good = recovery::begin_backup(&pool, &root.join(uuid::Uuid::new_v4().to_string())).await?;
+    let good = begin_owned_backup(&pool).await?;
     recovery::complete_backup(&pool, &good).await?;
-    assert!(
-        restore_last_verified_expected(&pool, &uuid::Uuid::new_v4().to_string())
-            .await
-            .is_err()
-    );
-    assert_eq!(
-        storage::route(&pool, run).await?.state,
-        "active",
-        "bad expected ID cannot hold healthy history"
-    );
+    assert!(restore_last_verified_expected(&pool, &uuid::Uuid::new_v4().to_string()).await.is_err());
+    assert_eq!(storage::route(&pool, run).await?.state, "active", "bad expected ID cannot hold healthy history");
     let fence = restore::begin_restore(&pool, &good.backup_id, now() + 120_000).await?;
     assert_eq!(storage::route(&pool, run).await?.state, "held");
     pool.close().await;
-    let pool = crate::pg_fixture::registered(&format!(
-        "{}",
-        dir.path().join("forge.sqlite").display()
-    ))
-    .await?;
+    let pool = reopen_pool(&dir).await?;
     step(&pool).await?;
     let (state, reason): (String, String) = sqlx::query_as(
         "SELECT state,error_code FROM review_storage_backup_windows WHERE backup_id=$1",
@@ -865,22 +726,10 @@ async fn restore_expected_point_and_orphan_restart_reconciliation_are_fail_close
     .bind(&fence.restore_id)
     .fetch_one(&pool)
     .await?;
-    assert_eq!(
-        (state.as_str(), reason.as_str()),
-        ("failed", "restore_interrupted")
-    );
-    assert_eq!(
-        storage::route(&pool, run).await?.state,
-        "held",
-        "orphan restore cannot publish an unverified route"
-    );
+    assert_eq!((state.as_str(), reason.as_str()), ("failed", "restore_interrupted"));
+    assert_eq!(storage::route(&pool, run).await?.state, "held", "orphan restore cannot publish an unverified route");
     assert!(recovery::pending_backup(&pool).await?.is_none());
-    let last: String = sqlx::query_scalar(
-        "SELECT backup_id FROM review_storage_last_verified_backup WHERE singleton=1",
-    )
-    .fetch_one(&pool)
-    .await?;
-    assert_eq!(last, good.backup_id);
+    assert_eq!(last_verified_id(&pool).await?, good.backup_id);
     Ok(())
 }
 
@@ -1016,9 +865,7 @@ async fn restore_reconciliation_expires_every_active_restore_phase() -> Result<(
         let queued = observe_restore_reconciliation_queue(&writer, &task, held_depth).await?;
         held.rollback().await?;
         task.await??;
-        let row: (String, String, i64) = sqlx::query_as(
-            "SELECT state,error_code,deadline_ms FROM review_storage_backup_windows WHERE backup_id='reconcile-fixture'",
-        ).fetch_one(&pool).await?;
+        let row = reconcile_row(&pool).await?;
         writer.shutdown().await;
         pool.close().await;
         assert!(queued, "expired {state} restore skipped writer ownership");
@@ -1038,9 +885,7 @@ async fn restore_reconciliation_retains_live_owner_and_fails_orphan() -> Result<
     assert_eq!(restore_reconciliation_rows(&pool).await?, before);
     drop(management);
     restore::reconcile_restore(&pool).await?;
-    let row: (String, String, i64) = sqlx::query_as(
-        "SELECT state,error_code,deadline_ms FROM review_storage_backup_windows WHERE backup_id='reconcile-fixture'",
-    ).fetch_one(&pool).await?;
+    let row = reconcile_row(&pool).await?;
     crate::writer::shared_writer_for(&pool).await.unwrap().shutdown().await;
     pool.close().await;
     assert_eq!(row, ("failed".into(), "restore_interrupted".into(), deadline));
@@ -1064,9 +909,7 @@ async fn restore_reconciliation_rechecks_queued_commit_and_rollback() -> Result<
             .bind(replacement_deadline).execute(&mut **held).await?;
         if commit { held.commit().await?; } else { held.rollback().await?; }
         task.await??;
-        let row: (String, String, i64) = sqlx::query_as(
-            "SELECT state,error_code,deadline_ms FROM review_storage_backup_windows WHERE backup_id='reconcile-fixture'",
-        ).fetch_one(&pool).await?;
+        let row = reconcile_row(&pool).await?;
         drop(management);
         writer.shutdown().await;
         pool.close().await;
