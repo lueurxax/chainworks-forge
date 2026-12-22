@@ -167,6 +167,45 @@ fn actual_stage_task_slot_cannot_authorize_another_frozen_task_of_the_same_role(
 }
 
 #[cfg(target_os = "macos")]
+async fn open_with_writer(path: &std::path::Path) -> Result<PgPool> {
+    let pool = crate::pg_fixture::open(&path.display().to_string()).await?;
+    db::writer::register_shared_writer(&pool, Arc::new(db::writer::DbWriter::new(pool.clone())))
+        .await?;
+    Ok(pool)
+}
+
+#[cfg(target_os = "macos")]
+async fn start_controller(pool: &PgPool) -> Result<ScopeController> {
+    ScopeController::start(pool, crate::execution_broker::current_controller_identity()?).await
+}
+
+#[cfg(target_os = "macos")]
+async fn wait_for_marker(
+    child: &mut std::process::Child,
+    marker: &std::path::Path,
+    exit_msg: &str,
+) -> Result<std::path::PathBuf> {
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        while !marker.is_file() {
+            ensure!(child.try_wait()?.is_none(), "{exit_msg}");
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await??;
+    Ok(std::path::PathBuf::from(std::fs::read_to_string(marker)?))
+}
+
+#[cfg(target_os = "macos")]
+async fn custody_state(pool: &PgPool) -> Result<String> {
+    Ok(sqlx::query_scalar(
+        "SELECT CASE WHEN completed_at IS NULL THEN 'pending' ELSE 'complete' END FROM public.execution_source_custody WHERE store_id=current_setting('chainworks.store_id') AND prepared_at IS NOT NULL",
+    )
+    .fetch_one(pool)
+    .await?)
+}
+
+#[cfg(target_os = "macos")]
 const CLEANUP_CHILD_ARGS: &[&str] = &[
     "--exact",
     "execution_source_dispatch::tests::source_cleanup_controller_child",
@@ -184,37 +223,15 @@ async fn source_cleanup_controller_child() -> Result<()> {
             .context("missing owned child directory")?,
     );
     if std::env::var_os("CHAINWORKS_TEST_RECOVER_BEFORE_RMDIR").is_some() {
-        let pool = crate::pg_fixture::open(&format!(
-            "{}",
-            lab.join("state.db").display()
-        ))
-        .await?;
-        db::writer::register_shared_writer(
-            &pool,
-            Arc::new(db::writer::DbWriter::new(pool.clone())),
-        )
-        .await?;
-        let controller = ScopeController::start(
-            &pool,
-            crate::execution_broker::current_controller_identity()?,
-        )
-        .await?;
+        let pool = open_with_writer(&lab.join("state.db")).await?;
+        let controller = start_controller(&pool).await?;
         let (_stop, rx) = watch::channel(false);
         run_source_cleanup(Arc::new(controller), rx).await;
         anyhow::bail!("intermediate cleanup unexpectedly finished");
     }
-    let (pool, _, req, _) = seeded_claim(&format!(
-        "{}",
-        lab.join("state.db").display()
-    ))
-    .await?;
+    let (pool, _, req, _) = seeded_claim(&lab.join("state.db").display().to_string()).await?;
     let id = uuid::Uuid::new_v4().to_string();
-
-    let controller = ScopeController::start(
-        &pool,
-        crate::execution_broker::current_controller_identity()?,
-    )
-    .await?;
+    let controller = start_controller(&pool).await?;
     let plan = plan_owned_runtime(&controller, &id).await?;
     if let Some(mode) = std::env::var_os("CHAINWORKS_TEST_BEFORE_SCOPE") {
         use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
@@ -324,33 +341,14 @@ async fn restart_cleanup_holds_live_controller_then_removes_crashed_owned_runtim
         .env("CHAINWORKS_TEST_CLEANUP_CHILD_DIR", dir.path())
         .stdin(Stdio::piped())
         .spawn()?;
-    let marker = dir.path().join("prepared");
-    tokio::time::timeout(Duration::from_secs(30), async {
-        while !marker.is_file() {
-            ensure!(
-                child.try_wait()?.is_none(),
-                "owned cleanup child exited before preparation"
-            );
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-        Ok::<(), anyhow::Error>(())
-    })
-    .await??;
-    let root = std::path::PathBuf::from(std::fs::read_to_string(marker)?);
-    let pool = crate::pg_fixture::open(&format!(
-        "{}",
-        dir.path().join("state.db").display()
-    ))
+    let root = wait_for_marker(
+        &mut child,
+        &dir.path().join("prepared"),
+        "owned cleanup child exited before preparation",
+    )
     .await?;
-    db::writer::register_shared_writer(&pool, Arc::new(db::writer::DbWriter::new(pool.clone())))
-        .await?;
-    let controller = Arc::new(
-        ScopeController::start(
-            &pool,
-            crate::execution_broker::current_controller_identity()?,
-        )
-        .await?,
-    );
+    let pool = open_with_writer(&dir.path().join("state.db")).await?;
+    let controller = Arc::new(start_controller(&pool).await?);
     let (tx, rx) = watch::channel(false);
     let worker = tokio::spawn(run_source_cleanup(controller.clone(), rx));
     tokio::time::timeout(Duration::from_secs(15), async {
@@ -364,26 +362,13 @@ async fn restart_cleanup_holds_live_controller_then_removes_crashed_owned_runtim
         Ok::<(), anyhow::Error>(())
     })
     .await??;
-    assert!(
-        root.is_dir(),
-        "the replaced but live controller still owns this runtime"
-    );
-    let state: String = sqlx::query_scalar("SELECT CASE WHEN completed_at IS NULL THEN 'pending' ELSE 'complete' END FROM public.execution_source_custody WHERE store_id=current_setting('chainworks.store_id') AND prepared_at IS NOT NULL")
-        .fetch_one(&pool)
-        .await?;
-    assert_eq!(state, "pending");
-    child
-        .stdin
-        .take()
-        .context("missing owned child input")?
-        .write_all(b"crash\n")?;
+    assert!(root.is_dir(), "the replaced but live controller still owns this runtime");
+    assert_eq!(custody_state(&pool).await?, "pending");
+    child.stdin.take().context("missing owned child input")?.write_all(b"crash\n")?;
     ensure!(child.wait()?.success(), "owned child failed");
     tokio::time::timeout(Duration::from_secs(20), worker).await??;
     drop(tx);
-    let state: String = sqlx::query_scalar("SELECT CASE WHEN completed_at IS NULL THEN 'pending' ELSE 'complete' END FROM public.execution_source_custody WHERE store_id=current_setting('chainworks.store_id') AND prepared_at IS NOT NULL")
-        .fetch_one(&pool)
-        .await?;
-    assert_eq!(state, "complete");
+    assert_eq!(custody_state(&pool).await?, "complete");
     assert!(!root.exists());
     assert!(controller.pending_cleanup().await?.is_empty());
     let owned: bool = sqlx::query_scalar("SELECT EXISTS (
@@ -474,16 +459,12 @@ async fn kill_before_scope_insert_recovers_marked_runtime_and_holds_partial() ->
             .env("CHAINWORKS_TEST_BEFORE_SCOPE", mode)
             .stdin(Stdio::piped())
             .spawn()?;
-        let mark = dir.path().join("prepared");
-        tokio::time::timeout(Duration::from_secs(30), async {
-            while !mark.is_file() {
-                ensure!(child.try_wait()?.is_none(), "test child exited early");
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-            Ok::<_, anyhow::Error>(())
-        })
-        .await??;
-        let path = PathBuf::from(std::fs::read_to_string(mark)?);
+        let path = wait_for_marker(
+            &mut child,
+            &dir.path().join("prepared"),
+            "test child exited early",
+        )
+        .await?;
         let _owned = if mode == "cancelled" {
             assert!(!path.exists());
             None
@@ -585,29 +566,14 @@ async fn kill_before_scope_insert_recovers_marked_runtime_and_holds_partial() ->
                 std::fs::write(path.join("unknown"), b"keep")?;
             }
         }
-        let pool = crate::pg_fixture::open(&format!(
-            "{}",
-            dir.path().join("state.db").display()
-        ))
-        .await?;
-        db::writer::register_shared_writer(
-            &pool,
-            Arc::new(db::writer::DbWriter::new(pool.clone())),
-        )
-        .await?;
+        let pool = open_with_writer(&dir.path().join("state.db")).await?;
         assert_eq!(
             sqlx::query_scalar::<_, i64>("SELECT count(*) FROM public.publication_guards WHERE store_id=current_setting('chainworks.store_id') AND relation='execution_source_scopes'")
                 .fetch_one(&pool)
                 .await?,
             0
         );
-        let controller = Arc::new(
-            ScopeController::start(
-                &pool,
-                crate::execution_broker::current_controller_identity()?,
-            )
-            .await?,
-        );
+        let controller = Arc::new(start_controller(&pool).await?);
         let (stop, rx) = watch::channel(false);
         let attempts_before: i64 =
             sqlx::query_scalar("SELECT attempts FROM public.execution_source_custody WHERE store_id=current_setting('chainworks.store_id') AND prepared_at IS NULL")
@@ -741,13 +707,7 @@ async fn orchestrator_outputless_owner_reaches_native_scoped_dispatch() -> Resul
         "claude",
         &db::evidence_spool::sha256_hex(&std::fs::read(&binary)?),
     )?;
-    let controller = Arc::new(
-        ScopeController::start(
-            &pool,
-            crate::execution_broker::current_controller_identity()?,
-        )
-        .await?,
-    );
+    let controller = Arc::new(start_controller(&pool).await?);
     let dispatch = Arc::new(SourceDispatch::new(
         controller,
         SourceBridgeInstallation::from_path(&binary)?,
