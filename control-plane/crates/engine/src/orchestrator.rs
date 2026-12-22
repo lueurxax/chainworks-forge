@@ -13676,7 +13676,6 @@ mod tests {
         .unwrap();
     }
 
-    #[tokio::test]
     fn test_full_mvp_plan() -> RunPlan {
         let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..");
         workflow::compiler::compile(
