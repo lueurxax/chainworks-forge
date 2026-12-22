@@ -110,6 +110,28 @@ fn query(text: &str, limit: u32, cursor: Option<String>) -> SearchRequest {
         cursor,
     }
 }
+async fn deny_rule(pool: &sqlx::PgPool, run: RunId, version: i64, recipient: &Recipient, source: &str) -> Result<()> {
+    access::configure(
+        pool,
+        run,
+        version,
+        &[PolicyRule { recipient: recipient.clone(), source_name: source.into(), allowed: false }],
+    )
+    .await?;
+    Ok(())
+}
+
+async fn role_pool(dsn: &str, username: &str) -> Result<sqlx::PgPool> {
+    Ok(sqlx::postgres::PgPoolOptions::new()
+        .max_connections(2)
+        .connect_with(sqlx::postgres::PgConnectOptions::from_str(dsn)?.username(username))
+        .await?)
+}
+
+async fn publish_simple(pool: &sqlx::PgPool, run: RunId, stage: &str, key: &str, name: &str, text: &str) -> Result<i64> {
+    publish(pool, run, stage, key, name, text, &[]).await
+}
+
 async fn index_all(pool: &sqlx::PgPool, run: RunId) -> Result<()> {
     let ids: Vec<i64> = sqlx::query_scalar(
         "SELECT event_id FROM review_storage_acceptances WHERE run_id=$1 ORDER BY event_id",
@@ -218,35 +240,11 @@ async fn postgres_retained_bytes_are_readable_while_the_command_writer_is_busy()
 async fn search_policy_case(pool: &sqlx::PgPool, run: RunId, stage: &str) -> Result<()> {
     let alice = who(run, "alice");
     let bob = who(run, "bob");
-    publish(
-        pool,
-        run,
-        stage,
-        "a",
-        "proposal_review_a",
-        "поиск finding alpha",
-        &[],
-    )
+    publish_simple(pool, run, stage, "a", "proposal_review_a", "поиск finding alpha")
     .await?;
-    publish(
-        pool,
-        run,
-        stage,
-        "b",
-        "proposal_review_b",
-        "поиск finding beta",
-        &[],
-    )
+    publish_simple(pool, run, stage, "b", "proposal_review_b", "поиск finding beta")
     .await?;
-    publish(
-        pool,
-        run,
-        stage,
-        "secret",
-        "proposal_review_secret",
-        "forbiddenword секрет",
-        &[],
-    )
+    publish_simple(pool, run, stage, "secret", "proposal_review_secret", "forbiddenword секрет")
     .await?;
     publish(
         pool,
@@ -258,17 +256,7 @@ async fn search_policy_case(pool: &sqlx::PgPool, run: RunId, stage: &str) -> Res
         &["proposal_review_a".into(), "proposal_review_secret".into()],
     )
     .await?;
-    access::configure(
-        pool,
-        run,
-        0,
-        &[PolicyRule {
-            recipient: bob.clone(),
-            source_name: "proposal_review_secret".into(),
-            allowed: false,
-        }],
-    )
-    .await?;
+    deny_rule(pool, run, 0, &bob, "proposal_review_secret").await?;
     index_all(pool, run).await?;
     let denied = search::search(pool, &bob, &query("forbiddenword", 1, None)).await?;
     let absent = search::search(pool, &bob, &query("notpresentanywhere", 1, None)).await?;
@@ -295,15 +283,7 @@ async fn search_policy_case(pool: &sqlx::PgPool, run: RunId, stage: &str) -> Res
     let first = search::search(pool, &bob, &query("finding", 1, None)).await?;
     assert_eq!(first.total, 2);
     let cursor = first.next_cursor.clone().unwrap();
-    publish(
-        pool,
-        run,
-        stage,
-        "later",
-        "proposal_review_later",
-        "finding later",
-        &[],
-    )
+    publish_simple(pool, run, stage, "later", "proposal_review_later", "finding later")
     .await?;
     index_all(pool, run).await?;
     let next = search::search(pool, &bob, &query("finding", 1, Some(cursor.clone()))).await?;
@@ -319,17 +299,7 @@ async fn search_policy_case(pool: &sqlx::PgPool, run: RunId, stage: &str) -> Res
         .unwrap_err()
         .to_string()
         .contains("search_snapshot_expired"));
-    access::configure(
-        pool,
-        run,
-        1,
-        &[PolicyRule {
-            recipient: bob.clone(),
-            source_name: "proposal_review_b".into(),
-            allowed: false,
-        }],
-    )
-    .await?;
+    deny_rule(pool, run, 1, &bob, "proposal_review_b").await?;
     assert!(search::search(pool, &bob, &request)
         .await
         .unwrap_err()
@@ -346,25 +316,9 @@ async fn search_policy_case(pool: &sqlx::PgPool, run: RunId, stage: &str) -> Res
 async fn postgres_projection_out_of_order_duplicate_and_restart_has_contiguous_checkpoint(
 ) -> Result<()> {
     let (pool, run, stage, _, _dir) = setup().await?;
-    publish(
-        &pool,
-        run,
-        &stage,
-        "a",
-        "proposal_review_a",
-        "earliestneedle",
-        &[],
-    )
+    publish_simple(&pool, run, &stage, "a", "proposal_review_a", "earliestneedle")
     .await?;
-    publish(
-        &pool,
-        run,
-        &stage,
-        "b",
-        "proposal_review_b",
-        "latestneedle",
-        &[],
-    )
+    publish_simple(&pool, run, &stage, "b", "proposal_review_b", "latestneedle")
     .await?;
     let ids: Vec<i64> = sqlx::query_scalar(
         "SELECT event_id FROM review_storage_acceptances WHERE run_id=$1 ORDER BY event_id",
@@ -374,12 +328,7 @@ async fn postgres_projection_out_of_order_duplicate_and_restart_has_contiguous_c
     .await?;
     assert_eq!(search::project_event(&pool, ids[1]).await?, 0);
     assert_eq!(search::project_event(&pool, ids[1]).await?, 0);
-    let page = search::search(
-        &pool,
-        &who(run, "alice"),
-        &query("earliestneedle", 10, None),
-    )
-    .await?;
+    let page = search::search(&pool, &who(run, "alice"), &query("earliestneedle", 10, None)).await?;
     assert!(page.hits.is_empty());
     assert_eq!(page.coverage, "lagging");
     assert_eq!(
@@ -390,12 +339,7 @@ async fn postgres_projection_out_of_order_duplicate_and_restart_has_contiguous_c
         1
     );
     assert_eq!(search::project_event(&pool, ids[0]).await?, ids[1]);
-    let page = search::search(
-        &pool,
-        &who(run, "alice"),
-        &query("earliestneedle", 10, None),
-    )
-    .await?;
+    let page = search::search(&pool, &who(run, "alice"), &query("earliestneedle", 10, None)).await?;
     assert_eq!(page.total, 1);
     assert_eq!(page.coverage, "complete");
     Ok(())
@@ -412,15 +356,7 @@ async fn postgres_backup_verified_a_archive_b_and_missing_b_produces_explicit_ho
         available_disk_bytes >= budgets.min_free_disk_bytes,
         "approved minimum free disk exceeded"
     );
-    publish(
-        &pool,
-        run,
-        &stage,
-        "a",
-        "proposal_review_a",
-        "backup original A",
-        &[],
-    )
+    publish_simple(&pool, run, &stage, "a", "proposal_review_a", "backup original A")
     .await?;
     let backup_started = std::time::Instant::now();
     let window = recovery::begin_backup(&pool, &crate::pg_fixture::backup_destination(&pool).await?).await?;
@@ -451,27 +387,9 @@ async fn postgres_backup_verified_a_archive_b_and_missing_b_produces_explicit_ho
     .await?;
     assert_eq!(last, Some(receipt.backup_id.clone()));
     let restricted = who(run, "revoked-after-backup");
-    access::configure(
-        &pool,
-        run,
-        0,
-        &[PolicyRule {
-            recipient: restricted.clone(),
-            source_name: "proposal_review_a".into(),
-            allowed: false,
-        }],
-    )
-    .await?;
+    deny_rule(&pool, run, 0, &restricted, "proposal_review_a").await?;
 
-    publish(
-        &pool,
-        run,
-        &stage,
-        "b",
-        "proposal_review_b",
-        "after backup B",
-        &[],
-    )
+    publish_simple(&pool, run, &stage, "b", "proposal_review_b", "after backup B")
     .await?;
     let b: i64 = sqlx::query_scalar(
         "SELECT event_id FROM review_storage_acceptances WHERE run_id=$1 AND generation=2",
@@ -524,15 +442,7 @@ async fn postgres_backup_verified_a_archive_b_and_missing_b_produces_explicit_ho
             .content,
         "after backup B"
     );
-    publish(
-        &pool,
-        run,
-        &stage,
-        "c",
-        "proposal_review_c",
-        "unarchived C",
-        &[],
-    )
+    publish_simple(&pool, run, &stage, "c", "proposal_review_c", "unarchived C")
     .await?;
     let c_id: String = sqlx::query_scalar(
         "SELECT candidate_id FROM review_storage_acceptances WHERE run_id=$1 AND generation=3",
@@ -610,25 +520,9 @@ async fn postgres_backup_verified_a_archive_b_and_missing_b_produces_explicit_ho
 async fn postgres_epoch_preserves_snapshot_producer_receipts_policy_and_optional_absence(
 ) -> Result<()> {
     let (pool, run, stage, _, _dir) = setup().await?;
-    publish(
-        &pool,
-        run,
-        &stage,
-        "a",
-        "proposal_review_a",
-        "producing G1",
-        &[],
-    )
+    publish_simple(&pool, run, &stage, "a", "proposal_review_a", "producing G1")
     .await?;
-    publish(
-        &pool,
-        run,
-        &stage,
-        "b",
-        "proposal_review_b",
-        "snapshot G2",
-        &[],
-    )
+    publish_simple(&pool, run, &stage, "b", "proposal_review_b", "snapshot G2")
     .await?;
     let before = outputs::read_at(&pool, run, "proposal_review_a", 2)
         .await?
@@ -655,17 +549,7 @@ async fn postgres_epoch_preserves_snapshot_producer_receipts_policy_and_optional
     assert_eq!(receipt,replay);
     assert!(crate::pg_fixture::race_epoch(&pool,run,receipt.epoch-1,"active","held").await.is_err());
     let actor = who(run, "restricted");
-    access::configure(
-        &pool,
-        run,
-        0,
-        &[PolicyRule {
-            recipient: actor.clone(),
-            source_name: "proposal_review_a".into(),
-            allowed: false,
-        }],
-    )
-    .await?;
+    deny_rule(&pool, run, 0, &actor, "proposal_review_a").await?;
     let reference = access::workflow_reference_at(&pool, run, "proposal_review_a", 2).await?;
     assert!(access::authorize(&pool, &actor, &[reference])
         .await
@@ -790,18 +674,9 @@ async fn postgres_search_snapshot_expires_from_original_deadline() -> Result<()>
 #[tokio::test]
 #[ignore = "requires explicit isolated PostgreSQL fixture"]
 async fn postgres_search_runtime_role_requires_no_schema_creation_privilege() -> Result<()> {
-    use std::str::FromStr;
     let (pool, run, stage, pg, _dir) = setup().await?;
     let admin = pg.unwrap();
-    publish(
-        &pool,
-        run,
-        &stage,
-        "a",
-        "proposal_review_a",
-        "leastprivilegeneedle",
-        &[],
-    )
+    publish_simple(&pool, run, &stage, "a", "proposal_review_a", "leastprivilegeneedle")
     .await?;
     index_all(&pool, run).await?;
     let role = format!("review_storage_runtime_{}", uuid::Uuid::new_v4().simple());
@@ -843,15 +718,7 @@ async fn postgres_search_runtime_role_requires_no_schema_creation_privilege() ->
 async fn postgres_projector_worker_isolates_broken_run_and_stops_on_shutdown() -> Result<()> {
     let (pool, broken, broken_stage, pg, _dir) = setup().await?;
     let pg = pg.unwrap();
-    publish(
-        &pool,
-        broken,
-        &broken_stage,
-        "broken",
-        "proposal_review_broken",
-        "unavailable marker",
-        &[],
-    )
+    publish_simple(&pool, broken, &broken_stage, "broken", "proposal_review_broken", "unavailable marker")
     .await?;
     let candidate: String =
         sqlx::query_scalar("SELECT candidate_id FROM review_storage_acceptances WHERE run_id=$1")
@@ -866,15 +733,7 @@ async fn postgres_projector_worker_isolates_broken_run_and_stops_on_shutdown() -
     let stage = StageExecutionId::new().to_string();
     sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at) VALUES($1,$2,'review','review','running','now')").bind(&stage).bind(healthy.to_string()).execute(&pool).await?;
     crate::pg_fixture::require_route(&pool, healthy, 1, "postgresql_v1").await?;
-    publish(
-        &pool,
-        healthy,
-        &stage,
-        "healthy",
-        "proposal_review_healthy",
-        "healthyworkermarker",
-        &[],
-    )
+    publish_simple(&pool, healthy, &stage, "healthy", "proposal_review_healthy", "healthyworkermarker")
     .await?;
     let (stop, shutdown) = tokio::sync::watch::channel(false);
     let worker = tokio::spawn(search::run_projector(pool.clone(), shutdown));
@@ -962,29 +821,13 @@ async fn publish_optional_agent(
 #[ignore = "requires explicit isolated PostgreSQL fixture"]
 async fn postgres_repair_checks_native_optional_absence_and_historical_approval() -> Result<()> {
     let (pool, run, stage, _, _dir) = setup().await?;
-    publish(
-        &pool,
-        run,
-        &stage,
-        "proposal",
-        "proposal_current",
-        "proposal local truth",
-        &[],
-    )
+    publish_simple(&pool, run, &stage, "proposal", "proposal_current", "proposal local truth")
     .await?;
     assert_eq!(
         publish_optional_agent(&pool, run, &stage, "first-review", 1, true).await?,
         2
     );
-    publish(
-        &pool,
-        run,
-        &stage,
-        "independent",
-        "proposal_review_b",
-        "unrelated G3",
-        &[],
-    )
+    publish_simple(&pool, run, &stage, "independent", "proposal_review_b", "unrelated G3")
     .await?;
     let approval = uuid::Uuid::new_v4().to_string();
     sqlx::query("INSERT INTO approvals(id,run_id,stage_id,decision,requested_at) VALUES($1,$2,'review','requested','now')").bind(&approval).bind(run.to_string()).execute(&pool).await?;
@@ -1066,15 +909,7 @@ fn directory_bytes(path: &std::path::Path) -> std::io::Result<u64> {
 async fn postgres_search_ranks_ignore_forbidden_corpus_statistics() -> Result<()> {
     let (pool, run, stage, _, _dir) = setup().await?;
     let actor = who(run, "rank-reader");
-    publish(
-        &pool,
-        run,
-        &stage,
-        "allowed",
-        "proposal_review_allowed",
-        "alpha beta gamma",
-        &[],
-    )
+    publish_simple(&pool, run, &stage, "allowed", "proposal_review_allowed", "alpha beta gamma")
     .await?;
     let rules = (0..10)
         .map(|n| PolicyRule {
@@ -1088,15 +923,7 @@ async fn postgres_search_ranks_ignore_forbidden_corpus_statistics() -> Result<()
     let first = search::search(&pool, &actor, &query("alpha", 100, None)).await?;
     assert_eq!(first.hits.len(), 1);
     for n in 0..10 {
-        publish(
-            &pool,
-            run,
-            &stage,
-            &format!("secret-{n}"),
-            &format!("proposal_review_secret_{n}"),
-            &"otherword ".repeat(100),
-            &[],
-        )
+        publish_simple(&pool, run, &stage, &format!("secret-{n}"), &format!("proposal_review_secret_{n}"), &"otherword ".repeat(100))
         .await?;
     }
     index_all(&pool, run).await?;
@@ -1145,15 +972,7 @@ async fn postgres_restore_reprojects_previously_acknowledged_history_into_empty_
 ) -> Result<()> {
     let (pool, run, stage, admin, dir) = setup().await?;
     let admin = admin.unwrap();
-    publish(
-        &pool,
-        run,
-        &stage,
-        "a",
-        "proposal_review_a",
-        "restoredprojectionmarker",
-        &[],
-    )
+    publish_simple(&pool, run, &stage, "a", "proposal_review_a", "restoredprojectionmarker")
     .await?;
     index_all(&pool, run).await?;
     let backup=crate::pg_fixture::backup_destination(&pool).await?;
@@ -1175,15 +994,7 @@ async fn postgres_restore_reprojects_previously_acknowledged_history_into_empty_
 async fn postgres_cold_recovery_reprojects_acknowledged_history_into_empty_target(
 ) -> Result<()> {
     let (pool, run, stage, _, _dir) = setup().await?;
-    publish(
-        &pool,
-        run,
-        &stage,
-        "a",
-        "proposal_review_a",
-        "transferredprojectionmarker",
-        &[],
-    )
+    publish_simple(&pool, run, &stage, "a", "proposal_review_a", "transferredprojectionmarker")
     .await?;
     index_all(&pool, run).await?;
     let path=_dir.path().join("cold");
@@ -1271,15 +1082,7 @@ fn measured_free_disk_bytes(path: &std::path::Path) -> std::io::Result<u64> {
 #[ignore = "requires explicit isolated PostgreSQL fixture"]
 async fn postgres_stream_acknowledgement_never_proves_another_owners_coverage() -> Result<()> {
     let (pool,run,stage,_,_dir)=setup().await?;
-    publish(
-        &pool,
-        run,
-        &stage,
-        "a",
-        "proposal_review_a",
-        "streamackonlymarker",
-        &[],
-    )
+    publish_simple(&pool, run, &stage, "a", "proposal_review_a", "streamackonlymarker")
     .await?;
     let owner=db::session_store::connection::identity(&mut *pool.acquire().await?).await?;
     let other=crate::pg_fixture::registered("").await?;
@@ -1352,15 +1155,7 @@ async fn postgres_logical_manifest_and_tamper_verification() -> Result<()> {
         "review_item_decisions": [decision]
     })
     .to_string();
-    publish(
-        &pool,
-        run,
-        &stage,
-        "pg-dump-item",
-        "proposal_review_a",
-        &decision_json,
-        &[],
-    )
+    publish_simple(&pool, run, &stage, "pg-dump-item", "proposal_review_a", &decision_json)
     .await?;
 
     let root=dir.path().join("verified");
@@ -1490,7 +1285,6 @@ async fn verify_session_ddl(runtime: &sqlx::PgPool, backup: &sqlx::PgPool) -> Re
 #[tokio::test]
 #[ignore = "requires explicit isolated PostgreSQL fixture"]
 async fn postgres_three_role_privilege_separation_and_backup_pool() -> Result<()> {
-    use std::str::FromStr;
     let (pool, run, stage, admin, dir) = setup().await?;
     let admin = admin.unwrap();
     let dsn = std::env::var("REVIEW_STORAGE_TEST_DATABASE_URL")?;
@@ -1510,27 +1304,9 @@ async fn postgres_three_role_privilege_separation_and_backup_pool() -> Result<()
     assert_eq!(report.backup_role, storage::backend::BACKUP_ROLE);
     assert_eq!(report.verified_tables.len(), storage::backend::REVIEW_STORAGE_TABLES.len());
 
-    let migration_pg = sqlx::postgres::PgPoolOptions::new()
-        .max_connections(2)
-        .connect_with(
-            sqlx::postgres::PgConnectOptions::from_str(&dsn)?
-                .username(storage::backend::MIGRATION_ROLE),
-        )
-        .await?;
-    let runtime_pg = sqlx::postgres::PgPoolOptions::new()
-        .max_connections(2)
-        .connect_with(
-            sqlx::postgres::PgConnectOptions::from_str(&dsn)?
-                .username(storage::backend::RUNTIME_ROLE),
-        )
-        .await?;
-    let backup_pg = sqlx::postgres::PgPoolOptions::new()
-        .max_connections(2)
-        .connect_with(
-            sqlx::postgres::PgConnectOptions::from_str(&dsn)?
-                .username(storage::backend::BACKUP_ROLE),
-        )
-        .await?;
+    let migration_pg = role_pool(&dsn, storage::backend::MIGRATION_ROLE).await?;
+    let runtime_pg = role_pool(&dsn, storage::backend::RUNTIME_ROLE).await?;
+    let backup_pg = role_pool(&dsn, storage::backend::BACKUP_ROLE).await?;
 
     let test_result = async {
         storage::backend::verify_role_separation_pools(&migration_pg, &runtime_pg, &backup_pg)
@@ -1581,63 +1357,34 @@ async fn postgres_three_role_privilege_separation_and_backup_pool() -> Result<()
         // Runtime pool writes and reads review history; dedicated backup pool captures and verifies dump.
         storage::install_backend(&pool, runtime_pg.clone()).await?;
         storage::backend::install_backup_backend(&pool, backup_pg.clone()).await?;
-        publish(
-            &pool,
-            run,
-            &stage,
-            "roles-1",
-            "proposal_review_a",
-            "least privilege review body",
-            &[],
-        )
+        publish_simple(&pool, run, &stage, "roles-1", "proposal_review_a", "least privilege review body")
         .await?;
         let window = recovery::begin_backup(&pool, &dir.path().join("role-backup")).await?;
         let receipt = recovery::complete_backup(&pool, &window).await?;
         assert!(receipt.destination.join("execution/last_verified_backup").is_file());
 
-        // Granting schema CREATE to runtime or INSERT to backup must be caught by verify_role_separation.
-        let grant_create = format!(
-            "GRANT CREATE ON SCHEMA public TO {}",
-            storage::backend::RUNTIME_ROLE
-        );
-        sqlx::raw_sql(sqlx::AssertSqlSafe(grant_create.as_str()))
-            .execute(&admin)
-            .await?;
-        assert!(storage::backend::verify_role_separation(&admin).await.is_err());
-        let revoke_create = format!(
-            "REVOKE CREATE ON SCHEMA public FROM {}",
-            storage::backend::RUNTIME_ROLE
-        );
-        sqlx::raw_sql(sqlx::AssertSqlSafe(revoke_create.as_str()))
-            .execute(&admin)
-            .await?;
-        storage::backend::verify_role_separation(&admin).await?;
-
-        let grant_unrelated = format!(
-            "GRANT SELECT ON TABLE public.review_storage_test_unrelated_secret TO {}",
-            storage::backend::RUNTIME_ROLE
-        );
-        sqlx::raw_sql(sqlx::AssertSqlSafe(grant_unrelated.as_str()))
-            .execute(&admin)
-            .await?;
-        assert!(storage::backend::verify_role_separation(&admin).await.is_err());
-        let revoke_unrelated = format!(
-            "REVOKE SELECT ON TABLE public.review_storage_test_unrelated_secret FROM {}",
-            storage::backend::RUNTIME_ROLE
-        );
-        sqlx::raw_sql(sqlx::AssertSqlSafe(revoke_unrelated.as_str()))
-            .execute(&admin)
-            .await?;
-        storage::backend::verify_role_separation(&admin).await?;
-
-        let grant_insert = format!(
-            "GRANT INSERT ON TABLE public.review_storage_candidates TO {}",
-            storage::backend::BACKUP_ROLE
-        );
-        sqlx::raw_sql(sqlx::AssertSqlSafe(grant_insert.as_str()))
-            .execute(&admin)
-            .await?;
-        assert!(storage::backend::verify_role_separation(&admin).await.is_err());
+        // Granting schema CREATE or unrelated SELECT to runtime, or INSERT to backup, must fail verification.
+        for (grant, revoke) in [
+            (
+                format!("GRANT CREATE ON SCHEMA public TO {}", storage::backend::RUNTIME_ROLE),
+                Some(format!("REVOKE CREATE ON SCHEMA public FROM {}", storage::backend::RUNTIME_ROLE)),
+            ),
+            (
+                format!("GRANT SELECT ON TABLE public.review_storage_test_unrelated_secret TO {}", storage::backend::RUNTIME_ROLE),
+                Some(format!("REVOKE SELECT ON TABLE public.review_storage_test_unrelated_secret FROM {}", storage::backend::RUNTIME_ROLE)),
+            ),
+            (
+                format!("GRANT INSERT ON TABLE public.review_storage_candidates TO {}", storage::backend::BACKUP_ROLE),
+                None,
+            ),
+        ] {
+            sqlx::raw_sql(sqlx::AssertSqlSafe(grant.as_str())).execute(&admin).await?;
+            assert!(storage::backend::verify_role_separation(&admin).await.is_err(), "{grant}");
+            if let Some(revoke) = revoke {
+                sqlx::raw_sql(sqlx::AssertSqlSafe(revoke.as_str())).execute(&admin).await?;
+                storage::backend::verify_role_separation(&admin).await?;
+            }
+        }
         Ok::<_, anyhow::Error>(())
     }
     .await;
