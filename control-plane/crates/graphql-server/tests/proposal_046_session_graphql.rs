@@ -671,7 +671,7 @@ async fn proposal_046_subscription_lifecycle_matrix() {
     let mut found = false;
     for _ in 0..8u32 {
         match tokio::time::timeout(std::time::Duration::from_millis(800), ls.next()).await {
-            Ok(Some(item)) if item.data.into_json().unwrap_or_default()["sessionStatusChanged"]["resyncRequired"] == true => { found = true; break; }
+            Ok(Some(item)) if item.data.clone().into_json().unwrap_or_default()["sessionStatusChanged"]["resyncRequired"] == true => { found = true; break; }
             Ok(Some(_)) => {}
             _ => break,
         }
@@ -686,7 +686,7 @@ async fn proposal_046_subscription_lifecycle_matrix() {
     let mut shut_resync = false;
     for _ in 0..8u32 {
         match tokio::time::timeout(std::time::Duration::from_millis(500), gs.next()).await {
-            Ok(Some(item)) if item.data.into_json().unwrap_or_default()["sessionStatusChanged"]["resyncRequired"] == true => { shut_resync = true; break; }
+            Ok(Some(item)) if item.data.clone().into_json().unwrap_or_default()["sessionStatusChanged"]["resyncRequired"] == true => { shut_resync = true; break; }
             Ok(Some(_)) => {}
             _ => break,
         }

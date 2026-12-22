@@ -2152,7 +2152,8 @@ mod tests {
                 "evidence": "release owner must attach the note before go/no-go"
             }],
         })).await;
-        let summary = &find_report(&operator_reports(&pool, run_id).await, "mcp_execution_truth")["implementation_self_assessment_summary"];
+        let reports = operator_reports(&pool, run_id).await;
+        let summary = &find_report(&reports, "mcp_execution_truth")["implementation_self_assessment_summary"];
         assert_eq!(summary["status"], "handoff_required");
         assert_eq!(summary["handoff_tasks"][0]["summary"], "Capture release note");
         assert_eq!(summary["owner_class_counts"]["release"], 1);
@@ -2163,7 +2164,8 @@ mod tests {
         let pool = test_pool().await;
         let (_, run_id) = seed_run(&pool, make_run).await;
         workflow_conflicts::upsert_conflict_by_fingerprint(&pool, &make_workflow_conflict(run_id)).await.unwrap();
-        let wc = &find_report(&operator_reports(&pool, run_id).await, "mcp_execution_truth")["workflow_conflict"];
+        let reports = operator_reports(&pool, run_id).await;
+        let wc = &find_report(&reports, "mcp_execution_truth")["workflow_conflict"];
         assert_fields(wc, &[
             ("reason", json!("required_artifact_or_field_missing_for_transition")),
             ("status", json!("unresolved")),
@@ -2190,7 +2192,8 @@ mod tests {
         conflict.candidate_transition_hash = candidate_transition_hash(&conflict.candidate_transitions);
         conflict.conflict_fingerprint = workflow_conflict_fingerprint(&run_id.to_string(), "review", &conflict.reason, &conflict.candidate_transition_hash, &[]);
         workflow_conflicts::upsert_conflict_by_fingerprint(&pool, &conflict).await.unwrap();
-        let wc = &find_report(&operator_reports(&pool, run_id).await, "mcp_execution_truth")["workflow_conflict"];
+        let reports = operator_reports(&pool, run_id).await;
+        let wc = &find_report(&reports, "mcp_execution_truth")["workflow_conflict"];
         assert_eq!(wc["suggested_operator_action"], "choose_transition_or_provide_refine_instruction");
     }
 
@@ -2369,7 +2372,8 @@ mod tests {
         let pool = test_pool().await;
         let (_, run_id) = seed_run(&pool, make_run).await;
         seed_validation_attempt_with(&pool, run_id, |id| Some(xcode_runtime_observation(id))).await;
-        let execution = &find_report(&operator_reports(&pool, run_id).await, "mcp_execution_truth")["agent_executions"][0];
+        let reports = operator_reports(&pool, run_id).await;
+        let execution = &find_report(&reports, "mcp_execution_truth")["agent_executions"][0];
         assert_fields(execution, &[
             ("backend_profile_id", json!("codex_with_mcp")),
             ("requested_mcp_extensions_json", json!(r#"["filesystem"]"#)),
@@ -2389,7 +2393,8 @@ mod tests {
             "stage_id": "stage_1", "failure_summary": "failed", "recovery_snapshot": { "status": "available" }
         })).unwrap();
         let ok_run = seed_failed_stage_evidence(&pool, &artifact_dir.path().to_string_lossy(), &artifact_dir.path().join("failed-stage-evidence.json"), &ok_bytes).await;
-        let ev = &find_report(&operator_reports(&pool, ok_run).await, "failed_stage_evidence")["failed_stage_evidence"];
+        let reports = operator_reports(&pool, ok_run).await;
+        let ev = &find_report(&reports, "failed_stage_evidence")["failed_stage_evidence"];
         assert_fields(ev, &[("report_kind", json!("failed_stage_evidence"))], "ev");
         assert_eq!(ev["recovery_snapshot"]["status"], "available");
 

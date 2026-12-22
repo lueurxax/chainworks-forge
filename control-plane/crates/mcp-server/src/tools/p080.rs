@@ -2595,11 +2595,11 @@ mod tests {
         assert_eq!(val["detail"][detail_key], detail_val, "got {val}");
     }
 
-    async fn scalar_str(pool: &sqlx::PgPool, sql: &str) -> String {
+    async fn scalar_str(pool: &sqlx::PgPool, sql: &'static str) -> String {
         sqlx::query_scalar(sql).fetch_one(pool).await.unwrap()
     }
 
-    async fn scalar_i64(pool: &sqlx::PgPool, sql: &str) -> i64 {
+    async fn scalar_i64(pool: &sqlx::PgPool, sql: &'static str) -> i64 {
         sqlx::query_scalar(sql).fetch_one(pool).await.unwrap()
     }
 

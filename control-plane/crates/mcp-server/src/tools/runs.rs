@@ -2692,7 +2692,7 @@ mod tests {
             "workflow_yaml_path", "agent_catalog_yaml_path", "worktree_root",
         ];
         for (id, class) in [("agent-a", auth::PrincipalClass::Agent), ("obs-b", auth::PrincipalClass::Observer)] {
-            let res = exec_as(&pool, "runs.get", json!({ "run_id": run.id.to_string() }), &auth::Principal::new(id, class)).await;
+            let res = exec_as(&pool, "runs.get", json!({ "run_id": run.id.to_string() }), &auth::Principal::new(id, class.clone())).await;
             for field in op_only { assert!(res.get(field).is_none(), "{class:?} saw {field}"); }
             assert!(res.get("escalation_readback").is_some());
         }

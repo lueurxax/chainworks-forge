@@ -2095,7 +2095,7 @@ mod p039_stdio_tests {
         let mut reader = BufReader::with_capacity(1, raw.as_bytes());
         let line = read_frame(&mut reader, MCP_STDIO_LINE_LIMIT_BYTES).await.unwrap();
         assert_eq!(line, raw);
-        let err = crate::protocol::check_raw_request(line.trim_end().as_bytes()).unwrap_err();
+        let err = crate::protocol::check_raw_request(line.trim_end().as_bytes()).err().unwrap();
         assert_invalid_params(&err);
         let mut reader = BufReader::with_capacity(1, &b"\xff\n{}\n"[..]);
         let mut line = String::new();
@@ -4324,7 +4324,8 @@ states:
     async fn p080_tools_list_omits_codex_aliases_when_rollout_control_unreadable() {
         let pool = test_pool().await;
         let response = test_server(&pool).handle_request(rpc_req(1, "tools/list", json!({})), &operator_principal()).await;
-        let names: Vec<&str> = response.result.unwrap()["tools"].as_array().unwrap().iter()
+        let result = response.result.unwrap();
+        let names: Vec<&str> = result["tools"].as_array().unwrap().iter()
             .filter_map(|t| t["name"].as_str()).collect();
         assert!(names.iter().all(|n| !tools::canonical_tool_name(n).starts_with("p080.")), "{names:?}");
     }
