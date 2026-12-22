@@ -148,7 +148,7 @@ async fn test_resolve_approval_rejects_mismatched_command_provenance() {
         }),
     )
     .await
-    .expect_err("mismatched ResolveApproval unexpectedly succeeded");
+    .err().expect("mismatched ResolveApproval unexpectedly succeeded");
     assert!(
         err.to_string().contains("provenance mismatch"),
         "ResolveApproval must reject command/approval run-stage mismatch: {err}"

@@ -364,7 +364,7 @@ async fn proposal_017_conflict_instruction_validation_rejects_before_state_mutat
             wc_operator_caller(),
         )
         .await
-        .expect_err("empty operator instruction must be rejected");
+        .err().expect("empty operator instruction must be rejected");
     assert!(
         err.to_string().contains("operator_instruction validation"),
         "unexpected error: {err}"
@@ -423,7 +423,7 @@ async fn proposal_017_conflict_instruction_requires_new_retry_stage() {
             wc_operator_caller(),
         )
         .await
-        .expect_err("instruction must not be silently dropped");
+        .err().expect("instruction must not be silently dropped");
     assert!(
         err.to_string().contains("requires a newly created retry stage"),
         "unexpected error: {err}"
@@ -471,7 +471,7 @@ async fn proposal_017_operator_cannot_select_plain_not_matched_transition() {
             wc_operator_caller(),
         )
         .await
-        .expect_err("plain not_matched transitions must not be operator-selectable");
+        .err().expect("plain not_matched transitions must not be operator-selectable");
     assert!(
         error
             .to_string()

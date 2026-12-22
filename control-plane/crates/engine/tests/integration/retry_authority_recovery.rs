@@ -18,7 +18,7 @@ async fn rar_seed_stage(
     stage.attempt_number = attempt_number;
     if let Some(ts) = started_at {
         stage.started_at = ts;
-        if status == StageStatus::Completed {
+        if stage.status == StageStatus::Completed {
             stage.completed_at = Some(ts);
             stage.settlement_kind = Some(StageSettlementKind::Completed);
         }
@@ -1142,7 +1142,7 @@ async fn p082_retry_agent_execution_stale_rejection_writes_valid_r08_readback() 
         }),
     )
     .await
-    .expect_err("stale targeted retry must be rejected before mutation");
+    .err().expect("stale targeted retry must be rejected before mutation");
     assert!(err.to_string().contains("stale stage execution"), "unexpected retry rejection: {err:#}");
 
     let row = sqlx::query(

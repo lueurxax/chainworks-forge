@@ -190,7 +190,7 @@ async fn test_retry_stage_legacy_discovery_override_validation_failure_leaves_no
         }),
     )
     .await
-    .expect_err("invalid legacy discovery override retry should fail before journaling")
+    .err().expect("invalid legacy discovery override retry should fail before journaling")
     .to_string();
     assert!(error.contains("legacy_discovery_override_reason is required"), "unexpected retry validation error: {error}");
 
@@ -218,7 +218,7 @@ async fn p082_retry_stage_rejects_stage_execution_uuid_stage_id_before_mutation(
         Command::RetryStage(retry_stage_command(run_id, stage_execution_id.to_string())),
     )
     .await
-    .expect_err("stage_execution_uuid in stage_id must be rejected before mutation")
+    .err().expect("stage_execution_uuid in stage_id must be rejected before mutation")
     .to_string();
     assert!(error.contains("wrong_identifier_kind"), "unexpected retry validation error: {error}");
     assert!(error.contains("stage_execution_uuid"), "error must name the received identifier kind: {error}");
@@ -242,7 +242,7 @@ async fn p082_retry_stage_rejects_stage_execution_uuid_agent_execution_id_before
         }),
     )
     .await
-    .expect_err("stage_execution_uuid in agent_execution_id must be rejected before mutation")
+    .err().expect("stage_execution_uuid in agent_execution_id must be rejected before mutation")
     .to_string();
     assert!(error.contains("wrong_identifier_kind"), "unexpected retry validation error: {error}");
     assert!(error.contains("targeted retry field"), "error must identify the rejected targeted retry field: {error}");
@@ -270,7 +270,7 @@ async fn test_override_legacy_discovery_policy_rolls_back_journal_on_duplicate_f
     fixture_command(&handler, Command::OverrideLegacyDiscoveryPolicy(cmd.clone())).await.unwrap();
     let duplicate = fixture_command(&handler, Command::OverrideLegacyDiscoveryPolicy(cmd))
         .await
-        .expect_err("duplicate legacy discovery override should fail")
+        .err().expect("duplicate legacy discovery override should fail")
         .to_string();
     assert!(duplicate.contains("already exists"), "unexpected duplicate override error: {duplicate}");
     let journal_count: i64 = pg_test_support::scalar!(
@@ -1081,7 +1081,7 @@ async fn retry_stage_rejects_cancelled_run_even_when_stage_is_blocked() {
         }),
     )
     .await
-    .expect_err("cancelled run retry must be rejected");
+    .err().expect("cancelled run retry must be rejected");
     assert!(err.to_string().contains("cannot be retried"), "unexpected error: {err}");
     assert_eq!(stages::list_by_run(&pool, run_id).await.unwrap().len(), 1, "rejected retry must not create a new stage attempt");
     let stored_run = runs::find_by_id(&pool, run_id).await.unwrap().unwrap();
@@ -1105,7 +1105,7 @@ async fn retry_stage_targeted_rejects_settled_cancelled_run_even_when_status_reg
         }),
     )
     .await
-    .expect_err("targeted retry must reject settled cancelled run");
+    .err().expect("targeted retry must reject settled cancelled run");
     assert!(err.to_string().contains("cannot be retried"), "unexpected error: {err}");
     assert_eq!(stages::list_by_run(&pool, run_id).await.unwrap().len(), 1, "rejected targeted retry must not create a new stage attempt");
     let work_items = work_items::list_by_run(&pool, run_id).await.unwrap();
@@ -1124,7 +1124,7 @@ async fn retry_run_rejects_settled_cancelled_run_even_when_status_regressed() {
         }),
     )
     .await
-    .expect_err("settled cancelled run retry must be rejected");
+    .err().expect("settled cancelled run retry must be rejected");
     assert!(err.to_string().contains("RUN_NOT_RETRIABLE"), "unexpected error: {err}");
     let queued_count: i64 = pg_test_support::scalar!(
         &pool,
