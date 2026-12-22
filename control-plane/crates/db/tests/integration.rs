@@ -33,9 +33,7 @@ use domain::xcode_runtime::{
 };
 
 async fn test_pool() -> sqlx::PgPool {
-    let pool = crate::pg_fixture::open("")
-        .await
-        .expect("isolated PostgreSQL owner");
+    let pool = crate::pg_fixture::open("").await.expect("isolated PostgreSQL owner");
     register_test_shared_writer(&pool).await;
     pool
 }
@@ -60,32 +58,54 @@ async fn seed_idea(title: &str, pool: &sqlx::PgPool) -> IdeaId {
     idea.id
 }
 
-async fn insert_p017_run(pool: &sqlx::PgPool) -> RunId {
-    let idea_id = seed_idea("P017", pool).await;
-    let run = workflow::running_run(RunId::new(), idea_id, "wf-p017", "P017", Utc::now());
+async fn insert_running_run(
+    pool: &sqlx::PgPool,
+    idea_title: &str,
+    wf_id: &str,
+    wf_title: &str,
+) -> (IdeaId, RunId) {
+    let idea_id = seed_idea(idea_title, pool).await;
+    let run = workflow::running_run(RunId::new(), idea_id, wf_id, wf_title, Utc::now());
     runs::insert(pool, &run).await.unwrap();
-    run.id
+    (idea_id, run.id)
+}
+
+async fn insert_p017_run(pool: &sqlx::PgPool) -> RunId {
+    insert_running_run(pool, "P017", "wf-p017", "P017").await.1
+}
+
+async fn insert_mediation_execution(pool: &sqlx::PgPool, owner_id: &str) -> AgentExecution {
+    let execution = AgentExecution {
+        id: AgentExecutionId::new(),
+        agent_id: "lead_orchestrator".into(),
+        provider: "codex".into(),
+        model: Some("test-model".into()),
+        started_at: Utc::now(),
+        status: AgentStatus::Running,
+        owner_execution_lineage_id: Some(owner_id.into()),
+        owner_kind: Some("lead_conflict_mediation".into()),
+        owner_id: Some(owner_id.into()),
+        lead_mediation_record_id: Some(owner_id.into()),
+        ..test_records::agent_execution()
+    };
+    agent_executions::insert(pool, &execution).await.unwrap();
+    execution
 }
 
 async fn insert_p051_test_agent_execution(pool: &sqlx::PgPool) -> AgentExecutionId {
-    let idea_id = seed_idea("Idea", pool).await;
-
-    let run = workflow::running_run(RunId::new(), idea_id, "wf-p051", "P051", Utc::now());
-    runs::insert(pool, &run).await.unwrap();
-
+    let run_id = insert_running_run(pool, "Idea", "wf-p051", "P051").await.1;
     let stage = StageExecution {
         owner_agent: Some("xcode_agent".into()),
         provider: Some("codex".into()),
         ..workflow::running_stage(
             StageExecutionId::new(),
-            run.id,
+            run_id,
             "stage-p051",
             "Stage P051",
             Utc::now(),
         )
     };
     stages::insert(pool, &stage).await.unwrap();
-
     let execution = AgentExecution {
         agent_id: "xcode_agent".into(),
         provider: "codex".into(),
@@ -93,7 +113,6 @@ async fn insert_p051_test_agent_execution(pool: &sqlx::PgPool) -> AgentExecution
         ..crate::test_records::test_execution(Some(stage.id))
     };
     agent_executions::insert(pool, &execution).await.unwrap();
-
     execution.id
 }
 
@@ -161,11 +180,9 @@ fn make_approval(
     decision: ApprovalDecision,
     requested_at: chrono::DateTime<Utc>,
 ) -> Approval {
-    let decided_at = matches!(
-        decision,
-        ApprovalDecision::Granted | ApprovalDecision::Rejected
-    )
-    .then_some(requested_at);
+    let decided_at =
+        matches!(decision, ApprovalDecision::Granted | ApprovalDecision::Rejected)
+            .then_some(requested_at);
     Approval {
         stage_id: stage_id.into(),
         decision,
@@ -199,6 +216,16 @@ fn spawned_broker_observation(lease_id: &str, prompt_cycle_index: i64) -> McpBro
     }
 }
 
+fn xcode_warning(excerpt: String) -> XcodeRuntimeObservationUpdate {
+    XcodeRuntimeObservationUpdate::XcodeShimEvent(XcodeShimEvent::Warning(XcodeShimWarningEvent {
+        ts: Utc::now(),
+        policy_reason: "xcode_absolute_path_in_prompt".into(),
+        source_field: "agent.prompt".into(),
+        matched_substring: "/usr/bin/xcrun mcpbridge".into(),
+        excerpt,
+    }))
+}
+
 async fn append_observation(
     pool: &sqlx::PgPool,
     execution_id: AgentExecutionId,
@@ -212,35 +239,13 @@ async fn append_observation(
 #[tokio::test]
 async fn p017_mediation_owned_agent_execution_does_not_require_stage_execution() {
     let pool = test_pool().await;
-    let now = Utc::now();
-    let execution = AgentExecution {
-        id: AgentExecutionId::new(),
-        agent_id: "lead_orchestrator".into(),
-        provider: "codex".into(),
-        model: Some("test-model".into()),
-        started_at: now,
-        status: AgentStatus::Running,
-        owner_execution_lineage_id: Some("mediation-001".into()),
-        owner_kind: Some("lead_conflict_mediation".into()),
-        owner_id: Some("mediation-001".into()),
-        lead_mediation_record_id: Some("mediation-001".into()),
-        ..test_records::agent_execution()
-    };
-
-    agent_executions::insert(&pool, &execution)
-        .await
-        .expect("insert mediation-owned execution");
-
+    let execution = insert_mediation_execution(&pool, "mediation-001").await;
     let stored = agent_executions::find_by_id(&pool, execution.id)
         .await
         .expect("find execution")
         .expect("execution exists");
-
     assert_eq!(stored.stage_execution_id, None);
-    assert_eq!(
-        stored.owner_kind.as_deref(),
-        Some("lead_conflict_mediation")
-    );
+    assert_eq!(stored.owner_kind.as_deref(), Some("lead_conflict_mediation"));
     assert_eq!(stored.owner_id.as_deref(), Some("mediation-001"));
 }
 
@@ -249,20 +254,7 @@ async fn p017_mediation_owned_retry_budget_and_artifact_claims_are_owner_keyed()
     let pool = test_pool().await;
     let run_id = insert_p017_run(&pool).await;
     let now = Utc::now();
-    let execution = AgentExecution {
-        id: AgentExecutionId::new(),
-        agent_id: "lead_orchestrator".into(),
-        provider: "codex".into(),
-        model: Some("test-model".into()),
-        started_at: now,
-        status: AgentStatus::Running,
-        owner_execution_lineage_id: Some("mediation-claim-001".into()),
-        owner_kind: Some("lead_conflict_mediation".into()),
-        owner_id: Some("mediation-claim-001".into()),
-        lead_mediation_record_id: Some("mediation-claim-001".into()),
-        ..test_records::agent_execution()
-    };
-    agent_executions::insert(&pool, &execution).await.unwrap();
+    let execution = insert_mediation_execution(&pool, "mediation-claim-001").await;
 
     let mut tx = pool.begin().await.unwrap();
     let ledger = agent_retry_budget_ledger::upsert_quota_failure_for_owner_tx(
@@ -318,24 +310,19 @@ async fn p017_mediation_owned_retry_budget_and_artifact_claims_are_owner_keyed()
     .await
     .unwrap();
 
-    let stored_claim = artifact_contract_repos::load_source_generation_claim(&pool, &key)
+    let stored = artifact_contract_repos::load_source_generation_claim(&pool, &key)
         .await
         .unwrap()
         .expect("mediation-owned claim");
-    assert_eq!(stored_claim.key.stage_execution_id, None);
-    assert_eq!(
-        stored_claim.key.owner_kind,
-        OwnerKind::LeadConflictMediation
-    );
-    assert_eq!(stored_claim.key.owner_id, "mediation-claim-001");
+    assert_eq!(stored.key.stage_execution_id, None);
+    assert_eq!(stored.key.owner_kind, OwnerKind::LeadConflictMediation);
+    assert_eq!(stored.key.owner_id, "mediation-claim-001");
 }
 
 #[tokio::test]
 async fn session_lineage_migration_renames_legacy_table_and_creates_canonical_tables() {
     use sqlx::Row;
-
     let pool = test_pool().await;
-
     let rows = sqlx::query(
         r#"SELECT viewname::text AS name
            FROM pg_catalog.pg_views
@@ -346,16 +333,14 @@ async fn session_lineage_migration_renames_legacy_table_and_creates_canonical_ta
     .fetch_all(&pool)
     .await
     .unwrap();
-
     let names: Vec<String> = rows.into_iter().map(|row| row.get("name")).collect();
-
     assert_eq!(
         names,
         vec![
-            "session_events".to_string(),
-            "session_generations".to_string(),
-            "session_lineages".to_string(),
-            "session_lineages_legacy".to_string(),
+            "session_events",
+            "session_generations",
+            "session_lineages",
+            "session_lineages_legacy",
         ]
     );
 }
@@ -363,29 +348,15 @@ async fn session_lineage_migration_renames_legacy_table_and_creates_canonical_ta
 #[tokio::test]
 async fn session_generation_usage_update_persists_budget_snapshot_fields() {
     let pool = test_pool().await;
-    let idea_id = seed_idea("Idea", &pool).await;
-
-    let run = workflow::running_run(
-        RunId::new(),
-        idea_id,
-        "wf-session-budget",
-        "Session Budget",
-        Utc::now(),
-    );
-    runs::insert(&pool, &run).await.unwrap();
-
+    let run_id = insert_running_run(&pool, "Idea", "wf-session-budget", "Session Budget").await.1;
     let lineage = domain::session::SessionLineage {
         id: "lineage-budget".into(),
         agent_id: "proposal_writer".into(),
         session_family_id: Some("proposal-loop".into()),
         active_generation_id: Some("generation-budget".into()),
-        ..crate::test_records::test_lineage(run.id.to_string())
+        ..crate::test_records::test_lineage(run_id.to_string())
     };
-    db::repos::sessions::insert_lineage(&pool, &lineage)
-        .await
-        .unwrap();
-
-    let created_at = Utc::now();
+    db::repos::sessions::insert_lineage(&pool, &lineage).await.unwrap();
     db::repos::sessions::insert_generation(
         &pool,
         &domain::session::SessionGeneration {
@@ -398,7 +369,7 @@ async fn session_generation_usage_update_persists_budget_snapshot_fields() {
             workspace_mode: "read_only".into(),
             runtime_provider: "claude".into(),
             runtime_model: "sonnet".into(),
-            created_at,
+            created_at: Utc::now(),
             last_activity_at: None,
             ended_at: None,
             ..crate::test_records::test_generation()
@@ -409,29 +380,16 @@ async fn session_generation_usage_update_persists_budget_snapshot_fields() {
 
     let last_activity_at = Utc::now();
     db::repos::sessions::update_generation_usage(
-        &pool,
-        "generation-budget",
-        "provider-session",
-        1,
-        12_000,
-        17,
-        12_000,
-        Some(3_000),
-        Some(1_200),
-        Some(200_000),
-        last_activity_at,
+        &pool, "generation-budget", "provider-session", 1, 12_000, 17, 12_000,
+        Some(3_000), Some(1_200), Some(200_000), last_activity_at,
     )
     .await
     .unwrap();
-
     let generation = db::repos::sessions::find_active_generation(&pool, &lineage.id)
         .await
         .unwrap()
         .expect("generation should exist");
-    assert_eq!(
-        generation.provider_session_id.as_deref(),
-        Some("provider-session")
-    );
+    assert_eq!(generation.provider_session_id.as_deref(), Some("provider-session"));
     assert_eq!(generation.turn_count, 1);
     assert_eq!(generation.estimated_input_tokens, 12_000);
     assert_eq!(generation.latest_cached_input_tokens, Some(3_000));
@@ -463,12 +421,10 @@ async fn steward_run_metadata_and_project_key_roundtrip() {
         ..workflow::active_idea(IdeaId::new(), "Steward idea", Utc::now())
     };
     ideas::insert(&pool, &idea).await.unwrap();
-
-    let loaded_idea = ideas::find_by_id(&pool, idea.id)
-        .await
-        .unwrap()
-        .expect("idea should roundtrip");
-    assert_eq!(loaded_idea.project_key.as_deref(), Some("crypto-savings"));
+    assert_eq!(
+        ideas::find_by_id(&pool, idea.id).await.unwrap().unwrap().project_key.as_deref(),
+        Some("crypto-savings")
+    );
 
     let run = Run {
         current_state: Some("start".into()),
@@ -482,36 +438,18 @@ async fn steward_run_metadata_and_project_key_roundtrip() {
         catalog_snapshot_hash: Some("b".repeat(64)),
         workflow_snapshot_json: Some(r#"{"workflow":{"id":"wf-steward"}}"#.into()),
         catalog_snapshot_json: Some(r#"{"agents":[]}"#.into()),
-        ..workflow::running_run(
-            RunId::new(),
-            idea.id,
-            "wf-steward",
-            "Steward Workflow",
-            Utc::now(),
-        )
+        ..workflow::running_run(RunId::new(), idea.id, "wf-steward", "Steward Workflow", Utc::now())
     };
     runs::insert(&pool, &run).await.unwrap();
-
-    let loaded = runs::find_by_id(&pool, run.id)
-        .await
-        .unwrap()
-        .expect("run should roundtrip");
+    let loaded = runs::find_by_id(&pool, run.id).await.unwrap().unwrap();
     assert_eq!(loaded.workflow_family.as_deref(), Some("mvp_live"));
     assert_eq!(loaded.project_key.as_deref(), Some("crypto-savings"));
     assert_eq!(loaded.risk_class.as_deref(), Some("high"));
     assert_eq!(loaded.stack.as_deref(), Some("swiftui"));
     assert_eq!(loaded.workflow_snapshot_hash, Some("a".repeat(64)));
     assert_eq!(loaded.catalog_snapshot_hash, Some("b".repeat(64)));
-    assert!(loaded
-        .workflow_snapshot_json
-        .as_deref()
-        .unwrap()
-        .contains("wf-steward"));
-    assert!(loaded
-        .catalog_snapshot_json
-        .as_deref()
-        .unwrap()
-        .contains("agents"));
+    assert!(loaded.workflow_snapshot_json.as_deref().unwrap().contains("wf-steward"));
+    assert!(loaded.catalog_snapshot_json.as_deref().unwrap().contains("agents"));
 }
 
 #[tokio::test]
@@ -524,11 +462,7 @@ async fn steward_analysis_schema_roundtrips_p049_contract() {
         window_start: now,
         window_end: now,
         run_count: 7,
-        cohort_keys_json: serde_json::json!({
-            "workflow_family": "mvp_live",
-            "risk_class": "high"
-        })
-        .to_string(),
+        cohort_keys_json: serde_json::json!({"workflow_family": "mvp_live", "risk_class": "high"}).to_string(),
         cohort_quality: CohortQuality::Acceptable,
         status: StewardAnalysisStatus::Completed,
         degradation_count: 2,
@@ -610,10 +544,7 @@ async fn steward_analysis_schema_roundtrips_p049_contract() {
     .await
     .unwrap();
 
-    let loaded = steward::find_analysis(&pool, &analysis.id)
-        .await
-        .unwrap()
-        .expect("analysis should roundtrip");
+    let loaded = steward::find_analysis(&pool, &analysis.id).await.unwrap().unwrap();
     assert_eq!(loaded.run_count, 7);
     assert_eq!(loaded.degradation_count, 2);
     assert_eq!(loaded.trigger_reason, "manual");
@@ -621,42 +552,27 @@ async fn steward_analysis_schema_roundtrips_p049_contract() {
         loaded.workflow_snapshot_artifact_id.as_deref(),
         Some("steward/workflow-snapshot.json")
     );
-    let links = steward::list_run_links(&pool, &analysis.id).await.unwrap();
-    assert_eq!(links[0].role, "implicated");
-    let recommendations = steward::list_recommendations(&pool, &analysis.id)
-        .await
-        .unwrap();
-    assert_eq!(recommendations[0].target_metric, "failed_run_rate");
-    assert_eq!(
-        recommendations[0].source_artifact_name.as_deref(),
-        Some("deterministic_signal")
-    );
+    assert_eq!(steward::list_run_links(&pool, &analysis.id).await.unwrap()[0].role, "implicated");
+    let recs = steward::list_recommendations(&pool, &analysis.id).await.unwrap();
+    assert_eq!(recs[0].target_metric, "failed_run_rate");
+    assert_eq!(recs[0].source_artifact_name.as_deref(), Some("deterministic_signal"));
 }
 
 #[tokio::test]
 async fn agent_execution_provenance_round_trips_without_lineage_joins() {
     let pool = test_pool().await;
     let idea_id = seed_idea("Idea", &pool).await;
-
     let run = Run {
         cancellation_settlement_log: Some("[{\"agent_execution_id\":\"ae-1\"}]".into()),
         ..workflow::running_run(RunId::new(), idea_id, "wf-session", "Session", Utc::now())
     };
     runs::insert(&pool, &run).await.unwrap();
-
     let stage = StageExecution {
         owner_agent: Some("proposal_writer".into()),
         provider: Some("claude".into()),
-        ..workflow::running_stage(
-            StageExecutionId::new(),
-            run.id,
-            "proposal",
-            "Proposal",
-            Utc::now(),
-        )
+        ..workflow::running_stage(StageExecutionId::new(), run.id, "proposal", "Proposal", Utc::now())
     };
     stages::insert(&pool, &stage).await.unwrap();
-
     let execution = AgentExecution {
         agent_id: "proposal_writer".into(),
         owner_execution_lineage_id: Some("stage-execution-lineage-1".into()),
@@ -678,50 +594,26 @@ async fn agent_execution_provenance_round_trips_without_lineage_joins() {
         .into_iter()
         .next()
         .expect("agent execution");
-
     assert_eq!(found.session_lineage_id.as_deref(), Some("lineage-1"));
-    assert_eq!(
-        found.owner_execution_lineage_id.as_deref(),
-        Some("stage-execution-lineage-1")
-    );
+    assert_eq!(found.owner_execution_lineage_id.as_deref(), Some("stage-execution-lineage-1"));
     assert_eq!(found.session_generation_id.as_deref(), Some("generation-2"));
-    assert_eq!(
-        found.rehydrated_from_checkpoint_artifact_id.as_deref(),
-        Some("artifact-3")
-    );
-    assert_eq!(
-        found.invocation_owner_key.as_deref(),
-        Some("run:agent:stage:task:lineage")
-    );
-    assert_eq!(
-        found.session_reuse_scope.as_deref(),
-        Some("same_agent_family_within_run")
-    );
-    assert_eq!(
-        found.session_family_id.as_deref(),
-        Some("proposal_authoring_loop")
-    );
-    assert_eq!(
-        found.session_reuse_disposition.as_deref(),
-        Some("reused_after_resume")
-    );
-    assert_eq!(
-        found.session_reset_reason.as_deref(),
-        Some("operator_reset")
-    );
+    assert_eq!(found.rehydrated_from_checkpoint_artifact_id.as_deref(), Some("artifact-3"));
+    assert_eq!(found.invocation_owner_key.as_deref(), Some("run:agent:stage:task:lineage"));
+    assert_eq!(found.session_reuse_scope.as_deref(), Some("same_agent_family_within_run"));
+    assert_eq!(found.session_family_id.as_deref(), Some("proposal_authoring_loop"));
+    assert_eq!(found.session_reuse_disposition.as_deref(), Some("reused_after_resume"));
+    assert_eq!(found.session_reset_reason.as_deref(), Some("operator_reset"));
 }
 
 #[tokio::test]
 async fn proposal_048_persistence_fields_round_trip() {
     let pool = test_pool().await;
     let idea_id = seed_idea("Idea", &pool).await;
-
     let run = Run {
         delivery_preflight_json: Some(r#"{"passed":true}"#.into()),
         ..workflow::running_run(RunId::new(), idea_id, "wf-p048", "P048", Utc::now())
     };
     runs::insert(&pool, &run).await.unwrap();
-
     let stage = StageExecution {
         stage_id: "stage-p048".into(),
         label: "Stage P048".into(),
@@ -738,7 +630,6 @@ async fn proposal_048_persistence_fields_round_trip() {
         ..crate::test_records::test_stage(run.id)
     };
     stages::insert(&pool, &stage).await.unwrap();
-
     let execution = AgentExecution {
         agent_id: "agent-p048".into(),
         provider: "codex".into(),
@@ -754,107 +645,46 @@ async fn proposal_048_persistence_fields_round_trip() {
         actual_mcp_runtime_ids_json: Some(r#"[]"#.into()),
         denied_mcp_extensions_json: Some(r#"["filesystem"]"#.into()),
         mcp_blocking_issues_json: Some(r#"["missing registry entry: filesystem"]"#.into()),
-        actual_mcp_observation_json: Some(
-            r#"{"source":"not_started_blocked_before_session_new"}"#.into(),
-        ),
+        actual_mcp_observation_json: Some(r#"{"source":"not_started_blocked_before_session_new"}"#.into()),
         mcp_session_startup_latency_ms: Some(42),
         ..crate::test_records::test_execution(Some(stage.id))
     };
     agent_executions::insert(&pool, &execution).await.unwrap();
 
     let found_run = runs::find_by_id(&pool, run.id).await.unwrap().unwrap();
-    assert_eq!(
-        found_run.delivery_preflight_json,
-        run.delivery_preflight_json
-    );
-
+    assert_eq!(found_run.delivery_preflight_json, run.delivery_preflight_json);
     let found_stage = stages::find_by_id(&pool, stage.id).await.unwrap().unwrap();
-    assert_eq!(
-        found_stage.validation_failure_json,
-        stage.validation_failure_json
-    );
+    assert_eq!(found_stage.validation_failure_json, stage.validation_failure_json);
     assert_eq!(found_stage.evidence_packet_json, stage.evidence_packet_json);
-    assert_eq!(
-        found_stage.recovery_snapshot_json,
-        stage.recovery_snapshot_json
-    );
-
-    let found_execution = agent_executions::find_by_id(&pool, execution.id)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(
-        found_execution.backend_profile_id,
-        execution.backend_profile_id
-    );
-    assert_eq!(
-        found_execution.requested_mcp_extensions_json,
-        execution.requested_mcp_extensions_json
-    );
-    assert_eq!(
-        found_execution.predicted_mcp_runtime_ids_json,
-        execution.predicted_mcp_runtime_ids_json
-    );
-    assert_eq!(
-        found_execution.mcp_blocking_issues_json,
-        execution.mcp_blocking_issues_json
-    );
-    assert_eq!(
-        found_execution.actual_mcp_observation_json,
-        execution.actual_mcp_observation_json
-    );
-    assert_eq!(
-        found_execution.mcp_session_startup_latency_ms,
-        execution.mcp_session_startup_latency_ms
-    );
+    assert_eq!(found_stage.recovery_snapshot_json, stage.recovery_snapshot_json);
+    let found_exec = agent_executions::find_by_id(&pool, execution.id).await.unwrap().unwrap();
+    assert_eq!(found_exec.backend_profile_id, execution.backend_profile_id);
+    assert_eq!(found_exec.requested_mcp_extensions_json, execution.requested_mcp_extensions_json);
+    assert_eq!(found_exec.predicted_mcp_runtime_ids_json, execution.predicted_mcp_runtime_ids_json);
+    assert_eq!(found_exec.mcp_blocking_issues_json, execution.mcp_blocking_issues_json);
+    assert_eq!(found_exec.actual_mcp_observation_json, execution.actual_mcp_observation_json);
+    assert_eq!(found_exec.mcp_session_startup_latency_ms, execution.mcp_session_startup_latency_ms);
 }
 
 #[tokio::test]
 async fn proposal_051_xcode_runtime_observation_append_recovers_corrupt_json() {
     let pool = test_pool().await;
     let execution_id = insert_p051_test_agent_execution(&pool).await;
-
-    append_observation(
-        &pool,
-        execution_id,
-        XcodeRuntimeObservationUpdate::McpBrokerObservation(spawned_broker_observation(
-            "lease-1", 0,
-        )),
-    )
-    .await;
-
-    append_observation(
-        &pool,
-        execution_id,
-        XcodeRuntimeObservationUpdate::XcodeShimEvent(XcodeShimEvent::Warning(
-            XcodeShimWarningEvent {
-                ts: Utc::now(),
-                policy_reason: "xcode_absolute_path_in_prompt".into(),
-                source_field: "agent.prompt".into(),
-                matched_substring: "/usr/bin/xcrun mcpbridge".into(),
-                excerpt: "run /usr/bin/xcrun mcpbridge".into(),
-            },
-        )),
-    )
-    .await;
+    append_observation(&pool, execution_id, XcodeRuntimeObservationUpdate::McpBrokerObservation(spawned_broker_observation("lease-1", 0))).await;
+    append_observation(&pool, execution_id, xcode_warning("run /usr/bin/xcrun mcpbridge".into())).await;
 
     let observation = load_xcode_obs(&pool, execution_id).await;
     assert_eq!(observation.version, 1);
     assert_eq!(observation.mcp_broker_observations.len(), 1);
     assert_eq!(observation.xcode_shim_events.len(), 1);
-    assert_eq!(
-        observation.mcp_broker_observations[0].lease_id.as_deref(),
-        Some("lease-1")
-    );
+    assert_eq!(observation.mcp_broker_observations[0].lease_id.as_deref(), Some("lease-1"));
 
-    sqlx::query(
-        "UPDATE agent_executions SET actual_xcode_runtime_observation_json = $1 WHERE id = $2",
-    )
-    .bind("{not-json")
-    .bind(execution_id.to_string())
-    .execute(&pool)
-    .await
-    .unwrap();
+    sqlx::query("UPDATE agent_executions SET actual_xcode_runtime_observation_json = $1 WHERE id = $2")
+        .bind("{not-json")
+        .bind(execution_id.to_string())
+        .execute(&pool)
+        .await
+        .unwrap();
 
     append_observation(
         &pool,
@@ -873,7 +703,6 @@ async fn proposal_051_xcode_runtime_observation_append_recovers_corrupt_json() {
         }),
     )
     .await;
-
     append_observation(
         &pool,
         execution_id,
@@ -887,27 +716,21 @@ async fn proposal_051_xcode_runtime_observation_append_recovers_corrupt_json() {
     )
     .await;
 
-    let recovered_observation = load_xcode_obs(&pool, execution_id).await;
-    assert_eq!(recovered_observation.xcode_host_executor_events.len(), 1);
-    assert_eq!(recovered_observation.mcp_broker_observations.len(), 1);
+    let recovered = load_xcode_obs(&pool, execution_id).await;
+    assert_eq!(recovered.xcode_host_executor_events.len(), 1);
+    assert_eq!(recovered.mcp_broker_observations.len(), 1);
     assert_eq!(
-        recovered_observation.mcp_broker_observations[0]
-            .status_update
-            .as_deref(),
+        recovered.mcp_broker_observations[0].status_update.as_deref(),
         Some("backend_failed_after_spawn")
     );
-    assert_eq!(recovered_observation.storage.corrupt_json_recovery_count, 1);
-    assert_eq!(
-        recovered_observation.storage.corrupt_json_quarantined_bytes,
-        "{not-json".len()
-    );
+    assert_eq!(recovered.storage.corrupt_json_recovery_count, 1);
+    assert_eq!(recovered.storage.corrupt_json_quarantined_bytes, "{not-json".len());
 }
 
 #[tokio::test]
 async fn proposal_051_xcode_runtime_observation_append_serializes_parallel_writers() {
     let tmp = tempfile::tempdir().unwrap();
-    let db_file = tmp.path().join("p051-observation-contention.db");
-    let db_url = format!("{}", db_file.display());
+    let db_url = format!("{}", tmp.path().join("p051-observation-contention.db").display());
     let pool = crate::pg_fixture::open(&db_url).await.unwrap();
     register_test_shared_writer(&pool).await;
     let execution_id = insert_p051_test_agent_execution(&pool).await;
@@ -920,34 +743,31 @@ async fn proposal_051_xcode_runtime_observation_append_serializes_parallel_write
         let barrier = barrier.clone();
         handles.push(tokio::spawn(async move {
             barrier.wait().await;
+            let obs = McpBrokerObservation {
+                backend_start_disposition: "lease_active".into(),
+                lease_id: Some(format!("lease-{idx}")),
+                xcode_pid: Some("36971".into()),
+                backend_process_id: Some(25000 + idx as i64),
+                http_endpoint: Some(format!("http://127.0.0.1:4000/xcode-mcp/lease-{idx}")),
+                xcode_home_disposition: Some("host_operator_home_available".into()),
+                xcode_tmpdir_disposition: Some("darwin_tmpdir_available".into()),
+                sibling_leases_at_spawn: Some(idx as i64),
+                backend_initialize_wait_ms: Some(0),
+                backend_startup_latency_ms: None,
+                http_session_startup_latency_ms: None,
+                originating_execution_id: Some(execution_id.to_string()),
+                prompt_cycle_index: None,
+                status_update: Some(format!("parallel observation {idx}")),
+                ..spawned_broker_observation("", 0)
+            };
             agent_executions::append_xcode_runtime_observation(
                 &pool,
                 execution_id,
-                XcodeRuntimeObservationUpdate::McpBrokerObservation(McpBrokerObservation {
-                    source: "xcode_mcp_broker".into(),
-                    backend_start_disposition: "lease_active".into(),
-                    pool_id: Some("pool-1".into()),
-                    lease_id: Some(format!("lease-{idx}")),
-                    xcode_pid: Some("36971".into()),
-                    backend_process_id: Some(25000 + idx as i64),
-                    http_endpoint: Some(format!("http://127.0.0.1:4000/xcode-mcp/lease-{idx}")),
-                    xcode_home_disposition: Some("host_operator_home_available".into()),
-                    xcode_tmpdir_disposition: Some("darwin_tmpdir_available".into()),
-                    simulator_selection: None,
-                    sibling_leases_at_spawn: Some(idx as i64),
-                    backend_initialize_wait_ms: Some(0),
-                    backend_startup_latency_ms: None,
-                    http_session_startup_latency_ms: None,
-                    backend_failure_class: None,
-                    originating_execution_id: Some(execution_id.to_string()),
-                    prompt_cycle_index: None,
-                    status_update: Some(format!("parallel observation {idx}")),
-                }),
+                XcodeRuntimeObservationUpdate::McpBrokerObservation(obs),
             )
             .await
         }));
     }
-
     for handle in handles {
         handle.await.unwrap().unwrap();
     }
@@ -962,7 +782,6 @@ async fn proposal_051_xcode_runtime_observation_append_serializes_parallel_write
 async fn proposal_051_xcode_runtime_observation_append_enforces_event_and_byte_bounds() {
     let pool = test_pool().await;
     let execution_id = insert_p051_test_agent_execution(&pool).await;
-
     for idx in 0..(XCODE_RUNTIME_OBSERVATION_MAX_EVENTS + 2) {
         append_observation(
             &pool,
@@ -976,94 +795,49 @@ async fn proposal_051_xcode_runtime_observation_append_enforces_event_and_byte_b
     }
 
     let observation = load_xcode_obs(&pool, execution_id).await;
-    assert_eq!(
-        observation.total_event_count(),
-        XCODE_RUNTIME_OBSERVATION_MAX_EVENTS
-    );
+    assert_eq!(observation.total_event_count(), XCODE_RUNTIME_OBSERVATION_MAX_EVENTS);
     assert!(observation.storage.truncated);
     assert_eq!(observation.storage.total_events_dropped, 2);
     assert_eq!(observation.storage.mcp_broker_observations_dropped, 2);
-    assert_eq!(
-        observation.mcp_broker_observations[0].lease_id.as_deref(),
-        Some("lease-2")
-    );
+    assert_eq!(observation.mcp_broker_observations[0].lease_id.as_deref(), Some("lease-2"));
 
-    let oversized_execution_id = insert_p051_test_agent_execution(&pool).await;
-    agent_executions::append_xcode_runtime_observation(
+    let oversized_id = insert_p051_test_agent_execution(&pool).await;
+    append_observation(
         &pool,
-        oversized_execution_id,
-        XcodeRuntimeObservationUpdate::XcodeShimEvent(XcodeShimEvent::Warning(
-            XcodeShimWarningEvent {
-                ts: Utc::now(),
-                policy_reason: "xcode_absolute_path_in_prompt".into(),
-                source_field: "agent.prompt".into(),
-                matched_substring: "/usr/bin/xcrun mcpbridge".into(),
-                excerpt: "x".repeat(XCODE_RUNTIME_OBSERVATION_MAX_BYTES + 1),
-            },
-        )),
+        oversized_id,
+        xcode_warning("x".repeat(XCODE_RUNTIME_OBSERVATION_MAX_BYTES + 1)),
     )
-    .await
-    .unwrap();
-
-    let oversized_found = agent_executions::find_by_id(&pool, oversized_execution_id)
-        .await
-        .unwrap()
-        .unwrap();
-    let oversized_json = oversized_found
-        .actual_xcode_runtime_observation_json
-        .as_deref()
-        .unwrap();
-    let oversized_observation: XcodeRuntimeObservation =
-        serde_json::from_str(oversized_json).unwrap();
+    .await;
+    let oversized_found = agent_executions::find_by_id(&pool, oversized_id).await.unwrap().unwrap();
+    let oversized_json = oversized_found.actual_xcode_runtime_observation_json.as_deref().unwrap();
+    let oversized_obs: XcodeRuntimeObservation = serde_json::from_str(oversized_json).unwrap();
     assert!(oversized_json.len() <= XCODE_RUNTIME_OBSERVATION_MAX_BYTES);
-    assert!(oversized_observation.storage.truncated);
-    assert_eq!(oversized_observation.total_event_count(), 0);
-    assert_eq!(oversized_observation.storage.total_events_dropped, 1);
-    assert_eq!(oversized_observation.storage.xcode_shim_events_dropped, 1);
+    assert!(oversized_obs.storage.truncated);
+    assert_eq!(oversized_obs.total_event_count(), 0);
+    assert_eq!(oversized_obs.storage.total_events_dropped, 1);
+    assert_eq!(oversized_obs.storage.xcode_shim_events_dropped, 1);
 }
 
 #[tokio::test]
 async fn stage_projection_validation_flag_is_attempt_scoped() {
     let pool = test_pool().await;
-    let idea_id = seed_idea("Idea", &pool).await;
-
-    let run = workflow::running_run(
-        RunId::new(),
-        idea_id,
-        "wf-validation",
-        "Validation",
-        Utc::now(),
-    );
-    runs::insert(&pool, &run).await.unwrap();
-
+    let run_id = insert_running_run(&pool, "Idea", "wf-validation", "Validation").await.1;
     let failed_attempt = StageExecution {
         owner_agent: Some("reviewer".into()),
         provider: Some("claude".into()),
-        ..make_stage(
-            run.id,
-            "proposal_review",
-            "Proposal review",
-            StageStatus::Failed,
-            Some(StageSettlementKind::Failed),
-        )
+        ..make_stage(run_id, "proposal_review", "Proposal review", StageStatus::Failed, Some(StageSettlementKind::Failed))
     };
     let successful_retry = StageExecution {
         iteration: 2,
         attempt_number: 2,
         owner_agent: Some("reviewer".into()),
         provider: Some("claude".into()),
-        ..make_stage(
-            run.id,
-            "proposal_review",
-            "Proposal review",
-            StageStatus::Completed,
-            Some(StageSettlementKind::Completed),
-        )
+        ..make_stage(run_id, "proposal_review", "Proposal review", StageStatus::Completed, Some(StageSettlementKind::Completed))
     };
     stages::insert(&pool, &failed_attempt).await.unwrap();
     stages::insert(&pool, &successful_retry).await.unwrap();
 
-    let failed_agent_execution = AgentExecution {
+    let mut failed_exec = AgentExecution {
         agent_id: "reviewer".into(),
         started_at: Utc::now(),
         completed_at: Some(Utc::now()),
@@ -1071,20 +845,12 @@ async fn stage_projection_validation_flag_is_attempt_scoped() {
         model: crate::test_records::agent_execution().model,
         ..crate::test_records::test_execution(Some(failed_attempt.id))
     };
-    let retry_agent_execution = AgentExecution {
-        agent_id: "reviewer".into(),
-        started_at: Utc::now(),
-        completed_at: Some(Utc::now()),
-        status: AgentStatus::Completed,
-        model: crate::test_records::agent_execution().model,
-        ..crate::test_records::test_execution(Some(successful_retry.id))
-    };
-    agent_executions::insert(&pool, &failed_agent_execution)
-        .await
-        .unwrap();
-    agent_executions::insert(&pool, &retry_agent_execution)
-        .await
-        .unwrap();
+    let failed_exec_id = failed_exec.id;
+    agent_executions::insert(&pool, &failed_exec).await.unwrap();
+    failed_exec.id = AgentExecutionId::new();
+    failed_exec.stage_execution_id = Some(successful_retry.id);
+    failed_exec.status = AgentStatus::Completed;
+    agent_executions::insert(&pool, &failed_exec).await.unwrap();
 
     let artifact = Artifact {
         stage_id: failed_attempt.stage_id.clone(),
@@ -1095,10 +861,9 @@ async fn stage_projection_validation_flag_is_attempt_scoped() {
         provider: "claude".into(),
         report_kind: Some("validation_failure".into()),
         report_version: Some(1),
-        ..crate::test_records::test_artifact(run.id)
+        ..crate::test_records::test_artifact(run_id)
     };
     artifacts::insert(&pool, &artifact).await.unwrap();
-
     validation::insert(
         &pool,
         &ValidationFailureRecord {
@@ -1108,8 +873,8 @@ async fn stage_projection_validation_flag_is_attempt_scoped() {
             agent_id: "reviewer".into(),
             stage_id: failed_attempt.stage_id.clone(),
             stage_execution_id: failed_attempt.id,
-            agent_execution_id: failed_agent_execution.id,
-            run_id: run.id,
+            agent_execution_id: failed_exec_id,
+            run_id,
             output_results: vec![OutputValidationResult {
                 output_name: "proposal_review".into(),
                 contract_id: Some("proposal_review_v1".into()),
@@ -1142,24 +907,10 @@ async fn stage_projection_validation_flag_is_attempt_scoped() {
     .await
     .unwrap();
 
-    projections::rebuild_all_for_run(&pool, run.id)
-        .await
-        .unwrap();
-    let rows = projections::list_stages_projection(&pool, &run.id.to_string())
-        .await
-        .unwrap();
-
-    let failed_row = rows
-        .iter()
-        .find(|row| row.id == failed_attempt.id.to_string())
-        .expect("failed attempt row");
-    let retry_row = rows
-        .iter()
-        .find(|row| row.id == successful_retry.id.to_string())
-        .expect("retry row");
-
-    assert!(failed_row.has_validation_failure);
-    assert!(!retry_row.has_validation_failure);
+    projections::rebuild_all_for_run(&pool, run_id).await.unwrap();
+    let rows = projections::list_stages_projection(&pool, &run_id.to_string()).await.unwrap();
+    assert!(rows.iter().find(|r| r.id == failed_attempt.id.to_string()).unwrap().has_validation_failure);
+    assert!(!rows.iter().find(|r| r.id == successful_retry.id.to_string()).unwrap().has_validation_failure);
 }
 
 #[tokio::test]
@@ -1172,26 +923,19 @@ async fn test_idea_insert_and_find() {
         ..crate::test_records::test_idea()
     };
     ideas::insert(&pool, &idea).await.expect("insert failed");
-    let found = ideas::find_by_id(&pool, idea.id)
-        .await
-        .expect("find failed");
-    assert!(found.is_some());
-    assert_eq!(found.unwrap().title, "Test Idea");
+    assert_eq!(ideas::find_by_id(&pool, idea.id).await.unwrap().unwrap().title, "Test Idea");
 }
 
 #[tokio::test]
 async fn test_run_insert_and_find() {
     let pool = test_pool().await;
     let idea_id = seed_idea("Idea for run", &pool).await;
-
     let run = Run {
         status: RunStatus::Pending,
         ..workflow::running_run(RunId::new(), idea_id, "wf1", "Workflow 1", Utc::now())
     };
     runs::insert(&pool, &run).await.unwrap();
-    let found = runs::find_by_id(&pool, run.id).await.unwrap();
-    assert!(found.is_some());
-    assert_eq!(found.unwrap().status, RunStatus::Pending);
+    assert_eq!(runs::find_by_id(&pool, run.id).await.unwrap().unwrap().status, RunStatus::Pending);
 }
 
 #[tokio::test]
@@ -1204,113 +948,43 @@ async fn test_run_status_update() {
         ..workflow::running_run(RunId::new(), idea_id, "wf1", "WF", Utc::now())
     };
     runs::insert(&pool, &run).await.unwrap();
-    runs::update_status(&pool, run.id, RunStatus::Running)
-        .await
-        .unwrap();
-    let found = runs::find_by_id(&pool, run.id).await.unwrap().unwrap();
-    assert_eq!(found.status, RunStatus::Running);
+    runs::update_status(&pool, run.id, RunStatus::Running).await.unwrap();
+    assert_eq!(runs::find_by_id(&pool, run.id).await.unwrap().unwrap().status, RunStatus::Running);
 }
 
-// ---------------------------------------------------------------------------
-// Parity harness (ARCH-002 / P027)
-// Proves that projection layer accurately reflects canonical run/stage state.
-// ---------------------------------------------------------------------------
-
-/// After rebuild_all_for_run, run_summaries must mirror canonical table counts.
 #[tokio::test]
 async fn test_projection_parity_after_rebuild() {
     let pool = test_pool().await;
-
     let idea_id = seed_idea("Parity idea", &pool).await;
-
     let run = Run {
         workspace_root: "/tmp/parity".into(),
         artifact_root: "/tmp/parity/art".into(),
-        ..workflow::running_run(
-            RunId::new(),
-            idea_id,
-            "wf-parity",
-            "Parity Workflow",
-            Utc::now(),
-        )
+        ..workflow::running_run(RunId::new(), idea_id, "wf-parity", "Parity Workflow", Utc::now())
     };
     runs::insert(&pool, &run).await.unwrap();
+    stages::insert(&pool, &make_stage(run.id, "stage_a", "Stage A", StageStatus::Completed, Some(StageSettlementKind::Completed))).await.unwrap();
+    stages::insert(&pool, &make_stage(run.id, "stage_b", "Stage B", StageStatus::Failed, Some(StageSettlementKind::Failed))).await.unwrap();
 
-    // Insert one completed stage and one failed stage.
-    let completed_stage = make_stage(
-        run.id,
-        "stage_a",
-        "Stage A",
-        StageStatus::Completed,
-        Some(StageSettlementKind::Completed),
-    );
-    let failed_stage = make_stage(
-        run.id,
-        "stage_b",
-        "Stage B",
-        StageStatus::Failed,
-        Some(StageSettlementKind::Failed),
-    );
-    stages::insert(&pool, &completed_stage).await.unwrap();
-    stages::insert(&pool, &failed_stage).await.unwrap();
-
-    // Rebuild projections.
-    projections::rebuild_all_for_run(&pool, run.id)
-        .await
-        .unwrap();
-
-    // Query via projection layer and verify counts match canonical state.
+    projections::rebuild_all_for_run(&pool, run.id).await.unwrap();
     let row = find_active_proj(&pool, run.id).await;
+    assert_eq!(row.status, run.status.to_string());
+    assert_eq!((row.total_stages, row.completed_stages, row.failed_stages, row.pending_approvals), (2, 1, 1, 0));
 
-    assert_eq!(
-        row.status,
-        run.status.to_string(),
-        "projection status must match canonical status"
-    );
-    assert_eq!(row.total_stages, 2, "total_stages must count both stages");
-    assert_eq!(
-        row.completed_stages, 1,
-        "completed_stages must reflect one completed stage"
-    );
-    assert_eq!(
-        row.failed_stages, 1,
-        "failed_stages must reflect one failed stage"
-    );
-    assert_eq!(
-        row.pending_approvals, 0,
-        "pending_approvals must be zero without approvals"
-    );
-
-    // Stage projection parity.
-    let stage_rows = projections::list_stages_projection(&pool, &run.id.to_string())
-        .await
-        .unwrap();
-    assert_eq!(
-        stage_rows.len(),
-        2,
-        "stage projection must surface both stages"
-    );
-
-    let stage_a = stage_rows.iter().find(|s| s.stage_id == "stage_a").unwrap();
-    assert_eq!(stage_a.status, StageStatus::Completed.to_string());
-
-    let stage_b = stage_rows.iter().find(|s| s.stage_id == "stage_b").unwrap();
-    assert_eq!(stage_b.status, StageStatus::Failed.to_string());
+    let stage_rows = projections::list_stages_projection(&pool, &run.id.to_string()).await.unwrap();
+    assert_eq!(stage_rows.len(), 2);
+    assert_eq!(stage_rows.iter().find(|s| s.stage_id == "stage_a").unwrap().status, StageStatus::Completed.to_string());
+    assert_eq!(stage_rows.iter().find(|s| s.stage_id == "stage_b").unwrap().status, StageStatus::Failed.to_string());
 }
 
 #[tokio::test]
 async fn p075_projection_rebuild_uses_production_class_b_coalescing() {
     let tmp = tempfile::tempdir().unwrap();
-    let db_file = tmp.path().join("p075-production-class-b.db");
-    let pool = crate::pg_fixture::open(&format!("{}", db_file.display()))
-        .await
-        .unwrap();
+    let pool = crate::pg_fixture::open(&format!("{}", tmp.path().join("p075-production-class-b.db").display())).await.unwrap();
     let writer = register_test_shared_writer_handle(&pool).await;
     let run_id = insert_p017_run(&pool).await;
     let worker_count = 8usize;
     let barrier = std::sync::Arc::new(tokio::sync::Barrier::new(worker_count));
     let mut handles = Vec::with_capacity(worker_count);
-
     for _ in 0..worker_count {
         let pool = pool.clone();
         let barrier = barrier.clone();
@@ -1319,22 +993,18 @@ async fn p075_projection_rebuild_uses_production_class_b_coalescing() {
             projections::rebuild_run_summary(&pool, run_id).await
         }));
     }
-
     for handle in handles {
         handle.await.unwrap().unwrap();
     }
 
-    let summary_count =
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM run_summaries WHERE run_id = $1")
-            .bind(run_id.to_string())
-            .fetch_one(&pool)
-            .await
-            .unwrap();
+    let summary_count = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM run_summaries WHERE run_id = $1")
+        .bind(run_id.to_string())
+        .fetch_one(&pool)
+        .await
+        .unwrap();
     assert_eq!(summary_count, 1);
-
-    let snapshot = writer.heartbeat.snapshot();
     assert!(
-        snapshot.coalesced_merged_total > 0,
+        writer.heartbeat.snapshot().coalesced_merged_total > 0,
         "production projection rebuilds must merge through Class B coalescing"
     );
     writer.shutdown().await;
@@ -1346,36 +1016,27 @@ fn projection_rebuild_survives_small_runtime_stack() {
         .name("small-stack-projection-caller".into())
         .stack_size(512 * 1024)
         .spawn(|| {
-            let runtime = tokio::runtime::Builder::new_current_thread()
+            tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
-                .unwrap();
-            runtime.block_on(async {
-                let pool = test_pool().await;
-                let run_id = insert_p017_run(&pool).await;
-
-                projections::rebuild_all_for_run(&pool, run_id)
-                    .await
-                    .unwrap();
-
-                let projection = find_run_proj(&pool, run_id).await;
-                assert_eq!(projection.id, run_id.to_string());
-                assert!(projection.projection_present);
-            });
+                .unwrap()
+                .block_on(async {
+                    let pool = test_pool().await;
+                    let run_id = insert_p017_run(&pool).await;
+                    projections::rebuild_all_for_run(&pool, run_id).await.unwrap();
+                    let projection = find_run_proj(&pool, run_id).await;
+                    assert_eq!(projection.id, run_id.to_string());
+                    assert!(projection.projection_present);
+                });
         })
         .expect("spawn small-stack projection caller");
-
     worker.join().expect("small-stack projection caller");
 }
 
-/// Northbound projections must expose canonical run status even when the
-/// denormalized summary row has not caught up yet.
 #[tokio::test]
 async fn test_projection_status_uses_canonical_run_when_summary_lags() {
     let pool = test_pool().await;
-
     let idea_id = seed_idea("Lagging summary idea", &pool).await;
-
     let run = Run {
         workspace_root: "/tmp/lag".into(),
         artifact_root: "/tmp/lag/art".into(),
@@ -1383,54 +1044,31 @@ async fn test_projection_status_uses_canonical_run_when_summary_lags() {
         ..workflow::running_run(RunId::new(), idea_id, "wf-lag", "Lag Workflow", Utc::now())
     };
     runs::insert(&pool, &run).await.unwrap();
-    projections::rebuild_all_for_run(&pool, run.id)
-        .await
-        .unwrap();
-    runs::update_status(&pool, run.id, RunStatus::Blocked)
-        .await
-        .unwrap();
+    projections::rebuild_all_for_run(&pool, run.id).await.unwrap();
+    runs::update_status(&pool, run.id, RunStatus::Blocked).await.unwrap();
 
-    let active_row = find_active_proj(&pool, run.id).await;
-    assert_eq!(active_row.status, "blocked");
-    assert!(active_row.projection_lag);
+    for row in [
+        find_active_proj(&pool, run.id).await,
+        projections::list_by_idea_projection(&pool, &idea_id.to_string()).await.unwrap().into_iter().next().unwrap(),
+        find_run_proj(&pool, run.id).await,
+    ] {
+        assert_eq!(row.status, "blocked");
+        assert!(row.projection_lag);
+    }
 
-    let by_idea = projections::list_by_idea_projection(&pool, &idea_id.to_string())
-        .await
-        .unwrap();
-    assert_eq!(by_idea[0].status, "blocked");
-    assert!(by_idea[0].projection_lag);
-
-    let found = find_run_proj(&pool, run.id).await;
-    assert_eq!(found.status, "blocked");
-    assert!(found.projection_lag);
-
-    runs::update_status(&pool, run.id, RunStatus::Cancelled)
-        .await
-        .unwrap();
-    assert!(projections::list_active_projection(&pool)
-        .await
-        .unwrap()
-        .is_empty());
+    runs::update_status(&pool, run.id, RunStatus::Cancelled).await.unwrap();
+    assert!(projections::list_active_projection(&pool).await.unwrap().is_empty());
     let all = projections::list_all_projection(&pool).await.unwrap();
     assert_eq!(all.len(), 1);
     assert_eq!(all[0].status, "cancelled");
     assert!(all[0].projection_lag);
-    assert!(
-        projections::list_by_idea_projection(&pool, &IdeaId::new().to_string())
-            .await
-            .unwrap()
-            .is_empty()
-    );
+    assert!(projections::list_by_idea_projection(&pool, &IdeaId::new().to_string()).await.unwrap().is_empty());
 }
 
-/// Northbound run summaries must expose canonical pending approval counts even
-/// when the denormalized run summary has not caught up yet.
 #[tokio::test]
 async fn test_projection_pending_approvals_uses_canonical_approvals_when_summary_lags() {
     let pool = test_pool().await;
-
     let idea_id = seed_idea("Lagging approval summary idea", &pool).await;
-
     let run = Run {
         status: RunStatus::WaitingApproval,
         workflow_id: "wf-approval-lag".into(),
@@ -1441,225 +1079,95 @@ async fn test_projection_pending_approvals_uses_canonical_approvals_when_summary
         ..crate::test_records::test_run(idea_id)
     };
     runs::insert(&pool, &run).await.unwrap();
-
-    let requested_at = Utc::now();
-    let approval = make_approval(run.id, "manual_gate", ApprovalDecision::Requested, requested_at);
+    let approval = make_approval(run.id, "manual_gate", ApprovalDecision::Requested, Utc::now());
     approvals::insert(&pool, &approval).await.unwrap();
-    projections::rebuild_all_for_run(&pool, run.id)
-        .await
-        .unwrap();
+    projections::rebuild_all_for_run(&pool, run.id).await.unwrap();
+    approvals::resolve(&pool, approval.id, ApprovalDecision::Granted, Utc::now(), Some("approved".into())).await.unwrap();
 
-    approvals::resolve(
-        &pool,
-        approval.id,
-        ApprovalDecision::Granted,
-        Utc::now(),
-        Some("approved".into()),
-    )
-    .await
-    .unwrap();
-
-    let active_row = find_active_proj(&pool, run.id).await;
-    assert_eq!(active_row.pending_approvals, 0);
-    assert!(active_row.projection_lag);
-
-    let by_idea = projections::list_by_idea_projection(&pool, &idea_id.to_string())
-        .await
-        .unwrap();
-    assert_eq!(by_idea[0].pending_approvals, 0);
-    assert!(by_idea[0].projection_lag);
-
-    let found = find_run_proj(&pool, run.id).await;
-    assert_eq!(found.pending_approvals, 0);
-    assert!(found.projection_lag);
+    for row in [
+        find_active_proj(&pool, run.id).await,
+        projections::list_by_idea_projection(&pool, &idea_id.to_string()).await.unwrap().into_iter().next().unwrap(),
+        find_run_proj(&pool, run.id).await,
+    ] {
+        assert_eq!(row.pending_approvals, 0);
+        assert!(row.projection_lag);
+    }
 }
 
 #[tokio::test]
 async fn cancelled_run_pending_approval_is_not_actionable_in_projection_or_inbox() {
     let pool = test_pool().await;
-
     let run_id = insert_p017_run(&pool).await;
-    let requested_at = Utc::now();
-    let approval = make_approval(
-        run_id,
-        "manual_release",
-        ApprovalDecision::Requested,
-        requested_at,
-    );
-    approvals::insert(&pool, &approval).await.unwrap();
-    runs::mark_cancelled(&pool, run_id, requested_at)
-        .await
-        .unwrap();
-
-    projections::rebuild_all_for_run(&pool, run_id)
-        .await
-        .unwrap();
+    let now = Utc::now();
+    approvals::insert(&pool, &make_approval(run_id, "manual_release", ApprovalDecision::Requested, now)).await.unwrap();
+    runs::mark_cancelled(&pool, run_id, now).await.unwrap();
+    projections::rebuild_all_for_run(&pool, run_id).await.unwrap();
 
     let found = find_run_proj(&pool, run_id).await;
     assert_eq!(found.status, "cancelled");
-    assert_eq!(
-        found.pending_approvals, 0,
-        "pending approvals on cancelled runs are not actionable"
-    );
-
-    let inbox = projections::list_pending_inbox_projection(&pool)
-        .await
-        .unwrap();
-    assert!(
-        inbox.is_empty(),
-        "cancelled run approvals must not remain in the operator inbox"
-    );
-
-    let pending = approvals::list_pending(&pool).await.unwrap();
-    assert!(
-        pending.is_empty(),
-        "MCP approvals.list canonical read must also exclude cancelled runs"
-    );
+    assert_eq!(found.pending_approvals, 0, "pending approvals on cancelled runs are not actionable");
+    assert!(projections::list_pending_inbox_projection(&pool).await.unwrap().is_empty());
+    assert!(approvals::list_pending(&pool).await.unwrap().is_empty());
 }
 
-// ---------------------------------------------------------------------------
-// File-backed SQLite durability proof (REQ-002 / READY-001)
-//
-// Proves that canonical state written to a file-backed SQLite database survives
-// process restart: data is written, the pool is closed, a new pool is opened on
-// the same file, and all entities are still readable with projections intact.
-// ---------------------------------------------------------------------------
-
-/// Write a full workflow slice to a file-backed SQLite database, close the
-/// connection, reopen it, and verify all entities and projections are durable.
 #[tokio::test]
 async fn test_file_backed_sqlite_durability_across_restart() {
     let tmp = tempfile::tempdir().unwrap();
     let db_file = tmp.path().join("parity.db");
     let db_url = format!("{}", db_file.display());
-
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let stage_id = StageExecutionId::new();
-    let artifact_id = ArtifactId::new();
-
-    // ── Write phase (simulates first daemon boot) ─────────────────────────────
+    let (idea_id, run_id, stage_id, artifact_id) = (IdeaId::new(), RunId::new(), StageExecutionId::new(), ArtifactId::new());
     {
         let pool = crate::pg_fixture::open(&db_url).await.expect("first open failed");
         register_test_shared_writer(&pool).await;
-
-        let idea = workflow::active_idea(idea_id, "Durable idea", Utc::now());
-        ideas::insert(&pool, &idea).await.unwrap();
-
+        ideas::insert(&pool, &workflow::active_idea(idea_id, "Durable idea", Utc::now())).await.unwrap();
         let run = Run {
             workspace_root: tmp.path().to_string_lossy().into_owned(),
             artifact_root: tmp.path().to_string_lossy().into_owned(),
-            ..workflow::running_run(
-                run_id,
-                idea_id,
-                "wf-durable",
-                "Durable Workflow",
-                Utc::now(),
-            )
+            ..workflow::running_run(run_id, idea_id, "wf-durable", "Durable Workflow", Utc::now())
         };
         runs::insert(&pool, &run).await.unwrap();
-
-        let stage = StageExecution {
-            id: stage_id,
-            ..make_stage(
-                run_id,
-                "build",
-                "Build",
-                StageStatus::Completed,
-                Some(StageSettlementKind::Completed),
-            )
-        };
-        stages::insert(&pool, &stage).await.unwrap();
-
-        let artifact = Artifact {
-            id: artifact_id,
-            stage_id: "build".into(),
-            agent_id: "claude".into(),
-            name: "report.json".into(),
-            contract_id: "claude.output".into(),
-            file_path: "/tmp/report.json".into(),
-            provider: "claude".into(),
-            report_kind: Some("execution_report".into()),
-            report_version: Some(1),
-            ..crate::test_records::test_artifact(run_id)
-        };
-        artifacts::insert(&pool, &artifact).await.unwrap();
-        projections::rebuild_all_for_run(&pool, run_id)
-            .await
-            .unwrap();
-
-        // Pool drops here — simulates process exit / connection close
+        stages::insert(&pool, &StageExecution { id: stage_id, ..make_stage(run_id, "build", "Build", StageStatus::Completed, Some(StageSettlementKind::Completed)) }).await.unwrap();
+        artifacts::insert(
+            &pool,
+            &Artifact {
+                id: artifact_id,
+                stage_id: "build".into(),
+                agent_id: "claude".into(),
+                name: "report.json".into(),
+                contract_id: "claude.output".into(),
+                file_path: "/tmp/report.json".into(),
+                provider: "claude".into(),
+                report_kind: Some("execution_report".into()),
+                report_version: Some(1),
+                ..crate::test_records::test_artifact(run_id)
+            },
+        )
+        .await
+        .unwrap();
+        projections::rebuild_all_for_run(&pool, run_id).await.unwrap();
         pool.close().await;
     }
-
-    assert!(
-        db_file.exists(),
-        "SQLite file must persist after pool close"
-    );
-
-    // ── Read phase (simulates daemon restart) ─────────────────────────────────
+    assert!(db_file.exists(), "SQLite file must persist after pool close");
     {
         let pool = crate::pg_fixture::open(&db_url).await.expect("reopen failed");
-
-        // Canonical repos must return the written entities
-        let found_idea = ideas::find_by_id(&pool, idea_id).await.unwrap();
-        assert!(found_idea.is_some(), "idea must survive pool close/reopen");
-        assert_eq!(found_idea.unwrap().title, "Durable idea");
-
-        let found_run = runs::find_by_id(&pool, run_id).await.unwrap();
-        assert!(found_run.is_some(), "run must survive pool close/reopen");
-        assert_eq!(found_run.unwrap().status, RunStatus::Running);
-
+        assert_eq!(ideas::find_by_id(&pool, idea_id).await.unwrap().unwrap().title, "Durable idea");
+        assert_eq!(runs::find_by_id(&pool, run_id).await.unwrap().unwrap().status, RunStatus::Running);
         let run_stages = stages::list_by_run(&pool, run_id).await.unwrap();
-        assert_eq!(run_stages.len(), 1, "stage must survive pool close/reopen");
-        assert_eq!(run_stages[0].status, StageStatus::Completed);
-
+        assert_eq!((run_stages.len(), &run_stages[0].status), (1, &StageStatus::Completed));
         let run_artifacts = artifacts::list_by_run(&pool, run_id).await.unwrap();
-        assert_eq!(
-            run_artifacts.len(),
-            1,
-            "artifact must survive pool close/reopen"
-        );
-        assert_eq!(run_artifacts[0].name, "report.json");
-
-        // Projections survive and report correct values
+        assert_eq!((run_artifacts.len(), run_artifacts[0].name.as_str()), (1, "report.json"));
         let proj = find_active_proj(&pool, run_id).await;
-        assert_eq!(proj.total_stages, 1);
-        assert_eq!(proj.completed_stages, 1);
-        // Verify artifact survives via artifact projection
-        let art_proj = projections::list_artifacts_projection(&pool, &run_id.to_string())
-            .await
-            .unwrap();
-        assert!(
-            !art_proj.is_empty(),
-            "artifact projection must survive restart"
-        );
-
+        assert_eq!((proj.total_stages, proj.completed_stages), (1, 1));
+        assert!(!projections::list_artifacts_projection(&pool, &run_id.to_string()).await.unwrap().is_empty());
         pool.close().await;
     }
 }
 
-// ---------------------------------------------------------------------------
-// Projection parity comparison harness (REQ-005 / PROD-001)
-//
-// Proves that the projection layer accurately mirrors the canonical repository
-// values across all four projection surfaces (run, stages, artifacts, approvals).
-// This is the in-process parity comparison tool called for by the proposal.
-// ---------------------------------------------------------------------------
-
-/// Compare projection-layer output against canonical repo state for a multi-surface
-/// workflow slice: run summary, stage list, artifact index.
-/// All projection counts must exactly match the canonical table counts after rebuild.
 #[tokio::test]
 async fn test_projection_parity_matches_canonical_repo_values() {
     let pool = test_pool().await;
-
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-
-    let idea = workflow::active_idea(idea_id, "Parity harness idea", Utc::now());
-    ideas::insert(&pool, &idea).await.unwrap();
-
+    let (idea_id, run_id) = (IdeaId::new(), RunId::new());
+    ideas::insert(&pool, &workflow::active_idea(idea_id, "Parity harness idea", Utc::now())).await.unwrap();
     let run = Run {
         workspace_root: "/tmp/ph".into(),
         artifact_root: "/tmp/ph/art".into(),
@@ -1667,125 +1175,52 @@ async fn test_projection_parity_matches_canonical_repo_values() {
     };
     runs::insert(&pool, &run).await.unwrap();
 
-    // Insert three stages with distinct statuses
-    let stage_specs: &[(&str, StageStatus, Option<StageSettlementKind>)] = &[
-        (
-            "alpha",
-            StageStatus::Completed,
-            Some(StageSettlementKind::Completed),
-        ),
-        (
-            "beta",
-            StageStatus::Failed,
-            Some(StageSettlementKind::Failed),
-        ),
+    for (sid, status, kind) in [
+        ("alpha", StageStatus::Completed, Some(StageSettlementKind::Completed)),
+        ("beta", StageStatus::Failed, Some(StageSettlementKind::Failed)),
         ("gamma", StageStatus::Pending, None),
-    ];
-
-    for (sid, status, kind) in stage_specs {
-        let s = make_stage(run_id, sid, &sid.to_uppercase(), status.clone(), kind.clone());
-        stages::insert(&pool, &s).await.unwrap();
+    ] {
+        stages::insert(&pool, &make_stage(run_id, sid, &sid.to_uppercase(), status, kind)).await.unwrap();
     }
-
-    // Insert two artifacts
     for n in 0u8..2 {
-        let art = Artifact {
-            stage_id: "alpha".into(),
-            agent_id: "claude".into(),
-            name: format!("artifact_{n}.json"),
-            contract_id: "claude.output".into(),
-            file_path: format!("/tmp/ph/artifact_{n}.json"),
-            provider: "claude".into(),
-            ..crate::test_records::test_artifact(run_id)
-        };
-        artifacts::insert(&pool, &art).await.unwrap();
-    }
-
-    // Rebuild projections
-    projections::rebuild_all_for_run(&pool, run_id)
+        artifacts::insert(
+            &pool,
+            &Artifact {
+                stage_id: "alpha".into(),
+                agent_id: "claude".into(),
+                name: format!("artifact_{n}.json"),
+                contract_id: "claude.output".into(),
+                file_path: format!("/tmp/ph/artifact_{n}.json"),
+                provider: "claude".into(),
+                ..crate::test_records::test_artifact(run_id)
+            },
+        )
         .await
         .unwrap();
+    }
 
-    // ── Run summary projection vs canonical ──────────────────────────────────
+    projections::rebuild_all_for_run(&pool, run_id).await.unwrap();
     let canonical_stages = stages::list_by_run(&pool, run_id).await.unwrap();
     let canonical_artifacts = artifacts::list_by_run(&pool, run_id).await.unwrap();
-
     let proj = find_active_proj(&pool, run_id).await;
+    assert_eq!(proj.total_stages as usize, canonical_stages.len());
+    assert_eq!(proj.completed_stages as usize, canonical_stages.iter().filter(|s| s.status == StageStatus::Completed).count());
+    assert_eq!(proj.failed_stages as usize, canonical_stages.iter().filter(|s| s.status == StageStatus::Failed).count());
 
-    assert_eq!(
-        proj.total_stages as usize,
-        canonical_stages.len(),
-        "total_stages projection must match canonical stage count"
-    );
-    assert_eq!(
-        proj.completed_stages as usize,
-        canonical_stages
-            .iter()
-            .filter(|s| s.status == StageStatus::Completed)
-            .count(),
-        "completed_stages projection must match canonical count"
-    );
-    assert_eq!(
-        proj.failed_stages as usize,
-        canonical_stages
-            .iter()
-            .filter(|s| s.status == StageStatus::Failed)
-            .count(),
-        "failed_stages projection must match canonical count"
-    );
-    // has_artifacts is surfaced per-stage (StageSummaryRow), not on RunProjectionRow.
-    // Verify via artifact projection count instead.
-    let art_proj = projections::list_artifacts_projection(&pool, &run_id.to_string())
-        .await
-        .unwrap();
-    assert_eq!(
-        art_proj.len(),
-        canonical_artifacts.len(),
-        "artifact projection count must match canonical artifact count (has_artifacts parity)"
-    );
-
-    // ── Stage projection vs canonical ────────────────────────────────────────
-    let stage_proj = projections::list_stages_projection(&pool, &run_id.to_string())
-        .await
-        .unwrap();
-    assert_eq!(
-        stage_proj.len(),
-        canonical_stages.len(),
-        "stage projection row count must match canonical stage count"
-    );
+    let art_proj = projections::list_artifacts_projection(&pool, &run_id.to_string()).await.unwrap();
+    assert_eq!(art_proj.len(), canonical_artifacts.len());
+    let stage_proj = projections::list_stages_projection(&pool, &run_id.to_string()).await.unwrap();
+    assert_eq!(stage_proj.len(), canonical_stages.len());
     for canonical in &canonical_stages {
-        let proj_stage = stage_proj
-            .iter()
-            .find(|s| s.stage_id == canonical.stage_id)
-            .unwrap_or_else(|| {
-                panic!("stage {} missing from stage projection", canonical.stage_id)
-            });
-        assert_eq!(
-            proj_stage.status,
-            canonical.status.to_string(),
-            "stage projection status must match canonical for {}",
-            canonical.stage_id
-        );
+        let proj_stage = stage_proj.iter().find(|s| s.stage_id == canonical.stage_id).unwrap();
+        assert_eq!(proj_stage.status, canonical.status.to_string());
     }
-
-    // ── Artifact projection vs canonical ─────────────────────────────────────
-    let artifact_proj = projections::list_artifacts_projection(&pool, &run_id.to_string())
-        .await
-        .unwrap();
-    assert_eq!(
-        artifact_proj.len(),
-        canonical_artifacts.len(),
-        "artifact projection row count must match canonical artifact count"
-    );
 }
 
-/// Projection list without a prior rebuild still returns runs (zero counts).
 #[tokio::test]
 async fn test_projection_list_before_rebuild_returns_run_with_zero_counts() {
     let pool = test_pool().await;
-
     let idea_id = seed_idea("Cold idea", &pool).await;
-
     let run = Run {
         status: RunStatus::Pending,
         workflow_id: "wf-cold".into(),
@@ -1795,20 +1230,14 @@ async fn test_projection_list_before_rebuild_returns_run_with_zero_counts() {
         ..crate::test_records::test_run(idea_id)
     };
     runs::insert(&pool, &run).await.unwrap();
-
-    // No rebuild — projection layer should still surface the run via LEFT JOIN.
     let row = find_active_proj(&pool, run.id).await;
-
-    assert_eq!(row.total_stages, 0);
-    assert_eq!(row.completed_stages, 0);
-    assert_eq!(row.failed_stages, 0);
+    assert_eq!((row.total_stages, row.completed_stages, row.failed_stages), (0, 0, 0));
 }
 
 #[tokio::test]
 async fn run_projection_derives_cancellation_settlement_summary_from_canonical_log() {
     let pool = test_pool().await;
     let idea_id = seed_idea("Idea", &pool).await;
-
     let run = Run {
         status: RunStatus::Cancelled,
         workflow_id: "wf-cancel".into(),
@@ -1819,38 +1248,17 @@ async fn run_projection_derives_cancellation_settlement_summary_from_canonical_l
         cancellation_settled_at: Some(Utc::now()),
         cancellation_settlement_log: Some(
             serde_json::json!([
-                {
-                    "agent_execution_id": "ae-1",
-                    "agent_id": "proposal_writer",
-                    "prior_status": "running",
-                    "terminal_status": "cancelled",
-                    "session_close_attempted": true,
-                    "session_close_succeeded": true,
-                    "settled_at": "2026-04-15T10:00:00Z"
-                },
-                {
-                    "agent_execution_id": "ae-2",
-                    "agent_id": "reviewer",
-                    "prior_status": "running",
-                    "terminal_status": "cancelled",
-                    "session_close_attempted": true,
-                    "session_close_succeeded": false,
-                    "settled_at": "2026-04-15T10:00:02Z"
-                }
+                {"agent_execution_id": "ae-1", "agent_id": "proposal_writer", "prior_status": "running", "terminal_status": "cancelled", "session_close_attempted": true, "session_close_succeeded": true, "settled_at": "2026-04-15T10:00:00Z"},
+                {"agent_execution_id": "ae-2", "agent_id": "reviewer", "prior_status": "running", "terminal_status": "cancelled", "session_close_attempted": true, "session_close_succeeded": false, "settled_at": "2026-04-15T10:00:02Z"}
             ])
             .to_string(),
         ),
         ..crate::test_records::test_run(idea_id)
     };
     runs::insert(&pool, &run).await.unwrap();
-
-    projections::rebuild_all_for_run(&pool, run.id)
-        .await
-        .unwrap();
-    let found = find_run_proj(&pool, run.id).await;
-
+    projections::rebuild_all_for_run(&pool, run.id).await.unwrap();
     assert_eq!(
-        found.cancellation_settlement_summary.as_deref(),
+        find_run_proj(&pool, run.id).await.cancellation_settlement_summary.as_deref(),
         Some("2/2 agents settled, 1 sessions closed")
     );
 }
@@ -1859,170 +1267,55 @@ async fn run_projection_derives_cancellation_settlement_summary_from_canonical_l
 async fn rebuild_all_for_run_refreshes_run_state_projection_status() {
     let pool = test_pool().await;
     let idea_id = seed_idea("Idea", &pool).await;
-
     let run = Run {
         current_state: Some("state_1".into()),
-        ..workflow::running_run(
-            RunId::new(),
-            idea_id,
-            "wf-status",
-            "Status Projection",
-            Utc::now(),
-        )
+        ..workflow::running_run(RunId::new(), idea_id, "wf-status", "Status Projection", Utc::now())
     };
     runs::insert(&pool, &run).await.unwrap();
-
-    projections::rebuild_all_for_run(&pool, run.id)
-        .await
-        .unwrap();
-    let initial = artifact_contract_repos::find_run_state_projection(&pool, run.id)
-        .await
-        .unwrap()
-        .expect("run-state projection");
-    let initial_state = initial.run_state_json;
-    assert_eq!(initial_state["status"], "running");
-
-    runs::update_status(&pool, run.id, RunStatus::Blocked)
-        .await
-        .unwrap();
-    projections::rebuild_all_for_run(&pool, run.id)
-        .await
-        .unwrap();
-
-    let refreshed = artifact_contract_repos::find_run_state_projection(&pool, run.id)
-        .await
-        .unwrap()
-        .expect("run-state projection");
-    let refreshed_state = refreshed.run_state_json;
-    assert_eq!(refreshed_state["status"], "blocked");
+    projections::rebuild_all_for_run(&pool, run.id).await.unwrap();
+    assert_eq!(artifact_contract_repos::find_run_state_projection(&pool, run.id).await.unwrap().unwrap().run_state_json["status"], "running");
+    runs::update_status(&pool, run.id, RunStatus::Blocked).await.unwrap();
+    projections::rebuild_all_for_run(&pool, run.id).await.unwrap();
+    assert_eq!(artifact_contract_repos::find_run_state_projection(&pool, run.id).await.unwrap().unwrap().run_state_json["status"], "blocked");
 }
 
-/// R7 bar: executed approval_inbox projection-vs-canonical parity.
-/// Proves list_pending_inbox_projection() equals filtering canonical approvals
-/// repo by decision ∈ {Pending, Requested}.
 #[tokio::test]
 async fn test_approval_inbox_projection_parity_vs_canonical() {
     let pool = test_pool().await;
-
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-
-    ideas::insert(
-        &pool,
-        &workflow::active_idea(idea_id, "Approval parity idea", Utc::now()),
-    )
-    .await
-    .unwrap();
-
-    runs::insert(
-        &pool,
-        &Run {
-            workspace_root: "/tmp/ap".into(),
-            artifact_root: "/tmp/ap/art".into(),
-            ..workflow::running_run(
-                run_id,
-                idea_id,
-                "wf-approval-parity",
-                "Approval Parity",
-                Utc::now(),
-            )
-        },
-    )
-    .await
-    .unwrap();
-
-    // Insert approvals with ALL decision types so the projection filter
-    // has a real job to do.
+    let run_id = insert_running_run(&pool, "Approval parity idea", "wf-approval-parity", "Approval Parity").await.1;
     let now = Utc::now();
-    let specs: &[(&str, ApprovalDecision)] = &[
+    let specs = [
         ("gate_pending", ApprovalDecision::Pending),
         ("gate_requested", ApprovalDecision::Requested),
         ("gate_granted", ApprovalDecision::Granted),
         ("gate_rejected", ApprovalDecision::Rejected),
         ("gate_expired", ApprovalDecision::Expired),
     ];
-    for (stage_id, decision) in specs {
-        let a = make_approval(run_id, stage_id, decision.clone(), now);
-        approvals::insert(&pool, &a).await.unwrap();
+    for (stage_id, decision) in &specs {
+        approvals::insert(&pool, &make_approval(run_id, stage_id, decision.clone(), now)).await.unwrap();
     }
+    projections::rebuild_all_for_run(&pool, run_id).await.unwrap();
 
-    // Rebuild projections so approval_inbox reflects current canonical state.
-    projections::rebuild_all_for_run(&pool, run_id)
-        .await
-        .unwrap();
-
-    // ── Canonical: read approvals repo directly and filter in-memory ──
     let canonical_all = approvals::list_by_run(&pool, run_id).await.unwrap();
-    assert_eq!(
-        canonical_all.len(),
-        specs.len(),
-        "canonical repo must return all inserted approvals"
-    );
-    let mut canonical_pending: Vec<String> = canonical_all
-        .iter()
-        .filter(|a| {
-            matches!(
-                a.decision,
-                ApprovalDecision::Pending | ApprovalDecision::Requested
-            )
-        })
-        .map(|a| a.id.to_string())
-        .collect();
+    assert_eq!(canonical_all.len(), specs.len());
+    let is_actionable = |d: &ApprovalDecision| matches!(d, ApprovalDecision::Pending | ApprovalDecision::Requested);
+    let mut canonical_pending: Vec<String> = canonical_all.iter().filter(|a| is_actionable(&a.decision)).map(|a| a.id.to_string()).collect();
     canonical_pending.sort();
 
-    // ── Projection: read approval_inbox (projection layer) ──
-    let projection_rows = projections::list_pending_inbox_projection(&pool)
-        .await
-        .unwrap();
+    let projection_rows = projections::list_pending_inbox_projection(&pool).await.unwrap();
     let mut projection_ids: Vec<String> = projection_rows.iter().map(|r| r.id.clone()).collect();
     projection_ids.sort();
+    assert_eq!(projection_ids, canonical_pending);
 
-    // ── Hard parity assertion ──
-    assert_eq!(
-        projection_ids, canonical_pending,
-        "approval_inbox projection IDs must equal canonical filter: decision ∈ {{Pending, Requested}}"
-    );
-
-    // Field-level parity for each pending approval: projection decision
-    // string must equal canonical decision's string form.
     for proj_row in &projection_rows {
-        let canonical = canonical_all
-            .iter()
-            .find(|a| a.id.to_string() == proj_row.id)
-            .expect("every projection row must have a canonical approval");
-        assert_eq!(
-            proj_row.decision,
-            canonical.decision.to_string(),
-            "projection decision must match canonical decision for approval {}",
-            proj_row.id
-        );
-        assert_eq!(
-            proj_row.stage_id, canonical.stage_id,
-            "projection stage_id must match canonical stage_id for approval {}",
-            proj_row.id
-        );
-        assert_eq!(
-            proj_row.run_id,
-            canonical.run_id.to_string(),
-            "projection run_id must match canonical run_id for approval {}",
-            proj_row.id
-        );
+        let canonical = canonical_all.iter().find(|a| a.id.to_string() == proj_row.id).unwrap();
+        assert_eq!(proj_row.decision, canonical.decision.to_string());
+        assert_eq!(proj_row.stage_id, canonical.stage_id);
+        assert_eq!(proj_row.run_id, canonical.run_id.to_string());
     }
-
-    // Granted/Rejected/Expired approvals MUST NOT appear in the projection.
     for approval in &canonical_all {
-        let in_projection = projection_rows
-            .iter()
-            .any(|r| r.id == approval.id.to_string());
-        let should_be_in_projection = matches!(
-            approval.decision,
-            ApprovalDecision::Pending | ApprovalDecision::Requested
-        );
-        assert_eq!(
-            in_projection, should_be_in_projection,
-            "approval {} ({}) presence in projection mismatches canonical filter",
-            approval.id, approval.decision
-        );
+        let in_proj = projection_rows.iter().any(|r| r.id == approval.id.to_string());
+        assert_eq!(in_proj, is_actionable(&approval.decision));
     }
 }
 
