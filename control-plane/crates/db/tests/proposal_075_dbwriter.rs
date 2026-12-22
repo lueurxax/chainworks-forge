@@ -11,7 +11,7 @@ use db::repos::evidence_spool_refs::{
     EvidenceSpoolRef, EvidenceSpoolRefStatus,
 };
 use db::repos::storage_health;
-use db::write_class::{WriteClass, WriteLane, WriteOperation, WriteResult};
+use db::write_class::{ReplayPolicy, WriteClass, WriteLane, WriteOperation, WriteResult};
 use db::writer::{make_work, DbWriter, HIGH_PRIORITY_LANES, LANE_DRAIN_ORDER};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
