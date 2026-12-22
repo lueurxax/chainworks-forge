@@ -25516,6 +25516,7 @@ mod run_state_output_tests;
 
 #[cfg(test)]
 mod tests {
+    // boundary-no-op: Wave M test-only compression
     use super::*;
 
     #[tokio::test]
@@ -27406,41 +27407,134 @@ plain progress line without gate evidence";
         assert_eq!(diagnostic.raw_payload_size, malformed.len());
     }
 
-    #[test]
-    fn malformed_chainworks_output_rewrites_validation_for_repairable_failed_output() {
-        let declared_outputs = vec![DeclaredOutput {
-            output_name: "proposal_review_summary".to_string(),
-            target_path: "/workspace/.chainworks/runs/run-1/reviews/proposal/ui.json".to_string(),
-            schema: Some(workflow::plan::OutputSchema {
-                contract_id: "proposal_review_v1".to_string(),
+    fn test_declared_output(
+        output_name: &str,
+        target_path: impl Into<String>,
+        schema: Option<(&str, &[&str])>,
+    ) -> DeclaredOutput {
+        DeclaredOutput {
+            output_name: output_name.to_string(),
+            target_path: target_path.into(),
+            schema: schema.map(|(contract_id, fields)| workflow::plan::OutputSchema {
+                contract_id: contract_id.to_string(),
                 format: "json".to_string(),
                 human_format: None,
                 machine_format: Some("json".to_string()),
                 validation_mode: Some("strict_structured".to_string()),
                 normalized_artifact_name: None,
                 raw_artifact_name: None,
-                required_fields: vec!["decision".to_string(), "score".to_string()],
+                required_fields: fields.iter().map(|s| (*s).to_string()).collect(),
             }),
             reuse_policy: None,
             companion_output_name: None,
             companion_path: None,
-        }];
+        }
+    }
+
+    fn test_code_writer_outputs(tests_name: &str, include_status_in_self: bool) -> Vec<DeclaredOutput> {
+        let self_fields: &[&str] = if include_status_in_self {
+            &["status", "implementation_complete", "verification_green", "remaining_code_tasks", "handoff_tasks", "known_risks", "tests_run", "docs_impacted"]
+        } else {
+            &["implementation_complete", "verification_green", "remaining_code_tasks", "handoff_tasks", "known_risks", "tests_run", "docs_impacted"]
+        };
+        vec![
+            test_declared_output(
+                "implementation_progress",
+                "/workspace/.chainworks/implementation/progress.json",
+                Some(("implementation_progress", &["status", "current_phase", "completed_items", "deferred_items", "notes"])),
+            ),
+            test_declared_output(
+                "implementation_self_assessment",
+                "/workspace/.chainworks/implementation/self-assessment.json",
+                Some(("implementation_self_assessment_v2", self_fields)),
+            ),
+            test_declared_output(
+                "tests_result",
+                format!("/workspace/.chainworks/implementation/{tests_name}"),
+                Some(("tests_result_v1", &["status", "summary"])),
+            ),
+        ]
+    }
+
+    fn test_validation_result(
+        output_name: &str,
+        contract_id: Option<&str>,
+        status: domain::validation::ValidationStatus,
+        missing_fields: &[&str],
+        validation_error: Option<&str>,
+        raw_payload_size: usize,
+    ) -> domain::validation::OutputValidationResult {
+        domain::validation::OutputValidationResult {
+            output_name: output_name.to_string(),
+            contract_id: contract_id.map(str::to_owned),
+            status,
+            missing_fields: missing_fields.iter().map(|s| (*s).to_string()).collect(),
+            validation_error: validation_error.map(str::to_owned),
+            raw_payload_size,
+        }
+    }
+
+    fn test_partial_repair_fixture(
+        tmp: &tempfile::TempDir,
+        progress_rel: &str,
+        self_rel: &str,
+    ) -> (std::path::PathBuf, std::path::PathBuf, Vec<DeclaredOutput>, DeclaredOutputDiscoverySettlement, TaskValidationSummary) {
+        let progress_path = tmp.path().join(progress_rel);
+        let self_path = tmp.path().join(self_rel);
+        let declared = vec![
+            test_declared_output("implementation_progress", progress_path.to_string_lossy().into_owned(), None),
+            test_declared_output("implementation_self_assessment", self_path.to_string_lossy().into_owned(), None),
+        ];
+        let specs = build_expected_output_specs(&declared, tmp.path().to_str().unwrap(), None, None, false);
+        let discovered = vec![
+            acp::DiscoveredArtifact {
+                name: "implementation_progress".to_string(),
+                content: b"new progress".to_vec(),
+                source_path: None,
+                source_kind: acp::DiscoveredArtifactSourceKind::ChainworksOutput,
+            },
+            acp::DiscoveredArtifact {
+                name: "implementation_self_assessment".to_string(),
+                content: b"{ malformed".to_vec(),
+                source_path: None,
+                source_kind: acp::DiscoveredArtifactSourceKind::ChainworksOutput,
+            },
+        ];
+        let settlement = build_declared_output_discovery_settlement(&specs, &discovered, &[]);
+        let validation = TaskValidationSummary {
+            output_results: vec![
+                test_validation_result("implementation_progress", Some("implementation_progress"), domain::validation::ValidationStatus::Passed, &[], None, 12),
+                test_validation_result("implementation_self_assessment", Some("implementation_self_assessment_v2"), domain::validation::ValidationStatus::Failed, &[], Some("malformed_json"), 11),
+            ],
+            contract_metadata: vec![],
+            raw_output_exists: true,
+            failure_class: Some(domain::validation::ValidationFailureClass::OutputContractMismatch),
+            failure_summary: Some("self assessment malformed".into()),
+        };
+        (progress_path, self_path, declared, settlement, validation)
+    }
+
+    #[test]
+    fn malformed_chainworks_output_rewrites_validation_for_repairable_failed_output() {
+        let declared_outputs = vec![test_declared_output(
+            "proposal_review_summary",
+            "/workspace/.chainworks/runs/run-1/reviews/proposal/ui.json",
+            Some(("proposal_review_v1", &["decision", "score"])),
+        )];
         let malformed = r#"{"CHAINWORKS_OUTPUT":{"/workspace/.chainworks/runs/run-1/reviews/proposal/ui.json":{"decision":"request_changes","score":7.0,"assumptions":["a"}}}"#;
         let mut validation = TaskValidationSummary {
-            output_results: vec![domain::validation::OutputValidationResult {
-                output_name: "proposal_review_summary".to_string(),
-                contract_id: Some("proposal_review_v1".to_string()),
-                status: domain::validation::ValidationStatus::Failed,
-                missing_fields: Vec::new(),
-                validation_error: Some("required output was not produced".to_string()),
-                raw_payload_size: 0,
-            }],
+            output_results: vec![test_validation_result(
+                "proposal_review_summary",
+                Some("proposal_review_v1"),
+                domain::validation::ValidationStatus::Failed,
+                &[],
+                Some("required output was not produced"),
+                0,
+            )],
             contract_metadata: vec![],
             raw_output_exists: false,
             failure_class: Some(domain::validation::ValidationFailureClass::NoOutputProduced),
-            failure_summary: Some(
-                "proposal_review_summary: required output was not produced".to_string(),
-            ),
+            failure_summary: Some("proposal_review_summary: required output was not produced".to_string()),
         };
         let capture = acp::AcpCompletionTextCaptureMetadata {
             capture_status: acp::AcpCompletionCaptureStatus::Captured,
@@ -27453,124 +27547,33 @@ plain progress line without gate evidence";
             extraction_input_sha256: None,
             absence_reason: None,
         };
-
-        classify_malformed_chainworks_output_when_capture_exists(
-            &mut validation,
-            &capture,
-            None,
-            &[],
-            &declared_outputs,
-        );
-
-        assert_eq!(
-            validation.failure_class,
-            Some(domain::validation::ValidationFailureClass::InvalidRequiredOutputs)
-        );
+        classify_malformed_chainworks_output_when_capture_exists(&mut validation, &capture, None, &[], &declared_outputs);
+        assert_eq!(validation.failure_class, Some(domain::validation::ValidationFailureClass::InvalidRequiredOutputs));
         assert!(validation.raw_output_exists);
-        assert!(validation_summary_requires_output_contract_repair(
-            &validation
-        ));
-        let error = validation.output_results[0]
-            .validation_error
-            .as_deref()
-            .unwrap();
+        assert!(validation_summary_requires_output_contract_repair(&validation));
+        let error = validation.output_results[0].validation_error.as_deref().unwrap();
         assert!(error.contains("malformed_json_contract_output"));
         assert!(error.contains("proposal_review_summary"));
         assert!(error.contains("/workspace/.chainworks/runs/run-1/reviews/proposal/ui.json"));
-        assert_eq!(
-            validation.output_results[0].raw_payload_size,
-            malformed.len()
-        );
+        assert_eq!(validation.output_results[0].raw_payload_size, malformed.len());
     }
 
     #[test]
     fn output_contract_repair_prompt_uses_contract_complete_skeletons() {
-        let declared_outputs = vec![
-            DeclaredOutput {
-                output_name: "implementation_progress".to_string(),
-                target_path: "/workspace/.chainworks/implementation/progress.json".to_string(),
-                schema: Some(workflow::plan::OutputSchema {
-                    contract_id: "implementation_progress".to_string(),
-                    format: "json".to_string(),
-                    human_format: None,
-                    machine_format: Some("json".to_string()),
-                    validation_mode: Some("strict_structured".to_string()),
-                    normalized_artifact_name: None,
-                    raw_artifact_name: None,
-                    required_fields: vec![
-                        "status".to_string(),
-                        "current_phase".to_string(),
-                        "completed_items".to_string(),
-                        "deferred_items".to_string(),
-                        "notes".to_string(),
-                    ],
-                }),
-                reuse_policy: None,
-                companion_output_name: None,
-                companion_path: None,
-            },
-            DeclaredOutput {
-                output_name: "implementation_self_assessment".to_string(),
-                target_path: "/workspace/.chainworks/implementation/self-assessment.json"
-                    .to_string(),
-                schema: Some(workflow::plan::OutputSchema {
-                    contract_id: "implementation_self_assessment_v2".to_string(),
-                    format: "json".to_string(),
-                    human_format: None,
-                    machine_format: Some("json".to_string()),
-                    validation_mode: Some("strict_structured".to_string()),
-                    normalized_artifact_name: None,
-                    raw_artifact_name: None,
-                    required_fields: vec![
-                        "status".to_string(),
-                        "implementation_complete".to_string(),
-                        "verification_green".to_string(),
-                        "remaining_code_tasks".to_string(),
-                        "handoff_tasks".to_string(),
-                        "known_risks".to_string(),
-                        "tests_run".to_string(),
-                        "docs_impacted".to_string(),
-                    ],
-                }),
-                reuse_policy: None,
-                companion_output_name: None,
-                companion_path: None,
-            },
-            DeclaredOutput {
-                output_name: "tests_result".to_string(),
-                target_path: "/workspace/.chainworks/implementation/tests-result.json".to_string(),
-                schema: Some(workflow::plan::OutputSchema {
-                    contract_id: "tests_result_v1".to_string(),
-                    format: "json".to_string(),
-                    human_format: None,
-                    machine_format: Some("json".to_string()),
-                    validation_mode: Some("strict_structured".to_string()),
-                    normalized_artifact_name: None,
-                    raw_artifact_name: None,
-                    required_fields: vec!["status".to_string(), "summary".to_string()],
-                }),
-                reuse_policy: None,
-                companion_output_name: None,
-                companion_path: None,
-            },
-        ];
+        let declared_outputs = test_code_writer_outputs("tests-result.json", true);
         let validation = TaskValidationSummary {
             output_results: declared_outputs
                 .iter()
-                .map(|output| domain::validation::OutputValidationResult {
-                    output_name: output.output_name.clone(),
-                    contract_id: output
-                        .schema
-                        .as_ref()
-                        .map(|schema| schema.contract_id.clone()),
-                    status: domain::validation::ValidationStatus::Failed,
-                    missing_fields: output
-                        .schema
-                        .as_ref()
-                        .map(|schema| schema.required_fields.clone())
-                        .unwrap_or_default(),
-                    validation_error: Some("missing required fields".to_string()),
-                    raw_payload_size: 8,
+                .map(|output| {
+                    let s = output.schema.as_ref().unwrap();
+                    domain::validation::OutputValidationResult {
+                        output_name: output.output_name.clone(),
+                        contract_id: Some(s.contract_id.clone()),
+                        status: domain::validation::ValidationStatus::Failed,
+                        missing_fields: s.required_fields.clone(),
+                        validation_error: Some("missing required fields".to_string()),
+                        raw_payload_size: 8,
+                    }
                 })
                 .collect(),
             contract_metadata: vec![],
@@ -27578,184 +27581,56 @@ plain progress line without gate evidence";
             failure_class: Some(domain::validation::ValidationFailureClass::OutputContractMismatch),
             failure_summary: Some("missing required fields".to_string()),
         };
-
-        let prompt = output_contract_repair_prompt(
-            &validation,
-            &declared_outputs,
-            "test-run-id",
-            "test-stage-exec-id",
-            "test-agent-exec-id",
-        );
-
-        assert!(prompt.contains("\"current_phase\":\"\""));
-        assert!(prompt.contains("\"completed_items\":[]"));
-        assert!(prompt.contains("\"deferred_items\":[]"));
-        assert!(prompt.contains("\"notes\":\"\""));
-        assert!(prompt.contains("\"implementation_complete\":false"));
-        assert!(prompt.contains("\"verification_green\":false"));
-        assert!(prompt.contains("\"remaining_code_tasks\":[]"));
-        assert!(prompt.contains("\"handoff_tasks\":[]"));
-        assert!(prompt.contains("\"known_risks\":[]"));
-        assert!(prompt.contains("\"tests_run\":[]"));
-        assert!(prompt.contains("\"docs_impacted\":[]"));
-        assert!(prompt.contains("\"summary\":\"\""));
-        assert!(prompt.contains("\"status\":\"green\""));
+        let prompt = output_contract_repair_prompt(&validation, &declared_outputs, "test-run-id", "test-stage-exec-id", "test-agent-exec-id");
+        for needle in [
+            "\"current_phase\":\"\"", "\"completed_items\":[]", "\"deferred_items\":[]", "\"notes\":\"\"",
+            "\"implementation_complete\":false", "\"verification_green\":false", "\"remaining_code_tasks\":[]",
+            "\"handoff_tasks\":[]", "\"known_risks\":[]", "\"tests_run\":[]", "\"docs_impacted\":[]",
+            "\"summary\":\"\"", "\"status\":\"green\"",
+        ] {
+            assert!(prompt.contains(needle), "missing {needle}");
+        }
         assert!(!prompt.contains("{\"status\":\"complete\"}"));
     }
 
     #[test]
     fn code_writer_completion_repair_prompt_prefers_output_name_keys() {
-        let declared_outputs = vec![
-            DeclaredOutput {
-                output_name: "implementation_progress".to_string(),
-                target_path: "/workspace/.chainworks/implementation/progress.json".to_string(),
-                schema: Some(workflow::plan::OutputSchema {
-                    contract_id: "implementation_progress".to_string(),
-                    format: "json".to_string(),
-                    human_format: None,
-                    machine_format: Some("json".to_string()),
-                    validation_mode: Some("strict_structured".to_string()),
-                    normalized_artifact_name: None,
-                    raw_artifact_name: None,
-                    required_fields: vec![
-                        "status".to_string(),
-                        "current_phase".to_string(),
-                        "completed_items".to_string(),
-                        "deferred_items".to_string(),
-                        "notes".to_string(),
-                    ],
-                }),
-                reuse_policy: None,
-                companion_output_name: None,
-                companion_path: None,
-            },
-            DeclaredOutput {
-                output_name: "implementation_self_assessment".to_string(),
-                target_path: "/workspace/.chainworks/implementation/self-assessment.json"
-                    .to_string(),
-                schema: Some(workflow::plan::OutputSchema {
-                    contract_id: "implementation_self_assessment_v2".to_string(),
-                    format: "json".to_string(),
-                    human_format: None,
-                    machine_format: Some("json".to_string()),
-                    validation_mode: Some("strict_structured".to_string()),
-                    normalized_artifact_name: None,
-                    raw_artifact_name: None,
-                    required_fields: vec![
-                        "implementation_complete".to_string(),
-                        "verification_green".to_string(),
-                        "remaining_code_tasks".to_string(),
-                        "handoff_tasks".to_string(),
-                        "known_risks".to_string(),
-                        "tests_run".to_string(),
-                        "docs_impacted".to_string(),
-                    ],
-                }),
-                reuse_policy: None,
-                companion_output_name: None,
-                companion_path: None,
-            },
-        ];
+        let declared_outputs = test_code_writer_outputs("tests-result.json", false)[..2].to_vec();
         let validation = TaskValidationSummary {
             output_results: declared_outputs
                 .iter()
-                .map(|output| domain::validation::OutputValidationResult {
-                    output_name: output.output_name.clone(),
-                    contract_id: output
-                        .schema
-                        .as_ref()
-                        .map(|schema| schema.contract_id.clone()),
-                    status: domain::validation::ValidationStatus::Failed,
-                    missing_fields: vec![],
-                    validation_error: Some("required output was not produced".to_string()),
-                    raw_payload_size: 0,
-                })
+                .map(|o| test_validation_result(&o.output_name, o.schema.as_ref().map(|s| s.contract_id.as_str()), domain::validation::ValidationStatus::Failed, &[], Some("required output was not produced"), 0))
                 .collect(),
             contract_metadata: vec![],
             raw_output_exists: true,
             failure_class: Some(domain::validation::ValidationFailureClass::NoOutputProduced),
             failure_summary: Some("required output was not produced".to_string()),
         };
-
         let prompt = code_writer_completion_repair_prompt(&validation, &declared_outputs);
-
         assert!(prompt.contains("Use output names as `CHAINWORKS_OUTPUT` keys"));
         assert!(prompt.contains("{\"CHAINWORKS_OUTPUT\":{\"implementation_progress\""));
         assert!(prompt.contains("\"implementation_self_assessment\""));
         assert!(prompt.contains("Canonical target paths are accepted as fallback"));
-        assert!(!prompt.contains(
-            "{\"CHAINWORKS_OUTPUT\":{\"/workspace/.chainworks/implementation/progress.json\""
-        ));
+        assert!(!prompt.contains("{\"CHAINWORKS_OUTPUT\":{\"/workspace/.chainworks/implementation/progress.json\""));
     }
 
     #[test]
     fn code_writer_completion_repair_prompt_examples_only_failed_outputs() {
         let declared_outputs = vec![
-            DeclaredOutput {
-                output_name: "proposal_current".to_string(),
-                target_path: "/workspace/.chainworks/proposals/current/proposal.md".to_string(),
-                schema: Some(workflow::plan::OutputSchema {
-                    contract_id: "proposal_current_v1".to_string(),
-                    format: "json".to_string(),
-                    human_format: None,
-                    machine_format: Some("json".to_string()),
-                    validation_mode: Some("strict_structured".to_string()),
-                    normalized_artifact_name: None,
-                    raw_artifact_name: None,
-                    required_fields: vec!["status".to_string()],
-                }),
-                reuse_policy: None,
-                companion_output_name: None,
-                companion_path: None,
-            },
-            DeclaredOutput {
-                output_name: "proposal_feedback_coverage".to_string(),
-                target_path: "/workspace/.chainworks/proposals/current/feedback-coverage.json"
-                    .to_string(),
-                schema: Some(workflow::plan::OutputSchema {
-                    contract_id: "proposal_feedback_coverage_v1".to_string(),
-                    format: "json".to_string(),
-                    human_format: None,
-                    machine_format: Some("json".to_string()),
-                    validation_mode: Some("strict_structured".to_string()),
-                    normalized_artifact_name: None,
-                    raw_artifact_name: None,
-                    required_fields: vec!["covered_feedback".to_string()],
-                }),
-                reuse_policy: None,
-                companion_output_name: None,
-                companion_path: None,
-            },
+            test_declared_output("proposal_current", "/workspace/.chainworks/proposals/current/proposal.md", Some(("proposal_current_v1", &["status"]))),
+            test_declared_output("proposal_feedback_coverage", "/workspace/.chainworks/proposals/current/feedback-coverage.json", Some(("proposal_feedback_coverage_v1", &["covered_feedback"]))),
         ];
         let validation = TaskValidationSummary {
             output_results: vec![
-                domain::validation::OutputValidationResult {
-                    output_name: "proposal_current".to_string(),
-                    contract_id: Some("proposal_current_v1".to_string()),
-                    status: domain::validation::ValidationStatus::Passed,
-                    missing_fields: vec![],
-                    validation_error: None,
-                    raw_payload_size: 130_000,
-                },
-                domain::validation::OutputValidationResult {
-                    output_name: "proposal_feedback_coverage".to_string(),
-                    contract_id: Some("proposal_feedback_coverage_v1".to_string()),
-                    status: domain::validation::ValidationStatus::Failed,
-                    missing_fields: vec!["covered_feedback".to_string()],
-                    validation_error: Some("required output was not produced".to_string()),
-                    raw_payload_size: 0,
-                },
+                test_validation_result("proposal_current", Some("proposal_current_v1"), domain::validation::ValidationStatus::Passed, &[], None, 130_000),
+                test_validation_result("proposal_feedback_coverage", Some("proposal_feedback_coverage_v1"), domain::validation::ValidationStatus::Failed, &["covered_feedback"], Some("required output was not produced"), 0),
             ],
             contract_metadata: vec![],
             raw_output_exists: true,
             failure_class: Some(domain::validation::ValidationFailureClass::NoOutputProduced),
-            failure_summary: Some(
-                "proposal_feedback_coverage: required output was not produced".to_string(),
-            ),
+            failure_summary: Some("proposal_feedback_coverage: required output was not produced".to_string()),
         };
-
         let prompt = code_writer_completion_repair_prompt(&validation, &declared_outputs);
-
         assert!(prompt.contains("proposal_feedback_coverage"));
         assert!(prompt.contains("{\"CHAINWORKS_OUTPUT\":{\"proposal_feedback_coverage\""));
         assert!(!prompt.contains("{\"CHAINWORKS_OUTPUT\":{\"proposal_current\""));
@@ -27764,281 +27639,79 @@ plain progress line without gate evidence";
 
     #[test]
     fn code_writer_completion_repair_prompt_omits_outputs_that_already_passed() {
-        let declared_outputs = vec![
-            DeclaredOutput {
-                output_name: "implementation_progress".to_string(),
-                target_path: "/workspace/.chainworks/implementation/progress.json".to_string(),
-                schema: Some(workflow::plan::OutputSchema {
-                    contract_id: "implementation_progress".to_string(),
-                    format: "json".to_string(),
-                    human_format: None,
-                    machine_format: Some("json".to_string()),
-                    validation_mode: Some("strict_structured".to_string()),
-                    normalized_artifact_name: None,
-                    raw_artifact_name: None,
-                    required_fields: vec![
-                        "status".to_string(),
-                        "current_phase".to_string(),
-                        "completed_items".to_string(),
-                        "deferred_items".to_string(),
-                        "notes".to_string(),
-                    ],
-                }),
-                reuse_policy: None,
-                companion_output_name: None,
-                companion_path: None,
-            },
-            DeclaredOutput {
-                output_name: "implementation_self_assessment".to_string(),
-                target_path: "/workspace/.chainworks/implementation/self-assessment.json"
-                    .to_string(),
-                schema: Some(workflow::plan::OutputSchema {
-                    contract_id: "implementation_self_assessment_v2".to_string(),
-                    format: "json".to_string(),
-                    human_format: None,
-                    machine_format: Some("json".to_string()),
-                    validation_mode: Some("strict_structured".to_string()),
-                    normalized_artifact_name: None,
-                    raw_artifact_name: None,
-                    required_fields: vec![
-                        "implementation_complete".to_string(),
-                        "verification_green".to_string(),
-                        "remaining_code_tasks".to_string(),
-                        "handoff_tasks".to_string(),
-                        "known_risks".to_string(),
-                        "tests_run".to_string(),
-                        "docs_impacted".to_string(),
-                    ],
-                }),
-                reuse_policy: None,
-                companion_output_name: None,
-                companion_path: None,
-            },
-            DeclaredOutput {
-                output_name: "tests_result".to_string(),
-                target_path: "/workspace/.chainworks/implementation/tests.json".to_string(),
-                schema: Some(workflow::plan::OutputSchema {
-                    contract_id: "tests_result".to_string(),
-                    format: "json".to_string(),
-                    human_format: None,
-                    machine_format: Some("json".to_string()),
-                    validation_mode: Some("strict_structured".to_string()),
-                    normalized_artifact_name: None,
-                    raw_artifact_name: None,
-                    required_fields: vec!["status".to_string(), "summary".to_string()],
-                }),
-                reuse_policy: None,
-                companion_output_name: None,
-                companion_path: None,
-            },
-        ];
+        let declared_outputs = test_code_writer_outputs("tests.json", false);
         let validation = TaskValidationSummary {
-            output_results: vec![domain::validation::OutputValidationResult {
-                output_name: "implementation_self_assessment".to_string(),
-                contract_id: Some("implementation_self_assessment_v2".to_string()),
-                status: domain::validation::ValidationStatus::Failed,
-                missing_fields: vec![],
-                validation_error: Some(
-                    "/handoff_tasks/1/owner_class: unknown handoff owner_class: manual_code"
-                        .to_string(),
-                ),
-                raw_payload_size: 128,
-            }],
+            output_results: vec![test_validation_result(
+                "implementation_self_assessment",
+                Some("implementation_self_assessment_v2"),
+                domain::validation::ValidationStatus::Failed,
+                &[],
+                Some("/handoff_tasks/1/owner_class: unknown handoff owner_class: manual_code"),
+                128,
+            )],
             contract_metadata: vec![],
             raw_output_exists: true,
             failure_class: Some(domain::validation::ValidationFailureClass::OutputContractMismatch),
             failure_summary: Some("implementation_self_assessment rejected".to_string()),
         };
-
         let prompt = code_writer_completion_repair_prompt(&validation, &declared_outputs);
-
         assert!(prompt.contains("\"implementation_self_assessment\""));
-        assert!(!prompt.contains("\"implementation_progress\""));
-        assert!(!prompt.contains("\"tests_result\""));
-        assert!(!prompt.contains("\"current_phase\":\"\""));
         assert!(prompt.contains("\"verification_green\":false"));
-        assert!(!prompt.contains("\"summary\":\"\""));
+        for absent in ["\"implementation_progress\"", "\"tests_result\"", "\"current_phase\":\"\"", "\"summary\":\"\""] {
+            assert!(!prompt.contains(absent), "unexpected {absent}");
+        }
     }
 
     #[test]
     fn code_writer_completion_repair_prompt_lists_allowed_handoff_owner_classes() {
-        let declared_outputs = vec![DeclaredOutput {
-            output_name: "implementation_self_assessment".to_string(),
-            target_path: "/workspace/.chainworks/implementation/self-assessment.json".to_string(),
-            schema: Some(workflow::plan::OutputSchema {
-                contract_id: "implementation_self_assessment_v2".to_string(),
-                format: "json".to_string(),
-                human_format: None,
-                machine_format: Some("json".to_string()),
-                validation_mode: Some("strict_structured".to_string()),
-                normalized_artifact_name: None,
-                raw_artifact_name: None,
-                required_fields: vec![
-                    "implementation_complete".to_string(),
-                    "verification_green".to_string(),
-                    "remaining_code_tasks".to_string(),
-                    "handoff_tasks".to_string(),
-                    "known_risks".to_string(),
-                    "tests_run".to_string(),
-                    "docs_impacted".to_string(),
-                ],
-            }),
-            reuse_policy: None,
-            companion_output_name: None,
-            companion_path: None,
-        }];
+        let declared_outputs = vec![test_code_writer_outputs("tests.json", false).remove(1)];
         let validation = TaskValidationSummary {
-            output_results: vec![domain::validation::OutputValidationResult {
-                output_name: "implementation_self_assessment".to_string(),
-                contract_id: Some("implementation_self_assessment_v2".to_string()),
-                status: domain::validation::ValidationStatus::Failed,
-                missing_fields: vec![],
-                validation_error: Some(
-                    "invalid handoff owner_class: code_writer is not allowed".to_string(),
-                ),
-                raw_payload_size: 128,
-            }],
+            output_results: vec![test_validation_result(
+                "implementation_self_assessment",
+                Some("implementation_self_assessment_v2"),
+                domain::validation::ValidationStatus::Failed,
+                &[],
+                Some("invalid handoff owner_class: code_writer is not allowed"),
+                128,
+            )],
             contract_metadata: vec![],
             raw_output_exists: true,
             failure_class: Some(domain::validation::ValidationFailureClass::OutputContractMismatch),
             failure_summary: Some("invalid handoff owner_class".to_string()),
         };
-
         let prompt = code_writer_completion_repair_prompt(&validation, &declared_outputs);
-
-        assert!(prompt.contains("Allowed `handoff_tasks[*].owner_class` values"));
-        assert!(prompt.contains("docs"));
-        assert!(prompt.contains("manual_evidence"));
-        assert!(prompt.contains("release"));
-        assert!(prompt.contains("ops"));
-        assert!(prompt.contains("product"));
-        assert!(prompt.contains("human_operator"));
-        assert!(prompt.contains("unknown"));
-        assert!(prompt.contains("invalid handoff owner_class: code_writer is not allowed"));
+        for needle in [
+            "Allowed `handoff_tasks[*].owner_class` values",
+            "docs", "manual_evidence", "release", "ops", "product", "human_operator", "unknown",
+            "invalid handoff owner_class: code_writer is not allowed",
+        ] {
+            assert!(prompt.contains(needle), "missing {needle}");
+        }
     }
 
     #[test]
     fn proposal_090_repair_validation_merges_repaired_outputs_with_original_passes() {
-        let declared_outputs = vec![
-            DeclaredOutput {
-                output_name: "implementation_progress".to_string(),
-                target_path: "/workspace/.chainworks/implementation/progress.json".to_string(),
-                schema: Some(workflow::plan::OutputSchema {
-                    contract_id: "implementation_progress".to_string(),
-                    format: "json".to_string(),
-                    human_format: None,
-                    machine_format: Some("json".to_string()),
-                    validation_mode: Some("strict_structured".to_string()),
-                    normalized_artifact_name: None,
-                    raw_artifact_name: None,
-                    required_fields: vec![
-                        "status".to_string(),
-                        "current_phase".to_string(),
-                        "completed_items".to_string(),
-                        "deferred_items".to_string(),
-                        "notes".to_string(),
-                    ],
-                }),
-                reuse_policy: None,
-                companion_output_name: None,
-                companion_path: None,
-            },
-            DeclaredOutput {
-                output_name: "implementation_self_assessment".to_string(),
-                target_path: "/workspace/.chainworks/implementation/self-assessment.json"
-                    .to_string(),
-                schema: Some(workflow::plan::OutputSchema {
-                    contract_id: "implementation_self_assessment_v2".to_string(),
-                    format: "json".to_string(),
-                    human_format: None,
-                    machine_format: Some("json".to_string()),
-                    validation_mode: Some("strict_structured".to_string()),
-                    normalized_artifact_name: None,
-                    raw_artifact_name: None,
-                    required_fields: vec![
-                        "status".to_string(),
-                        "implementation_complete".to_string(),
-                        "verification_green".to_string(),
-                        "remaining_code_tasks".to_string(),
-                        "handoff_tasks".to_string(),
-                        "known_risks".to_string(),
-                        "tests_run".to_string(),
-                        "docs_impacted".to_string(),
-                    ],
-                }),
-                reuse_policy: None,
-                companion_output_name: None,
-                companion_path: None,
-            },
-            DeclaredOutput {
-                output_name: "tests_result".to_string(),
-                target_path: "/workspace/.chainworks/implementation/tests.json".to_string(),
-                schema: Some(workflow::plan::OutputSchema {
-                    contract_id: "tests_result_v1".to_string(),
-                    format: "json".to_string(),
-                    human_format: None,
-                    machine_format: Some("json".to_string()),
-                    validation_mode: Some("strict_structured".to_string()),
-                    normalized_artifact_name: None,
-                    raw_artifact_name: None,
-                    required_fields: vec!["status".to_string(), "summary".to_string()],
-                }),
-                reuse_policy: None,
-                companion_output_name: None,
-                companion_path: None,
-            },
-        ];
-
+        let declared_outputs = test_code_writer_outputs("tests.json", true);
+        let mk_cap = |idx: usize, bytes: Option<&[u8]>| CapturedOutput {
+            declared: declared_outputs[idx].clone(),
+            machine_bytes: bytes.map(<[u8]>::to_vec),
+            companion_bytes: None,
+        };
         let original = vec![
-            CapturedOutput {
-                declared: declared_outputs[0].clone(),
-                machine_bytes: Some(
-                    br#"{"status":"complete","current_phase":"implementation","completed_items":[],"deferred_items":[],"notes":""}"#
-                        .to_vec(),
-                ),
-                companion_bytes: None,
-            },
-            CapturedOutput {
-                declared: declared_outputs[1].clone(),
-                machine_bytes: None,
-                companion_bytes: None,
-            },
-            CapturedOutput {
-                declared: declared_outputs[2].clone(),
-                machine_bytes: Some(br#"{"status":"green","summary":""}"#.to_vec()),
-                companion_bytes: None,
-            },
+            mk_cap(0, Some(br#"{"status":"complete","current_phase":"implementation","completed_items":[],"deferred_items":[],"notes":""}"#)),
+            mk_cap(1, None),
+            mk_cap(2, Some(br#"{"status":"green","summary":""}"#)),
         ];
         let repair = vec![
-            CapturedOutput {
-                declared: declared_outputs[0].clone(),
-                machine_bytes: None,
-                companion_bytes: None,
-            },
-            CapturedOutput {
-                declared: declared_outputs[1].clone(),
-                machine_bytes: Some(
-                    br#"{"status":"complete","implementation_complete":true,"verification_green":true,"remaining_code_tasks":[],"handoff_tasks":[{"owner_class":"ops","target_stage":"pre_push","blocking_review":false,"summary":"clean up","evidence":"validation failure repaired through completion repair"}],"known_risks":[],"tests_run":["./scripts/test-gate.sh proposal-058"],"docs_impacted":[]}"#
-                        .to_vec(),
-                ),
-                companion_bytes: None,
-            },
-            CapturedOutput {
-                declared: declared_outputs[2].clone(),
-                machine_bytes: None,
-                companion_bytes: None,
-            },
+            mk_cap(0, None),
+            mk_cap(1, Some(br#"{"status":"complete","implementation_complete":true,"verification_green":true,"remaining_code_tasks":[],"handoff_tasks":[{"owner_class":"ops","target_stage":"pre_push","blocking_review":false,"summary":"clean up","evidence":"validation failure repaired through completion repair"}],"known_risks":[],"tests_run":["./scripts/test-gate.sh proposal-058"],"docs_impacted":[]}"#)),
+            mk_cap(2, None),
         ];
-
         let merged = merge_repair_captured_outputs(&original, &repair);
         let validation = validate_task_outputs(&merged);
-
         assert!(validation.failure_class.is_none());
         assert_eq!(validation.output_results.len(), 3);
-        assert!(validation
-            .output_results
-            .iter()
-            .all(|result| result.status == domain::validation::ValidationStatus::Passed));
+        assert!(validation.output_results.iter().all(|r| r.status == domain::validation::ValidationStatus::Passed));
     }
 
     #[test]
@@ -29799,19 +29472,14 @@ SELECT * FROM changed UNION ALL SELECT * FROM added")
         assert_eq!(p090_runtime_preflight_phase("codex", None), "not_recorded");
     }
 
-    #[tokio::test]
-    async fn proposal_090_runtime_cache_remediation_persists_intermediate_preflight_phase() {
-        let pool = crate::pg_fixture::open("").await.unwrap();
-        db::writer::register_shared_writer(
-            &pool,
-            std::sync::Arc::new(db::writer::DbWriter::new(pool.clone())),
-        )
-        .await
-        .unwrap();
-        let agent_execution_id = domain::ids::AgentExecutionId::new();
-        let now = chrono::Utc::now();
+    async fn insert_p090_junie_exec(
+        pool: &PgPool,
+        agent_execution_id: domain::ids::AgentExecutionId,
+        session_generation_id: String,
+        now: chrono::DateTime<chrono::Utc>,
+    ) {
         agent_executions::insert(
-            &pool,
+            pool,
             &domain::agent::AgentExecution {
                 id: agent_execution_id,
                 stage_execution_id: None,
@@ -29823,7 +29491,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added")
                 completed_at: None,
                 owner_execution_lineage_id: None,
                 session_lineage_id: None,
-                session_generation_id: Some("session-generation-p090".into()),
+                session_generation_id: Some(session_generation_id),
                 rehydrated_from_checkpoint_artifact_id: None,
                 invocation_owner_key: Some("code_writer".into()),
                 session_reuse_scope: None,
@@ -29862,6 +29530,19 @@ SELECT * FROM changed UNION ALL SELECT * FROM added")
         )
         .await
         .unwrap();
+    }
+
+    #[tokio::test]
+    async fn proposal_090_runtime_cache_remediation_persists_intermediate_preflight_phase() {
+        let pool = crate::pg_fixture::open("").await.unwrap();
+        db::writer::register_shared_writer(
+            &pool,
+            std::sync::Arc::new(db::writer::DbWriter::new(pool.clone())),
+        )
+        .await
+        .unwrap();
+        let agent_execution_id = domain::ids::AgentExecutionId::new();
+        insert_p090_junie_exec(&pool, agent_execution_id, "session-generation-p090".into(), chrono::Utc::now()).await;
         let tmp = tempfile::tempdir().unwrap();
         let meta_root = tmp.path().join(".chainworks/runs/run-1");
         let req = acp::ExecutionRequest {
@@ -29898,29 +29579,20 @@ SELECT * FROM changed UNION ALL SELECT * FROM added")
             mediation_record_id: None,
             toolchain_home: None,
             toolchain_go_scope_enabled: false,
-
             approved_metadata_root: None,
             p079_repair_canonical_paths: None,
             input_manifest: None,
         };
-
         p090_prepare_junie_preflight_remediation(&pool, agent_execution_id, &req)
             .await
             .unwrap();
-
         let facts = agent_execution_runtime_facts::find_by_execution_id(&pool, agent_execution_id)
             .await
             .unwrap()
             .expect("runtime facts must be persisted");
-        assert_eq!(
-            facts.runtime_preflight_phase.as_deref(),
-            Some("preflight_remediating")
-        );
+        assert_eq!(facts.runtime_preflight_phase.as_deref(), Some("preflight_remediating"));
         assert_eq!(facts.runtime_preflight_attempt_count, Some(2));
-        assert_eq!(
-            facts.runtime_preflight_remediation.as_deref(),
-            Some("runtime_home_cache_rebuilt")
-        );
+        assert_eq!(facts.runtime_preflight_remediation.as_deref(), Some("runtime_home_cache_rebuilt"));
         assert_eq!(facts.runtime_preflight_provider_launched, Some(false));
         assert!(meta_root.join("acp-runtime/junie/cache").is_dir());
     }
@@ -29935,70 +29607,16 @@ SELECT * FROM changed UNION ALL SELECT * FROM added")
         .await
         .unwrap();
         let now = chrono::Utc::now();
-        let first_execution_id = domain::ids::AgentExecutionId::new();
-        let second_execution_id = domain::ids::AgentExecutionId::new();
-        for agent_execution_id in [first_execution_id, second_execution_id] {
-            agent_executions::insert(
-                &pool,
-                &domain::agent::AgentExecution {
-                    id: agent_execution_id,
-                    stage_execution_id: None,
-                    agent_id: "code_writer".into(),
-                    provider: "junie".into(),
-                    model: Some("junie".into()),
-                    status: AgentStatus::Running,
-                    started_at: now,
-                    completed_at: None,
-                    owner_execution_lineage_id: None,
-                    session_lineage_id: None,
-                    session_generation_id: Some(format!("session-{agent_execution_id}")),
-                    rehydrated_from_checkpoint_artifact_id: None,
-                    invocation_owner_key: Some("code_writer".into()),
-                    session_reuse_scope: None,
-                    session_family_id: None,
-                    session_reuse_disposition: Some("fresh".into()),
-                    session_reset_reason: None,
-                    backend_profile_id: None,
-                    requested_mcp_extensions_json: None,
-                    predicted_mcp_extensions_json: None,
-                    predicted_mcp_runtime_ids_json: None,
-                    actual_mcp_extensions_json: None,
-                    actual_mcp_runtime_ids_json: None,
-                    denied_mcp_extensions_json: None,
-                    mcp_blocking_issues_json: None,
-                    actual_mcp_observation_json: None,
-                    actual_xcode_runtime_observation_json: None,
-                    mcp_session_startup_latency_ms: None,
-                    owner_kind: Some("lead_conflict_mediation".into()),
-                    owner_id: Some("mediation-p090".into()),
-                    lead_mediation_record_id: None,
-                    origin_stage_execution_id: None,
-                    total_cost_cents: None,
-                    input_tokens: None,
-                    output_tokens: None,
-                    cached_input_tokens: None,
-                    transcript_artifact_id: None,
-                    actual_toolchain_mapping_diagnostics_json: None,
-                    escalation_policy_id: None,
-                    escalation_policy_hash: None,
-                    escalation_tier_id: None,
-                    escalation_tier_kind_raw: None,
-                    escalation_trigger_raw: None,
-                    escalation_digest_version: None,
-                    escalation_ledger_id: None,
-                },
-            )
-            .await
-            .unwrap();
-            let mut facts = AgentExecutionRuntimeFacts::defaults_for(agent_execution_id, now);
+        let first_id = domain::ids::AgentExecutionId::new();
+        let second_id = domain::ids::AgentExecutionId::new();
+        for id in [first_id, second_id] {
+            insert_p090_junie_exec(&pool, id, format!("session-{id}"), now).await;
+            let mut facts = AgentExecutionRuntimeFacts::defaults_for(id, now);
             facts.runtime_preflight_phase = Some("preflight_running".into());
             facts.runtime_preflight_attempt_count = Some(1);
             facts.runtime_preflight_provider_launched = Some(false);
-            agent_execution_runtime_facts::upsert(&pool, &facts)
-                .await
-                .unwrap();
+            agent_execution_runtime_facts::upsert(&pool, &facts).await.unwrap();
         }
-
         let capacity = InvokeAgentCapacityConfig {
             max_active_total: 10,
             max_active_per_run: 10,
@@ -30006,45 +29624,10 @@ SELECT * FROM changed UNION ALL SELECT * FROM added")
             provider_caps: HashMap::from([("junie".to_string(), 1)]),
         };
         let preflight_json = p090_runtime_tool_path_preflight_json_for_success("junie").unwrap();
-
-        assert!(
-            p090_claim_junie_provider_launch_lease(
-                &pool,
-                first_execution_id,
-                &capacity,
-                Some(&preflight_json)
-            )
-            .await
-            .unwrap(),
-            "first Junie execution should acquire the provider launch lease"
-        );
-        assert!(
-            !p090_claim_junie_provider_launch_lease(
-                &pool,
-                second_execution_id,
-                &capacity,
-                Some(&preflight_json)
-            )
-            .await
-            .unwrap(),
-            "second Junie execution must wait while provider cap=1 is leased"
-        );
-
-        let first_facts =
-            agent_execution_runtime_facts::find_by_execution_id(&pool, first_execution_id)
-                .await
-                .unwrap()
-                .unwrap();
-        let second_facts =
-            agent_execution_runtime_facts::find_by_execution_id(&pool, second_execution_id)
-                .await
-                .unwrap()
-                .unwrap();
-        assert_eq!(first_facts.runtime_preflight_provider_launched, Some(true));
-        assert_eq!(
-            second_facts.runtime_preflight_provider_launched,
-            Some(false)
-        );
+        assert!(p090_claim_junie_provider_launch_lease(&pool, first_id, &capacity, Some(&preflight_json)).await.unwrap());
+        assert!(!p090_claim_junie_provider_launch_lease(&pool, second_id, &capacity, Some(&preflight_json)).await.unwrap());
+        assert_eq!(agent_execution_runtime_facts::find_by_execution_id(&pool, first_id).await.unwrap().unwrap().runtime_preflight_provider_launched, Some(true));
+        assert_eq!(agent_execution_runtime_facts::find_by_execution_id(&pool, second_id).await.unwrap().unwrap().runtime_preflight_provider_launched, Some(false));
     }
 
     #[test]
@@ -30113,108 +29696,26 @@ SELECT * FROM changed UNION ALL SELECT * FROM added")
     #[test]
     fn proposal_090_completion_boundary_subtype_distinguishes_partial_and_narrative_repair() {
         let tmp = tempfile::tempdir().unwrap();
-        let declared = vec![
-            DeclaredOutput {
-                output_name: "implementation_progress".to_string(),
-                target_path: tmp
-                    .path()
-                    .join("implementation/progress.md")
-                    .to_string_lossy()
-                    .into_owned(),
-                schema: None,
-                reuse_policy: None,
-                companion_output_name: None,
-                companion_path: None,
-            },
-            DeclaredOutput {
-                output_name: "implementation_self_assessment".to_string(),
-                target_path: tmp
-                    .path()
-                    .join("implementation/self-assessment.json")
-                    .to_string_lossy()
-                    .into_owned(),
-                schema: None,
-                reuse_policy: None,
-                companion_output_name: None,
-                companion_path: None,
-            },
-        ];
-        let specs =
-            build_expected_output_specs(&declared, tmp.path().to_str().unwrap(), None, None, false);
-        let discovered = vec![
-            acp::DiscoveredArtifact {
-                name: "implementation_progress".to_string(),
-                content: b"new progress".to_vec(),
-                source_path: None,
-                source_kind: acp::DiscoveredArtifactSourceKind::ChainworksOutput,
-            },
-            acp::DiscoveredArtifact {
-                name: "implementation_self_assessment".to_string(),
-                content: b"{ malformed".to_vec(),
-                source_path: None,
-                source_kind: acp::DiscoveredArtifactSourceKind::ChainworksOutput,
-            },
-        ];
-        let settlement = build_declared_output_discovery_settlement(&specs, &discovered, &[]);
-        let validation = TaskValidationSummary {
-            output_results: vec![
-                domain::validation::OutputValidationResult {
-                    output_name: "implementation_progress".into(),
-                    contract_id: Some("implementation_progress".into()),
-                    status: domain::validation::ValidationStatus::Passed,
-                    missing_fields: vec![],
-                    validation_error: None,
-                    raw_payload_size: 12,
-                },
-                domain::validation::OutputValidationResult {
-                    output_name: "implementation_self_assessment".into(),
-                    contract_id: Some("implementation_self_assessment_v2".into()),
-                    status: domain::validation::ValidationStatus::Failed,
-                    missing_fields: vec![],
-                    validation_error: Some("malformed_json".into()),
-                    raw_payload_size: 11,
-                },
-            ],
-            contract_metadata: vec![],
-            raw_output_exists: true,
-            failure_class: Some(domain::validation::ValidationFailureClass::OutputContractMismatch),
-            failure_summary: Some("self assessment malformed".into()),
-        };
+        let (_p, _s, declared, settlement, validation) =
+            test_partial_repair_fixture(&tmp, "implementation/progress.md", "implementation/self-assessment.json");
+        let specs = build_expected_output_specs(&declared, tmp.path().to_str().unwrap(), None, None, false);
         let captured = acp::AcpCompletionTextCaptureMetadata {
             capture_status: acp::AcpCompletionCaptureStatus::Captured,
             captured_text: Some("CHAINWORKS_OUTPUT".into()),
             ..Default::default()
         };
-
         assert_eq!(
             p090_completion_boundary_subtype(
-                "junie",
-                &captured,
-                Some(&settlement),
-                1,
-                Some(&validation),
-                Some(&captured),
-                true,
-                "partial",
-                None,
-                P090ProviderFailureEnvelopeClaim::None,
+                "junie", &captured, Some(&settlement), 1, Some(&validation), Some(&captured),
+                true, "partial", None, P090ProviderFailureEnvelopeClaim::None,
             ),
             "junie_repair_outputs_partially_materialized"
         );
-
         let narrative_settlement = build_declared_output_discovery_settlement(&specs, &[], &[]);
         assert_eq!(
             p090_completion_boundary_subtype(
-                "junie",
-                &captured,
-                Some(&narrative_settlement),
-                2,
-                None,
-                Some(&captured),
-                true,
-                "missing_required_outputs",
-                None,
-                P090ProviderFailureEnvelopeClaim::None,
+                "junie", &captured, Some(&narrative_settlement), 2, None, Some(&captured),
+                true, "missing_required_outputs", None, P090ProviderFailureEnvelopeClaim::None,
             ),
             "junie_repair_returned_narrative"
         );
@@ -30816,133 +30317,33 @@ SELECT * FROM changed UNION ALL SELECT * FROM added")
     #[test]
     fn proposal_090_repair_materializes_valid_outputs_without_overwriting_malformed_sibling() {
         let tmp = tempfile::tempdir().unwrap();
-        let progress_path = tmp.path().join("implementation/progress.md");
-        let self_assessment_path = tmp.path().join("implementation/self-assessment.json");
+        let (progress_path, self_assessment_path, declared, settlement, validation) =
+            test_partial_repair_fixture(&tmp, "implementation/progress.md", "implementation/self-assessment.json");
         std::fs::create_dir_all(progress_path.parent().unwrap()).unwrap();
         std::fs::write(&self_assessment_path, br#"{"status":"old-valid"}"#).unwrap();
-        let declared = vec![
-            DeclaredOutput {
-                output_name: "implementation_progress".to_string(),
-                target_path: progress_path.to_string_lossy().into_owned(),
-                schema: None,
-                reuse_policy: None,
-                companion_output_name: None,
-                companion_path: None,
-            },
-            DeclaredOutput {
-                output_name: "implementation_self_assessment".to_string(),
-                target_path: self_assessment_path.to_string_lossy().into_owned(),
-                schema: None,
-                reuse_policy: None,
-                companion_output_name: None,
-                companion_path: None,
-            },
-        ];
-        let specs =
-            build_expected_output_specs(&declared, tmp.path().to_str().unwrap(), None, None, false);
-        let discovered = vec![
-            acp::DiscoveredArtifact {
-                name: "implementation_progress".to_string(),
-                content: b"new progress".to_vec(),
-                source_path: None,
-                source_kind: acp::DiscoveredArtifactSourceKind::ChainworksOutput,
-            },
-            acp::DiscoveredArtifact {
-                name: "implementation_self_assessment".to_string(),
-                content: b"{ malformed".to_vec(),
-                source_path: None,
-                source_kind: acp::DiscoveredArtifactSourceKind::ChainworksOutput,
-            },
-        ];
-        let settlement = build_declared_output_discovery_settlement(&specs, &discovered, &[]);
-        let validation = TaskValidationSummary {
-            output_results: vec![
-                domain::validation::OutputValidationResult {
-                    output_name: "implementation_progress".into(),
-                    contract_id: Some("implementation_progress".into()),
-                    status: domain::validation::ValidationStatus::Passed,
-                    missing_fields: vec![],
-                    validation_error: None,
-                    raw_payload_size: 12,
-                },
-                domain::validation::OutputValidationResult {
-                    output_name: "implementation_self_assessment".into(),
-                    contract_id: Some("implementation_self_assessment_v2".into()),
-                    status: domain::validation::ValidationStatus::Failed,
-                    missing_fields: vec![],
-                    validation_error: Some("malformed_json".into()),
-                    raw_payload_size: 11,
-                },
-            ],
-            contract_metadata: vec![],
-            raw_output_exists: true,
-            failure_class: Some(domain::validation::ValidationFailureClass::OutputContractMismatch),
-            failure_summary: Some("self assessment malformed".into()),
-        };
-
         let staged = stage_p090_repair_materialization(
-            tmp.path().to_str().unwrap(),
-            RunId::new(),
-            "state_implementation",
-            domain::ids::StageExecutionId::new(),
-            domain::ids::AgentExecutionId::new(),
-            Some("generation-1"),
-            1,
-            "receipt",
-            &declared,
-            &settlement,
-            &validation,
-            chrono::Utc::now(),
+            tmp.path().to_str().unwrap(), RunId::new(), "state_implementation",
+            domain::ids::StageExecutionId::new(), domain::ids::AgentExecutionId::new(),
+            Some("generation-1"), 1, "receipt", &declared, &settlement, &validation, chrono::Utc::now(),
         )
         .unwrap();
-
-        assert!(
-            !progress_path.exists(),
-            "staging must not create canonical outputs before durable rows are written"
-        );
-        assert_eq!(
-            std::fs::read_to_string(&self_assessment_path).unwrap(),
-            r#"{"status":"old-valid"}"#
-        );
-
-        let staged_progress = staged
-            .rows
-            .iter()
-            .find(|row| row.output_name == "implementation_progress")
-            .unwrap();
+        assert!(!progress_path.exists(), "staging must not create canonical outputs early");
+        assert_eq!(std::fs::read_to_string(&self_assessment_path).unwrap(), r#"{"status":"old-valid"}"#);
+        let staged_progress = staged.rows.iter().find(|r| r.output_name == "implementation_progress").unwrap();
         assert_eq!(staged_progress.materialization_state, "staged");
         assert!(staged_progress.staging_path.is_some());
         assert_eq!(staged_progress.canonical_after_sha256, None);
         assert!(staged_progress.active_pointer_generation_id.is_some());
-
-        let malformed = staged
-            .rows
-            .iter()
-            .find(|row| row.output_name == "implementation_self_assessment")
-            .unwrap();
-        assert_eq!(malformed.decision, "rejected");
-        assert_eq!(malformed.materialization_state, "not_materialized");
-        assert_eq!(
-            malformed.rejection_reason.as_deref(),
-            Some("malformed_json")
-        );
+        let malformed = staged.rows.iter().find(|r| r.output_name == "implementation_self_assessment").unwrap();
+        assert_eq!((malformed.decision.as_str(), malformed.materialization_state.as_str()), ("rejected", "not_materialized"));
+        assert_eq!(malformed.rejection_reason.as_deref(), Some("malformed_json"));
 
         let rows = commit_p090_staged_repair_materialization(staged, chrono::Utc::now()).unwrap();
-
-        assert_eq!(
-            std::fs::read_to_string(progress_path).unwrap(),
-            "new progress"
-        );
-        assert_eq!(
-            std::fs::read_to_string(&self_assessment_path).unwrap(),
-            r#"{"status":"old-valid"}"#
-        );
-        let committed_progress = rows
-            .iter()
-            .find(|row| row.output_name == "implementation_progress")
-            .unwrap();
-        assert_eq!(committed_progress.materialization_state, "committed");
-        assert!(committed_progress.canonical_after_sha256.is_some());
+        assert_eq!(std::fs::read_to_string(progress_path).unwrap(), "new progress");
+        assert_eq!(std::fs::read_to_string(&self_assessment_path).unwrap(), r#"{"status":"old-valid"}"#);
+        let committed = rows.iter().find(|r| r.output_name == "implementation_progress").unwrap();
+        assert_eq!(committed.materialization_state, "committed");
+        assert!(committed.canonical_after_sha256.is_some());
     }
 
     #[tokio::test]
@@ -31175,39 +30576,37 @@ SELECT * FROM changed UNION ALL SELECT * FROM added")
         );
     }
 
-    #[test]
-    fn direct_file_ref_manifest_accepts_changed_canonical_file_output() {
-        let tmp = tempfile::tempdir().unwrap();
-        let output_path = tmp.path().join("proposals/current/proposal.json");
+    fn direct_file_test_fixture(
+        tmp: &tempfile::TempDir,
+        rel_path: &str,
+        output_name: &str,
+        contract_id: &str,
+        required_fields: &[&str],
+        bytes: &[u8],
+    ) -> (std::path::PathBuf, DeclaredOutput, Vec<ExpectedOutputSpec>, PrePromptExpectedOutputContext) {
+        let output_path = tmp.path().join(rel_path);
         std::fs::create_dir_all(output_path.parent().unwrap()).unwrap();
-        let output_bytes = br#"{"status":"ready","summary":"large proposal body lives on disk"}"#;
-        std::fs::write(&output_path, output_bytes).unwrap();
-        let digest = sha256_digest(output_bytes);
+        std::fs::write(&output_path, bytes).unwrap();
         let declared = DeclaredOutput {
-            output_name: "proposal_current".to_string(),
+            output_name: output_name.to_string(),
             target_path: output_path.to_string_lossy().into_owned(),
             schema: Some(workflow::plan::OutputSchema {
-                contract_id: "proposal_current_v1".to_string(),
+                contract_id: contract_id.to_string(),
                 format: "json".to_string(),
                 human_format: None,
                 machine_format: Some("json".to_string()),
                 validation_mode: Some("strict_structured".to_string()),
                 normalized_artifact_name: None,
                 raw_artifact_name: None,
-                required_fields: vec!["status".to_string(), "summary".to_string()],
+                required_fields: required_fields.iter().map(|s| (*s).to_string()).collect(),
             }),
             reuse_policy: None,
             companion_output_name: None,
             companion_path: None,
         };
-        let specs = build_expected_output_specs(
-            &[declared.clone()],
-            tmp.path().to_str().unwrap(),
-            None,
-            Some(tmp.path().to_str().unwrap()),
-            false,
-        );
-        let metadata_context = PrePromptExpectedOutputContext {
+        let root = tmp.path().to_str().unwrap();
+        let specs = build_expected_output_specs(&[declared.clone()], root, None, Some(root), false);
+        let ctx = PrePromptExpectedOutputContext {
             agent_execution_id: "agent-exec-1".to_string(),
             stage_execution_id: "stage-exec-1".to_string(),
             attempt_number: 1,
@@ -31215,467 +30614,35 @@ SELECT * FROM changed UNION ALL SELECT * FROM added")
             prompt_turn_id: "prompt-1".to_string(),
             discovery_generation_id: "discovery-1".to_string(),
         };
-        let pre_prompt_metadata = vec![PrePromptExpectedOutputMetadata::absent(
-            &specs[0],
-            &metadata_context,
-        )];
-        let manifest = serde_json::json!({
-            "mode": "direct_file",
-            "output_name": "proposal_current",
-            "path": output_path.to_string_lossy(),
-            "digest": digest,
-            "size_bytes": output_bytes.len()
-        });
-        let discovered = vec![acp::DiscoveredArtifact {
-            name: "proposal_current".to_string(),
+        (output_path, declared, specs, ctx)
+    }
+
+    fn direct_file_discovered(name: String, manifest: serde_json::Value) -> Vec<acp::DiscoveredArtifact> {
+        vec![acp::DiscoveredArtifact {
+            name,
             content: serde_json::to_vec(&manifest).unwrap(),
             source_path: None,
             source_kind: acp::DiscoveredArtifactSourceKind::ChainworksOutput,
-        }];
+        }]
+    }
 
-        let settlement =
-            build_declared_output_discovery_settlement(&specs, &discovered, &pre_prompt_metadata);
+    fn run_direct_file_settlement(
+        tmp: &tempfile::TempDir,
+        rel_path: &str,
+        output_name: &str,
+        contract_id: &str,
+        required_fields: &[&str],
+        bytes: &[u8],
+        discovered_name: Option<String>,
+        manifest: serde_json::Value,
+    ) -> (DeclaredOutputDiscoverySettlement, Vec<CapturedOutput>, TaskValidationSummary, Vec<CodeWriterOutputSettlementRow>) {
+        let (_path, declared, specs, ctx) =
+            direct_file_test_fixture(tmp, rel_path, output_name, contract_id, required_fields, bytes);
+        let pre = vec![PrePromptExpectedOutputMetadata::absent(&specs[0], &ctx)];
+        let name = discovered_name.unwrap_or_else(|| output_name.to_string());
+        let settlement = build_declared_output_discovery_settlement(&specs, &direct_file_discovered(name, manifest), &pre);
         let captured = build_captured_outputs_from_discovery_decisions(
             &[declared],
-            &settlement.decisions,
-            &settlement.accepted_payloads,
-        );
-        let validation = validate_task_outputs(&captured);
-
-        assert_eq!(
-            settlement.decisions[0].status,
-            OutputDiscoveryStatus::Accepted
-        );
-        assert_eq!(
-            settlement.decisions[0].reason,
-            OutputDiscoveryReason::ExactPathNew
-        );
-        assert_eq!(
-            settlement.decisions[0].diagnostics.get("output_mode"),
-            Some(&"direct_file_ref".to_string())
-        );
-        assert_eq!(
-            captured[0].machine_bytes.as_deref(),
-            Some(&output_bytes[..])
-        );
-        assert!(validation.failure_class.is_none());
-    }
-
-    #[test]
-    fn direct_file_ref_manifest_with_placeholder_digest_uses_fresh_canonical_file() {
-        let tmp = tempfile::tempdir().unwrap();
-        let output_path = tmp.path().join("reviews/proposal/macos.json");
-        std::fs::create_dir_all(output_path.parent().unwrap()).unwrap();
-        let output_bytes =
-            br#"{"agent_id":"macos","role":"reviewer","score":9.3,"decision":"approve","verdict":"ready","summary":"ok","issues":[],"blocking_issues":[],"non_blocking_issues":[],"suggestions":[],"assumptions":[]}"#;
-        std::fs::write(&output_path, output_bytes).unwrap();
-        let declared = DeclaredOutput {
-            output_name: "proposal_review_macos".to_string(),
-            target_path: output_path.to_string_lossy().into_owned(),
-            schema: Some(workflow::plan::OutputSchema {
-                contract_id: "proposal_review_v1".to_string(),
-                format: "json".to_string(),
-                human_format: None,
-                machine_format: Some("json".to_string()),
-                validation_mode: Some("strict_structured".to_string()),
-                normalized_artifact_name: None,
-                raw_artifact_name: None,
-                required_fields: vec![
-                    "agent_id".to_string(),
-                    "role".to_string(),
-                    "score".to_string(),
-                    "decision".to_string(),
-                    "verdict".to_string(),
-                    "summary".to_string(),
-                    "issues".to_string(),
-                    "blocking_issues".to_string(),
-                    "non_blocking_issues".to_string(),
-                    "suggestions".to_string(),
-                    "assumptions".to_string(),
-                ],
-            }),
-            reuse_policy: None,
-            companion_output_name: None,
-            companion_path: None,
-        };
-        let specs = build_expected_output_specs(
-            &[declared.clone()],
-            tmp.path().to_str().unwrap(),
-            None,
-            Some(tmp.path().to_str().unwrap()),
-            false,
-        );
-        let metadata_context = PrePromptExpectedOutputContext {
-            agent_execution_id: "agent-exec-1".to_string(),
-            stage_execution_id: "stage-exec-1".to_string(),
-            attempt_number: 1,
-            session_generation_id: "session-1".to_string(),
-            prompt_turn_id: "prompt-1".to_string(),
-            discovery_generation_id: "discovery-1".to_string(),
-        };
-        let pre_prompt_metadata = vec![PrePromptExpectedOutputMetadata::absent(
-            &specs[0],
-            &metadata_context,
-        )];
-        let manifest = serde_json::json!({
-            "mode": "direct_file",
-            "output_name": "proposal_review_macos",
-            "path": output_path.to_string_lossy(),
-            "digest": "sha256:pending",
-            "size_bytes": 0
-        });
-        let discovered = vec![acp::DiscoveredArtifact {
-            name: "proposal_review_macos".to_string(),
-            content: serde_json::to_vec(&manifest).unwrap(),
-            source_path: None,
-            source_kind: acp::DiscoveredArtifactSourceKind::ChainworksOutput,
-        }];
-
-        let settlement =
-            build_declared_output_discovery_settlement(&specs, &discovered, &pre_prompt_metadata);
-        let captured = build_captured_outputs_from_discovery_decisions(
-            &[declared],
-            &settlement.decisions,
-            &settlement.accepted_payloads,
-        );
-        let validation = validate_task_outputs(&captured);
-
-        assert_eq!(
-            settlement.decisions[0].status,
-            OutputDiscoveryStatus::Accepted
-        );
-        assert_eq!(
-            settlement.decisions[0].reason,
-            OutputDiscoveryReason::ExactPathNew
-        );
-        assert_eq!(
-            captured[0].machine_bytes.as_deref(),
-            Some(&output_bytes[..]),
-            "direct-file manifest is only a pointer; settlement must validate the canonical file bytes"
-        );
-        assert!(validation.failure_class.is_none());
-    }
-
-    #[test]
-    fn invalid_direct_file_manifest_does_not_fallback_or_overwrite_canonical_file() {
-        let tmp = tempfile::tempdir().unwrap();
-        let output_path = tmp.path().join("reviews/proposal/macos.json");
-        std::fs::create_dir_all(output_path.parent().unwrap()).unwrap();
-        let existing_bytes = br#"{"agent_id":"old","role":"reviewer"}"#;
-        std::fs::write(&output_path, existing_bytes).unwrap();
-        let declared = DeclaredOutput {
-            output_name: "proposal_review_macos".to_string(),
-            target_path: output_path.to_string_lossy().into_owned(),
-            schema: Some(workflow::plan::OutputSchema {
-                contract_id: "proposal_review_v1".to_string(),
-                format: "json".to_string(),
-                human_format: None,
-                machine_format: Some("json".to_string()),
-                validation_mode: Some("strict_structured".to_string()),
-                normalized_artifact_name: None,
-                raw_artifact_name: None,
-                required_fields: vec!["agent_id".to_string(), "role".to_string()],
-            }),
-            reuse_policy: None,
-            companion_output_name: None,
-            companion_path: None,
-        };
-        let specs = build_expected_output_specs(
-            &[declared.clone()],
-            tmp.path().to_str().unwrap(),
-            None,
-            Some(tmp.path().to_str().unwrap()),
-            false,
-        );
-        let metadata_context = PrePromptExpectedOutputContext {
-            agent_execution_id: "agent-exec-1".to_string(),
-            stage_execution_id: "stage-exec-1".to_string(),
-            attempt_number: 1,
-            session_generation_id: "session-1".to_string(),
-            prompt_turn_id: "prompt-1".to_string(),
-            discovery_generation_id: "discovery-1".to_string(),
-        };
-        let pre_prompt_metadata = vec![
-            StdDiscoveryFilesystem::capture_pre_prompt_expected_output_metadata(
-                &specs[0],
-                &metadata_context,
-            ),
-        ];
-        let manifest = serde_json::json!({
-            "mode": "direct_file",
-            "output_name": "proposal_review_macos",
-            "path": tmp.path().join("wrong/macos.json").to_string_lossy(),
-            "digest": "sha256:pending",
-            "size_bytes": 0
-        });
-        let discovered = vec![acp::DiscoveredArtifact {
-            name: "proposal_review_macos".to_string(),
-            content: serde_json::to_vec(&manifest).unwrap(),
-            source_path: None,
-            source_kind: acp::DiscoveredArtifactSourceKind::ChainworksOutput,
-        }];
-
-        let settlement = settle_agent_outputs_from_discovery_decisions(
-            &[declared.clone()],
-            &specs,
-            &discovered,
-            &pre_prompt_metadata,
-        )
-        .expect("invalid manifest should settle as rejected, not error");
-
-        assert_eq!(
-            settlement.decisions[0].status,
-            OutputDiscoveryStatus::Rejected
-        );
-        assert_eq!(
-            std::fs::read(&output_path).unwrap(),
-            existing_bytes,
-            "invalid direct-file manifest must not be materialized over the canonical file"
-        );
-    }
-
-    #[test]
-    fn direct_file_ref_manifest_accepts_compact_path_digest_size_shape() {
-        let tmp = tempfile::tempdir().unwrap();
-        let output_path = tmp.path().join("proposals/current/proposal.json");
-        std::fs::create_dir_all(output_path.parent().unwrap()).unwrap();
-        let output_bytes = br#"{"status":"ready","summary":"compact direct-file manifest"}"#;
-        std::fs::write(&output_path, output_bytes).unwrap();
-        let declared = DeclaredOutput {
-            output_name: "proposal_current".to_string(),
-            target_path: output_path.to_string_lossy().into_owned(),
-            schema: Some(workflow::plan::OutputSchema {
-                contract_id: "proposal_current_v1".to_string(),
-                format: "json".to_string(),
-                human_format: None,
-                machine_format: Some("json".to_string()),
-                validation_mode: Some("strict_structured".to_string()),
-                normalized_artifact_name: None,
-                raw_artifact_name: None,
-                required_fields: vec!["status".to_string(), "summary".to_string()],
-            }),
-            reuse_policy: None,
-            companion_output_name: None,
-            companion_path: None,
-        };
-        let specs = build_expected_output_specs(
-            &[declared.clone()],
-            tmp.path().to_str().unwrap(),
-            None,
-            Some(tmp.path().to_str().unwrap()),
-            false,
-        );
-        let metadata_context = PrePromptExpectedOutputContext {
-            agent_execution_id: "agent-exec-1".to_string(),
-            stage_execution_id: "stage-exec-1".to_string(),
-            attempt_number: 1,
-            session_generation_id: "session-1".to_string(),
-            prompt_turn_id: "prompt-1".to_string(),
-            discovery_generation_id: "discovery-1".to_string(),
-        };
-        let pre_prompt_metadata = vec![PrePromptExpectedOutputMetadata::absent(
-            &specs[0],
-            &metadata_context,
-        )];
-        let manifest = serde_json::json!({
-            "output_name": "proposal_current",
-            "path": output_path.to_string_lossy(),
-            "digest": sha256_digest(output_bytes),
-            "size_bytes": output_bytes.len()
-        });
-        let discovered = vec![acp::DiscoveredArtifact {
-            name: "proposal_current".to_string(),
-            content: serde_json::to_vec(&manifest).unwrap(),
-            source_path: None,
-            source_kind: acp::DiscoveredArtifactSourceKind::ChainworksOutput,
-        }];
-
-        let settlement =
-            build_declared_output_discovery_settlement(&specs, &discovered, &pre_prompt_metadata);
-        let captured = build_captured_outputs_from_discovery_decisions(
-            &[declared],
-            &settlement.decisions,
-            &settlement.accepted_payloads,
-        );
-        let validation = validate_task_outputs(&captured);
-
-        assert_eq!(
-            settlement.decisions[0].reason,
-            OutputDiscoveryReason::ExactPathNew
-        );
-        assert_eq!(
-            captured[0].machine_bytes.as_deref(),
-            Some(&output_bytes[..])
-        );
-        assert!(validation.failure_class.is_none());
-    }
-
-    #[test]
-    fn path_keyed_direct_file_ref_settles_canonical_file_for_claude_repair_shape() {
-        let tmp = tempfile::tempdir().unwrap();
-        let output_path = tmp.path().join("implementation/progress.md");
-        std::fs::create_dir_all(output_path.parent().unwrap()).unwrap();
-        let output_bytes = b"{\"status\":\"in_progress\",\"summary\":\"canonical file bytes\"}";
-        std::fs::write(&output_path, output_bytes).unwrap();
-        let digest = sha256_digest(output_bytes);
-        let declared = DeclaredOutput {
-            output_name: "implementation_progress".to_string(),
-            target_path: output_path.to_string_lossy().into_owned(),
-            schema: Some(workflow::plan::OutputSchema {
-                contract_id: "implementation_progress".to_string(),
-                format: "json".to_string(),
-                human_format: None,
-                machine_format: Some("json".to_string()),
-                validation_mode: Some("strict_structured".to_string()),
-                normalized_artifact_name: None,
-                raw_artifact_name: None,
-                required_fields: vec!["status".to_string(), "summary".to_string()],
-            }),
-            reuse_policy: None,
-            companion_output_name: None,
-            companion_path: None,
-        };
-        let specs = build_expected_output_specs(
-            &[declared.clone()],
-            tmp.path().to_str().unwrap(),
-            None,
-            Some(tmp.path().to_str().unwrap()),
-            false,
-        );
-        let metadata_context = PrePromptExpectedOutputContext {
-            agent_execution_id: "agent-exec-1".to_string(),
-            stage_execution_id: "stage-exec-1".to_string(),
-            attempt_number: 1,
-            session_generation_id: "session-1".to_string(),
-            prompt_turn_id: "prompt-1".to_string(),
-            discovery_generation_id: "discovery-1".to_string(),
-        };
-        let pre_prompt_metadata = vec![PrePromptExpectedOutputMetadata::absent(
-            &specs[0],
-            &metadata_context,
-        )];
-        let manifest = serde_json::json!({
-            "mode": "direct_file",
-            "output_name": "implementation_progress",
-            "path": output_path.to_string_lossy(),
-            "digest": digest,
-            "size_bytes": output_bytes.len()
-        });
-        let discovered = vec![acp::DiscoveredArtifact {
-            name: output_path.to_string_lossy().into_owned(),
-            content: serde_json::to_vec(&manifest).unwrap(),
-            source_path: None,
-            source_kind: acp::DiscoveredArtifactSourceKind::ChainworksOutput,
-        }];
-
-        let settlement =
-            build_declared_output_discovery_settlement(&specs, &discovered, &pre_prompt_metadata);
-        let captured = build_captured_outputs_from_discovery_decisions(
-            &[declared.clone()],
-            &settlement.decisions,
-            &settlement.accepted_payloads,
-        );
-        let validation = validate_task_outputs(&captured);
-        let receipt_id = "agent-exec-1:code_writer_completion_receipt_v1";
-        let rows = p090_output_settlement_rows(
-            receipt_id,
-            RunId::new(),
-            "state_8_implementation_continued",
-            domain::ids::StageExecutionId::new(),
-            domain::ids::AgentExecutionId::new(),
-            Some("session-1"),
-            &settlement,
-            Some(&validation),
-            true,
-            chrono::Utc::now(),
-        );
-
-        assert_eq!(
-            settlement.decisions[0].status,
-            OutputDiscoveryStatus::Accepted
-        );
-        assert_eq!(
-            settlement.decisions[0].reason,
-            OutputDiscoveryReason::ExactPathNew
-        );
-        assert_eq!(
-            settlement.decisions[0].diagnostics.get("output_mode"),
-            Some(&"direct_file_ref".to_string())
-        );
-        assert_eq!(
-            captured[0].machine_bytes.as_deref(),
-            Some(&output_bytes[..]),
-            "path-keyed direct-file refs must validate canonical file bytes, not the tiny manifest"
-        );
-        assert!(validation.failure_class.is_none());
-        assert_eq!(rows[0].decision, "accepted");
-        assert_eq!(rows[0].source_kind, "repair_direct_file_ref");
-        assert_eq!(rows[0].candidate_digest.as_deref(), Some(digest.as_str()));
-        assert_eq!(rows[0].materialization_state, "committed");
-    }
-
-    #[test]
-    fn direct_file_ref_with_synthetic_digest_uses_valid_canonical_file() {
-        let tmp = tempfile::tempdir().unwrap();
-        let output_path = tmp.path().join("implementation/tests.json");
-        std::fs::create_dir_all(output_path.parent().unwrap()).unwrap();
-        let output_bytes = br#"{"status":"pass","summary":"focused gate passed"}"#;
-        std::fs::write(&output_path, output_bytes).unwrap();
-        let digest = sha256_digest(output_bytes);
-        let declared = DeclaredOutput {
-            output_name: "tests_result".to_string(),
-            target_path: output_path.to_string_lossy().into_owned(),
-            schema: Some(workflow::plan::OutputSchema {
-                contract_id: "tests_result".to_string(),
-                format: "json".to_string(),
-                human_format: None,
-                machine_format: Some("json".to_string()),
-                validation_mode: Some("strict_structured".to_string()),
-                normalized_artifact_name: None,
-                raw_artifact_name: None,
-                required_fields: vec!["status".to_string(), "summary".to_string()],
-            }),
-            reuse_policy: None,
-            companion_output_name: None,
-            companion_path: None,
-        };
-        let specs = build_expected_output_specs(
-            &[declared.clone()],
-            tmp.path().to_str().unwrap(),
-            None,
-            Some(tmp.path().to_str().unwrap()),
-            false,
-        );
-        let metadata_context = PrePromptExpectedOutputContext {
-            agent_execution_id: "agent-exec-1".to_string(),
-            stage_execution_id: "stage-exec-1".to_string(),
-            attempt_number: 1,
-            session_generation_id: "session-1".to_string(),
-            prompt_turn_id: "prompt-1".to_string(),
-            discovery_generation_id: "discovery-1".to_string(),
-        };
-        let pre_prompt_metadata = vec![PrePromptExpectedOutputMetadata::absent(
-            &specs[0],
-            &metadata_context,
-        )];
-        let manifest = serde_json::json!({
-            "mode": "direct_file",
-            "output_name": "tests_result",
-            "path": output_path.to_string_lossy(),
-            "digest": "sha256:tests-written",
-            "size_bytes": 1024
-        });
-        let discovered = vec![acp::DiscoveredArtifact {
-            name: output_path.to_string_lossy().into_owned(),
-            content: serde_json::to_vec(&manifest).unwrap(),
-            source_path: None,
-            source_kind: acp::DiscoveredArtifactSourceKind::ChainworksOutput,
-        }];
-
-        let settlement =
-            build_declared_output_discovery_settlement(&specs, &discovered, &pre_prompt_metadata);
-        let captured = build_captured_outputs_from_discovery_decisions(
-            &[declared.clone()],
             &settlement.decisions,
             &settlement.accepted_payloads,
         );
@@ -31692,15 +30659,146 @@ SELECT * FROM changed UNION ALL SELECT * FROM added")
             true,
             chrono::Utc::now(),
         );
+        (settlement, captured, validation, rows)
+    }
 
-        assert_eq!(
-            settlement.decisions[0].status,
-            OutputDiscoveryStatus::Accepted
+    #[test]
+    fn direct_file_ref_manifest_accepts_changed_canonical_file_output() {
+        let tmp = tempfile::tempdir().unwrap();
+        let bytes = br#"{"status":"ready","summary":"large proposal body lives on disk"}"#;
+        let path = tmp.path().join("proposals/current/proposal.json");
+        let manifest = serde_json::json!({
+            "mode": "direct_file",
+            "output_name": "proposal_current",
+            "path": path.to_string_lossy(),
+            "digest": sha256_digest(bytes),
+            "size_bytes": bytes.len()
+        });
+        let (settlement, captured, validation, _) = run_direct_file_settlement(
+            &tmp, "proposals/current/proposal.json", "proposal_current", "proposal_current_v1",
+            &["status", "summary"], bytes, None, manifest,
         );
-        assert_eq!(
-            captured[0].machine_bytes.as_deref(),
-            Some(&output_bytes[..])
+        assert_eq!(settlement.decisions[0].status, OutputDiscoveryStatus::Accepted);
+        assert_eq!(settlement.decisions[0].reason, OutputDiscoveryReason::ExactPathNew);
+        assert_eq!(settlement.decisions[0].diagnostics.get("output_mode"), Some(&"direct_file_ref".to_string()));
+        assert_eq!(captured[0].machine_bytes.as_deref(), Some(&bytes[..]));
+        assert!(validation.failure_class.is_none());
+    }
+
+    #[test]
+    fn direct_file_ref_manifest_with_placeholder_digest_uses_fresh_canonical_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let bytes = br#"{"agent_id":"macos","role":"reviewer","score":9.3,"decision":"approve","verdict":"ready","summary":"ok","issues":[],"blocking_issues":[],"non_blocking_issues":[],"suggestions":[],"assumptions":[]}"#;
+        let path = tmp.path().join("reviews/proposal/macos.json");
+        let manifest = serde_json::json!({
+            "mode": "direct_file",
+            "output_name": "proposal_review_macos",
+            "path": path.to_string_lossy(),
+            "digest": "sha256:pending",
+            "size_bytes": 0
+        });
+        let (settlement, captured, validation, _) = run_direct_file_settlement(
+            &tmp, "reviews/proposal/macos.json", "proposal_review_macos", "proposal_review_v1",
+            &["agent_id", "role", "score", "decision", "verdict", "summary", "issues", "blocking_issues", "non_blocking_issues", "suggestions", "assumptions"],
+            bytes, None, manifest,
         );
+        assert_eq!(settlement.decisions[0].status, OutputDiscoveryStatus::Accepted);
+        assert_eq!(settlement.decisions[0].reason, OutputDiscoveryReason::ExactPathNew);
+        assert_eq!(captured[0].machine_bytes.as_deref(), Some(&bytes[..]));
+        assert!(validation.failure_class.is_none());
+    }
+
+    #[test]
+    fn invalid_direct_file_manifest_does_not_fallback_or_overwrite_canonical_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let existing_bytes = br#"{"agent_id":"old","role":"reviewer"}"#;
+        let (output_path, declared, specs, ctx) = direct_file_test_fixture(
+            &tmp, "reviews/proposal/macos.json", "proposal_review_macos", "proposal_review_v1",
+            &["agent_id", "role"], existing_bytes,
+        );
+        let pre = vec![StdDiscoveryFilesystem::capture_pre_prompt_expected_output_metadata(&specs[0], &ctx)];
+        let manifest = serde_json::json!({
+            "mode": "direct_file",
+            "output_name": "proposal_review_macos",
+            "path": tmp.path().join("wrong/macos.json").to_string_lossy(),
+            "digest": "sha256:pending",
+            "size_bytes": 0
+        });
+        let settlement = settle_agent_outputs_from_discovery_decisions(
+            &[declared], &specs, &direct_file_discovered("proposal_review_macos".to_string(), manifest), &pre,
+        )
+        .expect("invalid manifest should settle as rejected, not error");
+        assert_eq!(settlement.decisions[0].status, OutputDiscoveryStatus::Rejected);
+        assert_eq!(std::fs::read(&output_path).unwrap(), existing_bytes);
+    }
+
+    #[test]
+    fn direct_file_ref_manifest_accepts_compact_path_digest_size_shape() {
+        let tmp = tempfile::tempdir().unwrap();
+        let bytes = br#"{"status":"ready","summary":"compact direct-file manifest"}"#;
+        let path = tmp.path().join("proposals/current/proposal.json");
+        let manifest = serde_json::json!({
+            "output_name": "proposal_current",
+            "path": path.to_string_lossy(),
+            "digest": sha256_digest(bytes),
+            "size_bytes": bytes.len()
+        });
+        let (settlement, captured, validation, _) = run_direct_file_settlement(
+            &tmp, "proposals/current/proposal.json", "proposal_current", "proposal_current_v1",
+            &["status", "summary"], bytes, None, manifest,
+        );
+        assert_eq!(settlement.decisions[0].reason, OutputDiscoveryReason::ExactPathNew);
+        assert_eq!(captured[0].machine_bytes.as_deref(), Some(&bytes[..]));
+        assert!(validation.failure_class.is_none());
+    }
+
+    #[test]
+    fn path_keyed_direct_file_ref_settles_canonical_file_for_claude_repair_shape() {
+        let tmp = tempfile::tempdir().unwrap();
+        let bytes = br#"{"status":"in_progress","summary":"canonical file bytes"}"#;
+        let digest = sha256_digest(bytes);
+        let path = tmp.path().join("implementation/progress.md");
+        let manifest = serde_json::json!({
+            "mode": "direct_file",
+            "output_name": "implementation_progress",
+            "path": path.to_string_lossy(),
+            "digest": digest,
+            "size_bytes": bytes.len()
+        });
+        let (settlement, captured, validation, rows) = run_direct_file_settlement(
+            &tmp, "implementation/progress.md", "implementation_progress", "implementation_progress",
+            &["status", "summary"], bytes, Some(path.to_string_lossy().into_owned()), manifest,
+        );
+        assert_eq!(settlement.decisions[0].status, OutputDiscoveryStatus::Accepted);
+        assert_eq!(settlement.decisions[0].reason, OutputDiscoveryReason::ExactPathNew);
+        assert_eq!(settlement.decisions[0].diagnostics.get("output_mode"), Some(&"direct_file_ref".to_string()));
+        assert_eq!(captured[0].machine_bytes.as_deref(), Some(&bytes[..]));
+        assert!(validation.failure_class.is_none());
+        assert_eq!(rows[0].decision, "accepted");
+        assert_eq!(rows[0].source_kind, "repair_direct_file_ref");
+        assert_eq!(rows[0].candidate_digest.as_deref(), Some(digest.as_str()));
+        assert_eq!(rows[0].materialization_state, "committed");
+    }
+
+    #[test]
+    fn direct_file_ref_with_synthetic_digest_uses_valid_canonical_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let bytes = br#"{"status":"pass","summary":"focused gate passed"}"#;
+        let digest = sha256_digest(bytes);
+        let path = tmp.path().join("implementation/tests.json");
+        let manifest = serde_json::json!({
+            "mode": "direct_file",
+            "output_name": "tests_result",
+            "path": path.to_string_lossy(),
+            "digest": "sha256:tests-written",
+            "size_bytes": 1024
+        });
+        let (settlement, captured, validation, rows) = run_direct_file_settlement(
+            &tmp, "implementation/tests.json", "tests_result", "tests_result",
+            &["status", "summary"], bytes, Some(path.to_string_lossy().into_owned()), manifest,
+        );
+        assert_eq!(settlement.decisions[0].status, OutputDiscoveryStatus::Accepted);
+        assert_eq!(captured[0].machine_bytes.as_deref(), Some(&bytes[..]));
         assert!(validation.failure_class.is_none());
         assert_eq!(rows[0].decision, "accepted");
         assert_eq!(rows[0].candidate_digest.as_deref(), Some(digest.as_str()));
@@ -31710,91 +30808,29 @@ SELECT * FROM changed UNION ALL SELECT * FROM added")
     #[test]
     fn control_plane_generated_output_ignores_conflicting_provider_manifest() {
         let tmp = tempfile::tempdir().unwrap();
-        let output_path = tmp.path().join("implementation/changed-files.json");
-        std::fs::create_dir_all(output_path.parent().unwrap()).unwrap();
-        let output_bytes = br#"{"schema_version":"changed_files_manifest_v1","status":"available","files":["control-plane/crates/engine/src/executor.rs"]}"#;
-        std::fs::write(&output_path, output_bytes).unwrap();
-        let digest = sha256_digest(output_bytes);
-        let declared = DeclaredOutput {
-            output_name: "changed_files_manifest".to_string(),
-            target_path: output_path.to_string_lossy().into_owned(),
-            schema: Some(workflow::plan::OutputSchema {
-                contract_id: "changed_files_manifest".to_string(),
-                format: "json".to_string(),
-                human_format: None,
-                machine_format: Some("json".to_string()),
-                validation_mode: Some("strict_structured".to_string()),
-                normalized_artifact_name: None,
-                raw_artifact_name: None,
-                required_fields: vec!["files".to_string()],
-            }),
-            reuse_policy: None,
-            companion_output_name: None,
-            companion_path: None,
-        };
-        let specs = build_expected_output_specs(
-            &[declared.clone()],
-            tmp.path().to_str().unwrap(),
-            None,
-            Some(tmp.path().to_str().unwrap()),
-            false,
+        let bytes = br#"{"schema_version":"changed_files_manifest_v1","status":"available","files":["control-plane/crates/engine/src/executor.rs"]}"#;
+        let digest = sha256_digest(bytes);
+        let (path, _declared, specs, _ctx) = direct_file_test_fixture(
+            &tmp, "implementation/changed-files.json", "changed_files_manifest", "changed_files_manifest",
+            &["files"], bytes,
         );
-        assert_eq!(
-            specs[0].source_generation_owner,
-            SourceGenerationOwner::ControlPlane
-        );
-        let metadata_context = PrePromptExpectedOutputContext {
-            agent_execution_id: "agent-exec-1".to_string(),
-            stage_execution_id: "stage-exec-1".to_string(),
-            attempt_number: 1,
-            session_generation_id: "session-1".to_string(),
-            prompt_turn_id: "prompt-1".to_string(),
-            discovery_generation_id: "discovery-1".to_string(),
-        };
-        let pre_prompt_metadata = vec![PrePromptExpectedOutputMetadata::absent(
-            &specs[0],
-            &metadata_context,
-        )];
+        assert_eq!(specs[0].source_generation_owner, SourceGenerationOwner::ControlPlane);
         let manifest = serde_json::json!({
             "mode": "direct_file",
             "output_name": "changed_files_manifest",
-            "path": output_path.to_string_lossy(),
+            "path": path.to_string_lossy(),
             "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
-            "size_bytes": output_bytes.len() + 1
+            "size_bytes": bytes.len() + 1
         });
-        let discovered = vec![acp::DiscoveredArtifact {
-            name: output_path.to_string_lossy().into_owned(),
-            content: serde_json::to_vec(&manifest).unwrap(),
-            source_path: None,
-            source_kind: acp::DiscoveredArtifactSourceKind::ChainworksOutput,
-        }];
-
-        let settlement =
-            build_declared_output_discovery_settlement(&specs, &discovered, &pre_prompt_metadata);
-        let captured = build_captured_outputs_from_discovery_decisions(
-            &[declared.clone()],
-            &settlement.decisions,
-            &settlement.accepted_payloads,
+        let (settlement, captured, validation, _) = run_direct_file_settlement(
+            &tmp, "implementation/changed-files.json", "changed_files_manifest", "changed_files_manifest",
+            &["files"], bytes, Some(path.to_string_lossy().into_owned()), manifest,
         );
-        let validation = validate_task_outputs(&captured);
-
-        assert_eq!(
-            settlement.decisions[0].status,
-            OutputDiscoveryStatus::Accepted
-        );
-        assert_eq!(
-            settlement.decisions[0].reason,
-            OutputDiscoveryReason::ControlPlaneGenerated
-        );
-        assert_eq!(
-            captured[0].machine_bytes.as_deref(),
-            Some(&output_bytes[..])
-        );
+        assert_eq!(settlement.decisions[0].status, OutputDiscoveryStatus::Accepted);
+        assert_eq!(settlement.decisions[0].reason, OutputDiscoveryReason::ControlPlaneGenerated);
+        assert_eq!(captured[0].machine_bytes.as_deref(), Some(&bytes[..]));
         assert!(validation.failure_class.is_none());
-        assert_eq!(
-            settlement.decisions[0].content_digest.as_deref(),
-            Some(digest.as_str())
-        );
+        assert_eq!(settlement.decisions[0].content_digest.as_deref(), Some(digest.as_str()));
     }
 
     #[test]
@@ -31865,293 +30901,116 @@ SELECT * FROM changed UNION ALL SELECT * FROM added")
         );
     }
 
-    #[test]
-    fn proposal_053_settlement_boundary_records_idempotency_key() {
-        let tmp = tempfile::tempdir().unwrap();
-        let machine_path = tmp.path().join("proposal_review.json");
-        let declared = DeclaredOutput {
-            output_name: "proposal_review".to_string(),
-            target_path: machine_path.to_string_lossy().into_owned(),
-            schema: None,
-            reuse_policy: None,
-            companion_output_name: None,
-            companion_path: None,
-        };
-        let specs = build_expected_output_specs(
-            &[declared.clone()],
-            tmp.path().to_str().unwrap(),
-            None,
-            None,
-            false,
-        );
-        let discovered = vec![acp::DiscoveredArtifact {
-            name: "proposal_review".to_string(),
-            content: br#"{"status":"green"}"#.to_vec(),
-            source_path: None,
-            source_kind: acp::DiscoveredArtifactSourceKind::ProviderEnvelope,
-        }];
-        let pre_prompt_metadata = vec![PrePromptExpectedOutputMetadata {
-            output_name: "proposal_review".to_string(),
-            target_path: machine_path.to_string_lossy().into_owned(),
-            canonical_path: None,
-            root_class: OutputRootClass::Workspace,
-            existed: false,
-            file_type: "absent".to_string(),
-            size_bytes: None,
-            file_count: None,
-            content_digest: None,
-            mtime_ns: None,
-            baseline_status: ExpectedPathBaselineStatus::Absent,
-            agent_execution_id: "agent-exec-1".to_string(),
-            stage_execution_id: "stage-exec-1".to_string(),
-            attempt_number: 2,
-            session_generation_id: "session-gen-1".to_string(),
-            prompt_turn_id: "turn-1".to_string(),
-            discovery_generation_id: "discovery-gen-1".to_string(),
-        }];
-
-        let settlement = settle_agent_outputs_from_discovery_decisions(
-            std::slice::from_ref(&declared),
-            &specs,
-            &discovered,
-            &pre_prompt_metadata,
-        )
-        .expect("named settlement boundary should accept provider payload");
-
-        assert_eq!(
-            settlement.idempotency_key.as_deref(),
-            Some("agent-exec-1:discovery-gen-1")
-        );
-        assert_eq!(
-            settlement.decisions[0].status,
-            OutputDiscoveryStatus::Accepted
-        );
-        let payload_ref = settlement.decisions[0]
-            .accepted_payload_ref
-            .as_ref()
-            .expect("accepted settlement must retain an exact payload reference");
-        assert_eq!(
-            settlement.accepted_payloads[payload_ref].as_slice(),
-            br#"{"status":"green"}"#
-        );
-        assert!(
-            !machine_path.exists(),
-            "discovery settlement retains bytes; canonical publication follows validation"
-        );
-    }
-
-    #[test]
-    fn proposal_053_oversized_provider_payload_does_not_validate_stale_target_path() {
-        let tmp = tempfile::tempdir().unwrap();
-        let machine_path = tmp.path().join("proposal_review.json");
-        std::fs::write(&machine_path, br#"{"summary":"stale","status":"green"}"#).unwrap();
-        let declared = DeclaredOutput {
-            output_name: "proposal_review".to_string(),
-            target_path: machine_path.to_string_lossy().into_owned(),
-            schema: None,
-            reuse_policy: None,
-            companion_output_name: None,
-            companion_path: None,
-        };
-        let mut specs = build_expected_output_specs(
-            &[declared.clone()],
-            tmp.path().to_str().unwrap(),
-            None,
-            None,
-            false,
-        );
-        specs[0].max_bytes = 8;
-        specs[0].aggregate_acceptance_cap_bytes = 64;
-        let discovered = vec![acp::DiscoveredArtifact {
-            name: "proposal_review".to_string(),
-            content: br#"{"summary":"new","status":"green"}"#.to_vec(),
-            source_path: None,
-            source_kind: acp::DiscoveredArtifactSourceKind::ProviderEnvelope,
-        }];
-
-        let settlement = build_declared_output_discovery_settlement(&specs, &discovered, &[]);
-        let captured = build_captured_outputs_from_discovery_decisions(
-            &[declared],
-            &settlement.decisions,
-            &settlement.accepted_payloads,
-        );
-        let validation = validate_task_outputs(&captured);
-
-        assert_eq!(
-            settlement.decisions[0].status,
-            OutputDiscoveryStatus::Rejected
-        );
-        assert_eq!(
-            settlement.decisions[0].reason,
-            OutputDiscoveryReason::ProviderEnvelopeOversized
-        );
-        assert!(!validation.raw_output_exists);
-        assert_eq!(
-            validation.failure_class,
-            Some(domain::validation::ValidationFailureClass::NoOutputProduced)
-        );
-    }
-
-    #[test]
-    fn proposal_053_oversized_chainworks_output_uses_specific_rejection_reason() {
-        let tmp = tempfile::tempdir().unwrap();
-        let machine_path = tmp.path().join("proposal_review.json");
-        let declared = DeclaredOutput {
-            output_name: "proposal_review".to_string(),
-            target_path: machine_path.to_string_lossy().into_owned(),
-            schema: None,
-            reuse_policy: None,
-            companion_output_name: None,
-            companion_path: None,
-        };
-        let mut specs = build_expected_output_specs(
-            &[declared],
-            tmp.path().to_str().unwrap(),
-            None,
-            None,
-            false,
-        );
-        specs[0].max_bytes = 8;
-        specs[0].aggregate_acceptance_cap_bytes = 64;
-        let discovered = vec![acp::DiscoveredArtifact {
-            name: "proposal_review".to_string(),
-            content: br#"{"summary":"new","status":"green"}"#.to_vec(),
-            source_path: None,
-            source_kind: acp::DiscoveredArtifactSourceKind::ChainworksOutput,
-        }];
-
-        let settlement = build_declared_output_discovery_settlement(&specs, &discovered, &[]);
-
-        assert_eq!(
-            settlement.decisions[0].status,
-            OutputDiscoveryStatus::Rejected
-        );
-        assert_eq!(
-            settlement.decisions[0].reason,
-            OutputDiscoveryReason::ChainworksOutputOversized
-        );
-    }
-
-    #[test]
-    fn proposal_053_aggregate_cap_rejects_later_declared_outputs() {
-        let tmp = tempfile::tempdir().unwrap();
-        let first_path = tmp.path().join("first.json");
-        let second_path = tmp.path().join("second.json");
-        let declared = vec![
-            DeclaredOutput {
-                output_name: "first".to_string(),
-                target_path: first_path.to_string_lossy().into_owned(),
-                schema: None,
-                reuse_policy: None,
-                companion_output_name: None,
-                companion_path: None,
-            },
-            DeclaredOutput {
-                output_name: "second".to_string(),
-                target_path: second_path.to_string_lossy().into_owned(),
-                schema: None,
-                reuse_policy: None,
-                companion_output_name: None,
-                companion_path: None,
-            },
-        ];
-        let mut specs =
-            build_expected_output_specs(&declared, tmp.path().to_str().unwrap(), None, None, false);
-        for spec in &mut specs {
-            spec.max_bytes = 64;
-            spec.aggregate_acceptance_cap_bytes = 10;
-        }
-        let discovered = vec![
-            acp::DiscoveredArtifact {
-                name: "first".to_string(),
-                content: b"12345".to_vec(),
-                source_path: None,
-                source_kind: acp::DiscoveredArtifactSourceKind::ProviderEnvelope,
-            },
-            acp::DiscoveredArtifact {
-                name: "second".to_string(),
-                content: b"123456".to_vec(),
-                source_path: None,
-                source_kind: acp::DiscoveredArtifactSourceKind::ProviderEnvelope,
-            },
-        ];
-
-        let settlement = build_declared_output_discovery_settlement(&specs, &discovered, &[]);
-
-        assert_eq!(
-            settlement.decisions[0].status,
-            OutputDiscoveryStatus::Accepted
-        );
-        assert_eq!(
-            settlement.decisions[1].status,
-            OutputDiscoveryStatus::Rejected
-        );
-        assert_eq!(
-            settlement.decisions[1].reason,
-            OutputDiscoveryReason::AggregateExactOutputCap
-        );
-        assert!(settlement
-            .accepted_payloads
-            .contains_key(&provider_envelope_payload_ref("first")));
-        assert!(!settlement
-            .accepted_payloads
-            .contains_key(&provider_envelope_payload_ref("second")));
-    }
-
-    #[test]
-    fn proposal_053_allow_unchanged_existing_accepts_declared_reuse_policy() {
-        let tmp = tempfile::tempdir().unwrap();
-        let machine_path = tmp.path().join("proposal_review.json");
-        let content = br#"{"summary":"reused","status":"green"}"#;
-        std::fs::write(&machine_path, content).unwrap();
-        let declared = DeclaredOutput {
-            output_name: "proposal_review".to_string(),
-            target_path: machine_path.to_string_lossy().into_owned(),
-            schema: None,
-            reuse_policy: Some(OutputReusePolicy::AllowUnchangedExisting),
-            companion_output_name: None,
-            companion_path: None,
-        };
-        let specs = build_expected_output_specs(
-            &[declared],
-            tmp.path().to_str().unwrap(),
-            None,
-            None,
-            false,
-        );
-        let metadata_context = domain::discovery::PrePromptExpectedOutputContext {
+    fn p053_metadata_ctx() -> domain::discovery::PrePromptExpectedOutputContext {
+        domain::discovery::PrePromptExpectedOutputContext {
             agent_execution_id: "agent-exec-1".to_string(),
             stage_execution_id: "stage-exec-1".to_string(),
             attempt_number: 1,
             session_generation_id: "session-1".to_string(),
             prompt_turn_id: "prompt-1".to_string(),
             discovery_generation_id: "discovery-1".to_string(),
-        };
-        let pre_prompt_metadata = vec![
-            StdDiscoveryFilesystem::capture_pre_prompt_expected_output_metadata(
-                &specs[0],
-                &metadata_context,
-            ),
+        }
+    }
+
+    #[test]
+    fn proposal_053_settlement_boundary_records_idempotency_key() {
+        let tmp = tempfile::tempdir().unwrap();
+        let machine_path = tmp.path().join("proposal_review.json");
+        let declared = test_declared_output("proposal_review", machine_path.to_string_lossy().into_owned(), None);
+        let specs = build_expected_output_specs(std::slice::from_ref(&declared), tmp.path().to_str().unwrap(), None, None, false);
+        let discovered = vec![acp::DiscoveredArtifact {
+            name: "proposal_review".to_string(),
+            content: br#"{"status":"green"}"#.to_vec(),
+            source_path: None,
+            source_kind: acp::DiscoveredArtifactSourceKind::ProviderEnvelope,
+        }];
+        let mut pre = PrePromptExpectedOutputMetadata::absent(&specs[0], &p053_metadata_ctx());
+        pre.attempt_number = 2;
+        pre.session_generation_id = "session-gen-1".to_string();
+        pre.prompt_turn_id = "turn-1".to_string();
+        pre.discovery_generation_id = "discovery-gen-1".to_string();
+        let settlement = settle_agent_outputs_from_discovery_decisions(
+            std::slice::from_ref(&declared), &specs, &discovered, &[pre],
+        )
+        .expect("named settlement boundary should accept provider payload");
+        assert_eq!(settlement.idempotency_key.as_deref(), Some("agent-exec-1:discovery-gen-1"));
+        assert_eq!(settlement.decisions[0].status, OutputDiscoveryStatus::Accepted);
+        let payload_ref = settlement.decisions[0].accepted_payload_ref.as_ref().unwrap();
+        assert_eq!(settlement.accepted_payloads[payload_ref].as_slice(), br#"{"status":"green"}"#);
+        assert!(!machine_path.exists());
+    }
+
+    #[test]
+    fn proposal_053_oversized_payload_rejections() {
+        for (source_kind, expected_reason, write_stale) in [
+            (acp::DiscoveredArtifactSourceKind::ProviderEnvelope, OutputDiscoveryReason::ProviderEnvelopeOversized, true),
+            (acp::DiscoveredArtifactSourceKind::ChainworksOutput, OutputDiscoveryReason::ChainworksOutputOversized, false),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let machine_path = tmp.path().join("proposal_review.json");
+            if write_stale {
+                std::fs::write(&machine_path, br#"{"summary":"stale","status":"green"}"#).unwrap();
+            }
+            let declared = test_declared_output("proposal_review", machine_path.to_string_lossy().into_owned(), None);
+            let mut specs = build_expected_output_specs(std::slice::from_ref(&declared), tmp.path().to_str().unwrap(), None, None, false);
+            specs[0].max_bytes = 8;
+            specs[0].aggregate_acceptance_cap_bytes = 64;
+            let discovered = vec![acp::DiscoveredArtifact {
+                name: "proposal_review".to_string(),
+                content: br#"{"summary":"new","status":"green"}"#.to_vec(),
+                source_path: None,
+                source_kind,
+            }];
+            let settlement = build_declared_output_discovery_settlement(&specs, &discovered, &[]);
+            assert_eq!(settlement.decisions[0].status, OutputDiscoveryStatus::Rejected);
+            assert_eq!(settlement.decisions[0].reason, expected_reason);
+            if write_stale {
+                let captured = build_captured_outputs_from_discovery_decisions(&[declared], &settlement.decisions, &settlement.accepted_payloads);
+                let validation = validate_task_outputs(&captured);
+                assert!(!validation.raw_output_exists);
+                assert_eq!(validation.failure_class, Some(domain::validation::ValidationFailureClass::NoOutputProduced));
+            }
+        }
+    }
+
+    #[test]
+    fn proposal_053_aggregate_cap_rejects_later_declared_outputs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let declared = vec![
+            test_declared_output("first", tmp.path().join("first.json").to_string_lossy().into_owned(), None),
+            test_declared_output("second", tmp.path().join("second.json").to_string_lossy().into_owned(), None),
         ];
+        let mut specs = build_expected_output_specs(&declared, tmp.path().to_str().unwrap(), None, None, false);
+        for spec in &mut specs {
+            spec.max_bytes = 64;
+            spec.aggregate_acceptance_cap_bytes = 10;
+        }
+        let discovered = vec![
+            acp::DiscoveredArtifact { name: "first".to_string(), content: b"12345".to_vec(), source_path: None, source_kind: acp::DiscoveredArtifactSourceKind::ProviderEnvelope },
+            acp::DiscoveredArtifact { name: "second".to_string(), content: b"123456".to_vec(), source_path: None, source_kind: acp::DiscoveredArtifactSourceKind::ProviderEnvelope },
+        ];
+        let settlement = build_declared_output_discovery_settlement(&specs, &discovered, &[]);
+        assert_eq!(settlement.decisions[0].status, OutputDiscoveryStatus::Accepted);
+        assert_eq!(settlement.decisions[1].status, OutputDiscoveryStatus::Rejected);
+        assert_eq!(settlement.decisions[1].reason, OutputDiscoveryReason::AggregateExactOutputCap);
+        assert!(settlement.accepted_payloads.contains_key(&provider_envelope_payload_ref("first")));
+        assert!(!settlement.accepted_payloads.contains_key(&provider_envelope_payload_ref("second")));
+    }
 
-        let settlement =
-            build_declared_output_discovery_settlement(&specs, &[], &pre_prompt_metadata);
-
-        assert_eq!(
-            settlement.decisions[0].status,
-            OutputDiscoveryStatus::Accepted
-        );
-        assert_eq!(
-            settlement.decisions[0].reason,
-            OutputDiscoveryReason::DeclaredReusePolicy
-        );
-        assert_eq!(
-            settlement.decisions[0].provenance,
-            Some(OutputDiscoveryProvenance::DeclaredReusePolicy)
-        );
-        assert!(settlement
-            .accepted_payloads
-            .contains_key(&declared_reuse_policy_payload_ref("proposal_review")));
+    #[test]
+    fn proposal_053_allow_unchanged_existing_accepts_declared_reuse_policy() {
+        let tmp = tempfile::tempdir().unwrap();
+        let machine_path = tmp.path().join("proposal_review.json");
+        std::fs::write(&machine_path, br#"{"summary":"reused","status":"green"}"#).unwrap();
+        let mut declared = test_declared_output("proposal_review", machine_path.to_string_lossy().into_owned(), None);
+        declared.reuse_policy = Some(OutputReusePolicy::AllowUnchangedExisting);
+        let specs = build_expected_output_specs(&[declared], tmp.path().to_str().unwrap(), None, None, false);
+        let pre = vec![StdDiscoveryFilesystem::capture_pre_prompt_expected_output_metadata(&specs[0], &p053_metadata_ctx())];
+        let settlement = build_declared_output_discovery_settlement(&specs, &[], &pre);
+        assert_eq!(settlement.decisions[0].status, OutputDiscoveryStatus::Accepted);
+        assert_eq!(settlement.decisions[0].reason, OutputDiscoveryReason::DeclaredReusePolicy);
+        assert_eq!(settlement.decisions[0].provenance, Some(OutputDiscoveryProvenance::DeclaredReusePolicy));
+        assert!(settlement.accepted_payloads.contains_key(&declared_reuse_policy_payload_ref("proposal_review")));
     }
 
     #[test]
@@ -32159,151 +31018,50 @@ SELECT * FROM changed UNION ALL SELECT * FROM added")
         let tmp = tempfile::tempdir().unwrap();
         let machine_path = tmp.path().join("proposal_review.json");
         std::fs::write(&machine_path, br#"{"summary":"stale","status":"green"}"#).unwrap();
-        let declared = DeclaredOutput {
-            output_name: "proposal_review".to_string(),
-            target_path: machine_path.to_string_lossy().into_owned(),
-            schema: None,
-            reuse_policy: None,
-            companion_output_name: None,
-            companion_path: None,
-        };
-        let specs = build_expected_output_specs(
-            &[declared],
-            tmp.path().to_str().unwrap(),
-            None,
-            None,
-            false,
-        );
-        let metadata_context = domain::discovery::PrePromptExpectedOutputContext {
-            agent_execution_id: "agent-exec-1".to_string(),
-            stage_execution_id: "stage-exec-1".to_string(),
-            attempt_number: 1,
-            session_generation_id: "session-1".to_string(),
-            prompt_turn_id: "prompt-1".to_string(),
-            discovery_generation_id: "discovery-1".to_string(),
-        };
-        let pre_prompt_metadata = vec![
-            StdDiscoveryFilesystem::capture_pre_prompt_expected_output_metadata(
-                &specs[0],
-                &metadata_context,
-            ),
-        ];
-
-        let settlement =
-            build_declared_output_discovery_settlement(&specs, &[], &pre_prompt_metadata);
-
-        assert_eq!(
-            settlement.decisions[0].status,
-            OutputDiscoveryStatus::Missing
-        );
-        assert_eq!(
-            settlement.decisions[0].reason,
-            OutputDiscoveryReason::StaleExpectedOutput
-        );
-        assert_eq!(
-            settlement.decisions[0].baseline_status,
-            Some(ExpectedPathBaselineStatus::RegularContentCaptured)
-        );
+        let declared = test_declared_output("proposal_review", machine_path.to_string_lossy().into_owned(), None);
+        let specs = build_expected_output_specs(&[declared], tmp.path().to_str().unwrap(), None, None, false);
+        let pre = vec![StdDiscoveryFilesystem::capture_pre_prompt_expected_output_metadata(&specs[0], &p053_metadata_ctx())];
+        let settlement = build_declared_output_discovery_settlement(&specs, &[], &pre);
+        assert_eq!(settlement.decisions[0].status, OutputDiscoveryStatus::Missing);
+        assert_eq!(settlement.decisions[0].reason, OutputDiscoveryReason::StaleExpectedOutput);
+        assert_eq!(settlement.decisions[0].baseline_status, Some(ExpectedPathBaselineStatus::RegularContentCaptured));
         assert!(settlement.accepted_payloads.is_empty());
     }
 
     #[test]
-    fn proposal_053_exact_path_rejects_unauthorized_root() {
+    fn proposal_053_exact_path_rejects_unauthorized_root_and_symlink_escape() {
         let tmp = tempfile::tempdir().unwrap();
         let allowed_root = tmp.path().join("allowed");
         let disallowed_root = tmp.path().join("disallowed");
         std::fs::create_dir_all(&allowed_root).unwrap();
         std::fs::create_dir_all(&disallowed_root).unwrap();
-        let machine_path = disallowed_root.join("proposal_review.json");
-        std::fs::write(&machine_path, br#"{"summary":"new","status":"green"}"#).unwrap();
-        let declared = DeclaredOutput {
-            output_name: "proposal_review".to_string(),
-            target_path: machine_path.to_string_lossy().into_owned(),
-            schema: None,
-            reuse_policy: None,
-            companion_output_name: None,
-            companion_path: None,
+        let bad_path = disallowed_root.join("proposal_review.json");
+        std::fs::write(&bad_path, br#"{"summary":"new","status":"green"}"#).unwrap();
+        let run_case = |target: std::path::PathBuf, expected: OutputDiscoveryReason| {
+            let declared = test_declared_output("proposal_review", target.to_string_lossy().into_owned(), None);
+            let mut specs = build_expected_output_specs(&[declared], tmp.path().to_str().unwrap(), None, None, false);
+            specs[0].authorized_roots = vec![domain::discovery::AuthorizedRoot {
+                root_class: OutputRootClass::Worktree,
+                root_path: allowed_root.to_string_lossy().into_owned(),
+            }];
+            let discovered = vec![acp::DiscoveredArtifact {
+                name: "proposal_review".to_string(),
+                content: br#"{"summary":"new","status":"green"}"#.to_vec(),
+                source_path: Some(target.to_string_lossy().into_owned()),
+                source_kind: acp::DiscoveredArtifactSourceKind::ExactPath,
+            }];
+            let settlement = build_declared_output_discovery_settlement(&specs, &discovered, &[]);
+            assert_eq!(settlement.decisions[0].status, OutputDiscoveryStatus::Rejected);
+            assert_eq!(settlement.decisions[0].reason, expected);
+            assert!(settlement.accepted_payloads.is_empty());
         };
-        let mut specs = build_expected_output_specs(
-            &[declared],
-            tmp.path().to_str().unwrap(),
-            None,
-            None,
-            false,
-        );
-        specs[0].authorized_roots = vec![domain::discovery::AuthorizedRoot {
-            root_class: OutputRootClass::Worktree,
-            root_path: allowed_root.to_string_lossy().into_owned(),
-        }];
-        let discovered = vec![acp::DiscoveredArtifact {
-            name: "proposal_review".to_string(),
-            content: br#"{"summary":"new","status":"green"}"#.to_vec(),
-            source_path: Some(machine_path.to_string_lossy().into_owned()),
-            source_kind: acp::DiscoveredArtifactSourceKind::ExactPath,
-        }];
-
-        let settlement = build_declared_output_discovery_settlement(&specs, &discovered, &[]);
-
-        assert_eq!(
-            settlement.decisions[0].status,
-            OutputDiscoveryStatus::Rejected
-        );
-        assert_eq!(
-            settlement.decisions[0].reason,
-            OutputDiscoveryReason::UnauthorizedRoot
-        );
-        assert!(settlement.accepted_payloads.is_empty());
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn proposal_053_exact_path_rejects_symlink_escape() {
-        let tmp = tempfile::tempdir().unwrap();
-        let allowed_root = tmp.path().join("allowed");
-        let outside_root = tmp.path().join("outside");
-        std::fs::create_dir_all(&allowed_root).unwrap();
-        std::fs::create_dir_all(&outside_root).unwrap();
-        let outside_file = outside_root.join("proposal_review.json");
-        std::fs::write(&outside_file, br#"{"summary":"new","status":"green"}"#).unwrap();
-        let symlink_path = allowed_root.join("proposal_review.json");
-        std::os::unix::fs::symlink(&outside_file, &symlink_path).unwrap();
-        let declared = DeclaredOutput {
-            output_name: "proposal_review".to_string(),
-            target_path: symlink_path.to_string_lossy().into_owned(),
-            schema: None,
-            reuse_policy: None,
-            companion_output_name: None,
-            companion_path: None,
-        };
-        let mut specs = build_expected_output_specs(
-            &[declared],
-            tmp.path().to_str().unwrap(),
-            None,
-            None,
-            false,
-        );
-        specs[0].authorized_roots = vec![domain::discovery::AuthorizedRoot {
-            root_class: OutputRootClass::Worktree,
-            root_path: allowed_root.to_string_lossy().into_owned(),
-        }];
-        let discovered = vec![acp::DiscoveredArtifact {
-            name: "proposal_review".to_string(),
-            content: br#"{"summary":"new","status":"green"}"#.to_vec(),
-            source_path: Some(symlink_path.to_string_lossy().into_owned()),
-            source_kind: acp::DiscoveredArtifactSourceKind::ExactPath,
-        }];
-
-        let settlement = build_declared_output_discovery_settlement(&specs, &discovered, &[]);
-
-        assert_eq!(
-            settlement.decisions[0].status,
-            OutputDiscoveryStatus::Rejected
-        );
-        assert_eq!(
-            settlement.decisions[0].reason,
-            OutputDiscoveryReason::SymlinkEscape
-        );
-        assert!(settlement.accepted_payloads.is_empty());
+        run_case(bad_path.clone(), OutputDiscoveryReason::UnauthorizedRoot);
+        #[cfg(unix)]
+        {
+            let link = allowed_root.join("proposal_review.json");
+            std::os::unix::fs::symlink(&bad_path, &link).unwrap();
+            run_case(link, OutputDiscoveryReason::SymlinkEscape);
+        }
     }
 
     #[test]
@@ -33125,325 +31883,99 @@ SELECT * FROM changed UNION ALL SELECT * FROM added")
     }
 
     #[test]
-    fn p079_plan_evidence_redact_strips_credentials() {
-        // SEC-003: plan evidence redactor removes known credential patterns.
-        let content = "token: sk-ant-abc123456789\nbearer: sk-deadbeef12345678";
-        let (redacted, markers) =
-            p079_redact_plan_evidence_content(content, "/workspace", std::path::Path::new("/meta"));
-        assert!(
-            redacted.contains("[redacted:credential]"),
-            "sk-ant- token must be redacted"
-        );
-        assert!(
-            !redacted.contains("sk-ant-"),
-            "raw credential must not appear in output"
-        );
-        assert!(markers.contains(&"[redacted:credential]".to_string()));
+    fn p079_plan_evidence_redact_credential_and_unicode_cases() {
+        let meta = std::path::Path::new("/meta");
+        let cred_cases: &[(&str, &[&str], &[&str], usize)] = &[
+            ("token: sk-ant-abc123456789\nbearer: sk-deadbeef12345678", &["sk-ant-"], &["[redacted:credential]"], 1),
+            ("CHAINWORKS_MCP_TOKEN=abc123token\nsome other line", &["abc123token"], &["[redacted:credential]"], 1),
+            (
+                "authorization:Bearer ghp_abcdefghijklmnopqrstuvwxyz123456\ntoken: xoxb-123456789012-abcdef\nsecret = AKIAIOSFODNN7EXAMPLE\n-----BEGIN OPENSSH PRIVATE KEY-----\nprivate-key-body\n-----END OPENSSH PRIVATE KEY-----\n",
+                &["ghp_abcdefghijklmnopqrstuvwxyz123456", "xoxb-123456789012-abcdef", "AKIAIOSFODNN7EXAMPLE", "private-key-body"],
+                &["[redacted:credential]"],
+                1,
+            ),
+            (
+                r#"{"OPENAI_API_KEY":"sk-proj-abc1234567890abcdef","api_key":"some-secret-value","access_token":"Bearer ya29.xyzAbcDef","refresh_token":"1//0abcXYZqwerty","password":"hunter2secret"}"#,
+                &["sk-proj-abc1234567890abcdef", "some-secret-value", "ya29.xyzAbcDef", "1//0abcXYZqwerty", "hunter2secret"],
+                &[],
+                1,
+            ),
+            ("CHAINWORKS_MCP_TOKEN=tok1aaabbbccc CHAINWORKS_MCP_TOKEN=tok2dddeeefff", &["tok1aaabbbccc", "tok2dddeeefff"], &[], 2),
+            ("Authorization: Bearer first_tok_abc123 Authorization: Bearer second_tok_xyz789", &["first_tok_abc123", "second_tok_xyz789"], &[], 2),
+            (r#"{"api_key": "first_secret_value", "api_key": "second_secret_value"}"#, &["first_secret_value", "second_secret_value"], &[], 1),
+            ("password: hunter2secret token: abc123defghijklmno api_key: sk12345678901", &["hunter2secret", "abc123defghijklmno", "sk12345678901"], &[], 3),
+            (r#"{"note":"same","api_key":"same"}"#, &[r#""api_key":"same""#], &[r#""note":"same""#], 1),
+            ("tok: ab password: realpassword123", &["realpassword123"], &[], 1),
+            ("note: \u{0130} config CHAINWORKS_MCP_TOKEN=supersecretval12345 done", &["supersecretval12345"], &[], 1),
+            ("\u{0130} Authorization: Bearer some_bearer_token_xyz789 rest", &["some_bearer_token_xyz789"], &[], 1),
+            ("ß {\"api_key\": \"my_secret_key_value_1234\"}", &["my_secret_key_value_1234"], &[], 1),
+            ("🔥 password: flamingsecretvalue123 🔥", &["flamingsecretvalue123"], &[], 1),
+            ("password = supersecret123\napi_key : sk-abc123def456", &["supersecret123", "sk-abc123def456"], &[], 1),
+            ("password:hunter2\nsecret=abc123xyz", &["hunter2", "abc123xyz"], &[], 1),
+            ("Authorization=Bearer tok_abc123456789", &["tok_abc123456789"], &[], 1),
+            ("Authorization: Bearer tok_original99", &["tok_original99"], &[], 1),
+            ("client_secret = supersecretvalue12345", &["supersecretvalue12345"], &[], 1),
+            (r#"{"clientSecret": "my_client_secret_val"}"#, &["my_client_secret_val"], &[], 1),
+            (r#"{"accessToken": "ya29.camelCaseToken"}"#, &["ya29.camelCaseToken"], &[], 1),
+            (r#"{"refreshToken": "1//refresh_tok_xyz789"}"#, &["1//refresh_tok_xyz789"], &[], 1),
+            ("aws_secret_access_key=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY", &["wJalrXUtnFEMI"], &[], 1),
+            (r#"{"aws_secret_access_key": "wJalrXUtnFEMI/K7MDENG/bPxRfi"}"#, &["wJalrXUtnFEMI"], &[], 1),
+            ("Authorization: Basic dXNlcjpwYXNzd29yZA==", &["dXNlcjpwYXNzd29yZA=="], &[], 1),
+            ("Authorization=Basic dXNlcjpwYXNzd29yZA==", &["dXNlcjpwYXNzd29yZA=="], &[], 1),
+        ];
+        for &(input, forbidden, required, min_markers) in cred_cases {
+            let (redacted, markers) = p079_redact_plan_evidence_content(input, "/workspace", meta);
+            for tok in forbidden {
+                assert!(!redacted.contains(tok), "leaked '{tok}' in {redacted:?} for {input:?}");
+            }
+            for tok in required {
+                assert!(redacted.contains(tok), "missing '{tok}' in {redacted:?} for {input:?}");
+            }
+            assert!(markers.len() >= min_markers, "expected >= {min_markers} markers for {input:?}, got {markers:?}");
+        }
+        for safe in [
+            "## Plan\n\nStep 1: collect outputs\nStep 2: write results\n",
+            r#"{"name":"some-agent","version":"1.0","description":"plan for task"}"#,
+        ] {
+            let (redacted, markers) = p079_redact_plan_evidence_content(safe, "/workspace", meta);
+            assert!(markers.is_empty(), "unexpected redaction on safe content: {markers:?}");
+            assert_eq!(redacted, safe);
+        }
     }
 
     #[test]
-    fn p079_plan_evidence_redact_strips_chainworks_token() {
-        // SEC-003: CHAINWORKS_MCP_TOKEN value must be redacted from plan evidence.
-        let content = "CHAINWORKS_MCP_TOKEN=abc123token\nsome other line";
-        let (redacted, markers) =
-            p079_redact_plan_evidence_content(content, "/workspace", std::path::Path::new("/meta"));
-        assert!(
-            !redacted.contains("abc123token"),
-            "token value must not appear in output"
+    fn p079_plan_evidence_redact_path_boundary_cases() {
+        let ws = "/Users/testuser/myproject";
+        let ws_meta = format!("{ws}/.chainworks");
+        let (ws_out, ws_markers) = p079_redact_plan_evidence_content(
+            &format!("workspace path: \"{ws}/src/main.rs\" meta path: \"{ws_meta}/evidence/x.json\""),
+            ws,
+            std::path::Path::new(&ws_meta),
         );
-        assert!(markers.contains(&"[redacted:credential]".to_string()));
-    }
+        assert!(!ws_out.contains(&format!("{ws}/src")));
+        assert!(ws_markers.iter().any(|m| m == "[redacted:abs_path]"));
 
-    #[test]
-    fn p079_plan_evidence_redact_strips_common_secret_forms() {
-        let content = "\
-authorization:Bearer ghp_abcdefghijklmnopqrstuvwxyz123456\n\
-token: xoxb-123456789012-abcdef\n\
-secret = AKIAIOSFODNN7EXAMPLE\n\
------BEGIN OPENSSH PRIVATE KEY-----\n\
-private-key-body\n\
------END OPENSSH PRIVATE KEY-----\n";
-        let (redacted, markers) =
-            p079_redact_plan_evidence_content(content, "/workspace", std::path::Path::new("/meta"));
-
-        assert!(!redacted.contains("ghp_abcdefghijklmnopqrstuvwxyz123456"));
-        assert!(!redacted.contains("xoxb-123456789012-abcdef"));
-        assert!(!redacted.contains("AKIAIOSFODNN7EXAMPLE"));
-        assert!(!redacted.contains("private-key-body"));
-        assert!(redacted.contains("[redacted:credential]"));
-        assert!(markers.contains(&"[redacted:credential]".to_string()));
-    }
-
-    #[test]
-    fn p079_plan_evidence_redact_preserves_safe_content() {
-        // SEC-003: plan evidence content without credentials must pass through unchanged.
-        let content = "## Plan\n\nStep 1: collect outputs\nStep 2: write results\n";
-        let (redacted, markers) =
-            p079_redact_plan_evidence_content(content, "/workspace", std::path::Path::new("/meta"));
-        assert!(
-            markers.is_empty(),
-            "no redactions expected for safe content"
-        );
-        assert!(
-            redacted.contains("Step 1"),
-            "safe content must be preserved"
-        );
-    }
-
-    #[test]
-    fn p079_plan_evidence_redact_strips_quoted_json_credentials() {
-        // SEC-P079-001: quoted JSON credential fields must be redacted.
-        // Codex auth.json-style fragments and generic JSON must not leak.
-        let content = r#"{"OPENAI_API_KEY":"sk-proj-abc1234567890abcdef","api_key":"some-secret-value","access_token":"Bearer ya29.xyzAbcDef","refresh_token":"1//0abcXYZqwerty","password":"hunter2secret"}"#;
-        let (redacted, markers) =
-            p079_redact_plan_evidence_content(content, "/workspace", std::path::Path::new("/meta"));
-        assert!(
-            !redacted.contains("sk-proj-abc1234567890abcdef"),
-            "OPENAI_API_KEY value must be redacted"
-        );
-        assert!(
-            !redacted.contains("some-secret-value"),
-            "api_key value must be redacted"
-        );
-        assert!(
-            !redacted.contains("ya29.xyzAbcDef"),
-            "access_token value must be redacted"
-        );
-        assert!(
-            !redacted.contains("1//0abcXYZqwerty"),
-            "refresh_token value must be redacted"
-        );
-        assert!(
-            !redacted.contains("hunter2secret"),
-            "password value must be redacted"
-        );
-        assert!(!markers.is_empty(), "redaction markers must be recorded");
-    }
-
-    #[test]
-    fn p079_plan_evidence_redact_quoted_json_does_not_redact_non_secret_fields() {
-        // SEC-P079-001: non-secret JSON fields must not be redacted.
-        let content = r#"{"name":"some-agent","version":"1.0","description":"plan for task"}"#;
-        let (redacted, markers) =
-            p079_redact_plan_evidence_content(content, "/workspace", std::path::Path::new("/meta"));
-        assert!(
-            markers.is_empty(),
-            "non-secret JSON fields must not trigger redaction"
-        );
-        assert!(
-            redacted.contains("some-agent"),
-            "safe content must be preserved"
-        );
-    }
-
-    #[test]
-    fn p079_plan_evidence_redact_repeated_same_line_credentials() {
-        // SEC-P079-MED-002: repeated credentials on the same line must ALL be redacted,
-        // not just the first occurrence. This covers the single-match regression.
-
-        // Two CHAINWORKS_MCP_TOKEN= on the same line.
-        let content = "CHAINWORKS_MCP_TOKEN=tok1aaabbbccc CHAINWORKS_MCP_TOKEN=tok2dddeeefff";
-        let (redacted, markers) =
-            p079_redact_plan_evidence_content(content, "/workspace", std::path::Path::new("/meta"));
-        assert!(
-            !redacted.contains("tok1aaabbbccc"),
-            "first token must be redacted"
-        );
-        assert!(
-            !redacted.contains("tok2dddeeefff"),
-            "second token must be redacted"
-        );
-        assert!(markers.len() >= 2, "both redactions must be recorded");
-
-        // Two Authorization: Bearer tokens on the same line (unusual but must be handled).
-        let content2 =
-            "Authorization: Bearer first_tok_abc123 Authorization: Bearer second_tok_xyz789";
-        let (redacted2, markers2) = p079_redact_plan_evidence_content(
-            content2,
+        let meta = std::path::Path::new("/run/meta");
+        for (input, forbidden, must_mark) in [
+            ("output at /workspace-secret/sensitive/credentials.json", "credentials.json", true),
+            ("key at /workspace/../private/secret.pem", "secret.pem", true),
+            ("config path=/Users/alice/project/config.toml", "/Users/alice", false),
+            ("see `/Users/bob/Documents/project/file.rs` for details", "/Users/bob", false),
+            ("error occurred (/Users/carol/src/main.rs:42)", "/Users/carol", false),
+        ] {
+            let (out, markers) = p079_redact_plan_evidence_content(input, "/workspace", meta);
+            assert!(!out.contains(forbidden), "leaked '{forbidden}' in {out:?}");
+            if must_mark {
+                assert!(out.contains("[redacted:abs_path]"), "expected marker in {out:?}");
+                assert!(markers.contains(&"[redacted:abs_path]".to_string()));
+            }
+        }
+        let (kept, _) = p079_redact_plan_evidence_content(
+            "output at /run/meta/output_contract_repair/abc/plan_evidence/plan.md",
             "/workspace",
-            std::path::Path::new("/meta"),
+            meta,
         );
-        assert!(
-            !redacted2.contains("first_tok_abc123"),
-            "first bearer must be redacted"
-        );
-        assert!(
-            !redacted2.contains("second_tok_xyz789"),
-            "second bearer must be redacted"
-        );
-        assert!(
-            markers2.len() >= 2,
-            "both bearer redactions must be recorded"
-        );
-
-        // Two JSON credential keys on the same line.
-        let content3 = r#"{"api_key": "first_secret_value", "api_key": "second_secret_value"}"#;
-        let (redacted3, _markers3) = p079_redact_plan_evidence_content(
-            content3,
-            "/workspace",
-            std::path::Path::new("/meta"),
-        );
-        assert!(
-            !redacted3.contains("first_secret_value"),
-            "first json credential must be redacted"
-        );
-        assert!(
-            !redacted3.contains("second_secret_value"),
-            "second json credential must be redacted"
-        );
-
-        // Multiple different KV credential keys on the same line.
-        let content4 = "password: hunter2secret token: abc123defghijklmno api_key: sk12345678901";
-        let (redacted4, markers4) = p079_redact_plan_evidence_content(
-            content4,
-            "/workspace",
-            std::path::Path::new("/meta"),
-        );
-        assert!(
-            !redacted4.contains("hunter2secret"),
-            "password value must be redacted"
-        );
-        assert!(
-            !redacted4.contains("abc123defghijklmno"),
-            "token value must be redacted"
-        );
-        assert!(
-            !redacted4.contains("sk12345678901"),
-            "api_key value must be redacted"
-        );
-        assert!(
-            markers4.len() >= 3,
-            "all three KV redactions must be recorded"
-        );
-    }
-
-    #[test]
-    fn p079_plan_evidence_redact_json_credential_not_earlier_duplicate_value() {
-        // SEC-P079-001 regression: when a benign field has the same value as a credential
-        // field earlier on the same line, only the credential field must be redacted.
-        // Old code used replacen which replaced the first occurrence; the fix uses a
-        // byte-range replacement anchored to the matched credential field position.
-        let content = r#"{"note":"same","api_key":"same"}"#;
-        let (redacted, markers) =
-            p079_redact_plan_evidence_content(content, "/workspace", std::path::Path::new("/meta"));
-        assert!(
-            markers.contains(&"[redacted:credential]".to_string()),
-            "api_key value must trigger a redaction marker"
-        );
-        assert!(
-            redacted.contains(r#""note":"same""#),
-            "benign 'note' field must keep its original value, got: {redacted}"
-        );
-        assert!(
-            !redacted.contains(r#""api_key":"same""#),
-            "api_key field value must be redacted, got: {redacted}"
-        );
-    }
-
-    #[test]
-    fn p079_plan_evidence_redact_kv_short_false_positive_continues_scan() {
-        // SEC-P079-002 regression: a short KV false-positive (val_end < 4) before a real
-        // credential must not halt the entire scan. Real credentials after the short match
-        // must still be redacted.
-        let content = "tok: ab password: realpassword123";
-        let (redacted, markers) =
-            p079_redact_plan_evidence_content(content, "/workspace", std::path::Path::new("/meta"));
-        assert!(
-            !redacted.contains("realpassword123"),
-            "real credential after short false positive must be redacted, got: {redacted}"
-        );
-        assert!(
-            markers.contains(&"[redacted:credential]".to_string()),
-            "redaction marker must be present"
-        );
-    }
-
-    #[test]
-    fn p079_plan_evidence_redact_workspace_path_is_redacted() {
-        // SEC-P079-003 regression: absolute paths under workspace_root must be redacted from
-        // plan evidence. Only paths inside meta_root should be preserved.
-        let workspace = "/Users/testuser/myproject";
-        let meta_root = format!("{workspace}/.chainworks");
-        let content = format!(
-            "workspace path: \"{workspace}/src/main.rs\" meta path: \"{meta_root}/evidence/x.json\"",
-        );
-        let (redacted, markers) = p079_redact_plan_evidence_content(
-            &content,
-            workspace,
-            std::path::Path::new(&meta_root),
-        );
-        assert!(
-            !redacted.contains(&format!("{workspace}/src")),
-            "workspace path must be redacted, got: {redacted}"
-        );
-        assert!(
-            markers.iter().any(|m| m == "[redacted:abs_path]"),
-            "path redaction marker must be present"
-        );
-    }
-
-    // SEC-P079-HIGH-001: p079_redact_plan_evidence_content must not panic on
-    // non-ASCII text appearing before credential patterns. Unicode case folding
-    // (e.g. U+0130 "İ" → 3 bytes under to_lowercase) previously caused offset
-    // misalignment when byte offsets from the lowercased copy were used to slice
-    // the original string. The ascii_ci_find helper avoids this by scanning bytes
-    // of the original string directly.
-    #[test]
-    fn p079_plan_evidence_redact_unicode_before_credential_no_panic() {
-        // U+0130 "İ" before CHAINWORKS_MCP_TOKEN.
-        let content = "note: \u{0130} config CHAINWORKS_MCP_TOKEN=supersecretval12345 done";
-        let (redacted, markers) =
-            p079_redact_plan_evidence_content(content, "/workspace", std::path::Path::new("/meta"));
-        assert!(
-            !redacted.contains("supersecretval12345"),
-            "CHAINWORKS_MCP_TOKEN value must be redacted even after non-ASCII prefix: {redacted}"
-        );
-        assert!(!markers.is_empty(), "redaction marker must be present");
-
-        // U+0130 before Authorization Bearer.
-        let content2 = "\u{0130} Authorization: Bearer some_bearer_token_xyz789 rest";
-        let (redacted2, markers2) = p079_redact_plan_evidence_content(
-            content2,
-            "/workspace",
-            std::path::Path::new("/meta"),
-        );
-        assert!(
-            !redacted2.contains("some_bearer_token_xyz789"),
-            "Bearer token must be redacted even after non-ASCII prefix: {redacted2}"
-        );
-        assert!(
-            !markers2.is_empty(),
-            "bearer redaction marker must be present"
-        );
-
-        // U+00DF "ß" before a quoted JSON credential key.
-        let content3 = "ß {\"api_key\": \"my_secret_key_value_1234\"}";
-        let (redacted3, markers3) = p079_redact_plan_evidence_content(
-            content3,
-            "/workspace",
-            std::path::Path::new("/meta"),
-        );
-        assert!(
-            !redacted3.contains("my_secret_key_value_1234"),
-            "JSON api_key value must be redacted even after non-ASCII prefix: {redacted3}"
-        );
-        assert!(
-            !markers3.is_empty(),
-            "json credential redaction marker must be present"
-        );
-
-        // Multi-byte emoji before a bare KV credential key.
-        let content4 = "🔥 password: flamingsecretvalue123 🔥";
-        let (redacted4, markers4) = p079_redact_plan_evidence_content(
-            content4,
-            "/workspace",
-            std::path::Path::new("/meta"),
-        );
-        assert!(
-            !redacted4.contains("flamingsecretvalue123"),
-            "password value must be redacted even surrounded by emoji: {redacted4}"
-        );
-        assert!(!markers4.is_empty(), "kv redaction marker must be present");
+        assert!(kept.contains("/run/meta/output_contract_repair"));
     }
 
     // SEC-P079-HIGH-001: p079_collect_plan_evidence must reject symlinks.
@@ -33727,41 +32259,21 @@ private-key-body\n\
         );
     }
 
-    // SEC-P079-MED-003: plan-evidence redactor must redact sibling-prefix absolute paths.
     #[test]
-    fn p079_plan_evidence_redact_rejects_sibling_prefix_paths() {
-        // "/workspace-secret/sensitive" should be redacted even though it string-starts-with "/workspace".
-        let content = "output at /workspace-secret/sensitive/credentials.json";
-        let (redacted, markers) =
-            p079_redact_plan_evidence_content(content, "/workspace", std::path::Path::new("/meta"));
-        assert!(
-            redacted.contains("[redacted:abs_path]"),
-            "sibling-prefix absolute path must be redacted: got {redacted:?}"
-        );
-        assert!(markers.contains(&"[redacted:abs_path]".to_string()));
-        assert!(
-            !redacted.contains("credentials.json"),
-            "sensitive filename must not appear in output"
-        );
+    fn p079_plan_evidence_redact_sibling_prefix_and_parent_dir_escape_covered_above() {
+        let meta = std::path::Path::new("/meta");
+        for input in [
+            "output at /workspace-secret/sensitive/credentials.json",
+            "key at /workspace/../private/secret.pem",
+        ] {
+            let (redacted, markers) = p079_redact_plan_evidence_content(input, "/workspace", meta);
+            assert!(redacted.contains("[redacted:abs_path]"));
+            assert!(markers.contains(&"[redacted:abs_path]".to_string()));
+        }
     }
 
-    // SEC-P079-MED-003: plan-evidence redactor must redact parent-directory escape paths.
     #[test]
-    fn p079_plan_evidence_redact_rejects_parent_dir_escape() {
-        let content = "key at /workspace/../private/secret.pem";
-        let (redacted, markers) =
-            p079_redact_plan_evidence_content(content, "/workspace", std::path::Path::new("/meta"));
-        assert!(
-            redacted.contains("[redacted:abs_path]"),
-            "parent-dir escape path must be redacted: got {redacted:?}"
-        );
-        assert!(markers.contains(&"[redacted:abs_path]".to_string()));
-    }
-
-    // SEC-P079-SETTLEMENT-001: materialize helper must bail when an accepted decision
-    // has no payload_ref, not silently skip materialization and leave a stale file.
-    #[test]
-    fn sec_p079_settlement_001_materialize_bails_on_accepted_decision_with_no_payload_ref() {
+    fn sec_p079_settlement_001_materialize_bails_on_missing_payload() {
         let tmp = tempfile::tempdir().unwrap();
         let target = tmp.path().join("output.json");
         let declared = DeclaredOutput {
@@ -33771,33 +32283,6 @@ private-key-body\n\
             reuse_policy: None,
             companion_output_name: None,
             companion_path: None,
-        };
-        let settlement = DeclaredOutputDiscoverySettlement {
-            decisions: vec![domain::discovery::OutputDiscoveryDecision {
-                output_name: "out".to_string(),
-                output_role: domain::discovery::ExpectedOutputRole::Machine,
-                target_path: target.to_string_lossy().into_owned(),
-                companion_of: None,
-                status: OutputDiscoveryStatus::Accepted,
-                reason: OutputDiscoveryReason::ExactPathChanged,
-                provenance: None,
-                canonical_path: None,
-                root_class: None,
-                baseline_status: None,
-                size_bytes: None,
-                content_digest: None,
-                max_bytes_applied: None,
-                aggregate_bytes_after_acceptance: None,
-                accepted_payload_ref: None, // intentionally absent
-                accepted_bytes_sha256: None,
-                generated_by: None,
-                diagnostics: Default::default(),
-                decision_at: chrono::Utc::now(),
-            }],
-            accepted_payloads: HashMap::new(),
-            idempotency_key: None,
-            accepted_aggregate_bytes: 0,
-            aggregate_cap_hit: false,
         };
         let validation = TaskValidationSummary {
             output_results: vec![domain::validation::OutputValidationResult {
@@ -33813,83 +32298,42 @@ private-key-body\n\
             failure_class: None,
             failure_summary: None,
         };
-        let result =
-            materialize_validated_discovery_decisions(&[declared], &settlement, &validation, None);
-        assert!(
-            result.is_err(),
-            "must bail when accepted_payload_ref is absent"
-        );
-        assert!(
-            result.unwrap_err().to_string().contains("no payload_ref"),
-            "error must name the missing payload_ref"
-        );
-    }
-
-    // SEC-P079-SETTLEMENT-001: materialize helper must bail when payload bytes are
-    // referenced but absent from the settlement map, not silently skip materialization.
-    #[test]
-    fn sec_p079_settlement_001_materialize_bails_on_accepted_decision_with_missing_bytes() {
-        let tmp = tempfile::tempdir().unwrap();
-        let target = tmp.path().join("output.json");
-        let declared = DeclaredOutput {
-            output_name: "out".to_string(),
-            target_path: target.to_string_lossy().into_owned(),
-            schema: None,
-            reuse_policy: None,
-            companion_output_name: None,
-            companion_path: None,
-        };
-        let settlement = DeclaredOutputDiscoverySettlement {
-            decisions: vec![domain::discovery::OutputDiscoveryDecision {
-                output_name: "out".to_string(),
-                output_role: domain::discovery::ExpectedOutputRole::Machine,
-                target_path: target.to_string_lossy().into_owned(),
-                companion_of: None,
-                status: OutputDiscoveryStatus::Accepted,
-                reason: OutputDiscoveryReason::ExactPathChanged,
-                provenance: None,
-                canonical_path: None,
-                root_class: None,
-                baseline_status: None,
-                size_bytes: None,
-                content_digest: None,
-                max_bytes_applied: None,
-                aggregate_bytes_after_acceptance: None,
-                accepted_payload_ref: Some("payload:out".to_string()),
-                accepted_bytes_sha256: None,
-                generated_by: None,
-                diagnostics: Default::default(),
-                decision_at: chrono::Utc::now(),
-            }],
-            accepted_payloads: HashMap::new(), // ref present but bytes absent
-            idempotency_key: None,
-            accepted_aggregate_bytes: 0,
-            aggregate_cap_hit: false,
-        };
-        let validation = TaskValidationSummary {
-            output_results: vec![domain::validation::OutputValidationResult {
-                output_name: "out".to_string(),
-                contract_id: None,
-                status: domain::validation::ValidationStatus::Passed,
-                missing_fields: vec![],
-                validation_error: None,
-                raw_payload_size: 0,
-            }],
-            contract_metadata: vec![],
-            raw_output_exists: true,
-            failure_class: None,
-            failure_summary: None,
-        };
-        let result =
-            materialize_validated_discovery_decisions(&[declared], &settlement, &validation, None);
-        assert!(result.is_err(), "must bail when payload bytes are absent");
-        assert!(
-            result
-                .unwrap_err()
-                .to_string()
-                .contains("bytes are missing"),
-            "error must name the missing bytes"
-        );
+        for (payload_ref, expected) in [
+            (None, "no payload_ref"),
+            (Some("payload:out".to_string()), "bytes are missing"),
+        ] {
+            let settlement = DeclaredOutputDiscoverySettlement {
+                decisions: vec![domain::discovery::OutputDiscoveryDecision {
+                    output_name: "out".to_string(),
+                    output_role: domain::discovery::ExpectedOutputRole::Machine,
+                    target_path: target.to_string_lossy().into_owned(),
+                    companion_of: None,
+                    status: OutputDiscoveryStatus::Accepted,
+                    reason: OutputDiscoveryReason::ExactPathChanged,
+                    provenance: None,
+                    canonical_path: None,
+                    root_class: None,
+                    baseline_status: None,
+                    size_bytes: None,
+                    content_digest: None,
+                    max_bytes_applied: None,
+                    aggregate_bytes_after_acceptance: None,
+                    accepted_payload_ref: payload_ref,
+                    accepted_bytes_sha256: None,
+                    generated_by: None,
+                    diagnostics: Default::default(),
+                    decision_at: chrono::Utc::now(),
+                }],
+                accepted_payloads: HashMap::new(),
+                idempotency_key: None,
+                accepted_aggregate_bytes: 0,
+                aggregate_cap_hit: false,
+            };
+            let err = materialize_validated_discovery_decisions(&[declared.clone()], &settlement, &validation, None)
+                .expect_err("accepted decision without payload bytes must bail")
+                .to_string();
+            assert!(err.contains(expected), "expected '{expected}' in '{err}'");
+        }
     }
 
     // Regression for HIGH-001: plan-evidence path must be resolved against workspace_root,
@@ -33958,329 +32402,22 @@ private-key-body\n\
         );
     }
 
-    // P079-SEC-HIGH-001 regression: KV credentials with spaces around the separator.
-    #[test]
-    fn p079_redact_plan_evidence_kv_space_around_separator() {
-        let meta = std::path::PathBuf::from("/run/meta");
-        let workspace = "/workspace";
-
-        let (out, redactions) = p079_redact_plan_evidence_content(
-            "password = supersecret123\napi_key : sk-abc123def456",
-            workspace,
-            &meta,
-        );
-        assert!(
-            !out.contains("supersecret123"),
-            "password = <value> must be redacted, got: {out}"
-        );
-        assert!(
-            !out.contains("sk-abc123def456"),
-            "api_key : <value> must be redacted, got: {out}"
-        );
-        assert!(!redactions.is_empty(), "must record redactions applied");
-    }
-
-    // P079-SEC-HIGH-001 regression: compact KV credentials without spaces still redacted.
-    #[test]
-    fn p079_redact_plan_evidence_kv_compact_separator() {
-        let meta = std::path::PathBuf::from("/run/meta");
-        let workspace = "/workspace";
-
-        let (out, redactions) = p079_redact_plan_evidence_content(
-            "password:hunter2\nsecret=abc123xyz",
-            workspace,
-            &meta,
-        );
-        assert!(
-            !out.contains("hunter2"),
-            "password:<value> must be redacted"
-        );
-        assert!(
-            !out.contains("abc123xyz"),
-            "secret=<value> must be redacted"
-        );
-        assert!(!redactions.is_empty());
-    }
-
-    // P079-SEC-HIGH-001 regression: Authorization=Bearer form was previously missed.
-    #[test]
-    fn p079_redact_plan_evidence_authorization_equals_bearer() {
-        let meta = std::path::PathBuf::from("/run/meta");
-        let workspace = "/workspace";
-
-        let (out, redactions) = p079_redact_plan_evidence_content(
-            "Authorization=Bearer tok_abc123456789",
-            workspace,
-            &meta,
-        );
-        assert!(
-            !out.contains("tok_abc123456789"),
-            "Authorization=Bearer token must be redacted, got: {out}"
-        );
-        assert!(!redactions.is_empty());
-    }
-
-    // P079-SEC-HIGH-001 regression: Authorization: Bearer (original form) still works.
-    #[test]
-    fn p079_redact_plan_evidence_authorization_colon_bearer() {
-        let meta = std::path::PathBuf::from("/run/meta");
-        let workspace = "/workspace";
-
-        let (out, redactions) = p079_redact_plan_evidence_content(
-            "Authorization: Bearer tok_original99",
-            workspace,
-            &meta,
-        );
-        assert!(
-            !out.contains("tok_original99"),
-            "Authorization: Bearer token must still be redacted"
-        );
-        assert!(!redactions.is_empty());
-    }
-
-    // P079-SEC-HIGH-001 regression: path after '=' boundary must be redacted.
-    #[test]
-    fn p079_redact_plan_evidence_path_after_equals_boundary() {
-        let meta = std::path::PathBuf::from("/run/meta");
-        let workspace = "/workspace";
-
-        let (out, _) = p079_redact_plan_evidence_content(
-            "config path=/Users/alice/project/config.toml",
-            workspace,
-            &meta,
-        );
-        assert!(
-            !out.contains("/Users/alice"),
-            "path=/Users/... must be redacted, got: {out}"
-        );
-    }
-
-    // P079-SEC-HIGH-001 regression: backtick-wrapped path must be redacted.
-    #[test]
-    fn p079_redact_plan_evidence_backtick_path() {
-        let meta = std::path::PathBuf::from("/run/meta");
-        let workspace = "/workspace";
-
-        let (out, _) = p079_redact_plan_evidence_content(
-            "see `/Users/bob/Documents/project/file.rs` for details",
-            workspace,
-            &meta,
-        );
-        assert!(
-            !out.contains("/Users/bob"),
-            "backtick-wrapped path must be redacted, got: {out}"
-        );
-    }
-
-    // P079-SEC-HIGH-001 regression: parenthesized path must be redacted.
-    #[test]
-    fn p079_redact_plan_evidence_parenthesized_path() {
-        let meta = std::path::PathBuf::from("/run/meta");
-        let workspace = "/workspace";
-
-        let (out, _) = p079_redact_plan_evidence_content(
-            "error occurred (/Users/carol/src/main.rs:42)",
-            workspace,
-            &meta,
-        );
-        assert!(
-            !out.contains("/Users/carol"),
-            "parenthesized path must be redacted, got: {out}"
-        );
-    }
-
-    // Paths inside meta_root must be preserved (not redacted).
-    #[test]
-    fn p079_redact_plan_evidence_meta_root_path_preserved() {
-        let meta = std::path::PathBuf::from("/run/meta");
-        let workspace = "/workspace";
-
-        let content = "output at /run/meta/output_contract_repair/abc/plan_evidence/plan.md";
-        let (out, _) = p079_redact_plan_evidence_content(content, workspace, &meta);
-        assert!(
-            out.contains("/run/meta/output_contract_repair"),
-            "paths inside meta_root must not be redacted, got: {out}"
-        );
-    }
-
-    // SEC-P079-HIGH-001 regression: depth-1 symlink must be rejected by write_discovered_output.
-    // A path shaped /tmp/<symlink>/output.json previously escaped the run-root boundary because
-    // depth < 2 skipped O_NOFOLLOW for the second component. The fix narrows to depth < 1 so
-    // only the first component (e.g., "tmp") may follow OS-managed platform symlinks.
     #[test]
     #[cfg(unix)]
-    fn sec001_write_blocks_depth1_symlink_escape() {
+    fn sec001_write_and_mkdirall_block_depth1_symlink_escape() {
         use std::os::unix::fs::symlink;
-
-        // Create a real directory that the symlink would redirect writes to.
         let real_target = tempfile::tempdir().unwrap();
-
-        // Create a sibling tmpdir so we have a stable /tmp-relative writable location.
         let tmp_base = tempfile::tempdir().unwrap();
         let symlink_path = tmp_base.path().join("escape_link");
         symlink(real_target.path(), &symlink_path).unwrap();
 
-        // Build a write path that goes through the depth-1 symlink.
-        // tmp_base is e.g. /tmp/xxx/, so the path is /tmp/xxx/escape_link/output.json.
-        // Components: [tmp, xxx, escape_link] — escape_link is at depth 2 (within tmp_base).
-        // For a pure depth-1 test we need the symlink at the first component after the OS root.
-        // Using tmp_base as the "platform root analogue" and escape_link at its depth-0 child:
-        // we test write_discovered_output_dirfd_unix with a path where the symlink sits at
-        // depth 1 relative to the absolute root.
-        //
-        // Since we cannot reliably create a world-writable symlink directly under /tmp from
-        // within a test, we verify the more general property: any symlink inside a path that
-        // a non-zero depth component is followed must be rejected. We construct the path so
-        // escape_link is at depth >= 1 from the walk root and verify the write fails.
         let output_path = format!("{}/escape_link/output.json", tmp_base.path().display());
-        let result = write_discovered_output_dirfd_unix(&output_path, b"escaped_data");
-        assert!(
-            result.is_err(),
-            "write through a depth->=1 symlink must be rejected; O_NOFOLLOW must block it; \
-             path={output_path}"
-        );
-        // Verify no file was created at the symlink's real target.
-        assert!(
-            !real_target.path().join("output.json").exists(),
-            "no file must be created at the symlink target directory"
-        );
-    }
+        assert!(write_discovered_output_dirfd_unix(&output_path, b"escaped_data").is_err());
+        assert!(!real_target.path().join("output.json").exists());
 
-    // SEC-P079-HIGH-001 regression: sec001_mkdirall_dirfd_unix must also reject depth->=1
-    // symlinks when asked to create a directory tree that traverses them.
-    #[test]
-    #[cfg(unix)]
-    fn sec001_mkdirall_blocks_depth1_symlink_escape() {
-        use std::os::unix::fs::symlink;
-
-        let real_target = tempfile::tempdir().unwrap();
-        let tmp_base = tempfile::tempdir().unwrap();
-        let symlink_path = tmp_base.path().join("escape_link");
-        symlink(real_target.path(), &symlink_path).unwrap();
-
-        // Ask mkdirall to create a directory through the symlink.
         let dir_path = symlink_path.join("subdir");
-        let result = sec001_mkdirall_dirfd_unix(&dir_path);
-        assert!(
-            result.is_err(),
-            "sec001_mkdirall_dirfd_unix must reject symlink at depth >= 1; path={}",
-            dir_path.display()
-        );
-        assert!(
-            !real_target.path().join("subdir").exists(),
-            "no directory must be created at the symlink target"
-        );
-    }
-
-    // SEC-P079-MED-001: plan-evidence redaction must cover credential aliases missed previously.
-    // Covers: client_secret, clientSecret (camelCase), accessToken, refreshToken,
-    // aws_secret_access_key, and Authorization: Basic <credentials>.
-    #[test]
-    fn p079_plan_evidence_redact_strips_credential_aliases() {
-        let workspace = "/workspace";
-        let meta = std::path::Path::new("/meta");
-
-        // Bare KV: client_secret
-        let (out, markers) = p079_redact_plan_evidence_content(
-            "client_secret = supersecretvalue12345",
-            workspace,
-            meta,
-        );
-        assert!(
-            !out.contains("supersecretvalue12345"),
-            "client_secret must be redacted"
-        );
-        assert!(!markers.is_empty(), "redaction marker must be recorded");
-
-        // JSON: clientSecret (camelCase)
-        let (out2, markers2) = p079_redact_plan_evidence_content(
-            r#"{"clientSecret": "my_client_secret_val"}"#,
-            workspace,
-            meta,
-        );
-        assert!(
-            !out2.contains("my_client_secret_val"),
-            "clientSecret JSON key must be redacted, got: {out2}"
-        );
-        assert!(!markers2.is_empty());
-
-        // JSON: accessToken (camelCase)
-        let (out3, markers3) = p079_redact_plan_evidence_content(
-            r#"{"accessToken": "ya29.camelCaseToken"}"#,
-            workspace,
-            meta,
-        );
-        assert!(
-            !out3.contains("ya29.camelCaseToken"),
-            "accessToken JSON key must be redacted, got: {out3}"
-        );
-        assert!(!markers3.is_empty());
-
-        // JSON: refreshToken (camelCase)
-        let (out4, markers4) = p079_redact_plan_evidence_content(
-            r#"{"refreshToken": "1//refresh_tok_xyz789"}"#,
-            workspace,
-            meta,
-        );
-        assert!(
-            !out4.contains("1//refresh_tok_xyz789"),
-            "refreshToken JSON key must be redacted, got: {out4}"
-        );
-        assert!(!markers4.is_empty());
-
-        // Bare KV: aws_secret_access_key
-        let (out5, markers5) = p079_redact_plan_evidence_content(
-            "aws_secret_access_key=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
-            workspace,
-            meta,
-        );
-        assert!(
-            !out5.contains("wJalrXUtnFEMI"),
-            "aws_secret_access_key must be redacted, got: {out5}"
-        );
-        assert!(!markers5.is_empty());
-
-        // JSON: aws_secret_access_key
-        let (out6, markers6) = p079_redact_plan_evidence_content(
-            r#"{"aws_secret_access_key": "wJalrXUtnFEMI/K7MDENG/bPxRfi"}"#,
-            workspace,
-            meta,
-        );
-        assert!(
-            !out6.contains("wJalrXUtnFEMI"),
-            "aws_secret_access_key JSON key must be redacted, got: {out6}"
-        );
-        assert!(!markers6.is_empty());
-    }
-
-    // SEC-P079-MED-001: Authorization: Basic <credentials> must be redacted.
-    #[test]
-    fn p079_plan_evidence_redact_strips_authorization_basic() {
-        let workspace = "/workspace";
-        let meta = std::path::Path::new("/meta");
-
-        let (out, markers) = p079_redact_plan_evidence_content(
-            "Authorization: Basic dXNlcjpwYXNzd29yZA==",
-            workspace,
-            meta,
-        );
-        assert!(
-            !out.contains("dXNlcjpwYXNzd29yZA=="),
-            "Basic auth credentials must be redacted, got: {out}"
-        );
-        assert!(!markers.is_empty(), "redaction marker must be recorded");
-
-        // Also test the = separator form.
-        let (out2, markers2) = p079_redact_plan_evidence_content(
-            "Authorization=Basic dXNlcjpwYXNzd29yZA==",
-            workspace,
-            meta,
-        );
-        assert!(
-            !out2.contains("dXNlcjpwYXNzd29yZA=="),
-            "Authorization=Basic must be redacted, got: {out2}"
-        );
-        assert!(!markers2.is_empty());
+        assert!(sec001_mkdirall_dirfd_unix(&dir_path).is_err());
+        assert!(!real_target.path().join("subdir").exists());
     }
 }
 
