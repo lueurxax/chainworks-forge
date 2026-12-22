@@ -1,41 +1,102 @@
 // ---------------------------------------------------------------------------
 // Approval / retry parity harness (P027)
-// Proves daemon CommandHandler approval and retry semantics match the
-// app-owned ExecutionService authority model:
-// – Granted approval → stage transitions WaitingApproval → Running
-// – Rejected non-manual approval → stage transitions WaitingApproval → Blocked
-// – Rejected workflow manual_gate approval → stage settles Completed so transitions can evaluate
-// – Retry → old stage settled as Skipped, new stage created with attempt+1
 // ---------------------------------------------------------------------------
+
+async fn ar_reject_stage(handler: &CommandHandler, run_id: RunId, stage_id: &str, comment: &str) {
+    fixture_command(
+        handler,
+        Command::RejectStage(RejectStageCmd {
+            run_id,
+            stage_id: stage_id.into(),
+            comment: Some(comment.into()),
+        }),
+    )
+    .await
+    .unwrap();
+}
+
+async fn ar_seed_release_stage(
+    pool: &sqlx::PgPool,
+    stage_exec_id: StageExecutionId,
+    run_id: RunId,
+    stage_id: &str,
+    status: StageStatus,
+) {
+    let mut stage = make_stage(stage_exec_id, run_id, status);
+    stage.stage_id = stage_id.into();
+    stage.stage_type = Some("manual_gate".into());
+    stages::insert(pool, &stage).await.unwrap();
+}
+
+async fn ar_assert_simple_manual_gate_completes(stage_id: &str, comment: &str, msg: &str) {
+    let pool = test_pool().await;
+    let (run_id, stage_exec_id) = ar_seed_release_run(&pool, RunStatus::Running, None).await;
+    seed_pending_approval(&pool, run_id, stage_exec_id, stage_id, Some("manual_gate")).await;
+    let handler = make_command_handler(pool.clone());
+    ar_approve_stage(&handler, run_id, stage_id, comment).await;
+    assert_eq!(stored_stage(&pool, stage_exec_id).await.status, StageStatus::Completed, "{msg}");
+}
+
+async fn ar_insert_phase0_agent(
+    pool: &sqlx::PgPool,
+    stage_exec_id: StageExecutionId,
+    status: AgentStatus,
+) -> AgentExecutionId {
+    let mut exec = make_agent_execution(stage_exec_id, status);
+    exec.agent_id = "commit_and_push_to_github".into();
+    exec.completed_at = Some(Utc::now());
+    let id = exec.id;
+    agent_executions::insert(pool, &exec).await.unwrap();
+    id
+}
+
+async fn ar_insert_valid_facts(
+    pool: &sqlx::PgPool,
+    agent_exec_id: AgentExecutionId,
+    now: chrono::DateTime<Utc>,
+) {
+    let mut facts = AgentExecutionRuntimeFacts::defaults_for(agent_exec_id, now);
+    facts.output_settlement = AgentOutputSettlement::ValidOutputsFromCompletedExecution;
+    facts.valid_required_outputs = true;
+    agent_execution_runtime_facts::upsert(pool, &facts)
+        .await
+        .unwrap();
+}
+
+async fn ar_write_and_insert_release_artifact(
+    pool: &sqlx::PgPool,
+    dir: &std::path::Path,
+    run_id: RunId,
+    stage_agent: (&str, &str),
+    name_contract: (&str, &str),
+    filename: &str,
+    body: &str,
+    now: chrono::DateTime<Utc>,
+) -> std::path::PathBuf {
+    let path = dir.join(filename);
+    std::fs::write(&path, body).unwrap();
+    let art = release_artifact(run_id, stage_agent, name_contract, &path, now);
+    db::repos::artifacts::insert(pool, &art).await.unwrap();
+    path
+}
 
 /// Granting approval must resolve the canonical approval record to Granted
 /// and advance the stage from WaitingApproval to Running.
 #[tokio::test]
 async fn test_approve_stage_resolves_approval_and_advances_stage() {
     let pool = test_pool().await;
-
     let (idea_id, run_id, stage_exec_id) = new_stage_ids();
-
     seed_idea_and_run(&pool, idea_id, run_id, RunStatus::Running).await;
-
     let approval = seed_pending_approval(&pool, run_id, stage_exec_id, "review_stage", None).await;
 
     let handler = make_command_handler(pool.clone());
     ar_approve_stage(&handler, run_id, "review_stage", "LGTM").await;
 
-    // Approval must now be Granted.
     let resolved = stored_approval(&pool, approval.id).await;
-    assert_eq!(
-        resolved.decision,
-        ApprovalDecision::Granted,
-        "approval decision must be Granted after ApproveStage"
-    );
+    assert_eq!(resolved.decision, ApprovalDecision::Granted, "approval decision must be Granted after ApproveStage");
     assert!(resolved.decided_at.is_some(), "decided_at must be set");
-
-    // Stage must have transitioned to Running.
-    let updated_stage = stored_stage(&pool, stage_exec_id).await;
     assert_eq!(
-        updated_stage.status,
+        stored_stage(&pool, stage_exec_id).await.status,
         StageStatus::Running,
         "stage must advance to Running after approval is granted"
     );
@@ -46,37 +107,20 @@ async fn test_approve_stage_resolves_approval_and_advances_stage() {
 #[tokio::test]
 async fn test_reject_stage_resolves_approval_and_blocks_stage() {
     let pool = test_pool().await;
-
     let (idea_id, run_id, stage_exec_id) = new_stage_ids();
-
     seed_idea_and_run(&pool, idea_id, run_id, RunStatus::Running).await;
-
     let approval = seed_pending_approval(&pool, run_id, stage_exec_id, "gated_stage", None).await;
 
     let handler = make_command_handler(pool.clone());
-    fixture_command(
-        &handler,
-        Command::RejectStage(RejectStageCmd {
-            run_id,
-            stage_id: "gated_stage".into(),
-            comment: Some("Not ready".into()),
-        }),
-    )
-    .await
-    .unwrap();
+    ar_reject_stage(&handler, run_id, "gated_stage", "Not ready").await;
 
-    // Approval must now be Rejected.
-    let resolved = stored_approval(&pool, approval.id).await;
     assert_eq!(
-        resolved.decision,
+        stored_approval(&pool, approval.id).await.decision,
         ApprovalDecision::Rejected,
         "approval decision must be Rejected after RejectStage"
     );
-
-    // Stage must have transitioned to Blocked.
-    let updated_stage = stored_stage(&pool, stage_exec_id).await;
     assert_eq!(
-        updated_stage.status,
+        stored_stage(&pool, stage_exec_id).await.status,
         StageStatus::Blocked,
         "stage must become Blocked after approval is rejected"
     );
@@ -85,40 +129,32 @@ async fn test_reject_stage_resolves_approval_and_blocks_stage() {
 #[tokio::test]
 async fn test_resolve_approval_rejects_mismatched_command_provenance() {
     let pool = test_pool().await;
-
     let idea_id = IdeaId::new();
     let run_id = RunId::new();
     let other_run_id = RunId::new();
     let stage_exec_id = StageExecutionId::new();
-
     seed_idea_and_run(&pool, idea_id, run_id, RunStatus::Running).await;
     runs::insert(&pool, &make_run(other_run_id, idea_id, RunStatus::Running))
         .await
         .unwrap();
-
     let approval = seed_pending_approval(&pool, run_id, stage_exec_id, "gated_stage", None).await;
 
     let handler = make_command_handler(pool.clone());
-    let result = fixture_command(
+    let err = fixture_command(
         &handler,
         Command::ResolveApproval(ResolveApprovalCmd {
             rationale: Some("mismatch should fail".into()),
             ..base_resolve_approval_cmd(approval.id, other_run_id, "gated_stage".into())
         }),
     )
-    .await;
-    let err = match result {
-        Ok(_) => panic!("mismatched ResolveApproval unexpectedly succeeded"),
-        Err(err) => err,
-    };
+    .await
+    .expect_err("mismatched ResolveApproval unexpectedly succeeded");
     assert!(
         err.to_string().contains("provenance mismatch"),
         "ResolveApproval must reject command/approval run-stage mismatch: {err}"
     );
-
-    let unresolved = stored_approval(&pool, approval.id).await;
     assert_eq!(
-        unresolved.decision,
+        stored_approval(&pool, approval.id).await.decision,
         ApprovalDecision::Pending,
         "mismatched ResolveApproval must not resolve the approval"
     );
@@ -127,11 +163,8 @@ async fn test_resolve_approval_rejects_mismatched_command_provenance() {
 #[tokio::test]
 async fn test_resolve_approval_rejection_matches_reject_stage_semantics() {
     let pool = test_pool().await;
-
     let (idea_id, run_id, stage_exec_id) = new_stage_ids();
-
     seed_idea_and_run(&pool, idea_id, run_id, RunStatus::Running).await;
-
     let approval = seed_pending_approval(&pool, run_id, stage_exec_id, "gated_stage", None).await;
 
     let handler = make_command_handler(pool.clone());
@@ -146,21 +179,15 @@ async fn test_resolve_approval_rejection_matches_reject_stage_semantics() {
     .await
     .unwrap();
 
-    let resolved = stored_approval(&pool, approval.id).await;
-    assert_eq!(resolved.decision, ApprovalDecision::Rejected);
-
-    let updated_stage = stored_stage(&pool, stage_exec_id).await;
+    assert_eq!(stored_approval(&pool, approval.id).await.decision, ApprovalDecision::Rejected);
     assert_eq!(
-        updated_stage.status,
+        stored_stage(&pool, stage_exec_id).await.status,
         StageStatus::Blocked,
         "non-manual ResolveApproval rejection must block the stage"
     );
-
-    let advance_items = work_of_kind(&pool, run_id, WorkItemKind::AdvanceRun)
-        .await
-        .count();
     assert_eq!(
-        advance_items, 0,
+        work_of_kind(&pool, run_id, WorkItemKind::AdvanceRun).await.count(),
+        0,
         "non-manual ResolveApproval rejection must not enqueue AdvanceRun"
     );
 }
@@ -168,9 +195,7 @@ async fn test_resolve_approval_rejection_matches_reject_stage_semantics() {
 #[tokio::test]
 async fn test_resolve_approval_rejects_manual_release_to_implementation_refinement() {
     let pool = test_pool().await;
-
     let (idea_id, run_id, stage_exec_id) = new_stage_ids();
-
     seed_run_at(
         &pool,
         idea_id,
@@ -179,7 +204,6 @@ async fn test_resolve_approval_rejects_manual_release_to_implementation_refineme
         "state_11_manual_release",
     )
     .await;
-
     let approval = seed_pending_approval(
         &pool,
         run_id,
@@ -189,33 +213,24 @@ async fn test_resolve_approval_rejects_manual_release_to_implementation_refineme
     )
     .await;
 
-    let handler = make_command_handler(pool.clone());
-    handler
+    make_command_handler(pool.clone())
         .handle(
             Command::ResolveApproval(ResolveApprovalCmd {
                 decision: ApprovalResolutionDecision::Rejected,
                 rationale: Some("implementation review still has code fixes".into()),
                 ..base_resolve_approval_cmd(approval.id, run_id, "state_11_manual_release".into())
             }),
-            CallerContext::mcp(
-                "operator-test",
-                &PrincipalClass::Operator,
-                "approvals.resolve",
-            ),
+            CallerContext::mcp("operator-test", &PrincipalClass::Operator, "approvals.resolve"),
         )
         .await
         .unwrap();
 
-    let resolved = stored_approval(&pool, approval.id).await;
-    assert_eq!(resolved.decision, ApprovalDecision::Rejected);
-
-    let rejected_stage = stored_stage(&pool, stage_exec_id).await;
+    assert_eq!(stored_approval(&pool, approval.id).await.decision, ApprovalDecision::Rejected);
     assert_eq!(
-        rejected_stage.status,
+        stored_stage(&pool, stage_exec_id).await.status,
         StageStatus::Completed,
         "release rejection must settle the stale release gate"
     );
-
     let updated_run = runs::find_by_id(&pool, run_id).await.unwrap().unwrap();
     assert_eq!(updated_run.status, RunStatus::Running);
     assert_eq!(
@@ -223,12 +238,9 @@ async fn test_resolve_approval_rejects_manual_release_to_implementation_refineme
         Some("state_10_implementation_refined"),
         "rejected manual release must loop back to implementation refinement"
     );
-
-    let advance_items = work_of_kind(&pool, run_id, WorkItemKind::AdvanceRun)
-        .await
-        .count();
     assert_eq!(
-        advance_items, 1,
+        work_of_kind(&pool, run_id, WorkItemKind::AdvanceRun).await.count(),
+        1,
         "release rejection loopback must wake the scheduler"
     );
 }
@@ -238,16 +250,13 @@ async fn test_resolve_approval_rejects_manual_release_to_implementation_refineme
 #[tokio::test]
 async fn test_reject_manual_gate_can_transition_on_rejected_approval() {
     let pool = test_pool().await;
-
     let (idea_id, run_id, stage_exec_id) = new_stage_ids();
-
     ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
     let mut run = make_run(run_id, idea_id, RunStatus::Running);
     run.current_state = Some("state_6_implementation_approval".into());
     run.workflow_yaml_path = Some(test_workflow_yaml_path());
     run.agent_catalog_yaml_path = Some(test_agent_catalog_yaml_path());
     runs::insert(&pool, &run).await.unwrap();
-
     seed_pending_approval(
         &pool,
         run_id,
@@ -258,27 +267,15 @@ async fn test_reject_manual_gate_can_transition_on_rejected_approval() {
     .await;
 
     let handler = make_command_handler(pool.clone());
-    fixture_command(
-        &handler,
-        Command::RejectStage(RejectStageCmd {
-            run_id,
-            stage_id: "state_6_implementation_approval".into(),
-            comment: Some("Refine before implementation".into()),
-        }),
-    )
-    .await
-    .unwrap();
-
-    let rejected_stage = stored_stage(&pool, stage_exec_id).await;
+    ar_reject_stage(&handler, run_id, "state_6_implementation_approval", "Refine before implementation").await;
     assert_eq!(
-        rejected_stage.status,
+        stored_stage(&pool, stage_exec_id).await.status,
         StageStatus::Completed,
         "manual_gate rejection must settle the gate so transition predicates can evaluate"
     );
 
     let orchestrator = test_orchestrator(&pool);
     orchestrator.advance_run(run_id).await.unwrap();
-
     let updated_run = runs::find_by_id(&pool, run_id).await.unwrap().unwrap();
     assert_eq!(
         updated_run.current_state.as_deref(),
@@ -292,7 +289,7 @@ async fn test_reject_manual_gate_can_transition_on_rejected_approval() {
         .unwrap()
         .into_iter()
         .find(|item| {
-            item.kind == db::work_item::WorkItemKind::InvokeAgent
+            item.kind == WorkItemKind::InvokeAgent
                 && item.stage_id.as_deref() == Some("state_5_proposal_refined")
         })
         .and_then(|item| {
@@ -315,165 +312,88 @@ async fn test_reject_manual_gate_can_transition_on_rejected_approval() {
 // P044: Post-approval task detection in manual_gate approval flow
 // ---------------------------------------------------------------------------
 
-/// Approving a manual_gate that has post_approval_tasks (state_11_manual_release)
-/// must set the stage to Running (not Completed) so the orchestrator can enqueue
-/// the post-approval work.
 #[tokio::test]
 async fn test_approve_manual_gate_with_post_approval_tasks_sets_running() {
     let pool = test_pool().await;
-
-    // Build a run with real workflow + catalog paths so the command handler
-    // can compile the plan and detect post_approval_tasks.
     let (run_id, stage_exec_id) = ar_seed_release_run(&pool, RunStatus::Running, None).await;
-
-    let mut stage = make_stage(stage_exec_id, run_id, StageStatus::WaitingApproval);
-    stage.stage_id = "state_11_manual_release".into();
-    stage.stage_type = Some("manual_gate".into());
-    stages::insert(&pool, &stage).await.unwrap();
-
-    // Insert the pending approval BEFORE calling the command handler.
+    ar_seed_release_stage(&pool, stage_exec_id, run_id, "state_11_manual_release", StageStatus::WaitingApproval).await;
     let approval = make_approval(run_id, "state_11_manual_release", ApprovalDecision::Pending);
     approvals::insert(&pool, &approval).await.unwrap();
 
     let handler = make_command_handler(pool.clone());
     approve_manual_release(&handler, run_id).await;
 
-    // Stage must be Running (not Completed) because post_approval_tasks exist.
-    let updated = stored_stage(&pool, stage_exec_id).await;
     assert_eq!(
-        updated.status,
+        stored_stage(&pool, stage_exec_id).await.status,
         StageStatus::Running,
         "manual_gate with post_approval_tasks must transition to Running after approval, \
          not Completed, so the orchestrator can enqueue post-approval work"
     );
 }
 
-/// Approving a simple manual_gate (state_3, no post_approval_tasks) must
-/// settle the stage as Completed.
 #[tokio::test]
 async fn test_approve_simple_manual_gate_settles_completed() {
-    let pool = test_pool().await;
-
-    let (run_id, stage_exec_id) = ar_seed_release_run(&pool, RunStatus::Running, None).await;
-
-    seed_pending_approval(
-        &pool,
-        run_id,
-        stage_exec_id,
+    ar_assert_simple_manual_gate_completes(
         "state_3_initial_proposal_approval",
-        Some("manual_gate"),
+        "Looks good",
+        "simple manual_gate without post_approval_tasks must settle as Completed after approval",
     )
     .await;
-
-    let handler = make_command_handler(pool.clone());
-    ar_approve_stage(&handler, run_id, "state_3_initial_proposal_approval", "Looks good").await;
-
-    // Stage must be Completed because state_3 has no post_approval_tasks.
-    let updated = stored_stage(&pool, stage_exec_id).await;
-    assert_eq!(
-        updated.status,
-        StageStatus::Completed,
-        "simple manual_gate without post_approval_tasks must settle as Completed after approval"
-    );
 }
 
-// ---------------------------------------------------------------------------
-// P044 focused proof: post-approval task enqueuing and end-state semantics
-// ---------------------------------------------------------------------------
-
-/// After approving state_11 (which has post_approval_tasks), advance_run must
-/// enqueue InvokeAgent work items for the post-approval tasks.
 #[tokio::test]
 async fn test_post_approval_tasks_enqueued_after_approval() {
     let pool = test_pool().await;
-
     let (run_id, stage_exec_id) =
         ar_seed_release_run(&pool, RunStatus::Running, Some("state_11_manual_release")).await;
+    seed_pending_approval(&pool, run_id, stage_exec_id, "state_11_manual_release", Some("manual_gate")).await;
 
-    seed_pending_approval(
-        &pool,
-        run_id,
-        stage_exec_id,
-        "state_11_manual_release",
-        Some("manual_gate"),
-    )
-    .await;
-
-    // Approve via CommandHandler — this transitions the stage to Running.
     let handler = make_command_handler(pool.clone());
     approve_manual_release(&handler, run_id).await;
+    test_orchestrator(&pool).advance_run(run_id).await.unwrap();
 
-    // Now call advance_run — the orchestrator should detect the post-approval
-    // context and enqueue InvokeAgent work items for the post-approval tasks.
-    let orchestrator = test_orchestrator(&pool);
-    orchestrator.advance_run(run_id).await.unwrap();
-
-    // Verify InvokeAgent work items were enqueued for post-approval tasks.
     let invoke_items = ar_invoke_items(&pool, run_id).await;
-
     assert!(
         !invoke_items.is_empty(),
         "advance_run must enqueue InvokeAgent work items for post-approval tasks on state_11"
     );
-
-    // state_11 has two sequential post-approval tasks (phase 0 then phase 1);
-    // phase 0 should be enqueued first.
-    let has_commit_push = invoke_items
-        .iter()
-        .any(|w| invokes_release_task(w, "commit_and_push"));
     assert!(
-        has_commit_push,
+        invoke_items.iter().any(|w| invokes_release_task(w, "commit_and_push")),
         "at least one InvokeAgent must target the commit_and_push post-approval task"
     );
 }
 
-/// An end state with tasks (state_12_workflow_complete) must NOT short-circuit
-/// to immediate completion — it must fall through to the compute path, create
-/// a Running stage, and enqueue tasks.
 #[tokio::test]
 async fn test_end_state_with_tasks_does_not_short_circuit() {
     let pool = test_pool().await;
-
     let (run_id, _) =
         ar_seed_release_run(&pool, RunStatus::Running, Some("state_12_workflow_complete")).await;
+    test_orchestrator(&pool).advance_run(run_id).await.unwrap();
 
-    // No stages yet — the orchestrator should create one and NOT immediately complete.
-    let orchestrator = test_orchestrator(&pool);
-    orchestrator.advance_run(run_id).await.unwrap();
-
-    // A stage must have been created for the end state.
     let all_stages = stages::list_by_run(&pool, run_id).await.unwrap();
     let end_stage = all_stages
         .iter()
         .find(|s| s.stage_id == "state_12_workflow_complete")
         .expect("orchestrator must create a stage for end state with tasks");
-
-    // The stage should be Running (tasks enqueued), NOT Completed.
     assert_eq!(
         end_stage.status,
         StageStatus::Running,
         "end state with tasks must enter Running (compute path), not short-circuit to Completed"
     );
-
-    // The run must NOT be Completed yet — tasks haven't finished.
     let refreshed_run = runs::find_by_id(&pool, run_id).await.unwrap().unwrap();
     assert_ne!(
         refreshed_run.status,
         RunStatus::Completed,
         "run must not be Completed while end-state tasks are still running"
     );
-
-    // InvokeAgent work items must have been enqueued for the end state's tasks.
-    let invoke_items = ar_invoke_items(&pool, run_id).await;
     assert!(
-        !invoke_items.is_empty(),
+        !ar_invoke_items(&pool, run_id).await.is_empty(),
         "end state with tasks must enqueue InvokeAgent work items"
     );
 }
 
 // ---------------------------------------------------------------------------
-// P044 strengthened focused proofs: phase ordering, retry semantics, and
-// simple-gate non-regression
+// P044 helpers
 // ---------------------------------------------------------------------------
 
 async fn ar_seed_release_run(
@@ -511,15 +431,12 @@ async fn ar_invoke_items(pool: &sqlx::PgPool, run_id: RunId) -> Vec<db::work_ite
         .await
         .unwrap()
         .into_iter()
-        .filter(|w| w.kind == db::work_item::WorkItemKind::InvokeAgent)
+        .filter(|w| w.kind == WorkItemKind::InvokeAgent)
         .collect()
 }
 
 fn release_workflow_path() -> String {
-    format!(
-        "{}/../../../examples/workflows/full-mvp-live.yaml",
-        env!("CARGO_MANIFEST_DIR")
-    )
+    format!("{}/../../../examples/workflows/full-mvp-live.yaml", env!("CARGO_MANIFEST_DIR"))
 }
 
 async fn approve_manual_release(handler: &CommandHandler, run_id: RunId) {
@@ -547,70 +464,38 @@ fn release_artifact(
 
 fn invokes_release_task(item: &db::work_item::WorkItem, task_name: &str) -> bool {
     item.kind == WorkItemKind::InvokeAgent
-        && serde_json::from_str::<serde_json::Value>(&item.payload_json).unwrap()["task_name"]
-            == task_name
+        && serde_json::from_str::<serde_json::Value>(&item.payload_json).unwrap()["task_name"] == task_name
 }
 
 async fn advance_approved_release() -> (sqlx::PgPool, RunId, StageExecutionId, Orchestrator) {
     let pool = test_pool().await;
     let (run_id, stage_exec_id) =
         ar_seed_release_run(&pool, RunStatus::Running, Some("state_11_manual_release")).await;
-
-    seed_pending_approval(
-        &pool,
-        run_id,
-        stage_exec_id,
-        "state_11_manual_release",
-        Some("manual_gate"),
-    )
-    .await;
-
+    seed_pending_approval(&pool, run_id, stage_exec_id, "state_11_manual_release", Some("manual_gate")).await;
     let handler = make_command_handler(pool.clone());
     approve_manual_release(&handler, run_id).await;
-
     let orchestrator = test_orchestrator(&pool);
     orchestrator.advance_run(run_id).await.unwrap();
     (pool, run_id, stage_exec_id, orchestrator)
 }
 
-/// Proves strict runtime phase ordering for post-approval tasks on state_11.
-/// After approval and advance_run, only phase 0 (commit_and_push) must be
-/// enqueued; phase 1 (build_and_distribute) must NOT appear until phase 0
-/// completes.
 #[tokio::test]
 async fn test_n_phase_sequence_ordering() {
     let (pool, run_id, _, orchestrator) = advance_approved_release().await;
-    // A duplicate advance while phase zero is pending must leave a single scheduled task.
     orchestrator.advance_run(run_id).await.unwrap();
 
-    // Only phase 0 tasks should be enqueued — phase 1 waits.
     let invoke_items = ar_invoke_items(&pool, run_id).await;
-
-    // Should have exactly 1 InvokeAgent (phase 0 = commit_and_push only)
     assert_eq!(
         invoke_items.len(),
         1,
         "N-phase ordering: only phase 0 task must be enqueued initially, got {} items",
         invoke_items.len()
     );
-
-    // The enqueued task must be commit_and_push (phase 0), not build_and_distribute (phase 1)
     let payload: serde_json::Value = serde_json::from_str(&invoke_items[0].payload_json).unwrap();
-    let task_index = payload["task_index"].as_u64().unwrap();
-    assert_eq!(
-        task_index, 0,
-        "first enqueued task must be task_index 0 (phase 0)"
-    );
+    assert_eq!(payload["task_index"].as_u64().unwrap(), 0, "first enqueued task must be task_index 0 (phase 0)");
+    assert!(invokes_release_task(&invoke_items[0], "commit_and_push"), "first enqueued task must be commit_and_push (phase 0)");
     assert!(
-        invokes_release_task(&invoke_items[0], "commit_and_push"),
-        "first enqueued task must be commit_and_push (phase 0)"
-    );
-
-    // build_and_distribute (phase 1) must NOT be enqueued yet
-    assert!(
-        !invoke_items
-            .iter()
-            .any(|w| invokes_release_task(w, "build_and_distribute")),
+        !invoke_items.iter().any(|w| invokes_release_task(w, "build_and_distribute")),
         "phase 1 task (build_and_distribute) must NOT be enqueued before phase 0 completes"
     );
 }
@@ -618,114 +503,57 @@ async fn test_n_phase_sequence_ordering() {
 #[tokio::test]
 async fn test_n_phase_does_not_advance_after_failed_agent_execution() {
     let (pool, run_id, stage_exec_id, orchestrator) = advance_approved_release().await;
-
-    let work_items = db::repos::work_items::list_by_run(&pool, run_id)
-        .await
-        .unwrap();
-    let phase0_item = work_items
+    let items = db::repos::work_items::list_by_run(&pool, run_id).await.unwrap();
+    let phase0_item = items
         .iter()
         .find(|w| invokes_release_task(w, "commit_and_push"))
         .expect("phase 0 InvokeAgent must be enqueued");
 
-    let mut failed_exec = make_agent_execution(stage_exec_id, AgentStatus::Failed);
-    failed_exec.agent_id = "commit_and_push_to_github".into();
-    failed_exec.completed_at = Some(Utc::now());
-    agent_executions::insert(&pool, &failed_exec).await.unwrap();
-    db::repos::work_items::complete(&pool, &phase0_item.id)
-        .await
-        .unwrap();
-
+    ar_insert_phase0_agent(&pool, stage_exec_id, AgentStatus::Failed).await;
+    db::repos::work_items::complete(&pool, &phase0_item.id).await.unwrap();
     orchestrator.advance_run(run_id).await.unwrap();
 
-    let items_after = db::repos::work_items::list_by_run(&pool, run_id)
-        .await
-        .unwrap();
+    let items_after = db::repos::work_items::list_by_run(&pool, run_id).await.unwrap();
     assert!(
-        !items_after
-            .iter()
-            .any(|w| invokes_release_task(w, "build_and_distribute")),
+        !items_after.iter().any(|w| invokes_release_task(w, "build_and_distribute")),
         "phase 1 must not be enqueued after phase 0 agent execution failed"
     );
-
-    let stage_after = stages::find_by_id(&pool, stage_exec_id)
-        .await
-        .unwrap()
-        .expect("stage must exist");
-    assert_eq!(stage_after.status, StageStatus::Failed);
-
-    let run_after = runs::find_by_id(&pool, run_id)
-        .await
-        .unwrap()
-        .expect("run must exist");
-    assert_eq!(run_after.status, RunStatus::Blocked);
+    assert_eq!(stored_stage(&pool, stage_exec_id).await.status, StageStatus::Failed);
+    assert_eq!(runs::find_by_id(&pool, run_id).await.unwrap().expect("run must exist").status, RunStatus::Blocked);
 }
 
 #[tokio::test]
 async fn test_n_phase_fan_in_ignores_historical_failed_attempt_after_valid_claimed_retry() {
     let (pool, run_id, stage_exec_id, orchestrator) = advance_approved_release().await;
-
-    let work_items = db::repos::work_items::list_by_run(&pool, run_id)
-        .await
-        .unwrap();
-    let phase0_item = work_items
+    let items = db::repos::work_items::list_by_run(&pool, run_id).await.unwrap();
+    let phase0_item = items
         .iter()
         .find(|w| invokes_release_task(w, "commit_and_push"))
         .expect("phase 0 InvokeAgent must be enqueued");
 
-    let mut historical_failed_exec = make_agent_execution(stage_exec_id, AgentStatus::Failed);
-    historical_failed_exec.agent_id = "commit_and_push_to_github".into();
-    historical_failed_exec.completed_at = Some(Utc::now());
-    agent_executions::insert(&pool, &historical_failed_exec)
-        .await
-        .unwrap();
-
-    let mut completed_exec = make_agent_execution(stage_exec_id, AgentStatus::Completed);
-    completed_exec.agent_id = "commit_and_push_to_github".into();
-    completed_exec.completed_at = Some(Utc::now());
-    let completed_exec_id = completed_exec.id;
-    agent_executions::insert(&pool, &completed_exec)
-        .await
-        .unwrap();
-    let mut facts = AgentExecutionRuntimeFacts::defaults_for(completed_exec_id, Utc::now());
-    facts.output_settlement = AgentOutputSettlement::ValidOutputsFromCompletedExecution;
-    facts.valid_required_outputs = true;
-    agent_execution_runtime_facts::upsert(&pool, &facts)
-        .await
-        .unwrap();
+    ar_insert_phase0_agent(&pool, stage_exec_id, AgentStatus::Failed).await;
+    let completed_exec_id = ar_insert_phase0_agent(&pool, stage_exec_id, AgentStatus::Completed).await;
+    ar_insert_valid_facts(&pool, completed_exec_id, Utc::now()).await;
 
     let mut payload: serde_json::Value = serde_json::from_str(&phase0_item.payload_json).unwrap();
-    payload["p058_claimed"] = serde_json::json!({
-        "agent_execution_id": completed_exec_id.to_string()
-    });
+    payload["p058_claimed"] = serde_json::json!({ "agent_execution_id": completed_exec_id.to_string() });
     sqlx::query("UPDATE work_items SET payload_json = $1 WHERE id = $2")
         .bind(serde_json::to_string(&payload).unwrap())
         .bind(&phase0_item.id)
         .execute(&pool)
         .await
         .unwrap();
-
-    db::repos::work_items::complete(&pool, &phase0_item.id)
-        .await
-        .unwrap();
+    db::repos::work_items::complete(&pool, &phase0_item.id).await.unwrap();
 
     orchestrator.advance_run(run_id).await.unwrap();
 
-    let items_after = db::repos::work_items::list_by_run(&pool, run_id)
-        .await
-        .unwrap();
+    let items_after = db::repos::work_items::list_by_run(&pool, run_id).await.unwrap();
     assert!(
-        items_after
-            .iter()
-            .any(|w| invokes_release_task(w, "build_and_distribute")),
+        items_after.iter().any(|w| invokes_release_task(w, "build_and_distribute")),
         "phase 1 must be enqueued after the latest claimed execution completed with valid outputs"
     );
-
-    let stage_after = stages::find_by_id(&pool, stage_exec_id)
-        .await
-        .unwrap()
-        .expect("stage must exist");
     assert_ne!(
-        stage_after.status,
+        stored_stage(&pool, stage_exec_id).await.status,
         StageStatus::Failed,
         "historical failed executions must not vote after a valid claimed retry"
     );
@@ -742,15 +570,7 @@ async fn process_next_item_recovers_running_invoke_after_terminal_valid_retry_ag
     let item_id = "targeted-invoke-close-hung-after-output";
     let now = Utc::now();
 
-    seed_run_at(
-        &pool,
-        idea_id,
-        run_id,
-        RunStatus::Running,
-        "implementation_review",
-    )
-    .await;
-
+    seed_run_at(&pool, idea_id, run_id, RunStatus::Running, "implementation_review").await;
     let mut stage = make_stage(stage_exec_id, run_id, StageStatus::Running);
     stage.stage_id = "implementation_review".into();
     stage.retry_reason = Some("operator_targeted_retry:prepush_code_reviewer".into());
@@ -762,13 +582,7 @@ async fn process_next_item_recovers_running_invoke_after_terminal_valid_retry_ag
     agent.provider = "codex_acp".into();
     agent.completed_at = Some(now);
     agent_executions::insert(&pool, &agent).await.unwrap();
-
-    let mut facts = AgentExecutionRuntimeFacts::defaults_for(agent_exec_id, now);
-    facts.output_settlement = AgentOutputSettlement::ValidOutputsFromCompletedExecution;
-    facts.valid_required_outputs = true;
-    agent_execution_runtime_facts::upsert(&pool, &facts)
-        .await
-        .unwrap();
+    ar_insert_valid_facts(&pool, agent_exec_id, now).await;
 
     pg_test_support::execute!(
         &pool,
@@ -873,15 +687,11 @@ async fn process_next_item_recovers_running_invoke_after_terminal_valid_retry_ag
         Arc::new(AcpRuntimeManager::new_with_adapters(vec![])),
         events,
     );
-
     assert!(
         executor.process_next_item().await.unwrap(),
         "idle executor pass should recover the stale invoke and surface queued follow-up work"
     );
-
-    let recovered_item = stored_work_item(&pool, item_id).await;
-    assert_eq!(recovered_item.status, WorkItemStatus::Completed);
-
+    assert_eq!(stored_work_item(&pool, item_id).await.status, WorkItemStatus::Completed);
     let advance_item = work_items::find_by_id(&pool, &format!("advance-after-invoke:{item_id}"))
         .await
         .unwrap()
@@ -889,53 +699,30 @@ async fn process_next_item_recovers_running_invoke_after_terminal_valid_retry_ag
     assert_eq!(advance_item.status, WorkItemStatus::Pending);
 }
 
-/// Proves that retrying a failed state_11 post-approval stage returns to
-/// WaitingApproval-equivalent state: old stage is Skipped, new stage is
-/// Pending with incremented attempt_number.
 #[tokio::test]
 async fn test_post_approval_retry_requires_fresh_approval() {
     let pool = test_pool().await;
-    // Use real workflow + catalog so advance_run can compile the plan and
-    // detect state_6_implementation_approval as a manual_gate with post_approval_tasks.
     let (run_id, stage_exec_id) =
-        ar_seed_release_run(&pool, RunStatus::Blocked, Some("state_6_implementation_approval"))
-            .await;
-
-    // Simulate a failed manual approval stage with a resolved approval record
-    // from the first (failed) attempt.
-    let mut stage = make_stage(stage_exec_id, run_id, StageStatus::Failed);
-    stage.stage_id = "state_6_implementation_approval".into();
-    stage.stage_type = Some("manual_gate".into());
-    stages::insert(&pool, &stage).await.unwrap();
-
-    let mut first_approval = make_approval(
-        run_id,
-        "state_6_implementation_approval",
-        ApprovalDecision::Granted,
-    );
+        ar_seed_release_run(&pool, RunStatus::Blocked, Some("state_6_implementation_approval")).await;
+    ar_seed_release_stage(&pool, stage_exec_id, run_id, "state_6_implementation_approval", StageStatus::Failed).await;
+    let mut first_approval =
+        make_approval(run_id, "state_6_implementation_approval", ApprovalDecision::Granted);
     first_approval.decided_at = Some(Utc::now());
     approvals::insert(&pool, &first_approval).await.unwrap();
 
-    // Step 1: RetryStage command creates the new attempt and enqueues
-    // AdvanceRun. The old stage is Skipped, the new attempt is Pending.
     let handler = make_command_handler(pool.clone());
     fixture_command(
         &handler,
-        Command::RetryStage(retry_stage_command(
-            run_id,
-            "state_6_implementation_approval".into(),
-        )),
+        Command::RetryStage(retry_stage_command(run_id, "state_6_implementation_approval".into())),
     )
     .await
     .unwrap();
 
-    let old = stored_stage(&pool, stage_exec_id).await;
     assert_eq!(
-        old.status,
+        stored_stage(&pool, stage_exec_id).await.status,
         StageStatus::Skipped,
         "old failed stage must be Skipped after retry"
     );
-
     let all_stages = stages::list_by_run(&pool, run_id).await.unwrap();
     let retried_stage = all_stages
         .iter()
@@ -948,14 +735,7 @@ async fn test_post_approval_retry_requires_fresh_approval() {
         "retried manual_gate stage must start as Pending before advance_run fires"
     );
 
-    // Step 2: P044 §3g — advance_run must restore the retried stage to
-    // WaitingApproval on the same stage execution (no lineage fork) and
-    // create a fresh Approval record so the operator must re-approve.
-    let orchestrator = test_orchestrator(&pool);
-    orchestrator.advance_run(run_id).await.unwrap();
-
-    // The retried stage (attempt=2) must now be WaitingApproval, preserved
-    // by ID — not superseded by a new create_stage_for_state execution.
+    test_orchestrator(&pool).advance_run(run_id).await.unwrap();
     let retried_after = stored_stage(&pool, retried_stage.id).await;
     assert_eq!(
         retried_after.status,
@@ -967,7 +747,6 @@ async fn test_post_approval_retry_requires_fresh_approval() {
         "WaitingApproval stage must be the retried attempt, not a forked attempt=1"
     );
 
-    // No additional attempt=1 stage must be created by create_stage_for_state.
     let post_advance_stages = stages::list_by_run(&pool, run_id).await.unwrap();
     let attempts_for_state_11: Vec<_> = post_advance_stages
         .iter()
@@ -984,8 +763,6 @@ async fn test_post_approval_retry_requires_fresh_approval() {
             .collect::<Vec<_>>()
     );
 
-    // A NEW approval record must exist in Requested state. The original
-    // first_approval is still Granted; the new one must be distinct.
     let all_approvals = approvals::list_by_run(&pool, run_id).await.unwrap();
     let fresh_requests: Vec<_> = all_approvals
         .iter()
@@ -1001,75 +778,32 @@ async fn test_post_approval_retry_requires_fresh_approval() {
         "retry must create exactly one fresh Requested approval record, got {}",
         fresh_requests.len()
     );
-    let pending_inbox = projections::list_pending_inbox_projection(&pool)
-        .await
-        .unwrap();
+    let pending_inbox = projections::list_pending_inbox_projection(&pool).await.unwrap();
     assert!(
-        pending_inbox
-            .iter()
-            .any(|row| row.id == fresh_requests[0].id.to_string()),
+        pending_inbox.iter().any(|row| row.id == fresh_requests[0].id.to_string()),
         "fresh Requested approval must be visible in approval_inbox projection"
     );
-
-    // Run status must reflect the pending approval checkpoint.
-    let refreshed_run = runs::find_by_id(&pool, run_id).await.unwrap().unwrap();
     assert_eq!(
-        refreshed_run.status,
+        runs::find_by_id(&pool, run_id).await.unwrap().unwrap().status,
         RunStatus::WaitingApproval,
         "run status must be WaitingApproval after retried manual gate awaits fresh approval"
     );
 }
 
-/// Ensures state_6 (simple gate, no post_approval_tasks) still completes
-/// immediately after approval — non-regression for the post_approval_tasks
-/// detection logic.
 #[tokio::test]
 async fn test_simple_manual_gate_no_regression() {
-    let pool = test_pool().await;
-    let (run_id, stage_exec_id) = ar_seed_release_run(&pool, RunStatus::Running, None).await;
-
-    seed_pending_approval(
-        &pool,
-        run_id,
-        stage_exec_id,
+    ar_assert_simple_manual_gate_completes(
         "state_6_implementation_approval",
-        Some("manual_gate"),
+        "Approved",
+        "state_6 (simple gate, no post_approval_tasks) must settle as Completed after approval",
     )
     .await;
-
-    let handler = make_command_handler(pool.clone());
-    ar_approve_stage(&handler, run_id, "state_6_implementation_approval", "Approved").await;
-
-    let updated = stored_stage(&pool, stage_exec_id).await;
-    assert_eq!(
-        updated.status,
-        StageStatus::Completed,
-        "state_6 (simple gate, no post_approval_tasks) must settle as Completed after approval"
-    );
 }
 
 // ---------------------------------------------------------------------------
 // P044: End-to-end happy path for state_11 -> state_12
 // ---------------------------------------------------------------------------
 
-/// Walks the full P044 happy path in a single contiguous fixture:
-///   1. state_11 approval -> stage Running
-///   2. advance_run enqueues phase 0 (commit_and_push)
-///   3. simulate phase 0 completion: write git_push_receipt artifact on disk,
-///      mark work item Completed
-///   4. advance_run enqueues phase 1 (build_and_distribute); assert strict
-///      started_at ordering (phase 0 started before phase 1)
-///   5. simulate phase 1 completion: write release_bundle_manifest +
-///      connect_upload_receipt, mark work item Completed
-///   6. advance_run settles state_11 as Completed and transitions to state_12
-///   7. advance_run creates state_12 stage and enqueues
-///      finalize_run_and_produce_receipts
-///   8. simulate finalize completion: write delivery_receipt + run_report +
-///      run_state, mark work item Completed
-///   9. advance_run settles state_12 and marks run Completed
-///
-/// Per P044 §8 we do not execute real ACP side effects; we simulate task
-/// completion by writing artifact files and marking work items Completed.
 #[tokio::test]
 async fn test_state_11_to_state_12_happy_path() {
     use chrono::Utc;
@@ -1079,62 +813,50 @@ async fn test_state_11_to_state_12_happy_path() {
     let idea_id = IdeaId::new();
     let run_id = RunId::new();
 
-    // Isolated workspace + artifact root so exists() lookups hit only our files.
     let tmp = tempfile::tempdir().unwrap();
     let meta_root = tmp.path().join(".chainworks");
     std::fs::create_dir_all(&meta_root).unwrap();
     let _meta_root_env = EnvVarRestore::set("CHAINWORKS_META_ROOT", &meta_root.to_string_lossy());
-    let workspace_root = tmp.path().to_string_lossy().into_owned();
     let artifact_root = tmp.path().join("artifacts").to_string_lossy().into_owned();
-    std::fs::create_dir_all(&artifact_root).unwrap();
-
-    ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
-
-    // Seed run: at state_11, running, with worktree_root so the release safety
-    // guard (which now inspects post_approval_tasks) is satisfied.
     let worktree_root = tmp.path().join("worktree").to_string_lossy().into_owned();
+    std::fs::create_dir_all(&artifact_root).unwrap();
     std::fs::create_dir_all(&worktree_root).unwrap();
 
+    ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
     let run = Run {
         id: run_id,
         workflow_id: "wf-test".into(),
         workflow_title: "Test Workflow".into(),
-        workspace_root: workspace_root.clone(),
-        artifact_root: artifact_root.clone(),
+        workspace_root: tmp.path().to_string_lossy().into_owned(),
+        artifact_root,
         current_state: Some("state_11_manual_release".into()),
         workflow_yaml_path: Some(release_workflow_path()),
         agent_catalog_yaml_path: Some(test_agent_catalog_yaml_path()),
-        worktree_root: Some(worktree_root.clone()),
+        worktree_root: Some(worktree_root),
         base_branch: Some("main".into()),
         ..crate::test_records::test_run(idea_id)
     };
     runs::insert(&pool, &run).await.unwrap();
 
-    // Seed state_11 stage as WaitingApproval with an unresolved approval.
     let stage_11_id = StageExecutionId::new();
-    let mut stage_11 = make_stage(stage_11_id, run_id, StageStatus::WaitingApproval);
-    stage_11.stage_id = "state_11_manual_release".into();
-    stage_11.stage_type = Some("manual_gate".into());
-    stages::insert(&pool, &stage_11).await.unwrap();
+    ar_seed_release_stage(&pool, stage_11_id, run_id, "state_11_manual_release", StageStatus::WaitingApproval).await;
+    approvals::insert(&pool, &make_approval(run_id, "state_11_manual_release", ApprovalDecision::Pending))
+        .await
+        .unwrap();
 
-    let approval = make_approval(run_id, "state_11_manual_release", ApprovalDecision::Pending);
-    approvals::insert(&pool, &approval).await.unwrap();
-
-    // ── Step 1: approve state_11 -> stage transitions to Running ──────────
+    // Step 1: approve state_11 -> stage transitions to Running.
     let handler = make_command_handler(pool.clone());
     approve_manual_release(&handler, run_id).await;
-
-    let s11_after_approval = stored_stage(&pool, stage_11_id).await;
     assert_eq!(
-        s11_after_approval.status,
+        stored_stage(&pool, stage_11_id).await.status,
         StageStatus::Running,
         "state_11 must be Running (not Completed) after approval because it has post_approval_tasks"
     );
 
-    // ── Step 2: advance_run enqueues phase 0 (commit_and_push) only ──────
+    // Step 2: advance_run enqueues phase 0 (commit_and_push) only.
     let events = event_bus::new_bus(64);
     let work_queue = WorkQueue::new(pool.clone());
-    let orchestrator = Orchestrator::new(pool.clone(), events.clone(), work_queue.clone());
+    let orchestrator = Orchestrator::new(pool.clone(), events, work_queue);
     orchestrator.advance_run(run_id).await.unwrap();
 
     let invoke_items_p0 = ar_invoke_items(&pool, run_id).await;
@@ -1152,38 +874,24 @@ async fn test_state_11_to_state_12_happy_path() {
     let phase0_item_id = invoke_items_p0[0].id.clone();
     let phase0_enqueued_at = invoke_items_p0[0].created_at;
 
-    // ── Step 3: simulate phase 0 completion ──────────────────────────────
-    // Write git_push_receipt at the path the catalog declares so exists() resolves.
-    let release_dir = tmp.path().join(".chainworks").join("release");
+    // Step 3: simulate phase 0 completion.
+    let release_dir = meta_root.join("release");
     std::fs::create_dir_all(&release_dir).unwrap();
-    let git_push_receipt_path = release_dir.join("git-push.json");
-    std::fs::write(
-        &git_push_receipt_path,
-        r#"{"branch":"main","sha":"deadbeef"}"#,
-    )
-    .unwrap();
-
-    // Also insert the artifact row so report/projection surfaces see it.
-    let now = Utc::now();
-    let git_push_artifact = release_artifact(
+    ar_write_and_insert_release_artifact(
+        &pool,
+        &release_dir,
         run_id,
         ("state_11_manual_release", "commit_and_push_to_github"),
         ("git_push_receipt", "git_push_receipt_v1"),
-        &git_push_receipt_path,
-        now,
-    );
-    db::repos::artifacts::insert(&pool, &git_push_artifact)
-        .await
-        .unwrap();
+        "git-push.json",
+        r#"{"branch":"main","sha":"deadbeef"}"#,
+        Utc::now(),
+    )
+    .await;
+    db::repos::work_items::complete(&pool, &phase0_item_id).await.unwrap();
 
-    // Mark phase 0 work item Completed.
-    db::repos::work_items::complete(&pool, &phase0_item_id)
-        .await
-        .unwrap();
-
-    // ── Step 4: advance_run enqueues phase 1 (build_and_distribute) ──────
+    // Step 4: advance_run enqueues phase 1 (build_and_distribute).
     orchestrator.advance_run(run_id).await.unwrap();
-
     let invoke_items_p1 = ar_invoke_items(&pool, run_id).await;
     assert_eq!(
         invoke_items_p1.len(),
@@ -1196,60 +904,38 @@ async fn test_state_11_to_state_12_happy_path() {
         .find(|w| invokes_release_task(w, "build_and_distribute"))
         .expect("phase 1 InvokeAgent for build_and_distribute must exist");
     let phase1_enqueued_at = phase1_item.created_at;
-
-    // Strict phase ordering by enqueue time: phase 0 must have been enqueued
-    // before phase 1. created_at is set when the work item is persisted, so
-    // phase 0's timestamp must precede or equal phase 1's.
     assert!(
         phase0_enqueued_at <= phase1_enqueued_at,
-        "strict phase ordering: phase 0 (enqueued_at={:?}) must come before phase 1 (enqueued_at={:?})",
-        phase0_enqueued_at,
-        phase1_enqueued_at
+        "strict phase ordering: phase 0 (enqueued_at={phase0_enqueued_at:?}) must come before phase 1 (enqueued_at={phase1_enqueued_at:?})"
     );
 
-    // ── Step 5: simulate phase 1 completion ──────────────────────────────
-    // Write release_bundle_manifest and connect_upload_receipt artifacts.
-    let rbm_path = release_dir.join("release-bundle.json");
-    std::fs::write(&rbm_path, r#"{"bundle":"ok"}"#).unwrap();
-    let cur_path = release_dir.join("connect-upload.json");
-    std::fs::write(&cur_path, r#"{"connect":"ok"}"#).unwrap();
+    // Step 5: simulate phase 1 completion.
+    let now = Utc::now();
+    for (name, contract, filename, body) in [
+        ("release_bundle_manifest", "release_bundle_manifest_v1", "release-bundle.json", r#"{"bundle":"ok"}"#),
+        ("connect_upload_receipt", "connect_upload_receipt_v1", "connect-upload.json", r#"{"connect":"ok"}"#),
+    ] {
+        ar_write_and_insert_release_artifact(
+            &pool,
+            &release_dir,
+            run_id,
+            ("state_11_manual_release", "build_archive_and_push_connect"),
+            (name, contract),
+            filename,
+            body,
+            now,
+        )
+        .await;
+    }
+    db::repos::work_items::complete(&pool, &phase1_item.id.clone()).await.unwrap();
 
-    let rbm_artifact = release_artifact(
-        run_id,
-        ("state_11_manual_release", "build_archive_and_push_connect"),
-        ("release_bundle_manifest", "release_bundle_manifest_v1"),
-        &rbm_path,
-        Utc::now(),
-    );
-    db::repos::artifacts::insert(&pool, &rbm_artifact)
-        .await
-        .unwrap();
-
-    let cur_artifact = release_artifact(
-        run_id,
-        ("state_11_manual_release", "build_archive_and_push_connect"),
-        ("connect_upload_receipt", "connect_upload_receipt_v1"),
-        &cur_path,
-        Utc::now(),
-    );
-    db::repos::artifacts::insert(&pool, &cur_artifact)
-        .await
-        .unwrap();
-
-    db::repos::work_items::complete(&pool, &phase1_item.id.clone())
-        .await
-        .unwrap();
-
-    // ── Step 6: advance_run settles state_11, transitions to state_12 ────
+    // Step 6: advance_run settles state_11 and transitions to state_12.
     orchestrator.advance_run(run_id).await.unwrap();
-
-    let s11_settled = stored_stage(&pool, stage_11_id).await;
     assert_eq!(
-        s11_settled.status,
+        stored_stage(&pool, stage_11_id).await.status,
         StageStatus::Completed,
         "state_11 must be Completed after both phases complete"
     );
-
     let run_after_s11 = runs::find_by_id(&pool, run_id).await.unwrap().unwrap();
     assert_eq!(
         run_after_s11.current_state.as_deref(),
@@ -1262,9 +948,8 @@ async fn test_state_11_to_state_12_happy_path() {
         "run must not be Completed yet — state_12 tasks haven't run"
     );
 
-    // ── Step 7: advance_run creates state_12 stage and enqueues finalizer ─
+    // Step 7: advance_run creates state_12 stage and enqueues finalizer.
     orchestrator.advance_run(run_id).await.unwrap();
-
     let all_stages = stages::list_by_run(&pool, run_id).await.unwrap();
     let s12 = all_stages
         .iter()
@@ -1275,16 +960,10 @@ async fn test_state_11_to_state_12_happy_path() {
         StageStatus::Running,
         "state_12 (end state with tasks) must enter Running, not short-circuit to Completed"
     );
-
-    let items_after_s12 = db::repos::work_items::list_by_run(&pool, run_id)
-        .await
-        .unwrap();
+    let items_after_s12 = db::repos::work_items::list_by_run(&pool, run_id).await.unwrap();
     let s12_invokes: Vec<_> = items_after_s12
         .iter()
-        .filter(|w| {
-            w.kind == db::work_item::WorkItemKind::InvokeAgent
-                && w.payload_json.contains(&s12.id.to_string())
-        })
+        .filter(|w| w.kind == WorkItemKind::InvokeAgent && w.payload_json.contains(&s12.id.to_string()))
         .collect();
     assert_eq!(
         s12_invokes.len(),
@@ -1292,106 +971,64 @@ async fn test_state_11_to_state_12_happy_path() {
         "state_12 must enqueue exactly one InvokeAgent (finalize_run_and_produce_receipts)"
     );
     assert!(
-        s12_invokes[0]
-            .payload_json
-            .contains("finalize_run_and_produce_receipts"),
+        s12_invokes[0].payload_json.contains("finalize_run_and_produce_receipts"),
         "state_12 task must be finalize_run_and_produce_receipts, payload: {}",
         s12_invokes[0].payload_json
     );
     let finalize_item_id = s12_invokes[0].id.clone();
 
-    // ── Step 8: simulate finalize completion (write receipt + report) ─────
-    let delivery_receipt_path = release_dir.join("delivery-receipt.json");
-    std::fs::write(&delivery_receipt_path, r#"{"delivery":"ok"}"#).unwrap();
-    let run_report_path = release_dir.join("run-report.json");
-    std::fs::write(&run_report_path, r#"{"report":"final"}"#).unwrap();
-    let run_state_path = release_dir.join("run-state.json");
-    std::fs::write(&run_state_path, r#"{"state":"complete"}"#).unwrap();
-
+    // Step 8: simulate finalize completion.
     let now = Utc::now();
-    for (name, path, contract) in [
-        (
-            "delivery_receipt",
-            delivery_receipt_path.clone(),
-            "delivery_receipt_v1",
-        ),
-        ("run_report", run_report_path.clone(), "run_report_v1"),
-        ("run_state", run_state_path.clone(), "run_state_v1"),
+    for (name, contract, filename, body) in [
+        ("delivery_receipt", "delivery_receipt_v1", "delivery-receipt.json", r#"{"delivery":"ok"}"#),
+        ("run_report", "run_report_v1", "run-report.json", r#"{"report":"final"}"#),
+        ("run_state", "run_state_v1", "run-state.json", r#"{"state":"complete"}"#),
     ] {
-        let art = release_artifact(
+        ar_write_and_insert_release_artifact(
+            &pool,
+            &release_dir,
             run_id,
             ("state_12_workflow_complete", "lead_orchestrator"),
             (name, contract),
-            &path,
+            filename,
+            body,
             now,
-        );
-        db::repos::artifacts::insert(&pool, &art).await.unwrap();
+        )
+        .await;
     }
+    db::repos::work_items::complete(&pool, &finalize_item_id).await.unwrap();
 
-    db::repos::work_items::complete(&pool, &finalize_item_id)
-        .await
-        .unwrap();
-
-    // ── Step 9: advance_run settles state_12 and marks run Completed ─────
+    // Step 9: advance_run settles state_12 and marks run Completed.
     orchestrator.advance_run(run_id).await.unwrap();
-
-    let s12_settled = stored_stage(&pool, s12.id).await;
     assert_eq!(
-        s12_settled.status,
+        stored_stage(&pool, s12.id).await.status,
         StageStatus::Completed,
         "state_12 must be Completed after finalize_run_and_produce_receipts finishes"
     );
-
     let final_run = runs::find_by_id(&pool, run_id).await.unwrap().unwrap();
-    assert_eq!(
-        final_run.status,
-        RunStatus::Completed,
-        "run must be Completed after state_12 (end state with tasks) finishes"
-    );
-    assert!(
-        final_run.completed_at.is_some(),
-        "completed_at must be set on a completed run"
-    );
-    let final_projection = projections::find_run_projection(&pool, &run_id.to_string())
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(
-        final_projection.status, "completed",
-        "run_summaries/projection status must be refreshed when state_12 completes"
-    );
-    assert!(
-        !final_projection.projection_lag,
-        "run projection must not remain lagged after terminal completion"
-    );
-    let final_run_state = artifact_contracts::find_run_state_projection(&pool, run_id)
-        .await
-        .unwrap()
-        .unwrap();
+    assert_eq!(final_run.status, RunStatus::Completed, "run must be Completed after state_12 (end state with tasks) finishes");
+    assert!(final_run.completed_at.is_some(), "completed_at must be set on a completed run");
+    let final_projection = projections::find_run_projection(&pool, &run_id.to_string()).await.unwrap().unwrap();
+    assert_eq!(final_projection.status, "completed", "run_summaries/projection status must be refreshed when state_12 completes");
+    assert!(!final_projection.projection_lag, "run projection must not remain lagged after terminal completion");
+    let final_run_state = artifact_contracts::find_run_state_projection(&pool, run_id).await.unwrap().unwrap();
     assert_eq!(
         final_run_state.run_state_json["status"], "completed",
         "exported run-state projection must mirror canonical completed status"
     );
 
-    // Terminal artifact inventory: all three finalizer outputs must exist.
-    let all_artifacts = db::repos::artifacts::list_by_run(&pool, run_id)
-        .await
-        .unwrap();
-    for terminal in ["delivery_receipt", "run_report", "run_state"] {
-        assert!(
-            all_artifacts.iter().any(|a| a.name == terminal),
-            "terminal artifact {terminal} must be present after run completes"
-        );
-    }
-    // Release intermediate artifacts are also present.
-    for intermediate in [
+    let all_artifacts = db::repos::artifacts::list_by_run(&pool, run_id).await.unwrap();
+    for expected in [
+        "delivery_receipt",
+        "run_report",
+        "run_state",
         "git_push_receipt",
         "release_bundle_manifest",
         "connect_upload_receipt",
     ] {
         assert!(
-            all_artifacts.iter().any(|a| a.name == intermediate),
-            "release artifact {intermediate} must be present after run completes"
+            all_artifacts.iter().any(|a| a.name == expected),
+            "artifact {expected} must be present after run completes"
         );
     }
 }
