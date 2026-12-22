@@ -224,13 +224,13 @@ impl Fixture {
         Ok(())
     }
 
-    async fn swap_guard(&self, sql: &'static str, from: &str, to: &str) -> Result<()> {
+    async fn swap_guard(&self, pool: &PgPool, sql: &'static str, from: &str, to: &str) -> Result<()> {
         let changed = sqlx::query(sql)
             .bind(&self.store)
             .bind(self.run.to_string())
             .bind(to)
             .bind(from)
-            .execute(&self.owner)
+            .execute(pool)
             .await?;
         assert_eq!(changed.rows_affected(), 1);
         Ok(())
@@ -857,14 +857,14 @@ async fn bound_projector_rejects_a_divergent_fragment_and_indexes_exact_sources_
                     AND decision_id='decision-a' AND selector='/review_item_decisions/0'
                     AND sha256=$4";
     let corrupt = "0".repeat(64);
-    f.swap_guard(change, &fragment_hash, &corrupt).await?;
+    f.swap_guard(&f.index, change, &fragment_hash, &corrupt).await?;
     let error = tokio::time::timeout(PROJECT_DEADLINE, search::project_event(&f.pool, 2)).await?.unwrap_err();
     assert_err_is!(error, storage::StorageError, storage::StorageError::Integrity);
     assert_eq!(f.remote_progress(&database).await?, (1, vec![1], vec![1]));
     let indexed: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM review_storage_search_segments WHERE run_id=$1")
         .bind(f.run.to_string()).fetch_one(&f.index).await?;
     assert_eq!(indexed, 0);
-    f.swap_guard(change, &corrupt, &fragment_hash).await?;
+    f.swap_guard(&f.index, change, &corrupt, &fragment_hash).await?;
     assert_eq!(
         tokio::time::timeout(PROJECT_DEADLINE, search::project_event(&f.pool, 2)).await??,
         2
@@ -1264,9 +1264,9 @@ async fn bound_search_authorizes_producer_admissions_and_inherited_retry_denials
     let change = "UPDATE public.workflow_output_generations SET inputs_json=$3
                 WHERE store_id=$1 AND run_id=$2 AND generation=2 AND inputs_json=$4";
     let replacement = r#"["proposal_review_cursor_0"]"#;
-    f.swap_guard(change, "[]", replacement).await?;
+    f.swap_guard(&f.owner, change, "[]", replacement).await?;
     let result = search::search(&f.pool, &reader, &request).await;
-    f.swap_guard(change, replacement, "[]").await?;
+    f.swap_guard(&f.owner, change, replacement, "[]").await?;
     assert_eq!(result?.total, 0);
     assert_eq!(search::search(&f.pool, &reader, &request).await?.total, 1);
     f.finish().await
