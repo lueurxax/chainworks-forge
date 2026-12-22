@@ -265,6 +265,24 @@ impl ReadbackRun {
             .expect("seed startup_repair");
     }
 
+    async fn record_requeue_with(&self, tag: &str, kind: &str, next_action: &str, extras: &[(&str, Value)]) -> String {
+        let repair_id = format!("p082-requeue:cj-{tag}:{}:1", self.id);
+        let mut obj = startup_requeue_readback(&repair_id, &format!("wi-{tag}"), &format!("cj-{tag}"), next_action, "2026-05-21T10:03:01Z")
+            .as_object().cloned().unwrap();
+        for (k, v) in extras {
+            obj.insert((*k).into(), v.clone());
+        }
+        self.record_repair(&repair_id, kind, Utc::now(), &requeue_notes(&Value::Object(obj))).await.unwrap();
+        repair_id
+    }
+
+    async fn assert_singular_matches_latest(&self) -> Value {
+        let result = self.get_run(&op()).await.unwrap();
+        let latest = latest_applicable(&result);
+        assert_eq!(&result["p082_recovery_matrix_readback"], latest);
+        result
+    }
+
     async fn seed_run_report(&self, file_path: &str, now: chrono::DateTime<Utc>) {
         artifacts::insert(
             &self.pool,
@@ -391,10 +409,8 @@ async fn p082_runs_get_singular_matches_latest_plural_dynamic_readback() {
     .await
     .unwrap();
 
-    let result = run.get_run(&op()).await.unwrap();
-    let latest = latest_applicable(&result);
-    assert_eq!(latest["scenario_id"].as_str(), Some("P082-R06"));
-    assert_eq!(&result["p082_recovery_matrix_readback"], latest);
+    let result = run.assert_singular_matches_latest().await;
+    assert_eq!(result["p082_recovery_matrix_readback"]["scenario_id"].as_str(), Some("P082-R06"));
 }
 
 #[tokio::test]
@@ -556,10 +572,8 @@ async fn p082_runs_get_singular_is_latest_row_from_same_plural_snapshot() {
     )
     .await;
 
-    let result = run.get_run(&op()).await.unwrap();
-    let singular = &result["p082_recovery_matrix_readback"];
-    assert_eq!(singular, latest_applicable(&result));
-    assert_eq!(singular["scenario_id"].as_str(), Some("P082-R05"));
+    let result = run.assert_singular_matches_latest().await;
+    assert_eq!(result["p082_recovery_matrix_readback"]["scenario_id"].as_str(), Some("P082-R05"));
 }
 
 #[tokio::test]
@@ -653,28 +667,10 @@ async fn p082_runs_get_includes_legacy_fallback_row_with_unavailable_integrity()
 #[tokio::test]
 async fn p082_runs_get_strips_injected_sensitive_keys_from_startup_repair_notes() {
     let run = ReadbackRun::new().await;
-    let repair_id = format!("p082-requeue:cj-sec-mcp:{}:1", run.id);
-    let mut obj = startup_requeue_readback(
-        &repair_id,
-        "wi-sec-mcp",
-        "cj-sec-mcp",
-        "Startup requeue scheduled.",
-        "2026-05-21T10:03:01Z",
-    )
-    .as_object()
-    .cloned()
-    .unwrap();
-    obj.insert("access_token".into(), json!("leaked-bearer-token"));
-    obj.insert("raw_stderr".into(), json!("sensitive provider output"));
-    run.record_repair(
-        &repair_id,
-        "requeue_once",
-        Utc::now(),
-        &requeue_notes(&Value::Object(obj)),
-    )
-    .await
-    .unwrap();
-
+    run.record_requeue_with("sec-mcp", "requeue_once", "Startup requeue scheduled.", &[
+        ("access_token", json!("leaked-bearer-token")),
+        ("raw_stderr", json!("sensitive provider output")),
+    ]).await;
     let result = run.get_run(&op()).await.unwrap();
     let plural = result["p082_recovery_matrix_readbacks"].as_array().unwrap();
     assert_eq!(plural.len(), 1);
@@ -836,50 +832,14 @@ async fn p082_reports_get_run_report_artifact_empty_for_agent_and_observer() {
 #[tokio::test]
 async fn p082_runs_get_redacts_embedded_absolute_paths_in_allowed_fields() {
     let run = ReadbackRun::new().await;
-    let repair_id = format!("p082-requeue:cj-path-sec:{}:1", run.id);
-    let mut obj = startup_requeue_readback(
-        &repair_id,
-        "wi-path-sec",
-        "cj-path-sec",
-        "Inspect /Users/alice/Documents/run-output.txt for details.",
-        "2026-05-21T10:03:01Z",
-    )
-    .as_object()
-    .cloned()
-    .unwrap();
-    obj.insert(
-        "recovery_hold_conditions".into(),
-        json!([
-            "Resolve /home/user/project/lock before retrying.",
-            "Check path=/var/run/chainworks/state for stale locks.",
-        ]),
-    );
-    obj.insert(
-        "recovery_operator_message".into(),
-        json!("See file:///private/var/log/chainworks.log for context."),
-    );
-    run.record_repair(
-        &repair_id,
-        "p082_requeue_once",
-        Utc::now(),
-        &requeue_notes(&Value::Object(obj)),
-    )
-    .await
-    .unwrap();
-
+    run.record_requeue_with("path-sec", "p082_requeue_once", "Inspect /Users/alice/Documents/run-output.txt for details.", &[
+        ("recovery_hold_conditions", json!(["Resolve /home/user/project/lock before retrying.", "Check path=/var/run/chainworks/state for stale locks."])),
+        ("recovery_operator_message", json!("See file:///private/var/log/chainworks.log for context.")),
+    ]).await;
     let result = run.get_run(&op()).await.unwrap();
     let reports_result = run.get_report(&op()).await.unwrap();
-    assert_eq!(
-        result["p082_recovery_matrix_readbacks"]
-            .as_array()
-            .unwrap()
-            .len(),
-        1
-    );
-    for rendered in [
-        serde_json::to_string(&result).unwrap(),
-        serde_json::to_string(&reports_result).unwrap(),
-    ] {
+    assert_eq!(result["p082_recovery_matrix_readbacks"].as_array().unwrap().len(), 1);
+    for rendered in [serde_json::to_string(&result).unwrap(), serde_json::to_string(&reports_result).unwrap()] {
         for forbidden in FORBIDDEN_PATHS {
             assert!(!rendered.contains(forbidden), "leaked {forbidden}");
         }
