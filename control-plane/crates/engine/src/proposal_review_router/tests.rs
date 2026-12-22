@@ -126,87 +126,93 @@ fn test_selected_agent(
     }
 }
 
-#[test]
-fn ui_macos_proposal_selects_ui_and_macos() {
-    let bindings = vec![
-        make_binding(
-            "proposal_reviewer_ui",
-            "ui",
-            &[],
-            &["macos", "swiftui"],
-            &[],
-            true,
-            "existing",
-        ),
-        make_binding(
-            "proposal_reviewer_macos",
-            "macos",
-            &["swift"],
-            &["macos"],
-            &[],
-            true,
-            "phase_3_core",
-        ),
-        make_binding(
-            "proposal_reviewer_rust_architect",
-            "rust_arch",
-            &["rust"],
-            &[],
-            &[],
-            true,
-            "phase_3_core",
-        ),
-        product_owner(),
-        architect(),
-    ];
+fn fp(md5: &str, stacks: &[&str], surfaces: &[&str], risks: &[&str]) -> ProposalFingerprint {
+    ProposalFingerprint {
+        proposal_md5: md5.into(),
+        stacks: stacks.iter().map(|s| s.to_string()).collect(),
+        surfaces: surfaces.iter().map(|s| s.to_string()).collect(),
+        risks: risks.iter().map(|r| r.to_string()).collect(),
+        ..Default::default()
+    }
+}
 
-    let fingerprint = ProposalFingerprint {
-        proposal_md5: "abc".into(),
-        stacks: vec!["swift".into()],
-        surfaces: vec!["macos".into(), "swiftui".into()],
-        risks: vec![],
-        strong_keywords: vec![],
-        repo_signals: vec![],
-        cross_stack_dependencies: vec![],
-        baseline_gaps: vec![],
-        evidence_refs: vec![],
-    };
-
-    let options = ReviewRoutingOptions {
+fn dynamic_opts() -> ReviewRoutingOptions {
+    ReviewRoutingOptions {
         mode: ReviewRoutingMode::Dynamic,
         ..Default::default()
-    };
+    }
+}
 
-    let outcome = route_review(&bindings, &fingerprint, &options);
-
+fn expect_success(outcome: RoutingOutcome) -> AgentSelectionPlanV1 {
     match outcome {
-        RoutingOutcome::Success { plan, .. } => {
-            let ids: Vec<&str> = plan
-                .selected_agents
-                .iter()
-                .map(|a| a.agent_id.as_str())
-                .collect();
-            assert!(
-                ids.contains(&"proposal_reviewer_ui"),
-                "expected UI reviewer, got {:?}",
-                ids
-            );
-            assert!(
-                ids.contains(&"proposal_reviewer_macos"),
-                "expected macOS reviewer, got {:?}",
-                ids
-            );
-            assert!(
-                !ids.contains(&"proposal_reviewer_rust_architect"),
-                "rust_architect should not be selected for UI proposal"
-            );
-            assert!(plan.selected_agents.len() >= 2);
-            assert!(plan.selected_agents.len() <= 5);
-        }
+        RoutingOutcome::Success { plan, .. } => plan,
         RoutingOutcome::Failure { failure_kind, .. } => {
             panic!("Expected success, got failure: {failure_kind}");
         }
     }
+}
+
+fn route_dynamic(
+    bindings: &[CompiledDynamicAgentBinding],
+    fingerprint: &ProposalFingerprint,
+) -> AgentSelectionPlanV1 {
+    expect_success(route_review(bindings, fingerprint, &dynamic_opts()))
+}
+
+fn selected_ids(plan: &AgentSelectionPlanV1) -> Vec<&str> {
+    plan.selected_agents
+        .iter()
+        .map(|a| a.agent_id.as_str())
+        .collect()
+}
+
+fn artifact(id: &str, agent: &str, contract: &str, path: &str) -> AvailableArtifact {
+    AvailableArtifact {
+        artifact_id: id.into(),
+        agent_id: agent.into(),
+        contract_id: contract.into(),
+        file_path: path.into(),
+    }
+}
+
+fn base_plan(plan_hash: &str, selected_agents: Vec<SelectedAgent>) -> AgentSelectionPlanV1 {
+    AgentSelectionPlanV1 {
+        schema_version: "1".into(),
+        routing_rules_version: "1".into(),
+        proposal_md5: "abc".into(),
+        plan_hash: plan_hash.into(),
+        mode: ReviewRoutingMode::Dynamic,
+        fingerprint: vec![],
+        selected_agents,
+        rejected_alternatives: vec![],
+        ineligible_candidates: vec![],
+        warnings: vec![],
+        input_snapshot_hashes: InputSnapshotHashes::default(),
+    }
+}
+
+fn ui_reviewer() -> CompiledDynamicAgentBinding {
+    make_binding("proposal_reviewer_ui", "ui", &[], &["macos", "swiftui"], &[], true, "existing")
+}
+
+#[test]
+fn ui_macos_proposal_selects_ui_and_macos() {
+    let bindings = vec![
+        ui_reviewer(),
+        make_binding("proposal_reviewer_macos", "macos", &["swift"], &["macos"], &[], true, "phase_3_core"),
+        make_binding("proposal_reviewer_rust_architect", "rust_arch", &["rust"], &[], &[], true, "phase_3_core"),
+        product_owner(),
+        architect(),
+    ];
+    let plan = route_dynamic(&bindings, &fp("abc", &["swift"], &["macos", "swiftui"], &[]));
+    let ids = selected_ids(&plan);
+    assert!(ids.contains(&"proposal_reviewer_ui"), "expected UI reviewer, got {ids:?}");
+    assert!(ids.contains(&"proposal_reviewer_macos"), "expected macOS reviewer, got {ids:?}");
+    assert!(
+        !ids.contains(&"proposal_reviewer_rust_architect"),
+        "rust_architect should not be selected for UI proposal"
+    );
+    assert!((2..=5).contains(&plan.selected_agents.len()));
 }
 
 #[test]
@@ -230,49 +236,18 @@ fn rust_proposal_selects_rust_architect() {
             true,
             "phase_3_core",
         ),
-        make_binding(
-            "proposal_reviewer_ui",
-            "ui",
-            &[],
-            &["macos", "swiftui"],
-            &[],
-            true,
-            "existing",
-        ),
+        ui_reviewer(),
         product_owner(),
         architect(),
     ];
-
-    let fingerprint = ProposalFingerprint {
-        proposal_md5: "def".into(),
-        stacks: vec!["rust".into()],
-        surfaces: vec!["control-plane".into()],
-        risks: vec!["retry".into(), "resume".into()],
-        ..Default::default()
-    };
-
-    let options = ReviewRoutingOptions {
-        mode: ReviewRoutingMode::Dynamic,
-        ..Default::default()
-    };
-
-    let outcome = route_review(&bindings, &fingerprint, &options);
-
-    match outcome {
-        RoutingOutcome::Success { plan, .. } => {
-            let ids: Vec<&str> = plan
-                .selected_agents
-                .iter()
-                .map(|a| a.agent_id.as_str())
-                .collect();
-            assert!(ids.contains(&"proposal_reviewer_rust_architect"));
-            assert!(ids.contains(&"proposal_reviewer_reliability"));
-            assert!(!ids.contains(&"proposal_reviewer_ui"));
-        }
-        RoutingOutcome::Failure { failure_kind, .. } => {
-            panic!("Expected success, got failure: {failure_kind}");
-        }
-    }
+    let plan = route_dynamic(
+        &bindings,
+        &fp("def", &["rust"], &["control-plane"], &["retry", "resume"]),
+    );
+    let ids = selected_ids(&plan);
+    assert!(ids.contains(&"proposal_reviewer_rust_architect"));
+    assert!(ids.contains(&"proposal_reviewer_reliability"));
+    assert!(!ids.contains(&"proposal_reviewer_ui"));
 }
 
 #[test]
@@ -287,32 +262,21 @@ fn selected_agent_contains_evidence_refs_for_each_score_term() {
         "phase_3_core",
     );
     binding.routing_metadata.capabilities = vec!["retry".into(), "recovery".into()];
-
-    let fingerprint = ProposalFingerprint {
-        proposal_md5: "evidence".into(),
-        stacks: vec!["rust-backend".into()],
-        surfaces: vec!["background-work".into()],
-        risks: vec!["availability-sensitive".into()],
-        strong_keywords: vec!["retry".into()],
-        repo_signals: vec!["rust-backend".into()],
-        cross_stack_dependencies: vec!["rust-backend".into()],
-        baseline_gaps: vec!["recovery".into()],
-        evidence_refs: vec![],
-    };
-
-    let outcome = route_proposal_reviewers(
-        RunId::new(),
-        "proposal_reviewed",
-        1,
+    let mut fingerprint = fp(
+        "evidence",
+        &["rust-backend"],
+        &["background-work"],
+        &["availability-sensitive"],
+    );
+    fingerprint.strong_keywords = vec!["retry".into()];
+    fingerprint.repo_signals = vec!["rust-backend".into()];
+    fingerprint.cross_stack_dependencies = vec!["rust-backend".into()];
+    fingerprint.baseline_gaps = vec!["recovery".into()];
+    let plan = expect_success(route_review(
         &[binding, product_owner(), architect()],
         &fingerprint,
         &ReviewRoutingOptions::default(),
-        &default_input_hashes(),
-    );
-
-    let RoutingOutcome::Success { plan, .. } = outcome else {
-        panic!("expected successful routing");
-    };
+    ));
     let reliability = plan
         .selected_agents
         .iter()
@@ -323,7 +287,6 @@ fn selected_agent_contains_evidence_refs_for_each_score_term() {
         .iter()
         .map(|evidence| evidence.evidence_type.as_str())
         .collect();
-
     for expected in [
         "stack_match",
         "surface_match",
@@ -344,94 +307,39 @@ fn selected_agent_contains_evidence_refs_for_each_score_term() {
 #[test]
 fn disabled_reviewer_is_ineligible() {
     let bindings = vec![
-        make_binding(
-            "proposal_reviewer_ios",
-            "ios",
-            &["swift"],
-            &["ios"],
-            &[],
-            false,
-            "later_wave",
-        ),
+        make_binding("proposal_reviewer_ios", "ios", &["swift"], &["ios"], &[], false, "later_wave"),
         product_owner(),
         architect(),
     ];
-
-    let fingerprint = ProposalFingerprint {
-        proposal_md5: "ghi".into(),
-        stacks: vec!["swift".into()],
-        surfaces: vec!["ios".into()],
-        ..Default::default()
-    };
-
-    let options = ReviewRoutingOptions {
-        mode: ReviewRoutingMode::Dynamic,
-        ..Default::default()
-    };
-
-    let outcome = route_review(&bindings, &fingerprint, &options);
-
-    match outcome {
-        RoutingOutcome::Success { plan, .. } => {
-            assert_eq!(plan.ineligible_candidates.len(), 1);
-            assert_eq!(
-                plan.ineligible_candidates[0].agent_id,
-                "proposal_reviewer_ios"
-            );
-            assert_eq!(
-                plan.ineligible_candidates[0].reason,
-                "disabled_by_rollout_wave"
-            );
-            // Falls back to product_owner + architect.
-            let ids: Vec<&str> = plan
-                .selected_agents
-                .iter()
-                .map(|a| a.agent_id.as_str())
-                .collect();
-            assert!(ids.contains(&"proposal_reviewer_product_owner"));
-            assert!(ids.contains(&"proposal_reviewer_architect"));
-        }
-        RoutingOutcome::Failure { .. } => panic!("Expected success with fallback"),
-    }
+    let plan = route_dynamic(&bindings, &fp("ghi", &["swift"], &["ios"], &[]));
+    assert_eq!(plan.ineligible_candidates.len(), 1);
+    assert_eq!(plan.ineligible_candidates[0].agent_id, "proposal_reviewer_ios");
+    assert_eq!(plan.ineligible_candidates[0].reason, "disabled_by_rollout_wave");
+    // Falls back to product_owner + architect.
+    let ids = selected_ids(&plan);
+    assert!(ids.contains(&"proposal_reviewer_product_owner"));
+    assert!(ids.contains(&"proposal_reviewer_architect"));
 }
 
 #[test]
 fn force_exclude_on_mandatory_is_retained() {
     let mut binding = security_reviewer();
     binding.routing_metadata.mandatory_when = vec!["security".into()];
-
-    let bindings = vec![binding, product_owner(), architect()];
-
-    let fingerprint = ProposalFingerprint {
-        proposal_md5: "jkl".into(),
-        risks: vec!["security".into()],
-        ..Default::default()
-    };
-
     let options = ReviewRoutingOptions {
         mode: ReviewRoutingMode::Dynamic,
         force_exclude: vec!["proposal_reviewer_security".into()],
         ..Default::default()
     };
-
-    let outcome = route_review(&bindings, &fingerprint, &options);
-
+    let plan = expect_success(route_review(
+        &[binding, product_owner(), architect()],
+        &fp("jkl", &[], &[], &["security"]),
+        &options,
+    ));
     // Per P060 §5: force_exclude may not remove mandatory reviewers.
-    // The mandatory reviewer should still be selected.
-    match outcome {
-        RoutingOutcome::Success { plan, .. } => {
-            let ids: Vec<&str> = plan
-                .selected_agents
-                .iter()
-                .map(|a| a.agent_id.as_str())
-                .collect();
-            assert!(
-                ids.contains(&"proposal_reviewer_security"),
-                "mandatory reviewer must survive force_exclude"
-            );
-        }
-        RoutingOutcome::Failure { .. } => panic!("Expected success"),
-    }
+    assert!(
+        selected_ids(&plan).contains(&"proposal_reviewer_security"),
+        "mandatory reviewer must survive force_exclude"
+    );
 }
 
 #[test]
@@ -457,23 +365,17 @@ fn overlap_penalty_is_applied_to_lower_ranked_overlapping_candidates() {
         ),
         product_owner(),
     ];
-    let fingerprint = ProposalFingerprint {
-        proposal_md5: "overlap".into(),
-        stacks: vec!["rust-backend".into()],
-        surfaces: vec!["persistence".into()],
-        risks: vec![
-            "availability-sensitive".into(),
-            "backward-compatibility".into(),
-            "idempotency".into(),
-        ],
-        ..Default::default()
-    };
-
-    let outcome = route_review(&bindings, &fingerprint, &ReviewRoutingOptions::default());
-
-    let RoutingOutcome::Success { plan, .. } = outcome else {
-        panic!("expected successful routing");
-    };
+    let fingerprint = fp(
+        "overlap",
+        &["rust-backend"],
+        &["persistence"],
+        &["availability-sensitive", "backward-compatibility", "idempotency"],
+    );
+    let plan = expect_success(route_review(
+        &bindings,
+        &fingerprint,
+        &ReviewRoutingOptions::default(),
+    ));
     let overlapping = plan
         .selected_agents
         .iter()
@@ -494,15 +396,7 @@ fn overlap_penalty_is_applied_to_lower_ranked_overlapping_candidates() {
 #[test]
 fn override_reason_is_recorded_in_routing_receipt_operator_actions() {
     let bindings = vec![
-        make_binding(
-            "proposal_reviewer_security",
-            "security",
-            &[],
-            &[],
-            &["security-sensitive"],
-            true,
-            "phase_3_core",
-        ),
+        make_binding("proposal_reviewer_security", "security", &[], &[], &["security-sensitive"], true, "phase_3_core"),
         product_owner(),
         architect(),
     ];
@@ -512,18 +406,11 @@ fn override_reason_is_recorded_in_routing_receipt_operator_actions() {
         operator_id: Some("operator-1".into()),
         ..Default::default()
     };
-
-    let outcome = route_proposal_reviewers(
-        RunId::new(),
-        "proposal_reviewed",
-        1,
+    let RoutingOutcome::Success { receipt, .. } = route_review(
         &bindings,
         &ProposalFingerprint::default(),
         &options,
-        &default_input_hashes(),
-    );
-
-    let RoutingOutcome::Success { receipt, .. } = outcome else {
+    ) else {
         panic!("expected successful routing");
     };
     let actions: serde_json::Value = serde_json::from_str(
@@ -540,23 +427,13 @@ fn override_reason_is_recorded_in_routing_receipt_operator_actions() {
 
 #[test]
 fn override_conflict_force_include_exclude_same_agent() {
-    let bindings = vec![security_reviewer()];
-
-    let fingerprint = ProposalFingerprint {
-        proposal_md5: "mno".into(),
-        ..Default::default()
-    };
-
     let options = ReviewRoutingOptions {
         mode: ReviewRoutingMode::Dynamic,
         force_include: vec!["proposal_reviewer_security".into()],
         force_exclude: vec!["proposal_reviewer_security".into()],
         ..Default::default()
     };
-
-    let outcome = route_review(&bindings, &fingerprint, &options);
-
-    match outcome {
+    match route_review(&[security_reviewer()], &fp("mno", &[], &[], &[]), &options) {
         RoutingOutcome::Failure { failure_kind, .. } => {
             assert_eq!(failure_kind, RoutingFailureKind::OverrideConflict);
         }
@@ -566,135 +443,60 @@ fn override_conflict_force_include_exclude_same_agent() {
 
 #[test]
 fn under_specified_falls_back_to_product_owner_architect() {
-    let bindings = vec![product_owner(), architect()];
-
-    let fingerprint = ProposalFingerprint {
-        proposal_md5: "pqr".into(),
-        // No matching stacks/surfaces/risks.
-        ..Default::default()
-    };
-
-    let options = ReviewRoutingOptions {
-        mode: ReviewRoutingMode::Dynamic,
-        ..Default::default()
-    };
-
-    let outcome = route_review(&bindings, &fingerprint, &options);
-
-    match outcome {
-        RoutingOutcome::Success { plan, .. } => {
-            let ids: Vec<&str> = plan
-                .selected_agents
-                .iter()
-                .map(|a| a.agent_id.as_str())
-                .collect();
-            assert!(ids.contains(&"proposal_reviewer_product_owner"));
-            assert!(ids.contains(&"proposal_reviewer_architect"));
-            assert!(plan
-                .warnings
-                .contains(&"under_specified_selection".to_string()));
-        }
-        RoutingOutcome::Failure { .. } => panic!("Expected under_specified success"),
-    }
+    let plan = route_dynamic(&[product_owner(), architect()], &fp("pqr", &[], &[], &[]));
+    let ids = selected_ids(&plan);
+    assert!(ids.contains(&"proposal_reviewer_product_owner"));
+    assert!(ids.contains(&"proposal_reviewer_architect"));
+    assert!(plan.warnings.contains(&"under_specified_selection".to_string()));
 }
 
 #[test]
 fn mandatory_overflow_prunes_to_reviewer_cap() {
     // Create 6 mandatory bindings (> MAX_SELECTED_REVIEWERS).
-    let mut bindings = Vec::new();
-    for i in 0..6 {
-        let mut b = make_binding(
-            &format!("reviewer_{i}"),
-            &format!("r{i}"),
-            &["rust"],
-            &[],
-            &[],
-            true,
-            "phase_3_core",
-        );
-        b.routing_metadata.mandatory_when = vec!["rust".into()];
-        bindings.push(b);
-    }
-
-    let fingerprint = ProposalFingerprint {
-        proposal_md5: "overflow".into(),
-        stacks: vec!["rust".into()],
-        ..Default::default()
-    };
-
-    let options = ReviewRoutingOptions {
-        mode: ReviewRoutingMode::Dynamic,
-        ..Default::default()
-    };
-
-    let outcome = route_review(&bindings, &fingerprint, &options);
-
-    match outcome {
-        RoutingOutcome::Success { plan, .. } => {
-            assert_eq!(plan.selected_agents.len(), MAX_SELECTED_REVIEWERS);
-            assert!(plan
-                .warnings
-                .contains(&"mandatory_overflow_pruned".to_string()));
-            assert_eq!(
-                plan.rejected_alternatives
-                    .iter()
-                    .filter(|alt| alt.reason == "mandatory_overflow_pruned")
-                    .count(),
-                1
+    let bindings: Vec<_> = (0..6)
+        .map(|i| {
+            let mut b = make_binding(
+                &format!("reviewer_{i}"),
+                &format!("r{i}"),
+                &["rust"],
+                &[],
+                &[],
+                true,
+                "phase_3_core",
             );
-        }
-        RoutingOutcome::Failure { .. } => panic!("Expected mandatory overflow pruning"),
-    }
+            b.routing_metadata.mandatory_when = vec!["rust".into()];
+            b
+        })
+        .collect();
+    let plan = route_dynamic(&bindings, &fp("overflow", &["rust"], &[], &[]));
+    assert_eq!(plan.selected_agents.len(), MAX_SELECTED_REVIEWERS);
+    assert!(plan.warnings.contains(&"mandatory_overflow_pruned".to_string()));
+    assert_eq!(
+        plan.rejected_alternatives
+            .iter()
+            .filter(|alt| alt.reason == "mandatory_overflow_pruned")
+            .count(),
+        1
+    );
 }
 
 #[test]
 fn selected_outputs_resolves_only_selected_reviewers() {
-    let plan = AgentSelectionPlanV1 {
-        schema_version: "1".into(),
-        routing_rules_version: "1".into(),
-        proposal_md5: "abc".into(),
-        plan_hash: "test_hash".into(),
-        mode: ReviewRoutingMode::Dynamic,
-        fingerprint: vec![],
-        selected_agents: vec![
+    let plan = base_plan(
+        "test_hash",
+        vec![
             test_selected_agent("proposal_reviewer_security", "security", 10, "b1"),
             test_selected_agent("proposal_reviewer_rust_architect", "rust_arch", 8, "b2"),
         ],
-        rejected_alternatives: vec![],
-        ineligible_candidates: vec![],
-        warnings: vec![],
-        input_snapshot_hashes: InputSnapshotHashes::default(),
-    };
-
+    );
     let available = vec![
-        AvailableArtifact {
-            artifact_id: "a1".into(),
-            agent_id: "proposal_reviewer_security".into(),
-            contract_id: "proposal_review_v1".into(),
-            file_path: "/path/to/security_review.json".into(),
-        },
-        AvailableArtifact {
-            artifact_id: "a2".into(),
-            agent_id: "proposal_reviewer_rust_architect".into(),
-            contract_id: "proposal_review_v1".into(),
-            file_path: "/path/to/rust_review.json".into(),
-        },
+        artifact("a1", "proposal_reviewer_security", "proposal_review_v1", "/path/to/security_review.json"),
+        artifact("a2", "proposal_reviewer_rust_architect", "proposal_review_v1", "/path/to/rust_review.json"),
         // Stale artifact from unselected reviewer
-        AvailableArtifact {
-            artifact_id: "a3".into(),
-            agent_id: "proposal_reviewer_ui".into(),
-            contract_id: "proposal_review_v1".into(),
-            file_path: "/path/to/ui_review.json".into(),
-        },
+        artifact("a3", "proposal_reviewer_ui", "proposal_review_v1", "/path/to/ui_review.json"),
         // Different contract
-        AvailableArtifact {
-            artifact_id: "a4".into(),
-            agent_id: "proposal_reviewer_security".into(),
-            contract_id: "other_contract".into(),
-            file_path: "/path/to/other.json".into(),
-        },
+        artifact("a4", "proposal_reviewer_security", "other_contract", "/path/to/other.json"),
     ];
-
     let result = resolve_selected_outputs(&plan, &available, "proposal_review_v1");
     assert_eq!(result.reviewer_count, 2);
     assert_eq!(result.selected_review_artifacts.len(), 2);
@@ -706,82 +508,26 @@ fn selected_outputs_resolves_only_selected_reviewers() {
 
 #[test]
 fn dynamic_mode_is_default() {
-    let opts = ReviewRoutingOptions::default();
-    assert_eq!(opts.mode, ReviewRoutingMode::Dynamic);
+    assert_eq!(ReviewRoutingOptions::default().mode, ReviewRoutingMode::Dynamic);
 }
 
 #[test]
 fn deterministic_plan_hash() {
     let bindings = vec![
         security_reviewer(),
-        make_binding(
-            "proposal_reviewer_api_contract",
-            "api",
-            &[],
-            &[],
-            &["api"],
-            true,
-            "phase_3_core",
-        ),
+        make_binding("proposal_reviewer_api_contract", "api", &[], &[], &["api"], true, "phase_3_core"),
         product_owner(),
         architect(),
     ];
-
-    let fingerprint = ProposalFingerprint {
-        proposal_md5: "det".into(),
-        risks: vec!["security".into(), "api".into()],
-        ..Default::default()
-    };
-
-    let options = ReviewRoutingOptions {
-        mode: ReviewRoutingMode::Dynamic,
-        ..Default::default()
-    };
-
-    let hashes: InputSnapshotHashes = default_input_hashes();
-
-    // Run twice with the same inputs.
-    let outcome1 = route_proposal_reviewers(
-        RunId::new(),
-        "s",
-        1,
-        &bindings,
-        &fingerprint,
-        &options,
-        &hashes,
-    );
-    let outcome2 = route_proposal_reviewers(
-        RunId::new(),
-        "s",
-        1,
-        &bindings,
-        &fingerprint,
-        &options,
-        &hashes,
-    );
-
-    let (plan1, plan2) = match (outcome1, outcome2) {
-        (RoutingOutcome::Success { plan: p1, .. }, RoutingOutcome::Success { plan: p2, .. }) => {
-            (p1, p2)
-        }
-        _ => panic!("Both should succeed"),
-    };
-
+    let fingerprint = fp("det", &[], &[], &["security", "api"]);
+    let options = dynamic_opts();
+    let hashes = default_input_hashes();
+    let plan1 = expect_success(route_proposal_reviewers(RunId::new(), "s", 1, &bindings, &fingerprint, &options, &hashes));
+    let plan2 = expect_success(route_proposal_reviewers(RunId::new(), "s", 1, &bindings, &fingerprint, &options, &hashes));
+    assert_eq!(plan1.plan_hash, plan2.plan_hash, "plan_hash must be deterministic");
     assert_eq!(
-        plan1.plan_hash, plan2.plan_hash,
-        "plan_hash must be deterministic"
-    );
-    assert_eq!(
-        plan1
-            .selected_agents
-            .iter()
-            .map(|a| &a.agent_id)
-            .collect::<Vec<_>>(),
-        plan2
-            .selected_agents
-            .iter()
-            .map(|a| &a.agent_id)
-            .collect::<Vec<_>>(),
+        selected_ids(&plan1),
+        selected_ids(&plan2),
         "selected order must be deterministic"
     );
 }
@@ -796,63 +542,25 @@ fn selected_outputs_from_handles_2_to_5_reviewer_counts() {
         "proposal_reviewer_api_contract",
         "proposal_reviewer_observability_rollout",
     ];
-
     for count in 2..=5 {
-        let selected_agents: Vec<SelectedAgent> = reviewer_ids[..count]
+        let selected_agents = reviewer_ids[..count]
             .iter()
             .enumerate()
-            .map(|(i, id)| test_selected_agent(id, &format!("r{}", i), 10 - i as i64, &format!("b{}", i)))
+            .map(|(i, id)| test_selected_agent(id, &format!("r{i}"), 10 - i as i64, &format!("b{i}")))
             .collect();
-
-        let plan = AgentSelectionPlanV1 {
-            schema_version: "1".into(),
-            routing_rules_version: "1".into(),
-            proposal_md5: "test".into(),
-            plan_hash: format!("hash_{}", count),
-            mode: ReviewRoutingMode::Dynamic,
-            fingerprint: vec![],
-            selected_agents,
-            rejected_alternatives: vec![],
-            ineligible_candidates: vec![],
-            warnings: vec![],
-            input_snapshot_hashes: InputSnapshotHashes::default(),
-        };
-
+        let plan = base_plan(&format!("hash_{count}"), selected_agents);
         // Create artifacts: one for each selected + one stale unselected.
         let mut available: Vec<AvailableArtifact> = reviewer_ids[..count]
             .iter()
             .enumerate()
-            .map(|(i, id)| AvailableArtifact {
-                artifact_id: format!("art_{}", i),
-                agent_id: id.to_string(),
-                contract_id: "proposal_review_v1".into(),
-                file_path: format!("/path/{}.json", id),
-            })
+            .map(|(i, id)| artifact(&format!("art_{i}"), id, "proposal_review_v1", &format!("/path/{id}.json")))
             .collect();
-        // Stale artifact from an unselected reviewer.
-        available.push(AvailableArtifact {
-            artifact_id: "stale".into(),
-            agent_id: "proposal_reviewer_ux".into(),
-            contract_id: "proposal_review_v1".into(),
-            file_path: "/path/stale_ux.json".into(),
-        });
-
+        available.push(artifact("stale", "proposal_reviewer_ux", "proposal_review_v1", "/path/stale_ux.json"));
         let result = resolve_selected_outputs(&plan, &available, "proposal_review_v1");
-        assert_eq!(
-            result.reviewer_count, count,
-            "reviewer_count for {count} selected"
-        );
-        assert_eq!(
-            result.selected_review_artifacts.len(),
-            count,
-            "selected artifacts for {count} selected"
-        );
-        assert_eq!(
-            result.ignored_artifacts.len(),
-            1,
-            "stale artifact ignored for {count} selected"
-        );
-        assert_eq!(result.selection_plan_hash, format!("hash_{}", count));
+        assert_eq!(result.reviewer_count, count, "reviewer_count for {count} selected");
+        assert_eq!(result.selected_review_artifacts.len(), count, "selected artifacts for {count} selected");
+        assert_eq!(result.ignored_artifacts.len(), 1, "stale artifact ignored for {count} selected");
+        assert_eq!(result.selection_plan_hash, format!("hash_{count}"));
         assert!(!result.legacy_fixed_mode);
     }
 }
