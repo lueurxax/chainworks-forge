@@ -1723,17 +1723,16 @@ mod tests {
     use domain::idea::Idea;
     use domain::run::Run;
 
-    fn make_idea(idea_id: domain::ids::IdeaId) -> Idea {
-        Idea {
+    async fn seed_idea_and_run(pool: &PgPool, cancellation_log: Option<&str>) -> RunId {
+        let idea_id = domain::ids::IdeaId::new();
+        let run_id = RunId::new();
+        let idea = Idea {
             id: idea_id,
             title: "P087 projection drain".to_string(),
             body: "exercise projection invalidation consumer".to_string(),
             ..crate::test_records::test_idea()
-        }
-    }
-
-    fn make_run(run_id: RunId, idea_id: domain::ids::IdeaId) -> Run {
-        Run {
+        };
+        let run = Run {
             id: run_id,
             workflow_id: "wf-p087".to_string(),
             workflow_title: "P087".to_string(),
@@ -1742,38 +1741,26 @@ mod tests {
             current_state: Some("state_implementation".to_string()),
             workflow_yaml_path: Some("examples/workflows/full-mvp-live.yaml".to_string()),
             agent_catalog_yaml_path: Some("examples/agents/agents.yaml".to_string()),
+            cancellation_settlement_log: cancellation_log.map(str::to_string),
             ..crate::test_records::test_run(idea_id)
-        }
+        };
+        crate::repos::ideas::insert(pool, &idea).await.unwrap();
+        crate::repos::runs::insert(pool, &run).await.unwrap();
+        run_id
     }
 
     #[tokio::test]
     async fn proposal_087_drain_oldest_pending_invalidation_rebuilds_and_marks_consumed() {
         let pool = crate::pg_fixture::registered("").await.unwrap();
-        let idea_id = domain::ids::IdeaId::new();
-        let run_id = RunId::new();
-        crate::repos::ideas::insert(&pool, &make_idea(idea_id))
-            .await
-            .unwrap();
-        crate::repos::runs::insert(&pool, &make_run(run_id, idea_id))
-            .await
-            .unwrap();
-
+        let run_id = seed_idea_and_run(&pool, None).await;
         crate::repos::projection_invalidation::record_invalidation(
-            &pool,
-            "run_summaries",
-            "runs",
-            &run_id.to_string(),
-            "upsert",
-            None,
+            &pool, "run_summaries", "runs", &run_id.to_string(), "upsert", None,
         )
         .await
         .unwrap();
 
         let drained = drain_oldest_pending_invalidation(&pool).await.unwrap();
-        assert_eq!(
-            drained,
-            Some(("run_summaries".to_string(), "runs".to_string()))
-        );
+        assert_eq!(drained, Some(("run_summaries".to_string(), "runs".to_string())));
 
         let summary_count: i64 =
             sqlx::query_scalar("SELECT COUNT(*) FROM run_summaries WHERE run_id = $1")
@@ -1782,7 +1769,6 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(summary_count, 1);
-
         let pending: i64 = pg_test_support::scalar!(
             &pool,
             "SELECT COUNT(*) FROM projection_invalidation_log WHERE is_consumed = 0",
@@ -1794,12 +1780,7 @@ mod tests {
     async fn proposal_087_drain_unknown_invalidation_freezes_cursor() {
         let pool = crate::pg_fixture::registered("").await.unwrap();
         crate::repos::projection_invalidation::record_invalidation(
-            &pool,
-            "unknown_projection",
-            "unknown_source",
-            "key",
-            "upsert",
-            None,
+            &pool, "unknown_projection", "unknown_source", "key", "upsert", None,
         )
         .await
         .unwrap();
@@ -1807,12 +1788,8 @@ mod tests {
         let drained = drain_oldest_pending_invalidation(&pool).await.unwrap();
         assert_eq!(
             drained,
-            Some((
-                "unknown_projection".to_string(),
-                "unknown_source".to_string()
-            ))
+            Some(("unknown_projection".to_string(), "unknown_source".to_string()))
         );
-
         let poisoned: i64 = pg_test_support::scalar!(
             &pool,
             "SELECT is_poisoned FROM projection_cursors WHERE projection_name = 'unknown_projection' AND source_name = 'unknown_source'",
@@ -1830,7 +1807,6 @@ mod tests {
         .fetch_one(&pool)
         .await
         .unwrap();
-
         assert_eq!(
             index_exists, 1,
             "stage summary EXISTS(run_id, stage_id) must avoid a run-wide artifact scan"
@@ -1841,26 +1817,32 @@ mod tests {
     async fn p117_full_rebuild_publishes_one_run_list_readback_and_propagates_failures() {
         let pool = crate::pg_fixture::open("").await.unwrap();
         let writer = std::sync::Arc::new(crate::writer::DbWriter::new(pool.clone()));
-        crate::writer::register_shared_writer(&pool, writer.clone())
-            .await
-            .unwrap();
-        let idea_id = domain::ids::IdeaId::new();
-        let run_id = RunId::new();
-        let mut run = make_run(run_id, idea_id);
-        run.cancellation_settlement_log =
-            Some(r#"[{"terminal_status":"cancelled","session_close_succeeded":true}]"#.into());
-        crate::repos::ideas::insert(&pool, &make_idea(idea_id))
-            .await
-            .unwrap();
-        crate::repos::runs::insert(&pool, &run).await.unwrap();
-        let observed=crate::pg_fixture::WriteProbe::install(&pool,"publication_guards","UPDATE",
-           "NEW.relation='control_run_summaries' AND NEW.facts->'implementation_completion_json' IS DISTINCT FROM OLD.facts->'implementation_completion_json'",
-           "INSERT INTO @log@(entry) VALUES(NEW.identity)").await.unwrap();
+        crate::writer::register_shared_writer(&pool, writer.clone()).await.unwrap();
+        let run_id = seed_idea_and_run(
+            &pool,
+            Some(r#"[{"terminal_status":"cancelled","session_close_succeeded":true}]"#),
+        )
+        .await;
+
+        let observed = crate::pg_fixture::WriteProbe::install(
+            &pool,
+            "publication_guards",
+            "UPDATE",
+            "NEW.relation='control_run_summaries' AND NEW.facts->'implementation_completion_json' IS DISTINCT FROM OLD.facts->'implementation_completion_json'",
+            "INSERT INTO @log@(entry) VALUES(NEW.identity)",
+        )
+        .await
+        .unwrap();
         rebuild_all_for_run(&pool, run_id).await.unwrap();
-        let applications=observed.entries().await.unwrap().iter().filter(|v| **v==run_id.to_string()).count();
+        let applications = observed
+            .entries()
+            .await
+            .unwrap()
+            .iter()
+            .filter(|v| **v == run_id.to_string())
+            .count();
         let (cancellation, completion): (String, String) = sqlx::query_as(
-            "SELECT
-                    cancellation_settlement_summary, implementation_completion_json
+            "SELECT cancellation_settlement_summary, implementation_completion_json
              FROM run_summaries WHERE run_id = $1",
         )
         .bind(run_id.to_string())
@@ -1871,20 +1853,25 @@ mod tests {
         assert_eq!(cancellation, "1/1 agents settled, 1 sessions closed");
         assert!(serde_json::from_str::<serde_json::Value>(&completion).is_ok());
 
-        let fail_health_refresh=crate::pg_fixture::WriteProbe::install(&pool,"publication_guards","UPDATE",
-        "NEW.relation='control_runtime_health_summary'","RAISE EXCEPTION 'health projection unavailable'").await.unwrap();
+        let fail_health_refresh = crate::pg_fixture::WriteProbe::install(
+            &pool,
+            "publication_guards",
+            "UPDATE",
+            "NEW.relation='control_runtime_health_summary'",
+            "RAISE EXCEPTION 'health projection unavailable'",
+        )
+        .await
+        .unwrap();
         assert!(rebuild_all_for_run(&pool, run_id).await.is_err());
         let poisoned: i64 = sqlx::query_scalar(
             "SELECT is_poisoned FROM projection_cursors
-            WHERE projection_name='run_summaries' AND source_name='runs'",
+             WHERE projection_name='run_summaries' AND source_name='runs'",
         )
         .fetch_one(&pool)
         .await
         .unwrap();
         assert_eq!(poisoned, 1);
-        fail_health_refresh.remove()
-            .await
-            .unwrap();
+        fail_health_refresh.remove().await.unwrap();
         rebuild_all_for_run(&pool, run_id).await.unwrap();
         writer.shutdown().await;
     }
