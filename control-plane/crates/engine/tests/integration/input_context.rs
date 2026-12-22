@@ -180,22 +180,11 @@ async fn assert_p049_targeted_rehydration(scenario: &str) {
     if !matches!(scenario, "historical" | "backlog_overflow") {
         let error = result.err().expect(scenario).to_string();
         assert!(error.contains("input_context_"), "{scenario}: {error}");
-        assert_eq!(
-            stages::list_by_run(&pool, run_id).await.unwrap().len(),
-            1,
-            "{scenario}"
-        );
+        assert_eq!(stages::list_by_run(&pool, run_id).await.unwrap().len(), 1, "{scenario}");
         let items = work_items::list_by_run(&pool, run_id).await.unwrap();
         assert_eq!(items.len(), 1, "{scenario}: no provider work may be queued");
         assert_eq!(items[0].payload_json, source.to_string());
-        assert_eq!(
-            runs::find_by_id(&pool, run_id)
-                .await
-                .unwrap()
-                .unwrap()
-                .status,
-            RunStatus::Blocked
-        );
+        assert_eq!(runs::find_by_id(&pool, run_id).await.unwrap().unwrap().status, RunStatus::Blocked);
         return;
     }
     result.unwrap();
@@ -203,9 +192,7 @@ async fn assert_p049_targeted_rehydration(scenario: &str) {
         .await
         .unwrap()
         .into_iter()
-        .filter(|item| {
-            item.kind == WorkItemKind::InvokeAgent && item.status == WorkItemStatus::Pending
-        })
+        .filter(|item| item.kind == WorkItemKind::InvokeAgent && item.status == WorkItemStatus::Pending)
         .collect();
     assert_eq!(pending.len(), 1);
     let payload: serde_json::Value = serde_json::from_str(&pending[0].payload_json).unwrap();
@@ -228,26 +215,12 @@ async fn assert_p049_targeted_rehydration(scenario: &str) {
     ] {
         assert!(prompt.contains(required), "missing {required}");
     }
-    assert_eq!(
-        payload.pointer("/targeted_retry/source_agent_execution_id"),
-        Some(&serde_json::json!(failed.id))
-    );
-    assert_eq!(
-        payload.pointer("/targeted_retry/source_work_item_id"),
-        Some(&serde_json::json!(source_id))
-    );
-    assert_eq!(
-        payload["auto_contract_output_retry"],
-        source["auto_contract_output_retry"]
-    );
-    let instructions = retry_operator_instructions::list_by_run(&pool, run_id)
-        .await
-        .unwrap();
+    assert_eq!(payload.pointer("/targeted_retry/source_agent_execution_id"), Some(&serde_json::json!(failed.id)));
+    assert_eq!(payload.pointer("/targeted_retry/source_work_item_id"), Some(&serde_json::json!(source_id)));
+    assert_eq!(payload["auto_contract_output_retry"], source["auto_contract_output_retry"]);
+    let instructions = retry_operator_instructions::list_by_run(&pool, run_id).await.unwrap();
     assert_eq!(instructions.len(), 1);
-    assert_eq!(
-        instructions[0].instruction_text,
-        "PRESERVE_RETRY_OBLIGATION"
-    );
+    assert_eq!(instructions[0].instruction_text, "PRESERVE_RETRY_OBLIGATION");
     let manifest = acp::input_context::manifest_from_prompt(prompt)
         .unwrap()
         .expect("manifest-backed replacement");
@@ -258,10 +231,7 @@ async fn assert_p049_targeted_rehydration(scenario: &str) {
         .iter()
         .find(|item| item["name"] == "proposal_current")
         .unwrap();
-    assert_eq!(
-        std::fs::read_to_string(snapshot["path"].as_str().unwrap()).unwrap(),
-        proposal
-    );
+    assert_eq!(std::fs::read_to_string(snapshot["path"].as_str().unwrap()).unwrap(), proposal);
     assert_eq!(snapshot["sha256"], sha256_hex(&proposal));
     let original = work_items::list_by_run(&pool, run_id)
         .await
@@ -269,36 +239,27 @@ async fn assert_p049_targeted_rehydration(scenario: &str) {
         .into_iter()
         .find(|item| item.id == source_id)
         .unwrap();
-    assert_eq!(
-        original.payload_json,
-        source.to_string(),
-        "source evidence must remain unchanged"
-    );
+    assert_eq!(original.payload_json, source.to_string(), "source evidence must remain unchanged");
 
     let calls = Arc::new(AtomicUsize::new(0));
-    let manager =
-        acp::AcpRuntimeManager::new_with_adapters(vec![Arc::new(InputContextPreflightAdapter {
-            calls: calls.clone(),
-            message: Some("bounded_replacement_reached_fixture"),
-        })]);
-    let request_json = serde_json::json!({
+    let manager = acp::AcpRuntimeManager::new_with_adapters(vec![Arc::new(InputContextPreflightAdapter {
+        calls: calls.clone(),
+        message: Some("bounded_replacement_reached_fixture"),
+    })]);
+    let mut request: acp::ExecutionRequest = serde_json::from_value(serde_json::json!({
         "run_id": run_id, "stage_id": stage_id, "agent_id": "proposal_writer", "provider": "claude",
         "model": "sonnet", "prompt": old_prompt, "workspace_root": run.workspace_root,
         "timeout_seconds": 10, "declared_outputs": []
-    });
-    let mut request: acp::ExecutionRequest = serde_json::from_value(request_json).unwrap();
+    }))
+    .unwrap();
     if scenario == "historical" {
         let old_error = manager.execute(request.clone()).await.unwrap_err();
-        assert!(old_error
-            .to_string()
-            .contains("input_context_prompt_too_large"));
+        assert!(old_error.to_string().contains("input_context_prompt_too_large"));
         assert_eq!(calls.load(Ordering::SeqCst), 0);
     }
     request.prompt = prompt.into();
     let replacement_error = manager.execute(request).await.unwrap_err();
-    assert!(replacement_error
-        .to_string()
-        .contains("bounded_replacement_reached_fixture"));
+    assert!(replacement_error.to_string().contains("bounded_replacement_reached_fixture"));
     assert_eq!(calls.load(Ordering::SeqCst), 1);
 }
 
@@ -446,74 +407,33 @@ async fn assert_input_context_failure_stays_terminal(
     );
     let error = result.unwrap_err();
     assert!(format!("{error:#}").contains("input_context_"), "{error:#}");
-    assert_eq!(
-        calls.load(Ordering::SeqCst),
-        usize::from(fixture_message.is_some())
-    );
-    let executions = agent_executions::find_by_stage(&pool, stage_exec_id)
-        .await
-        .unwrap();
+    assert_eq!(calls.load(Ordering::SeqCst), usize::from(fixture_message.is_some()));
+    let executions = agent_executions::find_by_stage(&pool, stage_exec_id).await.unwrap();
     assert_eq!(executions.len(), 1);
     let execution = &executions[0];
     assert_eq!(execution.status, AgentStatus::Failed);
     assert!(execution.completed_at.is_some());
-    let facts = agent_execution_runtime_facts::find_by_execution_id(&pool, execution.id)
-        .await
-        .unwrap()
-        .unwrap();
+    let facts = agent_execution_runtime_facts::find_by_execution_id(&pool, execution.id).await.unwrap().unwrap();
     if reject_diagnostic_write {
-        assert!(error
-            .to_string()
-            .contains("Failed to persist input context preflight diagnostics"));
-        assert_eq!(
-            facts.failure_kind, None,
-            "failed diagnostic transaction must roll back"
-        );
-        assert!(
-            agent_execution_runtime_receipts::find_by_execution_id(&pool, execution.id)
-                .await
-                .unwrap()
-                .is_none()
-        );
+        assert!(error.to_string().contains("Failed to persist input context preflight diagnostics"));
+        assert_eq!(facts.failure_kind, None, "failed diagnostic transaction must roll back");
+        assert!(agent_execution_runtime_receipts::find_by_execution_id(&pool, execution.id).await.unwrap().is_none());
         let items = work_items::list_by_run(&pool, run_id).await.unwrap();
-        let invokes: Vec<_> = items
-            .iter()
-            .filter(|item| item.kind == WorkItemKind::InvokeAgent)
-            .collect();
+        let invokes: Vec<_> = items.iter().filter(|i| i.kind == WorkItemKind::InvokeAgent).collect();
         assert_eq!(invokes.len(), 1);
         assert_eq!(invokes[0].status, WorkItemStatus::Failed);
-        assert!(invokes[0]
-            .last_error
-            .as_deref()
-            .unwrap()
-            .contains("injected diagnostic failure"));
+        assert!(invokes[0].last_error.as_deref().unwrap().contains("injected diagnostic failure"));
     } else {
         assert_eq!(facts.failure_kind, Some(AgentFailureKind::Unknown));
-        assert_eq!(
-            facts.operator_action_hint,
-            Some(OperatorActionHint::InspectLogs)
-        );
+        assert_eq!(facts.operator_action_hint, Some(OperatorActionHint::InspectLogs));
         assert_eq!(facts.output_settlement, AgentOutputSettlement::None);
         assert_eq!(facts.retry_after, None);
         assert_eq!(facts.transport_error_code, None);
-        assert_eq!(
-            facts.supervision_classification.as_deref(),
-            Some("input_context_preflight_failed")
-        );
+        assert_eq!(facts.supervision_classification.as_deref(), Some("input_context_preflight_failed"));
         assert_eq!(facts.runtime_preflight_provider_launched, Some(false));
-        assert!(facts
-            .failure_kind_raw_debug
-            .as_deref()
-            .unwrap()
-            .contains("input_context_"));
-        let receipt = agent_execution_runtime_receipts::find_by_execution_id(&pool, execution.id)
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(
-            receipt.failure_phase.as_deref(),
-            Some("input_context_preflight")
-        );
+        assert!(facts.failure_kind_raw_debug.as_deref().unwrap().contains("input_context_"));
+        let receipt = agent_execution_runtime_receipts::find_by_execution_id(&pool, execution.id).await.unwrap().unwrap();
+        assert_eq!(receipt.failure_phase.as_deref(), Some("input_context_preflight"));
         let receipt: acp::AcpRuntimeReceipt = serde_json::from_str(&receipt.receipt_json).unwrap();
         assert_eq!(receipt.handshake.prompt_sent_at_ms, None);
         assert_eq!(receipt.counters.total_messages, 0);
@@ -525,65 +445,36 @@ async fn assert_input_context_failure_stays_terminal(
         }
         if fixture_message.is_none() {
             assert!(
-                !event_kinds.iter().any(|kind| kind == "session_started"),
+                !event_kinds.iter().any(|k| k == "session_started"),
                 "rejected admission must not emit session_started: {event_kinds:?}"
             );
         }
         assert!(
-            event_kinds
-                .iter()
-                .any(|kind| kind == "input_context_preflight_failed"),
+            event_kinds.iter().any(|k| k == "input_context_preflight_failed"),
             "input failure must emit its preflight event: {event_kinds:?}"
         );
     }
 
     let items = work_items::list_by_run(&pool, run_id).await.unwrap();
-    assert!(items.iter().any(
-        |item| item.kind == WorkItemKind::InvokeAgent && item.status == WorkItemStatus::Failed
-    ));
-    assert!(items.iter().any(
-        |item| item.kind == WorkItemKind::AdvanceRun && item.status == WorkItemStatus::Pending
-    ));
+    assert!(items.iter().any(|i| i.kind == WorkItemKind::InvokeAgent && i.status == WorkItemStatus::Failed));
+    assert!(items.iter().any(|i| i.kind == WorkItemKind::AdvanceRun && i.status == WorkItemStatus::Pending));
     sqlx::query("UPDATE work_items SET scheduled_at = $1 WHERE run_id = $2 AND kind = 'advance_run' AND status = 'pending'")
         .bind((Utc::now() - chrono::Duration::seconds(2)).to_rfc3339())
         .bind(run_id.to_string())
         .execute(&pool)
         .await
         .unwrap();
-    assert!(
-        executor.process_next_item().await.unwrap(),
-        "AdvanceRun must settle the failed stage"
-    );
-    assert_eq!(
-        stored_stage(&pool, stage_exec_id).await.status,
-        StageStatus::Failed
-    );
-    assert_eq!(
-        runs::find_by_id(&pool, run_id)
-            .await
-            .unwrap()
-            .unwrap()
-            .status,
-        RunStatus::Blocked
-    );
+    assert!(executor.process_next_item().await.unwrap(), "AdvanceRun must settle the failed stage");
+    assert_eq!(stored_stage(&pool, stage_exec_id).await.status, StageStatus::Failed);
+    assert_eq!(runs::find_by_id(&pool, run_id).await.unwrap().unwrap().status, RunStatus::Blocked);
     let items = work_items::list_by_run(&pool, run_id).await.unwrap();
     assert_eq!(
-        items
-            .iter()
-            .filter(|item| item.kind == WorkItemKind::InvokeAgent)
-            .count(),
+        items.iter().filter(|i| i.kind == WorkItemKind::InvokeAgent).count(),
         1,
         "no fallback or retry invocation may be enqueued"
     );
-    assert_eq!(
-        stages::list_by_run(&pool, run_id).await.unwrap().len(),
-        1,
-        "no retry stage may be created"
-    );
-    assert_eq!(
-        calls.load(Ordering::SeqCst),
-        usize::from(fixture_message.is_some())
-    );
+    assert_eq!(stages::list_by_run(&pool, run_id).await.unwrap().len(), 1, "no retry stage may be created");
+    assert_eq!(calls.load(Ordering::SeqCst), usize::from(fixture_message.is_some()));
     if let Some(probe) = fault {
         probe.remove().await.unwrap();
     }
@@ -752,24 +643,16 @@ async fn p049_input_context_resurrection_rejects_deleted_snapshot_and_oversized_
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(launches.load(Ordering::SeqCst), 0, "P086 must validate the actual prompt and original snapshots before attaching a provider: {scenario}");
+        assert_eq!(
+            launches.load(Ordering::SeqCst),
+            0,
+            "P086 must validate the actual prompt and original snapshots before attaching a provider: {scenario}"
+        );
         assert_eq!(continuation.status, "failed");
         let reason = continuation.failure_reason.as_deref().unwrap();
-        assert!(
-            reason.contains("input_context_preflight_failed"),
-            "{scenario}: {reason}"
-        );
-        assert!(
-            reason.len() <= 256,
-            "preflight diagnostic must stay bounded: {reason}"
-        );
-        assert!(
-            continuation.continuation_report_artifact_id.is_some(),
-            "failure diagnostic must be durable"
-        );
-        assert_eq!(
-            stored_agent_execution(&pool, execution.id).await.status,
-            AgentStatus::Completed
-        );
+        assert!(reason.contains("input_context_preflight_failed"), "{scenario}: {reason}");
+        assert!(reason.len() <= 256, "preflight diagnostic must stay bounded: {reason}");
+        assert!(continuation.continuation_report_artifact_id.is_some(), "failure diagnostic must be durable");
+        assert_eq!(stored_agent_execution(&pool, execution.id).await.status, AgentStatus::Completed);
     }
 }
