@@ -182,14 +182,10 @@ async fn fresh_postgres_start_requires_explicit_creation_and_persistent_identity
         let dir = tempfile::tempdir()?;
         let root = dir.path().canonicalize()?;
         let owner = cold::Owner::fresh(uuid::Uuid::new_v4())?;
-        assert!(Execution::open(scoped(source,&owner).await?,&owner, &root)
-            .await
-            .is_err());
+        assert!(open_live(source, &owner, &root).await.is_err());
         Execution::initialize(source, &owner).await?;
         assert!(Execution::initialize(source, &owner).await.is_err());
-        assert!(Execution::open(scoped(target,&owner).await?,&owner, &root)
-            .await
-            .is_err());
+        assert!(open_live(target, &owner, &root).await.is_err());
         let first = open_live(source, &owner, &root).await?;
         assert!(first.active_runs().await?.is_empty());
         // Queue the witness behind an actual uncommitted frontier change.
@@ -246,23 +242,12 @@ async fn fresh_postgres_start_requires_explicit_creation_and_persistent_identity
         first.create_idea(&creation).await?;
         assert!(first.create_idea(&creation).await.is_err());
         assert_eq!(first.visible_ideas(None,false,"reader",|_|true).await?.len(),1);
-        assert_eq!(
-            sqlx::query_scalar::<_, String>(
-                "SELECT facts->>'enabled'
-            FROM public.publication_guards WHERE relation='control_review_storage_admission'"
-            )
-            .fetch_one(source)
-            .await?,
-            "0"
-        );
+        assert_eq!(sqlx::query_scalar::<_, String>("SELECT facts->>'enabled' FROM public.publication_guards WHERE relation='control_review_storage_admission'").fetch_one(source).await?, "0");
         let objects = root.join("objects");
         tokio::fs::create_dir(&objects).await?;
         let restored = root.join("restored");
         let archive = root.join("archive");
-        let session = review_storage::backend::BackupSession {
-            pool: source.clone(),
-            native: false,
-        };
+        let session = review_storage::backend::BackupSession { pool: source.clone(), native: false };
         let identity = crate::repos::execution_source_scopes::ProcessIdentity {
             pid: std::process::id(), uid: 501, parent_pid: 1, process_group_id: std::process::id(),
             start_seconds: 1_798_000_000, start_micros: 1, executable: std::env::current_exe()?,
@@ -384,16 +369,9 @@ async fn published(pg:&PgPool,owner:&cold::Owner,run:&str)->Result<()> {
     sqlx::query("INSERT INTO public.workflow_output_versions VALUES($1,$2,1,'proposal_review_a',$3,NULL,NULL)")
         .bind(store).bind(run).bind(&hash).execute(pg).await?;
     sqlx::query("INSERT INTO public.workflow_output_objects VALUES($1,$2,5,NULL),($1,$3,6,NULL)")
-        .bind(store)
-        .bind(&hash)
-        .bind(sha256_hex(b"report"))
-        .execute(pg)
-        .await?;
+        .bind(store).bind(&hash).bind(sha256_hex(b"report")).execute(pg).await?;
     sqlx::query("INSERT INTO public.workflow_diagnostics VALUES($1,'artifact',$2)")
-        .bind(store)
-        .bind(sha256_hex(b"report"))
-        .execute(pg)
-        .await?;
+        .bind(store).bind(sha256_hex(b"report")).execute(pg).await?;
     Ok(())
 }
 
@@ -415,13 +393,8 @@ async fn cold_publication_restores_pinned_bytes_and_denials_without_any_local_da
         tokio::fs::create_dir_all(&objects).await?;
         tokio::fs::create_dir_all(&backup).await?;
         let hash = sha256_hex(b"report");
-        let session = review_storage::backend::BackupSession {
-            pool: source.clone(),
-            native: false,
-        };
-        assert!(cold::capture(&session, &owner, &objects, &backup)
-            .await
-            .is_err());
+        let session = review_storage::backend::BackupSession { pool: source.clone(), native: false };
+        assert!(cold::capture(&session, &owner, &objects, &backup).await.is_err());
         tokio::fs::write(objects.join(&hash), b"report").await?;
         sqlx::query(
             "INSERT INTO public.publication_candidates
@@ -500,23 +473,14 @@ async fn cold_publication_restores_pinned_bytes_and_denials_without_any_local_da
         }
         let object = backup.join("workflow-objects").join(&hash);
         tokio::fs::write(&object, b"broken").await?;
-        assert!(
-            cold::restore(target, &owner, &expected, &sealed, &backup, &destination)
-                .await
-                .is_err()
-        );
+        assert!(cold::restore(target, &owner, &expected, &sealed, &backup, &destination).await.is_err());
         assert_eq!(count(target.clone()).await?, 0);
         tokio::fs::write(&object, b"report").await?;
         for _ in 0..2 {
             cold::restore(target, &owner, &expected, &sealed, &backup, &destination).await?;
         }
         assert_eq!(count(target.clone()).await?, 3);
-        assert_eq!(
-            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM public.publication_acceptances")
-                .fetch_one(target)
-                .await?,
-            1
-        );
+        assert_eq!(sqlx::query_scalar::<_, i64>("SELECT count(*) FROM public.publication_acceptances").fetch_one(target).await?, 1);
         assert_eq!(
             sqlx::query_scalar::<_, Vec<u8>>(
                 "SELECT o.body FROM public.review_storage_outputs o
@@ -538,12 +502,7 @@ async fn cold_publication_restores_pinned_bytes_and_denials_without_any_local_da
         assert_eq!(policy.len(), 1);
         assert!(!policy[0].allowed);
         assert_eq!(policy[0].source_name, "proposal_review_a");
-        assert_eq!(
-            sqlx::query_scalar::<_, Vec<u8>>("SELECT body FROM public.review_storage_outputs")
-                .fetch_one(target)
-                .await?,
-            b"ready"
-        );
+        assert_eq!(sqlx::query_scalar::<_, Vec<u8>>("SELECT body FROM public.review_storage_outputs").fetch_one(target).await?, b"ready");
         assert_eq!(tokio::fs::read(destination.join(&hash)).await?, b"report");
         Ok(())
     })
@@ -570,11 +529,8 @@ async fn cold_archive_rejects_an_old_grant_a_missing_link_and_a_conflicting_writ
         tokio::fs::create_dir(&objects).await?;
         let object = objects.join(sha256_hex(b"report"));
         tokio::fs::write(&object, b"report").await?;
-        let session = review_storage::backend::BackupSession {
-            pool: source.clone(),
-            native: false,
-        };
-        let live = Execution::open(scoped(source, &owner).await?, &owner, &objects).await?;
+        let session = review_storage::backend::BackupSession { pool: source.clone(), native: false };
+        let live = open_live(source, &owner, &objects).await?;
         let id = run.parse()?;
         let allow = PolicyRule {
             recipient: Recipient::Principal {
@@ -635,19 +591,9 @@ async fn cold_archive_rejects_an_old_grant_a_missing_link_and_a_conflicting_writ
         assert_eq!(live.configure(id, 8, &[deny]).await?, 9);
         let current = live.recovery_witness().await?;
         // Valid old archive and matching old pointer cannot authorize recovery.
-        assert_eq!(
-            history
-                .recover(target, &destination, &first, &current)
-                .await
-                .unwrap_err()
-                .to_string(),
-            "cold_authority_reconciliation_required"
-        );
+        assert_eq!(history.recover(target, &destination, &first, &current).await.unwrap_err().to_string(), "cold_authority_reconciliation_required");
         tokio::fs::write(&object, b"damage").await?;
-        assert!(history
-            .seal(&session, &objects, Some(&first))
-            .await
-            .is_err());
+        assert!(history.seal(&session, &objects, Some(&first)).await.is_err());
         assert_eq!(tokio::fs::read(&head).await?, original);
         tokio::fs::write(&object, b"report").await?;
         let seal = || history.seal(&session, &objects, Some(&first));
@@ -680,48 +626,27 @@ async fn cold_archive_rejects_an_old_grant_a_missing_link_and_a_conflicting_writ
         source.close().await;
         tokio::fs::remove_file(&object).await?;
         tokio::fs::write(&head, &original).await?;
-        assert!(history
-            .recover(target, &destination, &last, &current)
-            .await
-            .is_err());
+        assert!(history.recover(target, &destination, &last, &current).await.is_err());
         tokio::fs::write(&head, &saved).await?;
         let link = archive.join(second.sha256());
         let moved = root.join("moved");
         tokio::fs::rename(&link, &moved).await?;
-        assert!(history
-            .recover(target, &destination, &last, &current)
-            .await
-            .is_err());
+        assert!(history.recover(target, &destination, &last, &current).await.is_err());
         symlink(&moved, &link)?;
-        assert!(history
-            .recover(target, &destination, &last, &current)
-            .await
-            .is_err());
-        assert_eq!(
-            sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM public.session_stores")
-                .fetch_one(target)
-                .await?,
-            0
-        );
+        assert!(history.recover(target, &destination, &last, &current).await.is_err());
+        assert_eq!(sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM public.session_stores").fetch_one(target).await?, 0);
         tokio::fs::remove_file(&link).await?;
         tokio::fs::rename(&moved, &link).await?;
-        history
-            .recover(target, &destination, &last, &current)
-            .await?;
-        history
-            .recover(target, &destination, &last, &current)
-            .await?;
-        assert_eq!(
-            tokio::fs::read(destination.join(sha256_hex(b"report"))).await?,
-            b"report"
-        );
+        history.recover(target, &destination, &last, &current).await?;
+        history.recover(target, &destination, &last, &current).await?;
+        assert_eq!(tokio::fs::read(destination.join(sha256_hex(b"report"))).await?, b"report");
         let rules: (i64,String) = sqlx::query_as(
             "SELECT (facts->>'version')::BIGINT, facts->>'rules_json' FROM public.publication_guards
              WHERE store_id=$1 AND relation='review_source_access_policies' AND identity=$2")
             .bind(&store).bind(&run).fetch_one(target).await?;
         // The source is closed and its object file has gone. A live target
         // must never use it for the archive or silently elevate its role.
-        let restored = Execution::open(scoped(target,&owner).await?,&owner, &destination).await?;
+        let restored = open_live(target, &owner, &destination).await?;
         let pending:bool=sqlx::query_scalar("SELECT archive_path IS NULL AND verified_at_ms IS NULL
             AND manifest_hash IS NULL AND next_attempt_ms=0 FROM public.review_storage_event_archives
             WHERE store_id=$1 AND event_id=1").bind(&store).fetch_one(target).await?;
@@ -733,7 +658,7 @@ async fn cold_archive_rejects_an_old_grant_a_missing_link_and_a_conflicting_writ
         let done=restored.maintain_publications(&backup).await?;
         assert_eq!((done.archives_attempted,done.archives_completed),(1,1));
         drop(restored);
-        let reopened=Execution::open(scoped(target,&owner).await?,&owner,&destination).await?;
+        let reopened = open_live(target, &owner, &destination).await?;
         assert_eq!(reopened.maintain_publications(&backup).await?.archives_attempted,0);
         let path:String=sqlx::query_scalar("SELECT archive_path FROM public.review_storage_event_archives WHERE store_id=$1 AND event_id=1 AND verified_at_ms IS NOT NULL")
             .bind(&store).fetch_one(target).await?;
@@ -972,7 +897,7 @@ async fn cold_pending_invocation_preserves_the_generation_before_a_retry() -> Re
             review_storage::initialize_backend(fresh).await?;
             let objects=root.join("replayed");
             archive.recover(fresh,&objects,&cut,&witness).await.context("recover completed publication")?;
-            let reader=Execution::open(scoped(fresh,&owner).await?,&owner,&objects).await?;
+            let reader = open_live(fresh, &owner, &objects).await?;
             assert_eq!(reader.artifacts(run).await?.len(),1);
             let snapshot=reader.stage_activity(run,stage).await?;
             assert_eq!(snapshot.invokes.len(),1);
@@ -1047,7 +972,7 @@ async fn cold_pending_invocation_preserves_the_generation_before_a_retry() -> Re
             assert!(same,"terminal checkpoint and parent completion must be atomic");
             drop(final_claim);
             drop(reader);
-            let reader=Execution::open(scoped(fresh,&owner).await?,&owner,&objects).await?;
+            let reader = open_live(fresh, &owner, &objects).await?;
             assert_eq!(reader.run(run).await?.unwrap().status,domain::run::RunStatus::Completed);
             assert_eq!(reader.stages(run).await?[0].status,domain::stage::StageStatus::Completed);
             let work=reader.work_for_run(run).await?;
@@ -1062,7 +987,7 @@ async fn cold_pending_invocation_preserves_the_generation_before_a_retry() -> Re
             };
             reader.configure(run, version, &[denial.clone(), revoked]).await?;
             assert!(reader.read_exact(&person, &reference).await.is_err());
-            let reopened = Execution::open(scoped(fresh,&owner).await?,&owner, &objects).await?;
+            let reopened = open_live(fresh, &owner, &objects).await?;
             assert!(reopened.read_exact(&person, &reference).await.is_err());
             let changed=sqlx::query("UPDATE public.publication_guards SET facts=facts ||
                 jsonb_build_object('completed_at',$3::text)
@@ -1071,7 +996,7 @@ async fn cold_pending_invocation_preserves_the_generation_before_a_retry() -> Re
                 .execute(fresh).await?;
             assert_eq!(changed.rows_affected(),1);
             assert!(reader.recovery_witness().await.is_err(),"changed agent clock accepted after settlement");
-            assert!(Execution::open(scoped(fresh,&owner).await?,&owner,&objects).await.is_err());
+            assert!(open_live(fresh, &owner, &objects).await.is_err());
             Ok(())
         }).await?;
         Ok(())
@@ -1519,7 +1444,7 @@ async fn cold_start_keeps_the_frozen_seed_and_the_original_advance() -> Result<(
             "DELETE FROM public.publication_guards WHERE store_id=$1 AND relation='control_workflow_transition_cursors'
                AND identity=$2 RETURNING facts::text")
             .bind(owner.id()).bind(&key).fetch_one(target).await?;
-        assert!(Execution::open(scoped(target,&owner).await?,&owner, &restored).await.is_err(),
+        assert!(open_live(target, &owner, &restored).await.is_err(),
             "a pending continuation without any cursor was admitted");
         sqlx::query("INSERT INTO public.publication_guards(store_id,relation,identity,facts)
               VALUES ($1,'control_workflow_transition_cursors',$2,$3::jsonb)")
@@ -1543,7 +1468,7 @@ async fn cold_start_keeps_the_frozen_seed_and_the_original_advance() -> Result<(
             .bind(owner.id()).bind(&key).execute(target).await?;
         assert!(next.finish_terminal(&end).await.is_err());
         assert_eq!(next.stages(id).await?.len(),1);
-        assert!(Execution::open(scoped(target,&owner).await?,&owner, &restored).await.is_err(),
+        assert!(open_live(target, &owner, &restored).await.is_err(),
             "reopened against a changed terminal cursor");
         sqlx::query("UPDATE public.publication_guards SET facts=$3::jsonb
             WHERE store_id=$1 AND relation='control_workflow_transition_cursors' AND identity=$2")
