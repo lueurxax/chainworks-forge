@@ -56,16 +56,13 @@ impl Fixture {
     }
 
     fn worktree_project(&self, strategy: &str) -> TrustedProject {
-        let checkout = self.root.join("checkout");
-        let tree = self.root.join("worktree");
+        let (checkout, tree) = (self.root.join("checkout"), self.root.join("worktree"));
         write_bundle(&tree);
         let root = resolve_execution_root(checkout.to_str().unwrap(), Some(tree.to_str().unwrap()), true, Some(strategy)).unwrap();
         TrustedProject::resolve(root, Some("App.xcodeproj"), self.project.key().uid).unwrap()
     }
 
-    fn pair(&self) -> (TrustedProject, TrustedProject) {
-        (self.worktree_project("dedicated"), self.worktree_project("shared_implementation_worktree"))
-    }
+    fn pair(&self) -> (TrustedProject, TrustedProject) { (self.worktree_project("dedicated"), self.worktree_project("shared_implementation_worktree")) }
 
     fn symlink_dir(&self) -> (PathBuf, PathBuf) {
         let (actual, alias) = (self.root.join("actual"), self.root.join("alias"));
@@ -74,25 +71,14 @@ impl Fixture {
         (actual, alias)
     }
 
-    async fn assert_err(&self, project: &TrustedProject, expected: &str) {
-        assert_eq!(self.store().check(project).await.unwrap_err().to_string(), expected);
-    }
-
-    async fn assert_all_err(&self, projects: &[&TrustedProject], expected: &str) {
-        for project in projects {
-            self.assert_err(project, expected).await;
-        }
-    }
+    async fn assert_err(&self, project: &TrustedProject, expected: &str) { assert_eq!(self.store().check(project).await.unwrap_err().to_string(), expected); }
+    async fn assert_all_err(&self, projects: &[&TrustedProject], expected: &str) { for project in projects { self.assert_err(project, expected).await; } }
 
     async fn assert_all_ops_err(&self, project: &TrustedProject, ctx: &str) {
-        assert!(self.store().check(project).await.is_err(), "{ctx}");
-        assert!(self.store().grant(project, "operator").is_err(), "{ctx}");
-        assert!(self.store().revoke(project, "operator").is_err(), "{ctx}");
+        assert!(self.store().check(project).await.is_err() && self.store().grant(project, "operator").is_err() && self.store().revoke(project, "operator").is_err(), "{ctx}");
     }
 
-    fn legacy_grant(&self, project: &TrustedProject, revoked: bool) -> (PathBuf, String) {
-        self.legacy_grant_version(project, revoked, 1)
-    }
+    fn legacy_grant(&self, project: &TrustedProject, revoked: bool) -> (PathBuf, String) { self.legacy_grant_version(project, revoked, 1) }
 
     fn legacy_grant_version(&self, project: &TrustedProject, revoked: bool, version: u32) -> (PathBuf, String) {
         assert!([1, 2].contains(&version));
@@ -104,21 +90,15 @@ impl Fixture {
             fs::set_permissions(lock, fs::Permissions::from_mode(0o600)).unwrap();
         }
         let record = serde_json::json!({
-            "version": version,
-            "grant_id": uuid::Uuid::new_v4(),
-            "operator_id": "legacy-operator",
-            "granted_at": "2026-09-27T10:00:00Z",
-            "root": project.root(),
-            "project_key": project.key(),
+            "version": version, "grant_id": uuid::Uuid::new_v4(), "operator_id": "legacy-operator",
+            "granted_at": "2026-09-27T10:00:00Z", "root": project.root(), "project_key": project.key(),
             "trust_policy_id": "trusted_local_project_v1",
             "trust_policy_digest": domain::xcode_contract::trust_policy_digest().unwrap(),
             "revoked_by": revoked.then_some("legacy-operator"),
             "revoked_at": revoked.then_some("2026-09-27T11:00:00Z"),
         });
         let mut key_root = project.root().clone();
-        if version == 2 {
-            key_root.strategy = None;
-        }
+        if version == 2 { key_root.strategy = None; }
         let (key_ns, val_ns) = if version == 2 {
             ("cw.xcode.project-trust-key.v2", "cw.xcode.project-trust.v2")
         } else {
@@ -128,19 +108,11 @@ impl Fixture {
         let path = self.directory.join(format!("{name}.json"));
         fs::write(&path, serde_json::to_vec(&record).unwrap()).unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
-        let digest = domain::xcode_contract::canonical_digest(val_ns, &record).unwrap();
-        (path, digest)
+        (path, domain::xcode_contract::canonical_digest(val_ns, &record).unwrap())
     }
 
     fn snapshot(&self) -> Vec<(PathBuf, Vec<u8>)> {
-        let mut files: Vec<_> = fs::read_dir(&self.directory)
-            .unwrap()
-            .map(|e| {
-                let p = e.unwrap().path();
-                let b = fs::read(&p).unwrap();
-                (p, b)
-            })
-            .collect();
+        let mut files: Vec<_> = fs::read_dir(&self.directory).unwrap().map(|e| { let p = e.unwrap().path(); let b = fs::read(&p).unwrap(); (p, b) }).collect();
         files.sort();
         files
     }
@@ -349,14 +321,10 @@ fn trust_records_are_private_and_bind_operator_policy_root_and_project() {
     let f = Fixture::new();
     f.store().grant(&f.project, "operator-a").unwrap();
     let path = f.record();
-    assert_eq!(fs::metadata(&f.directory).unwrap().mode() & 0o777, 0o700);
-    assert_eq!(fs::metadata(&path).unwrap().mode() & 0o777, 0o600);
+    assert_eq!((fs::metadata(&f.directory).unwrap().mode() & 0o777, fs::metadata(&path).unwrap().mode() & 0o777), (0o700, 0o600));
     assert_eq!(fs::metadata(&path).unwrap().uid(), unsafe { libc::geteuid() });
     let record = read_json(&path);
-    assert_eq!(
-        (record["operator_id"].as_str(), record["trust_policy_id"].as_str()),
-        (Some("operator-a"), Some("trusted_local_project_v1"))
-    );
+    assert_eq!((record["operator_id"].as_str(), record["trust_policy_id"].as_str()), (Some("operator-a"), Some("trusted_local_project_v1")));
     assert_eq!(record["root"], serde_json::to_value(f.project.root()).unwrap());
     assert_eq!(record["project_key"], serde_json::to_value(f.project.key()).unwrap());
 }
@@ -602,10 +570,10 @@ async fn legacy_repository_slots_never_authorize_and_old_device_slots_are_not_sc
         let before = f.snapshot();
         let legacy_bytes = fs::read(&path).unwrap();
         f.assert_err(&f.project, "project_trust_required").await;
+        assert_eq!(f.snapshot(), before);
         if old_device {
             assert_eq!(f.store().revoke(&f.project, "operator").unwrap_err().to_string(), "project_trust_required");
         }
-        assert_eq!(f.snapshot(), before);
         f.grant(&f.project);
         assert_eq!(fs::read(&path).unwrap(), legacy_bytes);
         assert!(f.store().check(&f.project).await.is_ok());
