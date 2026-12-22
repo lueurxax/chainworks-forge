@@ -448,15 +448,15 @@ for line in sys.stdin:
         .unwrap()
     }
 
+    async fn run_count(&self, query: &'static str) -> i64 {
+        pg_test_support::scalar!(i64; &self.pool, query, self.run.id.to_string())
+    }
+
     async fn grant_and_prepare(&self) -> domain::approval::Approval {
         let approval = self.enter_gate().await;
         self.resolve(&approval).await.unwrap();
-        Box::pin(self.orchestrator.advance_run(self.run.id))
-            .await
-            .unwrap();
-        Box::pin(self.orchestrator.advance_run(self.run.id))
-            .await
-            .unwrap();
+        Box::pin(self.orchestrator.advance_run(self.run.id)).await.unwrap();
+        Box::pin(self.orchestrator.advance_run(self.run.id)).await.unwrap();
         approval
     }
 }
@@ -467,10 +467,7 @@ async fn ordinary_gate_creates_exact_binding_and_stale_code_cannot_commit_decisi
     let approval = f.enter_gate().await;
     let binding = f.binding().await;
     assert_eq!(binding.approval_id, approval.id.to_string());
-    let stage = stages::find_by_id(&f.pool, binding.stage_execution_id.parse().unwrap())
-        .await
-        .unwrap()
-        .unwrap();
+    let stage = stages::find_by_id(&f.pool, binding.stage_execution_id.parse().unwrap()).await.unwrap().unwrap();
     assert_eq!(stage.status, domain::stage::StageStatus::WaitingApproval);
     f.write_product("changed after review");
     assert!(f.resolve(&approval).await.is_err());
@@ -483,50 +480,24 @@ async fn ordinary_waiting_gate_repairs_atomic_creation_gap_after_restart() {
     f.finish_review().await;
     pg_test_support::execute!(&f.pool, "CREATE TRIGGER fail_approval_binding BEFORE INSERT ON run_continuation_approval_bindings BEGIN SELECT RAISE(ABORT,'crash before binding publication'); END");
     assert!(f.orchestrator.advance_run(f.run.id).await.is_err());
-    assert!(approvals::list_by_run(&f.pool, f.run.id)
-        .await
-        .unwrap()
-        .is_empty());
-    assert!(bindings::current(&f.pool, f.run.id, GATE)
-        .await
-        .unwrap()
-        .is_none());
-    let waiting = stages::list_by_run(&f.pool, f.run.id)
-        .await
-        .unwrap()
-        .into_iter()
-        .find(|s| s.stage_id == GATE)
-        .unwrap();
+    assert!(approvals::list_by_run(&f.pool, f.run.id).await.unwrap().is_empty());
+    assert!(bindings::current(&f.pool, f.run.id, GATE).await.unwrap().is_none());
+    let waiting = stages::list_by_run(&f.pool, f.run.id).await.unwrap().into_iter().find(|s| s.stage_id == GATE).unwrap();
     assert_eq!(waiting.status, domain::stage::StageStatus::WaitingApproval);
     pg_test_support::execute!(&f.pool, "DROP TRIGGER fail_approval_binding");
     let restarted = f.restarted_orchestrator().await;
     restarted.advance_run(f.run.id).await.unwrap();
     let approvals = approvals::list_by_run(&f.pool, f.run.id).await.unwrap();
-    assert_eq!(
-        (approvals.len(), &approvals[0].decision),
-        (1, &ApprovalDecision::Requested)
-    );
+    assert_eq!((approvals.len(), &approvals[0].decision), (1, &ApprovalDecision::Requested));
     let binding = f.binding().await;
-    assert_eq!(
-        (binding.stage_execution_id, binding.approval_id),
-        (waiting.id.to_string(), approvals[0].id.to_string())
-    );
+    assert_eq!((binding.stage_execution_id, binding.approval_id), (waiting.id.to_string(), approvals[0].id.to_string()));
     restarted.advance_run(f.run.id).await.unwrap();
-    assert_eq!(
-        approvals::list_by_run(&f.pool, f.run.id)
-            .await
-            .unwrap()
-            .len(),
-        1
-    );
+    assert_eq!(approvals::list_by_run(&f.pool, f.run.id).await.unwrap().len(), 1);
     f.resolve(&approvals[0]).await.unwrap();
     restarted.advance_run(f.run.id).await.unwrap();
     restarted.advance_run(f.run.id).await.unwrap();
     assert!(f.binding().await.consumed_transition_id.is_some());
-    assert!(
-        pg_test_support::scalar!(i64; &f.pool, "SELECT COUNT(*) FROM work_items WHERE run_id=? AND kind='invoke_agent'", f.run.id.to_string())
-            > 0
-    );
+    assert!(f.run_count("SELECT COUNT(*) FROM work_items WHERE run_id=? AND kind='invoke_agent'").await > 0);
 }
 
 #[tokio::test]
@@ -537,10 +508,7 @@ async fn ordinary_waiting_gate_holds_inconsistent_existing_binding() {
     f.write_product("unreviewed change");
     assert!(f.orchestrator.advance_run(f.run.id).await.is_err());
     let after = f.binding().await;
-    assert_eq!(
-        (after.approval_id, after.generation),
-        (before.approval_id, before.generation)
-    );
+    assert_eq!((after.approval_id, after.generation), (before.approval_id, before.generation));
     assert_eq!(f.decision(approval.id).await, ApprovalDecision::Requested);
 }
 
@@ -551,33 +519,21 @@ async fn ordinary_grant_transitions_and_first_dispatch_consumes_entry_once() {
     f.resolve(&approval).await.unwrap();
     f.orchestrator.advance_run(f.run.id).await.unwrap();
     assert_eq!(f.current_state().await.as_deref(), Some(PREPARE));
-    let binding = f.binding().await;
-    assert!(binding.consumed_transition_id.is_none());
+    assert!(f.binding().await.consumed_transition_id.is_none());
     let snapshot_path = Path::new(&f.run.artifact_root).join("proposals/approved/proposal.md");
     let before = f.planner_snapshot().await;
     fs::create_dir_all(snapshot_path.parent().unwrap()).unwrap();
     fs::write(&snapshot_path, b"unregistered approved proposal").unwrap();
     assert!(f.orchestrator.advance_run(f.run.id).await.is_err());
-    assert_eq!(
-        pg_test_support::scalar!(i64; &f.pool, "SELECT COUNT(*) FROM artifacts WHERE run_id=? AND name='approved_proposal'", f.run.id.to_string()),
-        0
-    );
-    assert_eq!(
-        pg_test_support::scalar!(i64; &f.pool, "SELECT COUNT(*) FROM work_items WHERE run_id=? AND kind='invoke_agent'", f.run.id.to_string()),
-        0
-    );
+    assert_eq!(f.run_count("SELECT COUNT(*) FROM artifacts WHERE run_id=? AND name='approved_proposal'").await, 0);
+    assert_eq!(f.run_count("SELECT COUNT(*) FROM work_items WHERE run_id=? AND kind='invoke_agent'").await, 0);
     fs::remove_file(&snapshot_path).unwrap();
     assert_eq!(before, f.planner_snapshot().await);
     let retry = Box::pin(f.orchestrator.advance_run(f.run.id)).await;
     assert_eq!(before, f.planner_snapshot().await);
     retry.unwrap();
     assert!(f.binding().await.consumed_transition_id.is_some());
-    assert!(
-        engine::run_carry_forward::approval::consumed_entry_evidence(&f.pool, f.run.id)
-            .await
-            .unwrap()
-            .is_some()
-    );
+    assert!(engine::run_carry_forward::approval::consumed_entry_evidence(&f.pool, f.run.id).await.unwrap().is_some());
     let queued: i64 = pg_test_support::scalar!(
         &f.pool,
         "SELECT COUNT(*) FROM work_items WHERE run_id=? AND kind='invoke_agent' AND stage_id=?",
@@ -585,17 +541,8 @@ async fn ordinary_grant_transitions_and_first_dispatch_consumes_entry_once() {
         PREPARE
     );
     assert!(queued > 0);
-    for (stage, task) in [
-        (PREPARE, "another_task"),
-        (REVIEW, "freeze_approved_proposal_and_prepare_worktree"),
-    ] {
-        assert!(
-            !engine::run_carry_forward::approval::owns_preparation_snapshot(
-                &f.pool, f.run.id, stage, task
-            )
-            .await
-            .unwrap()
-        );
+    for (stage, task) in [(PREPARE, "another_task"), (REVIEW, "freeze_approved_proposal_and_prepare_worktree")] {
+        assert!(!engine::run_carry_forward::approval::owns_preparation_snapshot(&f.pool, f.run.id, stage, task).await.unwrap());
     }
     let approved_bytes = fs::read(&snapshot_path).unwrap();
     let marker = Box::pin(f.execute_queued_preparation()).await;
@@ -607,17 +554,14 @@ async fn ordinary_grant_transitions_and_first_dispatch_consumes_entry_once() {
     let restarted = f.restarted_orchestrator().await;
     restarted.advance_run(f.run.id).await.unwrap();
     assert_eq!(
-        pg_test_support::scalar!(i64; &f.pool, "SELECT COUNT(*) FROM work_items WHERE run_id=? AND kind='invoke_agent' AND json_extract(payload_json,'$.agent_id')='code_writer'", f.run.id.to_string()),
+        f.run_count("SELECT COUNT(*) FROM work_items WHERE run_id=? AND kind='invoke_agent' AND json_extract(payload_json,'$.agent_id')='code_writer'").await,
         1
     );
     assert_eq!(
-        pg_test_support::scalar!(i64; &f.pool, "SELECT COUNT(*) FROM artifacts WHERE run_id=? AND name='approved_proposal' AND provider='engine'", f.run.id.to_string()),
+        f.run_count("SELECT COUNT(*) FROM artifacts WHERE run_id=? AND name='approved_proposal' AND provider='engine'").await,
         1
     );
-    assert_eq!(
-        f.binding().await.consumed_transition_id,
-        f.binding().await.consumed_transition_id
-    );
+    assert_eq!(f.binding().await.consumed_transition_id, started.consumed_transition_id);
 }
 
 #[tokio::test]
@@ -829,45 +773,21 @@ async fn rejection_refinement_and_new_review_create_a_new_gate_binding() {
 async fn successor_with_ordinary_fresh_grant_can_preview_a_linear_fork_from_its_seed() {
     let f = Fixture::new().await;
     f.grant_and_prepare().await;
-    assert!(
-        pg_test_support::scalar!(i64; &f.pool, "SELECT COUNT(*) FROM work_items WHERE run_id=? AND kind='invoke_agent'", f.run.id.to_string())
-            > 0
-    );
+    assert!(f.run_count("SELECT COUNT(*) FROM work_items WHERE run_id=? AND kind='invoke_agent'").await > 0);
     let run = runs::find_by_id(&f.pool, f.run.id).await.unwrap().unwrap();
     assert_eq!(run.current_state.as_deref(), Some(PREPARE));
-    let seed =
-        db::repos::run_continuation_inputs::execution_seed(&f.pool, run.id, "proposal_current")
-            .await
-            .unwrap()
-            .unwrap();
-    let incoming = continuations::links(&f.pool, &run.id.to_string())
-        .await
-        .unwrap()
-        .incoming
-        .unwrap();
-    pg_test_support::execute!(
-        &f.pool,
-        "UPDATE work_items SET status='completed' WHERE run_id=?",
-        run.id.to_string()
-    );
-    pg_test_support::execute!(
-        &f.pool,
-        "UPDATE stage_executions SET status='blocked' WHERE run_id=? AND stage_id=?",
-        run.id.to_string(),
-        PREPARE
-    );
-    runs::update_status(&f.pool, run.id, domain::run::RunStatus::Blocked)
-        .await
-        .unwrap();
+    let seed = db::repos::run_continuation_inputs::execution_seed(&f.pool, run.id, "proposal_current").await.unwrap().unwrap();
+    let incoming = continuations::links(&f.pool, &run.id.to_string()).await.unwrap().incoming.unwrap();
+    pg_test_support::execute!(&f.pool, "UPDATE work_items SET status='completed' WHERE run_id=?", run.id.to_string());
+    pg_test_support::execute!(&f.pool, "UPDATE stage_executions SET status='blocked' WHERE run_id=? AND stage_id=?", run.id.to_string(), PREPARE);
+    runs::update_status(&f.pool, run.id, domain::run::RunStatus::Blocked).await.unwrap();
     let before: i64 = pg_test_support::scalar!(&f.pool, "SELECT COUNT(*) FROM artifacts");
     let PreviewOutcome::Page { prepared, .. } = preview(
         &f.pool,
         repository::preview_input(
             run.id,
             run.delivery_configuration_json.clone().unwrap(),
-            InputReference::CarriedInput {
-                id: Uuid::parse_str(&seed.input_id).unwrap(),
-            },
+            InputReference::CarriedInput { id: Uuid::parse_str(&seed.input_id).unwrap() },
             None,
         ),
     )
@@ -875,34 +795,15 @@ async fn successor_with_ordinary_fresh_grant_can_preview_a_linear_fork_from_its_
     .unwrap() else {
         panic!("expected linear continuation preview")
     };
-    let proposal = prepared
-        .inputs()
-        .iter()
-        .find(|i| i.logical_name == "proposal_current")
-        .unwrap();
-    assert_eq!(
-        proposal.reference,
-        InputReference::CarriedInput {
-            id: Uuid::parse_str(&seed.input_id).unwrap()
-        }
-    );
-    assert_eq!(
-        proposal.original_artifact_id.to_string(),
-        seed.original_artifact_id
-    );
+    let proposal = prepared.inputs().iter().find(|i| i.logical_name == "proposal_current").unwrap();
+    assert_eq!(proposal.reference, InputReference::CarriedInput { id: Uuid::parse_str(&seed.input_id).unwrap() });
+    assert_eq!(proposal.original_artifact_id.to_string(), seed.original_artifact_id);
     assert_eq!(
         proposal.ancestor_manifest_sha256,
         vec![ContentDigest::from_sha256_hex(incoming.manifest_sha256.as_deref().unwrap()).unwrap()]
     );
-    assert_eq!(
-        before,
-        pg_test_support::scalar!(i64; &f.pool, "SELECT COUNT(*) FROM artifacts")
-    );
-    assert!(continuations::links(&f.pool, &run.id.to_string())
-        .await
-        .unwrap()
-        .outgoing
-        .is_none());
+    assert_eq!(before, pg_test_support::scalar!(i64; &f.pool, "SELECT COUNT(*) FROM artifacts"));
+    assert!(continuations::links(&f.pool, &run.id.to_string()).await.unwrap().outgoing.is_none());
 }
 
 #[tokio::test]
@@ -920,13 +821,7 @@ async fn rollout_preflight_rejects_external_forged_and_tampered_approval_snapsho
         .into_iter()
         .find(|a| a.name == "approved_proposal")
         .unwrap();
-    assert_eq!(
-        preflight(&f.pool, &run, Some(&snapshot))
-            .await
-            .unwrap()
-            .action,
-        RolloutContractPreflightAction::Allow
-    );
+    assert_eq!(preflight(&f.pool, &run, Some(&snapshot)).await.unwrap().action, RolloutContractPreflightAction::Allow);
     let original = fs::read(&snapshot.file_path).unwrap();
     let external = f._temp.path().join("unrelated-proposal.json");
     fs::write(&external, &original).unwrap();
@@ -935,26 +830,11 @@ async fn rollout_preflight_rejects_external_forged_and_tampered_approval_snapsho
     assert!(preflight(&f.pool, &run, Some(&forged)).await.is_err());
     let mut changed_root = run.clone();
     changed_root.artifact_root = f._temp.path().to_string_lossy().into_owned();
-    assert!(preflight(&f.pool, &changed_root, Some(&snapshot))
-        .await
-        .is_err());
-    pg_test_support::execute!(
-        &f.pool,
-        "UPDATE artifacts SET stage_id=? WHERE id=?",
-        GATE,
-        snapshot.id.to_string()
-    );
-    let old_gate = db::repos::artifacts::find_by_id(&f.pool, snapshot.id)
-        .await
-        .unwrap()
-        .unwrap();
+    assert!(preflight(&f.pool, &changed_root, Some(&snapshot)).await.is_err());
+    pg_test_support::execute!(&f.pool, "UPDATE artifacts SET stage_id=? WHERE id=?", GATE, snapshot.id.to_string());
+    let old_gate = db::repos::artifacts::find_by_id(&f.pool, snapshot.id).await.unwrap().unwrap();
     assert!(preflight(&f.pool, &run, Some(&old_gate)).await.is_err());
-    pg_test_support::execute!(
-        &f.pool,
-        "UPDATE artifacts SET stage_id=? WHERE id=?",
-        PREPARE,
-        snapshot.id.to_string()
-    );
+    pg_test_support::execute!(&f.pool, "UPDATE artifacts SET stage_id=? WHERE id=?", PREPARE, snapshot.id.to_string());
     fs::write(&snapshot.file_path, b"tampered snapshot").unwrap();
     assert!(preflight(&f.pool, &run, Some(&snapshot)).await.is_err());
     fs::remove_file(&snapshot.file_path).unwrap();
