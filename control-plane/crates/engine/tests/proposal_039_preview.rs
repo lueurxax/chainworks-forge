@@ -12,7 +12,7 @@ use domain::run_carry_forward_api::{
 };
 use engine::run_carry_forward::manifest::ManifestV1;
 use engine::run_carry_forward::preview::{
-    preview, source_semantic_witness, verify_current_target, wire_manifest_entry, wire_page,
+    self as preview_types, preview, source_semantic_witness, verify_current_target, wire_manifest_entry, wire_page,
     InputReference, PreparedPlan, PreviewError, PreviewInput, PreviewOutcome, PreviewPage,
 };
 use serde_json::{json, Value};
@@ -669,7 +669,8 @@ async fn p039_schemas_backlog_and_dynamic_reviewer_references() {
     let database = f.root.parent().unwrap().join("reopened.sqlite");
     f.pool.close().await;
     f.pool = pg_fixture::open(&format!("{}", database.display())).await.unwrap();
-    let input = by_id!(f.page().await.1, id);
+    let page = f.page().await.1;
+    let input = by_id!(page, id);
     assert_eq!(input.sha256, old.sha256);
     assert_eq!(input.source_contract, old.source_contract);
     assert_eq!(input.role, EntryRole::ReferenceOnly);
@@ -722,7 +723,8 @@ async fn p039_schemas_backlog_and_dynamic_reviewer_references() {
     f.bind_producer(id, REVIEW, &agent.agent_id, &agent.provider, "dynamic_review_proposal_reviewer_rust_architect", decl, Some(dyn_meta)).await;
     let (work, raw): (String, String) = sqlx::query_as("SELECT id,payload_json FROM work_items WHERE forge.field(payload_json,'$.p060_binding_id')=$1")
         .bind(&binding.binding_id).fetch_one(&f.pool).await.unwrap();
-    let review = by_id!(f.page().await.1, id);
+    let page = f.page().await.1;
+    let review = by_id!(page, id);
     assert!(review.mandatory && review.role == EntryRole::ReferenceOnly);
     assert_eq!(&*review.source_relative_path, "reviews/proposal/rust-architect.json");
     assert_eq!(fs::read(review.source_path()).unwrap(), bytes);
