@@ -1706,13 +1706,17 @@ async fn claude_adapter_discovery_and_envelope_matrix() {
         assert!(r.discovered_artifacts.iter().any(|a| a.name == name));
     }
 
-    // Usage snapshot + CHAINWORKS_META_ROOT env
+    // Usage snapshot
     let tmp = tempfile::tempdir().unwrap();
     let r = run_claude(&tmp, fixture::create_usage_script(tmp.path()), false, |req| { req.stage_id = "stage_usage".into(); req.agent_id = "usage-agent".into(); }).await;
     assert_eq!((r.status, r.cost_cents), (AgentStatus::Completed, Some(42)));
     let u = r.usage.expect("usage snapshot");
     assert_eq!((u.cost_cents, u.input_tokens, u.cached_input_tokens, u.output_tokens, u.model_context_window), (Some(42), Some(60_000), Some(6_000), Some(1_200), Some(200_000)));
+}
 
+#[cfg(unix)]
+#[tokio::test]
+async fn test_claude_adapter_receives_chainworks_meta_root_env() {
     let tmp = tempfile::tempdir().unwrap();
     let ep = tmp.path().join("meta_root_env.txt");
     let script = fixture::write_acp_script(tmp.path(), "acp_env_probe.py", format!(
