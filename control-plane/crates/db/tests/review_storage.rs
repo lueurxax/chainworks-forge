@@ -11,20 +11,50 @@ mod grouped_publication;
 #[path = "review_storage/prefetch_cost.rs"]
 mod prefetch_cost;
 
+async fn begin_commit_tx(pool: &PgPool, key: &str) -> Result<db::writer::QueuedTransaction> {
+    let op = db::writer::class_a_operation(
+        "workflow_outputs.commit",
+        db::write_class::WriteLane::CriticalBarrier,
+        key,
+    );
+    db::writer::begin_registered_immediate_transaction(pool, op, "test").await
+}
+
+async fn setup_pg_file(filename: &str, max_conns: u32) -> Result<(tempfile::TempDir, String, PgPool, RunId, String, PgPool)> {
+    let directory = tempfile::tempdir()?;
+    let url = directory.path().join(filename).display().to_string();
+    let (pool, run, stage) = setup_at(&url).await?;
+    let pg = crate::pg_fixture::server_with(sqlx::postgres::PgPoolOptions::new().max_connections(max_conns)).await?;
+    db::review_storage::verify_backend(&pg).await?;
+    db::review_storage::install_backend(&pool, pg.clone()).await?;
+    crate::pg_fixture::require_route(&pool, run, 1, "postgresql_v1").await?;
+    Ok((directory, url, pool, run, stage, pg))
+}
+
+async fn commit_single(pool: &PgPool, run: RunId, stage: &str, key: &str, base: i64, name: &str, body: &str) -> Result<i64> {
+    let values = BTreeMap::from([(name.to_owned(), body.to_owned())]);
+    outputs::commit(pool, &request(run, stage, key, base, &[], &values)).await
+}
+
+async fn seed_run(pool: &PgPool, title: &str) -> Result<(RunId, String)> {
+    let run = RunId::new();
+    let idea = IdeaId::new().to_string();
+    let stage = StageExecutionId::new().to_string();
+    sqlx::query("INSERT INTO ideas(id,title,body,created_at) VALUES ($1,$2,'test','now')")
+        .bind(&idea).bind(title).execute(pool).await?;
+    sqlx::query("INSERT INTO runs(id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at,current_state) VALUES ($1,$2,'running','wf','wf','unused','unused','now','review')")
+        .bind(run.to_string()).bind(idea).execute(pool).await?;
+    sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at) VALUES ($1,$2,'review','review','running','now')")
+        .bind(&stage).bind(run.to_string()).execute(pool).await?;
+    Ok((run, stage))
+}
+
 async fn setup() -> Result<(PgPool, RunId, String)> {
     setup_at("").await
 }
 async fn setup_at(url: &str) -> Result<(PgPool, RunId, String)> {
     let pool = crate::pg_fixture::registered(url).await?;
-    let run = RunId::new();
-    let idea = IdeaId::new().to_string();
-    let stage = StageExecutionId::new().to_string();
-    sqlx::query("INSERT INTO ideas(id,title,body,created_at) VALUES ($1,'test','test','now')")
-        .bind(&idea)
-        .execute(&pool)
-        .await?;
-    sqlx::query("INSERT INTO runs(id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at,current_state) VALUES ($1,$2,'running','wf','wf','unused','unused','now','review')").bind(run.to_string()).bind(idea).execute(&pool).await?;
-    sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at) VALUES ($1,$2,'review','review','running','now')").bind(&stage).bind(run.to_string()).execute(&pool).await?;
+    let (run, stage) = seed_run(&pool, "test").await?;
     Ok((pool, run, stage))
 }
 
@@ -84,15 +114,8 @@ async fn postgres_preparation_is_rejected_after_route_freeze_but_accepted_replay
     };
     let prepared = outputs::prepare(&pool, &req).await?;
     crate::pg_fixture::race_epoch(&pool,run,1,"active","freezing").await?;
-    let op = db::writer::class_a_operation(
-        "workflow_outputs.commit",
-        db::write_class::WriteLane::CriticalBarrier,
-        "original",
-    );
-    let mut tx = db::writer::begin_registered_immediate_transaction(&pool, op, "test").await?;
-    assert!(outputs::commit_prepared_tx(&mut tx, &prepared)
-        .await
-        .is_err());
+    let mut tx = begin_commit_tx(&pool, "original").await?;
+    assert!(outputs::commit_prepared_tx(&mut tx, &prepared).await.is_err());
     tx.rollback().await?;
     assert_eq!(outputs::current_generation(&pool, run).await?, 0);
     crate::pg_fixture::race_epoch(&pool,run,2,"freezing","active").await?;
@@ -139,20 +162,10 @@ async fn postgres_native_siblings_conflicts_and_offline_original_receipt() -> Re
     let req_b = request(run, &stage, "proposal_review_b", 0, &[], &b);
     let pa = outputs::prepare(&pool, &req_a).await?;
     let pb = outputs::prepare(&pool, &req_b).await?;
-    let op = db::writer::class_a_operation(
-        "workflow_outputs.commit",
-        db::write_class::WriteLane::CriticalBarrier,
-        "proposal_review_a",
-    );
-    let mut tx = db::writer::begin_registered_immediate_transaction(&pool, op, "test").await?;
+    let mut tx = begin_commit_tx(&pool, "proposal_review_a").await?;
     assert_eq!(outputs::commit_prepared_tx(&mut tx, &pa).await?, 1);
     tx.commit().await?;
-    let op = db::writer::class_a_operation(
-        "workflow_outputs.commit",
-        db::write_class::WriteLane::CriticalBarrier,
-        "proposal_review_b",
-    );
-    let mut tx = db::writer::begin_registered_immediate_transaction(&pool, op, "test").await?;
+    let mut tx = begin_commit_tx(&pool, "proposal_review_b").await?;
     assert_eq!(outputs::commit_prepared_tx(&mut tx, &pb).await?, 2);
     tx.commit().await?;
     let snapshot = outputs::read_at(&pool, run, "proposal_review_a", 2)
@@ -287,23 +300,13 @@ async fn postgres_lease_expiry_route_epoch_and_rollback_preserve_head() -> Resul
         .bind(run.to_string())
         .execute(&pool)
         .await?;
-    let op = db::writer::class_a_operation(
-        "workflow_outputs.commit",
-        db::write_class::WriteLane::CriticalBarrier,
-        "expire",
-    );
-    let mut tx = db::writer::begin_registered_immediate_transaction(&pool, op, "test").await?;
+    let mut tx = begin_commit_tx(&pool, "expire").await?;
     assert!(outputs::commit_prepared_tx(&mut tx, &p).await.is_err());
     tx.rollback().await?;
     assert_eq!(outputs::current_generation(&pool, run).await?, 0);
     let p = outputs::prepare(&pool, &req).await?;
-    crate::pg_fixture::race_epoch(&pool,run,1,"active","freezing").await?;
-    let op = db::writer::class_a_operation(
-        "workflow_outputs.commit",
-        db::write_class::WriteLane::CriticalBarrier,
-        "freeze",
-    );
-    let mut tx = db::writer::begin_registered_immediate_transaction(&pool, op, "test").await?;
+    crate::pg_fixture::race_epoch(&pool, run, 1, "active", "freezing").await?;
+    let mut tx = begin_commit_tx(&pool, "freeze").await?;
     assert!(outputs::commit_prepared_tx(&mut tx, &p).await.is_err());
     tx.rollback().await?;
     assert!(outputs::read_at(&pool, run, "proposal_review_a", 0)
@@ -316,12 +319,7 @@ async fn postgres_lease_expiry_route_epoch_and_rollback_preserve_head() -> Resul
 #[ignore = "requires explicit isolated PostgreSQL fixture"]
 async fn postgres_exact_reads_distinguish_corruption_and_missing_accepted_data() -> Result<()> {
     let (pool, run, stage, pg) = postgres_setup().await?;
-    let values = BTreeMap::from([("proposal_review_a".into(), "immutable original".into())]);
-    outputs::commit(
-        &pool,
-        &request(run, &stage, "proposal_review_a", 0, &[], &values),
-    )
-    .await?;
+    commit_single(&pool, run, &stage, "proposal_review_a", 0, "proposal_review_a", "immutable original").await?;
     let candidate: String =
         sqlx::query_scalar("SELECT candidate_id FROM review_storage_acceptances WHERE run_id=$1")
             .bind(run.to_string())
@@ -357,12 +355,7 @@ async fn postgres_backup_barrier_rejects_reserved_writer_and_new_preparation() -
     let req = request(run, &stage, "before-backup", 0, &[], &values);
     let p = outputs::prepare(&pool, &req).await?;
     sqlx::query("INSERT INTO review_storage_backup_windows(backup_id,state,started_at_ms,deadline_ms,frontier,destination) VALUES('core-barrier','backup_freezing',0,1,0,'unused')").execute(&pool).await?;
-    let op = db::writer::class_a_operation(
-        "workflow_outputs.commit",
-        db::write_class::WriteLane::CriticalBarrier,
-        "before-backup",
-    );
-    let mut tx = db::writer::begin_registered_immediate_transaction(&pool, op, "test").await?;
+    let mut tx = begin_commit_tx(&pool, "before-backup").await?;
     assert!(
         outputs::commit_prepared_tx(&mut tx, &p).await.is_err(),
         "accepted frontier cannot advance during a coordinated backup"
@@ -398,12 +391,7 @@ async fn postgres_review_route_keeps_other_workflow_outputs_local_during_outage(
     );
     let values = BTreeMap::from([("idea_brief".into(), "native recovery".into())]);
     let req = request(run, &stage, "local-tx", 1, &[], &values);
-    let op = db::writer::class_a_operation(
-        "workflow_outputs.commit",
-        db::write_class::WriteLane::CriticalBarrier,
-        "local-tx",
-    );
-    let mut tx = db::writer::begin_registered_immediate_transaction(&pool, op, "test").await?;
+    let mut tx = begin_commit_tx(&pool, "local-tx").await?;
     assert_eq!(outputs::commit_tx(&mut tx, &req).await?, 2);
     tx.commit().await?;
     Ok(())
@@ -413,13 +401,7 @@ async fn postgres_review_route_keeps_other_workflow_outputs_local_during_outage(
 #[ignore = "requires explicit isolated PostgreSQL fixture"]
 async fn postgres_small_private_review_submission_uses_external_objects_and_remains_readable(
 ) -> Result<()> {
-    let directory = tempfile::tempdir()?;
-    let url = format!("{}", directory.path().join("review.db").display());
-    let (pool, run, stage) = setup_at(&url).await?;
-    let pg = crate::pg_fixture::server_with(sqlx::postgres::PgPoolOptions::new().max_connections(10)).await?;
-    db::review_storage::verify_backend(&pg).await?;
-    db::review_storage::install_backend(&pool, pg).await?;
-    crate::pg_fixture::require_route(&pool, run, 1, "postgresql_v1").await?;
+    let (_directory, _url, pool, run, stage, _pg) = setup_pg_file("review.db", 10).await?;
     let agent = domain::ids::AgentExecutionId::new().to_string();
     sqlx::query("INSERT INTO agent_executions(id,stage_execution_id,owner_id,agent_id,provider,status,started_at) VALUES($1,$2,$3,'fred','test','running','now')").bind(&agent).bind(&stage).bind(&stage).execute(&pool).await?;
     let payload = serde_json::json!({"task_name":"review","agent_id":"fred","stage_execution_id":stage,"task_inputs":[],"task_outputs":["proposal_review_fred"],"declared_outputs":[],"workflow_output_generation":0,"workflow_output_execution":agent,"workflow_data_plane":"forge_api_v1","p058_claimed":{"agent_execution_id":agent}});
@@ -539,13 +521,7 @@ async fn postgres_concurrent_duplicate_deliveries_share_one_durable_acceptance()
 #[ignore = "requires explicit isolated PostgreSQL fixture"]
 async fn postgres_original_receipt_survives_database_reopen_and_completed_execution() -> Result<()>
 {
-    let directory = tempfile::tempdir()?;
-    let url = format!("{}", directory.path().join("restart.db").display());
-    let (pool, run, stage) = setup_at(&url).await?;
-    let pg = crate::pg_fixture::server_with(sqlx::postgres::PgPoolOptions::new().max_connections(10)).await?;
-    db::review_storage::verify_backend(&pg).await?;
-    db::review_storage::install_backend(&pool, pg.clone()).await?;
-    crate::pg_fixture::require_route(&pool, run, 1, "postgresql_v1").await?;
+    let (_directory, url, pool, run, stage, pg) = setup_pg_file("restart.db", 10).await?;
     let first = BTreeMap::from([(
         "proposal_review_a".to_owned(),
         "original receipt body".to_owned(),
@@ -592,21 +568,8 @@ async fn postgres_original_receipt_survives_database_reopen_and_completed_execut
 #[ignore = "requires explicit isolated PostgreSQL fixture"]
 async fn postgres_embedded_decision_history_keeps_original_local_and_indexes_exact_fragment(
 ) -> Result<()> {
-    let source_directory = tempfile::tempdir()?;
-    let (pool, run, stage) = setup_at(&format!(
-        "{}",
-        source_directory.path().join("forge.sqlite").display()
-    ))
-    .await?;
-    let pg = crate::pg_fixture::server_with(sqlx::postgres::PgPoolOptions::new().max_connections(4)).await?;
-    db::review_storage::verify_backend(&pg).await?;
-    db::review_storage::install_backend(&pool, pg.clone()).await?;
-    crate::pg_fixture::require_route(&pool, run, 1, "postgresql_v1").await?;
-    let proposal = BTreeMap::from([(
-        "proposal_current".to_owned(),
-        "reviewed proposal".to_owned(),
-    )]);
-    outputs::commit(&pool, &request(run, &stage, "proposal", 0, &[], &proposal)).await?;
+    let (_source_directory, _url, pool, run, stage, pg) = setup_pg_file("forge.sqlite", 4).await?;
+    commit_single(&pool, run, &stage, "proposal", 0, "proposal_current", "reviewed proposal").await?;
     let source = outputs::read_at(&pool, run, "proposal_current", 1)
         .await?
         .unwrap();
@@ -886,23 +849,9 @@ fn identical_embedded_decision_redelivery_is_idempotent_but_changed_payload_conf
 #[ignore = "requires explicit isolated PostgreSQL fixture"]
 async fn postgres_transaction_validation_cache_miss_never_reads_disk_and_worker_prefetches(
 ) -> Result<()> {
-    let directory = tempfile::tempdir()?;
-    let source_file = directory.path().join("source.sqlite");
-    let archive=directory.path().join("restart-archive");
-    let (pool, run, stage) = setup_at(&format!("{}", source_file.display())).await?;
-    let pg = crate::pg_fixture::server_with(sqlx::postgres::PgPoolOptions::new().max_connections(4)).await?;
-    db::review_storage::verify_backend(&pg).await?;
-    db::review_storage::install_backend(&pool, pg.clone()).await?;
-    crate::pg_fixture::require_route(&pool, run, 1, "postgresql_v1").await?;
-    let values = BTreeMap::from([(
-        "proposal_review_a".to_owned(),
-        "verified transaction bytes".to_owned(),
-    )]);
-    outputs::commit(
-        &pool,
-        &request(run, &stage, "cache-source", 0, &[], &values),
-    )
-    .await?;
+    let (directory, _url, pool, run, stage, _pg) = setup_pg_file("source.sqlite", 4).await?;
+    let archive = directory.path().join("restart-archive");
+    commit_single(&pool, run, &stage, "cache-source", 0, "proposal_review_a", "verified transaction bytes").await?;
     let (restarted,cleanup)=crate::pg_fixture::cold_unprimed(&pool,archive).await?;
     let pg=crate::pg_fixture::body_reader(&restarted,4).await?;
     let mut conn = restarted.acquire().await?;
@@ -917,33 +866,18 @@ async fn postgres_transaction_validation_cache_miss_never_reads_disk_and_worker_
     let path = db::review_storage::bodies::path(&root, &location.reference)?;
     tokio::fs::create_dir_all(path.parent().unwrap()).await?;
     tokio::fs::write(&path, b"verified transaction bytes").await?;
-    let op = db::writer::class_a_operation(
-        "workflow_outputs.commit",
-        db::write_class::WriteLane::CriticalBarrier,
-        "cache-miss",
-    );
-    let mut tx = db::writer::begin_registered_immediate_transaction(&restarted, op, "test").await?;
+    let mut tx = begin_commit_tx(&restarted, "cache-miss").await?;
     let result = outputs::read_at_conn(&mut tx, run, "proposal_review_a", 1).await;
     assert!(
         matches!(
-            result
-                .err()
-                .and_then(|error| error.downcast::<db::review_storage::StorageError>().ok()),
+            result.err().and_then(|e| e.downcast::<db::review_storage::StorageError>().ok()),
             Some(db::review_storage::StorageError::Unavailable)
         ),
         "a cold transaction must defer prefetch even when matching bytes exist on disk"
     );
     tx.rollback().await?;
-    let local_receipt = BTreeMap::from([(
-        "git_push_receipt".to_owned(),
-        "local-only recovery".to_owned(),
-    )]);
     assert_eq!(
-        outputs::commit(
-            &restarted,
-            &request(run, &stage, "local-cold-cache", 1, &[], &local_receipt)
-        )
-        .await?,
+        commit_single(&restarted, run, &stage, "local-cold-cache", 1, "git_push_receipt", "local-only recovery").await?,
         2,
         "unrelated remote cache misses do not add a dependency to local-only outputs"
     );
@@ -967,12 +901,7 @@ async fn postgres_transaction_validation_cache_miss_never_reads_disk_and_worker_
     // Neither dependency can satisfy the writer read: the file was removed
     // above and the PostgreSQL pool is now closed. Only verified memory can.
     pg.close().await;
-    let op = db::writer::class_a_operation(
-        "workflow_outputs.commit",
-        db::write_class::WriteLane::CriticalBarrier,
-        "cache-ready",
-    );
-    let mut tx = db::writer::begin_registered_immediate_transaction(&restarted, op, "test").await?;
+    let mut tx = begin_commit_tx(&restarted, "cache-ready").await?;
     assert_eq!(
         outputs::read_at_conn(&mut tx, run, "proposal_review_a", 1)
             .await?
@@ -1002,48 +931,14 @@ async fn postgres_transaction_validation_cache_miss_never_reads_disk_and_worker_
 #[ignore = "requires explicit isolated PostgreSQL fixture"]
 async fn postgres_prefetch_poisoned_queue_does_not_starve_later_chunks_or_other_runs() -> Result<()>
 {
-    let directory = tempfile::tempdir()?;
-    let (pool, run, stage) = setup_at(&format!(
-        "{}",
-        directory.path().join("source.sqlite").display()
-    ))
-    .await?;
-    let pg = crate::pg_fixture::server_with(sqlx::postgres::PgPoolOptions::new().max_connections(8)).await?;
-    db::review_storage::verify_backend(&pg).await?;
-    db::review_storage::install_backend(&pool, pg.clone()).await?;
-    crate::pg_fixture::require_route(&pool, run, 1, "postgresql_v1").await?;
+    let (directory, _url, pool, run, stage, _pg) = setup_pg_file("source.sqlite", 8).await?;
     let values: BTreeMap<String, String> = (0..32)
-        .map(|index| {
-            (
-                format!("proposal_review_{index:02}"),
-                format!("accepted history {index:02}"),
-            )
-        })
+        .map(|i| (format!("proposal_review_{i:02}"), format!("accepted history {i:02}")))
         .collect();
-    outputs::commit(
-        &pool,
-        &request(run, &stage, "poison-queue", 0, &[], &values),
-    )
-    .await?;
-    let other = RunId::new();
-    let idea = IdeaId::new().to_string();
-    let other_stage = StageExecutionId::new().to_string();
-    sqlx::query("INSERT INTO ideas(id,title,body,created_at) VALUES($1,'other run','test','now')")
-        .bind(&idea)
-        .execute(&pool)
-        .await?;
-    sqlx::query("INSERT INTO runs(id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at,current_state) VALUES($1,$2,'running','wf','wf','unused','unused','now','review')").bind(other.to_string()).bind(idea).execute(&pool).await?;
-    sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at) VALUES($1,$2,'review','review','running','now')").bind(&other_stage).bind(other.to_string()).execute(&pool).await?;
+    outputs::commit(&pool, &request(run, &stage, "poison-queue", 0, &[], &values)).await?;
+    let (other, other_stage) = seed_run(&pool, "other run").await?;
     crate::pg_fixture::require_route(&pool, other, 1, "postgresql_v1").await?;
-    let other_values = BTreeMap::from([(
-        "proposal_review_other".to_owned(),
-        "healthy independent run".to_owned(),
-    )]);
-    outputs::commit(
-        &pool,
-        &request(other, &other_stage, "other", 0, &[], &other_values),
-    )
-    .await?;
+    commit_single(&pool, other, &other_stage, "other", 0, "proposal_review_other", "healthy independent run").await?;
     let candidate: String = sqlx::query_scalar(
         "SELECT candidate_id FROM review_storage_acceptances WHERE run_id=$1 AND generation=1",
     )
@@ -1208,56 +1103,26 @@ async fn system_approval_link_intent_survives_rollback_and_rejects_changed_basis
         &outputs_map,
     );
     let prepared = outputs::prepare(&pool, &req).await?;
-    let op = db::writer::class_a_operation(
-        "workflow_outputs.commit",
-        db::write_class::WriteLane::CriticalBarrier,
-        &key,
-    );
-    let mut tx = db::writer::begin_registered_immediate_transaction(&pool, op, "test").await?;
+    let mut tx = begin_commit_tx(&pool, &key).await?;
     assert_eq!(outputs::commit_prepared_tx(&mut tx, &prepared).await?, 2);
     db::repos::approvals::insert_tx(&mut tx, &first.approval).await?;
     tx.rollback().await?;
     assert_eq!(outputs::current_generation(&pool, run).await?, 1);
-    assert!(db::repos::approvals::list_by_run(&pool, run)
-        .await?
-        .is_empty());
+    assert!(db::repos::approvals::list_by_run(&pool, run).await?.is_empty());
     pool.close().await;
     let pool = crate::pg_fixture::registered(&url).await?;
-    let sibling = BTreeMap::from([("unrelated".to_owned(), "independent publication".to_owned())]);
-    outputs::commit(&pool, &request(run, &stage, "sibling", 1, &[], &sibling)).await?;
+    commit_single(&pool, run, &stage, "sibling", 1, "unrelated", "independent publication").await?;
     let resumed = approval_link::get_or_create(&pool, &basis, 2, &second).await?;
-    assert_eq!(
-        resumed.approval.id, first.approval.id,
-        "restart uses the original random identity"
-    );
+    assert_eq!(resumed.approval.id, first.approval.id, "restart uses the original random identity");
     assert_eq!(resumed.approval.requested_at, first.approval.requested_at);
-    assert_eq!(
-        resumed.expected_generation, 1,
-        "the original request fingerprint keeps its frozen snapshot"
-    );
+    assert_eq!(resumed.expected_generation, 1, "the original request fingerprint keeps its frozen snapshot");
     let prepared = outputs::prepare(&pool, &req).await?;
-    let op = db::writer::class_a_operation(
-        "workflow_outputs.commit",
-        db::write_class::WriteLane::CriticalBarrier,
-        &key,
-    );
-    let mut tx = db::writer::begin_registered_immediate_transaction(&pool, op, "test").await?;
+    let mut tx = begin_commit_tx(&pool, &key).await?;
     assert_eq!(outputs::commit_prepared_tx(&mut tx, &prepared).await?, 3);
     db::repos::approvals::insert_tx(&mut tx, &resumed.approval).await?;
     tx.commit().await?;
-    assert_eq!(
-        db::repos::approvals::list_by_run(&pool, run).await?.len(),
-        1
-    );
-    let changed = BTreeMap::from([(
-        "blocker_boundary_status".to_owned(),
-        "changed basis".to_owned(),
-    )]);
-    outputs::commit(
-        &pool,
-        &request(run, &stage, "changed-basis", 3, &[], &changed),
-    )
-    .await?;
+    assert_eq!(db::repos::approvals::list_by_run(&pool, run).await?.len(), 1);
+    commit_single(&pool, run, &stage, "changed-basis", 3, "blocker_boundary_status", "changed basis").await?;
     let mut changed_basis = basis.clone();
     changed_basis.status.producing_generation = 4;
     changed_basis.status.source_sha256 = db::evidence_spool::sha256_hex(b"changed basis");
