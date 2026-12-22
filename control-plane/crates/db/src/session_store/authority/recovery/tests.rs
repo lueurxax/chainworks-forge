@@ -92,6 +92,19 @@ impl Fixture {
         self.db = repository(&self.url).await?;
         Ok(())
     }
+    async fn finish(&self) -> Result<()> {
+        self.stop().await;
+        self.remove_namespace().await
+    }
+    async fn capture_verified(&self) -> Result<(Vec<u8>, backup::Snapshot)> {
+        let bytes = capture(&self.pg, &self.store).await?;
+        let snapshot = verify(&self.pg, &self.store, &bytes, &sha256_hex(&bytes)).await?;
+        Ok((bytes, snapshot))
+    }
+    async fn exec_pg(&self, sql: &'static str) -> Result<()> {
+        sqlx::query(sql).bind(&self.store).execute(&self.pg).await?;
+        Ok(())
+    }
     async fn check(&self) -> Result<()> {
         let row: (i64, String, String) = sqlx::query_as(
             "SELECT f.applied_seq,w.status,o.inline_body
@@ -117,10 +130,7 @@ impl Fixture {
 
         let run_id = RunId::new();
         let sources = [
-            SourceProvenance::IdeaSeed {
-                run_id,
-                idea_id: IdeaId::new(),
-            },
+            SourceProvenance::IdeaSeed { run_id, idea_id: IdeaId::new() },
             SourceProvenance::WorkflowOutput {
                 source: SourceReference {
                     run_id,
@@ -170,12 +180,8 @@ async fn principal_history_survives_cold_restore_and_restart_without_agent_grant
     let exported: Value = serde_json::from_slice(&bytes)?;
     let rows = exported["tables"][PRINCIPAL_ADMISSIONS].as_array().unwrap();
     assert_eq!(rows.len(), 2);
-    assert!(rows
-        .iter()
-        .all(|r| r["store_id"] == f.store && r["principal_id"] == "reader"));
-    assert!(rows
-        .iter()
-        .any(|r| r["policy_version"] == 5 && r["sources_json"] == "[]"));
+    assert!(rows.iter().all(|r| r["store_id"] == f.store && r["principal_id"] == "reader"));
+    assert!(rows.iter().any(|r| r["policy_version"] == 5 && r["sources_json"] == "[]"));
     let snapshot = verify(&f.pg, &f.store, &bytes, &sha256_hex(&bytes)).await?;
     f.restore_and_reopen(&snapshot).await?;
     let (restored, missing) = read(&mut *f.pg.acquire().await?, &f.store).await?;
@@ -189,18 +195,11 @@ async fn principal_history_survives_cold_restore_and_restart_without_agent_grant
     assert!(!restored["publication_guards"]
         .iter()
         .any(|row| row["relation"] == "control_review_source_release_admissions"));
-    sqlx::query(
-        "UPDATE public.principal_release_admissions SET principal_id='other' WHERE store_id=$1",
-    )
-    .bind(&f.store)
-    .execute(&f.pg)
-    .await?;
+    f.exec_pg("UPDATE public.principal_release_admissions SET principal_id='other' WHERE store_id=$1").await?;
     f.stop().await;
-    let error = restore(&f.pg, &snapshot).await.unwrap_err();
-    assert_eq!(error.to_string(), "session_restore_rows_mismatch");
-    other.stop().await;
-    f.remove_namespace().await?;
-    other.remove_namespace().await
+    assert_eq!(restore(&f.pg, &snapshot).await.unwrap_err().to_string(), "session_restore_rows_mismatch");
+    other.finish().await?;
+    f.remove_namespace().await
 }
 
 #[tokio::test]
@@ -209,47 +208,25 @@ async fn principal_history_rejects_rehashed_foreign_store_and_invalid_sources() 
     use crate::repos::review_source_access::SourceProvenance;
     use domain::ids::{IdeaId, RunId};
 
-    let mut f = Fixture::new().await?;
+    let f = Fixture::new().await?;
     let bytes = f.capture_principal_history().await?;
     let original: Value = serde_json::from_slice(&bytes)?;
     let foreign = uuid::Uuid::new_v4().to_string();
-    let run_id: RunId =
-        serde_json::from_value(original["tables"][PRINCIPAL_ADMISSIONS][0]["run_id"].clone())?;
-    let other_run = serde_json::to_string(&[SourceProvenance::IdeaSeed {
-        run_id: RunId::new(),
-        idea_id: IdeaId::new(),
-    }])?;
+    let run_id: RunId = serde_json::from_value(original["tables"][PRINCIPAL_ADMISSIONS][0]["run_id"].clone())?;
+    let other_run = serde_json::to_string(&[SourceProvenance::IdeaSeed { run_id: RunId::new(), idea_id: IdeaId::new() }])?;
     let invalid = serde_json::to_string(&[SourceProvenance::FileGeneration {
-        run_id,
-        name: "private".into(),
-        generation_id: "1".into(),
-        source_sha256: "invalid".into(),
+        run_id, name: "private".into(), generation_id: "1".into(), source_sha256: "invalid".into(),
     }])?;
     let no_id = serde_json::to_string(&[SourceProvenance::LegacyArtifact {
-        run_id,
-        name: "imported".into(),
-        artifact_id: String::new(),
-        source_sha256: None,
+        run_id, name: "imported".into(), artifact_id: String::new(), source_sha256: None,
     }])?;
     for (field, value, reason) in [
         ("store_id", foreign, "principal_history_identity"),
-        (
-            "principal_id",
-            String::new(),
-            "principal_history_principal_missing",
-        ),
+        ("principal_id", String::new(), "principal_history_principal_missing"),
         ("sources_json", other_run, "principal_history_provenance"),
-        (
-            "sources_json",
-            invalid.clone(),
-            "principal_history_provenance",
-        ),
+        ("sources_json", invalid.clone(), "principal_history_provenance"),
         ("sources_json", no_id, "principal_history_provenance"),
-        (
-            "agent_execution_id",
-            uuid::Uuid::new_v4().to_string(),
-            "principal_history_shape",
-        ),
+        ("agent_execution_id", uuid::Uuid::new_v4().to_string(), "principal_history_shape"),
     ] {
         let mut altered = original.clone();
         altered["tables"][PRINCIPAL_ADMISSIONS][0][field] = Value::String(value);
@@ -267,9 +244,7 @@ async fn principal_history_rejects_rehashed_foreign_store_and_invalid_sources() 
         .execute(&f.pg)
         .await?;
     let error = repository(&f.url).await.unwrap_err();
-    assert!(error
-        .chain()
-        .any(|cause| cause.to_string() == "principal_history_provenance"));
+    assert!(error.chain().any(|cause| cause.to_string() == "principal_history_provenance"));
     f.remove_namespace().await
 }
 
@@ -284,23 +259,17 @@ async fn execution_owner_cannot_be_replaced_during_uncommitted_work() -> Result<
         .await?;
     let owner = f.store.parse()?;
     let contender = sqlx::postgres::PgPoolOptions::new()
-        .connect_with((*f.pg.connect_options()).clone().options([("chainworks.store_id",f.store.clone())])).await?;
-    assert!(session_store::lease::Lease::claim(&contender, owner)
-        .await?
-        .is_none());
+        .connect_with((*f.pg.connect_options()).clone().options([("chainworks.store_id", f.store.clone())]))
+        .await?;
+    assert!(session_store::lease::Lease::claim(&contender, owner).await?.is_none());
     let capture = capture(&f.pg, &f.store);
     tokio::pin!(capture);
-    assert!(
-        tokio::time::timeout(std::time::Duration::from_millis(100), &mut capture)
-            .await
-            .is_err()
-    );
+    assert!(tokio::time::timeout(std::time::Duration::from_millis(100), &mut capture).await.is_err());
     tx.rollback().await?;
     let bytes = capture.await?;
     verify(&f.pg, &f.store, &bytes, &sha256_hex(&bytes)).await?;
     f.check().await?;
-    f.stop().await;
-    f.remove_namespace().await
+    f.finish().await
 }
 
 #[tokio::test]
@@ -322,23 +291,14 @@ async fn operator_restore_verifies_owner_after_controller_restart() -> Result<()
     let path = crate::pg_fixture::backup_destination(&f.db).await?;
     let window = recovery::begin_backup(&f.db, &path).await?;
     recovery::complete_backup(&f.db, &window).await?;
-    // The host can report a path change between the sealed cut and a crash.
     let observation = network_migration_epoch();
-    writer::shared_writer_for(&f.db)
-        .await
-        .unwrap()
-        .record_network_migration(&observation, &Default::default())
-        .await?
-        .unwrap();
+    writer::shared_writer_for(&f.db).await.unwrap().record_network_migration(&observation, &Default::default()).await?.unwrap();
     session_store::flush_execution(&f.db).await?;
     let observed: backup::Snapshot = serde_json::from_slice(&capture(&f.pg, &f.store).await?)?;
     backup::verify_temporary(&f.pg, &observed).await?;
     let history = &observed.tables;
     let report = history[SCHEDULER_REPORTS].last().unwrap();
-    let facts = &history["publication_guards"]
-        .iter()
-        .find(|g| g["identity"] == observation.id)
-        .unwrap()["facts"];
+    let facts = &history["publication_guards"].iter().find(|g| g["identity"] == observation.id).unwrap()["facts"];
     super::observations::validate(report, facts)?;
     let mut changed_report = report.clone();
     changed_report["wait_ms"] = serde_json::json!(report["wait_ms"].as_i64().unwrap() + 1);
@@ -355,24 +315,16 @@ async fn operator_restore_verifies_owner_after_controller_restart() -> Result<()
     session_store::flush_execution(&f.db).await?;
     let current: String = sqlx::query_scalar(epoch).fetch_one(&f.db).await?;
     assert_ne!(old, current, "restart did not rotate the controller");
-    // Run the same maintenance writer that records a restarted daemon.
     crate::repos::maintenance::run_reaper(&f.db).await?;
-    // The operator starts a new process after sealing the backup. P083
-    // requires an additional baseline before the process can serve requests.
-    let boot = "clock-restart-test";
-    let (sample, generation) =
-        session_store::clock::startup(&f.db, boot, 910, chrono::Utc::now()).await?;
+    let (sample, generation) = session_store::clock::startup(&f.db, "clock-restart-test", 910, chrono::Utc::now()).await?;
     assert_eq!(generation, 1);
     assert_eq!(session_store::clock::current(&f.db).await?, Some(sample));
-    let count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM public.execution_clock_baselines WHERE store_id=$1",
-    )
-    .bind(&f.store)
-    .fetch_one(&f.pg)
-    .await?;
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM public.execution_clock_baselines WHERE store_id=$1")
+        .bind(&f.store)
+        .fetch_one(&f.pg)
+        .await?;
     assert_eq!(count, 1);
-    let barrier =
-        review_storage::restore_pause::on(format!("operator-restore:{}", window.backup_id));
+    let barrier = review_storage::restore_pause::on(format!("operator-restore:{}", window.backup_id));
     let local = f.db.clone();
     let mut restoring = tokio::spawn(async move {
         lifecycle::restore_last_verified_expected(&local, &window.backup_id).await
@@ -382,20 +334,14 @@ async fn operator_restore_verifies_owner_after_controller_restart() -> Result<()
             result??;
             anyhow::bail!("restore skipped the second comparison")
         }
-        reached = tokio::time::timeout(std::time::Duration::from_secs(8),barrier.entered()) => reached?,
+        reached = tokio::time::timeout(std::time::Duration::from_secs(8), barrier.entered()) => reached?,
     }
     let event = network_migration_epoch();
-    let mut write = Box::pin(crate::repos::scheduler::insert_host_interruption_epoch(
-        &f.db, &event,
-    ));
+    let mut write = Box::pin(crate::repos::scheduler::insert_host_interruption_epoch(&f.db, &event));
     let early = tokio::time::timeout(std::time::Duration::from_millis(300), &mut write).await;
     barrier.release();
-    let missing = restoring.await??;
-    assert!(missing.is_empty(), "operator restore reported a gap");
-    assert!(
-        early.is_err(),
-        "non-disruptive monitor crossed the restore fence"
-    );
+    assert!(restoring.await??.is_empty(), "operator restore reported a gap");
+    assert!(early.is_err(), "non-disruptive monitor crossed the restore fence");
     write.await?;
     session_store::flush_execution(&f.db).await?;
     let recorded: i64 = sqlx::query_scalar(
@@ -410,12 +356,13 @@ async fn operator_restore_verifies_owner_after_controller_restart() -> Result<()
     let survives: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM public.scheduler_reports s JOIN public.publication_guards g ON g.store_id=s.store_id
            AND g.identity=s.snapshot->>'last_host_interruption_epoch_id' AND g.relation='control_host_interruption_epochs'
-         WHERE s.store_id=$1 AND g.identity=$2 AND s.operation='host_interruption.record_non_disruptive_epoch'")
-        .bind(&f.store).bind(&observation.id).fetch_one(&f.pg).await?;
-    assert_eq!(
-        survives, 1,
-        "post-cut monitor record disappeared or was replayed"
-    );
+         WHERE s.store_id=$1 AND g.identity=$2 AND s.operation='host_interruption.record_non_disruptive_epoch'",
+    )
+    .bind(&f.store)
+    .bind(&observation.id)
+    .fetch_one(&f.pg)
+    .await?;
+    assert_eq!(survives, 1, "post-cut monitor record disappeared or was replayed");
     let retained: String = sqlx::query_scalar(
         "SELECT facts->>'epoch' FROM public.publication_guards
          WHERE store_id=$1 AND relation='execution_source_controller'",
@@ -436,42 +383,26 @@ async fn operator_restore_verifies_owner_after_controller_restart() -> Result<()
         .bind(uuid::Uuid::new_v4().to_string())
         .execute(&f.pg)
         .await?;
-    let err = super::read(&mut *f.pg.acquire().await?, &f.store)
-        .await
-        .unwrap_err();
-    assert_eq!(err.to_string(), "source_epoch_mismatch");
-    sqlx::query("DELETE FROM public.execution_source_epochs WHERE store_id=$1")
-        .bind(&f.store)
-        .execute(&f.pg)
-        .await?;
-    let missing = super::read(&mut *f.pg.acquire().await?, &f.store)
-        .await
-        .unwrap_err();
-    assert_eq!(missing.to_string(), "source_epoch_mismatch");
-    f.stop().await;
-    f.remove_namespace().await
+    assert_eq!(super::read(&mut *f.pg.acquire().await?, &f.store).await.unwrap_err().to_string(), "source_epoch_mismatch");
+    f.exec_pg("DELETE FROM public.execution_source_epochs WHERE store_id=$1").await?;
+    assert_eq!(super::read(&mut *f.pg.acquire().await?, &f.store).await.unwrap_err().to_string(), "source_epoch_mismatch");
+    f.finish().await
 }
 
 #[tokio::test]
 #[ignore = "requires explicit isolated PostgreSQL fixture"]
-async fn postgres_cold_restore_includes_queue_and_publication_and_rejects_divergence() -> Result<()>
-{
+async fn postgres_cold_restore_includes_queue_and_publication_and_rejects_divergence() -> Result<()> {
     let mut f = Fixture::new().await?;
     crate::repos::steward::set_post_run_trigger_config(&f.db, true, 7).await?;
     f.stage().await?;
     f.check().await?;
     session_store::flush_execution(&f.db).await?;
-    let bytes = capture(&f.pg, &f.store).await?;
-    let snapshot = verify(&f.pg, &f.store, &bytes, &sha256_hex(&bytes)).await?;
+    let (_bytes, snapshot) = f.capture_verified().await?;
     f.restore_and_reopen(&snapshot).await?;
     f.check().await?;
-    let trigger = crate::repos::steward::post_run_trigger_config(&f.db).await?;
-    assert_eq!(trigger, (true, 7));
+    assert_eq!(crate::repos::steward::post_run_trigger_config(&f.db).await?, (true, 7));
     f.stop().await;
-    sqlx::query("UPDATE public.work_items SET attempt_count=1 WHERE store_id=$1")
-        .bind(&f.store)
-        .execute(&f.pg)
-        .await?;
+    f.exec_pg("UPDATE public.work_items SET attempt_count=1 WHERE store_id=$1").await?;
     assert!(restore(&f.pg, &snapshot).await.is_err());
     f.remove_namespace().await
 }
@@ -481,8 +412,6 @@ async fn postgres_cold_restore_includes_queue_and_publication_and_rejects_diverg
 async fn startup_receipts_wait_for_commit_confirmation_but_refuse_a_lost_reply() -> Result<()> {
     let f = Fixture::new().await?;
     let store = session_store::get(&f.db).unwrap();
-    // Model a normalization writer awaiting PostgreSQL's commit reply while
-    // startup reconciles the terminal preclaims of interrupted providers.
     for confirmed in [true, false] {
         let writer = store.authority.write().await;
         store.authority.set_uncertain(true);
@@ -503,8 +432,7 @@ async fn startup_receipts_wait_for_commit_confirmation_but_refuse_a_lost_reply()
             assert_eq!(health.await.err().unwrap().to_string(), "publication_outcome_unknown");
         }
     }
-    f.stop().await;
-    f.remove_namespace().await
+    f.finish().await
 }
 
 #[tokio::test]
@@ -512,7 +440,6 @@ async fn startup_receipts_wait_for_commit_confirmation_but_refuse_a_lost_reply()
 async fn archive_waits_for_commit_confirmation_but_refuses_a_lost_reply() -> Result<()> {
     let f = Fixture::new().await?;
     let store = session_store::get(&f.db).unwrap();
-    // Exercise both sides of the same fence without racing a sleep.
     for confirmed in [true, false] {
         let writer = store.authority.write().await;
         store.authority.set_uncertain(true);
@@ -529,8 +456,7 @@ async fn archive_waits_for_commit_confirmation_but_refuses_a_lost_reply() -> Res
             assert_eq!(outcome.err().unwrap().to_string(), "publication_outcome_unknown");
         }
     }
-    f.stop().await;
-    f.remove_namespace().await
+    f.finish().await
 }
 
 #[tokio::test]
@@ -538,9 +464,7 @@ async fn archive_waits_for_commit_confirmation_but_refuses_a_lost_reply() -> Res
 async fn ambiguous_commit_replays_once_and_wrong_branch_is_rejected() -> Result<()> {
     let mut f = Fixture::new().await?;
     f.stage().await?;
-    let bytes = capture(&f.pg, &f.store).await?;
-    let snapshot = verify(&f.pg, &f.store, &bytes, &sha256_hex(&bytes)).await?;
-    // Lose the process's confirmation immediately after the durable commit.
+    let (_bytes, snapshot) = f.capture_verified().await?;
     let store = session_store::get(&f.db).unwrap();
     store.authority.set_uncertain(true);
     assert!(super::super::native::require_confirmed(&store).is_err());
@@ -552,10 +476,7 @@ async fn ambiguous_commit_replays_once_and_wrong_branch_is_rejected() -> Result<
         .await?;
     assert_eq!(count, 1);
     f.stop().await;
-    sqlx::query("UPDATE public.execution_frontiers SET token=repeat('a',32) WHERE store_id=$1")
-        .bind(&f.store)
-        .execute(&f.pg)
-        .await?;
+    f.exec_pg("UPDATE public.execution_frontiers SET token=repeat('a',32) WHERE store_id=$1").await?;
     assert!(restore(&f.pg, &snapshot).await.is_err());
     f.remove_namespace().await
 }
@@ -565,22 +486,20 @@ async fn ambiguous_commit_replays_once_and_wrong_branch_is_rejected() -> Result<
 async fn lost_attempt_rejects_entire_mixed_publication_and_queue_transaction() -> Result<()> {
     let f = Fixture::new().await?;
     f.stage().await?;
-    sqlx::query("UPDATE public.work_items SET attempt_count=1 WHERE store_id=$1")
-        .bind(&f.store)
-        .execute(&f.pg)
-        .await?;
+    f.exec_pg("UPDATE public.work_items SET attempt_count=1 WHERE store_id=$1").await?;
     let mut tx = writer::begin_repository_transaction(&f.db, "work_items.claim_next").await?;
     sqlx::query("UPDATE workflow_output_objects SET inline_body=NULL")
         .execute(&mut **tx)
         .await?;
-    let cas=sqlx::query("UPDATE work_items SET status='running',attempt_count=1 WHERE id='queued' AND status='pending' AND attempt_count=0")
-        .execute(&mut **tx).await?;
+    let cas = sqlx::query("UPDATE work_items SET status='running',attempt_count=1 WHERE id='queued' AND status='pending' AND attempt_count=0")
+        .execute(&mut **tx)
+        .await?;
     assert_eq!(cas.rows_affected(), 0);
     tx.rollback().await?;
     f.check().await?;
-    f.stop().await;
-    f.remove_namespace().await
+    f.finish().await
 }
+
 #[tokio::test]
 #[ignore = "requires explicit isolated PostgreSQL fixture"]
 async fn queue_json_update_preserves_the_original_db_text_and_next_cas() -> Result<()> {
@@ -596,20 +515,16 @@ async fn queue_json_update_preserves_the_original_db_text_and_next_cas() -> Resu
         .execute(&mut **tx)
         .await?;
         tx.commit().await?;
-        let local: String =
-            sqlx::query_scalar("SELECT payload_json FROM work_items WHERE id='queued'")
-                .fetch_one(&f.db)
-                .await?;
-        let remote: String = sqlx::query_scalar(
-            "SELECT payload_json FROM public.work_items WHERE store_id=$1 AND id='queued'",
-        )
-        .bind(&f.store)
-        .fetch_one(&f.pg)
-        .await?;
+        let local: String = sqlx::query_scalar("SELECT payload_json FROM work_items WHERE id='queued'")
+            .fetch_one(&f.db)
+            .await?;
+        let remote: String = sqlx::query_scalar("SELECT payload_json FROM public.work_items WHERE store_id=$1 AND id='queued'")
+            .bind(&f.store)
+            .fetch_one(&f.pg)
+            .await?;
         assert_eq!(local.as_bytes(), remote.as_bytes());
     }
-    f.stop().await;
-    f.remove_namespace().await
+    f.finish().await
 }
 
 #[tokio::test]
@@ -623,8 +538,7 @@ async fn scheduler_history_rejects_rehashed_corruption_and_survives_cold_restore
     use serde_json::json;
 
     let mut f = Fixture::new().await?;
-    let run = uuid::Uuid::new_v4().to_string();
-    let now = chrono::Utc::now();
+    let (run, now) = (uuid::Uuid::new_v4().to_string(), chrono::Utc::now());
     let mut tx = writer::begin_repository_transaction(&f.db, "work_items.enqueue").await?;
     sqlx::query(
         "INSERT INTO work_items(id,kind,status,payload_json,run_id,created_at,scheduled_at,started_at,attempt_count)
@@ -636,7 +550,7 @@ async fn scheduler_history_rejects_rehashed_corruption_and_survives_cold_restore
     .bind(now.to_rfc3339())
     .execute(&mut **tx)
     .await?;
-    crate::session_store::authority::bind_scheduler_claim(&mut **tx,&run,"claimed").await?;
+    crate::session_store::authority::bind_scheduler_claim(&mut **tx, &run, "claimed").await?;
     tx.commit().await?;
     session_store::flush_execution(&f.db).await?;
 
@@ -650,23 +564,13 @@ async fn scheduler_history_rejects_rehashed_corruption_and_survives_cold_restore
     let capacity = InvokeAgentCapacityConfig::default();
     commit_invoke_start(&f.db, &service, &capacity).await?;
     refresh_queue_summaries(&f.db, &capacity).await?;
-    let health = latest_health_snapshot(&f.db)
-        .await?
-        .context("missing_health_snapshot")?;
-    assert_eq!(
-        (health.queued_count, health.active_agent_executions),
-        (1, 1)
-    );
+    let health = latest_health_snapshot(&f.db).await?.context("missing_health_snapshot")?;
+    assert_eq!((health.queued_count, health.active_agent_executions), (1, 1));
     let bytes = capture(&f.pg, &f.store).await?;
     let exported: Value = serde_json::from_slice(&bytes)?;
-    let history = exported["tables"][SCHEDULER_REPORTS]
-        .as_array()
-        .context("missing_history")?;
+    let history = exported["tables"][SCHEDULER_REPORTS].as_array().context("missing_history")?;
     assert_eq!(history.len(), 2);
-    let first = history
-        .iter()
-        .position(|row| row["revision"] == 1)
-        .context("missing_start")?;
+    let first = history.iter().position(|row| row["revision"] == 1).context("missing_start")?;
     let second = 1 - first;
     assert_eq!(history[first]["service"], serde_json::to_value(&service)?);
     assert_eq!(history[second]["snapshot"], serde_json::to_value(&health)?);
@@ -681,82 +585,26 @@ async fn scheduler_history_rejects_rehashed_corruption_and_survives_cold_restore
     .bind(&f.store)
     .execute(&mut *invalid)
     .await?;
-    let error = read(&mut invalid, &f.store).await.unwrap_err();
-    assert_eq!(error.to_string(), "scheduler_receipt_missing");
+    assert_eq!(read(&mut invalid, &f.store).await.unwrap_err().to_string(), "scheduler_receipt_missing");
     invalid.rollback().await?;
 
     f.stop().await;
     f.remove_namespace().await?;
     for (revision, pointer, replacement, expected) in [
-        (
-            first,
-            "/store_id",
-            json!("foreign"),
-            "scheduler_restore_store_mismatch",
-        ),
+        (first, "/store_id", json!("foreign"), "scheduler_restore_store_mismatch"),
         (second, "/revision", json!(3), "scheduler_revision_gap"),
         (second, "/revision", json!(1), "scheduler_revision_gap"),
-        (
-            first,
-            "/service/scope_id",
-            json!("foreign"),
-            "scheduler_service_scope",
-        ),
-        (
-            first,
-            "/service/last_claimed_work_item_id",
-            json!("unknown"),
-            "scheduler_service_work_missing",
-        ),
-        (
-            first,
-            "/service",
-            Value::Null,
-            "scheduler_service_operation",
-        ),
-        (
-            second,
-            "/snapshot/id",
-            history[first]["snapshot"]["id"].clone(),
-            "scheduler_snapshot_identity",
-        ),
-        (
-            second,
-            "/snapshot/db_writer_wait_p95_ms",
-            json!(-1),
-            "scheduler_history_mismatch",
-        ),
-        (
-            second,
-            "/snapshot/active_agent_executions",
-            json!("1"),
-            "scheduler_report_shape",
-        ),
-        (
-            second,
-            "/snapshot/command_latency_p95_ms_json",
-            json!(r#"{"cancel_run":-7}"#),
-            "scheduler_command_latency",
-        ),
-        (
-            second,
-            "/summaries/1/scope_id",
-            json!("different"),
-            "scheduler_summary_scope",
-        ),
+        (first, "/service/scope_id", json!("foreign"), "scheduler_service_scope"),
+        (first, "/service/last_claimed_work_item_id", json!("unknown"), "scheduler_service_work_missing"),
+        (first, "/service", Value::Null, "scheduler_service_operation"),
+        (second, "/snapshot/id", history[first]["snapshot"]["id"].clone(), "scheduler_snapshot_identity"),
+        (second, "/snapshot/db_writer_wait_p95_ms", json!(-1), "scheduler_history_mismatch"),
+        (second, "/snapshot/active_agent_executions", json!("1"), "scheduler_report_shape"),
+        (second, "/snapshot/command_latency_p95_ms_json", json!(r#"{"cancel_run":-7}"#), "scheduler_command_latency"),
+        (second, "/summaries/1/scope_id", json!("different"), "scheduler_summary_scope"),
         (second, "/summaries", json!([]), "scheduler_summary_totals"),
-        (
-            second,
-            "/operation",
-            json!(""),
-            "scheduler_report_operation",
-        ),
-        (
-            second,
-            "/receipt_id",
-            json!("orphan"),
-            "scheduler_receipt_missing",
-        ),
+        (second, "/operation", json!(""), "scheduler_report_operation"),
+        (second, "/receipt_id", json!("orphan"), "scheduler_receipt_missing"),
     ] {
         let mut altered = exported.clone();
         let row = &mut altered["tables"][SCHEDULER_REPORTS][revision];
@@ -769,11 +617,7 @@ async fn scheduler_history_rejects_rehashed_corruption_and_survives_cold_restore
             .await
             .err()
             .with_context(|| format!("tampered {pointer} accepted"))?;
-        assert_eq!(
-            error.to_string(),
-            expected,
-            "incorrect rejection of {pointer}"
-        );
+        assert_eq!(error.to_string(), expected, "incorrect rejection of {pointer}");
     }
 
     let snapshot = verify(&f.pg, &f.store, &bytes, &sha256_hex(&bytes)).await?;
@@ -785,6 +629,5 @@ async fn scheduler_history_rejects_rehashed_corruption_and_survives_cold_restore
     assert_eq!(&restored[SCHEDULER_REPORTS], history);
     assert_eq!(get_service_state(&f.db, "run", &run).await?, Some(service));
     assert_eq!(latest_health_snapshot(&f.db).await?, Some(health));
-    f.stop().await;
-    f.remove_namespace().await
+    f.finish().await
 }
