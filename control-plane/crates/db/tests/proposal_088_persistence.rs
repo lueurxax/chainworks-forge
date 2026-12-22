@@ -19,49 +19,17 @@ use domain::ids::{AgentExecutionId, IdeaId, RunId, StageExecutionId};
 use sqlx::Row;
 
 async fn setup_db() -> sqlx::PgPool {
-    let pool = crate::pg_fixture::open("")
-        .await
-        .expect("isolated PostgreSQL owner");
+    let pool = crate::pg_fixture::open("").await.expect("isolated PostgreSQL owner");
     let writer = std::sync::Arc::new(db::writer::DbWriter::new(pool.clone()));
-    db::writer::register_shared_writer(&pool, writer)
-        .await
-        .expect("test shared DbWriter registration failed");
+    db::writer::register_shared_writer(&pool, writer).await.expect("test shared DbWriter registration failed");
     pool
 }
 
 async fn seed_execution(pool: &sqlx::PgPool) -> (RunId, StageExecutionId, AgentExecutionId) {
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let stage_id = StageExecutionId::new();
-    let exec_id = AgentExecutionId::new();
-
-    ideas::insert(
-        pool,
-        &workflow::active_idea(idea_id, "P088 test", Utc::now()),
-    )
-    .await
-    .unwrap();
-
-    runs::insert(
-        pool,
-        &workflow::running_run(run_id, idea_id, "wf-p088", "P088", Utc::now()),
-    )
-    .await
-    .unwrap();
-
-    stages::insert(
-        pool,
-        &workflow::running_stage(
-            stage_id,
-            run_id,
-            "state_implementation",
-            "Implementation",
-            Utc::now(),
-        ),
-    )
-    .await
-    .unwrap();
-
+    let (idea_id, run_id, stage_id, exec_id) = (IdeaId::new(), RunId::new(), StageExecutionId::new(), AgentExecutionId::new());
+    ideas::insert(pool, &workflow::active_idea(idea_id, "P088 test", Utc::now())).await.unwrap();
+    runs::insert(pool, &workflow::running_run(run_id, idea_id, "wf-p088", "P088", Utc::now())).await.unwrap();
+    stages::insert(pool, &workflow::running_stage(stage_id, run_id, "state_implementation", "Implementation", Utc::now())).await.unwrap();
     agent_executions::insert(
         pool,
         &AgentExecution {
@@ -70,10 +38,7 @@ async fn seed_execution(pool: &sqlx::PgPool) -> (RunId, StageExecutionId, AgentE
             session_generation_id: Some("generation-1".into()),
             ..crate::test_records::test_execution(Some(stage_id))
         },
-    )
-    .await
-    .unwrap();
-
+    ).await.unwrap();
     (run_id, stage_id, exec_id)
 }
 
@@ -228,45 +193,24 @@ fn sample_output_decision(
 }
 
 async fn upsert_empty(pool: &sqlx::PgPool, receipt: &CodeWriterCompletionReceiptRecord) {
-    code_writer_completion_receipts::upsert(pool, receipt, &[], &[])
-        .await
-        .unwrap();
+    code_writer_completion_receipts::upsert(pool, receipt, &[], &[]).await.unwrap();
 }
 
-async fn find_receipt(
-    pool: &sqlx::PgPool,
-    exec_id: AgentExecutionId,
-) -> domain::code_writer_completion::CodeWriterCompletionReceiptReadback {
-    code_writer_completion_receipts::find_by_execution_id(pool, exec_id)
-        .await
-        .unwrap()
-        .expect("receipt should round-trip")
+async fn find_receipt(pool: &sqlx::PgPool, exec_id: AgentExecutionId) -> domain::code_writer_completion::CodeWriterCompletionReceiptReadback {
+    code_writer_completion_receipts::find_by_execution_id(pool, exec_id).await.unwrap().expect("receipt should round-trip")
 }
 
-async fn list_canonical(
-    pool: &sqlx::PgPool,
-    run_id: RunId,
-) -> Vec<domain::code_writer_completion::CodeWriterCompletionReceiptReadback> {
-    code_writer_completion_receipts::list_canonical_by_run(pool, run_id)
-        .await
-        .unwrap()
+async fn list_canonical(pool: &sqlx::PgPool, run_id: RunId) -> Vec<domain::code_writer_completion::CodeWriterCompletionReceiptReadback> {
+    code_writer_completion_receipts::list_canonical_by_run(pool, run_id).await.unwrap()
 }
 
-async fn upsert_settlement(
-    pool: &sqlx::PgPool,
-    receipt: &CodeWriterCompletionReceiptRecord,
-    rows: &[domain::code_writer_completion::CodeWriterOutputSettlementRow],
-) -> anyhow::Result<()> {
-    code_writer_completion_receipts::upsert_with_settlement_rows(pool, receipt, &[], &[], rows)
-        .await
+async fn upsert_settlement(pool: &sqlx::PgPool, receipt: &CodeWriterCompletionReceiptRecord, rows: &[domain::code_writer_completion::CodeWriterOutputSettlementRow]) -> anyhow::Result<()> {
+    code_writer_completion_receipts::upsert_with_settlement_rows(pool, receipt, &[], &[], rows).await
 }
 
 async fn delete_receipt_link(pool: &sqlx::PgPool, receipt_id: &str) {
     sqlx::query("DELETE FROM code_writer_completion_receipt_links WHERE receipt_id = $1")
-        .bind(receipt_id)
-        .execute(pool)
-        .await
-        .unwrap();
+        .bind(receipt_id).execute(pool).await.unwrap();
 }
 
 fn minimal_completion_receipt_for_provider(
@@ -277,14 +221,7 @@ fn minimal_completion_receipt_for_provider(
     provider: &str,
     created_at: chrono::DateTime<Utc>,
 ) -> CodeWriterCompletionReceiptRecord {
-    let mut receipt = minimal_completion_receipt(
-        id,
-        run_id,
-        stage_id,
-        exec_id,
-        "missing_required_outputs",
-        created_at,
-    );
+    let mut receipt = minimal_completion_receipt(id, run_id, stage_id, exec_id, "missing_required_outputs", created_at);
     receipt.provider = provider.into();
     receipt.model = Some(provider_model(provider).into());
     receipt.activation_source = "declared_output_settlement_failed".into();
@@ -293,11 +230,7 @@ fn minimal_completion_receipt_for_provider(
     receipt
 }
 
-async fn set_completion_link_updated_at(
-    pool: &sqlx::PgPool,
-    receipt_id: &str,
-    updated_at: chrono::DateTime<Utc>,
-) {
+async fn set_completion_link_updated_at(pool: &sqlx::PgPool, receipt_id: &str, updated_at: chrono::DateTime<Utc>) {
     pg_test_support::execute!(
         pool,
         "UPDATE code_writer_completion_receipt_links SET updated_at = $1 WHERE receipt_id = $2",
@@ -310,39 +243,19 @@ async fn set_completion_link_updated_at(
 async fn proposal_088_runtime_receipts_preserve_prompt_level_rows_per_execution() {
     let pool = setup_db().await;
     let (_, _, exec_id) = seed_execution(&pool).await;
-
     let original = runtime_receipt(exec_id);
-    let repair = prompt_runtime_receipt(
-        exec_id,
-        "rr-completion-repair",
-        "code_writer_completion_repair",
-        1,
-    );
+    let repair = prompt_runtime_receipt(exec_id, "rr-completion-repair", "code_writer_completion_repair", 1);
+    agent_execution_runtime_receipts::upsert(&pool, &original).await.unwrap();
+    agent_execution_runtime_receipts::upsert_prompt_receipt(&pool, &repair).await.unwrap();
 
-    agent_execution_runtime_receipts::upsert(&pool, &original)
-        .await
-        .unwrap();
-    agent_execution_runtime_receipts::upsert_prompt_receipt(&pool, &repair)
-        .await
-        .unwrap();
-
-    let listed = agent_execution_runtime_receipts::list_by_execution_id(&pool, exec_id)
-        .await
-        .unwrap();
+    let listed = agent_execution_runtime_receipts::list_by_execution_id(&pool, exec_id).await.unwrap();
     assert_eq!(listed.len(), 2);
-    assert_eq!(listed[0].prompt_kind, "original");
-    assert_eq!(listed[0].turn_index, 0);
-    assert_eq!(listed[1].prompt_kind, "code_writer_completion_repair");
-    assert_eq!(listed[1].turn_index, 1);
-    assert_eq!(
-        listed[1].redacted_prompt_artifact_path.as_deref(),
-        Some(".chainworks/prompts/code_writer_completion_repair.md")
-    );
+    assert_eq!((listed[0].prompt_kind.as_str(), listed[0].turn_index), ("original", 0));
+    assert_eq!((listed[1].prompt_kind.as_str(), listed[1].turn_index), ("code_writer_completion_repair", 1));
+    assert_eq!(listed[1].redacted_prompt_artifact_path.as_deref(), Some(".chainworks/prompts/code_writer_completion_repair.md"));
 
     let original_readback = agent_execution_runtime_receipts::find_by_execution_id(&pool, exec_id)
-        .await
-        .unwrap()
-        .expect("legacy readback should return original prompt receipt");
+        .await.unwrap().expect("legacy readback should return original prompt receipt");
     assert_eq!(original_readback.agent_execution_id, exec_id);
     assert_eq!(original_readback.status, "completed");
 }
@@ -374,70 +287,31 @@ async fn proposal_088_completion_receipt_round_trips_with_text_and_output_decisi
         failed_stage_evidence_path: Some(".chainworks/evidence/failed.json".into()),
         ..crate::test_records::test_completion_receipt(run_id)
     };
-    let text_capture = sample_text_capture(
-        &receipt.id,
-        "code_writer_completion_repair",
-        1,
-        Utc::now(),
-    );
-    let output_decision = sample_output_decision(
-        &receipt.id,
-        Some("post-output-sha"),
-        "code_writer_completion_repair_turn",
-        "valid",
-        None,
-    );
-
+    let text_capture = sample_text_capture(&receipt.id, "code_writer_completion_repair", 1, Utc::now());
+    let output_decision = sample_output_decision(&receipt.id, Some("post-output-sha"), "code_writer_completion_repair_turn", "valid", None);
     let original_runtime = runtime_receipt(exec_id);
-    let repair_runtime = prompt_runtime_receipt(
-        exec_id,
-        "rr-completion-repair",
-        "code_writer_completion_repair",
-        1,
-    );
+    let repair_runtime = prompt_runtime_receipt(exec_id, "rr-completion-repair", "code_writer_completion_repair", 1);
 
     code_writer_completion_receipts::upsert_with_runtime_receipts(
-        &pool,
-        &receipt,
-        &[text_capture.clone()],
-        &[output_decision.clone()],
-        Some(&original_runtime),
-        Some(&repair_runtime),
-    )
-    .await
-    .unwrap();
+        &pool, &receipt, &[text_capture.clone()], &[output_decision.clone()], Some(&original_runtime), Some(&repair_runtime),
+    ).await.unwrap();
 
     let found = find_receipt(&pool, exec_id).await;
     assert_eq!(found.receipt, receipt);
     assert_eq!(found.text_captures, vec![text_capture]);
     assert_eq!(found.output_decisions, vec![output_decision]);
-    assert_eq!(
-        found
-            .prompt_evidence
-            .as_ref()
-            .and_then(|evidence| evidence.prompt_template_id.as_deref()),
-        Some("code_writer_completion_repair_template")
-    );
+    assert_eq!(found.prompt_evidence.as_ref().and_then(|e| e.prompt_template_id.as_deref()), Some("code_writer_completion_repair_template"));
 
-    let listed = code_writer_completion_receipts::list_by_run(&pool, run_id)
-        .await
-        .unwrap();
+    let listed = code_writer_completion_receipts::list_by_run(&pool, run_id).await.unwrap();
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].receipt.id, "p088-receipt");
 
     let link = sqlx::query(
         "SELECT receipt_id, run_id, stage_execution_id FROM code_writer_completion_receipt_links WHERE agent_execution_id = $1",
-    )
-    .bind(exec_id.to_string())
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    let linked_receipt_id: String = link.get("receipt_id");
-    let linked_run_id: String = link.get("run_id");
-    let linked_stage_execution_id: String = link.get("stage_execution_id");
-    assert_eq!(linked_receipt_id, "p088-receipt");
-    assert_eq!(linked_run_id, run_id.to_string());
-    assert_eq!(linked_stage_execution_id, stage_id.to_string());
+    ).bind(exec_id.to_string()).fetch_one(&pool).await.unwrap();
+    assert_eq!(link.get::<String, _>("receipt_id"), "p088-receipt");
+    assert_eq!(link.get::<String, _>("run_id"), run_id.to_string());
+    assert_eq!(link.get::<String, _>("stage_execution_id"), stage_id.to_string());
 }
 
 #[tokio::test]
@@ -446,51 +320,24 @@ async fn proposal_088_provider_independence_round_trips_claude_codex_junie_recei
     let (run_id, stage_id, claude_exec_id) = seed_execution(&pool).await;
     let codex_exec_id = seed_additional_execution(&pool, stage_id, "code_writer").await;
     let junie_exec_id = seed_additional_execution(&pool, stage_id, "code_writer").await;
-
-    let provider_execs = [
-        ("claude", claude_exec_id),
-        ("codex", codex_exec_id),
-        ("junie", junie_exec_id),
-    ];
-    for (provider, exec_id) in provider_execs {
+    for (provider, exec_id) in [("claude", claude_exec_id), ("codex", codex_exec_id), ("junie", junie_exec_id)] {
         sqlx::query("UPDATE agent_executions SET provider = $1, model = $2 WHERE id = $3")
-            .bind(provider)
-            .bind(provider_model(provider))
-            .bind(exec_id.to_string())
-            .execute(&pool)
-            .await
-            .unwrap();
-
-        let receipt = minimal_completion_receipt_for_provider(
-            &format!("p088-{provider}-receipt"),
-            run_id,
-            stage_id,
-            exec_id,
-            provider,
-            Utc::now(),
-        );
+            .bind(provider).bind(provider_model(provider)).bind(exec_id.to_string()).execute(&pool).await.unwrap();
+        let receipt = minimal_completion_receipt_for_provider(&format!("p088-{provider}-receipt"), run_id, stage_id, exec_id, provider, Utc::now());
         upsert_empty(&pool, &receipt).await;
     }
 
     let canonical = list_canonical(&pool, run_id).await;
-    let mut providers: Vec<_> = canonical
-        .iter()
-        .map(|receipt| receipt.receipt.provider.as_str())
-        .collect();
+    let mut providers: Vec<_> = canonical.iter().map(|r| r.receipt.provider.as_str()).collect();
     providers.sort_unstable();
     assert_eq!(providers, vec!["claude", "codex", "junie"]);
-    assert!(canonical.iter().all(|receipt| {
-        receipt.receipt.failure_class.as_deref()
-            == Some("work_completed_missing_current_attempt_outputs")
-            && receipt.receipt.completion_turn_result.as_deref() == Some("not_attempted")
+    assert!(canonical.iter().all(|r| {
+        r.receipt.failure_class.as_deref() == Some("work_completed_missing_current_attempt_outputs")
+            && r.receipt.completion_turn_result.as_deref() == Some("not_attempted")
     }));
-
     let summary = domain::code_writer_completion::project_implementation_completion(&canonical);
     assert_eq!(summary.status.value, "failed");
-    assert_eq!(
-        summary.next_operator_action.value,
-        "fix_chainworks_output_extraction"
-    );
+    assert_eq!(summary.next_operator_action.value, "fix_chainworks_output_extraction");
 }
 
 #[tokio::test]
@@ -517,37 +364,13 @@ async fn proposal_088_completion_receipt_replay_detects_text_capture_drift() {
         ..crate::test_records::test_completion_receipt(run_id)
     };
     let text_capture = sample_text_capture(&receipt.id, "original", 0, receipt.created_at);
-    let output_decision = sample_output_decision(
-        &receipt.id,
-        None,
-        "missing",
-        "missing",
-        Some("missing_required_output"),
-    );
-
-    code_writer_completion_receipts::upsert(
-        &pool,
-        &receipt,
-        &[text_capture.clone()],
-        &[output_decision.clone()],
-    )
-    .await
-    .unwrap();
+    let output_decision = sample_output_decision(&receipt.id, None, "missing", "missing", Some("missing_required_output"));
+    code_writer_completion_receipts::upsert(&pool, &receipt, &[text_capture.clone()], &[output_decision.clone()]).await.unwrap();
 
     let mut drifted_capture = text_capture;
     drifted_capture.extraction_input_sha256 = Some("different-sha".into());
-    let error = code_writer_completion_receipts::upsert(
-        &pool,
-        &receipt,
-        &[drifted_capture],
-        &[output_decision],
-    )
-    .await
-    .unwrap_err();
-    assert!(
-        error.to_string().contains("completion_receipt_conflict"),
-        "unexpected error: {error}"
-    );
+    let error = code_writer_completion_receipts::upsert(&pool, &receipt, &[drifted_capture], &[output_decision]).await.unwrap_err();
+    assert!(error.to_string().contains("completion_receipt_conflict"), "unexpected error: {error}");
 }
 
 #[tokio::test]
@@ -555,150 +378,79 @@ async fn proposal_088_canonical_readback_uses_receipt_link_not_latest_created_at
     let pool = setup_db().await;
     let (run_id, stage_id, active_exec_id) = seed_execution(&pool).await;
     let historical_exec_id = seed_additional_execution(&pool, stage_id, "code_writer").await;
-
-    let active_receipt = minimal_completion_receipt(
-        "p088-active-linked",
-        run_id,
-        stage_id,
-        active_exec_id,
-        "missing_required_outputs",
-        Utc::now() - Duration::minutes(10),
-    );
-    let historical_receipt = minimal_completion_receipt(
-        "p088-historical-newer",
-        run_id,
-        stage_id,
-        historical_exec_id,
-        "complete",
-        Utc::now(),
-    );
-
+    let active_receipt = minimal_completion_receipt("p088-active-linked", run_id, stage_id, active_exec_id, "missing_required_outputs", Utc::now() - Duration::minutes(10));
+    let historical_receipt = minimal_completion_receipt("p088-historical-newer", run_id, stage_id, historical_exec_id, "complete", Utc::now());
     upsert_empty(&pool, &active_receipt).await;
     upsert_empty(&pool, &historical_receipt).await;
     delete_receipt_link(&pool, &historical_receipt.id).await;
 
-    let all = code_writer_completion_receipts::list_by_run(&pool, run_id)
-        .await
-        .unwrap();
-    assert_eq!(all.len(), 2);
+    assert_eq!(code_writer_completion_receipts::list_by_run(&pool, run_id).await.unwrap().len(), 2);
     let canonical = list_canonical(&pool, run_id).await;
     assert_eq!(canonical.len(), 1);
     assert_eq!(canonical[0].receipt.id, "p088-active-linked");
-    let summary = domain::code_writer_completion::project_implementation_completion(&canonical);
-    assert_eq!(summary.status.value, "failed");
+    assert_eq!(domain::code_writer_completion::project_implementation_completion(&canonical).status.value, "failed");
 }
 
 #[tokio::test]
 async fn proposal_088_counts_consecutive_canonical_completed_no_diff_receipts() {
     let pool = setup_db().await;
     let (run_id, stage_id, diff_exec_id) = seed_execution(&pool).await;
-    let no_diff_exec_1 = seed_additional_execution(&pool, stage_id, "code_writer").await;
-    let no_diff_exec_2 = seed_additional_execution(&pool, stage_id, "code_writer").await;
-    let no_diff_exec_3 = seed_additional_execution(&pool, stage_id, "code_writer").await;
+    let no_diff_execs = [
+        seed_additional_execution(&pool, stage_id, "code_writer").await,
+        seed_additional_execution(&pool, stage_id, "code_writer").await,
+        seed_additional_execution(&pool, stage_id, "code_writer").await,
+    ];
     let base = Utc::now();
-
-    let mut diff_receipt = minimal_completion_receipt(
-        "p088-diff-before-no-diff",
-        run_id,
-        stage_id,
-        diff_exec_id,
-        "complete",
-        base - Duration::minutes(30),
-    );
+    let mut diff_receipt = minimal_completion_receipt("p088-diff-before-no-diff", run_id, stage_id, diff_exec_id, "complete", base - Duration::minutes(30));
     diff_receipt.current_attempt_changed_path_count = 2;
     upsert_empty(&pool, &diff_receipt).await;
     set_completion_link_updated_at(&pool, &diff_receipt.id, diff_receipt.created_at).await;
 
-    let no_diff_receipts = [
-        (
-            "p088-no-diff-1",
-            no_diff_exec_1,
-            base - Duration::minutes(20),
-        ),
-        (
-            "p088-no-diff-2",
-            no_diff_exec_2,
-            base - Duration::minutes(10),
-        ),
-        ("p088-no-diff-3", no_diff_exec_3, base),
-    ];
-    for (receipt_id, exec_id, created_at) in no_diff_receipts {
-        let mut receipt = minimal_completion_receipt(
-            receipt_id, run_id, stage_id, exec_id, "complete", created_at,
-        );
+    for (receipt_id, exec_id, offset) in [
+        ("p088-no-diff-1", no_diff_execs[0], 20),
+        ("p088-no-diff-2", no_diff_execs[1], 10),
+        ("p088-no-diff-3", no_diff_execs[2], 0),
+    ] {
+        let mut receipt = minimal_completion_receipt(receipt_id, run_id, stage_id, exec_id, "complete", base - Duration::minutes(offset));
         receipt.current_attempt_changed_path_count = 0;
         receipt.work_change_kind = Some("preexisting_dirty_work".into());
         upsert_empty(&pool, &receipt).await;
         set_completion_link_updated_at(&pool, &receipt.id, receipt.created_at).await;
     }
 
-    let count =
-        code_writer_completion_receipts::consecutive_completed_no_diff_count_by_run(&pool, run_id)
-            .await
-            .unwrap();
-
-    assert_eq!(
-        count, 3,
-        "count must include only latest consecutive completed no-diff canonical receipts"
-    );
+    let count = code_writer_completion_receipts::consecutive_completed_no_diff_count_by_run(&pool, run_id).await.unwrap();
+    assert_eq!(count, 3, "count must include only latest consecutive completed no-diff canonical receipts");
 }
 
 #[tokio::test]
 async fn proposal_088_canonical_readback_returns_empty_when_links_are_missing() {
     let pool = setup_db().await;
     let (run_id, stage_id, exec_id) = seed_execution(&pool).await;
-
-    let receipt = minimal_completion_receipt(
-        "p088-unlinked",
-        run_id,
-        stage_id,
-        exec_id,
-        "missing_required_outputs",
-        Utc::now(),
-    );
+    let receipt = minimal_completion_receipt("p088-unlinked", run_id, stage_id, exec_id, "missing_required_outputs", Utc::now());
     upsert_empty(&pool, &receipt).await;
     delete_receipt_link(&pool, &receipt.id).await;
-
-    let all = code_writer_completion_receipts::list_by_run(&pool, run_id)
-        .await
-        .unwrap();
-    assert_eq!(all.len(), 1);
-    let canonical = list_canonical(&pool, run_id).await;
-    assert!(
-        canonical.is_empty(),
-        "unlinked P088 receipts must not become canonical readback"
-    );
+    assert_eq!(code_writer_completion_receipts::list_by_run(&pool, run_id).await.unwrap().len(), 1);
+    assert!(list_canonical(&pool, run_id).await.is_empty(), "unlinked P088 receipts must not become canonical readback");
 }
 
 #[tokio::test]
 async fn proposal_090_receipt_round_trips_boundary_subtype_and_preflight_readback() {
     let pool = setup_db().await;
     let (run_id, stage_id, exec_id) = seed_execution(&pool).await;
-    let mut receipt = minimal_completion_receipt(
-        "p090-boundary-subtype",
-        run_id,
-        stage_id,
-        exec_id,
-        "missing_required_outputs",
-        Utc::now(),
-    );
+    let mut receipt = minimal_completion_receipt("p090-boundary-subtype", run_id, stage_id, exec_id, "missing_required_outputs", Utc::now());
     receipt.provider = "junie".into();
     receipt.provider_runtime_family = Some("junie_acp".into());
-    receipt.completion_boundary_subtype =
-        Some("junie_runtime_tool_path_failure_before_publication".into());
+    receipt.completion_boundary_subtype = Some("junie_runtime_tool_path_failure_before_publication".into());
     receipt.final_payload_status = Some("missing".into());
     receipt.progress_before_handoff = Some("none".into());
     receipt.runtime_preflight_phase = Some("failed_no_launch".into());
-    receipt.runtime_tool_path_preflight_json = Some(
-        serde_json::json!({
-            "status": "failed",
-            "attempt_count": 1,
-            "provider_launched": false,
-            "failed_operation_class": "read_project_file",
-            "failure_category": "permission_denied"
-        })
-        .to_string(),
-    );
+    receipt.runtime_tool_path_preflight_json = Some(serde_json::json!({
+        "status": "failed",
+        "attempt_count": 1,
+        "provider_launched": false,
+        "failed_operation_class": "read_project_file",
+        "failure_category": "permission_denied"
+    }).to_string());
     receipt.strict_final_payload_enabled = true;
     receipt.staged_repair_settlement_enabled = false;
     receipt.repair_materialization_mode = Some("legacy_all_or_nothing".into());
@@ -706,31 +458,16 @@ async fn proposal_090_receipt_round_trips_boundary_subtype_and_preflight_readbac
 
     let canonical = list_canonical(&pool, run_id).await;
     assert_eq!(canonical.len(), 1);
-    assert_eq!(
-        canonical[0].receipt.completion_boundary_subtype.as_deref(),
-        Some("junie_runtime_tool_path_failure_before_publication")
-    );
-    assert_eq!(
-        canonical[0].receipt.runtime_preflight_phase.as_deref(),
-        Some("failed_no_launch")
-    );
-    assert_eq!(canonical[0].receipt.strict_final_payload_enabled, true);
+    assert_eq!(canonical[0].receipt.completion_boundary_subtype.as_deref(), Some("junie_runtime_tool_path_failure_before_publication"));
+    assert_eq!(canonical[0].receipt.runtime_preflight_phase.as_deref(), Some("failed_no_launch"));
+    assert!(canonical[0].receipt.strict_final_payload_enabled);
 
     let summary = domain::code_writer_completion::project_implementation_completion(&canonical);
-    assert_eq!(
-        summary.completion_boundary_subtype.value,
-        "junie_runtime_tool_path_failure_before_publication"
-    );
-    assert_eq!(summary.completion_boundary_subtype.known, true);
+    assert_eq!(summary.completion_boundary_subtype.value, "junie_runtime_tool_path_failure_before_publication");
+    assert!(summary.completion_boundary_subtype.known);
     assert_eq!(summary.final_payload_status.as_deref(), Some("missing"));
-    assert_eq!(
-        summary.runtime_tool_path_preflight_json.as_deref(),
-        receipt.runtime_tool_path_preflight_json.as_deref()
-    );
-    assert_eq!(
-        summary.repair_materialization_mode.as_deref(),
-        Some("legacy_all_or_nothing")
-    );
+    assert_eq!(summary.runtime_tool_path_preflight_json.as_deref(), receipt.runtime_tool_path_preflight_json.as_deref());
+    assert_eq!(summary.repair_materialization_mode.as_deref(), Some("legacy_all_or_nothing"));
 }
 
 #[tokio::test]
