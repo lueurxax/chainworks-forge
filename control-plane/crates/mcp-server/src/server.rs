@@ -41,6 +41,46 @@ fn embedded_shadow_boundary_policy() -> Arc<auth::boundary::BoundaryPolicy> {
     )
 }
 
+fn unauthorized_resp(id: Option<serde_json::Value>) -> JsonRpcResponse {
+    JsonRpcResponse::error(id, -32000, "unauthorized".to_string())
+}
+
+fn internal_err_resp(id: Option<serde_json::Value>, request_id: Option<String>) -> JsonRpcResponse {
+    JsonRpcResponse::error_with_data(
+        id,
+        -32603,
+        "INTERNAL",
+        serde_json::json!({ "code": "INTERNAL", "request_id": request_id }),
+    )
+}
+
+fn reconciliation_required_resp(
+    id: Option<serde_json::Value>,
+    code: &str,
+    request_id: Option<String>,
+) -> JsonRpcResponse {
+    JsonRpcResponse::error_with_data(
+        id,
+        -32009,
+        code,
+        serde_json::json!({
+            "code": code,
+            "request_id": request_id,
+            "recommended_mcp_tool": "effects.clear_after_manual_verification",
+        }),
+    )
+}
+
+fn text_content_payload(text: String) -> serde_json::Value {
+    serde_json::json!({ "content": [{ "type": "text", "text": text }] })
+}
+
+fn parse_uuid_id<T: From<uuid::Uuid>>(raw: &str, kind: &str) -> anyhow::Result<T> {
+    raw.parse::<uuid::Uuid>()
+        .map(Into::into)
+        .map_err(|_| anyhow::anyhow!("Invalid {kind} id: {raw}"))
+}
+
 fn provider_quota_retry_after_response(
     id: Option<serde_json::Value>,
     tool_name: &str,
@@ -351,15 +391,7 @@ impl McpServer {
                         tracing::warn!(
                             "MCP stdio: principal_token failed format validation; rejecting"
                         );
-                        write_json_line(
-                            &stdout,
-                            &JsonRpcResponse::error(
-                                request.id.clone(),
-                                -32000,
-                                "unauthorized".to_string(),
-                            ),
-                        )
-                        .await;
+                        write_json_line(&stdout, &unauthorized_resp(request.id.clone())).await;
                     }
                     Some(t) => match self.resolve_current_bearer(t) {
                         Ok(p) => {
@@ -384,28 +416,12 @@ impl McpServer {
                         }
                         Err(_) => {
                             // SEC-REQ-1: Collapse all unauthorized cases to a single opaque string.
-                            write_json_line(
-                                &stdout,
-                                &JsonRpcResponse::error(
-                                    request.id.clone(),
-                                    -32000,
-                                    "unauthorized".to_string(),
-                                ),
-                            )
-                            .await;
+                            write_json_line(&stdout, &unauthorized_resp(request.id.clone())).await;
                             break;
                         }
                     },
                     None => {
-                        write_json_line(
-                            &stdout,
-                            &JsonRpcResponse::error(
-                                request.id.clone(),
-                                -32000,
-                                "unauthorized".to_string(),
-                            ),
-                        )
-                        .await;
+                        write_json_line(&stdout, &unauthorized_resp(request.id.clone())).await;
                         break;
                     }
                 }
@@ -530,11 +546,7 @@ impl McpServer {
                         action = audit_action,
                         "boundary deny audit write failed; failing closed"
                     );
-                    return Err(JsonRpcResponse::error(
-                        id.clone(),
-                        -32000,
-                        "unauthorized".to_string(),
-                    ));
+                    return Err(unauthorized_resp(id.clone()));
                 }
                 Err(match deny_kind {
                     BoundaryDenyKind::AuthFailure => JsonRpcResponse::error(
@@ -783,12 +795,7 @@ impl McpServer {
                         );
                         return JsonRpcResponse::success(
                             id,
-                            serde_json::json!({
-                                "content": [{
-                                    "type": "text",
-                                    "text": serde_json::to_string(&result).unwrap_or_default()
-                                }]
-                            }),
+                            text_content_payload(serde_json::to_string(&result).unwrap_or_default()),
                         );
                     }
                     // Return -32004 to distinguish known-but-denied from unknown tools (-32601).
@@ -974,12 +981,8 @@ impl McpServer {
                                 return err_resp;
                             }
                         }
-                        let mut payload = serde_json::json!({
-                            "content": [{
-                                "type": "text",
-                                "text": serde_json::to_string(&result).unwrap_or_default()
-                            }]
-                        });
+                        let mut payload =
+                            text_content_payload(serde_json::to_string(&result).unwrap_or_default());
                         if has_workflow_output_receipt(canonical_tool_name) {
                             payload["structuredContent"] = result;
                         }
@@ -997,12 +1000,10 @@ impl McpServer {
                                  "effect_id":hold.0,"retry_forbidden":true,"recommended_mcp_tool":"effects.reconcile","request_id":rid}));
                         }
                         if e.is::<engine::release::git_recovery::GitReconciliationRequired>() {
-                            return JsonRpcResponse::error_with_data(id,-32009,"GIT_PUSH_RECONCILIATION_REQUIRED",
-                                serde_json::json!({"code":"GIT_PUSH_RECONCILIATION_REQUIRED","request_id":rid,"recommended_mcp_tool":"effects.clear_after_manual_verification"}));
+                            return reconciliation_required_resp(id, "GIT_PUSH_RECONCILIATION_REQUIRED", rid);
                         }
                         if e.is::<engine::release::connect_recovery::ConnectReconciliationRequired>() {
-                            return JsonRpcResponse::error_with_data(id,-32009,"CONNECT_UPLOAD_RECONCILIATION_REQUIRED",
-                                serde_json::json!({"code":"CONNECT_UPLOAD_RECONCILIATION_REQUIRED","request_id":rid,"recommended_mcp_tool":"effects.clear_after_manual_verification"}));
+                            return reconciliation_required_resp(id, "CONNECT_UPLOAD_RECONCILIATION_REQUIRED", rid);
                         }
                         if canonical_tool_name == tools::p114_rollout::NAME {
                             if let Some(response) = tools::p114_rollout::error_response(id.clone(), &e) {
@@ -1050,11 +1051,7 @@ impl McpServer {
                         // On rollback it disappears with the command writes; on a committed
                         // failure it remains as committed-unack evidence and must not be
                         // deleted by a racing transport retry.
-                        let data = serde_json::json!({
-                            "code": "INTERNAL",
-                            "request_id": rid,
-                        });
-                        JsonRpcResponse::error_with_data(id, -32603, "INTERNAL", data)
+                        internal_err_resp(id, rid)
                     }
                 }
             }
@@ -1268,11 +1265,7 @@ impl McpServer {
                     uri = %uri,
                     "mcp resources/read: internal error"
                 );
-                let data = serde_json::json!({
-                    "code": "INTERNAL",
-                    "request_id": rid,
-                });
-                JsonRpcResponse::error_with_data(id, -32603, "INTERNAL", data)
+                internal_err_resp(id, rid)
             }
         }
     }
@@ -1340,10 +1333,7 @@ impl McpServer {
         }
 
         if let Some(idea_id_str) = uri.strip_prefix("idea://") {
-            let idea_id: domain::ids::IdeaId = idea_id_str
-                .parse::<uuid::Uuid>()
-                .map_err(|_| anyhow::anyhow!("Invalid idea id: {idea_id_str}"))?
-                .into();
+            let idea_id: domain::ids::IdeaId = parse_uuid_id(idea_id_str, "idea")?;
             return match graphql_server::review_context::visible_idea(&self.pool, idea_id, principal).await? {
                 Some(idea) => Ok(serde_json::json!({
                     "id": idea.id.to_string(),
@@ -1357,10 +1347,7 @@ impl McpServer {
         }
 
         if let Some(artifact_id_str) = uri.strip_prefix("artifact://") {
-            let artifact_id: domain::ids::ArtifactId = artifact_id_str
-                .parse::<uuid::Uuid>()
-                .map_err(|_| anyhow::anyhow!("Invalid artifact id: {artifact_id_str}"))?
-                .into();
+            let artifact_id: domain::ids::ArtifactId = parse_uuid_id(artifact_id_str, "artifact")?;
             return match db::repos::artifacts::find_by_id(&self.pool, artifact_id).await? {
                 Some(art) => {
                     let authorization = graphql_server::review_context::authorize_artifact(
@@ -1389,10 +1376,7 @@ impl McpServer {
             let run_proj = projections::find_run_projection(&self.pool, run_id)
                 .await?
                 .ok_or(db::repos::review_source_access::AccessError::NotFound)?;
-            let run_id_parsed: domain::ids::RunId = run_id
-                .parse::<uuid::Uuid>()
-                .map_err(|_| anyhow::anyhow!("Invalid run id: {run_id}"))?
-                .into();
+            let run_id_parsed: domain::ids::RunId = parse_uuid_id(run_id, "run")?;
             let review_context = graphql_server::review_context::authorized_readback(
                 &self.pool, run_id_parsed, principal,
             ).await?;
@@ -1585,10 +1569,7 @@ impl McpServer {
         run_id: &str,
         principal: &auth::Principal,
     ) -> anyhow::Result<serde_json::Value> {
-        let run_id_parsed: domain::ids::RunId = run_id
-            .parse::<uuid::Uuid>()
-            .map_err(|_| anyhow::anyhow!("Invalid run id: {run_id}"))?
-            .into();
+        let run_id_parsed: domain::ids::RunId = parse_uuid_id(run_id, "run")?;
         let run = runs::find_by_id(&self.pool, run_id_parsed)
             .await?
             .ok_or_else(|| anyhow::anyhow!("Run not found: {run_id}"))?;
@@ -1756,12 +1737,7 @@ impl McpServer {
         )
         .await;
         match result {
-            Ok(result) => JsonRpcResponse::success(
-                id,
-                serde_json::json!({
-                    "content":[{"type":"text","text":result.to_string()}]
-                }),
-            ),
+            Ok(result) => JsonRpcResponse::success(id, text_content_payload(result.to_string())),
             Err(error) => run_continuations::error_response(id, principal, &error),
         }
     }
