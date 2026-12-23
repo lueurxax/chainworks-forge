@@ -33,6 +33,108 @@ pub use accepted_output_completion::{
 // Persisted UTC timestamps use mixed RFC3339 precision and Z/+00:00 suffixes.
 // This is an inclusive index bound for the current second, not proof that a
 // candidate is due. Exact DateTime comparison below rejects future fractions.
+macro_rules! work_item_columns {
+    () => {
+        "id, kind, payload_json, status, run_id, stage_id, created_at, scheduled_at, attempt_count, last_error"
+    };
+}
+
+async fn close_active_source_claim_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    source_work_item_id: &str,
+    agent_execution_id: &str,
+    closed_at: &str,
+    context: impl FnOnce() -> String,
+) -> Result<()> {
+    sqlx::query(
+        r#"UPDATE artifact_source_generation_claims
+           SET claim_state = $1,
+               closed_at = COALESCE(closed_at, $2),
+               updated_at = $2
+           WHERE source_work_item_id = $3
+             AND agent_execution_id = $4
+             AND claim_state = $5"#,
+    )
+    .bind("closed")
+    .bind(closed_at)
+    .bind(source_work_item_id)
+    .bind(agent_execution_id)
+    .bind("active")
+    .execute(&mut **tx)
+    .await
+    .with_context(context)?;
+    Ok(())
+}
+
+async fn supersede_active_source_claim_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    claim_key: &ArtifactSourceGenerationClaimKey,
+    agent_execution_id: &str,
+    work_item_id: &str,
+    now: &str,
+    context: &'static str,
+) -> Result<()> {
+    sqlx::query(
+        r#"UPDATE artifact_source_generation_claims
+           SET claim_state = $1,
+               superseding_work_item_id = $2,
+               superseded_at = $3,
+               updated_at = $3
+           WHERE run_id = $4 AND owner_kind = $5 AND owner_id = $6 AND agent_execution_id = $7
+             AND source_work_item_id = $8 AND claim_state = $9"#,
+    )
+    .bind(ArtifactSourceClaimState::SupersededPendingRetry.to_string())
+    .bind(work_item_id)
+    .bind(now)
+    .bind(claim_key.run_id.to_string())
+    .bind(claim_key.owner_kind.to_string())
+    .bind(&claim_key.owner_id)
+    .bind(agent_execution_id)
+    .bind(&claim_key.source_work_item_id)
+    .bind(ArtifactSourceClaimState::Active.to_string())
+    .execute(&mut **tx)
+    .await
+    .context(context)?;
+    Ok(())
+}
+
+fn stamp_p061_startup_recovery(payload: &mut serde_json::Value, recovery: serde_json::Value) {
+    if let Some(object) = payload.as_object_mut() {
+        object.remove("p058_claimed");
+        object.insert("p061_startup_recovery".to_string(), recovery);
+    }
+}
+
+async fn requeue_running_work_item_payload_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    item_id: &str,
+    payload: &serde_json::Value,
+    pending: &str,
+    running: &str,
+    reason: &str,
+    context: &'static str,
+) -> Result<u64> {
+    Ok(sqlx::query(
+        r#"UPDATE work_items
+           SET status = $1,
+               payload_json = $2,
+               started_at = NULL,
+               completed_at = NULL,
+               failed_at = NULL,
+               last_error = $3
+           WHERE id = $4 AND status = $5"#,
+    )
+    .bind(pending)
+    .bind(serde_json::to_string(payload)?)
+    .bind(reason)
+    .bind(item_id)
+    .bind(running)
+    .execute(&mut **tx)
+    .await
+    .context(context)?
+    .rows_affected())
+}
+
 pub(crate) fn indexable_due_timestamp(now: DateTime<Utc>) -> String {
     now.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
 }
@@ -499,11 +601,7 @@ async fn select_due_invoke_agents(
             .await
             .context("load due InvokeAgent payloads")?;
             for row in rows {
-                items.push(parse_work_item_row(
-                    row.get("id"), row.get("kind"), row.get("payload_json"), row.get("status"),
-                    row.get("run_id"), row.get("stage_id"), row.get("created_at"),
-                    row.get("scheduled_at"), row.get("attempt_count"), row.get("last_error"),
-                )?);
+                items.push(parse_work_item_pg_row(&row)?);
             }
         }
         if items.len() >= wanted || exhausted {
@@ -519,12 +617,13 @@ pub async fn list_pending_invoke_agents_for_run_stage_tx(
 ) -> Result<Vec<WorkItem>> {
     let pending_status = WorkItemStatus::Pending.to_string();
     let invoke_kind = WorkItemKind::InvokeAgent.to_string();
-    let rows = sqlx::query(
-        r#"SELECT id, kind, payload_json, status, run_id, stage_id, created_at, scheduled_at, attempt_count, last_error
-           FROM work_items
+    let rows = sqlx::query(concat!(
+        "SELECT ",
+        work_item_columns!(),
+        " FROM work_items
            WHERE status = $1 AND kind = $2 AND run_id = $3 AND stage_id = $4
-           ORDER BY scheduled_at ASC, rowid ASC"#,
-    )
+           ORDER BY scheduled_at ASC, rowid ASC"
+    ))
     .bind(&pending_status)
     .bind(&invoke_kind)
     .bind(run_id.to_string())
@@ -533,22 +632,7 @@ pub async fn list_pending_invoke_agents_for_run_stage_tx(
     .await
     .context("list pending InvokeAgent work items for run stage")?;
 
-    rows.into_iter()
-        .map(|row| {
-            parse_work_item_row(
-                row.get("id"),
-                row.get("kind"),
-                row.get("payload_json"),
-                row.get("status"),
-                row.get("run_id"),
-                row.get("stage_id"),
-                row.get("created_at"),
-                row.get("scheduled_at"),
-                row.get("attempt_count"),
-                row.get("last_error"),
-            )
-        })
-        .collect()
+    rows.iter().map(parse_work_item_pg_row).collect()
 }
 
 pub async fn release_pending_invoke_agent_quota_wait_tx(
@@ -670,28 +754,17 @@ pub async fn mark_claimed_running_tx(
         anyhow::bail!("claim/start CAS failed for InvokeAgent work item {work_item_id}");
     }
 
-    let row = sqlx::query(
-        r#"SELECT id, kind, payload_json, status, run_id, stage_id, created_at, scheduled_at, attempt_count, last_error
-           FROM work_items
-           WHERE id = $1"#,
-    )
+    let row = sqlx::query(concat!(
+        "SELECT ",
+        work_item_columns!(),
+        " FROM work_items WHERE id = $1"
+    ))
     .bind(work_item_id)
     .fetch_one(&mut **tx)
     .await
     .context("load claimed work item")?;
 
-    parse_work_item_row(
-        row.get("id"),
-        row.get("kind"),
-        row.get("payload_json"),
-        row.get("status"),
-        row.get("run_id"),
-        row.get("stage_id"),
-        row.get("created_at"),
-        row.get("scheduled_at"),
-        row.get("attempt_count"),
-        row.get("last_error"),
-    )
+    parse_work_item_pg_row(&row)
 }
 
 pub async fn update_payload_json_tx(
@@ -965,28 +1038,19 @@ async fn settle_terminal_with_times(
             )
         })?;
         settled += result.rows_affected();
-        sqlx::query(
-            r#"UPDATE artifact_source_generation_claims
-               SET claim_state = $1,
-                   closed_at = COALESCE(closed_at, $2),
-                   updated_at = $2
-               WHERE source_work_item_id = $3
-                 AND agent_execution_id = $4
-                 AND claim_state = $5"#,
+        let work_item_id: String = row.get("id");
+        close_active_source_claim_tx(
+            tx,
+            &work_item_id,
+            &agent_execution_id,
+            &completed_at.to_rfc3339(),
+            || {
+                format!(
+                    "close terminal preclaimed InvokeAgent source-generation claim for work item {work_item_id}"
+                )
+            },
         )
-        .bind("closed")
-        .bind(completed_at.to_rfc3339())
-        .bind(row.get::<String, _>("id"))
-        .bind(agent_execution_id)
-        .bind("active")
-        .execute(&mut **tx)
-        .await
-        .with_context(|| {
-            format!(
-                "close terminal preclaimed InvokeAgent source-generation claim for work item {}",
-                row.get::<String, _>("id")
-            )
-        })?;
+        .await?;
     }
 
     Ok(settled)
@@ -1028,27 +1092,15 @@ async fn supersede_abandoned_preclaim_for_retry_tx(
     else {
         return Ok(());
     };
-    sqlx::query(
-        r#"UPDATE artifact_source_generation_claims
-           SET claim_state = $1,
-               superseding_work_item_id = $2,
-               superseded_at = $3,
-               updated_at = $3
-           WHERE run_id = $4 AND owner_kind = $5 AND owner_id = $6 AND agent_execution_id = $7
-             AND source_work_item_id = $8 AND claim_state = $9"#,
+    supersede_active_source_claim_tx(
+        tx,
+        &claim_key,
+        agent_execution_id,
+        work_item_id,
+        &settled_at,
+        "supersede abandoned preclaimed source-generation claim before retry",
     )
-    .bind(ArtifactSourceClaimState::SupersededPendingRetry.to_string())
-    .bind(work_item_id)
-    .bind(&settled_at)
-    .bind(claim_key.run_id.to_string())
-    .bind(claim_key.owner_kind.to_string())
-    .bind(&claim_key.owner_id)
-    .bind(agent_execution_id)
-    .bind(&claim_key.source_work_item_id)
-    .bind(ArtifactSourceClaimState::Active.to_string())
-    .execute(&mut **tx)
-    .await
-    .context("supersede abandoned preclaimed source-generation claim before retry")?;
+    .await?;
 
     Ok(())
 }
@@ -1944,38 +1996,26 @@ pub async fn requeue_running_invoke_agent_on_startup_tx(
             // P082-R01 requires a real command_journal.id; skip the startup repair record
             // and do a plain requeue without P082 metadata. Still strip p058_claimed so the
             // retried execution gets a fresh claim, and stamp p061_startup_recovery for parity.
-            if let Some(object) = payload.as_object_mut() {
-                object.remove("p058_claimed");
-                object.insert(
-                    "p061_startup_recovery".to_string(),
-                    serde_json::json!({
-                        "requeued_at": scheduled_at_rfc3339.clone(),
-                        "reason": reason,
-                        "source_work_item_id": item_id,
-                        "requeue_generation": 1,
-                        "max_requeue_generation": 1,
-                    }),
-                );
-            }
-            let updated = sqlx::query(
-                r#"UPDATE work_items
-                   SET status = $1,
-                       payload_json = $2,
-                       started_at = NULL,
-                       completed_at = NULL,
-                       failed_at = NULL,
-                       last_error = $3
-                   WHERE id = $4 AND status = $5"#,
+            stamp_p061_startup_recovery(
+                &mut payload,
+                serde_json::json!({
+                    "requeued_at": scheduled_at_rfc3339.clone(),
+                    "reason": reason,
+                    "source_work_item_id": item_id,
+                    "requeue_generation": 1,
+                    "max_requeue_generation": 1,
+                }),
+            );
+            let updated = requeue_running_work_item_payload_tx(
+                tx,
+                &item_id,
+                &payload,
+                &pending,
+                &running,
+                reason,
+                "requeue running InvokeAgent work item on startup (no journal)",
             )
-            .bind(&pending)
-            .bind(serde_json::to_string(&payload)?)
-            .bind(reason)
-            .bind(&item_id)
-            .bind(&running)
-            .execute(&mut **tx)
-            .await
-            .context("requeue running InvokeAgent work item on startup (no journal)")?
-            .rows_affected();
+            .await?;
             if updated > 0 {
                 settle_host_cleanup_after_startup_requeue_tx(
                     tx,
@@ -2105,41 +2145,29 @@ pub async fn requeue_running_invoke_agent_on_startup_tx(
                         }
                     }
                 }
-                if let Some(object) = payload.as_object_mut() {
-                    object.remove("p058_claimed");
-                    object.insert(
-                        "p061_startup_recovery".to_string(),
-                        serde_json::json!({
-                            "requeued_at": scheduled_at_rfc3339.clone(),
-                            "reason": reason,
-                            "startup_repair_id": repair_id,
-                            "source_command_journal_id": source_command_journal_id,
-                            "source_work_item_id": item_id,
-                            "requeue_generation": 1,
-                            "max_requeue_generation": 1,
-                            "replayed": true,
-                        }),
-                    );
-                }
-                let updated = sqlx::query(
-                    r#"UPDATE work_items
-                       SET status = $1,
-                           payload_json = $2,
-                           started_at = NULL,
-                           completed_at = NULL,
-                           failed_at = NULL,
-                           last_error = $3
-                       WHERE id = $4 AND status = $5"#,
+                stamp_p061_startup_recovery(
+                    &mut payload,
+                    serde_json::json!({
+                        "requeued_at": scheduled_at_rfc3339.clone(),
+                        "reason": reason,
+                        "startup_repair_id": repair_id,
+                        "source_command_journal_id": source_command_journal_id,
+                        "source_work_item_id": item_id,
+                        "requeue_generation": 1,
+                        "max_requeue_generation": 1,
+                        "replayed": true,
+                    }),
+                );
+                let updated = requeue_running_work_item_payload_tx(
+                    tx,
+                    &item_id,
+                    &payload,
+                    &pending,
+                    &running,
+                    reason,
+                    "replay startup requeue for InvokeAgent work item",
                 )
-                .bind(&pending)
-                .bind(serde_json::to_string(&payload)?)
-                .bind(reason)
-                .bind(&item_id)
-                .bind(&running)
-                .execute(&mut **tx)
-                .await
-                .context("replay startup requeue for InvokeAgent work item")?
-                .rows_affected();
+                .await?;
                 if updated > 0 {
                     settle_host_cleanup_after_startup_requeue_tx(
                         tx,
@@ -2222,40 +2250,28 @@ pub async fn requeue_running_invoke_agent_on_startup_tx(
             .context("fail running InvokeAgent work item on startup requeue exhaustion")?;
             continue;
         }
-        if let Some(object) = payload.as_object_mut() {
-            object.remove("p058_claimed");
-            object.insert(
-                "p061_startup_recovery".to_string(),
-                serde_json::json!({
-                    "requeued_at": scheduled_at_rfc3339.clone(),
-                    "reason": reason,
-                    "startup_repair_id": repair_id,
-                    "source_command_journal_id": source_command_journal_id,
-                    "source_work_item_id": item_id,
-                    "requeue_generation": 1,
-                    "max_requeue_generation": 1,
-                }),
-            );
-        }
-        let updated = sqlx::query(
-            r#"UPDATE work_items
-               SET status = $1,
-                   payload_json = $2,
-                   started_at = NULL,
-                   completed_at = NULL,
-                   failed_at = NULL,
-                   last_error = $3
-               WHERE id = $4 AND status = $5"#,
+        stamp_p061_startup_recovery(
+            &mut payload,
+            serde_json::json!({
+                "requeued_at": scheduled_at_rfc3339.clone(),
+                "reason": reason,
+                "startup_repair_id": repair_id,
+                "source_command_journal_id": source_command_journal_id,
+                "source_work_item_id": item_id,
+                "requeue_generation": 1,
+                "max_requeue_generation": 1,
+            }),
+        );
+        let updated = requeue_running_work_item_payload_tx(
+            tx,
+            &item_id,
+            &payload,
+            &pending,
+            &running,
+            reason,
+            "requeue running InvokeAgent work item on startup",
         )
-        .bind(&pending)
-        .bind(serde_json::to_string(&payload)?)
-        .bind(reason)
-        .bind(&item_id)
-        .bind(&running)
-        .execute(&mut **tx)
-        .await
-        .context("requeue running InvokeAgent work item on startup")?
-        .rows_affected();
+        .await?;
         if updated > 0 {
             settle_host_cleanup_after_startup_requeue_tx(
                 tx,
@@ -2786,40 +2802,28 @@ pub async fn requeue_stale_pre_session_invoke_agents_tx(
             summary,
             operator_message.as_deref(),
         );
-        if let Some(object) = payload.as_object_mut() {
-            object.remove("p058_claimed");
-            object.insert(
-                "p061_startup_recovery".to_string(),
-                serde_json::json!({
-                    "requeued_at": scheduled_at_rfc3339.clone(),
-                    "reason": reason,
-                    "stale_cutoff": stale_cutoff.to_rfc3339(),
-                    "xcode_grace_applied": xcode_required,
-                    "standard_stale_cutoff": standard_stale_cutoff_rfc3339,
-                    "xcode_stale_cutoff": xcode_stale_cutoff_rfc3339,
-                    "p082_recovery_matrix_readback": p082_readback,
-                }),
-            );
-        }
-        let updated = sqlx::query(
-            r#"UPDATE work_items
-               SET status = $1,
-                   payload_json = $2,
-                   started_at = NULL,
-                   completed_at = NULL,
-                   failed_at = NULL,
-                   last_error = $3
-               WHERE id = $4 AND status = $5"#,
+        stamp_p061_startup_recovery(
+            &mut payload,
+            serde_json::json!({
+                "requeued_at": scheduled_at_rfc3339.clone(),
+                "reason": reason,
+                "stale_cutoff": stale_cutoff.to_rfc3339(),
+                "xcode_grace_applied": xcode_required,
+                "standard_stale_cutoff": standard_stale_cutoff_rfc3339,
+                "xcode_stale_cutoff": xcode_stale_cutoff_rfc3339,
+                "p082_recovery_matrix_readback": p082_readback,
+            }),
+        );
+        let updated = requeue_running_work_item_payload_tx(
+            tx,
+            &item_id,
+            &payload,
+            &pending,
+            &running,
+            reason,
+            "requeue stale pre-session InvokeAgent work item",
         )
-        .bind(&pending)
-        .bind(serde_json::to_string(&payload)?)
-        .bind(reason)
-        .bind(&item_id)
-        .bind(&running)
-        .execute(&mut **tx)
-        .await
-        .context("requeue stale pre-session InvokeAgent work item")?
-        .rows_affected();
+        .await?;
         requeued += updated;
     }
     Ok(requeued)
@@ -3019,37 +3023,25 @@ pub async fn requeue_stale_starting_invoke_agent_sessions_tx(
             summary.clone(),
             operator_message.as_deref(),
         );
-        if let Some(object) = payload.as_object_mut() {
-            object.remove("p058_claimed");
-            object.insert(
-                "p061_startup_recovery".to_string(),
-                serde_json::json!({
-                    "requeued_at": scheduled_at_rfc3339.clone(),
-                    "reason": reason,
-                    "stale_cutoff": stale_cutoff_rfc3339,
-                    "p082_recovery_matrix_readback": p082_readback,
-                }),
-            );
-        }
-        let updated = sqlx::query(
-            r#"UPDATE work_items
-               SET status = $1,
-                   payload_json = $2,
-                   started_at = NULL,
-                   completed_at = NULL,
-                   failed_at = NULL,
-                   last_error = $3
-               WHERE id = $4 AND status = $5"#,
+        stamp_p061_startup_recovery(
+            &mut payload,
+            serde_json::json!({
+                "requeued_at": scheduled_at_rfc3339.clone(),
+                "reason": reason,
+                "stale_cutoff": stale_cutoff_rfc3339,
+                "p082_recovery_matrix_readback": p082_readback,
+            }),
+        );
+        let updated = requeue_running_work_item_payload_tx(
+            tx,
+            &item_id,
+            &payload,
+            &pending,
+            &running,
+            reason,
+            "requeue stale starting InvokeAgent work item",
         )
-        .bind(&pending)
-        .bind(serde_json::to_string(&payload)?)
-        .bind(reason)
-        .bind(&item_id)
-        .bind(&running)
-        .execute(&mut **tx)
-        .await
-        .context("requeue stale starting InvokeAgent work item")?
-        .rows_affected();
+        .await?;
         requeued += updated;
 
         let notes = serde_json::json!({
@@ -3617,28 +3609,15 @@ pub async fn requeue_running_invoke_agent_after_active_prompt_close_tx(
         return Ok(false);
     }
 
-    let now = scheduled_at_rfc3339;
-    sqlx::query(
-        r#"UPDATE artifact_source_generation_claims
-           SET claim_state = $1,
-               superseding_work_item_id = $2,
-               superseded_at = $3,
-               updated_at = $3
-           WHERE run_id = $4 AND owner_kind = $5 AND owner_id = $6 AND agent_execution_id = $7
-             AND source_work_item_id = $8 AND claim_state = $9"#,
+    supersede_active_source_claim_tx(
+        tx,
+        &claim_key,
+        &claim_key.agent_execution_id.to_string(),
+        work_item_id,
+        &scheduled_at_rfc3339,
+        "mark active source-generation claim superseded for active prompt close retry",
     )
-    .bind(ArtifactSourceClaimState::SupersededPendingRetry.to_string())
-    .bind(work_item_id)
-    .bind(&now)
-    .bind(claim_key.run_id.to_string())
-    .bind(claim_key.owner_kind.to_string())
-    .bind(&claim_key.owner_id)
-    .bind(claim_key.agent_execution_id.to_string())
-    .bind(&claim_key.source_work_item_id)
-    .bind(ArtifactSourceClaimState::Active.to_string())
-    .execute(&mut **tx)
-    .await
-    .context("mark active source-generation claim superseded for active prompt close retry")?;
+    .await?;
 
     Ok(true)
 }
@@ -3740,28 +3719,15 @@ pub async fn requeue_running_invoke_agent_after_provider_capacity_wait_tx(
         return Ok(false);
     }
 
-    let now = scheduled_at_rfc3339;
-    sqlx::query(
-        r#"UPDATE artifact_source_generation_claims
-           SET claim_state = $1,
-               superseding_work_item_id = $2,
-               superseded_at = $3,
-               updated_at = $3
-           WHERE run_id = $4 AND owner_kind = $5 AND owner_id = $6 AND agent_execution_id = $7
-             AND source_work_item_id = $8 AND claim_state = $9"#,
+    supersede_active_source_claim_tx(
+        tx,
+        &claim_key,
+        &claim_key.agent_execution_id.to_string(),
+        work_item_id,
+        &scheduled_at_rfc3339,
+        "mark active source-generation claim superseded for provider capacity retry",
     )
-    .bind(ArtifactSourceClaimState::SupersededPendingRetry.to_string())
-    .bind(work_item_id)
-    .bind(&now)
-    .bind(claim_key.run_id.to_string())
-    .bind(claim_key.owner_kind.to_string())
-    .bind(&claim_key.owner_id)
-    .bind(claim_key.agent_execution_id.to_string())
-    .bind(&claim_key.source_work_item_id)
-    .bind(ArtifactSourceClaimState::Active.to_string())
-    .execute(&mut **tx)
-    .await
-    .context("mark active source-generation claim superseded for provider capacity retry")?;
+    .await?;
 
     Ok(true)
 }
@@ -3906,23 +3872,10 @@ pub async fn complete_attempt_tx(
                     .execute(&mut ***tx)
                     .await
                     .context("settle preclaimed InvokeAgent execution on work item complete")?;
-                    sqlx::query(
-                        r#"UPDATE artifact_source_generation_claims
-                           SET claim_state = $1,
-                               closed_at = COALESCE(closed_at, $2),
-                               updated_at = $2
-                           WHERE source_work_item_id = $3
-                             AND agent_execution_id = $4
-                             AND claim_state = $5"#,
-                    )
-                    .bind("closed")
-                    .bind(&now)
-                    .bind(id)
-                    .bind(agent_execution_id)
-                    .bind("active")
-                    .execute(&mut ***tx)
-                    .await
-                    .context("close active source-generation claim on work item complete")?;
+                    close_active_source_claim_tx(tx, id, agent_execution_id, &now, || {
+                        "close active source-generation claim on work item complete".to_string()
+                    })
+                    .await?;
                 }
             }
             if let Some(run_id) = run_id {
@@ -5126,30 +5079,17 @@ pub async fn find_by_id(pool: &PgPool, id: &str) -> Result<Option<WorkItem>> {
     if let Some(store) = crate::session_store::get(pool) {
         return Ok(advance::read(&store,Some(id),None,None).await?.pop());
     }
-    let row = sqlx::query(
-        r#"SELECT id, kind, payload_json, status, run_id, stage_id, created_at, scheduled_at, attempt_count, last_error
-           FROM work_items WHERE id = $1"#,
-    )
+    let row = sqlx::query(concat!(
+        "SELECT ",
+        work_item_columns!(),
+        " FROM work_items WHERE id = $1"
+    ))
     .bind(id)
     .fetch_optional(pool)
     .await
     .context("find work item by id")?;
 
-    row.map(|r| {
-        parse_work_item_row(
-            r.get("id"),
-            r.get("kind"),
-            r.get("payload_json"),
-            r.get("status"),
-            r.get("run_id"),
-            r.get("stage_id"),
-            r.get("created_at"),
-            r.get("scheduled_at"),
-            r.get("attempt_count"),
-            r.get("last_error"),
-        )
-    })
-    .transpose()
+    row.as_ref().map(parse_work_item_pg_row).transpose()
 }
 
 pub async fn list_by_run(pool: &PgPool, run_id: RunId) -> Result<Vec<WorkItem>> {
@@ -5157,93 +5097,66 @@ pub async fn list_by_run(pool: &PgPool, run_id: RunId) -> Result<Vec<WorkItem>> 
         return advance::read(&store,None,Some(run_id.to_string()),None).await;
     }
     let run_id_str = run_id.to_string();
-    let rows = sqlx::query(
-        r#"SELECT id, kind, payload_json, status, run_id, stage_id, created_at, scheduled_at, attempt_count, last_error
-           FROM work_items WHERE run_id = $1 ORDER BY created_at ASC"#,
-    )
+    let rows = sqlx::query(concat!(
+        "SELECT ",
+        work_item_columns!(),
+        " FROM work_items WHERE run_id = $1 ORDER BY created_at ASC"
+    ))
     .bind(run_id_str)
     .fetch_all(pool)
     .await
     .context("list work items by run")?;
 
-    rows.into_iter()
-        .map(|r| {
-            parse_work_item_row(
-                r.get("id"),
-                r.get("kind"),
-                r.get("payload_json"),
-                r.get("status"),
-                r.get("run_id"),
-                r.get("stage_id"),
-                r.get("created_at"),
-                r.get("scheduled_at"),
-                r.get("attempt_count"),
-                r.get("last_error"),
-            )
-        })
-        .collect()
+    rows.iter().map(parse_work_item_pg_row).collect()
 }
 
 pub async fn list_by_run_tx(
     tx: &mut Transaction<'_, Postgres>,
     run_id: RunId,
 ) -> Result<Vec<WorkItem>> {
-    let rows = sqlx::query(
-        r#"SELECT id, kind, payload_json, status, run_id, stage_id, created_at, scheduled_at, attempt_count, last_error
-           FROM work_items WHERE run_id = $1 ORDER BY created_at ASC"#,
-    )
+    let rows = sqlx::query(concat!(
+        "SELECT ",
+        work_item_columns!(),
+        " FROM work_items WHERE run_id = $1 ORDER BY created_at ASC"
+    ))
     .bind(run_id.to_string())
     .fetch_all(&mut **tx)
     .await
     .context("list work items by run in transaction")?;
 
-    rows.into_iter()
-        .map(|row| {
-            parse_work_item_row(
-                row.get("id"),
-                row.get("kind"),
-                row.get("payload_json"),
-                row.get("status"),
-                row.get("run_id"),
-                row.get("stage_id"),
-                row.get("created_at"),
-                row.get("scheduled_at"),
-                row.get("attempt_count"),
-                row.get("last_error"),
-            )
-        })
-        .collect()
+    rows.iter().map(parse_work_item_pg_row).collect()
 }
 
 pub async fn list_by_status(pool: &PgPool, status: WorkItemStatus) -> Result<Vec<WorkItem>> {
     if let Some(store) = crate::session_store::get(pool) {
         return advance::read(&store,None,None,Some(status.to_string())).await;
     }
-    let rows = sqlx::query(
-        r#"SELECT id, kind, payload_json, status, run_id, stage_id, created_at, scheduled_at, attempt_count, last_error
-           FROM work_items WHERE status = $1 ORDER BY created_at ASC"#,
-    )
+    let rows = sqlx::query(concat!(
+        "SELECT ",
+        work_item_columns!(),
+        " FROM work_items WHERE status = $1 ORDER BY created_at ASC"
+    ))
     .bind(status.to_string())
     .fetch_all(pool)
     .await
     .context("list work items by status")?;
 
-    rows.into_iter()
-        .map(|r| {
-            parse_work_item_row(
-                r.get("id"),
-                r.get("kind"),
-                r.get("payload_json"),
-                r.get("status"),
-                r.get("run_id"),
-                r.get("stage_id"),
-                r.get("created_at"),
-                r.get("scheduled_at"),
-                r.get("attempt_count"),
-                r.get("last_error"),
-            )
-        })
-        .collect()
+    rows.iter().map(parse_work_item_pg_row).collect()
+}
+
+fn parse_work_item_pg_row(row: &sqlx::postgres::PgRow) -> Result<WorkItem> {
+    parse_work_item_row(
+        row.get("id"),
+        row.get("kind"),
+        row.get("payload_json"),
+        row.get("status"),
+        row.get("run_id"),
+        row.get("stage_id"),
+        row.get("created_at"),
+        row.get("scheduled_at"),
+        row.get("attempt_count"),
+        row.get("last_error"),
+    )
 }
 
 pub(crate) fn parse_work_item_row(
