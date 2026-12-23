@@ -69,7 +69,7 @@ impl TryFrom<TempArtifactInventoryPayload> for GqlTempArtifactInventory {
         let lim = p.limits_applied;
         let limits_applied = GqlTempArtifactLimitsApplied {
             limit: lim.limit, timeout_ms: lim.timeout_ms,
-            scan_deadline_at: lim.scan_deadline_at.as_deref().map(parse_output_datetime).transpose()?,
+            scan_deadline_at: parse_opt_datetime(lim.scan_deadline_at.as_deref())?,
             queue_wait_ms: i32::try_from(lim.queue_wait_ms).map_err(|_| ())?,
         };
         Ok(Self {
@@ -116,11 +116,7 @@ impl TryFrom<TempArtifactRow> for GqlTempArtifactRow {
             lifecycle_classification: r.lifecycle_classification.into(),
             dry_run_recommendation: r.dry_run_recommendation.map(Into::into),
             estimated_size_bytes: GqlByteCountString(r.estimated_size_bytes.0),
-            last_touched_at: r
-                .last_touched_at
-                .as_deref()
-                .map(parse_output_datetime)
-                .transpose()?,
+            last_touched_at: parse_opt_datetime(r.last_touched_at.as_deref())?,
             active_process_evidence: r.active_process_evidence,
             owner: r.owner,
             owner_inference: r.owner_inference,
@@ -149,11 +145,7 @@ impl TryFrom<TempArtifactDryRun> for GqlTempArtifactDryRun {
         let TempArtifactDryRunMutationGuard { status, checked_at } = d.mutation_guard;
         Ok(Self {
             schema_version: d.schema_version,
-            generated_at: d
-                .generated_at
-                .as_deref()
-                .map(parse_output_datetime)
-                .transpose()?,
+            generated_at: parse_opt_datetime(d.generated_at.as_deref())?,
             recommendation_counts: async_graphql::Json(serde_json::Value::Object(
                 d.recommendation_counts,
             )),
@@ -188,6 +180,10 @@ fn parse_output_datetime(value: &str) -> Result<GqlDateTime, ()> {
             .with_timezone(&chrono::Utc)
             .to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true),
     ))
+}
+
+fn parse_opt_datetime(value: Option<&str>) -> Result<Option<GqlDateTime>, ()> {
+    value.map(parse_output_datetime).transpose()
 }
 
 /// Explicit "backend not wired" signal for bare unit-test schemas without an

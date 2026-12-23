@@ -64,20 +64,17 @@ impl P046LivePrincipalHandle {
     /// (fail-closed) or when the principal is missing/revoked/downgraded.
     pub async fn auth_ok(&self, principal_id: &str) -> bool {
         let guard = self.0.read().await;
-        let table = match guard.as_ref() {
-            Some(t) => t,
-            // Auth source unavailable (reload failed) → deny-all fail-closed.
-            None => return false,
+        // Auth source unavailable (reload failed) → deny-all fail-closed.
+        let Some(table) = guard.as_ref() else {
+            return false;
         };
-        match auth::find_principal_by_id(table, principal_id) {
-            Some(p) if p.class == auth::PrincipalClass::Operator => {
-                match auth::is_subscription_allowed_by_surface_policy(table, principal_id) {
-                    Some(true) => true,
-                    _ => false,
-                }
-            }
-            _ => false,
-        }
+        matches!(
+            auth::find_principal_by_id(table, principal_id),
+            Some(p)
+                if p.class == auth::PrincipalClass::Operator
+                    && auth::is_subscription_allowed_by_surface_policy(table, principal_id)
+                        == Some(true)
+        )
     }
 
     async fn verify_live_subscription_principal(
@@ -615,90 +612,6 @@ pub fn redact_event_details(
         return (None, vec!["redaction_unknown_schema_version".to_string()]);
     }
 
-    // Closed-vocabulary sets for enum-like fields. These fields have a finite expected
-    // value set; values outside the set fail closed rather than passing through
-    // as arbitrary identifier strings (which could carry high-entropy tokens).
-    const PROVIDER_KIND_VOCAB: &[&str] = &[
-        "claude", "codex", "gemini", "auggie", "junie", "goose", "unknown",
-    ];
-    const REUSE_DISPOSITION_VOCAB: &[&str] = &["new", "reused", "reset", "invalidated", "unknown"];
-    const RESET_REASON_VOCAB: &[&str] = &[
-        "operator_reset",
-        "context_pressure",
-        "transport_error",
-        "timeout",
-        "invalidated",
-        "output_contract_repair",
-        "unknown",
-    ];
-    const END_REASON_VOCAB: &[&str] = &[
-        "completed",
-        "failed",
-        "operator_reset",
-        "invalidated",
-        "context_pressure",
-        "transport_error",
-        "timeout",
-        "unknown",
-    ];
-    const TOKEN_ESTIMATE_BUCKET_VOCAB: &[&str] = &[
-        "none",
-        "tiny",
-        "small",
-        "medium",
-        "large",
-        "very_large",
-        "unknown",
-    ];
-    const CONTEXT_WINDOW_PRESSURE_BUCKET_VOCAB: &[&str] =
-        &["none", "low", "medium", "high", "critical", "unknown"];
-    // Closed vocabulary for summaryCode: lifecycle/outcome codes produced by control-plane
-    // session management. Secret-shaped tokens (AWS AKIA, Google AIza, high-entropy base64)
-    // cannot appear in this set, making the field safe even without prefix checks.
-    const SUMMARY_CODE_VOCAB: &[&str] = &[
-        "created",
-        "active",
-        "reused",
-        "closed",
-        "reset",
-        "invalidated",
-        "failed",
-        "completed",
-        "context_pressure",
-        "checkpoint",
-        "repair",
-        "operator_reset",
-        "transport_error",
-        "timeout",
-        "unknown",
-    ];
-    // Closed vocabulary for modelFamily: known provider model family identifiers.
-    const MODEL_FAMILY_VOCAB: &[&str] = &[
-        "claude", "gpt", "gemini", "codex", "llama", "mistral", "palm", "unknown",
-    ];
-    // Closed vocabulary for safeDiagnosticCode: bounded reason codes from
-    // p046_session_graphql_vocab_v1. Matches the proposal's reason_codes list exactly.
-    const SAFE_DIAGNOSTIC_CODE_VOCAB: &[&str] = &[
-        "stale_active_generation",
-        "active_generation_missing",
-        "generation_without_lineage",
-        "repeated_operator_reset",
-        "invalidated_active_generation",
-        "context_window_pressure",
-        "repair_failure_recent",
-        "no_session_data",
-        "transient_db_unavailable",
-        "redaction_unknown_event_type",
-        "redaction_unknown_schema_version",
-        "redaction_unknown_details_shape",
-        "redaction_size_limit_exceeded",
-        "subscription_resync_required",
-        "slow_consumer_disconnected",
-        "authorization_recheck_failed",
-        "database_retry_exhausted",
-        "unknown",
-    ];
-
     // Value-type safety: all values must be scalars (string, number, bool, null).
     // Nested objects or arrays are forbidden even under allowed keys.
     // String values must be bounded-length identifier/code-like content only:
@@ -758,26 +671,6 @@ pub fn extract_typed_details(details_json: Option<&str>) -> Option<GqlSessionEve
         return None;
     }
 
-    const CREDENTIAL_DENY_PREFIXES: &[&str] = &[
-        "ghp_",
-        "ghs_",
-        "gho_",
-        "github_pat_",
-        "sk-",
-        "xoxb-",
-        "xoxp-",
-        "xoxa-",
-        "xoxr-",
-        "ya29.",
-        "eyJ",
-        // AWS IAM access key ID prefixes.
-        "AKIA",
-        "ASIA",
-        "ABIA",
-        "ACCA",
-        // Google API key prefix.
-        "AIza",
-    ];
     let safe_vocab_field = |key: &str| -> Option<String> {
         let s = obj.get(key)?.as_str()?;
         validate_vocab_detail_str(key, s)

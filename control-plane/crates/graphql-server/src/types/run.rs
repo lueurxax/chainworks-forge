@@ -823,26 +823,10 @@ pub struct GqlMediationAttemptArtifact {
     pub is_pinned: bool,
 }
 
-fn artifact_metadata_pointer_value(
-    artifact_id: &str,
-    checksum_sha256: Option<&str>,
-    size_bytes: Option<i64>,
-) -> serde_json::Value {
-    serde_json::json!({
-        "schemaVersion": "artifact_metadata_pointer.v1",
-        "artifactId": artifact_id,
-        "checksumSha256": checksum_sha256,
-        "sizeBytes": size_bytes,
-        "authorizedPayloadRoute": format!("/artifacts/{artifact_id}/payload"),
-        "payloadPathRedacted": true,
-        "forbiddenFields": ["absolutePath", "filesystemPath", "rawPayload"]
-    })
-}
-
 fn artifact_metadata_pointer_json(
     artifact: &domain::artifact::Artifact,
 ) -> Json<serde_json::Value> {
-    Json(artifact_metadata_pointer_value(
+    Json(crate::types::artifact::artifact_metadata_pointer(
         &artifact.id.to_string(),
         artifact.checksum_sha256.as_deref(),
         artifact.size_bytes,
@@ -855,6 +839,11 @@ impl From<&LeadConflictMediationRecord> for GqlLeadMediation {
     /// for the synthetic status update. Async builders below populate the
     /// owner-aware fields when a PgPool is available.
     fn from(record: &LeadConflictMediationRecord) -> Self {
+        let parse_opt_json = |raw: &Option<String>| {
+            raw.as_deref()
+                .and_then(|json| serde_json::from_str(json).ok())
+                .map(Json)
+        };
         GqlLeadMediation {
             id: ID(record.id.clone()),
             conflict_id: ID(record.conflict_id.clone()),
@@ -871,18 +860,10 @@ impl From<&LeadConflictMediationRecord> for GqlLeadMediation {
                 updated_at: record.updated_at.to_rfc3339(),
                 attempt_number: 1,
             }],
-            validation_errors: record
-                .validation_errors_json
-                .as_ref()
-                .and_then(|json| serde_json::from_str(json).ok())
-                .map(Json),
+            validation_errors: parse_opt_json(&record.validation_errors_json),
             confirmation_subject_id: record.confirmation_subject_id.clone(),
             superseded_by_event_ref: record.superseded_by_event_ref.clone(),
-            cost_summary: record
-                .cost_summary_json
-                .as_ref()
-                .and_then(|json| serde_json::from_str(json).ok())
-                .map(Json),
+            cost_summary: parse_opt_json(&record.cost_summary_json),
             execution_attempts: Vec::new(),
         }
     }
@@ -1017,7 +998,7 @@ async fn build_mediation_execution_attempts(
         let transcript_json = transcript_artifact.as_ref().map(|a| {
             Json(serde_json::json!({
                 "artifact_id": a.id.to_string(),
-                "artifact_metadata_pointer": artifact_metadata_pointer_value(
+                "artifact_metadata_pointer": crate::types::artifact::artifact_metadata_pointer(
                     &a.id.to_string(),
                     a.checksum_sha256.as_deref(),
                     a.size_bytes,
@@ -1262,17 +1243,17 @@ impl From<ImplementationSelfAssessmentSummary> for GqlImplementationSelfAssessme
             target_stage_summaries: summary
                 .target_stage_summaries
                 .into_iter()
-                .map(GqlTargetStageSummary::from)
+                .map(Into::into)
                 .collect(),
             remaining_code_tasks: summary
                 .remaining_code_tasks
                 .into_iter()
-                .map(GqlRemainingCodeTaskSummary::from)
+                .map(Into::into)
                 .collect(),
             handoff_tasks: summary
                 .handoff_tasks
                 .into_iter()
-                .map(GqlHandoffTaskSummary::from)
+                .map(Into::into)
                 .collect(),
             known_risks: summary.known_risks,
             tests_run: summary.tests_run,
@@ -1280,12 +1261,12 @@ impl From<ImplementationSelfAssessmentSummary> for GqlImplementationSelfAssessme
             validation_errors: summary
                 .validation_errors
                 .into_iter()
-                .map(GqlValidationIssue::from)
+                .map(Into::into)
                 .collect(),
             warnings: summary
                 .warnings
                 .into_iter()
-                .map(GqlValidationIssue::from)
+                .map(Into::into)
                 .collect(),
             raw_artifact_available: summary.raw_artifact_available,
         }

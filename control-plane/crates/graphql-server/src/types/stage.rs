@@ -985,11 +985,7 @@ impl GqlStageExecution {
         let pool = ctx.data::<sqlx::PgPool>()?;
         let run_id:domain::ids::RunId=self.run_id.as_str().parse().map_err(|_|Error::new("not_found"))?;
         if crate::review_context::can_project_run_diagnostics(pool,run_id,ctx.data::<auth::Principal>()?).await.is_err() {return Ok(vec![]);}
-        let stage_execution_id: StageExecutionId = self
-            .id
-            .as_str()
-            .parse()
-            .map_err(|e: uuid::Error| Error::new(e.to_string()))?;
+        let stage_execution_id: StageExecutionId = crate::types::parse_id(&self.id)?;
         let executions =
             db::repos::agent_executions::find_by_stage(pool, stage_execution_id).await?;
         Ok(executions
@@ -1007,11 +1003,7 @@ impl GqlAgentExecution {
         ctx: &Context<'_>,
     ) -> Result<Option<GqlCodeWriterCompletionReceipt>> {
         let pool = ctx.data::<sqlx::PgPool>()?;
-        let agent_execution_id: domain::ids::AgentExecutionId = self
-            .id
-            .as_str()
-            .parse()
-            .map_err(|e: uuid::Error| Error::new(e.to_string()))?;
+        let agent_execution_id: domain::ids::AgentExecutionId = crate::types::parse_id(&self.id)?;
         Ok(
             code_writer_completion_receipts::find_by_execution_id(pool, agent_execution_id)
                 .await?
@@ -1021,15 +1013,9 @@ impl GqlAgentExecution {
 
     #[graphql(name = "runtimeFacts")]
     async fn runtime_facts(&self, ctx: &Context<'_>) -> Result<GqlAgentExecutionRuntimeFacts> {
-        let include_operator_debug = ctx
-            .data_opt::<auth::Principal>()
-            .is_some_and(|principal| principal.class == auth::PrincipalClass::Operator);
+        let include_operator_debug = crate::types::is_operator_principal(ctx);
         let pool = ctx.data::<sqlx::PgPool>()?;
-        let agent_execution_id: domain::ids::AgentExecutionId = self
-            .id
-            .as_str()
-            .parse()
-            .map_err(|e: uuid::Error| Error::new(e.to_string()))?;
+        let agent_execution_id: domain::ids::AgentExecutionId = crate::types::parse_id(&self.id)?;
         let facts =
             agent_execution_runtime_facts::find_by_execution_id(pool, agent_execution_id).await?;
         let lineage = match self.session_lineage_id.as_deref() {
@@ -1071,11 +1057,7 @@ impl GqlAgentExecution {
         ctx: &Context<'_>,
     ) -> Result<Option<Json<serde_json::Value>>> {
         let pool = ctx.data::<sqlx::PgPool>()?;
-        let agent_execution_id: domain::ids::AgentExecutionId = self
-            .id
-            .as_str()
-            .parse()
-            .map_err(|e: uuid::Error| Error::new(e.to_string()))?;
+        let agent_execution_id: domain::ids::AgentExecutionId = crate::types::parse_id(&self.id)?;
         let diagnostics = agent_execution_discovery_diagnostics::find_readback_by_execution_id(
             pool,
             agent_execution_id,
@@ -1112,8 +1094,7 @@ impl GqlAgentExecution {
     /// matching the redaction policy applied by MCP reports.
     #[graphql(name = "outputContractRepair")]
     async fn output_contract_repair_evidence(&self, ctx: &Context<'_>) -> Result<Option<GqlOutputContractRepairEvidence>> {
-        let include_operator_debug = ctx.data_opt::<auth::Principal>()
-            .is_some_and(|p| p.class == auth::PrincipalClass::Operator);
+        let include_operator_debug = crate::types::is_operator_principal(ctx);
         let pool = ctx.data::<sqlx::PgPool>()?;
         let Some(row) = output_contract_repair::get_repair_event_by_agent_execution_id(pool, self.id.as_str()).await? else {
             return Ok(None);
