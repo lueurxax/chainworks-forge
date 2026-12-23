@@ -153,32 +153,18 @@ pub async fn get_current_blocking_conflict(
     if let Some(store) = super::command_journal::postgres::owner(pool).await? {
         return blocking::read(pool, &store, run_id).await;
     }
-    let statuses = current_blocking_statuses();
-    assert_eq!(
-        statuses.len(),
-        3,
-        "workflow_conflicts SQL expects exactly three current blocking statuses"
-    );
-    let row = sqlx::query(
-        r#"SELECT record_json
-           FROM workflow_conflicts
-           WHERE run_id = $1 AND status IN ($2, $3, $4)
-           ORDER BY updated_at DESC, created_at DESC
-           LIMIT 1"#,
-    )
-    .bind(run_id.to_string())
-    .bind(statuses[0].to_string())
-    .bind(statuses[1].to_string())
-    .bind(statuses[2].to_string())
-    .fetch_optional(pool)
-    .await
-    .context("get current blocking workflow conflict")?;
-
-    row.map(|row| decode_conflict_row(&row)).transpose()
+    query_current_blocking_conflict(pool, run_id).await
 }
 
 pub async fn get_current_blocking_conflict_tx(
     tx: &mut Transaction<'_, Postgres>,
+    run_id: RunId,
+) -> Result<Option<WorkflowConflictRecord>> {
+    query_current_blocking_conflict(&mut **tx, run_id).await
+}
+
+async fn query_current_blocking_conflict<'e>(
+    executor: impl sqlx::Executor<'e, Database = Postgres>,
     run_id: RunId,
 ) -> Result<Option<WorkflowConflictRecord>> {
     let statuses = current_blocking_statuses();
@@ -198,7 +184,7 @@ pub async fn get_current_blocking_conflict_tx(
     .bind(statuses[0].to_string())
     .bind(statuses[1].to_string())
     .bind(statuses[2].to_string())
-    .fetch_optional(&mut **tx)
+    .fetch_optional(executor)
     .await
     .context("get current blocking workflow conflict")?;
 
@@ -1379,6 +1365,29 @@ pub async fn insert_metric_event_tx(
     Ok(())
 }
 
+async fn load_and_patch_mediation_pointer<'e>(
+    executor: impl sqlx::Executor<'e, Database = Postgres>,
+    conflict_id: &str,
+    lead_agent_id: &str,
+    mediation_record_id: &str,
+    status: WorkflowConflictStatus,
+    now: DateTime<Utc>,
+    context: &'static str,
+) -> Result<WorkflowConflictRecord> {
+    let row = sqlx::query(r#"SELECT record_json FROM workflow_conflicts WHERE conflict_id = $1"#)
+        .bind(conflict_id)
+        .fetch_one(executor)
+        .await
+        .context(context)?;
+
+    let mut record = decode_conflict_row(&row)?;
+    record.lead_agent_id = Some(lead_agent_id.to_string());
+    record.mediation_record_id = Some(mediation_record_id.to_string());
+    record.status = status;
+    record.updated_at = now;
+    Ok(record)
+}
+
 /// Update the lead_agent_id, mediation_record_id, and status on a conflict record
 /// to link it to a newly created mediation. Used by the orchestrator when Phase B
 /// mediation is initiated for an eligible conflict.
@@ -1390,17 +1399,16 @@ pub async fn update_mediation_pointer(
     status: WorkflowConflictStatus,
     now: DateTime<Utc>,
 ) -> Result<()> {
-    let row = sqlx::query(r#"SELECT record_json FROM workflow_conflicts WHERE conflict_id = $1"#)
-        .bind(conflict_id)
-        .fetch_one(pool)
-        .await
-        .context("find workflow conflict for mediation pointer update")?;
-
-    let mut record = decode_conflict_row(&row)?;
-    record.lead_agent_id = Some(lead_agent_id.to_string());
-    record.mediation_record_id = Some(mediation_record_id.to_string());
-    record.status = status;
-    record.updated_at = now;
+    let record = load_and_patch_mediation_pointer(
+        pool,
+        conflict_id,
+        lead_agent_id,
+        mediation_record_id,
+        status,
+        now,
+        "find workflow conflict for mediation pointer update",
+    )
+    .await?;
 
     let mut tx = crate::writer::begin_repository_transaction(
         pool,
@@ -1422,17 +1430,16 @@ pub async fn update_mediation_pointer_tx(
     status: WorkflowConflictStatus,
     now: DateTime<Utc>,
 ) -> Result<()> {
-    let row = sqlx::query(r#"SELECT record_json FROM workflow_conflicts WHERE conflict_id = $1"#)
-        .bind(conflict_id)
-        .fetch_one(&mut **tx)
-        .await
-        .context("find workflow conflict for mediation pointer update (tx)")?;
-
-    let mut record = decode_conflict_row(&row)?;
-    record.lead_agent_id = Some(lead_agent_id.to_string());
-    record.mediation_record_id = Some(mediation_record_id.to_string());
-    record.status = status;
-    record.updated_at = now;
+    let record = load_and_patch_mediation_pointer(
+        &mut **tx,
+        conflict_id,
+        lead_agent_id,
+        mediation_record_id,
+        status,
+        now,
+        "find workflow conflict for mediation pointer update (tx)",
+    )
+    .await?;
 
     write_conflict_update_tx(tx, &record).await?;
     Ok(())
