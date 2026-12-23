@@ -301,15 +301,12 @@ async fn execute_inner(
                     "name": "canonical_artifact_contracts",
                     "contract_id": "canonical_artifact_contracts",
                     "format": "json",
-                    "artifact_metadata_pointer": {
-                        "schemaVersion": "artifact_metadata_pointer.v1",
-                        "artifactId": "canonical_artifact_contracts",
-                        "checksumSha256": serde_json::Value::Null,
-                        "sizeBytes": serde_json::Value::Null,
-                        "authorizedPayloadRoute": serde_json::Value::Null,
-                        "payloadPathRedacted": true,
-                        "forbiddenFields": ["absolutePath", "filesystemPath", "rawPayload"]
-                    },
+                    "artifact_metadata_pointer": artifact_metadata_pointer_value(
+                        "canonical_artifact_contracts",
+                        None,
+                        None,
+                        None,
+                    ),
                     "checksum_sha256": serde_json::Value::Null,
                     "size_bytes": serde_json::Value::Null,
                     "provider": "system",
@@ -336,6 +333,11 @@ async fn execute_inner(
     }
 }
 
+fn attach_retry_payload_recovery(value: &mut serde_json::Value, readback: serde_json::Value) {
+    value["retryPayloadRecovery"] = readback.clone();
+    value["retry_payload_recovery"] = readback;
+}
+
 pub(crate) async fn retry_authority_history_json(
     pool: &PgPool,
     run_id: RunId,
@@ -347,24 +349,21 @@ pub(crate) async fn retry_authority_history_json(
         .map(|authority| {
             let mut value = serde_json::to_value(&authority)?;
             if let Some(event) = events.get(&authority.id) {
-                let readback = event.readback_json();
-                value["retryPayloadRecovery"] = readback.clone();
-                value["retry_payload_recovery"] = readback;
+                attach_retry_payload_recovery(&mut value, event.readback_json());
             }
             Ok::<_, anyhow::Error>(value)
         })
         .collect::<Result<Vec<_>>>()?;
     for event in retry_payload_recovery_events::list_by_run(pool, run_id).await? {
         if event.retry_authority_id.is_none() {
-            let readback = event.readback_json();
-            values.push(serde_json::json!({
+            let mut entry = serde_json::json!({
                 "schema_version": "retry_payload_recovery_history_v1",
                 "authority_state": "missing_authority",
                 "run_id": event.run_id.to_string(),
                 "source_invoke_work_item_id": event.invoke_work_item_id,
-                "retryPayloadRecovery": readback.clone(),
-                "retry_payload_recovery": readback,
-            }));
+            });
+            attach_retry_payload_recovery(&mut entry, event.readback_json());
+            values.push(entry);
         }
     }
     Ok(serde_json::Value::Array(values))
@@ -384,9 +383,7 @@ pub(crate) async fn retry_authority_current_json(
     };
     let mut value = serde_json::to_value(&authority)?;
     if let Some(event) = events.get(&authority.id) {
-        let readback = event.readback_json();
-        value["retryPayloadRecovery"] = readback.clone();
-        value["retry_payload_recovery"] = readback;
+        attach_retry_payload_recovery(&mut value, event.readback_json());
     }
     Ok(value)
 }
@@ -412,16 +409,14 @@ pub(crate) async fn p091_orphan_repair_readback_json(
         .unwrap_or(false);
     let configured_mode = std::env::var("CHAINWORKS_P091_STARTUP_ORPHAN_REPAIR_MODE")
         .unwrap_or_else(|_| "diagnostic".to_string());
-    if let Some(row) = row {
-        let samples_raw: Option<String> = row.get("bounded_samples_json");
-        let samples = samples_raw
-            .as_deref()
-            .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
-            .unwrap_or_else(|| serde_json::json!([]));
-        Ok(serde_json::json!({
-            "configured_mode": configured_mode,
-            "operator_disabled": operator_disabled,
-            "latest_pass": {
+    let latest_pass = match row {
+        Some(row) => {
+            let samples_raw: Option<String> = row.get("bounded_samples_json");
+            let samples = samples_raw
+                .as_deref()
+                .and_then(parse_readback_json)
+                .unwrap_or_else(|| serde_json::json!([]));
+            serde_json::json!({
                 "mode": row.get::<String, _>("mode"),
                 "disabled": row.get::<i64, _>("disabled") != 0,
                 "candidates_total": row.get::<i64, _>("candidates_total"),
@@ -431,15 +426,15 @@ pub(crate) async fn p091_orphan_repair_readback_json(
                 "disabled_total": row.get::<i64, _>("disabled_total"),
                 "bounded_samples": samples,
                 "created_at": row.get::<String, _>("created_at"),
-            }
-        }))
-    } else {
-        Ok(serde_json::json!({
-            "configured_mode": configured_mode,
-            "operator_disabled": operator_disabled,
-            "latest_pass": null,
-        }))
-    }
+            })
+        }
+        None => serde_json::Value::Null,
+    };
+    Ok(serde_json::json!({
+        "configured_mode": configured_mode,
+        "operator_disabled": operator_disabled,
+        "latest_pass": latest_pass,
+    }))
 }
 
 pub(crate) async fn workflow_conflict_json(
@@ -535,14 +530,8 @@ async fn lead_mediation_readback_json(
         return Ok(None);
     };
     let resolution_mode = domain::mediation::derive_resolution_mode(&record);
-    let validation_errors = record
-        .validation_errors_json
-        .as_deref()
-        .and_then(|json| serde_json::from_str::<serde_json::Value>(json).ok());
-    let cost_summary = record
-        .cost_summary_json
-        .as_deref()
-        .and_then(|json| serde_json::from_str::<serde_json::Value>(json).ok());
+    let validation_errors = record.validation_errors_json.as_deref().and_then(parse_readback_json);
+    let cost_summary = record.cost_summary_json.as_deref().and_then(parse_readback_json);
 
     // API-001 (P017 R2 audit): expose conflict-scoped execution attempts so
     // operators and agents can inspect the mediation-owned `AgentExecution`
@@ -950,10 +939,9 @@ pub(crate) async fn execution_mcp_truth_json(
                         })
                         .unwrap_or(serde_json::Value::Null);
                     let provider_fallback_value = p079_redact_fallback_principal(
-                        row.provider_fallback_json
-                            .as_deref()
-                            .and_then(parse_readback_json)
-                            .unwrap_or_else(|| serde_json::json!({"result": "not_needed", "deadline_seconds": 0})),
+                        readback_or_default(row.provider_fallback_json.as_deref(), || {
+                            serde_json::json!({"result": "not_needed", "deadline_seconds": 0})
+                        }),
                         include_operator_debug,
                     );
                     let permission_decisions_value = parse_and_redact_array_field(
@@ -985,18 +973,20 @@ pub(crate) async fn execution_mcp_truth_json(
                         "final_output_settlement": row.final_output_settlement,
                         // v1_compatibility_defaults: nested objects are non-null when the
                         // parent row exists; absent JSON columns materialize approved defaults.
-                        "same_session_repair": row.same_session_repair_json.as_deref()
-                            .and_then(parse_readback_json)
-                            .unwrap_or_else(|| serde_json::json!({"result": "not_needed", "turn_count": 0})),
-                        "transcript_recovery": row.transcript_recovery_json.as_deref()
-                            .and_then(parse_readback_json)
-                            .unwrap_or_else(|| serde_json::json!({
+                        "same_session_repair": readback_or_default(
+                            row.same_session_repair_json.as_deref(),
+                            || serde_json::json!({"result": "not_needed", "turn_count": 0}),
+                        ),
+                        "transcript_recovery": readback_or_default(
+                            row.transcript_recovery_json.as_deref(),
+                            || serde_json::json!({
                                 "result": "not_needed",
                                 "max_recovery_payload_bytes": 262144,
                                 "max_json_depth": 32,
                                 "max_chunks_examined": 64,
                                 "recovery_parser_version": "p079_recovery_v1"
-                            })),
+                            }),
+                        ),
                         // SEC-P079-MED-001: redact fallback_principal_id and
                         // fallback_principal_capability_hash for non-operator callers.
                         "provider_fallback": provider_fallback_value,
@@ -1419,27 +1409,35 @@ pub(crate) fn public_artifact_path(path: &str) -> String {
     }
 }
 
+fn readback_or_default(raw: Option<&str>, default: impl FnOnce() -> serde_json::Value) -> serde_json::Value {
+    raw.and_then(parse_readback_json).unwrap_or_else(default)
+}
+
 fn artifact_metadata_pointer_value(
     artifact_id: &str,
     checksum_sha256: Option<&str>,
     size_bytes: Option<i64>,
+    authorized_payload_route: Option<String>,
 ) -> serde_json::Value {
     serde_json::json!({
         "schemaVersion": "artifact_metadata_pointer.v1",
         "artifactId": artifact_id,
         "checksumSha256": checksum_sha256,
         "sizeBytes": size_bytes,
-        "authorizedPayloadRoute": format!("/artifacts/{artifact_id}/payload"),
+        "authorizedPayloadRoute": authorized_payload_route,
         "payloadPathRedacted": true,
         "forbiddenFields": ["absolutePath", "filesystemPath", "rawPayload"]
     })
 }
 
 fn artifact_metadata_pointer(artifact: &Artifact) -> serde_json::Value {
+    let artifact_id = artifact.id.to_string();
+    let route = Some(format!("/artifacts/{artifact_id}/payload"));
     artifact_metadata_pointer_value(
-        &artifact.id.to_string(),
+        &artifact_id,
         artifact.checksum_sha256.as_deref(),
         artifact.size_bytes,
+        route,
     )
 }
 
@@ -1558,26 +1556,25 @@ pub(crate) async fn artifact_report_json_with_temp_artifact_inventory(
     }
 
     if artifact.report_kind.as_deref() == Some("validation_failure") {
-        if let Some(record) = validation::find_by_artifact_id(pool, artifact.id).await? {
-            let agent_execution_id = record.agent_execution_id;
-            let mut payload = ValidationFailureRecordPayload::from(record);
-            if let Some(execution) =
-                db::repos::agent_executions::find_by_id(pool, agent_execution_id).await?
-            {
-                payload.session_reuse_disposition = execution.session_reuse_disposition;
-                payload.session_reset_reason = execution.session_reset_reason;
-            }
-
-            if let serde_json::Value::Object(ref mut map) = value {
-                map.insert(
-                    "validation_failure_record".to_string(),
-                    serde_json::to_value(payload)?,
-                );
-            }
-        } else if let serde_json::Value::Object(ref mut map) = value {
+        let validation_failure_record =
+            match validation::find_by_artifact_id(pool, artifact.id).await? {
+                Some(record) => {
+                    let agent_execution_id = record.agent_execution_id;
+                    let mut payload = ValidationFailureRecordPayload::from(record);
+                    if let Some(execution) =
+                        db::repos::agent_executions::find_by_id(pool, agent_execution_id).await?
+                    {
+                        payload.session_reuse_disposition = execution.session_reuse_disposition;
+                        payload.session_reset_reason = execution.session_reset_reason;
+                    }
+                    serde_json::to_value(payload)?
+                }
+                None => serde_json::Value::Null,
+            };
+        if let serde_json::Value::Object(ref mut map) = value {
             map.insert(
                 "validation_failure_record".to_string(),
-                serde_json::Value::Null,
+                validation_failure_record,
             );
         }
     }
