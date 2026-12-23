@@ -1,4 +1,4 @@
-// boundary-no-op: K8 deduplicates p080 test fixtures and graphql-server helper boilerplate only; no boundary contract changes.
+// boundary-no-op: internal mcp-server tool/schema builder deduplication; wire schemas and auth semantics unchanged
 /// P080 Continuous Stale Execution Reconciliation — MCP tool handlers.
 ///
 /// Three tools are registered:
@@ -13,218 +13,179 @@
 /// projection data. repair_if_safe and hold remain rollout_disabled.
 /// clear_permanent_hold remains disabled until Phase 5.
 use anyhow::Result;
+use db::repos::p080::{
+    is_valid_p080_repair_idempotency_key, sanitize_p080_identifier, sanitize_readback_string,
+    strip_control_and_truncate, MAX_P080_IDENTIFIER_BYTES,
+};
+use domain::p080::{
+    is_valid_readback_enum_field, readback_v1_json, P080CursorInvalidReason, P080ErrorCode,
+    P080ExecutorReregistrationState, P080HoldReason, P080ProjectionIntegrity, P080RepairAction,
+    P080RequestedAction, P080RolloutDisablement, P080RunningTruth, P080SideEffectStatus,
+    P080StaleClass, P080_READBACK_ALLOWED_KEYS,
+};
+use serde_json::{json, Value};
 use sqlx::PgPool;
 
 use crate::protocol::McpTool;
 
-const P080_STALE_CLASS_ENUM: &[&str] = &[
-    "warmup_pending",
-    "acp_startup_stale",
-    "scheduler_ownership_drift",
-    "acp_prompt_stale",
-    "helper_orphan_drift",
-    "release_side_effect_drift",
-    "ambiguous_owner",
-    "useful",
-    "unknown",
-];
+const DIAGNOSTICS_REQ_SCHEMA: &str = "p080_diagnostics_get_request_v1";
+const DIAGNOSTICS_RESP_SCHEMA: &str = "p080_diagnostics_get_response_v1";
+const RECONCILE_REQ_SCHEMA: &str = "p080_reconcile_request_v1";
+const RECONCILE_RESP_SCHEMA: &str = "p080_reconcile_response_v1";
+const CLEAR_HOLD_REQ_SCHEMA: &str = "p080_clear_permanent_hold_request_v1";
+const CLEAR_HOLD_RESP_SCHEMA: &str = "p080_clear_permanent_hold_response_v1";
+const ERROR_RESP_SCHEMA: &str = "p080_error_response_v1";
+const READBACK_SCHEMA: &str = "p080_readback_v1";
 
-const P080_HOLD_REASON_ENUM: &[&str] = &[
-    "none",
-    "cooldown_active",
-    "permanent_hold_active",
-    "ambiguous_owner",
-    "side_effect_drift_unsafe",
-    "dependency_read_failure",
-    "gateway_saturated",
-    "live_disable",
-    "warmup_pending",
-    "rollout_disabled",
-    "unknown",
-];
+fn str_enum(values: &[&str]) -> Value {
+    json!({ "type": "string", "enum": values })
+}
 
-const P080_ERROR_CODE_ENUM: &[&str] = &[
-    "action_disabled_in_phase",
-    "array_length_exceeded",
-    "canonicalization_budget_exceeded",
-    "class_disabled",
-    "duplicate_key",
-    "enumeration_budget_exceeded",
-    "idempotency_conflict",
-    "internal_error",
-    "invalid_cursor",
-    "invalid_dedup_key",
-    "invalid_field",
-    "json_depth_exceeded",
-    "live_disabled",
-    "operator_message_too_large",
-    "permanent_hold_active",
-    "predicate_revalidation_failed",
-    "request_too_large",
-    "rollout_disabled",
-    "side_effect_unsafe",
-    "string_too_large",
-    "unauthenticated",
-    "unauthorized_missing_capability",
-    "unsupported_version",
-    "version_mismatch",
-];
+fn nullable_str_enum(values: &[&str]) -> Value {
+    let mut vals: Vec<Option<&str>> = Vec::with_capacity(values.len() + 1);
+    vals.push(None);
+    vals.extend(values.iter().copied().map(Some));
+    json!({ "type": ["string", "null"], "enum": vals })
+}
 
-fn p080_readback_schema() -> serde_json::Value {
-    serde_json::json!({
+fn closed_obj(required: Option<&[&str]>, properties: Value) -> Value {
+    let mut obj = json!({
         "type": "object",
-        "required": [
+        "additionalProperties": false,
+        "properties": properties
+    });
+    if let Some(req) = required {
+        obj["required"] = json!(req);
+    }
+    obj
+}
+
+fn p080_target_schema() -> Value {
+    closed_obj(
+        Some(&["run_id", "stage_id", "work_item_id", "stale_class"]),
+        json!({
+            "run_id": { "type": "string" },
+            "stage_id": { "type": "string" },
+            "work_item_id": { "type": "string" },
+            "stale_class": str_enum(P080StaleClass::WIRE)
+        }),
+    )
+}
+
+fn p080_readback_schema() -> Value {
+    closed_obj(
+        Some(&[
             "schema_version", "run_id", "stage_id", "work_item_id", "stale_class",
             "running_truth", "repair_action", "hold_reason", "projection_updated_at",
             "projection_integrity", "executor_reregistration_state", "rollout_disablement",
             "side_effect_status", "operator_message", "evidence_marker_hash",
-            "repair_idempotency_key"
-        ],
-        "additionalProperties": false,
-        "properties": {
-            "schema_version": { "type": "string", "enum": ["p080_readback_v1"] },
+            "repair_idempotency_key",
+        ]),
+        json!({
+            "schema_version": str_enum(&[READBACK_SCHEMA]),
             "run_id": { "type": "string" },
             "stage_id": { "type": "string" },
             "work_item_id": { "type": "string" },
-            "stale_class": { "type": "string", "enum": P080_STALE_CLASS_ENUM },
-            "running_truth": {
-                "type": "string",
-                "enum": ["useful", "warmup_pending", "stale_suspected", "needs_operator", "needs_effect_reconciliation", "stale_repaired", "unknown"]
-            },
-            "repair_action": {
-                "type": "string",
-                "enum": ["none", "diagnose_only", "acp_session_reset", "scheduler_lease_reclaim", "helper_reap", "delegated_to_p037", "delegated_to_p076", "hold", "clear_permanent_hold"]
-            },
-            "hold_reason": { "type": "string", "enum": P080_HOLD_REASON_ENUM },
+            "stale_class": str_enum(P080StaleClass::WIRE),
+            "running_truth": str_enum(P080RunningTruth::WIRE),
+            "repair_action": str_enum(P080RepairAction::WIRE),
+            "hold_reason": str_enum(P080HoldReason::WIRE),
             "hold_age_seconds": { "type": ["integer", "null"], "minimum": 0 },
             "next_retry_or_backoff_time": { "type": ["string", "null"] },
             "projection_updated_at": { "type": "string" },
-            "projection_integrity": { "type": "string", "enum": ["valid", "stale", "tamper_detected"] },
-            "executor_reregistration_state": { "type": "string", "enum": ["expected", "seen", "missing", "stale", "recovered"] },
-            "rollout_disablement": { "type": "string", "enum": ["none", "phase_not_reached", "class_disabled", "live_disabled"] },
-            "side_effect_status": { "type": "string", "enum": ["not_applicable", "retry_safe", "unsafe", "unknown"] },
+            "projection_integrity": str_enum(P080ProjectionIntegrity::WIRE),
+            "executor_reregistration_state": str_enum(P080ExecutorReregistrationState::WIRE),
+            "rollout_disablement": str_enum(P080RolloutDisablement::WIRE),
+            "side_effect_status": str_enum(P080SideEffectStatus::WIRE),
             "operator_message": { "type": "string" },
             "evidence_marker_hash": { "type": ["string", "null"], "pattern": "^[0-9a-f]{64}$" },
             "repair_idempotency_key": { "type": ["string", "null"], "pattern": "^p080-rik-[0-9a-f]{24}$" }
-        }
-    })
+        }),
+    )
 }
 
-fn p080_error_response_schema() -> serde_json::Value {
-    serde_json::json!({
-        "type": "object",
-        "required": ["schema_version", "code", "message", "detail"],
-        "additionalProperties": false,
-        "properties": {
-            "schema_version": { "type": "string", "enum": ["p080_error_response_v1"] },
-            "code": { "type": "string", "enum": P080_ERROR_CODE_ENUM },
+fn p080_error_response_schema() -> Value {
+    closed_obj(
+        Some(&["schema_version", "code", "message", "detail"]),
+        json!({
+            "schema_version": str_enum(&[ERROR_RESP_SCHEMA]),
+            "code": str_enum(P080ErrorCode::WIRE),
             "message": { "type": "string" },
-            "detail": {
-                "type": "object",
-                "additionalProperties": false,
-                "properties": {
+            "detail": closed_obj(
+                None,
+                json!({
                     "accepted_schema_versions": { "type": "array", "items": { "type": "string" } },
                     "current_phase": { "type": "string" },
-                    "cursor_reason": { "type": "string", "enum": ["expired", "version_mismatch", "malformed", "filter_changed", "projection_generation_mismatch"] },
+                    "cursor_reason": str_enum(P080CursorInvalidReason::WIRE),
                     "field_path": { "type": "string" },
                     "limit": { "type": "integer" },
                     "observed": { "type": ["integer", "null"] },
                     "reason": { "type": "string" },
-                    "requested_action": { "type": "string", "enum": ["diagnose_only", "repair_if_safe", "hold"] },
+                    "requested_action": str_enum(P080RequestedAction::WIRE),
                     "requested_schema_version": { "type": ["string", "null"] },
                     "required_capability": { "type": "string" },
                     "retry_after": { "type": ["integer", "null"] },
-                    "rollout_disablement": { "type": "string", "enum": ["phase_not_reached", "class_disabled", "live_disabled"] }
-                }
-            }
-        }
-    })
+                    "rollout_disablement": str_enum(&P080RolloutDisablement::WIRE[1..])
+                }),
+            )
+        }),
+    )
 }
 
-fn p080_diagnostics_output_schema() -> serde_json::Value {
-    serde_json::json!({
+fn p080_ok_or_err_schema(required: &[&str], properties: Value) -> Value {
+    json!({
         "oneOf": [
-            {
-                "type": "object",
-                "required": ["schema_version", "items", "page_info", "projection_integrity"],
-                "additionalProperties": false,
-                "properties": {
-                    "schema_version": { "type": "string", "enum": ["p080_diagnostics_get_response_v1"] },
-                    "items": {
-                        "type": "array",
-                        "items": {
-                            "type": "object",
-                            "required": ["readback", "last_repair_event_id", "last_event_at", "recurrence_epoch"],
-                            "additionalProperties": false,
-                            "properties": {
-                                "readback": p080_readback_schema(),
-                                "last_repair_event_id": { "type": ["string", "null"] },
-                                "last_event_at": { "type": ["string", "null"] },
-                                "recurrence_epoch": { "type": "integer" }
-                            }
-                        }
-                    },
-                    "page_info": {
-                        "type": "object",
-                        "required": ["next_cursor", "cursor_version", "cursor_expires_at", "has_next_page", "total_count_exact"],
-                        "additionalProperties": false,
-                        "properties": {
-                            "next_cursor": { "type": ["string", "null"] },
-                            "cursor_version": { "type": "integer", "enum": [1] },
-                            "cursor_expires_at": { "type": ["string", "null"] },
-                            "has_next_page": { "type": "boolean" },
-                            "total_count_exact": { "type": ["integer", "null"] }
-                        }
-                    },
-                    "projection_integrity": { "type": "string", "enum": ["valid", "stale", "tamper_detected"] }
-                }
-            },
+            closed_obj(Some(required), properties),
             p080_error_response_schema()
         ]
     })
 }
 
-fn p080_reconcile_output_schema() -> serde_json::Value {
-    serde_json::json!({
-        "oneOf": [
-            {
-                "type": "object",
-                "required": ["schema_version", "decision", "event_id", "operator_message", "readback"],
-                "additionalProperties": false,
-                "properties": {
-                    "schema_version": { "type": "string", "enum": ["p080_reconcile_response_v1"] },
-                    "decision": { "type": "string", "enum": ["diagnosed", "repaired", "race_aborted", "held", "delegated", "cleared"] },
-                    "event_id": { "type": ["string", "null"] },
-                    "operator_message": { "type": "string" },
-                    "readback": p080_readback_schema()
-                }
-            },
-            p080_error_response_schema()
-        ]
-    })
-}
-
-fn p080_clear_permanent_hold_output_schema() -> serde_json::Value {
-    serde_json::json!({
-        "oneOf": [
-            {
-                "type": "object",
-                "required": ["schema_version", "decision", "event_id", "operator_message", "readback"],
-                "additionalProperties": false,
-                "properties": {
-                    "schema_version": { "type": "string", "enum": ["p080_clear_permanent_hold_response_v1"] },
-                    "decision": { "type": "string", "enum": ["cleared", "race_aborted"] },
-                    "event_id": { "type": ["string", "null"] },
-                    "operator_message": { "type": "string" },
-                    "readback": p080_readback_schema()
-                }
-            },
-            p080_error_response_schema()
-        ]
-    })
+fn p080_action_output_schema(resp_version: &str, decisions: &[&str]) -> Value {
+    p080_ok_or_err_schema(
+        &["schema_version", "decision", "event_id", "operator_message", "readback"],
+        json!({
+            "schema_version": str_enum(&[resp_version]),
+            "decision": str_enum(decisions),
+            "event_id": { "type": ["string", "null"] },
+            "operator_message": { "type": "string" },
+            "readback": p080_readback_schema()
+        }),
+    )
 }
 
 pub fn tool_specs() -> Vec<McpTool> {
+    let diag_out = p080_ok_or_err_schema(
+        &["schema_version", "items", "page_info", "projection_integrity"],
+        json!({
+            "schema_version": str_enum(&[DIAGNOSTICS_RESP_SCHEMA]),
+            "items": {
+                "type": "array",
+                "items": closed_obj(
+                    Some(&["readback", "last_repair_event_id", "last_event_at", "recurrence_epoch"]),
+                    json!({
+                        "readback": p080_readback_schema(),
+                        "last_repair_event_id": { "type": ["string", "null"] },
+                        "last_event_at": { "type": ["string", "null"] },
+                        "recurrence_epoch": { "type": "integer" }
+                    }),
+                )
+            },
+            "page_info": closed_obj(
+                Some(&["next_cursor", "cursor_version", "cursor_expires_at", "has_next_page", "total_count_exact"]),
+                json!({
+                    "next_cursor": { "type": ["string", "null"] },
+                    "cursor_version": { "type": "integer", "enum": [1] },
+                    "cursor_expires_at": { "type": ["string", "null"] },
+                    "has_next_page": { "type": "boolean" },
+                    "total_count_exact": { "type": ["integer", "null"] }
+                }),
+            ),
+            "projection_integrity": str_enum(P080ProjectionIntegrity::WIRE)
+        }),
+    );
+    let schema_ver_prop = |ver: &str| json!({ "type": "string", "description": format!("Must be \"{ver}\".") });
+    let op_msg_prop = || json!({ "type": "string", "description": "Optional operator note (NFC, ≤240 bytes post-redaction)." });
     vec![
         McpTool {
             name: "p080.diagnostics.get.v1".to_string(),
@@ -233,26 +194,21 @@ pub fn tool_specs() -> Vec<McpTool> {
                  with running-truth classification, hold reasons, and projection integrity. \
                  Requires p080:diagnostics capability."
                     .to_string(),
-            input_schema: serde_json::json!({
-                "type": "object",
-                "additionalProperties": false,
-                "properties": {
-                    "schema_version": {
-                        "type": "string",
-                        "description": "Must be \"p080_diagnostics_get_request_v1\"."
-                    },
-                    "filter": {
-                        "type": "object",
-                        "additionalProperties": false,
-                        "properties": {
+            input_schema: closed_obj(
+                None,
+                json!({
+                    "schema_version": schema_ver_prop(DIAGNOSTICS_REQ_SCHEMA),
+                    "filter": closed_obj(
+                        None,
+                        json!({
                             "run_id":        { "type": ["string", "null"] },
                             "stage_id":      { "type": ["string", "null"] },
                             "work_item_id":  { "type": ["string", "null"] },
-                            "stale_class":   { "type": ["string", "null"], "enum": [null, "warmup_pending", "acp_startup_stale", "scheduler_ownership_drift", "acp_prompt_stale", "helper_orphan_drift", "release_side_effect_drift", "ambiguous_owner", "useful", "unknown"] },
-                            "hold_reason":   { "type": ["string", "null"], "enum": [null, "none", "cooldown_active", "permanent_hold_active", "ambiguous_owner", "side_effect_drift_unsafe", "dependency_read_failure", "gateway_saturated", "live_disable", "warmup_pending", "rollout_disabled", "unknown"] },
+                            "stale_class":   nullable_str_enum(P080StaleClass::WIRE),
+                            "hold_reason":   nullable_str_enum(P080HoldReason::WIRE),
                             "include_recent_repaired": { "type": "boolean" }
-                        }
-                    },
+                        }),
+                    ),
                     "page_size": {
                         "type": "integer",
                         "minimum": 1,
@@ -267,9 +223,9 @@ pub fn tool_specs() -> Vec<McpTool> {
                         "type": "boolean",
                         "description": "When true, attempt exact total_count_exact (may be null if budget exceeded)."
                     }
-                }
-            }),
-            output_schema: Some(p080_diagnostics_output_schema()),
+                }),
+            ),
+            output_schema: Some(diag_out),
         },
         McpTool {
             name: "p080.reconcile.request.v1".to_string(),
@@ -278,29 +234,14 @@ pub fn tool_specs() -> Vec<McpTool> {
                  diagnose_only is always available; repair_if_safe requires p080:repair \
                  capability and an active rollout phase. Idempotent via operator_request_dedup_key."
                     .to_string(),
-            input_schema: serde_json::json!({
-                "type": "object",
-                "required": ["schema_version", "target", "requested_action"],
-                "additionalProperties": false,
-                "properties": {
-                    "schema_version": {
-                        "type": "string",
-                        "description": "Must be \"p080_reconcile_request_v1\"."
-                    },
-                    "target": {
-                        "type": "object",
-                        "required": ["run_id", "stage_id", "work_item_id", "stale_class"],
-                        "additionalProperties": false,
-                        "properties": {
-                            "run_id":       { "type": "string" },
-                            "stage_id":     { "type": "string" },
-                            "work_item_id": { "type": "string" },
-                            "stale_class":  { "type": "string", "enum": P080_STALE_CLASS_ENUM }
-                        }
-                    },
+            input_schema: closed_obj(
+                Some(&["schema_version", "target", "requested_action"]),
+                json!({
+                    "schema_version": schema_ver_prop(RECONCILE_REQ_SCHEMA),
+                    "target": p080_target_schema(),
                     "requested_action": {
                         "type": "string",
-                        "enum": ["diagnose_only", "repair_if_safe", "hold"],
+                        "enum": P080RequestedAction::WIRE,
                         "description": "diagnose_only: no writes; repair_if_safe: active repair if rollout allows; hold: reserved."
                     },
                     "operator_request_dedup_key": {
@@ -308,17 +249,17 @@ pub fn tool_specs() -> Vec<McpTool> {
                         "maxLength": 128,
                         "description": "Required for repair_if_safe and hold. Forbidden for diagnose_only."
                     },
-                    "operator_message": {
-                        "type": "string",
-                        "description": "Optional operator note (NFC, ≤240 bytes post-redaction)."
-                    },
+                    "operator_message": op_msg_prop(),
                     "expected_predicate_hash": {
                         "type": ["string", "null"],
                         "description": "Optional sha256 hex of expected predicate snapshot."
                     }
-                }
-            }),
-            output_schema: Some(p080_reconcile_output_schema()),
+                }),
+            ),
+            output_schema: Some(p080_action_output_schema(
+                RECONCILE_RESP_SCHEMA,
+                &["diagnosed", "repaired", "race_aborted", "held", "delegated", "cleared"],
+            )),
         },
         McpTool {
             name: "p080.clear_permanent_hold.v1".to_string(),
@@ -326,37 +267,22 @@ pub fn tool_specs() -> Vec<McpTool> {
                 "Clear a permanent hold on a stale execution after manual operator verification. \
                  Enabled only in Phase 5. Requires p080:clear_permanent_hold capability."
                     .to_string(),
-            input_schema: serde_json::json!({
-                "type": "object",
-                "required": ["schema_version", "target", "operator_request_dedup_key"],
-                "additionalProperties": false,
-                "properties": {
-                    "schema_version": {
-                        "type": "string",
-                        "description": "Must be \"p080_clear_permanent_hold_request_v1\"."
-                    },
-                    "target": {
-                        "type": "object",
-                        "required": ["run_id", "stage_id", "work_item_id", "stale_class"],
-                        "additionalProperties": false,
-                        "properties": {
-                            "run_id":       { "type": "string" },
-                            "stage_id":     { "type": "string" },
-                            "work_item_id": { "type": "string" },
-                            "stale_class":  { "type": "string", "enum": P080_STALE_CLASS_ENUM }
-                        }
-                    },
+            input_schema: closed_obj(
+                Some(&["schema_version", "target", "operator_request_dedup_key"]),
+                json!({
+                    "schema_version": schema_ver_prop(CLEAR_HOLD_REQ_SCHEMA),
+                    "target": p080_target_schema(),
                     "operator_request_dedup_key": {
                         "type": "string",
                         "maxLength": 128
                     },
-                    "operator_message": {
-                        "type": "string",
-                        "description": "Optional operator note (NFC, ≤240 bytes post-redaction)."
-                    }
-                }
-            }),
-            output_schema: Some(p080_clear_permanent_hold_output_schema()),
+                    "operator_message": op_msg_prop()
+                }),
+            ),
+            output_schema: Some(p080_action_output_schema(
+                CLEAR_HOLD_RESP_SCHEMA,
+                &["cleared", "race_aborted"],
+            )),
         },
     ]
 }
@@ -440,32 +366,109 @@ pub async fn execute(
 async fn check_live_disable(
     pool: &PgPool,
     _tool_name: &str,
-) -> Result<Option<serde_json::Value>> {
+) -> Result<Option<Value>> {
+    let live_disabled = |msg: &str| {
+        Ok(Some(p080_error_detail(
+            "live_disabled",
+            msg,
+            json!({ "rollout_disablement": "live_disabled" }),
+            None,
+        )))
+    };
     match db::repos::p080::get_rollout_control(pool, "live_disable").await {
-        Ok(Some(row)) if row.enabled => Ok(Some(p080_error_detail(
-            "live_disabled",
-            "P080 reconciliation is globally disabled (live_disable active)",
-            serde_json::json!({
-                "rollout_disablement": "live_disabled"
-            }),
-            None,
-        ))),
+        Ok(Some(row)) if row.enabled => {
+            live_disabled("P080 reconciliation is globally disabled (live_disable active)")
+        }
         Ok(Some(_)) => Ok(None), // row present and disabled → caller may proceed
-        Ok(None) => Ok(Some(p080_error_detail(
-            "live_disabled",
+        Ok(None) => live_disabled(
             "P080 rollout-control row (live_disable) is absent; refusing to dispatch (fail-closed)",
-            serde_json::json!({
-                "rollout_disablement": "live_disabled"
-            }),
-            None,
-        ))),
+        ),
         Err(_) => Ok(Some(p080_error_detail(
             "internal_error",
             "failed to read live_disable rollout control; refusing to dispatch",
-            serde_json::json!({ "retry_after": null }),
+            json!({ "retry_after": null }),
             None,
         ))),
     }
+}
+
+fn check_schema_version(params: &Value, expected: &'static str) -> Option<Value> {
+    match params["schema_version"].as_str() {
+        Some(v) if v == expected => None,
+        Some(v) => Some(p080_error_detail(
+            "unsupported_version",
+            &format!("schema_version must be \"{expected}\""),
+            json!({
+                "requested_schema_version": v,
+                "accepted_schema_versions": [expected]
+            }),
+            None,
+        )),
+        None => Some(p080_error_detail(
+            "unsupported_version",
+            &format!("schema_version is required; must be \"{expected}\""),
+            json!({
+                "requested_schema_version": null,
+                "accepted_schema_versions": [expected]
+            }),
+            None,
+        )),
+    }
+}
+
+async fn check_detection_enabled(
+    pool: &PgPool,
+    message: &str,
+    detail: Value,
+) -> Option<Value> {
+    let enabled = matches!(
+        db::repos::p080::get_rollout_control(pool, "detection_only").await,
+        Ok(Some(row)) if row.enabled
+    );
+    (!enabled).then(|| p080_error_detail("rollout_disabled", message, detail, None))
+}
+
+fn check_run_scope(
+    principal: &auth::Principal,
+    run_id: Option<&str>,
+    message: &str,
+) -> Option<Value> {
+    auth::check_p080_run_scope(principal, run_id).err().map(|_| {
+        p080_error_detail(
+            "unauthorized_missing_capability",
+            message,
+            json!({ "required_capability": "p080:diagnostics" }),
+            None,
+        )
+    })
+}
+
+fn require_target_field(
+    target: &Value,
+    field: &str,
+    validator: fn(&str) -> Option<String>,
+    message: &str,
+) -> Result<String, Value> {
+    target[field].as_str().and_then(validator).ok_or_else(|| {
+        p080_error_detail(
+            "invalid_field",
+            message,
+            json!({ "field_path": format!("target.{field}") }),
+            None,
+        )
+    })
+}
+
+fn check_max_len(params: &Value, field: &str, max_len: usize, code: &str) -> Option<Value> {
+    let val = params[field].as_str()?;
+    (val.len() > max_len).then(|| {
+        p080_error_detail(
+            code,
+            &format!("{field} exceeds maximum length of {max_len} bytes"),
+            json!({ "field_path": field, "limit": max_len, "observed": val.len() }),
+            None,
+        )
+    })
 }
 
 /// P080 argument resource limits (proposal §5 resource-limit vocabulary).
@@ -543,30 +546,8 @@ async fn handle_diagnostics_get(
 
     // schema_version is required (strict enforcement per P080 §5.1).
     // Schema extraction runs before live_disable per proposal lines 131-139.
-    match params["schema_version"].as_str() {
-        Some("p080_diagnostics_get_request_v1") => {}
-        Some(v) => {
-            return Ok(p080_error_detail(
-                "unsupported_version",
-                "schema_version must be \"p080_diagnostics_get_request_v1\"",
-                serde_json::json!({
-                    "requested_schema_version": v,
-                    "accepted_schema_versions": ["p080_diagnostics_get_request_v1"]
-                }),
-                None,
-            ));
-        }
-        None => {
-            return Ok(p080_error_detail(
-                "unsupported_version",
-                "schema_version is required; must be \"p080_diagnostics_get_request_v1\"",
-                serde_json::json!({
-                    "requested_schema_version": null,
-                    "accepted_schema_versions": ["p080_diagnostics_get_request_v1"]
-                }),
-                None,
-            ));
-        }
+    if let Some(err) = check_schema_version(&params, DIAGNOSTICS_REQ_SCHEMA) {
+        return Ok(err);
     }
 
     // SEC-P080-MED-001: closed-schema enforcement before live_disable.
@@ -604,14 +585,12 @@ async fn handle_diagnostics_get(
     // SEC-P080-HIGH-001: server-derived auth-scoped visibility (fail-closed).
     // check_p080_run_scope rejects restricted principals (Agent/ReadOnlyOperator) that
     // have no run_scope configured, preventing cross-run disclosure via caller-supplied run_id.
-    let filter_run_id_str: Option<&str> = filter.run_id.as_deref();
-    if let Err(_scope_err) = auth::check_p080_run_scope(principal, filter_run_id_str) {
-        return Ok(p080_error_detail(
-            "unauthorized_missing_capability",
-            "p080:diagnostics capability required; run_scope must include the requested run_id",
-            serde_json::json!({ "required_capability": "p080:diagnostics" }),
-            None,
-        ));
+    if let Some(err) = check_run_scope(
+        principal,
+        filter.run_id.as_deref(),
+        "p080:diagnostics capability required; run_scope must include the requested run_id",
+    ) {
+        return Ok(err);
     }
 
     // Rollout gate checks run AFTER run-scope auth is established.
@@ -621,19 +600,14 @@ async fn handle_diagnostics_get(
 
     // Gate on the stable detection_only rollout-control row.
     // diagnostics.get must not expose stale projections when detection_only is disabled.
-    let detection_enabled = match db::repos::p080::get_rollout_control(pool, "detection_only").await
+    if let Some(err) = check_detection_enabled(
+        pool,
+        "p080.diagnostics.get.v1 requires detection_only to be enabled",
+        json!({ "rollout_disablement": "class_disabled" }),
+    )
+    .await
     {
-        Ok(Some(row)) if row.enabled => true,
-        Ok(_) => false,
-        Err(_) => false, // fail-closed on DB error
-    };
-    if !detection_enabled {
-        return Ok(p080_error_detail(
-            "rollout_disabled",
-            "p080.diagnostics.get.v1 requires detection_only to be enabled",
-            serde_json::json!({ "rollout_disablement": "class_disabled" }),
-            None,
-        ));
+        return Ok(err);
     }
 
     // include_recent_repaired is extracted inside extract_filter and stored on the filter.
@@ -740,7 +714,7 @@ async fn handle_diagnostics_get(
             if let Some(obj) = parsed.as_object() {
                 let unexpected: Vec<&str> = obj
                     .keys()
-                    .filter(|k| !READBACK_ALLOWED_KEYS.contains(&k.as_str()))
+                    .filter(|k| !P080_READBACK_ALLOWED_KEYS.contains(&k.as_str()))
                     .map(|k| k.as_str())
                     .collect();
                 if !unexpected.is_empty() {
@@ -776,27 +750,22 @@ async fn handle_diagnostics_get(
             let readback: serde_json::Value = serde_json::from_str(&row.readback_json)
                 .map(redact_readback)
                 .unwrap_or_else(|_| {
-                    let fb = serde_json::json!({
-                        "schema_version": "p080_readback_v1",
-                        "run_id": row.run_id,
-                        "stage_id": row.stage_id,
-                        "work_item_id": row.work_item_id,
-                        "stale_class": row.stale_class,
-                        "running_truth": "useful",
-                        "repair_action": "diagnose_only",
-                        "hold_reason": "none",
-                        "hold_age_seconds": null,
-                        "next_retry_or_backoff_time": null,
-                        "projection_updated_at": row.projection_updated_at,
-                        "projection_integrity": "stale",
-                        "executor_reregistration_state": "expected",
-                        "rollout_disablement": "phase_not_reached",
-                        "side_effect_status": "not_applicable",
-                        "operator_message": "[readback parse error — stale rebuild]",
-                        "evidence_marker_hash": null,
-                        "repair_idempotency_key": null
-                    });
-                    redact_readback(fb)
+                    redact_readback(readback_v1_json(
+                        &row.run_id,
+                        &row.stage_id,
+                        &row.work_item_id,
+                        &row.stale_class,
+                        "useful",
+                        "diagnose_only",
+                        "none",
+                        &row.projection_updated_at,
+                        "stale",
+                        "phase_not_reached",
+                        "not_applicable",
+                        "[readback parse error — stale rebuild]",
+                        None,
+                        None,
+                    ))
                 });
             serde_json::json!({
                 "readback": readback,
@@ -832,30 +801,8 @@ async fn handle_reconcile_request(
     }
 
     // schema_version is required (strict enforcement per P080 §5.1).
-    match params["schema_version"].as_str() {
-        Some("p080_reconcile_request_v1") => {}
-        Some(v) => {
-            return Ok(p080_error_detail(
-                "unsupported_version",
-                "schema_version must be \"p080_reconcile_request_v1\"",
-                serde_json::json!({
-                    "requested_schema_version": v,
-                    "accepted_schema_versions": ["p080_reconcile_request_v1"]
-                }),
-                None,
-            ));
-        }
-        None => {
-            return Ok(p080_error_detail(
-                "unsupported_version",
-                "schema_version is required; must be \"p080_reconcile_request_v1\"",
-                serde_json::json!({
-                    "requested_schema_version": null,
-                    "accepted_schema_versions": ["p080_reconcile_request_v1"]
-                }),
-                None,
-            ));
-        }
+    if let Some(err) = check_schema_version(&params, RECONCILE_REQ_SCHEMA) {
+        return Ok(err);
     }
 
     // requested_action must be present and from the closed vocabulary.
@@ -928,18 +875,15 @@ async fn handle_reconcile_request(
     // target.run_id is a required schema field; extract it here for early auth binding.
     // If it is absent or invalid the scope check falls through to None, which fails closed
     // for restricted principals; the existing per-action field validation catches it later.
-    {
-        let early_run_id = params["target"]["run_id"]
-            .as_str()
-            .and_then(sanitize_identifier);
-        if let Err(_scope_err) = auth::check_p080_run_scope(principal, early_run_id.as_deref()) {
-            return Ok(p080_error_detail(
-                "unauthorized_missing_capability",
-                "p080:diagnostics capability required; run_scope must include target.run_id",
-                serde_json::json!({ "required_capability": "p080:diagnostics" }),
-                None,
-            ));
-        }
+    let early_run_id = params["target"]["run_id"]
+        .as_str()
+        .and_then(sanitize_p080_identifier);
+    if let Some(err) = check_run_scope(
+        principal,
+        early_run_id.as_deref(),
+        "p080:diagnostics capability required; run_scope must include target.run_id",
+    ) {
+        return Ok(err);
     }
 
     // Rollout-gate checks run AFTER run-scope auth is established (P080-MCP-AUTHZ-001).
@@ -949,33 +893,10 @@ async fn handle_reconcile_request(
 
     // SEC-P080-002: enforce server-side string length limits before any handler.
     // Schema declares these; runtime must enforce them too.
-    if let Some(key) = params["operator_request_dedup_key"].as_str() {
-        if key.len() > 128 {
-            return Ok(p080_error_detail(
-                "invalid_dedup_key",
-                "operator_request_dedup_key exceeds maximum length of 128 bytes",
-                serde_json::json!({
-                    "field_path": "operator_request_dedup_key",
-                    "limit": 128,
-                    "observed": key.len()
-                }),
-                None,
-            ));
-        }
-    }
-    if let Some(msg) = params["operator_message"].as_str() {
-        if msg.len() > 240 {
-            return Ok(p080_error_detail(
-                "operator_message_too_large",
-                "operator_message exceeds maximum length of 240 bytes",
-                serde_json::json!({
-                    "field_path": "operator_message",
-                    "limit": 240,
-                    "observed": msg.len()
-                }),
-                None,
-            ));
-        }
+    if let Some(err) = check_max_len(&params, "operator_request_dedup_key", 128, "invalid_dedup_key")
+        .or_else(|| check_max_len(&params, "operator_message", 240, "operator_message_too_large"))
+    {
+        return Ok(err);
     }
 
     // operator_request_dedup_key is forbidden for diagnose_only.
@@ -999,69 +920,41 @@ async fn handle_reconcile_request(
         // detection_only rollout gate, mirroring diagnostics.get. Default-off
         // rows seed with enabled=0, so unauthorized callers cannot infer
         // projection state until the operator promotes the class.
-        let detection_enabled =
-            match db::repos::p080::get_rollout_control(pool, "detection_only").await {
-                Ok(Some(row)) if row.enabled => true,
-                Ok(_) => false,
-                Err(_) => false, // fail-closed on DB error
-            };
-        if !detection_enabled {
-            return Ok(p080_error_detail(
-                "rollout_disabled",
-                "p080.reconcile.request.v1 diagnose_only requires detection_only to be enabled",
-                serde_json::json!({
-                    "requested_action": "diagnose_only",
-                    "rollout_disablement": "class_disabled",
-                }),
-                None,
-            ));
+        if let Some(err) = check_detection_enabled(
+            pool,
+            "p080.reconcile.request.v1 diagnose_only requires detection_only to be enabled",
+            json!({
+                "requested_action": "diagnose_only",
+                "rollout_disablement": "class_disabled",
+            }),
+        )
+        .await
+        {
+            return Ok(err);
         }
         // DEFECT-5 fix: validate all required target fields before use.
         // unwrap_or("") on required fields is replaced with explicit rejection.
         let target = &params["target"];
         // SEC-P080-MED-001: validate length, reject control/bidi, reject oversized.
-        let run_id = match target["run_id"].as_str().and_then(|s| sanitize_uuid_id(s)) {
-            Some(s) => s,
-            None => {
-                return Ok(p080_error_detail(
-                    "invalid_field",
-                    "target.run_id is required and must be a valid UUID",
-                    serde_json::json!({"field_path": "target.run_id"}),
-                    None,
-                ))
-            }
+        let run_id = match require_target_field(target, "run_id", sanitize_uuid_id, "target.run_id is required and must be a valid UUID") {
+            Ok(s) => s,
+            Err(err) => return Ok(err),
         };
         // SEC-P080-HIGH-001: check run_scope authorization before reading target readback.
-        if let Err(_scope_err) = auth::check_p080_run_scope(principal, Some(run_id.as_str())) {
-            return Ok(p080_error_detail(
-                "unauthorized_missing_capability",
-                "p080:diagnostics capability required; run_scope must include target.run_id",
-                serde_json::json!({ "required_capability": "p080:diagnostics" }),
-                None,
-            ));
+        if let Some(err) = check_run_scope(
+            principal,
+            Some(run_id.as_str()),
+            "p080:diagnostics capability required; run_scope must include target.run_id",
+        ) {
+            return Ok(err);
         }
-        let stage_id = match target["stage_id"].as_str().and_then(|s| sanitize_identifier(s)) {
-            Some(s) => s,
-            None => return Ok(p080_error_detail(
-                "invalid_field",
-                "target.stage_id is required, must be non-empty, <= 256 bytes, and contain no control characters",
-                serde_json::json!({"field_path": "target.stage_id"}),
-                None,
-            )),
+        let stage_id = match require_target_field(target, "stage_id", sanitize_p080_identifier, "target.stage_id is required, must be non-empty, <= 256 bytes, and contain no control characters") {
+            Ok(s) => s,
+            Err(err) => return Ok(err),
         };
-        let work_item_id = match target["work_item_id"]
-            .as_str()
-            .and_then(|s| sanitize_uuid_id(s))
-        {
-            Some(s) => s,
-            None => {
-                return Ok(p080_error_detail(
-                    "invalid_field",
-                    "target.work_item_id is required and must be a valid UUID",
-                    serde_json::json!({"field_path": "target.work_item_id"}),
-                    None,
-                ))
-            }
+        let work_item_id = match require_target_field(target, "work_item_id", sanitize_uuid_id, "target.work_item_id is required and must be a valid UUID") {
+            Ok(s) => s,
+            Err(err) => return Ok(err),
         };
         let stale_class_str = match target["stale_class"].as_str().filter(|s| !s.is_empty()) {
             Some(s) => s.to_string(),
@@ -1172,39 +1065,20 @@ async fn handle_reconcile_request(
         }
 
         let target = &params["target"];
-        let run_id = match target["run_id"].as_str().and_then(|s| sanitize_identifier(s)) {
-            Some(s) => s,
-            None => {
-                return Ok(p080_error_detail(
-                    "invalid_field",
-                    "target.run_id is required, must be non-empty, <= 256 bytes, and contain no control characters",
-                    serde_json::json!({"field_path": "target.run_id"}),
-                    None,
-                ))
-            }
+        let id_msg = |field: &str| {
+            format!("target.{field} is required, must be non-empty, <= 256 bytes, and contain no control characters")
         };
-        let stage_id = match target["stage_id"].as_str().and_then(|s| sanitize_identifier(s)) {
-            Some(s) => s,
-            None => return Ok(p080_error_detail(
-                "invalid_field",
-                "target.stage_id is required, must be non-empty, <= 256 bytes, and contain no control characters",
-                serde_json::json!({"field_path": "target.stage_id"}),
-                None,
-            )),
+        let run_id = match require_target_field(target, "run_id", sanitize_p080_identifier, &id_msg("run_id")) {
+            Ok(s) => s,
+            Err(err) => return Ok(err),
         };
-        let work_item_id = match target["work_item_id"]
-            .as_str()
-            .and_then(|s| sanitize_identifier(s))
-        {
-            Some(s) => s,
-            None => {
-                return Ok(p080_error_detail(
-                    "invalid_field",
-                    "target.work_item_id is required, must be non-empty, <= 256 bytes, and contain no control characters",
-                    serde_json::json!({"field_path": "target.work_item_id"}),
-                    None,
-                ))
-            }
+        let stage_id = match require_target_field(target, "stage_id", sanitize_p080_identifier, &id_msg("stage_id")) {
+            Ok(s) => s,
+            Err(err) => return Ok(err),
+        };
+        let work_item_id = match require_target_field(target, "work_item_id", sanitize_p080_identifier, &id_msg("work_item_id")) {
+            Ok(s) => s,
+            Err(err) => return Ok(err),
         };
         let stale_class = match target["stale_class"].as_str() {
             Some("acp_startup_stale") => "acp_startup_stale",
@@ -1231,7 +1105,7 @@ async fn handle_reconcile_request(
         };
         let dedup_key = match params["operator_request_dedup_key"]
             .as_str()
-            .and_then(sanitize_identifier)
+            .and_then(sanitize_p080_identifier)
         {
             Some(s) => s,
             None => {
@@ -1346,9 +1220,7 @@ async fn handle_reconcile_request(
                 && entry.repair_class_enabled_hash == repair_class_enabled_hash
                 && entry.live_disable_generation == live_disable_generation;
             if same_fence {
-                let response: serde_json::Value = serde_json::from_str(&entry.response_json)
-                    .map_err(|err| anyhow::anyhow!("p080 dedup response_json invalid: {err}"))?;
-                return Ok(redact_reconcile_response_readback(response));
+                return replay_dedup_response(&entry.response_json, "p080 dedup response_json invalid");
             }
             return Ok(p080_error_detail(
                 "idempotency_conflict",
@@ -1451,11 +1323,10 @@ async fn handle_reconcile_request(
                 )
                 .await?
                 {
-                    let response: serde_json::Value = serde_json::from_str(&entry.response_json)
-                        .map_err(|err| {
-                            anyhow::anyhow!("p080 concurrent dedup response_json invalid: {err}")
-                        })?;
-                    return Ok(redact_reconcile_response_readback(response));
+                    return replay_dedup_response(
+                        &entry.response_json,
+                        "p080 concurrent dedup response_json invalid",
+                    );
                 }
                 return Ok(p080_error_detail(
                     "idempotency_conflict",
@@ -1478,6 +1349,20 @@ async fn handle_reconcile_request(
     unreachable!("requested_action was validated to closed enum; all arms handled")
 }
 
+fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+fn replay_dedup_response(response_json: &str, err_ctx: &str) -> Result<Value> {
+    let response: Value = serde_json::from_str(response_json)
+        .map_err(|err| anyhow::anyhow!("{err_ctx}: {err}"))?;
+    Ok(redact_reconcile_response_readback(response))
+}
+
 fn compute_p080_operator_request_fingerprint(
     run_id: &str,
     stage_id: &str,
@@ -1487,36 +1372,29 @@ fn compute_p080_operator_request_fingerprint(
     operator_message: Option<&str>,
     expected_predicate_hash: Option<&str>,
 ) -> String {
-    use sha2::{Digest, Sha256};
     let canonical = [
-        ("schema_version", "p080_reconcile_request_v1"),
+        ("schema_version", RECONCILE_REQ_SCHEMA),
         ("run_id", run_id),
         ("stage_id", stage_id),
         ("work_item_id", work_item_id),
         ("stale_class", stale_class),
         ("requested_action", requested_action),
         ("operator_message", operator_message.unwrap_or("")),
-        (
-            "expected_predicate_hash",
-            expected_predicate_hash.unwrap_or(""),
-        ),
+        ("expected_predicate_hash", expected_predicate_hash.unwrap_or("")),
     ]
     .into_iter()
     .map(|(key, value)| format!("{}:{key}:{}:{value}", key.len(), value.len()))
     .collect::<Vec<_>>()
     .join("\0");
-    let digest = Sha256::digest(canonical.as_bytes());
-    digest.iter().map(|byte| format!("{byte:02x}")).collect()
+    sha256_hex(canonical.as_bytes())
 }
 
 fn compute_p080_repair_class_enabled_hash(row: &db::repos::p080::RolloutControlRow) -> String {
-    use sha2::{Digest, Sha256};
     let canonical = format!(
         "class:{}\0enabled:{}\0phase:{}\0generation:{}",
         row.class, row.enabled, row.phase, row.generation
     );
-    let digest = Sha256::digest(canonical.as_bytes());
-    digest.iter().map(|byte| format!("{byte:02x}")).collect()
+    sha256_hex(canonical.as_bytes())
 }
 
 async fn handle_clear_permanent_hold(
@@ -1533,30 +1411,8 @@ async fn handle_clear_permanent_hold(
     // Proposal ordering (lines 131-139): schema extraction → action auth → live_disable.
     // An invalid/missing schema_version must return unsupported_version regardless of
     // rollout state, so callers learn the version error without inferring rollout state.
-    match params.get("schema_version").and_then(|v| v.as_str()) {
-        Some("p080_clear_permanent_hold_request_v1") => {}
-        Some(v) => {
-            return Ok(p080_error_detail(
-                "unsupported_version",
-                "schema_version must be \"p080_clear_permanent_hold_request_v1\"",
-                serde_json::json!({
-                    "requested_schema_version": v,
-                    "accepted_schema_versions": ["p080_clear_permanent_hold_request_v1"]
-                }),
-                None,
-            ));
-        }
-        None => {
-            return Ok(p080_error_detail(
-                "unsupported_version",
-                "schema_version is required; must be \"p080_clear_permanent_hold_request_v1\"",
-                serde_json::json!({
-                    "requested_schema_version": null,
-                    "accepted_schema_versions": ["p080_clear_permanent_hold_request_v1"]
-                }),
-                None,
-            ));
-        }
+    if let Some(err) = check_schema_version(&params, CLEAR_HOLD_REQ_SCHEMA) {
+        return Ok(err);
     }
 
     // SEC-P080-MED-001: closed-schema enforcement after schema check, before live_disable.
@@ -1601,250 +1457,12 @@ async fn handle_clear_permanent_hold(
     ))
 }
 
-/// Closed key allow-list for p080_readback_v1 objects (SEC-HIGH-002 fix).
-/// Any key not in this set is stripped before the value is returned on any
-/// MCP or GraphQL lane. All string fields are additionally secret-pattern-redacted.
-const READBACK_ALLOWED_KEYS: &[&str] = &[
-    "schema_version",
-    "run_id",
-    "stage_id",
-    "work_item_id",
-    "stale_class",
-    "running_truth",
-    "repair_action",
-    "hold_reason",
-    "hold_age_seconds",
-    "next_retry_or_backoff_time",
-    "projection_updated_at",
-    "projection_integrity",
-    "executor_reregistration_state",
-    "rollout_disablement",
-    "side_effect_status",
-    "operator_message",
-    "evidence_marker_hash",
-    "repair_idempotency_key",
-];
-
-/// Returns true if `s` matches a known secret pattern that must never appear
-/// in operator-visible readback output.
-///
-/// Covers: HTTP auth headers, API key prefixes with colon/equals separators,
-/// provider-specific token prefixes, embedded key=value forms anywhere in prose,
-/// high-entropy base64/hex tokens (SEC-P080-HIGH-001), and dedup/cursor-like
-/// patterns. Negative controls: short strings, UUID-like patterns, known safe
-/// P080 identifiers.
-fn looks_like_secret(s: &str) -> bool {
-    let lower = s.to_ascii_lowercase();
-
-    // HTTP authorization header prefixes.
-    if lower.contains("bearer ") || lower.contains("authorization:") {
-        return true;
-    }
-
-    // Common API key / token key prefixes with colon or equals separators.
-    // Matched anywhere in the string (not just starts_with) to catch embedded prose.
-    const KEY_PREFIXES: &[&str] = &[
-        "token:",
-        "token=",
-        "api-key:",
-        "api-key=",
-        "api_key:",
-        "api_key=",
-        "apikey:",
-        "apikey=",
-        "password:",
-        "password=",
-        "passwd:",
-        "passwd=",
-        "secret:",
-        "secret=",
-        "private_key:",
-        "private_key=",
-        "access_token:",
-        "access_token=",
-        "refresh_token:",
-        "refresh_token=",
-        "client_secret:",
-        "client_secret=",
-        "auth_token:",
-        "auth_token=",
-        "credentials:",
-        "credentials=",
-        "session_token:",
-        "session_token=",
-    ];
-    for prefix in KEY_PREFIXES {
-        if lower.contains(prefix) {
-            // Require a non-trivially-short value after the separator.
-            if let Some(sep_idx) = lower.find(prefix) {
-                let after = &lower[sep_idx + prefix.len()..];
-                if after.len() >= 8 {
-                    return true;
-                }
-            }
-        }
-    }
-
-    // Embedded sk- token (OpenAI-style; match anywhere).
-    if let Some(idx) = lower.find("sk-") {
-        let after = &lower[idx + 3..];
-        if after
-            .chars()
-            .next()
-            .map(|c| c.is_ascii_alphanumeric())
-            .unwrap_or(false)
-        {
-            return true;
-        }
-    }
-
-    // Provider-specific token prefixes.
-    if lower.contains("ghp_") || lower.contains("github_pat_") {
-        return true;
-    }
-    if lower.contains("xoxb-")
-        || lower.contains("xoxp-")
-        || lower.contains("xoxa-")
-        || lower.contains("xoxe-")
-    {
-        return true;
-    }
-
-    // AWS access key IDs (AKIA prefix, 20 chars total).
-    if let Some(idx) = lower.find("akia") {
-        let after = &lower[idx + 4..];
-        let run: usize = after
-            .chars()
-            .take(16)
-            .filter(|c| c.is_ascii_alphanumeric())
-            .count();
-        if run >= 12 {
-            return true;
-        }
-    }
-
-    // env-style: KEY_NAME=value (uppercase_or_mixed snake key, value >= 16 chars).
-    // Match anywhere in the string to catch embedded prose like "error: API_KEY=abc...".
-    {
-        let bytes = s.as_bytes();
-        let mut i = 0;
-        while i < bytes.len() {
-            // Find '=' character.
-            if let Some(eq_off) = bytes[i..].iter().position(|&b| b == b'=') {
-                let eq_abs = i + eq_off;
-                // Extract key part up to eq_abs (scan backwards for word boundary).
-                let key_start = bytes[..eq_abs]
-                    .iter()
-                    .rposition(|&b| !b.is_ascii_alphanumeric() && b != b'_')
-                    .map(|p| p + 1)
-                    .unwrap_or(0);
-                let key_part = &s[key_start..eq_abs];
-                let val_part = &s[eq_abs + 1..];
-                if key_part.len() >= 3
-                    && key_part
-                        .chars()
-                        .all(|c| c.is_ascii_alphanumeric() || c == '_')
-                    && val_part.len() >= 16
-                {
-                    return true;
-                }
-                i = eq_abs + 1;
-            } else {
-                break;
-            }
-        }
-    }
-
-    // High-entropy detector: a contiguous run of base64url or hex characters
-    // >= 32 chars is likely a token, key, or hash that should not leak.
-    // Negative controls: UUIDs (36 chars with dashes) are excluded; run IDs and
-    // work_item_ids produced by this system are UUID-format and safe.
-    if s.len() >= 32 {
-        // Count contiguous base64url chars: A-Za-z0-9+/=_-
-        let base64_run = s
-            .chars()
-            .filter(|c| c.is_ascii_alphanumeric() || matches!(*c, '+' | '/' | '=' | '_' | '-'))
-            .count();
-        // High threshold: > 80% base64url density AND no UUID-like structure.
-        let is_uuid_like = s.len() == 36
-            && s.chars().enumerate().all(|(i, c)| {
-                if i == 8 || i == 13 || i == 18 || i == 23 {
-                    c == '-'
-                } else {
-                    c.is_ascii_hexdigit()
-                }
-            });
-        if !is_uuid_like && base64_run * 100 / s.len() > 80 && base64_run >= 32 {
-            return true;
-        }
-
-        // Pure hex run >= 32 chars (common for API secrets, HMAC keys, etc.).
-        let hex_run = s.chars().filter(|c| c.is_ascii_hexdigit()).count();
-        if !is_uuid_like && hex_run == s.len() && s.len() >= 32 {
-            return true;
-        }
-    }
-
-    false
-}
-
-fn is_control_or_bidi(c: char) -> bool {
-    c < '\x20'
-        || ('\u{7f}'..='\u{9f}').contains(&c)
-        || matches!(c,
-            '\u{200b}'..='\u{200f}'
-            | '\u{202a}'..='\u{202e}'
-            | '\u{2066}'..='\u{2069}'
-            | '\u{feff}')
-}
-
-/// Strip control and bidi characters from a string, truncating to `max_bytes` UTF-8 bytes.
-fn strip_control_and_truncate(s: &str, max_bytes: usize) -> String {
-    s.chars()
-        .filter(|c| !is_control_or_bidi(*c))
-        .collect::<String>()
-        .chars()
-        .take_while({
-            let mut bytes = 0usize;
-            move |c| {
-                bytes += c.len_utf8();
-                bytes <= max_bytes
-            }
-        })
-        .collect()
-}
-
-fn is_valid_sha256_hex_hash(s: &str) -> bool {
-    s.len() == 64 && s.chars().all(|c| c.is_ascii_hexdigit())
-}
-
-fn is_valid_p080_repair_idempotency_key_str(s: &str) -> bool {
-    s.starts_with("p080-rik-")
-        && s.len() == 9 + 24
-        && s[9..]
-            .chars()
-            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
-}
-
-/// Sanitize a readback string field: strip control/bidi characters first,
-/// then redact if the normalized string looks like a secret.
-///
-/// SEC-P080-003: strip BEFORE secret detection so that obfuscated tokens
-/// (hidden control/bidi chars inserted before prefix patterns) are correctly
-/// revealed by normalization and then redacted rather than passed through.
-/// operator_message is additionally truncated to 240 bytes.
-fn sanitize_readback_string(key: &str, s: &str) -> String {
-    let max_bytes = if key == "operator_message" { 240 } else { 4096 };
-    let stripped = strip_control_and_truncate(s, max_bytes);
-    let public_safe = match key {
-        "evidence_marker_hash" => is_valid_sha256_hex_hash(&stripped),
-        "repair_idempotency_key" => is_valid_p080_repair_idempotency_key_str(&stripped),
-        _ => false,
-    };
-    if !public_safe && looks_like_secret(&stripped) {
-        return "[redacted]".to_string();
-    }
-    stripped
+fn tamper_sentinel(message: &'static str) -> Value {
+    json!({
+        "schema_version": READBACK_SCHEMA,
+        "projection_integrity": "tamper_detected",
+        "operator_message": message
+    })
 }
 
 /// Strip non-allow-listed keys from a parsed p080_readback_v1 object and
@@ -1855,39 +1473,25 @@ fn sanitize_readback_string(key: &str, s: &str) -> String {
 /// a malformed or tampered row. Such rows are replaced with a tamper-detected
 /// sentinel rather than recursively preserving nested structure (which could
 /// leak forbidden keys inside an allowed top-level field).
-fn redact_readback(v: serde_json::Value) -> serde_json::Value {
+fn redact_readback(v: Value) -> Value {
     let obj = match v {
-        serde_json::Value::Object(m) => m,
-        _ => return serde_json::json!({}),
+        Value::Object(m) => m,
+        _ => return json!({}),
     };
 
     // P080-SEC-MED-002: reject rows with wrong or absent schema_version at egress.
     // Missing schema_version is treated as tamper_detected — a legitimate writer
     // always sets the exact contract value p080_readback_v1.
-    match obj.get("schema_version") {
-        Some(sv) if sv.as_str() == Some("p080_readback_v1") => {}
-        _ => {
-            return serde_json::json!({
-                "schema_version": "p080_readback_v1",
-                "projection_integrity": "tamper_detected",
-                "operator_message": "[tamper_detected: unrecognised or absent schema_version]"
-            });
-        }
+    if obj.get("schema_version").and_then(Value::as_str) != Some(READBACK_SCHEMA) {
+        return tamper_sentinel("[tamper_detected: unrecognised or absent schema_version]");
     }
 
     // Reject the entire row if any allowed key holds a non-scalar value.
-    for key in READBACK_ALLOWED_KEYS {
-        if let Some(val) = obj.get(*key) {
-            if matches!(
-                val,
-                serde_json::Value::Object(_) | serde_json::Value::Array(_)
-            ) {
-                return serde_json::json!({
-                    "schema_version": "p080_readback_v1",
-                    "projection_integrity": "tamper_detected",
-                    "operator_message": "[tamper_detected: non-scalar value in allowed readback field]"
-                });
-            }
+    for key in P080_READBACK_ALLOWED_KEYS {
+        if matches!(obj.get(*key), Some(Value::Object(_) | Value::Array(_))) {
+            return tamper_sentinel(
+                "[tamper_detected: non-scalar value in allowed readback field]",
+            );
         }
     }
 
@@ -1895,156 +1499,63 @@ fn redact_readback(v: serde_json::Value) -> serde_json::Value {
     // Must be null for diagnose_only/delegated actions; otherwise must match
     // "p080-rik-" followed by exactly 24 lowercase hex characters.
     if let Some(rik) = obj.get("repair_idempotency_key") {
-        if !rik.is_null() {
-            if let Some(rik_str) = rik.as_str() {
-                let valid = is_valid_p080_repair_idempotency_key_str(rik_str);
-                if !valid {
-                    return serde_json::json!({
-                        "schema_version": "p080_readback_v1",
-                        "projection_integrity": "tamper_detected",
-                        "operator_message": "[tamper_detected: invalid repair_idempotency_key format]"
-                    });
-                }
+        if !is_valid_p080_repair_idempotency_key(rik) {
+            let msg = if rik.is_string() {
+                "[tamper_detected: invalid repair_idempotency_key format]"
             } else {
-                // Non-string, non-null repair_idempotency_key is invalid.
-                return serde_json::json!({
-                    "schema_version": "p080_readback_v1",
-                    "projection_integrity": "tamper_detected",
-                    "operator_message": "[tamper_detected: repair_idempotency_key must be a string or null]"
-                });
-            }
+                "[tamper_detected: repair_idempotency_key must be a string or null]"
+            };
+            return tamper_sentinel(msg);
         }
     }
 
     // SEC-HIGH-001: fail closed for invalid closed-vocabulary enum fields at MCP egress.
     // The DB write boundary enforces these at insert time, but defence-in-depth requires
     // the egress layer to also reject rows where a field holds an out-of-vocabulary value.
-    type VocabEntry = (&'static str, &'static [&'static str]);
-    const ENUM_VOCAB: &[VocabEntry] = &[
-        (
-            "stale_class",
-            &[
-                "warmup_pending",
-                "acp_startup_stale",
-                "scheduler_ownership_drift",
-                "acp_prompt_stale",
-                "helper_orphan_drift",
-                "release_side_effect_drift",
-                "ambiguous_owner",
-                "useful",
-                "unknown",
-            ],
-        ),
-        (
-            "running_truth",
-            &[
-                "useful",
-                "warmup_pending",
-                "stale_suspected",
-                "needs_operator",
-                "needs_effect_reconciliation",
-                "stale_repaired",
-                "unknown",
-            ],
-        ),
-        (
-            "hold_reason",
-            &[
-                "none",
-                "cooldown_active",
-                "permanent_hold_active",
-                "ambiguous_owner",
-                "side_effect_drift_unsafe",
-                "dependency_read_failure",
-                "gateway_saturated",
-                "live_disable",
-                "warmup_pending",
-                "rollout_disabled",
-                "unknown",
-            ],
-        ),
-        (
-            "side_effect_status",
-            &["not_applicable", "retry_safe", "unsafe", "unknown"],
-        ),
-        (
-            "repair_outcome",
-            &[
-                "success",
-                "failed",
-                "skipped",
-                "not_attempted",
-                "cooldown_active",
-                "hold_active",
-                "class_disabled",
-                "rollout_disabled",
-            ],
-        ),
-    ];
-    for (field, allowed) in ENUM_VOCAB {
-        if let Some(serde_json::Value::String(s)) = obj.get(*field) {
-            if !allowed.contains(&s.as_str()) {
-                return serde_json::json!({
-                    "schema_version": "p080_readback_v1",
-                    "projection_integrity": "tamper_detected",
-                    "operator_message": "[tamper_detected: enum field outside closed vocabulary in readback payload]"
-                });
+    for field in [
+        "stale_class",
+        "running_truth",
+        "hold_reason",
+        "side_effect_status",
+        "repair_outcome",
+    ] {
+        if let Some(Value::String(s)) = obj.get(field) {
+            if !is_valid_readback_enum_field(field, s) {
+                return tamper_sentinel(
+                    "[tamper_detected: enum field outside closed vocabulary in readback payload]",
+                );
             }
         }
     }
 
     let mut out = serde_json::Map::new();
-    for key in READBACK_ALLOWED_KEYS {
+    for key in P080_READBACK_ALLOWED_KEYS {
         if let Some(val) = obj.get(*key) {
             let sanitized = match val {
-                serde_json::Value::String(s) => {
-                    serde_json::Value::String(sanitize_readback_string(key, s))
-                }
+                Value::String(s) => Value::String(sanitize_readback_string(key, s)),
                 other => other.clone(), // number, bool, null — pass through
             };
-            out.insert(key.to_string(), sanitized);
+            out.insert((*key).to_string(), sanitized);
         }
     }
-    serde_json::Value::Object(out)
+    Value::Object(out)
 }
 
-/// Maximum byte length for identifier fields supplied by callers.
-const MAX_IDENTIFIER_BYTES: usize = 256;
 /// Maximum byte length for filter string fields.
 const MAX_FILTER_STRING_BYTES: usize = 128;
-
-/// Validate and sanitize a caller-supplied identifier string (stage_id,
-/// non-UUID work identifiers). Rejects strings that exceed MAX_IDENTIFIER_BYTES
-/// or contain control/bidi characters; returns the sanitized value or None if invalid.
-fn sanitize_identifier(s: &str) -> Option<String> {
-    if s.is_empty() || s.len() > MAX_IDENTIFIER_BYTES {
-        return None;
-    }
-    if s.chars().any(is_control_or_bidi) {
-        return None;
-    }
-    Some(s.to_string())
-}
 
 /// Validate a caller-supplied UUID string (run_id, work_item_id).
 /// Rejects strings that are not valid UUIDs in hyphenated form (xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx).
 /// Returns the validated string (lowercased) or None if invalid.
 fn sanitize_uuid_id(s: &str) -> Option<String> {
-    match uuid::Uuid::parse_str(s) {
-        Ok(u) => Some(u.to_string()),
-        Err(_) => None,
-    }
+    uuid::Uuid::parse_str(s).ok().map(|u| u.to_string())
 }
 
 /// Sanitize a filter string: strip control/bidi, truncate to MAX_FILTER_STRING_BYTES.
 /// Returns None if empty after stripping.
 fn sanitize_filter_string(s: &str) -> Option<String> {
     let cleaned = strip_control_and_truncate(s, MAX_FILTER_STRING_BYTES);
-    if cleaned.is_empty() {
-        None
-    } else {
-        Some(cleaned)
-    }
+    (!cleaned.is_empty()).then_some(cleaned)
 }
 
 /// Compute a filter-stability hash binding a cursor to its issuing surface,
@@ -2060,22 +1571,18 @@ fn compute_p080_filter_hash(
 ) -> String {
     use sha2::{Digest, Sha256};
     let mut h = Sha256::new();
-    h.update(cursor_scope.as_bytes());
-    h.update(b"\x00");
-    h.update(tool_name.as_bytes());
-    h.update(b"\x00");
-    h.update(filter.run_id.as_deref().unwrap_or("").as_bytes());
-    h.update(b"\x00");
-    h.update(filter.stage_id.as_deref().unwrap_or("").as_bytes());
-    h.update(b"\x00");
-    h.update(filter.work_item_id.as_deref().unwrap_or("").as_bytes());
-    h.update(b"\x00");
-    h.update(filter.stale_class.as_deref().unwrap_or("").as_bytes());
-    h.update(b"\x00");
-    h.update(filter.hold_reason.as_deref().unwrap_or("").as_bytes());
-    h.update(b"\x00");
-    // include_recent_repaired is part of the filter contract; bind it so a cursor
-    // issued with one preference cannot be replayed against the other.
+    for part in [
+        cursor_scope,
+        tool_name,
+        filter.run_id.as_deref().unwrap_or(""),
+        filter.stage_id.as_deref().unwrap_or(""),
+        filter.work_item_id.as_deref().unwrap_or(""),
+        filter.stale_class.as_deref().unwrap_or(""),
+        filter.hold_reason.as_deref().unwrap_or(""),
+    ] {
+        h.update(part.as_bytes());
+        h.update(b"\x00");
+    }
     h.update(if include_recent_repaired { b"1" } else { b"0" });
     format!("{:x}", h.finalize())
 }
@@ -2131,184 +1638,111 @@ fn encode_p080_cursor(
 /// rejections use filter_changed per the approved P080 cursor_reason contract.
 /// `current_projection_generation` is the generation fetched before pagination;
 /// cursors issued at a stale generation are rejected with cursor_reason=projection_generation_mismatch.
+fn cursor_err(reason: &'static str, message: &'static str) -> Value {
+    p080_error_detail(
+        "invalid_cursor",
+        message,
+        json!({ "cursor_reason": reason }),
+        None,
+    )
+}
+
 fn decode_p080_cursor(
     cursor: Option<&str>,
     filter_hash: &str,
     current_projection_generation: i64,
-) -> Result<Option<db::repos::p080::KeysetAfter>, serde_json::Value> {
+) -> Result<Option<db::repos::p080::KeysetAfter>, Value> {
     use base64::engine::general_purpose::URL_SAFE_NO_PAD;
     use base64::Engine;
 
-    let Some(cursor) = cursor else {
+    let Some(cursor) = cursor.filter(|c| !c.is_empty()) else {
         return Ok(None);
     };
-    if cursor.is_empty() {
-        return Ok(None);
-    }
     // Base64url without padding: max reasonable payload is ~512 JSON bytes → ~684 chars.
     if cursor.len() > 2048 {
-        return Err(p080_error_detail(
-            "invalid_cursor",
-            "cursor exceeds maximum allowed length",
-            serde_json::json!({ "cursor_reason": "malformed" }),
-            None,
-        ));
+        return Err(cursor_err("malformed", "cursor exceeds maximum allowed length"));
     }
-    let bytes = URL_SAFE_NO_PAD.decode(cursor).map_err(|_| {
-        p080_error_detail(
-            "invalid_cursor",
-            "cursor is malformed",
-            serde_json::json!({ "cursor_reason": "malformed" }),
-            None,
-        )
-    })?;
-    let json_str = std::str::from_utf8(&bytes).map_err(|_| {
-        p080_error_detail(
-            "invalid_cursor",
-            "cursor is malformed",
-            serde_json::json!({ "cursor_reason": "malformed" }),
-            None,
-        )
-    })?;
-    let data: serde_json::Value = serde_json::from_str(json_str).map_err(|_| {
-        p080_error_detail(
-            "invalid_cursor",
-            "cursor is malformed",
-            serde_json::json!({ "cursor_reason": "malformed" }),
-            None,
-        )
-    })?;
+    let bytes = URL_SAFE_NO_PAD
+        .decode(cursor)
+        .map_err(|_| cursor_err("malformed", "cursor is malformed"))?;
+    let json_str = std::str::from_utf8(&bytes)
+        .map_err(|_| cursor_err("malformed", "cursor is malformed"))?;
+    let data: Value = serde_json::from_str(json_str)
+        .map_err(|_| cursor_err("malformed", "cursor is malformed"))?;
     // Validate cursor_version: must be 1 (only version currently defined).
     // A recognised-but-wrong version uses cursor_reason=version_mismatch per the
     // approved P080 cursor invalidation vocabulary; missing/unparseable uses malformed.
     match data["cursor_version"].as_i64() {
         Some(1) => {}
         Some(_) => {
-            return Err(p080_error_detail(
-                "invalid_cursor",
+            return Err(cursor_err(
+                "version_mismatch",
                 "cursor has an unrecognised cursor_version",
-                serde_json::json!({ "cursor_reason": "version_mismatch" }),
-                None,
             ));
         }
-        None => {
-            return Err(p080_error_detail(
-                "invalid_cursor",
-                "cursor is missing cursor_version",
-                serde_json::json!({ "cursor_reason": "malformed" }),
-                None,
-            ));
-        }
+        None => return Err(cursor_err("malformed", "cursor is missing cursor_version")),
     }
-    // Validate cursor_scope: must be "mcp".
-    // Cross-surface cursor rejection uses filter_changed per the approved cursor_reason contract.
+    // Validate cursor_scope and tool_name (cross-surface / wrong-tool use filter_changed).
     if data["cursor_scope"].as_str() != Some(P080_MCP_CURSOR_SCOPE) {
-        return Err(p080_error_detail(
-            "invalid_cursor",
+        return Err(cursor_err(
+            "filter_changed",
             "cursor was not issued for this surface",
-            serde_json::json!({ "cursor_reason": "filter_changed" }),
-            None,
         ));
     }
-    // Validate tool_name: cursor must be used on the same tool.
     if data["tool_name"].as_str() != Some(P080_MCP_TOOL_NAME) {
-        return Err(p080_error_detail(
-            "invalid_cursor",
+        return Err(cursor_err(
+            "filter_changed",
             "cursor was not issued for this tool",
-            serde_json::json!({ "cursor_reason": "filter_changed" }),
-            None,
         ));
     }
     // Validate projection_generation: cursor is invalidated when projection is rebuilt.
     if let Some(cursor_gen) = data["projection_generation"].as_i64() {
         if cursor_gen != current_projection_generation {
-            return Err(p080_error_detail(
-                "invalid_cursor",
+            return Err(cursor_err(
+                "projection_generation_mismatch",
                 "cursor was issued at a different projection_generation; re-issue the query",
-                serde_json::json!({ "cursor_reason": "projection_generation_mismatch" }),
-                None,
             ));
         }
     }
-    let expires_at_str = data["expires_at"].as_str().ok_or_else(|| {
-        p080_error_detail(
-            "invalid_cursor",
-            "cursor is missing expires_at",
-            serde_json::json!({ "cursor_reason": "malformed" }),
-            None,
-        )
-    })?;
-    let expires_at = chrono::DateTime::parse_from_rfc3339(expires_at_str).map_err(|_| {
-        p080_error_detail(
-            "invalid_cursor",
-            "cursor has unparseable expires_at",
-            serde_json::json!({ "cursor_reason": "malformed" }),
-            None,
-        )
-    })?;
+    let expires_at_str = data["expires_at"]
+        .as_str()
+        .ok_or_else(|| cursor_err("malformed", "cursor is missing expires_at"))?;
+    let expires_at = chrono::DateTime::parse_from_rfc3339(expires_at_str)
+        .map_err(|_| cursor_err("malformed", "cursor has unparseable expires_at"))?;
     if chrono::Utc::now() > expires_at.with_timezone(&chrono::Utc) {
-        return Err(p080_error_detail(
-            "invalid_cursor",
+        return Err(cursor_err(
+            "expired",
             "cursor has expired; re-issue the query from the beginning",
-            serde_json::json!({ "cursor_reason": "expired" }),
-            None,
         ));
     }
-    let fh = data["filter_hash"].as_str().ok_or_else(|| {
-        p080_error_detail(
-            "invalid_cursor",
-            "cursor is missing filter_hash",
-            serde_json::json!({ "cursor_reason": "malformed" }),
-            None,
-        )
-    })?;
+    let fh = data["filter_hash"]
+        .as_str()
+        .ok_or_else(|| cursor_err("malformed", "cursor is missing filter_hash"))?;
     if fh != filter_hash {
-        return Err(p080_error_detail(
-            "invalid_cursor",
+        return Err(cursor_err(
+            "filter_changed",
             "cursor was issued for different filter parameters",
-            serde_json::json!({ "cursor_reason": "filter_changed" }),
-            None,
         ));
     }
     // Extract last_ordering_tuple for keyset continuation.
     let lot = &data["last_ordering_tuple"];
-    let proj_at = lot["projection_updated_at"].as_str().ok_or_else(|| {
-        p080_error_detail(
-            "invalid_cursor",
-            "cursor last_ordering_tuple is missing projection_updated_at",
-            serde_json::json!({ "cursor_reason": "malformed" }),
-            None,
-        )
-    })?;
-    let run_id = lot["run_id"].as_str().ok_or_else(|| {
-        p080_error_detail(
-            "invalid_cursor",
-            "cursor last_ordering_tuple is missing run_id",
-            serde_json::json!({ "cursor_reason": "malformed" }),
-            None,
-        )
-    })?;
-    let stage_id = lot["stage_id"].as_str().ok_or_else(|| {
-        p080_error_detail(
-            "invalid_cursor",
-            "cursor last_ordering_tuple is missing stage_id",
-            serde_json::json!({ "cursor_reason": "malformed" }),
-            None,
-        )
-    })?;
-    let work_item_id = lot["work_item_id"].as_str().ok_or_else(|| {
-        p080_error_detail(
-            "invalid_cursor",
-            "cursor last_ordering_tuple is missing work_item_id",
-            serde_json::json!({ "cursor_reason": "malformed" }),
-            None,
-        )
-    })?;
+    let lot_field = |key: &str, msg: &'static str| {
+        lot[key]
+            .as_str()
+            .map(str::to_string)
+            .ok_or_else(|| cursor_err("malformed", msg))
+    };
     Ok(Some(db::repos::p080::KeysetAfter {
-        projection_updated_at: proj_at.to_string(),
-        run_id: run_id.to_string(),
-        stage_id: stage_id.to_string(),
-        work_item_id: work_item_id.to_string(),
+        projection_updated_at: lot_field(
+            "projection_updated_at",
+            "cursor last_ordering_tuple is missing projection_updated_at",
+        )?,
+        run_id: lot_field("run_id", "cursor last_ordering_tuple is missing run_id")?,
+        stage_id: lot_field("stage_id", "cursor last_ordering_tuple is missing stage_id")?,
+        work_item_id: lot_field(
+            "work_item_id",
+            "cursor last_ordering_tuple is missing work_item_id",
+        )?,
     }))
 }
 
@@ -2327,7 +1761,7 @@ fn extract_filter(
         ($field:literal) => {{
             match f[$field].as_str() {
                 None => None, // absent or null → no filter on this field
-                Some(s) => match sanitize_identifier(s) {
+                Some(s) => match sanitize_p080_identifier(s) {
                     Some(clean) => Some(clean),
                     None => {
                         return Err(p080_error_detail(
@@ -2390,33 +1824,25 @@ fn fallback_readback(
     stage_id: &str,
     work_item_id: &str,
     stale_class: &str,
-) -> serde_json::Value {
+) -> Value {
     let now = chrono::Utc::now().to_rfc3339();
     // SEC-P080-MED-001: sanitize caller-supplied strings before reflecting them.
-    let safe_run_id = strip_control_and_truncate(run_id, MAX_IDENTIFIER_BYTES);
-    let safe_stage_id = strip_control_and_truncate(stage_id, MAX_IDENTIFIER_BYTES);
-    let safe_work_item_id = strip_control_and_truncate(work_item_id, MAX_IDENTIFIER_BYTES);
-    let safe_stale_class = strip_control_and_truncate(stale_class, MAX_FILTER_STRING_BYTES);
-    serde_json::json!({
-        "schema_version": "p080_readback_v1",
-        "run_id": safe_run_id,
-        "stage_id": safe_stage_id,
-        "work_item_id": safe_work_item_id,
-        "stale_class": safe_stale_class,
-        "running_truth": "unknown",
-        "repair_action": "diagnose_only",
-        "hold_reason": "none",
-        "hold_age_seconds": null,
-        "next_retry_or_backoff_time": null,
-        "projection_updated_at": now,
-        "projection_integrity": "stale",
-        "executor_reregistration_state": "expected",
-        "rollout_disablement": "phase_not_reached",
-        "side_effect_status": "not_applicable",
-        "operator_message": "",
-        "evidence_marker_hash": null,
-        "repair_idempotency_key": null
-    })
+    readback_v1_json(
+        &strip_control_and_truncate(run_id, MAX_P080_IDENTIFIER_BYTES),
+        &strip_control_and_truncate(stage_id, MAX_P080_IDENTIFIER_BYTES),
+        &strip_control_and_truncate(work_item_id, MAX_P080_IDENTIFIER_BYTES),
+        &strip_control_and_truncate(stale_class, MAX_FILTER_STRING_BYTES),
+        "unknown",
+        "diagnose_only",
+        "none",
+        &now,
+        "stale",
+        "phase_not_reached",
+        "not_applicable",
+        "",
+        None,
+        None,
+    )
 }
 
 /// Closed-schema enforcement: reject any top-level key not in `allowed`.
