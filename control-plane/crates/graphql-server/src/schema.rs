@@ -40,6 +40,7 @@ use crate::types::continuation::{
     GqlContinuationStatus, GqlResurrectionPhase,
 };
 use crate::types::idea::GqlIdea;
+use crate::types::parse_id;
 use crate::types::p031::{
     GqlMutationConflictResultCode, GqlPayloadAvailabilityState, GqlPayloadUnavailableReasonCode,
 };
@@ -72,6 +73,7 @@ use crate::types::temp_artifact_inventory::{
     GqlTempArtifactInventory, GqlTempArtifactInventoryInput,
 };
 
+// boundary-no-op: internal graphql-server resolver/mapper deduplication; GraphQL SDL and auth semantics unchanged
 pub type AppSchema = Schema<QueryRoot, MutationRoot, SubscriptionRoot>;
 
 static P081_SUBSCRIPTION_SEQUENCE: AtomicI64 = AtomicI64::new(0);
@@ -337,10 +339,6 @@ fn p046_record_unavailable(label: &str, start: std::time::Instant) {
     db::metrics::record_p046_query_duration(label, start.elapsed().as_millis() as u64);
 }
 
-fn parse_id<T: std::str::FromStr<Err = uuid::Error>>(id: &ID) -> Result<T> {
-    id.as_str().parse().map_err(|e: uuid::Error| Error::new(e.to_string()))
-}
-
 fn require_principal<'a>(ctx: &'a Context<'_>) -> Result<&'a auth::Principal> {
     ctx.data::<auth::Principal>().map_err(|_| Error::new("unauthorized"))
 }
@@ -395,25 +393,61 @@ fn p080_diagnostics_item(row: &db::repos::p080::ReadbackHeartbeatRow) -> crate::
     }
 }
 
-fn p080_removed_readback(
-    run_id: &str, stage_id: &str, work_item_id: &str, stale_class: &str,
+fn p080_stale_readback(
+    run_id: &str,
+    stage_id: &str,
+    work_item_id: &str,
+    stale_class: crate::types::p080::GqlP080StaleClass,
     projection_updated_at: chrono::DateTime<chrono::Utc>,
+    hold_reason: crate::types::p080::GqlP080HoldReason,
+    side_effect_status: crate::types::p080::GqlP080SideEffectStatus,
+    operator_message: String,
 ) -> crate::types::p080::GqlP080Readback {
     use crate::types::p080::*;
     GqlP080Readback {
         schema_version: "p080_readback_v1".to_string(),
-        run_id: ID(db::repos::p080::sanitize_identifier_for_output(run_id)),
-        stage_id: ID(db::repos::p080::sanitize_identifier_for_output(stage_id)),
-        work_item_id: ID(db::repos::p080::sanitize_identifier_for_output(work_item_id)),
-        stale_class: GqlP080StaleClass::from(db::repos::p080::sanitize_stale_class_for_output(stale_class)),
-        running_truth: GqlP080RunningTruth::Unknown, repair_action: GqlP080RepairAction::None,
-        hold_reason: GqlP080HoldReason::None, hold_age_seconds: None, next_retry_or_backoff_time: None,
-        projection_updated_at, projection_integrity: GqlP080ProjectionIntegrity::Stale,
+        run_id: ID::from(run_id),
+        stage_id: ID::from(stage_id),
+        work_item_id: ID::from(work_item_id),
+        stale_class,
+        running_truth: GqlP080RunningTruth::Unknown,
+        repair_action: GqlP080RepairAction::None,
+        hold_reason,
+        hold_age_seconds: None,
+        next_retry_or_backoff_time: None,
+        projection_updated_at,
+        projection_integrity: GqlP080ProjectionIntegrity::Stale,
         executor_reregistration_state: GqlP080ExecutorReregistrationState::Missing,
         rollout_disablement: GqlP080RolloutDisablement::None,
-        side_effect_status: GqlP080SideEffectStatus::NotApplicable,
-        operator_message: String::new(), evidence_marker_hash: None, repair_idempotency_key: None,
+        side_effect_status,
+        operator_message,
+        evidence_marker_hash: None,
+        repair_idempotency_key: None,
     }
+}
+
+fn p080_removed_readback(
+    run_id: &str,
+    stage_id: &str,
+    work_item_id: &str,
+    stale_class: &str,
+    projection_updated_at: chrono::DateTime<chrono::Utc>,
+) -> crate::types::p080::GqlP080Readback {
+    use crate::types::p080::*;
+    let safe_run_id = db::repos::p080::sanitize_identifier_for_output(run_id);
+    let safe_stage_id = db::repos::p080::sanitize_identifier_for_output(stage_id);
+    let safe_work_item_id = db::repos::p080::sanitize_identifier_for_output(work_item_id);
+    let stale_class = GqlP080StaleClass::from(db::repos::p080::sanitize_stale_class_for_output(stale_class));
+    p080_stale_readback(
+        &safe_run_id,
+        &safe_stage_id,
+        &safe_work_item_id,
+        stale_class,
+        projection_updated_at,
+        GqlP080HoldReason::None,
+        GqlP080SideEffectStatus::NotApplicable,
+        String::new(),
+    )
 }
 
 fn resolve_live_credential(ctx: &Context<'_>, principal_id: &str) -> Result<P046LiveCredential> {
@@ -1076,33 +1110,44 @@ async fn p046_check_run_accessible(
     }
 }
 
+async fn p046_find_lineage_owner_run(
+    pool: &PgPool,
+    op: &'static str,
+    deadline: tokio::time::Instant,
+    lineage_id: &str,
+) -> Result<Option<String>> {
+    let pool = pool.clone();
+    let lid = lineage_id.to_string();
+    p046_retry_db(op, deadline, || {
+        let (pool, lid) = (pool.clone(), lid.clone());
+        async move { session_repo::find_lineage_owner_run(&pool, &lid).await }
+    })
+    .await
+    .map_err(p046_database_error)
+}
+
 async fn run_from_projection_or_canonical(
     pool: &PgPool,
     run_id: RunId,
-    principal:&auth::Principal,
+    principal: &auth::Principal,
 ) -> Result<Option<GqlRun>> {
-    let item = runs::find_by_id(pool, run_id).await?;
-    if let Some(run) = item {
-        if let Some(projection) =
-            projections::find_run_projection(pool, &run_id.to_string()).await?
-        {
-            let mut gql = GqlRun::from_projection_and_run(projection, run);
-            if crate::review_context::can_project_run_diagnostics(pool,run_id,principal).await.is_ok() {
-                enrich_run_with_artifact_contracts(pool, run_id, &mut gql, principal).await?;
-            }
-            crate::review_context::protect_gql_run(pool,principal,&mut gql).await.map_err(|_|Error::new("not_found"))?;
-            Ok(Some(gql))
-        } else {
-            let mut gql = GqlRun::from(run);
-            if crate::review_context::can_project_run_diagnostics(pool,run_id,principal).await.is_ok() {
-                enrich_run_with_artifact_contracts(pool, run_id, &mut gql, principal).await?;
-            }
-            crate::review_context::protect_gql_run(pool,principal,&mut gql).await.map_err(|_|Error::new("not_found"))?;
-            Ok(Some(gql))
-        }
-    } else {
-        Ok(None)
+    let Some(run) = runs::find_by_id(pool, run_id).await? else {
+        return Ok(None);
+    };
+    let mut gql = match projections::find_run_projection(pool, &run_id.to_string()).await? {
+        Some(projection) => GqlRun::from_projection_and_run(projection, run),
+        None => GqlRun::from(run),
+    };
+    if crate::review_context::can_project_run_diagnostics(pool, run_id, principal)
+        .await
+        .is_ok()
+    {
+        enrich_run_with_artifact_contracts(pool, run_id, &mut gql, principal).await?;
     }
+    crate::review_context::protect_gql_run(pool, principal, &mut gql)
+        .await
+        .map_err(|_| Error::new("not_found"))?;
+    Ok(Some(gql))
 }
 
 async fn enrich_run_with_artifact_contracts(
@@ -1241,25 +1286,56 @@ async fn enrich_run_with_artifact_contracts(
 async fn stage_from_projection_or_canonical(
     pool: &PgPool,
     stage_execution_id: domain::ids::StageExecutionId,
-    principal:&auth::Principal,
+    principal: &auth::Principal,
 ) -> Result<Option<GqlStageExecution>> {
-    let item = db::repos::stages::find_by_id(pool, stage_execution_id).await?;
-    if let Some(stage) = item {
-        let projection = projections::list_stages_projection(pool, &stage.run_id.to_string())
-            .await?
-            .into_iter()
-            .find(|row| row.id == stage.id.to_string());
-        if let Some(projection) = projection {
-            let mut gql=GqlStageExecution::from_projection_and_stage(projection,stage);
-            crate::review_context::protect_gql_stage(pool,principal,&mut gql).await.map_err(|_|Error::new("not_found"))?;
-            Ok(Some(gql))
-        } else {
-            let mut gql=GqlStageExecution::from(stage);
-            crate::review_context::protect_gql_stage(pool,principal,&mut gql).await.map_err(|_|Error::new("not_found"))?;
-            Ok(Some(gql))
+    let Some(stage) = db::repos::stages::find_by_id(pool, stage_execution_id).await? else {
+        return Ok(None);
+    };
+    let projection = projections::list_stages_projection(pool, &stage.run_id.to_string())
+        .await?
+        .into_iter()
+        .find(|row| row.id == stage.id.to_string());
+    let mut gql = match projection {
+        Some(projection) => GqlStageExecution::from_projection_and_stage(projection, stage),
+        None => GqlStageExecution::from(stage),
+    };
+    crate::review_context::protect_gql_stage(pool, principal, &mut gql)
+        .await
+        .map_err(|_| Error::new("not_found"))?;
+    Ok(Some(gql))
+}
+
+fn compile_verified_run_plan(
+    run: &domain::run::Run,
+    invalid_msg: &str,
+    compile_err_msg: Option<&str>,
+) -> Option<workflow::plan::RunPlan> {
+    let pair = match workflow::snapshot_integrity::verify_complete_pair_v1(
+        run.workflow_snapshot_json.as_deref(),
+        run.catalog_snapshot_json.as_deref(),
+        run.workflow_snapshot_hash.as_deref(),
+        run.catalog_snapshot_hash.as_deref(),
+    ) {
+        workflow::snapshot_integrity::SnapshotIntegrityV1::Verified(pair) => pair,
+        workflow::snapshot_integrity::SnapshotIntegrityV1::Absent => return None,
+        workflow::snapshot_integrity::SnapshotIntegrityV1::Invalid(reason) => {
+            warn!(run_id = %run.id, reason = reason.as_str(), "{invalid_msg}");
+            return None;
         }
-    } else {
-        Ok(None)
+    };
+    let catalog_path = run.agent_catalog_yaml_path.as_deref().unwrap_or(".");
+    match workflow::compiler::compile_from_snapshot_json(
+        pair.workflow_json,
+        pair.catalog_json,
+        catalog_path,
+    ) {
+        Ok(plan) => Some(plan),
+        Err(error) => {
+            if let Some(msg) = compile_err_msg {
+                warn!(run_id = %run.id, error = %error, "{msg}");
+            }
+            None
+        }
     }
 }
 
@@ -1483,34 +1559,13 @@ async fn p093_active_agent_executions(
     )
     .await?;
 
-    let plan = match runs::find_by_id(pool, run_id).await? {
-        Some(run) => match workflow::snapshot_integrity::verify_complete_pair_v1(
-            run.workflow_snapshot_json.as_deref(),
-            run.catalog_snapshot_json.as_deref(),
-            run.workflow_snapshot_hash.as_deref(),
-            run.catalog_snapshot_hash.as_deref(),
-        ) {
-            workflow::snapshot_integrity::SnapshotIntegrityV1::Verified(pair) => {
-                let catalog_path = run.agent_catalog_yaml_path.as_deref().unwrap_or(".");
-                workflow::compiler::compile_from_snapshot_json(
-                    pair.workflow_json,
-                    pair.catalog_json,
-                    catalog_path,
-                )
-                .ok()
-            }
-            workflow::snapshot_integrity::SnapshotIntegrityV1::Absent => None,
-            workflow::snapshot_integrity::SnapshotIntegrityV1::Invalid(reason) => {
-                warn!(
-                    run_id = %run.id,
-                    reason = reason.as_str(),
-                    "P093 active-agent plan enrichment rejected an invalid frozen snapshot quartet"
-                );
-                None
-            }
-        },
-        None => None,
-    };
+    let plan = runs::find_by_id(pool, run_id).await?.and_then(|run| {
+        compile_verified_run_plan(
+            &run,
+            "P093 active-agent plan enrichment rejected an invalid frozen snapshot quartet",
+            None,
+        )
+    });
 
     let stage_rows = projections::list_stages_projection(pool, &run_id.to_string()).await?;
     let stage_by_execution_id: HashMap<String, projections::StageSummaryRow> = stage_rows
@@ -1627,6 +1682,46 @@ async fn p093_runtime_evidence_by_agent(
     Ok(evidence)
 }
 
+async fn authorize_review_run<'a>(
+    ctx: &'a Context<'_>,
+    run_id: &ID,
+) -> Result<(&'a PgPool, &'a auth::Principal, RunId)> {
+    require_operator_read(ctx).await?;
+    let principal = ctx.data::<auth::Principal>()?;
+    let run: RunId = run_id.parse().map_err(|_| Error::new("not_found"))?;
+    auth::review_context::require_run(principal, run).map_err(Error::new)?;
+    Ok((ctx.data::<PgPool>()?, principal, run))
+}
+
+async fn load_steward_analysis(
+    pool: &PgPool,
+    item: domain::steward::StewardAnalysis,
+) -> Result<GqlStewardAnalysis> {
+    let links = steward_repo::list_run_links(pool, &item.id).await?;
+    let recommendations = steward_repo::list_recommendations(pool, &item.id).await?;
+    Ok(GqlStewardAnalysis::from_parts(item, links, recommendations))
+}
+
+async fn p080_authorize_scope_and_gate<'a>(
+    ctx: &'a Context<'_>,
+    pool: &PgPool,
+    filter_run_id: Option<&str>,
+) -> Result<&'a auth::Principal> {
+    // SEC-P080-002: run-scope auth checked BEFORE rollout gates so unauthorized
+    // callers cannot infer rollout state through error codes.
+    let principal = require_principal(ctx)?;
+    if let Err(_scope_err) = auth::check_p080_run_scope(principal, filter_run_id) {
+        return Err(p080_gql_error(
+            "p080: run-scope authorization required; run_scope must include filter.runId",
+            "unauthorized_missing_capability",
+            None,
+            "p080_diagnostics_get_request_v1",
+        ));
+    }
+    p080_check_graphql_gate(pool).await?;
+    Ok(principal)
+}
+
 #[Object]
 impl QueryRoot {
     async fn report_metadata(&self,ctx:&Context<'_>,run_id:ID)->Result<Vec<crate::human_files::ReportMetadata>> {
@@ -1644,43 +1739,60 @@ impl QueryRoot {
     async fn review_history_list(&self,ctx:&Context<'_>,run_id:ID,limit:u32,
         scope:Option<String>,review_pass_id:Option<String>,generation:Option<i64>,
         status:Option<String>,after:Option<String>) -> Result<Json<serde_json::Value>> {
-        require_operator_read(ctx).await?;
-        let principal=ctx.data::<auth::Principal>()?;
-        let run:RunId=run_id.parse().map_err(|_|Error::new("not_found"))?;
-        auth::review_context::require_run(principal,run).map_err(Error::new)?;
-        let recipient=db::repos::review_source_access::Recipient::Principal{
-            run_id:run,principal_id:principal.id.clone(),
+        let (pool, principal, run) = authorize_review_run(ctx, &run_id).await?;
+        let recipient = db::repos::review_source_access::Recipient::Principal {
+            run_id: run,
+            principal_id: principal.id.clone(),
         };
-        let page=db::review_storage::accepted_list::list(ctx.data::<PgPool>()?,&recipient,
-            &db::review_storage::accepted_list::ListRequest{
-                scope,review_pass_id,generation,status,limit,after,
-            }).await.map_err(|error|crate::review_context::storage_error(ctx,&error))?;
+        let page = db::review_storage::accepted_list::list(
+            pool,
+            &recipient,
+            &db::review_storage::accepted_list::ListRequest {
+                scope,
+                review_pass_id,
+                generation,
+                status,
+                limit,
+                after,
+            },
+        )
+        .await
+        .map_err(|error| crate::review_context::storage_error(ctx, &error))?;
         Ok(Json(serde_json::to_value(page)?))
     }
 
     async fn review_storage(&self, ctx: &Context<'_>, run_id: ID) -> Result<Json<serde_json::Value>> {
-        require_operator_read(ctx).await?;
-        let principal=ctx.data::<auth::Principal>()?;
-        let run: RunId=run_id.parse().map_err(|_|Error::new("not_found"))?;
-        auth::review_context::require_run(principal,run).map_err(Error::new)?;
-        let pool=ctx.data::<PgPool>()?;
-        crate::review_context::storage_readback(pool,run,principal).await
-            .map(Json).map_err(|error|crate::review_context::storage_error(ctx,&error))
+        let (pool, principal, run) = authorize_review_run(ctx, &run_id).await?;
+        crate::review_context::storage_readback(pool, run, principal)
+            .await
+            .map(Json)
+            .map_err(|error| crate::review_context::storage_error(ctx, &error))
     }
 
     async fn review_history_search(&self, ctx: &Context<'_>, run_id: ID, query: String,
         language: String, limit: u32, review_pass_id: Option<String>, cursor: Option<String>) -> Result<Json<serde_json::Value>> {
-        require_operator_read(ctx).await?;
-        let principal=ctx.data::<auth::Principal>()?;
-        let run: RunId=run_id.parse().map_err(|_|Error::new("not_found"))?;
-        auth::review_context::require_run(principal,run).map_err(Error::new)?;
-        let recipient=db::repos::review_source_access::Recipient::Principal{run_id:run,principal_id:principal.id.clone()};
-        let pool=ctx.data::<PgPool>()?;
-        let revision=engine::review_storage_activation::require_search_admission(pool).await
-            .map_err(|error|crate::review_context::storage_error(ctx,&error))?;
-        let result=db::review_storage::search::search_with_admission(pool,&recipient,
-            &db::review_storage::search::SearchRequest{query,language,limit,review_pass_id,cursor},revision).await
-            .map_err(|error|crate::review_context::storage_error(ctx,&error))?;
+        let (pool, principal, run) = authorize_review_run(ctx, &run_id).await?;
+        let recipient = db::repos::review_source_access::Recipient::Principal {
+            run_id: run,
+            principal_id: principal.id.clone(),
+        };
+        let revision = engine::review_storage_activation::require_search_admission(pool)
+            .await
+            .map_err(|error| crate::review_context::storage_error(ctx, &error))?;
+        let result = db::review_storage::search::search_with_admission(
+            pool,
+            &recipient,
+            &db::review_storage::search::SearchRequest {
+                query,
+                language,
+                limit,
+                review_pass_id,
+                cursor,
+            },
+            revision,
+        )
+        .await
+        .map_err(|error| crate::review_context::storage_error(ctx, &error))?;
         Ok(Json(serde_json::to_value(result)?))
     }
 
@@ -1960,39 +2072,12 @@ impl QueryRoot {
         let Some(run) = runs::find_by_id(pool, run_id).await? else {
             return Ok(vec![]);
         };
-        let pair = match workflow::snapshot_integrity::verify_complete_pair_v1(
-            run.workflow_snapshot_json.as_deref(),
-            run.catalog_snapshot_json.as_deref(),
-            run.workflow_snapshot_hash.as_deref(),
-            run.catalog_snapshot_hash.as_deref(),
-        ) {
-            workflow::snapshot_integrity::SnapshotIntegrityV1::Verified(pair) => pair,
-            workflow::snapshot_integrity::SnapshotIntegrityV1::Absent => return Ok(vec![]),
-            workflow::snapshot_integrity::SnapshotIntegrityV1::Invalid(reason) => {
-                warn!(
-                    run_id = %run.id,
-                    reason = reason.as_str(),
-                    "P036 runStageTopology rejected an invalid frozen snapshot quartet"
-                );
-                return Ok(vec![]);
-            }
-        };
-
-        let catalog_path = run.agent_catalog_yaml_path.as_deref().unwrap_or(".");
-        let plan = match workflow::compiler::compile_from_snapshot_json(
-            pair.workflow_json,
-            pair.catalog_json,
-            catalog_path,
-        ) {
-            Ok(plan) => plan,
-            Err(error) => {
-                warn!(
-                    run_id = %run.id,
-                    error = %error,
-                    "P036 runStageTopology failed closed because frozen snapshots did not compile"
-                );
-                return Ok(vec![]);
-            }
+        let Some(plan) = compile_verified_run_plan(
+            &run,
+            "P036 runStageTopology rejected an invalid frozen snapshot quartet",
+            Some("P036 runStageTopology failed closed because frozen snapshots did not compile"),
+        ) else {
+            return Ok(vec![]);
         };
 
         let stage_rows = projections::list_stages_projection(pool, &run_id.to_string()).await?;
@@ -2100,10 +2185,7 @@ impl QueryRoot {
             steward_repo::list_analyses(pool, limit.unwrap_or(50) as i64, parsed_status).await?;
         let mut result = Vec::with_capacity(items.len());
         for item in items {
-            let analysis_id = item.id.clone();
-            let links = steward_repo::list_run_links(pool, &analysis_id).await?;
-            let recommendations = steward_repo::list_recommendations(pool, &analysis_id).await?;
-            result.push(GqlStewardAnalysis::from_parts(item, links, recommendations));
+            result.push(load_steward_analysis(pool, item).await?);
         }
         Ok(result)
     }
@@ -2115,18 +2197,10 @@ impl QueryRoot {
     ) -> Result<Option<GqlStewardAnalysis>> {
         require_operator_read(ctx).await?;
         let pool = ctx.data::<PgPool>()?;
-        let item = steward_repo::find_analysis(pool, id.as_str()).await?;
-        if let Some(item) = item {
-            let links = steward_repo::list_run_links(pool, id.as_str()).await?;
-            let recommendations = steward_repo::list_recommendations(pool, id.as_str()).await?;
-            Ok(Some(GqlStewardAnalysis::from_parts(
-                item,
-                links,
-                recommendations,
-            )))
-        } else {
-            Ok(None)
-        }
+        let Some(item) = steward_repo::find_analysis(pool, id.as_str()).await? else {
+            return Ok(None);
+        };
+        Ok(Some(load_steward_analysis(pool, item).await?))
     }
 
     async fn steward_analysis_run_links(
@@ -2384,10 +2458,11 @@ impl QueryRoot {
         let (deadline, start) = (p046_resolver_deadline(), std::time::Instant::now());
         let id_str = id.as_str().to_string();
         // Resolve owning run first; not-found-or-not-visible behavior
-        let Some(owner_run_id_str) = p046_retry_db("sessionLineage", deadline, || {
-            let (pool, id_str) = (pool.clone(), id_str.clone());
-            async move { session_repo::find_lineage_owner_run(&pool, &id_str).await }
-        }).await.map_err(p046_database_error)? else { return Ok(None); };
+        let Some(owner_run_id_str) =
+            p046_find_lineage_owner_run(&pool, "sessionLineage", deadline, &id_str).await?
+        else {
+            return Ok(None);
+        };
         // P046 resource-scoped authorization: bind operator read to the owning run.
         if p046_check_run_accessible(ctx, &pool, &owner_run_id_str, deadline).await?.is_none() {
             return Ok(None);
@@ -2439,10 +2514,12 @@ impl QueryRoot {
             "",
         ));
         // Resolve owning run for resource-scoped authorization (not-found-or-not-visible).
-        let Some(run_id) = p046_retry_db("sessionGenerations", deadline, || {
-            let (pool, lid) = (pool.clone(), lineage_id_str.clone());
-            async move { session_repo::find_lineage_owner_run(&pool, &lid).await }
-        }).await.map_err(p046_database_error)? else { return empty(); };
+        let Some(run_id) =
+            p046_find_lineage_owner_run(&pool, "sessionGenerations", deadline, &lineage_id_str)
+                .await?
+        else {
+            return empty();
+        };
         if p046_check_run_accessible(ctx, &pool, &run_id, deadline).await?.is_none() { return empty(); }
         let page = p046_retry_db("sessionGenerations", deadline, || {
             let (pool, lid, after) = (pool.clone(), lineage_id_str.clone(), after.clone());
@@ -2478,10 +2555,11 @@ impl QueryRoot {
             gen_id_filter: gen_filter.as_deref().unwrap_or("").to_string(),
         }));
         // Resolve owning run for resource-scoped authorization (not-found-or-not-visible).
-        let Some(rid) = p046_retry_db("sessionEvents", deadline, || {
-            let (pool, lid) = (pool.clone(), lineage_id_str.clone());
-            async move { session_repo::find_lineage_owner_run(&pool, &lid).await }
-        }).await.map_err(p046_database_error)? else { return empty(); };
+        let Some(rid) =
+            p046_find_lineage_owner_run(&pool, "sessionEvents", deadline, &lineage_id_str).await?
+        else {
+            return empty();
+        };
         if p046_check_run_accessible(ctx, &pool, &rid, deadline).await?.is_none() { return empty(); }
         // Validate generationId belongs to the authorized lineage before reading events.
         if let Some(ref gen_id) = gen_filter {
@@ -2765,26 +2843,11 @@ impl QueryRoot {
         require_p080_graphql_diagnostics_read(ctx, false).await?;
         let pool = ctx.data::<PgPool>()?;
 
-        // SEC-P080-002: run-scope auth checked BEFORE rollout gates so unauthorized
-        // callers cannot infer rollout state through error codes.
-        let principal = ctx
-            .data::<auth::Principal>()
-            .map_err(|_| Error::new("unauthorized"))?;
         let filter_run_id: Option<&str> = filter
             .as_ref()
             .and_then(|f| f.run_id.as_ref())
             .map(|id| id.as_str());
-        if let Err(_scope_err) = auth::check_p080_run_scope(principal, filter_run_id) {
-            return Err(p080_gql_error(
-                "p080: run-scope authorization required; run_scope must include filter.runId",
-                "unauthorized_missing_capability",
-                None,
-                "p080_diagnostics_get_request_v1",
-            ));
-        }
-
-        // Rollout gates run after run-scope auth is established.
-        p080_check_graphql_gate(pool).await?;
+        let _principal = p080_authorize_scope_and_gate(ctx, pool, filter_run_id).await?;
 
         let page_size = first.unwrap_or(50).clamp(1, 200) as usize;
         let include_recent_repaired_flag = include_recent_repaired.unwrap_or(false);
@@ -3118,14 +3181,14 @@ fn p080_gql_db_error(err: anyhow::Error) -> async_graphql::Error {
 }
 
 fn p080_enumeration_budget_exceeded_error() -> async_graphql::Error {
-    async_graphql::Error::new("enumeration_budget_exceeded: total_count exceeds budget; narrow your filter or omit requestTotalCount")
-        .extend_with(|_, ext| {
-            ext.set("code", "enumeration_budget_exceeded");
-            ext.set("retryAfterSeconds", 0i32);
-            ext.set("cursorReason", async_graphql::Value::Null);
-            ext.set("rolloutDisablement", async_graphql::Value::Null);
-            ext.set("schemaVersion", "p080_diagnostics_get_request_v1");
-        })
+    p080_gql_error_full(
+        "enumeration_budget_exceeded: total_count exceeds budget; narrow your filter or omit requestTotalCount",
+        "enumeration_budget_exceeded",
+        None,
+        "p080_diagnostics_get_request_v1",
+        Some(0),
+        None,
+    )
 }
 
 /// Convert the GraphQL filter to the db filter, validating identifier values.
@@ -3212,19 +3275,16 @@ fn p080_readback_from_db_row(row: &db::repos::p080::ReadbackHeartbeatRow) -> cra
     // Audit defect 4: unknown schema_version must mark row as stale/rebuilt, never silently default.
     let schema_version = rb["schema_version"].as_str().unwrap_or("");
     if schema_version != "p080_readback_v1" {
-        return GqlP080Readback {
-            schema_version: "p080_readback_v1".to_string(),
-            run_id: ID::from(safe_run_id.as_str()), stage_id: ID::from(safe_stage_id.as_str()),
-            work_item_id: ID::from(safe_work_item_id.as_str()), stale_class,
-            running_truth: GqlP080RunningTruth::Unknown, repair_action: GqlP080RepairAction::None,
-            hold_reason: GqlP080HoldReason::Unknown, hold_age_seconds: None, next_retry_or_backoff_time: None,
-            projection_updated_at, projection_integrity: GqlP080ProjectionIntegrity::Stale,
-            executor_reregistration_state: GqlP080ExecutorReregistrationState::Missing,
-            rollout_disablement: GqlP080RolloutDisablement::None,
-            side_effect_status: GqlP080SideEffectStatus::Unknown,
-            operator_message: "[stale: unknown schema_version — rebuilt required]".to_string(),
-            evidence_marker_hash: None, repair_idempotency_key: None,
-        };
+        return p080_stale_readback(
+            &safe_run_id,
+            &safe_stage_id,
+            &safe_work_item_id,
+            stale_class,
+            projection_updated_at,
+            GqlP080HoldReason::Unknown,
+            GqlP080SideEffectStatus::Unknown,
+            "[stale: unknown schema_version — rebuilt required]".to_string(),
+        );
     }
 
     let running_truth = GqlP080RunningTruth::from(rb["running_truth"].as_str().unwrap_or("unknown"));
@@ -3403,13 +3463,14 @@ fn decode_p080_page_cursor(
 }
 
 fn p080_invalid_cursor_error(cursor_reason: &'static str) -> async_graphql::Error {
-    Error::new("invalid_cursor").extend_with(|_, ext| {
-        ext.set("code", "invalid_cursor");
-        ext.set("retryAfterSeconds", async_graphql::Value::Null);
-        ext.set("cursorReason", cursor_reason);
-        ext.set("rolloutDisablement", async_graphql::Value::Null);
-        ext.set("schemaVersion", "p080_diagnostics_get_request_v1");
-    })
+    p080_gql_error_full(
+        "invalid_cursor",
+        "invalid_cursor",
+        None,
+        "p080_diagnostics_get_request_v1",
+        None,
+        Some(cursor_reason),
+    )
 }
 
 // ── P042 GqlDaemonStatus ─────────────────────────────────────────────────────
@@ -3674,17 +3735,21 @@ pub struct GqlSideEffectSummary {
     pub updated_at: String,
 }
 
+fn manifest_report_path(observed: Option<&serde_json::Value>) -> Option<String> {
+    observed
+        .and_then(|value| value.get("manifest_path"))
+        .and_then(serde_json::Value::as_str)
+        .map(ToOwned::to_owned)
+}
+
 impl GqlSideEffectSummary {
     pub fn from_domain(e: domain::side_effect::SideEffect) -> Self {
         let kind_str = e.effect_kind.to_string();
         let status_str = e.status.to_string();
         let expected_evidence_json = parse_optional_json(&e.expected_evidence_json);
         let observed_evidence_summary_json = parse_optional_json(&e.observed_evidence_summary_json);
-        let report_path = observed_evidence_summary_json
-            .as_ref()
-            .and_then(|json| json.0.get("manifest_path"))
-            .and_then(|value| value.as_str())
-            .map(ToOwned::to_owned);
+        let report_path =
+            manifest_report_path(observed_evidence_summary_json.as_ref().map(|json| &json.0));
         let operator_next_action = side_effect_operator_next_action(&e.status);
         Self {
             id: e.id.to_string(),
@@ -3830,11 +3895,7 @@ async fn side_effect_readback_json(pool: &PgPool, run_id: RunId, principal: &aut
                 .observed_evidence_summary_json
                 .as_deref()
                 .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok());
-            let report_path = observed
-                .as_ref()
-                .and_then(|value| value.get("manifest_path"))
-                .and_then(serde_json::Value::as_str)
-                .map(ToOwned::to_owned);
+            let report_path = manifest_report_path(observed.as_ref());
             serde_json::json!({
                 "id": effect.id.to_string(),
                 "run_id": effect.run_id.to_string(),
@@ -3968,6 +4029,29 @@ struct P031ArtifactPayloadPreview {
     bytes_read: usize,
 }
 
+fn defer_for_preview_budget(
+    artifact: &mut GqlArtifact,
+    bytes: usize,
+    remaining: usize,
+    phase: &str,
+) -> bool {
+    if bytes <= remaining {
+        return false;
+    }
+    warn!(
+        artifact_id = %artifact.id.as_str(),
+        preview_bytes = bytes,
+        bulk_preview_budget_remaining = remaining,
+        phase,
+        "P031 artifact payload deferred: preview budget exhausted"
+    );
+    mark_payload_deferred(
+        artifact,
+        "Artifact payload preview deferred because the bulk artifact list reached its payload preview budget",
+    );
+    true
+}
+
 async fn attach_p031_artifact_payload_from_metadata(
     pool: &PgPool,
     authorization: &db::repos::review_source_access::AuthorizationReceipt,
@@ -3988,17 +4072,12 @@ async fn attach_p031_artifact_payload_from_metadata(
         .filter(|size| *size > 0)
         .map(|size| size.min(P031_ARTIFACT_PAYLOAD_PREVIEW_MAX_BYTES))
         .unwrap_or(P031_ARTIFACT_PAYLOAD_PREVIEW_MAX_BYTES);
-    if estimated_preview_bytes > *bulk_preview_budget_remaining {
-        warn!(
-            artifact_id = %artifact.id.as_str(),
-            estimated_preview_bytes,
-            bulk_preview_budget_remaining = *bulk_preview_budget_remaining,
-            "P031 artifact payload deferred before read: preview budget exhausted"
-        );
-        mark_payload_deferred(
-            artifact,
-            "Artifact payload preview deferred because the bulk artifact list reached its payload preview budget",
-        );
+    if defer_for_preview_budget(
+        artifact,
+        estimated_preview_bytes,
+        *bulk_preview_budget_remaining,
+        "before_read",
+    ) {
         return;
     }
 
@@ -4040,17 +4119,12 @@ async fn attach_p031_artifact_payload_from_metadata(
                     .bytes_read
                     .min(P031_ARTIFACT_PAYLOAD_PREVIEW_MAX_BYTES),
             );
-            if consumed_preview_bytes > *bulk_preview_budget_remaining {
-                warn!(
-                    artifact_id = %artifact.id.as_str(),
-                    consumed_preview_bytes,
-                    bulk_preview_budget_remaining = *bulk_preview_budget_remaining,
-                    "P031 artifact payload deferred after read: preview budget exhausted"
-                );
-                mark_payload_deferred(
-                    artifact,
-                    "Artifact payload preview deferred because the bulk artifact list reached its payload preview budget",
-                );
+            if defer_for_preview_budget(
+                artifact,
+                consumed_preview_bytes,
+                *bulk_preview_budget_remaining,
+                "after_read",
+            ) {
                 return;
             }
             *bulk_preview_budget_remaining =
@@ -4436,15 +4510,9 @@ fn graphql_caller_with_request_id(
     principal: &auth::Principal,
     mutation_name: &str,
 ) -> CallerContext {
-    let caller_class = auth::derive_caller_class(principal);
-    let mut caller = CallerContext::graphql(&principal.id, &principal.class, mutation_name)
-        .with_caller_class(caller_class.as_str());
+    let mut caller = graphql_caller(ctx, principal, mutation_name);
     if let Ok(rid) = ctx.data::<crate::request_id::RequestId>() {
         caller = caller.with_request_id(&rid.0);
-    }
-    // SEC-P081-M002: propagate derived token_id for audit correlation.
-    if let Ok(tid) = ctx.data::<crate::auth_layer::GraphqlTokenId>() {
-        caller = caller.with_token_id(&tid.0);
     }
     caller
 }
@@ -4786,17 +4854,13 @@ async fn resolve_approval(
                 Err(idempotency_conflict_gql_error(&http_request_id))
             } else {
                 // Log full error chain server-side; expose only INTERNAL + request_id.
-                match mutation {
-                    MutationName::ApproveApproval => {
-                        tracing::error!(error = %e, request_id = %request_id, "approveApproval: internal command error")
-                    }
-                    MutationName::RejectApproval => {
-                        tracing::error!(error = %e, request_id = %request_id, "rejectApproval: internal command error")
-                    }
-                    _ => {
-                        tracing::error!(error = %e, request_id = %request_id, "approvalsResolve: internal command error")
-                    }
-                }
+                let mutation_name = mutation.graphql_name();
+                tracing::error!(
+                    error = %e,
+                    request_id = %request_id,
+                    mutation = mutation_name,
+                    "{mutation_name}: internal command error"
+                );
                 let mut gql_err = Error::new("INTERNAL");
                 gql_err = gql_err.extend_with(|_, ext| ext.set("code", "INTERNAL"));
                 gql_err = gql_err.extend_with(|_, ext| ext.set("requestId", request_id.clone()));
@@ -5034,8 +5098,7 @@ impl SubscriptionRoot {
         let reader = crate::review_context::TimelineReader::from_context(ctx)?;
         let pool = ctx.data::<PgPool>()?.clone();
         let events = ctx.data::<EventSender>()?.clone();
-        let filter_run_id: Option<RunId> = run_id.map(|id| id.parse()).transpose()
-            .map_err(|e: uuid::Error| Error::new(e.to_string()))?;
+        let filter_run_id: Option<RunId> = run_id.as_ref().map(parse_id).transpose()?;
 
         let rx = events.subscribe();
         Ok(BroadcastStream::new(rx).filter_map(move |msg| {
@@ -5176,43 +5239,7 @@ impl SubscriptionRoot {
             latest_sequence,
         );
         let bootstrap_frames = if replay["gapDetected"].as_bool().unwrap_or(false) {
-            vec![Ok(Some(GqlRuntimeEvent {
-                id: ID(format!(
-                    "rte_subscription_gap_{}",
-                    replay["sequenceCursor"].as_str().unwrap_or("seq-0")
-                )),
-                run_id: ID(filter_run_id
-                    .unwrap_or_else(|| RunId::from(uuid::Uuid::nil()))
-                    .to_string()),
-                stage_id: "boundary_subscription_replay".to_string(),
-                agent_id: "control_plane".to_string(),
-                provider: "control_plane".to_string(),
-                event_kind: "subscription_gap_detected".to_string(),
-                title: None,
-                detail: None,
-                surface_label: None,
-                session_generation_id: None,
-                timestamp: chrono::Utc::now().to_rfc3339(),
-                raw_detail: None,
-                raw_detail_bytes: None,
-                raw_detail_truncated: false,
-                raw_detail_handle: None,
-                raw_detail_digest: None,
-                full_raw_available: true,
-                detail_digest: None,
-                detail_char_count: None,
-                chunk_count: None,
-                is_streaming: false,
-                is_terminal: true,
-                state_label: Some("boundary_subscription_replay".to_string()),
-                sequence_cursor: replay["sequenceCursor"]
-                    .as_str()
-                    .unwrap_or("seq-0")
-                    .to_string(),
-                projection_generation: replay["projectionGeneration"].as_i64().unwrap_or(0),
-                gap_detected: true,
-                requires_full_refetch: true,
-            }))]
+            vec![Ok(Some(p081_subscription_gap_event(filter_run_id, &replay)))]
         } else {
             Vec::new()
         };
@@ -5493,18 +5520,8 @@ impl SubscriptionRoot {
         require_p080_graphql_diagnostics_read(ctx, true).await?;
         let pool = ctx.data::<PgPool>()?.clone();
 
-        // SEC-P080-002: run-scope auth checked BEFORE rollout gates.
-        let principal = require_principal(ctx)?;
         let filter_run_id: Option<&str> = filter.as_ref().and_then(|f| f.run_id.as_deref()).map(String::as_str);
-        if let Err(_scope_err) = auth::check_p080_run_scope(principal, filter_run_id) {
-            return Err(p080_gql_error(
-                "p080: run-scope authorization required; run_scope must include filter.runId",
-                "unauthorized_missing_capability", None, "p080_diagnostics_get_request_v1",
-            ));
-        }
-
-        // Rollout gates run after run-scope auth is established.
-        p080_check_graphql_gate(&pool).await?;
+        let principal = p080_authorize_scope_and_gate(ctx, &pool, filter_run_id).await?;
 
         // SEC-P080-GQL-SUB-AUTH-001: capture live principal handle and credential for per-poll-tick revalidation.
         let live_principal_handle = ctx.data::<P046LivePrincipalHandle>()?.clone();
@@ -6145,6 +6162,44 @@ fn sha256_digest(value: &str) -> String {
     let mut hasher = Sha256::new();
     hasher.update(value.as_bytes());
     format!("sha256:{:x}", hasher.finalize())
+}
+
+fn p081_subscription_gap_event(
+    filter_run_id: Option<RunId>,
+    replay: &serde_json::Value,
+) -> GqlRuntimeEvent {
+    let sequence_cursor = replay["sequenceCursor"].as_str().unwrap_or("seq-0").to_string();
+    GqlRuntimeEvent {
+        id: ID(format!("rte_subscription_gap_{sequence_cursor}")),
+        run_id: ID(filter_run_id
+            .unwrap_or_else(|| RunId::from(uuid::Uuid::nil()))
+            .to_string()),
+        stage_id: "boundary_subscription_replay".to_string(),
+        agent_id: "control_plane".to_string(),
+        provider: "control_plane".to_string(),
+        event_kind: "subscription_gap_detected".to_string(),
+        title: None,
+        detail: None,
+        surface_label: None,
+        session_generation_id: None,
+        timestamp: chrono::Utc::now().to_rfc3339(),
+        raw_detail: None,
+        raw_detail_bytes: None,
+        raw_detail_truncated: false,
+        raw_detail_handle: None,
+        raw_detail_digest: None,
+        full_raw_available: true,
+        detail_digest: None,
+        detail_char_count: None,
+        chunk_count: None,
+        is_streaming: false,
+        is_terminal: true,
+        state_label: Some("boundary_subscription_replay".to_string()),
+        sequence_cursor,
+        projection_generation: replay["projectionGeneration"].as_i64().unwrap_or(0),
+        gap_detected: true,
+        requires_full_refetch: true,
+    }
 }
 
 fn runtime_event_id(
