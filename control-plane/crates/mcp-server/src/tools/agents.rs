@@ -1267,13 +1267,18 @@ async fn handle_continue_work(
     let max_wall_clock_seconds = opt_or_reject!(optional_i64_param(params, "max_wall_clock_seconds", 30, 7_200));
     let blockers = opt_or_reject!(blockers_param(params));
 
-    if agent_execution_id.len() > MAX_INPUT_LEN {
-        return Ok(rejected_field(
-            -32026,
-            format!("agent_execution_id exceeds maximum length of {MAX_INPUT_LEN}"),
-            "input_too_long",
-            "agent_execution_id",
-        ));
+    for (field, value, max_len) in [
+        ("agent_execution_id", agent_execution_id, MAX_INPUT_LEN),
+        ("idempotency_key", idempotency_key, MAX_IDEMPOTENCY_KEY_LEN),
+    ] {
+        if value.len() > max_len {
+            return Ok(rejected_field(
+                -32026,
+                format!("{field} exceeds maximum length of {max_len}"),
+                "input_too_long",
+                field,
+            ));
+        }
     }
     if uuid::Uuid::parse_str(agent_execution_id).is_err() {
         return Ok(rejected_field(
@@ -1281,14 +1286,6 @@ async fn handle_continue_work(
             "agent_execution_id must be a valid UUID",
             "invalid_agent_execution_id_format",
             "agent_execution_id",
-        ));
-    }
-    if idempotency_key.len() > MAX_IDEMPOTENCY_KEY_LEN {
-        return Ok(rejected_field(
-            -32026,
-            format!("idempotency_key exceeds maximum length of {MAX_IDEMPOTENCY_KEY_LEN}"),
-            "input_too_long",
-            "idempotency_key",
         ));
     }
     if idempotency_key.is_empty() {
@@ -1362,14 +1359,8 @@ async fn handle_continue_work(
         let req_lead = |field: &str, msg: &str, reason: &str| {
             params[field].as_str().ok_or_else(|| rejected(-32022, msg, json!({ "failure_reason": reason })))
         };
-        let lda_sha = match req_lead("lead_decision_artifact_sha256", "lead_auto trigger requires lead_decision_artifact_sha256", "lead_auto_missing_artifact_sha256") {
-            Ok(v) => v,
-            Err(r) => return Ok(r),
-        };
-        let ci_sha = match req_lead("continuation_instruction_sha256", "lead_auto trigger requires continuation_instruction_sha256", "lead_auto_missing_instruction_sha256") {
-            Ok(v) => v,
-            Err(r) => return Ok(r),
-        };
+        let lda_sha = opt_or_reject!(req_lead("lead_decision_artifact_sha256", "lead_auto trigger requires lead_decision_artifact_sha256", "lead_auto_missing_artifact_sha256"));
+        let ci_sha = opt_or_reject!(req_lead("continuation_instruction_sha256", "lead_auto trigger requires continuation_instruction_sha256", "lead_auto_missing_instruction_sha256"));
         for (val, msg, reason) in [
             (lda_sha, "lead_decision_artifact_sha256 must be 64 lowercase hex characters", "malformed_lead_decision_sha256"),
             (ci_sha, "continuation_instruction_sha256 must be 64 lowercase hex characters", "malformed_continuation_instruction_sha256"),
@@ -1392,35 +1383,34 @@ async fn handle_continue_work(
     let is_agent_lead_auto =
         matches!(principal.class, auth::PrincipalClass::Agent) && trigger_kind == "lead_auto";
 
+    let opaque_or = |rejection: Value| {
+        if is_agent_lead_auto {
+            lead_auto_agent_opaque_rejection()
+        } else {
+            rejection
+        }
+    };
     let Some(info) =
         db::repos::agent_work_continuations::check_eligibility(pool, agent_execution_id).await?
     else {
-        return Ok(if is_agent_lead_auto {
-            lead_auto_agent_opaque_rejection()
-        } else {
-            rejected_exec(
-                agent_execution_id,
-                -32020,
-                "agent_execution is not eligible for continuation (must be code_writer, stage-owned, with a valid stage_execution)",
-                "ineligible_agent_execution",
-            )
-        });
+        return Ok(opaque_or(rejected_exec(
+            agent_execution_id,
+            -32020,
+            "agent_execution is not eligible for continuation (must be code_writer, stage-owned, with a valid stage_execution)",
+            "ineligible_agent_execution",
+        )));
     };
 
     if !matches!(info.agent_status.as_str(), "completed" | "failed") {
-        return Ok(if is_agent_lead_auto {
-            lead_auto_agent_opaque_rejection()
-        } else {
-            rejected(
-                -32031,
-                "agent_execution is still running; continuation is only allowed after the agent settles to completed or failed",
-                json!({
-                    "agent_execution_id": agent_execution_id,
-                    "agent_status": info.agent_status,
-                    "failure_reason": "agent_already_running"
-                }),
-            )
-        });
+        return Ok(opaque_or(rejected(
+            -32031,
+            "agent_execution is still running; continuation is only allowed after the agent settles to completed or failed",
+            json!({
+                "agent_execution_id": agent_execution_id,
+                "agent_status": info.agent_status,
+                "failure_reason": "agent_already_running"
+            }),
+        )));
     }
 
     if trigger_kind == "lead_auto" && matches!(principal.class, auth::PrincipalClass::Agent) {
