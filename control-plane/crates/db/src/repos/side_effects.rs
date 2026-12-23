@@ -32,12 +32,12 @@ macro_rules! unresolved_statuses {
 }
 
 macro_rules! select_side_effects {
-    ($clause:literal) => {
+    ($($clause:tt)+) => {
         concat!(
             "SELECT ",
             side_effect_columns!(),
             " FROM side_effects ",
-            $clause
+            $($clause)+
         )
     };
 }
