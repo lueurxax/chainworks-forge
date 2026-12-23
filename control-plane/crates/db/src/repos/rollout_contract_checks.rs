@@ -165,33 +165,40 @@ pub struct RolloutContractMetricEvent {
     pub occurred_at: DateTime<Utc>,
 }
 
+fn project_rollback_disposition(
+    stored: &serde_json::Value,
+    inject_schema_version: bool,
+    camel_case: bool,
+) -> serde_json::Value {
+    let mut out = serde_json::Map::new();
+    if inject_schema_version {
+        out.insert(
+            "schema_version".to_string(),
+            serde_json::Value::String("rollback_disposition_v1".to_string()),
+        );
+    }
+    if let Some(obj) = stored.as_object() {
+        for (k, v) in obj {
+            let mapped = match k.as_str() {
+                "schema_version" if !inject_schema_version => "schema_version",
+                "mode" => "mode",
+                "data_loss_risk" if camel_case => "dataLossRisk",
+                "data_loss_risk" => "data_loss_risk",
+                "steps" => "steps",
+                // All other keys stripped — additionalProperties=false per rollback_disposition_v1.
+                _ => continue,
+            };
+            out.insert(mapped.to_string(), v.clone());
+        }
+    }
+    serde_json::Value::Object(out)
+}
+
 /// SEC-P083-HIGH-001: strip rollback_disposition to the four schema-mandated fields
 /// (schema_version, mode, data_loss_risk, steps) before any readback lane serialization.
 /// Always injects schema_version="rollback_disposition_v1" regardless of stored value.
 fn filter_rollback_disposition_readback(stored: &serde_json::Value) -> serde_json::Value {
-    let mut out = serde_json::Map::new();
-    out.insert(
-        "schema_version".to_string(),
-        serde_json::Value::String("rollback_disposition_v1".to_string()),
-    );
-    if let Some(obj) = stored.as_object() {
-        for (k, v) in obj {
-            match k.as_str() {
-                "mode" => {
-                    out.insert("mode".to_string(), v.clone());
-                }
-                "data_loss_risk" => {
-                    out.insert("data_loss_risk".to_string(), v.clone());
-                }
-                "steps" => {
-                    out.insert("steps".to_string(), v.clone());
-                }
-                // schema_version set above; all other keys stripped per rollback_disposition_v1.
-                _ => {}
-            }
-        }
-    }
-    serde_json::Value::Object(out)
+    project_rollback_disposition(stored, true, false)
 }
 
 impl StoredRolloutContractCheck {
@@ -204,26 +211,18 @@ impl StoredRolloutContractCheck {
             "run_report" | "mcp" | "release_receipt" | "graphql" => source_lane,
             _ => "run_report",
         };
-        let waiver_state = self
-            .waiver
-            .as_ref()
-            .and_then(|waiver| waiver.get("state"))
+        let waiver_field = |key: &str| self.waiver.as_ref().and_then(|w| w.get(key));
+        let waiver_state = waiver_field("state")
             .and_then(serde_json::Value::as_str)
             .unwrap_or(if self.waiver.is_some() {
                 "active"
             } else {
                 "none"
             });
-        let waiver_expires_at = self
-            .waiver
-            .as_ref()
-            .and_then(|waiver| waiver.get("expires_at"))
+        let waiver_expires_at = waiver_field("expires_at")
             .cloned()
             .unwrap_or(serde_json::Value::Null);
-        let waiver_reason_code = self
-            .waiver
-            .as_ref()
-            .and_then(|waiver| waiver.get("reason_code"))
+        let waiver_reason_code = waiver_field("reason_code")
             .cloned()
             .unwrap_or(serde_json::Value::Null);
         let enforcement_mode_reason =
@@ -234,48 +233,39 @@ impl StoredRolloutContractCheck {
                         .map(str::to_string)
                 })
             });
-        let disabled_reason_code =
-            if self.enforcement_mode == RolloutContractEnforcementMode::Disabled {
-                enforcement_mode_reason
-                    .as_ref()
-                    .map(|reason| serde_json::Value::String(reason.clone()))
-                    .unwrap_or(serde_json::Value::Null)
-            } else {
-                serde_json::Value::Null
-            };
+        let disabled = self.enforcement_mode == RolloutContractEnforcementMode::Disabled;
+        let disabled_reason_code = if disabled {
+            enforcement_mode_reason
+                .as_ref()
+                .map(|reason| serde_json::Value::String(reason.clone()))
+                .unwrap_or(serde_json::Value::Null)
+        } else {
+            serde_json::Value::Null
+        };
         let hold_conditions = if self.decision == RolloutContractDecision::Hold {
             self.failure_reasons.clone()
         } else {
             Vec::new()
         };
-        let next_steps = match self.decision {
-            RolloutContractDecision::Release => {
-                vec!["continue_implementation_scheduling".to_string()]
-            }
-            RolloutContractDecision::Waive => {
-                vec!["continue_under_audited_scheduling_time_waiver".to_string()]
-            }
-            RolloutContractDecision::Hold => {
-                vec!["repair_rollout_contract_or_apply_privileged_waiver".to_string()]
-            }
-            RolloutContractDecision::NotApplicable => {
-                vec!["no_rollout_contract_action".to_string()]
-            }
+        let (next_step, operator_message) = match self.decision {
+            RolloutContractDecision::Release => (
+                "continue_implementation_scheduling",
+                "Rollout contract preflight passed; implementation scheduling may continue.",
+            ),
+            RolloutContractDecision::Waive => (
+                "continue_under_audited_scheduling_time_waiver",
+                "Rollout contract preflight was waived by an audited scheduling-time policy.",
+            ),
+            RolloutContractDecision::Hold => (
+                "repair_rollout_contract_or_apply_privileged_waiver",
+                "Rollout contract preflight held implementation scheduling.",
+            ),
+            RolloutContractDecision::NotApplicable => (
+                "no_rollout_contract_action",
+                "Rollout contract preflight is not applicable for this run.",
+            ),
         };
-        let operator_message = match self.decision {
-            RolloutContractDecision::Release => {
-                "Rollout contract preflight passed; implementation scheduling may continue."
-            }
-            RolloutContractDecision::Waive => {
-                "Rollout contract preflight was waived by an audited scheduling-time policy."
-            }
-            RolloutContractDecision::Hold => {
-                "Rollout contract preflight held implementation scheduling."
-            }
-            RolloutContractDecision::NotApplicable => {
-                "Rollout contract preflight is not applicable for this run."
-            }
-        };
+        let next_steps = vec![next_step.to_string()];
 
         // SEC-P083-HIGH-001: filter rollback_disposition to whitelist-only fields before
         // inserting into the readback JSON for any lane. The camelCase transformer for
@@ -300,11 +290,7 @@ impl StoredRolloutContractCheck {
             "enforcement_mode_reason": enforcement_mode_reason,
             "hold_conditions": hold_conditions,
             "rollback_disposition": safe_rollback_disposition,
-            "enabled_state": if self.enforcement_mode == RolloutContractEnforcementMode::Disabled {
-                "disabled"
-            } else {
-                "enabled"
-            },
+            "enabled_state": if disabled { "disabled" } else { "enabled" },
             "disabled_reason_code": disabled_reason_code,
             "action_id": format!("rollout_contract_check:{}", self.id),
             "operator_message": operator_message,
@@ -348,45 +334,56 @@ impl StoredRolloutContractCheck {
     }
 }
 
+const READBACK_CAMEL_MAP: &[(&str, &str)] = &[
+    ("schema_version", "schemaVersion"),
+    ("authoritative_record_id", "authoritativeRecordId"),
+    ("run_id", "runId"),
+    ("proposal_id", "proposalId"),
+    ("proposal_revision_id", "proposalRevisionId"),
+    ("backend_decision", "backendDecision"),
+    ("failure_reasons", "failureReasons"),
+    ("waiver_state", "waiverState"),
+    ("waiver_expires_at", "waiverExpiresAt"),
+    ("enforcement_mode", "enforcementMode"),
+    ("enforcement_mode_reason", "enforcementModeReason"),
+    ("hold_conditions", "holdConditions"),
+    ("rollback_disposition", "rollbackDisposition"),
+    ("enabled_state", "enabledState"),
+    ("disabled_reason_code", "disabledReasonCode"),
+    ("action_id", "actionId"),
+    ("operator_message", "operatorMessage"),
+    ("source_lane", "sourceLane"),
+    ("projection_integrity", "projectionIntegrity"),
+    ("cutover_policy_revision", "cutoverPolicyRevision"),
+    ("diagnostic_redaction", "diagnosticRedaction"),
+    ("next_steps", "nextSteps"),
+    ("adoption_metric", "adoptionMetric"),
+    ("updated_at", "updatedAt"),
+];
+
+const ADOPTION_METRIC_CAMEL_MAP: &[(&str, &str)] = &[
+    ("applicable_proposals", "applicableProposals"),
+    ("passing_rollout_contracts", "passingRolloutContracts"),
+];
+
+fn map_camel_key<'a>(key: &'a str, table: &[(&str, &'static str)]) -> &'a str {
+    table
+        .iter()
+        .find_map(|&(from, to)| (from == key).then_some(to))
+        .unwrap_or(key)
+}
+
 fn camel_case_operator_readback_json(value: &serde_json::Value) -> serde_json::Value {
     let Some(object) = value.as_object() else {
         return value.clone();
     };
     let mut out = serde_json::Map::new();
     for (key, value) in object {
-        let mapped = match key.as_str() {
-            "schema_version" => "schemaVersion",
-            "authoritative_record_id" => "authoritativeRecordId",
-            "run_id" => "runId",
-            "proposal_id" => "proposalId",
-            "proposal_revision_id" => "proposalRevisionId",
-            "backend_decision" => "backendDecision",
-            "failure_reasons" => "failureReasons",
-            "waiver_state" => "waiverState",
-            "waiver_expires_at" => "waiverExpiresAt",
-            "enforcement_mode" => "enforcementMode",
-            "enforcement_mode_reason" => "enforcementModeReason",
-            "hold_conditions" => "holdConditions",
-            "rollback_disposition" => "rollbackDisposition",
-            "enabled_state" => "enabledState",
-            "disabled_reason_code" => "disabledReasonCode",
-            "action_id" => "actionId",
-            "operator_message" => "operatorMessage",
-            "source_lane" => "sourceLane",
-            "projection_integrity" => "projectionIntegrity",
-            "cutover_policy_revision" => "cutoverPolicyRevision",
-            "diagnostic_redaction" => "diagnosticRedaction",
-            "next_steps" => "nextSteps",
-            "adoption_metric" => "adoptionMetric",
-            "updated_at" => "updatedAt",
-            other => other,
-        };
-        let value = if key == "rollback_disposition" {
-            camel_case_rollback_disposition_json(value)
-        } else if key == "adoption_metric" {
-            camel_case_adoption_metric_json(value)
-        } else {
-            value.clone()
+        let mapped = map_camel_key(key.as_str(), READBACK_CAMEL_MAP);
+        let value = match key.as_str() {
+            "rollback_disposition" => camel_case_rollback_disposition_json(value),
+            "adoption_metric" => camel_case_adoption_metric_json(value),
+            _ => value.clone(),
         };
         out.insert(mapped.to_string(), value);
     }
@@ -397,29 +394,10 @@ fn camel_case_operator_readback_json(value: &serde_json::Value) -> serde_json::V
 /// All other keys are stripped before GraphQL camelCase projection so that no
 /// unexpected stored fields can leak through the GraphQL readback lane.
 fn camel_case_rollback_disposition_json(value: &serde_json::Value) -> serde_json::Value {
-    let Some(object) = value.as_object() else {
+    if value.as_object().is_none() {
         return value.clone();
-    };
-    let mut out = serde_json::Map::new();
-    for (key, value) in object {
-        match key.as_str() {
-            "schema_version" => {
-                out.insert("schema_version".to_string(), value.clone());
-            }
-            "mode" => {
-                out.insert("mode".to_string(), value.clone());
-            }
-            "data_loss_risk" => {
-                out.insert("dataLossRisk".to_string(), value.clone());
-            }
-            "steps" => {
-                out.insert("steps".to_string(), value.clone());
-            }
-            // All other keys stripped — additionalProperties=false per rollback_disposition_v1.
-            _ => {}
-        }
     }
-    serde_json::Value::Object(out)
+    project_rollback_disposition(value, false, true)
 }
 
 fn camel_case_adoption_metric_json(value: &serde_json::Value) -> serde_json::Value {
@@ -428,14 +406,8 @@ fn camel_case_adoption_metric_json(value: &serde_json::Value) -> serde_json::Val
     };
     let mut out = serde_json::Map::new();
     for (key, value) in object {
-        out.insert(
-            match key.as_str() {
-                "applicable_proposals" => "applicableProposals".to_string(),
-                "passing_rollout_contracts" => "passingRolloutContracts".to_string(),
-                other => other.to_string(),
-            },
-            value.clone(),
-        );
+        let mapped = map_camel_key(key.as_str(), ADOPTION_METRIC_CAMEL_MAP);
+        out.insert(mapped.to_string(), value.clone());
     }
     serde_json::Value::Object(out)
 }
@@ -645,6 +617,17 @@ fn metric_events_for_check(
     occurred_at: DateTime<Utc>,
 ) -> Vec<RolloutContractMetricEvent> {
     let mut events = Vec::new();
+    let mut emit = |metric_name: &str, labels_json: serde_json::Value| {
+        push_metric(
+            &mut events,
+            check,
+            metric_name,
+            labels_json,
+            1.0,
+            "count",
+            occurred_at,
+        );
+    };
     let status = check.status.to_string();
     let enforcement_mode = check.enforcement_mode.to_string();
     let would_block = rollout_contract_check_would_block(check);
@@ -655,94 +638,64 @@ fn metric_events_for_check(
     };
 
     for reason in &failure_reasons {
-        push_metric(
-            &mut events,
-            check,
+        emit(
             "rollout_contract_lint_total",
             serde_json::json!({
                 "proposal_id": &check.proposal_id,
                 "status": &status,
                 "failure_reason": bounded_metric_label(reason),
             }),
-            1.0,
-            "count",
-            occurred_at,
         );
     }
 
-    push_metric(
-        &mut events,
-        check,
+    emit(
         "rollout_contract_enforcement_mode_total",
         serde_json::json!({
             "proposal_id": &check.proposal_id,
             "mode": &enforcement_mode,
         }),
-        1.0,
-        "count",
-        occurred_at,
     );
 
     if check.enforcement_mode == RolloutContractEnforcementMode::Permissive {
-        push_metric(
-            &mut events,
-            check,
+        emit(
             "rollout_contract_permissive_dogfood_total",
             serde_json::json!({
                 "proposal_id": &check.proposal_id,
                 "status": &status,
                 "would_block": would_block,
             }),
-            1.0,
-            "count",
-            occurred_at,
         );
     }
 
     if check.enforcement_mode == RolloutContractEnforcementMode::Enforce && would_block {
-        push_metric(
-            &mut events,
-            check,
+        emit(
             "rollout_contract_run_start_block_total",
             serde_json::json!({
                 "proposal_id": &check.proposal_id,
                 "reason": bounded_metric_label(primary_failure_reason(check)),
                 "enforcement_mode": "enforce",
             }),
-            1.0,
-            "count",
-            occurred_at,
         );
     }
 
     if check.status == RolloutContractStatus::Waived {
-        push_metric(
-            &mut events,
-            check,
+        emit(
             "rollout_contract_waiver_total",
             serde_json::json!({
                 "proposal_id": &check.proposal_id,
                 "reason": bounded_metric_label(waiver_reason(check)),
                 "waiver_state": waiver_state(check),
             }),
-            1.0,
-            "count",
-            occurred_at,
         );
     }
 
     if check.status == RolloutContractStatus::Cancelled {
-        push_metric(
-            &mut events,
-            check,
+        emit(
             "rollout_contract_preflight_cancelled_total",
             serde_json::json!({
                 "proposal_id": &check.proposal_id,
                 "reason": bounded_metric_label(primary_failure_reason(check)),
             }),
-            1.0,
-            "count",
-            occurred_at,
         );
     }
 
@@ -751,45 +704,30 @@ fn metric_events_for_check(
         .iter()
         .any(|reason| reason == "rollout_contract_preflight_retry_exhausted")
     {
-        push_metric(
-            &mut events,
-            check,
+        emit(
             "rollout_contract_retry_exhausted_total",
             serde_json::json!({
                 "proposal_id": &check.proposal_id,
                 "failure_class": "infrastructure",
             }),
-            1.0,
-            "count",
-            occurred_at,
         );
     }
 
     if check.projection_integrity != ProjectionIntegrity::Valid {
         let projection_integrity = check.projection_integrity.to_string();
-        push_metric(
-            &mut events,
-            check,
+        emit(
             "rollout_contract_tamper_or_stale_projection_total",
             serde_json::json!({
                 "proposal_id": &check.proposal_id,
                 "projection_integrity": &projection_integrity,
             }),
-            1.0,
-            "count",
-            occurred_at,
         );
-        push_metric(
-            &mut events,
-            check,
+        emit(
             "rollout_contract_hash_drift_total",
             serde_json::json!({
                 "proposal_id": &check.proposal_id,
                 "drift_class": &projection_integrity,
             }),
-            1.0,
-            "count",
-            occurred_at,
         );
     }
 
@@ -798,32 +736,22 @@ fn metric_events_for_check(
         .iter()
         .any(|diagnostic| diagnostic.contains("partial") && diagnostic.contains("recovered"))
     {
-        push_metric(
-            &mut events,
-            check,
+        emit(
             "rollout_contract_partial_write_recovered_total",
             serde_json::json!({
                 "proposal_id": &check.proposal_id,
                 "recovery": "projection_rewrite",
             }),
-            1.0,
-            "count",
-            occurred_at,
         );
     }
 
     for followup in late_followup_reasons(check) {
-        push_metric(
-            &mut events,
-            check,
+        emit(
             "late_rollout_evidence_followup_total",
             serde_json::json!({
                 "proposal_id": &check.proposal_id,
                 "followup_type": bounded_metric_label(followup),
             }),
-            1.0,
-            "count",
-            occurred_at,
         );
     }
 
@@ -937,6 +865,16 @@ fn parse_row(row: &sqlx::postgres::PgRow) -> Result<StoredRolloutContractCheck> 
     decode_check(Record::Local(row))
 }
 
+fn parse_enum<T: std::str::FromStr<Err = String>>(raw: &str) -> Result<T> {
+    raw.parse().map_err(|e| anyhow::anyhow!("{e}"))
+}
+
+fn parse_rfc3339_utc(raw: &str, label: &str) -> Result<DateTime<Utc>> {
+    Ok(DateTime::parse_from_rfc3339(raw)
+        .with_context(|| label.to_string())?
+        .with_timezone(&Utc))
+}
+
 fn decode_check(row: Record<'_>) -> Result<StoredRolloutContractCheck> {
     let id_str: String = row.field("id")?;
     let run_id_str: String = row.field("run_id")?;
@@ -949,7 +887,8 @@ fn decode_check(row: Record<'_>) -> Result<StoredRolloutContractCheck> {
     let diagnostics_json: String = row.field("diagnostics_json")?;
     let waiver_json: Option<String> = row.field("waiver_json")?;
     let rollback_disposition_json: String = match &row {
-        Record::Local(local) => local.try_get("rollback_disposition_json")
+        Record::Local(local) => local
+            .try_get("rollback_disposition_json")
             .unwrap_or_else(|_| default_rollback_disposition_json()),
         Record::Facts(_) => row.field("rollback_disposition_json")?,
     };
@@ -967,12 +906,10 @@ fn decode_check(row: Record<'_>) -> Result<StoredRolloutContractCheck> {
         contract_object_hash: row.field("contract_object_hash")?,
         content_snapshot_id: row.field("content_snapshot_id")?,
         checker_version: row.field("checker_version")?,
-        status: status_str.parse().map_err(|e| anyhow::anyhow!("{e}"))?,
-        decision: decision_str.parse().map_err(|e| anyhow::anyhow!("{e}"))?,
-        lifecycle_state: lifecycle_str.parse().map_err(|e| anyhow::anyhow!("{e}"))?,
-        enforcement_mode: enforcement_str
-            .parse()
-            .map_err(|e| anyhow::anyhow!("{e}"))?,
+        status: parse_enum(&status_str)?,
+        decision: parse_enum(&decision_str)?,
+        lifecycle_state: parse_enum(&lifecycle_str)?,
+        enforcement_mode: parse_enum(&enforcement_str)?,
         failure_reasons: serde_json::from_str(&failure_reasons_json)
             .context("parse failure_reasons_json")?,
         diagnostics: serde_json::from_str(&diagnostics_json).context("parse diagnostics_json")?,
@@ -981,17 +918,13 @@ fn decode_check(row: Record<'_>) -> Result<StoredRolloutContractCheck> {
             .transpose()?,
         rollback_disposition: serde_json::from_str(&rollback_disposition_json)
             .context("parse rollback_disposition_json")?,
-        projection_integrity: projection_str.parse().map_err(|e| anyhow::anyhow!("{e}"))?,
+        projection_integrity: parse_enum(&projection_str)?,
         cutover_policy_revision: row.field("cutover_policy_revision")?,
         redaction_state: row.field("redaction_state")?,
         retry_count: row.field("retry_count")?,
         preflight_timeout_seconds: row.field("preflight_timeout_seconds")?,
-        created_at: DateTime::parse_from_rfc3339(&created_at_str)
-            .context("parse created_at")?
-            .with_timezone(&Utc),
-        updated_at: DateTime::parse_from_rfc3339(&updated_at_str)
-            .context("parse updated_at")?
-            .with_timezone(&Utc),
+        created_at: parse_rfc3339_utc(&created_at_str, "parse created_at")?,
+        updated_at: parse_rfc3339_utc(&updated_at_str, "parse updated_at")?,
     })
 }
 
