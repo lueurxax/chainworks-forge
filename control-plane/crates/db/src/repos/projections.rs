@@ -620,22 +620,34 @@ async fn rebuild_run_summary_row(
     .await
 }
 
-async fn finish_run_summary_readbacks(pool: &PgPool, run_id: RunId, frontier: i64) -> Result<()> {
-    refresh_run_list_readbacks(pool, run_id).await?;
-
-    // P087: Mark invalidation log rows for this run as consumed
+async fn acknowledge_frontier_in_tx(
+    pool: &PgPool,
+    projection_name: &str,
+    source_name: &str,
+    entity_key: Option<&str>,
+    frontier: i64,
+) -> Result<()> {
     let mut tx =
         crate::writer::begin_repository_transaction(pool, "projection.invalidation.mark_consumed")
             .await?;
     projection_invalidation::acknowledge_frontier_tx(
         &mut tx,
-        "run_summaries",
-        "runs",
-        Some(&run_id.to_string()),
+        projection_name,
+        source_name,
+        entity_key,
         frontier,
     )
     .await?;
     tx.commit().await?;
+    Ok(())
+}
+
+async fn finish_run_summary_readbacks(pool: &PgPool, run_id: RunId, frontier: i64) -> Result<()> {
+    refresh_run_list_readbacks(pool, run_id).await?;
+
+    // P087: Mark invalidation log rows for this run as consumed
+    acknowledge_frontier_in_tx(pool, "run_summaries", "runs", Some(&run_id.to_string()), frontier)
+        .await?;
 
     info!(run_id = %run_id, "Rebuilt run_summary projection");
     Ok(())
@@ -1442,20 +1454,8 @@ pub(crate) async fn materialize_run_progress(
     tx.commit().await?;
     if let Some(frontier) = export_frontier {
         artifact_contracts::export_projection_files(pool, run_id).await?;
-        let mut tx = crate::writer::begin_repository_transaction(
-            pool,
-            "projection.invalidation.mark_consumed",
-        )
-        .await?;
-        projection_invalidation::acknowledge_frontier_tx(
-            &mut tx,
-            "run_state_projections",
-            "runs",
-            Some(&key),
-            frontier,
-        )
-        .await?;
-        tx.commit().await?;
+        acknowledge_frontier_in_tx(pool, "run_state_projections", "runs", Some(&key), frontier)
+            .await?;
     }
     Ok(())
 }
@@ -1650,20 +1650,14 @@ async fn drain_projection_source(
                 ("run_state_projections", "runs") => {
                     let frontier = projection_invalidation::frontier(pool).await?;
                     artifact_contracts::rebuild_projection_and_exports(pool, run_id).await?;
-                    let mut tx = crate::writer::begin_repository_transaction(
+                    acknowledge_frontier_in_tx(
                         pool,
-                        "projection.invalidation.mark_consumed",
-                    )
-                    .await?;
-                    projection_invalidation::acknowledge_frontier_tx(
-                        &mut tx,
                         projection_name,
                         source_name,
                         Some(&key),
                         frontier,
                     )
                     .await?;
-                    tx.commit().await?;
                 }
                 ("artifact_index", "artifacts") => {
                     upsert_artifact_index_entry(pool, run_id).await?
