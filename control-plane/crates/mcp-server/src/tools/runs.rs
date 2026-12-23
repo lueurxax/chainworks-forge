@@ -464,14 +464,11 @@ async fn execute_inner(
             let workflow_yaml_path = req_string(&params, "workflow_yaml_path")?;
             let agent_catalog_yaml_path = req_string(&params, "agent_catalog_yaml_path")?;
             let idempotency_key = req_string(&params, "idempotency_key")?;
-            let delivery_configuration_json = params["delivery_configuration_json"]
-                .as_str()
-                .map(String::from);
-            let review_routing_json = params["review_routing_json"].as_str().map(String::from);
-            let rollout_contract_preflight_policy_json = params
-                ["rollout_contract_preflight_policy_json"]
-                .as_str()
-                .map(String::from);
+            let opt_str = |k: &str| params[k].as_str().map(String::from);
+            let delivery_configuration_json = opt_str("delivery_configuration_json");
+            let review_routing_json = opt_str("review_routing_json");
+            let rollout_contract_preflight_policy_json =
+                opt_str("rollout_contract_preflight_policy_json");
 
             let (workspace_root, artifact_root, workflow_yaml_path, agent_catalog_yaml_path) =
                 canonicalize_run_start_paths(
@@ -1360,6 +1357,7 @@ async fn build_side_effect_readback(
                 .and_then(|value| value.get("manifest_path"))
                 .and_then(|value| value.as_str())
                 .map(ToOwned::to_owned);
+            let next_action = side_effect_operator_next_action(&effect.status);
             serde_json::json!({
                 "id": effect.id.to_string(),
                 "run_id": effect.run_id.to_string(),
@@ -1375,8 +1373,8 @@ async fn build_side_effect_readback(
                 "readback_source": "side_effects_ledger",
                 "report_path": report_path,
                 "blocked_reason": side_effect_blocked_reason(&effect.status),
-                "operator_next_action": side_effect_operator_next_action(&effect.status),
-                "recommended_mcp_tool": side_effect_operator_next_action(&effect.status),
+                "operator_next_action": next_action,
+                "recommended_mcp_tool": next_action,
                 "retry_forbidden": true,
                 "last_error_kind": effect.last_error_kind.clone(),
                 "updated_at": effect.updated_at.to_rfc3339()
@@ -1622,6 +1620,14 @@ const ESCALATION_MAX_EXEC_METAS_PER_LEDGER: usize = 100;
 /// a `*_truncated: true` marker and `*_total` count.
 /// Authorization: call only for Operator principals; use build_escalation_readback_summary_json
 /// for Agent/Observer principals.
+async fn escalation_summary_counts(pool: &PgPool, run_id: RunId) -> Result<(i64, bool)> {
+    let paused_count = escalation_repo::count_paused_ledgers_by_run(pool, run_id).await?;
+    // BLOCK-2: use triggered count (trigger_raw IS NOT NULL OR status != 'active') rather than
+    // chains_total to avoid false has_active_escalation for claim-start ledgers.
+    let triggered_count = escalation_repo::count_triggered_ledgers_by_run(pool, run_id).await?;
+    Ok((paused_count, triggered_count > 0))
+}
+
 pub async fn build_escalation_readback_json(
     pool: &PgPool,
     run_id: RunId,
@@ -1631,10 +1637,7 @@ pub async fn build_escalation_readback_json(
     // rows exist (SEC-P058-004, SEC-P058-005).
     let all_ledgers = escalation_repo::find_ledgers_by_run(pool, run_id).await?;
     let chains_total = escalation_repo::count_ledgers_by_run(pool, run_id).await?;
-    let paused_count = escalation_repo::count_paused_ledgers_by_run(pool, run_id).await?;
-    // BLOCK-2: use triggered count (trigger_raw IS NOT NULL OR status != 'active') rather than
-    // chains_total to avoid false has_active_escalation for claim-start ledgers.
-    let triggered_count = escalation_repo::count_triggered_ledgers_by_run(pool, run_id).await?;
+    let (paused_count, has_active) = escalation_summary_counts(pool, run_id).await?;
     let dominant_pause_reason =
         escalation_repo::dominant_pause_reason_for_run(pool, run_id).await?;
 
@@ -1642,7 +1645,6 @@ pub async fn build_escalation_readback_json(
     let ledgers_truncated =
         ledger_page_len >= ESCALATION_MAX_LEDGERS && chains_total > ESCALATION_MAX_LEDGERS as i64;
     let ledgers = &all_ledgers[..ledger_page_len.min(ESCALATION_MAX_LEDGERS)];
-    let has_active = triggered_count > 0;
 
     let mut chains: Vec<serde_json::Value> = Vec::with_capacity(ledgers.len());
     for ledger in ledgers {
@@ -1756,12 +1758,7 @@ pub async fn build_escalation_readback_summary_json(
     pool: &PgPool,
     run_id: RunId,
 ) -> Result<serde_json::Value> {
-    // Use unbounded aggregate COUNT queries so paused_chain_count is accurate
-    // even when the run has more than ESCALATION_MAX_LEDGERS chains.
-    // BLOCK-2: use triggered count (not chains_total) to avoid false has_active_escalation.
-    let triggered_count = escalation_repo::count_triggered_ledgers_by_run(pool, run_id).await?;
-    let paused_count = escalation_repo::count_paused_ledgers_by_run(pool, run_id).await?;
-    let has_active = triggered_count > 0;
+    let (paused_count, has_active) = escalation_summary_counts(pool, run_id).await?;
     Ok(serde_json::json!({
         "run_id": run_id.to_string(),
         "paused_chain_count": paused_count,
@@ -2023,14 +2020,26 @@ fn normalize_path_components(path: &Path) -> PathBuf {
     normalized
 }
 
+fn redact_non_operator_fields(
+    value: &mut serde_json::Value,
+    is_operator: bool,
+    fields: &[&str],
+) {
+    if is_operator {
+        return;
+    }
+    if let Some(obj) = value.as_object_mut() {
+        for field in fields {
+            obj.remove(*field);
+        }
+    }
+}
+
 /// SEC HIGH-001: Remove operator-only run snapshot fields for non-Operator MCP principals.
 /// These fields carry frozen escalation policies, workflow snapshots, and local filesystem paths
 /// that Agent/Observer principals must not be able to recover. Call immediately after serializing
 /// a full domain Run — before any caller-facing return — in both runs.get and run:// paths.
 pub fn redact_run_snapshot_fields(value: &mut serde_json::Value, is_operator: bool) {
-    if is_operator {
-        return;
-    }
     const OPERATOR_ONLY_FIELDS: &[&str] = &[
         "catalog_snapshot_json",
         "workflow_snapshot_json",
@@ -2052,11 +2061,7 @@ pub fn redact_run_snapshot_fields(value: &mut serde_json::Value, is_operator: bo
         "workspace_root",
         "artifact_root",
     ];
-    if let Some(obj) = value.as_object_mut() {
-        for field in OPERATOR_ONLY_FIELDS {
-            obj.remove(*field);
-        }
-    }
+    redact_non_operator_fields(value, is_operator, OPERATOR_ONLY_FIELDS);
 }
 
 /// SEC-003 / HIGH-001: Remove local filesystem path fields and operator-grade completion
@@ -2067,9 +2072,6 @@ pub fn redact_run_snapshot_fields(value: &mut serde_json::Value, is_operator: bo
 /// prompt/artifact paths, and evidence paths that must not be visible to Agent or
 /// Observer principals.
 pub fn redact_run_projection_paths(value: &mut serde_json::Value, is_operator: bool) {
-    if is_operator {
-        return;
-    }
     const REDACTED_FIELDS: &[&str] = &[
         // Filesystem paths
         "workspace_root",
@@ -2081,11 +2083,7 @@ pub fn redact_run_projection_paths(value: &mut serde_json::Value, is_operator: b
         "closeout_readiness_summary",
         "implementation_closeout_readiness_summary",
     ];
-    if let Some(obj) = value.as_object_mut() {
-        for field in REDACTED_FIELDS {
-            obj.remove(*field);
-        }
-    }
+    redact_non_operator_fields(value, is_operator, REDACTED_FIELDS);
 }
 
 /// Attach escalation_readback to a run JSON value.
