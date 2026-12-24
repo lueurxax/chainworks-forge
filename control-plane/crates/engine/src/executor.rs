@@ -78,6 +78,8 @@ mod queue_wakeup_tests;
 mod accepted_output_result;
 mod advance_ownership;
 
+// boundary-no-op: internal engine executor deduplication and output_repair re-wiring; no boundary contract change.
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ProviderTurn {
     /// No current evidence that the coordinator lane has yielded.
@@ -2479,14 +2481,107 @@ fn trusted_output_root(
 /// intermediate directory such as `Documents`. Once the root descriptor is
 /// acquired, every descendant component is still opened with `O_NOFOLLOW`.
 #[cfg(unix)]
+fn step_dirfd_component_unix(
+    current_owned: &mut std::os::unix::io::OwnedFd,
+    component: &std::ffi::CStr,
+    nofollow_flag: libc::c_int,
+    context: &str,
+) -> Result<()> {
+    use std::os::unix::io::{AsRawFd, FromRawFd, OwnedFd};
+
+    let current_fd = current_owned.as_raw_fd();
+    // SAFETY: current_fd is open; component is a valid null-terminated C string.
+    let next_fd = unsafe {
+        libc::openat(
+            current_fd,
+            component.as_ptr(),
+            libc::O_RDONLY | libc::O_DIRECTORY | nofollow_flag | libc::O_CLOEXEC,
+        )
+    };
+    if next_fd >= 0 {
+        // SAFETY: next_fd is valid.
+        *current_owned = unsafe { OwnedFd::from_raw_fd(next_fd) };
+        return Ok(());
+    }
+    let error = std::io::Error::last_os_error();
+    if error.raw_os_error() != Some(libc::ENOENT) {
+        anyhow::bail!(
+            "sec-001: openat refused component {:?} ({context}); error={error} (possible symlink escape)",
+            component
+        );
+    }
+    // SAFETY: current_fd is open; component is valid.
+    let created = unsafe { libc::mkdirat(current_fd, component.as_ptr(), 0o700) };
+    if created < 0 {
+        let mkdir_err = std::io::Error::last_os_error();
+        // EEXIST is benign: a concurrent task created the directory first.
+        if mkdir_err.raw_os_error() != Some(libc::EEXIST) {
+            anyhow::bail!(
+                "sec-001: mkdirat failed for component {:?} ({context}); error={mkdir_err}",
+                component
+            );
+        }
+    }
+    // SAFETY: current_fd is open; component is valid.
+    let retry_fd = unsafe {
+        libc::openat(
+            current_fd,
+            component.as_ptr(),
+            libc::O_RDONLY | libc::O_DIRECTORY | nofollow_flag | libc::O_CLOEXEC,
+        )
+    };
+    if retry_fd < 0 {
+        anyhow::bail!(
+            "sec-001: openat retry after mkdirat failed for component {:?} ({context}); error={}",
+            component,
+            std::io::Error::last_os_error()
+        );
+    }
+    // SAFETY: retry_fd is valid.
+    *current_owned = unsafe { OwnedFd::from_raw_fd(retry_fd) };
+    Ok(())
+}
+
+#[cfg(unix)]
+fn write_final_file_dirfd_unix(
+    parent_owned: &std::os::unix::io::OwnedFd,
+    file_name: &std::ffi::CStr,
+    content: &[u8],
+    path: &str,
+    label: &str,
+) -> Result<()> {
+    use std::io::Write as _;
+    use std::os::unix::io::{AsRawFd, FromRawFd};
+
+    // SAFETY: parent_owned is an open parent directory; file_name is a valid C string.
+    let file_fd = unsafe {
+        libc::openat(
+            parent_owned.as_raw_fd(),
+            file_name.as_ptr(),
+            libc::O_WRONLY | libc::O_CREAT | libc::O_TRUNC | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            0o600u32,
+        )
+    };
+    if file_fd < 0 {
+        anyhow::bail!(
+            "sec-001: {label} refused final file (possible symlink); path={path}, error={}",
+            std::io::Error::last_os_error()
+        );
+    }
+    // SAFETY: file_fd is valid; File takes ownership and closes on drop.
+    let mut file = unsafe { std::fs::File::from_raw_fd(file_fd) };
+    file.write_all(content)
+        .map_err(|error| anyhow::anyhow!("sec-001: {label} write failed; path={path}, error={error}"))
+}
+
+#[cfg(unix)]
 fn write_discovered_output_under_trusted_root_dirfd_unix(
     path: &str,
     content: &[u8],
     trusted_output_root: &Path,
 ) -> Result<()> {
     use std::ffi::CString;
-    use std::io::Write as _;
-    use std::os::unix::io::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::unix::io::{FromRawFd, OwnedFd};
 
     let target = Path::new(path);
     let relative = target.strip_prefix(trusted_output_root).with_context(|| {
@@ -2555,77 +2650,11 @@ fn write_discovered_output_under_trusted_root_dirfd_unix(
         );
     }
     let mut current_owned: OwnedFd = unsafe { OwnedFd::from_raw_fd(root_fd) };
-
+    let context = format!("trusted-root path={}", target.display());
     for component in parent_components {
-        let current_fd = current_owned.as_raw_fd();
-        let next_fd = unsafe {
-            libc::openat(
-                current_fd,
-                component.as_ptr(),
-                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-            )
-        };
-        if next_fd >= 0 {
-            current_owned = unsafe { OwnedFd::from_raw_fd(next_fd) };
-            continue;
-        }
-        let error = std::io::Error::last_os_error();
-        if error.raw_os_error() != Some(libc::ENOENT) {
-            anyhow::bail!(
-                "sec-001: trusted-root walk refused component {:?} in path={}; error={error}",
-                component,
-                target.display()
-            );
-        }
-        let created = unsafe { libc::mkdirat(current_fd, component.as_ptr(), 0o700) };
-        if created < 0 && std::io::Error::last_os_error().raw_os_error() != Some(libc::EEXIST) {
-            anyhow::bail!(
-                "sec-001: mkdirat failed below trusted artifact root for component {:?}; path={}, error={}",
-                component,
-                target.display(),
-                std::io::Error::last_os_error()
-            );
-        }
-        let retry_fd = unsafe {
-            libc::openat(
-                current_fd,
-                component.as_ptr(),
-                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-            )
-        };
-        if retry_fd < 0 {
-            anyhow::bail!(
-                "sec-001: openat retry failed below trusted artifact root for component {:?}; path={}, error={}",
-                component,
-                target.display(),
-                std::io::Error::last_os_error()
-            );
-        }
-        current_owned = unsafe { OwnedFd::from_raw_fd(retry_fd) };
+        step_dirfd_component_unix(&mut current_owned, &component, libc::O_NOFOLLOW, &context)?;
     }
-
-    let file_fd = unsafe {
-        libc::openat(
-            current_owned.as_raw_fd(),
-            file_name.as_ptr(),
-            libc::O_WRONLY | libc::O_CREAT | libc::O_TRUNC | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-            0o600u32,
-        )
-    };
-    if file_fd < 0 {
-        anyhow::bail!(
-            "sec-001: trusted-root write refused final file; path={}, error={}",
-            target.display(),
-            std::io::Error::last_os_error()
-        );
-    }
-    let mut file = unsafe { std::fs::File::from_raw_fd(file_fd) };
-    file.write_all(content).map_err(|error| {
-        anyhow::anyhow!(
-            "sec-001: trusted-root write failed; path={}, error={error}",
-            target.display()
-        )
-    })
+    write_final_file_dirfd_unix(&current_owned, &file_name, content, path, "trusted-root")
 }
 
 /// SEC-001: Materialize output bytes to an absolute path using a per-component
@@ -2639,23 +2668,15 @@ fn write_discovered_output_under_trusted_root_dirfd_unix(
 ///        /tmp → /private/tmp and /var → /private/var that are not attacker-controlled.
 ///      • Depth ≥ 1: opened WITH O_NOFOLLOW so any attacker-controlled symlink
 ///        in the path causes an immediate ELOOP/ENOTDIR failure at open time.
-///        This closes the depth-1 escape window (e.g., /tmp/<symlink>/output.json)
-///        where the second path component was previously also allowed to follow symlinks.
 ///      • If ENOENT, create the directory with `mkdirat` (mode 0o700) then
 ///        retry openat. EEXIST on mkdirat is benign (concurrent creation).
-///      • Any other error (including ELOOP for a symlink at depth ≥ 2) is fatal.
 ///   3. Open the final file component relative to the parent dirfd using
 ///      `openat(parent_fd, name, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW
 ///      | O_CLOEXEC, 0o600)` and write content.
-///
-/// There is no separate pre-check or canonicalization step: O_NOFOLLOW at depth ≥ 2
-/// enforces boundary inline, closing the TOCTOU window that would exist in a
-/// check-then-canonicalize-then-open sequence.
 #[cfg(unix)]
 fn write_discovered_output_dirfd_unix(path: &str, content: &[u8]) -> Result<()> {
     use std::ffi::CString;
-    use std::io::Write as _;
-    use std::os::unix::io::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::unix::io::{FromRawFd, OwnedFd};
 
     let path_obj = std::path::Path::new(path);
     if !path_obj.is_absolute() {
@@ -2671,9 +2692,6 @@ fn write_discovered_output_dirfd_unix(path: &str, content: &[u8]) -> Result<()> 
         .parent()
         .ok_or_else(|| anyhow::anyhow!("sec-001: output path has no parent; path={path}"))?;
 
-    // SEC-001: Build component list from the raw declared parent. No pre-check or
-    // canonicalization is performed here; boundary enforcement is provided inline by
-    // O_NOFOLLOW at depth ≥ 2 during the walk below.
     let dir_components: Vec<CString> = parent
         .components()
         .filter_map(|c| match c {
@@ -2682,7 +2700,6 @@ fn write_discovered_output_dirfd_unix(path: &str, content: &[u8]) -> Result<()> 
         })
         .collect();
 
-    // Step 1: open the root "/" as the trusted anchor.
     // SAFETY: "/" is a static null-terminated string; open returns -1 on error.
     let root_fd = unsafe {
         libc::open(
@@ -2696,109 +2713,23 @@ fn write_discovered_output_dirfd_unix(path: &str, content: &[u8]) -> Result<()> 
             std::io::Error::last_os_error()
         );
     }
-    // SAFETY: root_fd is valid (checked above); OwnedFd takes ownership and closes on drop.
+    // SAFETY: root_fd is valid; OwnedFd takes ownership and closes on drop.
     let mut current_owned: OwnedFd = unsafe { OwnedFd::from_raw_fd(root_fd) };
-
-    // Step 2: walk each directory component with depth-aware O_NOFOLLOW.
-    // Depth 0 only allows platform-managed symlinks (macOS /tmp → /private/tmp,
-    // /var → /private/var). Depth ≥ 1 enforces O_NOFOLLOW to block attacker-controlled
-    // symlinks at open time (ELOOP/ENOTDIR), closing the depth-1 escape window where
-    // a path like /tmp/<symlink>/output.json could previously escape the run root.
+    let context = format!("path={path}");
     for (depth, component_cstr) in dir_components.iter().enumerate() {
-        let cur_fd = current_owned.as_raw_fd();
         let nofollow_flag = if depth < 1 { 0 } else { libc::O_NOFOLLOW };
-        // SAFETY: cur_fd is open; component_cstr is a valid null-terminated C string.
-        let new_fd = unsafe {
-            libc::openat(
-                cur_fd,
-                component_cstr.as_ptr(),
-                libc::O_RDONLY | libc::O_DIRECTORY | nofollow_flag | libc::O_CLOEXEC,
-            )
-        };
-        if new_fd >= 0 {
-            // SAFETY: new_fd is valid.
-            current_owned = unsafe { OwnedFd::from_raw_fd(new_fd) };
-            continue;
-        }
-        let err = std::io::Error::last_os_error();
-        if err.raw_os_error() == Some(libc::ENOENT) {
-            // Directory does not yet exist — create it relative to the current anchor.
-            // SAFETY: cur_fd open; component_cstr valid.
-            let ret = unsafe { libc::mkdirat(cur_fd, component_cstr.as_ptr(), 0o700) };
-            if ret < 0 {
-                let mkdir_err = std::io::Error::last_os_error();
-                // EEXIST is benign: a concurrent task created the directory first.
-                if mkdir_err.raw_os_error() != Some(libc::EEXIST) {
-                    anyhow::bail!(
-                        "sec-001: mkdirat failed for component {:?} in path={path}; \
-                         error={mkdir_err}",
-                        component_cstr
-                    );
-                }
-            }
-            // Retry openat now that the directory is guaranteed to exist.
-            // SAFETY: cur_fd open; component_cstr valid.
-            let retry_fd = unsafe {
-                libc::openat(
-                    cur_fd,
-                    component_cstr.as_ptr(),
-                    libc::O_RDONLY | libc::O_DIRECTORY | nofollow_flag | libc::O_CLOEXEC,
-                )
-            };
-            if retry_fd < 0 {
-                anyhow::bail!(
-                    "sec-001: openat retry after mkdirat failed for component {:?} \
-                     in path={path}; error={}",
-                    component_cstr,
-                    std::io::Error::last_os_error()
-                );
-            }
-            // SAFETY: retry_fd is valid.
-            current_owned = unsafe { OwnedFd::from_raw_fd(retry_fd) };
-        } else {
-            // ELOOP (symlink at depth ≥ 2), ENOTDIR, permission, or other error — reject.
-            anyhow::bail!(
-                "sec-001: openat refused component {:?} in path={path}; \
-                 error={err} (O_NOFOLLOW blocked possible symlink escape)",
-                component_cstr
-            );
-        }
+        step_dirfd_component_unix(&mut current_owned, component_cstr, nofollow_flag, &context)?;
     }
-
-    // Step 3: open the final file relative to the parent dirfd.
-    // O_NOFOLLOW | O_CREAT | O_TRUNC | O_WRONLY | O_CLOEXEC with mode 0o600.
-    // SAFETY: current_owned is open and is the parent directory; file_name_cstr valid.
-    let file_fd = unsafe {
-        libc::openat(
-            current_owned.as_raw_fd(),
-            file_name_cstr.as_ptr(),
-            libc::O_WRONLY | libc::O_CREAT | libc::O_TRUNC | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-            0o600u32,
-        )
-    };
-    if file_fd < 0 {
-        anyhow::bail!(
-            "sec-001: openat O_NOFOLLOW failed opening output file (possible \
-             symlink at final component); path={path}, error={}",
-            std::io::Error::last_os_error()
-        );
-    }
-    // SAFETY: file_fd is valid; File takes ownership and closes the fd on drop.
-    let mut file = unsafe { std::fs::File::from_raw_fd(file_fd) };
-    file.write_all(content)
-        .map_err(|e| anyhow::anyhow!("sec-001: write failed; path={path}, error={e}"))
+    write_final_file_dirfd_unix(&current_owned, &file_name_cstr, content, path, "openat O_NOFOLLOW")
 }
 
 /// SEC-001: Create all components of `path` using mkdirat/openat with depth-aware
 /// O_NOFOLLOW enforcement (same policy as `write_discovered_output_dirfd_unix`).
 /// Returns an owned fd pointing at the final directory.
-///
-/// Depth 0 only allows OS-managed symlinks (/tmp, /var on macOS).
-/// Depth ≥ 1 rejects attacker-controlled symlinks at open time (closes depth-1 escape).
 #[cfg(unix)]
 fn sec001_mkdirall_dirfd_unix(path: &std::path::Path) -> Result<std::os::unix::io::OwnedFd> {
     use std::ffi::CString;
-    use std::os::unix::io::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::unix::io::{FromRawFd, OwnedFd};
 
     if !path.is_absolute() {
         anyhow::bail!("sec-001: path must be absolute; path={}", path.display());
@@ -2826,59 +2757,10 @@ fn sec001_mkdirall_dirfd_unix(path: &std::path::Path) -> Result<std::os::unix::i
     }
     // SAFETY: root_fd is valid; OwnedFd takes ownership.
     let mut current_owned: OwnedFd = unsafe { OwnedFd::from_raw_fd(root_fd) };
-
+    let context = format!("mkdirall path={}", path.display());
     for (depth, component_cstr) in components.iter().enumerate() {
-        let cur_fd = current_owned.as_raw_fd();
         let nofollow_flag = if depth < 1 { 0 } else { libc::O_NOFOLLOW };
-        // SAFETY: cur_fd is open; component_cstr is a valid null-terminated C string.
-        let new_fd = unsafe {
-            libc::openat(
-                cur_fd,
-                component_cstr.as_ptr(),
-                libc::O_RDONLY | libc::O_DIRECTORY | nofollow_flag | libc::O_CLOEXEC,
-            )
-        };
-        if new_fd >= 0 {
-            // SAFETY: new_fd is valid.
-            current_owned = unsafe { OwnedFd::from_raw_fd(new_fd) };
-            continue;
-        }
-        let err = std::io::Error::last_os_error();
-        if err.raw_os_error() == Some(libc::ENOENT) {
-            // SAFETY: cur_fd open; component_cstr valid.
-            let ret = unsafe { libc::mkdirat(cur_fd, component_cstr.as_ptr(), 0o700) };
-            if ret < 0 {
-                let mkdir_err = std::io::Error::last_os_error();
-                if mkdir_err.raw_os_error() != Some(libc::EEXIST) {
-                    anyhow::bail!(
-                        "sec-001: mkdirat failed for {:?}; error={mkdir_err}",
-                        component_cstr
-                    );
-                }
-            }
-            // SAFETY: cur_fd open; component_cstr valid.
-            let retry_fd = unsafe {
-                libc::openat(
-                    cur_fd,
-                    component_cstr.as_ptr(),
-                    libc::O_RDONLY | libc::O_DIRECTORY | nofollow_flag | libc::O_CLOEXEC,
-                )
-            };
-            if retry_fd < 0 {
-                anyhow::bail!(
-                    "sec-001: openat retry failed for {:?}; error={}",
-                    component_cstr,
-                    std::io::Error::last_os_error()
-                );
-            }
-            // SAFETY: retry_fd is valid.
-            current_owned = unsafe { OwnedFd::from_raw_fd(retry_fd) };
-        } else {
-            anyhow::bail!(
-                "sec-001: openat refused {:?}; error={err} (possible symlink escape)",
-                component_cstr
-            );
-        }
+        step_dirfd_component_unix(&mut current_owned, component_cstr, nofollow_flag, &context)?;
     }
     Ok(current_owned)
 }
@@ -3136,6 +3018,75 @@ fn build_declared_output_discovery_settlement_with_filesystem(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
+fn accept_declared_output_decision(
+    decisions: &mut Vec<OutputDiscoveryDecision>,
+    accepted_payloads: &mut HashMap<String, Vec<u8>>,
+    accepted_aggregate_bytes: &mut u64,
+    aggregate_cap_hit: &mut bool,
+    spec: &ExpectedOutputSpec,
+    reason: OutputDiscoveryReason,
+    provenance: OutputDiscoveryProvenance,
+    payload_ref: String,
+    bytes: Vec<u8>,
+    source_path: Option<String>,
+    baseline_status: Option<ExpectedPathBaselineStatus>,
+    canonical_path: Option<String>,
+    root_class: Option<OutputRootClass>,
+    size_bytes: Option<u64>,
+    content_digest: Option<Option<String>>,
+    generated_by: Option<String>,
+    diagnostics: BTreeMap<String, String>,
+    filesystem: &dyn DiscoveryFilesystem,
+) {
+    let byte_len = bytes.len() as u64;
+    let aggregate_after = accepted_aggregate_bytes.saturating_add(byte_len);
+    if aggregate_after > spec.aggregate_acceptance_cap_bytes {
+        *aggregate_cap_hit = true;
+        decisions.push(rejected_output_decision(
+            spec,
+            OutputDiscoveryReason::AggregateExactOutputCap,
+            Some(provenance),
+            source_path,
+            baseline_status,
+            Some(byte_len),
+            Some(spec.max_bytes),
+            Some(*accepted_aggregate_bytes),
+            filesystem,
+        ));
+        return;
+    }
+    *accepted_aggregate_bytes = aggregate_after;
+    let accepted_digest = sha256_digest(&bytes);
+    accepted_payloads.insert(payload_ref.clone(), bytes);
+    let resolved_size = size_bytes.unwrap_or(byte_len);
+    let resolved_digest = match content_digest {
+        Some(digest) => digest,
+        None => Some(accepted_digest.clone()),
+    };
+    decisions.push(OutputDiscoveryDecision {
+        output_name: spec.output_name.clone(),
+        output_role: spec.output_role,
+        target_path: spec.target_path.clone(),
+        companion_of: spec.companion_of.clone(),
+        status: OutputDiscoveryStatus::Accepted,
+        reason,
+        provenance: Some(provenance),
+        canonical_path,
+        root_class,
+        baseline_status,
+        size_bytes: Some(resolved_size),
+        content_digest: resolved_digest,
+        max_bytes_applied: Some(spec.max_bytes),
+        aggregate_bytes_after_acceptance: Some(aggregate_after),
+        accepted_payload_ref: Some(payload_ref),
+        accepted_bytes_sha256: Some(accepted_digest),
+        generated_by,
+        diagnostics,
+        decision_at: chrono::Utc::now(),
+    });
+}
+
 fn build_declared_output_discovery_settlement_with_generated_run_state(
     expected_outputs: &[ExpectedOutputSpec],
     discovered_artifacts: &[acp::DiscoveredArtifact],
@@ -3152,38 +3103,16 @@ fn build_declared_output_discovery_settlement_with_generated_run_state(
         if spec.source_generation_owner == SourceGenerationOwner::Agent
             && spec_is_directory_target(spec, filesystem)
         {
-            if let Some(directory_candidate) =
-                read_changed_directory_output(spec, pre_prompt_expected_outputs, filesystem)
+            if let Some((
+                reason,
+                provenance,
+                payload_ref,
+                bytes,
+                source_path,
+                baseline_status,
+                directory_metadata,
+            )) = read_changed_directory_output(spec, pre_prompt_expected_outputs, filesystem)
             {
-                let (
-                    reason,
-                    provenance,
-                    payload_ref,
-                    bytes,
-                    source_path,
-                    baseline_status,
-                    directory_metadata,
-                ) = directory_candidate;
-                let aggregate_after = accepted_aggregate_bytes.saturating_add(bytes.len() as u64);
-                if aggregate_after > spec.aggregate_acceptance_cap_bytes {
-                    aggregate_cap_hit = true;
-                    decisions.push(rejected_output_decision(
-                        spec,
-                        OutputDiscoveryReason::AggregateExactOutputCap,
-                        Some(provenance),
-                        source_path,
-                        Some(baseline_status),
-                        Some(bytes.len() as u64),
-                        Some(spec.max_bytes),
-                        Some(accepted_aggregate_bytes),
-                        filesystem,
-                    ));
-                    continue;
-                }
-
-                accepted_aggregate_bytes = aggregate_after;
-                let accepted_digest = sha256_digest(&bytes);
-                accepted_payloads.insert(payload_ref.clone(), bytes);
                 let mut diagnostics = BTreeMap::new();
                 diagnostics.insert("output_kind".to_string(), "directory_manifest".to_string());
                 if let Some(file_count) = directory_metadata.file_count {
@@ -3193,38 +3122,33 @@ fn build_declared_output_discovery_settlement_with_generated_run_state(
                     diagnostics
                         .insert("directory_total_bytes".to_string(), total_bytes.to_string());
                 }
-                decisions.push(OutputDiscoveryDecision {
-                    output_name: spec.output_name.clone(),
-                    output_role: spec.output_role,
-                    target_path: spec.target_path.clone(),
-                    companion_of: spec.companion_of.clone(),
-                    status: OutputDiscoveryStatus::Accepted,
-                    reason,
-                    provenance: Some(provenance),
-                    canonical_path: directory_metadata.canonical_path.clone().or_else(|| {
-                        canonical_path_for_decision(
-                            source_path.as_deref(),
-                            &spec.target_path,
-                            filesystem,
-                        )
-                    }),
-                    root_class: Some(directory_metadata.root_class),
-                    baseline_status: Some(baseline_status),
-                    size_bytes: Some(directory_metadata.size_bytes.unwrap_or_else(|| {
-                        accepted_payloads
-                            .get(&payload_ref)
-                            .map(|bytes| bytes.len() as u64)
-                            .unwrap_or(0)
-                    })),
-                    content_digest: directory_metadata.content_digest.clone(),
-                    max_bytes_applied: Some(spec.max_bytes),
-                    aggregate_bytes_after_acceptance: Some(aggregate_after),
-                    accepted_payload_ref: Some(payload_ref),
-                    accepted_bytes_sha256: Some(accepted_digest),
-                    generated_by: None,
-                    diagnostics,
-                    decision_at: chrono::Utc::now(),
+                let canonical_path = directory_metadata.canonical_path.clone().or_else(|| {
+                    canonical_path_for_decision(
+                        source_path.as_deref(),
+                        &spec.target_path,
+                        filesystem,
+                    )
                 });
+                accept_declared_output_decision(
+                    &mut decisions,
+                    &mut accepted_payloads,
+                    &mut accepted_aggregate_bytes,
+                    &mut aggregate_cap_hit,
+                    spec,
+                    reason,
+                    provenance,
+                    payload_ref,
+                    bytes,
+                    source_path,
+                    Some(baseline_status),
+                    canonical_path,
+                    Some(directory_metadata.root_class),
+                    directory_metadata.size_bytes,
+                    Some(directory_metadata.content_digest.clone()),
+                    None,
+                    diagnostics,
+                    filesystem,
+                );
             } else {
                 decisions.push(
                     stale_expected_output_decision(spec, pre_prompt_expected_outputs, filesystem)
@@ -3288,59 +3212,35 @@ fn build_declared_output_discovery_settlement_with_generated_run_state(
                     ));
                     continue;
                 }
-                let aggregate_after = accepted_aggregate_bytes.saturating_add(bytes.len() as u64);
-                if aggregate_after > spec.aggregate_acceptance_cap_bytes {
-                    aggregate_cap_hit = true;
-                    decisions.push(rejected_output_decision(
-                        spec,
-                        OutputDiscoveryReason::AggregateExactOutputCap,
-                        Some(provenance),
-                        source_path,
-                        baseline_status,
-                        Some(bytes.len() as u64),
-                        Some(spec.max_bytes),
-                        Some(accepted_aggregate_bytes),
-                        filesystem,
-                    ));
-                    continue;
-                }
-                accepted_aggregate_bytes = aggregate_after;
-                let digest = sha256_digest(&bytes);
-                accepted_payloads.insert(payload_ref.clone(), bytes);
                 let mut diagnostics = BTreeMap::new();
                 if let Some(source_kind) = source_kind {
                     diagnostics.insert("source_kind".to_string(), enum_snake_value(source_kind));
                 }
-                decisions.push(OutputDiscoveryDecision {
-                    output_name: spec.output_name.clone(),
-                    output_role: spec.output_role,
-                    target_path: spec.target_path.clone(),
-                    companion_of: spec.companion_of.clone(),
-                    status: OutputDiscoveryStatus::Accepted,
+                let canonical_path = canonical_path_for_decision(
+                    source_path.as_deref(),
+                    &spec.target_path,
+                    filesystem,
+                );
+                accept_declared_output_decision(
+                    &mut decisions,
+                    &mut accepted_payloads,
+                    &mut accepted_aggregate_bytes,
+                    &mut aggregate_cap_hit,
+                    spec,
                     reason,
-                    provenance: Some(provenance),
-                    canonical_path: canonical_path_for_decision(
-                        source_path.as_deref(),
-                        &spec.target_path,
-                        filesystem,
-                    ),
-                    root_class: spec.authorized_roots.first().map(|root| root.root_class),
+                    provenance,
+                    payload_ref,
+                    bytes,
+                    source_path,
                     baseline_status,
-                    size_bytes: Some(
-                        accepted_payloads
-                            .get(&payload_ref)
-                            .map(|bytes| bytes.len() as u64)
-                            .unwrap_or(0),
-                    ),
-                    content_digest: Some(digest.clone()),
-                    max_bytes_applied: Some(spec.max_bytes),
-                    aggregate_bytes_after_acceptance: Some(aggregate_after),
-                    accepted_payload_ref: Some(payload_ref),
-                    accepted_bytes_sha256: Some(digest),
-                    generated_by: Some("control_plane".to_string()),
+                    canonical_path,
+                    spec.authorized_roots.first().map(|root| root.root_class),
+                    None,
+                    None,
+                    Some("control_plane".to_string()),
                     diagnostics,
-                    decision_at: chrono::Utc::now(),
-                });
+                    filesystem,
+                );
             } else {
                 decisions.push(
                     stale_expected_output_decision(spec, pre_prompt_expected_outputs, filesystem)
@@ -3460,26 +3360,6 @@ fn build_declared_output_discovery_settlement_with_generated_run_state(
             continue;
         }
 
-        let aggregate_after = accepted_aggregate_bytes.saturating_add(bytes.len() as u64);
-        if aggregate_after > spec.aggregate_acceptance_cap_bytes {
-            aggregate_cap_hit = true;
-            decisions.push(rejected_output_decision(
-                spec,
-                OutputDiscoveryReason::AggregateExactOutputCap,
-                Some(provenance),
-                source_path,
-                baseline_status,
-                Some(bytes.len() as u64),
-                Some(spec.max_bytes),
-                Some(accepted_aggregate_bytes),
-                filesystem,
-            ));
-            continue;
-        }
-
-        accepted_aggregate_bytes = aggregate_after;
-        let digest = sha256_digest(&bytes);
-        accepted_payloads.insert(payload_ref.clone(), bytes.clone());
         let mut diagnostics = BTreeMap::new();
         if let Some(source_kind) = source_kind {
             diagnostics.insert("source_kind".to_string(), enum_snake_value(source_kind));
@@ -3493,32 +3373,32 @@ fn build_declared_output_discovery_settlement_with_generated_run_state(
                 diagnostics.insert("output_mode".to_string(), "direct_file_ref".to_string());
             }
         }
-        decisions.push(OutputDiscoveryDecision {
-            output_name: spec.output_name.clone(),
-            output_role: spec.output_role,
-            target_path: spec.target_path.clone(),
-            companion_of: spec.companion_of.clone(),
-            status: OutputDiscoveryStatus::Accepted,
+        let canonical_path = canonical_path_for_decision(
+            source_path.as_deref(),
+            &spec.target_path,
+            filesystem,
+        );
+        accept_declared_output_decision(
+            &mut decisions,
+            &mut accepted_payloads,
+            &mut accepted_aggregate_bytes,
+            &mut aggregate_cap_hit,
+            spec,
             reason,
-            provenance: Some(provenance),
-            canonical_path: canonical_path_for_decision(
-                source_path.as_deref(),
-                &spec.target_path,
-                filesystem,
-            ),
-            root_class: spec.authorized_roots.first().map(|root| root.root_class),
+            provenance,
+            payload_ref,
+            bytes,
+            source_path,
             baseline_status,
-            size_bytes: Some(bytes.len() as u64),
-            content_digest: Some(digest.clone()),
-            max_bytes_applied: Some(spec.max_bytes),
-            aggregate_bytes_after_acceptance: Some(aggregate_after),
-            accepted_payload_ref: Some(payload_ref),
-            accepted_bytes_sha256: Some(digest),
-            generated_by: (spec.source_generation_owner == SourceGenerationOwner::ControlPlane)
+            canonical_path,
+            spec.authorized_roots.first().map(|root| root.root_class),
+            None,
+            None,
+            (spec.source_generation_owner == SourceGenerationOwner::ControlPlane)
                 .then_some("control_plane".to_string()),
             diagnostics,
-            decision_at: chrono::Utc::now(),
-        });
+            filesystem,
+        );
     }
 
     DeclaredOutputDiscoverySettlement {
@@ -10337,89 +10217,23 @@ impl BackgroundExecutor {
                 "P086 provider-session resurrection attach receipt persisted"
             );
 
-            let has_pending = db::repos::agent_work_continuations::has_pending_approval_for_run(
-                &self.pool,
-                &cont.run_id,
-            )
-            .await?;
-            if has_pending {
-                let _ = self.acp.close_session(&session_generation_id).await;
-                update_resurrection_phase(
-                    &self.pool,
-                    continuation_id,
-                    ResurrectionPhase::FailedClosed,
-                    Some("unprompted_timeout"),
-                )
-                .await?;
-                self.settle_p086_continuation_with_materialized_artifacts(
+            if !self
+                .prepare_p086_pre_prompt_leases_and_gates(
                     &run,
                     &stage_id,
                     &provider,
-                    model,
+                    model.clone(),
                     &cont,
-                    "failed",
-                    Some("approval_required"),
-                    None,
-                    worktree_root.as_deref().or(Some(workspace_root.as_str())),
-                    None,
+                    continuation_id,
+                    worker_pid,
+                    &daemon_generation_id,
+                    &session_generation_id,
+                    &workspace_root,
+                    worktree_root.as_deref(),
+                    true,
                 )
-                .await?;
-                return Ok(());
-            }
-
-            insert_side_effect_ledger_row(
-                &self.pool,
-                continuation_id,
-                &cont.idempotency_key,
-                "runtime_lease",
-                1,
-                "committed",
-                Some(&cont.request_fingerprint_sha256),
-                None,
-            )
-            .await?;
-            insert_side_effect_ledger_row(
-                &self.pool,
-                continuation_id,
-                &cont.idempotency_key,
-                "worktree_lease",
-                2,
-                "committed",
-                Some(&cont.request_fingerprint_sha256),
-                None,
-            )
-            .await?;
-            update_continuation_status(&self.pool, continuation_id, "running", None).await?;
-            self.refresh_continuation_heartbeat(continuation_id, worker_pid, &daemon_generation_id).await?;
-
-            if self
-                .hold_continuation_for_source_access(&run, &cont, &stage_id, &provider, model.as_deref(), worktree_root.as_deref())
                 .await?
             {
-                let _ = self.acp.close_session(&session_generation_id).await;
-                return Ok(());
-            }
-            let inserted = insert_side_effect_ledger_row(
-                &self.pool,
-                continuation_id,
-                &cont.idempotency_key,
-                "provider_send",
-                3,
-                "committed",
-                Some(&cont.request_fingerprint_sha256),
-                None,
-            )
-            .await?;
-            if inserted == 0 {
-                let _ = self.acp.close_session(&session_generation_id).await;
-                update_resurrection_phase(
-                    &self.pool,
-                    continuation_id,
-                    ResurrectionPhase::FailedClosed,
-                    Some("prompt_timeout"),
-                )
-                .await?;
-                self.mark_duplicate_prompt_prevented(continuation_id).await?;
                 return Ok(());
             }
 
@@ -10814,82 +10628,24 @@ impl BackgroundExecutor {
             "P086 live-handle attach receipt persisted"
         );
 
-        // 8. Pre-prompt approval gate.
-        let has_pending = db::repos::agent_work_continuations::has_pending_approval_for_run(
-            &self.pool,
-            &cont.run_id,
-        )
-        .await?;
-        if has_pending {
-            self.settle_p086_continuation_with_materialized_artifacts(
+        // 8-11. Pre-prompt approval gate, ordered leases, running state, source-access hold, and provider_send ledger row.
+        if !self
+            .prepare_p086_pre_prompt_leases_and_gates(
                 &run,
                 &stage_id,
                 &provider,
-                model,
+                model.clone(),
                 &cont,
-                "failed",
-                Some("approval_required"),
-                None,
-                worktree_root.as_deref().or(Some(workspace_root.as_str())),
-                None,
+                continuation_id,
+                worker_pid,
+                &daemon_generation_id,
+                &session_generation_id,
+                &workspace_root,
+                worktree_root.as_deref(),
+                false,
             )
-            .await?;
-            return Ok(());
-        }
-
-        // 9. Acquire ordered runtime/worktree side-effect leases before provider send.
-        insert_side_effect_ledger_row(
-            &self.pool,
-            continuation_id,
-            &cont.idempotency_key,
-            "runtime_lease",
-            1,
-            "committed",
-            Some(&cont.request_fingerprint_sha256),
-            None,
-        )
-        .await?;
-        insert_side_effect_ledger_row(
-            &self.pool,
-            continuation_id,
-            &cont.idempotency_key,
-            "worktree_lease",
-            2,
-            "committed",
-            Some(&cont.request_fingerprint_sha256),
-            None,
-        )
-        .await?;
-
-        // 10. Transition starting → running.
-        update_continuation_status(&self.pool, continuation_id, "running", None).await?;
-        self.refresh_continuation_heartbeat(continuation_id, worker_pid, &daemon_generation_id).await?;
-
-        if self
-            .hold_continuation_for_source_access(&run, &cont, &stage_id, &provider, model.as_deref(), worktree_root.as_deref())
             .await?
         {
-            let _ = self.acp.close_session(&session_generation_id).await;
-            return Ok(());
-        }
-        // 11. Record provider_send side-effect ledger row before prompt (idempotent guard).
-        let inserted = insert_side_effect_ledger_row(
-            &self.pool,
-            continuation_id,
-            &cont.idempotency_key,
-            "provider_send",
-            3,
-            "committed",
-            Some(&cont.request_fingerprint_sha256),
-            None,
-        )
-        .await?;
-        if inserted == 0 {
-            warn!(
-                continuation_id,
-                "ProcessContinuation: provider_send ledger row already exists; refusing duplicate provider send"
-            );
-            self.mark_duplicate_prompt_prevented(continuation_id).await?;
             return Ok(());
         }
 
@@ -11062,6 +10818,120 @@ impl BackgroundExecutor {
         }
 
         Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn prepare_p086_pre_prompt_leases_and_gates(
+        &self,
+        run: &domain::run::Run,
+        stage_id: &str,
+        provider: &str,
+        model: Option<String>,
+        cont: &db::repos::agent_work_continuations::ContinuationRecord,
+        continuation_id: &str,
+        worker_pid: i64,
+        daemon_generation_id: &str,
+        session_generation_id: &str,
+        workspace_root: &str,
+        worktree_root: Option<&str>,
+        is_resurrected: bool,
+    ) -> anyhow::Result<bool> {
+        use db::repos::agent_work_continuations::{
+            has_pending_approval_for_run, insert_side_effect_ledger_row,
+            update_continuation_status, update_resurrection_phase,
+        };
+
+        let has_pending = has_pending_approval_for_run(&self.pool, &cont.run_id).await?;
+        if has_pending {
+            if is_resurrected {
+                let _ = self.acp.close_session(session_generation_id).await;
+                update_resurrection_phase(
+                    &self.pool,
+                    continuation_id,
+                    ResurrectionPhase::FailedClosed,
+                    Some("unprompted_timeout"),
+                )
+                .await?;
+            }
+            self.settle_p086_continuation_with_materialized_artifacts(
+                run,
+                stage_id,
+                provider,
+                model,
+                cont,
+                "failed",
+                Some("approval_required"),
+                None,
+                worktree_root.or(Some(workspace_root)),
+                None,
+            )
+            .await?;
+            return Ok(false);
+        }
+
+        for (step_name, seq) in [("runtime_lease", 1), ("worktree_lease", 2)] {
+            insert_side_effect_ledger_row(
+                &self.pool,
+                continuation_id,
+                &cont.idempotency_key,
+                step_name,
+                seq,
+                "committed",
+                Some(&cont.request_fingerprint_sha256),
+                None,
+            )
+            .await?;
+        }
+        update_continuation_status(&self.pool, continuation_id, "running", None).await?;
+        self.refresh_continuation_heartbeat(continuation_id, worker_pid, daemon_generation_id)
+            .await?;
+
+        if self
+            .hold_continuation_for_source_access(
+                run,
+                cont,
+                stage_id,
+                provider,
+                model.as_deref(),
+                worktree_root,
+            )
+            .await?
+        {
+            let _ = self.acp.close_session(session_generation_id).await;
+            return Ok(false);
+        }
+
+        let inserted = insert_side_effect_ledger_row(
+            &self.pool,
+            continuation_id,
+            &cont.idempotency_key,
+            "provider_send",
+            3,
+            "committed",
+            Some(&cont.request_fingerprint_sha256),
+            None,
+        )
+        .await?;
+        if inserted == 0 {
+            if is_resurrected {
+                let _ = self.acp.close_session(session_generation_id).await;
+                update_resurrection_phase(
+                    &self.pool,
+                    continuation_id,
+                    ResurrectionPhase::FailedClosed,
+                    Some("prompt_timeout"),
+                )
+                .await?;
+            } else {
+                warn!(
+                    continuation_id,
+                    "ProcessContinuation: provider_send ledger row already exists; refusing duplicate provider send"
+                );
+            }
+            self.mark_duplicate_prompt_prevented(continuation_id).await?;
+            return Ok(false);
+        }
+        Ok(true)
     }
 
     async fn run_generated_state_housekeeping_loop(self: Arc<Self>) {
@@ -13074,29 +12944,17 @@ impl BackgroundExecutor {
                         projections::publish_run_progress(&self.pool, run_id).await?;
                         anyhow::bail!("mcp_resolution_blocked");
                     };
-                    crate::recovery::persist_failed_stage_recovery_snapshot(
-                        &self.pool,
+                    self.persist_failed_stage_evidence_and_snapshot(
+                        &run,
+                        &stage_id,
                         stage_execution_id,
+                        &agent_id,
+                        agent_exec_id,
+                        &provider,
+                        model.clone(),
                         completed_at,
                     )
                     .await?;
-                    let evidence_artifact =
-                        crate::evidence::build_and_persist_failed_stage_evidence(
-                            &self.pool,
-                            crate::evidence::FailedStageEvidenceInput {
-                                run: &run,
-                                stage_id: &stage_id,
-                                stage_execution_id,
-                                agent_id: &agent_id,
-                                agent_execution_id: agent_exec_id,
-                                provider: &provider,
-                                model: model.clone(),
-                                failed_at: completed_at,
-                                db_writer: Some(self.db_writer.as_ref()),
-                            },
-                        )
-                        .await?;
-                    self.emit_artifact_created(run_id, evidence_artifact.id);
                     stages::settle(
                         &self.pool,
                         stage_execution_id,
@@ -14156,90 +14014,6 @@ impl BackgroundExecutor {
                         reason: "host_interruption_owns_provider_result",
                     }
                     .into());
-                }
-
-                // P017 B2-004: Check mediation staleness for mediation-owned executions.
-                // If the mediation has been superseded or canceled while the agent ran,
-                // record the output as ignored_late_output and skip artifact persistence.
-                let mediation_stale = if owner_kind == "lead_conflict_mediation" {
-                    if let Some(ref med_id) = mediation_record_id {
-                        match db::repos::lead_conflict_mediations::find_by_id(&self.pool, med_id)
-                            .await
-                        {
-                            Ok(Some(med)) => med.status.is_terminal(),
-                            Ok(None) => {
-                                warn!(
-                                    mediation_id = %med_id,
-                                    "Mediation record not found; treating output as stale"
-                                );
-                                true
-                            }
-                            Err(e) => {
-                                // MC-003: Fail closed on DB error — if we can't verify
-                                // mediation status, treat output as stale to prevent
-                                // persisting against a terminal or superseded mediation.
-                                warn!(
-                                    mediation_id = %med_id,
-                                    error = %e,
-                                    "Failed to check mediation staleness; treating as stale (fail-closed)"
-                                );
-                                true
-                            }
-                        }
-                    } else {
-                        false
-                    }
-                } else {
-                    false
-                };
-
-                if mediation_stale {
-                    info!(
-                        run_id = %run_id,
-                        agent_id = %agent_id,
-                        mediation_record_id = ?mediation_record_id,
-                        "Mediation-owned execution output is stale; recording as ignored_late_output"
-                    );
-                    let completed_at = chrono::Utc::now();
-                    let mut facts =
-                        AgentExecutionRuntimeFacts::defaults_for(agent_exec_id, completed_at);
-                    facts.output_settlement = AgentOutputSettlement::IgnoredLateOutputs;
-                    facts.ignored_late_output_count = 1;
-                    facts.late_output_count = 1;
-                    facts.valid_required_outputs = false;
-                    agent_execution_runtime_facts::upsert(&self.pool, &facts).await?;
-                    agent_executions::update_completed(
-                        &self.pool,
-                        agent_exec_id,
-                        AgentStatus::Failed,
-                        completed_at,
-                    )
-                    .await?;
-                    // OPS-002 (P017 R4): emit mediation_late_output_ignored_total
-                    // per ignored late output so dashboards can detect
-                    // unexpected provider lag against superseded/canceled
-                    // mediations.
-                    if let Some(ref med_id) = mediation_record_id {
-                        let mut metric_tx = self
-                            .begin_executor_transaction(
-                                "executor.record_mediation_late_output_ignored",
-                                format!("executor.record_mediation_late_output_ignored:{med_id}"),
-                            )
-                            .await?;
-                        let _ =
-                            db::repos::workflow_conflicts::record_mediation_late_output_ignored_tx(
-                                &mut metric_tx,
-                                &run_id.to_string(),
-                                None,
-                                med_id,
-                                "mediation_terminal_or_missing",
-                                completed_at,
-                            )
-                            .await;
-                        let _ = metric_tx.commit().await;
-                    }
-                    projections::publish_run_progress(&self.pool, run_id).await?;
-                    return Ok(());
                 }
 
                 // P017 B2-004: Check mediation staleness for mediation-owned executions.
@@ -17005,22 +16779,19 @@ impl BackgroundExecutor {
                             .await?
                             .context("P114 reconciled revision unavailable")?;
                             if selected.draft_revision_id != revision.draft_revision_id {
-                                let candidate = crate::workflow_records::Candidate {
-                                    key: format!("p114:{}:{agent_exec_id}", selected.draft_revision_id),
-                                    outputs: selected.outputs.clone(),
-                                };
-                                captured_declared_outputs =
-                                    crate::workflow_records::captured(&declared_outputs, &candidate)?;
-                                validation_summary_override = Some(
-                                    self.validate_task_outputs_with_conflict_resolution_context(
+                                let (candidate, captured, validated) = self
+                                    .validate_p114_selected_candidate(
                                         run_id,
                                         &stage_id,
                                         &agent_id,
-                                        &captured_declared_outputs,
+                                        agent_exec_id,
                                         record_generation,
+                                        &declared_outputs,
+                                        &selected,
                                     )
-                                    .await?,
-                                );
+                                    .await?;
+                                captured_declared_outputs = captured;
+                                validation_summary_override = Some(validated);
                                 record_candidate = Some(candidate);
                                 private_revision = Some(selected);
                             }
@@ -17228,22 +16999,19 @@ impl BackgroundExecutor {
                         )
                         .await?
                         .context("P114 amended revision unavailable")?;
-                        let candidate = crate::workflow_records::Candidate {
-                            key: format!("p114:{}:{agent_exec_id}", selected.draft_revision_id),
-                            outputs: selected.outputs.clone(),
-                        };
-                        captured_declared_outputs =
-                            crate::workflow_records::captured(&declared_outputs, &candidate)?;
-                        validation_summary_override = Some(
-                            self.validate_task_outputs_with_conflict_resolution_context(
+                        let (candidate, captured, validated) = self
+                            .validate_p114_selected_candidate(
                                 run_id,
                                 &stage_id,
                                 &agent_id,
-                                &captured_declared_outputs,
+                                agent_exec_id,
                                 record_generation,
+                                &declared_outputs,
+                                &selected,
                             )
-                            .await?,
-                        );
+                            .await?;
+                        captured_declared_outputs = captured;
+                        validation_summary_override = Some(validated);
                         record_candidate = Some(candidate);
                         private_revision = Some(selected);
                     }
@@ -17804,29 +17572,17 @@ impl BackgroundExecutor {
                 .await;
 
                 if final_agent_status == AgentStatus::Failed {
-                    crate::recovery::persist_failed_stage_recovery_snapshot(
-                        &self.pool,
+                    self.persist_failed_stage_evidence_and_snapshot(
+                        &run,
+                        &stage_id,
                         stage_execution_id,
+                        &agent_id,
+                        agent_exec_id,
+                        &provider,
+                        model.clone(),
                         completed_at,
                     )
                     .await?;
-                    let evidence_artifact =
-                        crate::evidence::build_and_persist_failed_stage_evidence(
-                            &self.pool,
-                            crate::evidence::FailedStageEvidenceInput {
-                                run: &run,
-                                stage_id: &stage_id,
-                                stage_execution_id,
-                                agent_id: &agent_id,
-                                agent_execution_id: agent_exec_id,
-                                provider: &provider,
-                                model: model.clone(),
-                                failed_at: completed_at,
-                                db_writer: Some(self.db_writer.as_ref()),
-                            },
-                        )
-                        .await?;
-                    self.emit_artifact_created(run_id, evidence_artifact.id);
                 }
 
                 // Normalize artifacts: copy from artifact_root to canonical
@@ -17988,6 +17744,75 @@ impl BackgroundExecutor {
             agent_id,
             "commit_and_push_to_github" | "build_archive_and_push_connect"
         )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn validate_p114_selected_candidate(
+        &self,
+        run_id: RunId,
+        stage_id: &str,
+        agent_id: &str,
+        agent_exec_id: domain::ids::AgentExecutionId,
+        record_generation: Option<i64>,
+        declared_outputs: &[DeclaredOutput],
+        selected: &db::repos::workflow_outputs::drafts::DraftRevision,
+    ) -> Result<(
+        crate::workflow_records::Candidate,
+        Vec<CapturedOutput>,
+        TaskValidationSummary,
+    )> {
+        let candidate = crate::workflow_records::Candidate {
+            key: format!("p114:{}:{agent_exec_id}", selected.draft_revision_id),
+            outputs: selected.outputs.clone(),
+        };
+        let captured = crate::workflow_records::captured(declared_outputs, &candidate)?;
+        let validated = self
+            .validate_task_outputs_with_conflict_resolution_context(
+                run_id,
+                stage_id,
+                agent_id,
+                &captured,
+                record_generation,
+            )
+            .await?;
+        Ok((candidate, captured, validated))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn persist_failed_stage_evidence_and_snapshot(
+        &self,
+        run: &domain::run::Run,
+        stage_id: &str,
+        stage_execution_id: domain::ids::StageExecutionId,
+        agent_id: &str,
+        agent_exec_id: domain::ids::AgentExecutionId,
+        provider: &str,
+        model: Option<String>,
+        failed_at: chrono::DateTime<chrono::Utc>,
+    ) -> Result<()> {
+        crate::recovery::persist_failed_stage_recovery_snapshot(
+            &self.pool,
+            stage_execution_id,
+            failed_at,
+        )
+        .await?;
+        let evidence_artifact = crate::evidence::build_and_persist_failed_stage_evidence(
+            &self.pool,
+            crate::evidence::FailedStageEvidenceInput {
+                run,
+                stage_id,
+                stage_execution_id,
+                agent_id,
+                agent_execution_id: agent_exec_id,
+                provider,
+                model,
+                failed_at,
+                db_writer: Some(self.db_writer.as_ref()),
+            },
+        )
+        .await?;
+        self.emit_artifact_created(run.id, evidence_artifact.id);
+        Ok(())
     }
 
     pub(crate) async fn mark_release_agent_outputs_valid_tx(
@@ -25331,30 +25156,12 @@ fn output_contract_repair_prompt(
         "\nReturn exactly one final JSON object. Use canonical target paths as \
          `CHAINWORKS_OUTPUT` keys; output-name keys are accepted only as fallback:\n",
     );
-    let failed_outputs: Vec<DeclaredOutput> = declared_outputs
-        .iter()
-        .filter(|output| {
-            validation.output_results.iter().any(|result| {
-                result.output_name == output.output_name
-                    && result.status != domain::validation::ValidationStatus::Passed
-            })
-        })
-        .cloned()
-        .collect();
-    let outputs_for_example = if failed_outputs.is_empty() {
-        declared_outputs.to_vec()
-    } else {
-        failed_outputs
-    };
-    for output in &outputs_for_example {
-        append_status_allowed_values_for_declared_output(&mut prompt, output);
-    }
-    let example_outputs = chainworks_output_contract_example(&outputs_for_example);
-    let example = serde_json::json!({ "CHAINWORKS_OUTPUT": example_outputs });
-    if let Ok(example) = serde_json::to_string(&example) {
-        prompt.push_str(&example);
-        prompt.push('\n');
-    }
+    let outputs_for_example = append_repair_prompt_example(
+        &mut prompt,
+        validation,
+        declared_outputs,
+        chainworks_output_contract_example,
+    );
     append_proposal_current_freeze_readiness_guidance(&mut prompt, &outputs_for_example);
     append_docs_noop_contract_guidance(&mut prompt, declared_outputs);
     prompt
@@ -25419,6 +25226,22 @@ fn code_writer_completion_repair_prompt(
          manifest instead: `{ \"mode\": \"direct_file\", \"output_name\": \"<name>\", \"path\": \
          \"<canonical path>\", \"digest\": \"sha256:<digest>\", \"size_bytes\": <bytes> }`.\n",
     );
+    let _ = append_repair_prompt_example(
+        &mut prompt,
+        validation,
+        declared_outputs,
+        chainworks_output_contract_example_by_output_name,
+    );
+    append_docs_noop_contract_guidance(&mut prompt, declared_outputs);
+    prompt
+}
+
+fn append_repair_prompt_example(
+    prompt: &mut String,
+    validation: &TaskValidationSummary,
+    declared_outputs: &[DeclaredOutput],
+    build_example: fn(&[DeclaredOutput]) -> serde_json::Map<String, serde_json::Value>,
+) -> Vec<DeclaredOutput> {
     let failed_outputs: Vec<DeclaredOutput> = declared_outputs
         .iter()
         .filter(|output| {
@@ -25435,16 +25258,15 @@ fn code_writer_completion_repair_prompt(
         failed_outputs
     };
     for output in &outputs_for_example {
-        append_status_allowed_values_for_declared_output(&mut prompt, output);
+        append_status_allowed_values_for_declared_output(prompt, output);
     }
-    let example_outputs = chainworks_output_contract_example_by_output_name(&outputs_for_example);
+    let example_outputs = build_example(&outputs_for_example);
     let example = serde_json::json!({ "CHAINWORKS_OUTPUT": example_outputs });
     if let Ok(example) = serde_json::to_string(&example) {
         prompt.push_str(&example);
         prompt.push('\n');
     }
-    append_docs_noop_contract_guidance(&mut prompt, declared_outputs);
-    prompt
+    outputs_for_example
 }
 
 fn merge_contract_repair_result(initial: &mut acp::ExecutionResult, repair: acp::ExecutionResult) {
