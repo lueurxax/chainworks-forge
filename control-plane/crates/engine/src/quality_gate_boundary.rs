@@ -172,21 +172,16 @@ pub fn evaluate_quality_gate_boundary_assessment_with_context(
         .collect();
     let lower_layer_status = blockers.iter().find_map(lower_layer_status_for_blocker);
     let stale_review = blockers.iter().any(|blocker| {
-        matches!(
-            blocker.evidence_freshness.as_str(),
-            "stale" | "unknown" | "superseded"
-        ) || matches!(
-            blocker.owner_class.as_str(),
-            "review_refresh" | "stale_review"
-        )
+        is_stale_freshness(&blocker.evidence_freshness)
+            || matches!(
+                blocker.owner_class.as_str(),
+                "review_refresh" | "stale_review"
+            )
     });
     let local_code_tail = blockers.iter().any(|blocker| {
         blocker.is_code_writer_blocking
             && blocker.evidence_freshness == "fresh"
-            && matches!(
-                blocker.owner_class.as_str(),
-                "code_writer" | "local_code" | "docs_guardian" | "test_owner" | "implementation"
-            )
+            && is_code_writer_owner_class(&blocker.owner_class)
     });
     let blocked_no_progress_blocker = blockers.iter().find(|blocker| {
         server_verified_no_progress_signatures.contains(&blocker.blocker_signature_id)
@@ -208,46 +203,14 @@ pub fn evaluate_quality_gate_boundary_assessment_with_context(
     let followup_proposal_required = blockers
         .iter()
         .any(|blocker| blocker.owner_class == "followup_proposal");
-    let has_release_blocking_external_blockers = blockers.iter().any(|blocker| {
-        blocker.release_blocking
-            && matches!(
-                blocker.owner_class.as_str(),
-                "external_blocker"
-                    | "external_evidence"
-                    | "external_environment"
-                    | "release_evidence"
-                    | "operator"
-                    | "remote_host"
-            )
-    });
     let release_blocking_external_blocker_count = blockers
         .iter()
-        .filter(|blocker| {
-            blocker.release_blocking
-                && matches!(
-                    blocker.owner_class.as_str(),
-                    "external_blocker"
-                        | "external_evidence"
-                        | "external_environment"
-                        | "release_evidence"
-                        | "operator"
-                        | "remote_host"
-                )
-        })
+        .filter(|blocker| blocker.release_blocking && is_external_owner_class(&blocker.owner_class))
         .count() as u64;
+    let has_release_blocking_external_blockers = release_blocking_external_blocker_count > 0;
     let external_blocker_count = blockers
         .iter()
-        .filter(|blocker| {
-            matches!(
-                blocker.owner_class.as_str(),
-                "external_blocker"
-                    | "external_evidence"
-                    | "external_environment"
-                    | "release_evidence"
-                    | "operator"
-                    | "remote_host"
-            )
-        })
+        .filter(|blocker| is_external_owner_class(&blocker.owner_class))
         .count() as u64;
     let followup_code_tail_count = blockers
         .iter()
@@ -255,12 +218,7 @@ pub fn evaluate_quality_gate_boundary_assessment_with_context(
         .count() as u64;
     let review_refresh_required_count = blockers
         .iter()
-        .filter(|blocker| {
-            matches!(
-                blocker.evidence_freshness.as_str(),
-                "stale" | "unknown" | "superseded"
-            )
-        })
+        .filter(|blocker| is_stale_freshness(&blocker.evidence_freshness))
         .count() as u64;
 
     let status = if !validation_errors.is_empty() {
@@ -448,16 +406,7 @@ fn parse_blockers(assessment: &serde_json::Value) -> Result<(Vec<BoundaryBlocker
             let is_code_writer_blocking = object
                 .get("is_code_writer_blocking")
                 .and_then(|value| value.as_bool())
-                .unwrap_or_else(|| {
-                    matches!(
-                        owner_class.as_str(),
-                        "code_writer"
-                            | "local_code"
-                            | "docs_guardian"
-                            | "test_owner"
-                            | "implementation"
-                    )
-                });
+                .unwrap_or_else(|| is_code_writer_owner_class(&owner_class));
             let server_verified_no_progress = object
                 .get("server_verified_no_progress")
                 .and_then(|value| value.as_bool())
@@ -520,26 +469,20 @@ fn parse_blockers(assessment: &serde_json::Value) -> Result<(Vec<BoundaryBlocker
                     "source_artifact_generation_id",
                     &mut validation_errors,
                 ),
-                observed_after_stage_execution_id: string_field(
+                observed_after_stage_execution_id: required_string_field(
                     object,
+                    idx,
                     "observed_after_stage_execution_id",
+                    &mut validation_errors,
                 )
-                .unwrap_or_else(|| {
-                    validation_errors.push(format!(
-                        "blocker[{idx}].observed_after_stage_execution_id is required"
-                    ));
-                    "unknown".to_string()
-                }),
-                observed_after_agent_execution_id: string_field(
+                .unwrap_or_else(|| "unknown".to_string()),
+                observed_after_agent_execution_id: required_string_field(
                     object,
+                    idx,
                     "observed_after_agent_execution_id",
+                    &mut validation_errors,
                 )
-                .unwrap_or_else(|| {
-                    validation_errors.push(format!(
-                        "blocker[{idx}].observed_after_agent_execution_id is required"
-                    ));
-                    "unknown".to_string()
-                }),
+                .unwrap_or_else(|| "unknown".to_string()),
                 owner_class,
                 blocker_class,
                 is_code_writer_blocking,
@@ -561,16 +504,41 @@ fn parse_blockers(assessment: &serde_json::Value) -> Result<(Vec<BoundaryBlocker
                 last_progress_fingerprint,
                 allowed_workflow_routes,
                 forbidden_routes,
-                gate_command: string_field(object, "gate_command").or_else(|| {
-                    validation_errors.push(format!("blocker[{idx}].gate_command is required"));
-                    None
-                }),
+                gate_command: required_string_field(
+                    object,
+                    idx,
+                    "gate_command",
+                    &mut validation_errors,
+                ),
                 evidence_refs,
                 validation_errors,
             })
         })
         .collect::<Result<Vec<_>>>()?;
     Ok((blockers, validation_errors))
+}
+
+fn is_stale_freshness(freshness: &str) -> bool {
+    matches!(freshness, "stale" | "unknown" | "superseded")
+}
+
+fn is_code_writer_owner_class(owner_class: &str) -> bool {
+    matches!(
+        owner_class,
+        "code_writer" | "local_code" | "docs_guardian" | "test_owner" | "implementation"
+    )
+}
+
+fn is_external_owner_class(owner_class: &str) -> bool {
+    matches!(
+        owner_class,
+        "external_blocker"
+            | "external_evidence"
+            | "external_environment"
+            | "release_evidence"
+            | "operator"
+            | "remote_host"
+    )
 }
 
 fn valid_owner_class(owner_class: &str) -> bool {
@@ -660,19 +628,7 @@ fn route_hint_for_status(status: &str) -> &'static str {
 }
 
 fn allowed_routes_for_status(status: &str) -> Vec<&'static str> {
-    match status {
-        "output_settlement_required" => vec!["output_settlement_recovery"],
-        "side_effect_reconciliation_required" => vec!["side_effect_reconciliation"],
-        "runtime_recovery_required" => vec!["runtime_recovery"],
-        "review_refresh_required" => vec!["implementation_review_refresh"],
-        "local_code_tail_present" => vec!["implementation_refine"],
-        "invalid_claim" => vec!["implementation_review_refresh"],
-        "blocked_no_progress" | "awaiting_human_boundary_approval" => {
-            vec!["human_boundary_approval"]
-        }
-        "pass" => vec!["next_release_or_closeout_state"],
-        _ => vec!["implementation_review_refresh"],
-    }
+    vec![route_hint_for_status(status)]
 }
 
 fn primary_owner_class(blockers: &[BoundaryBlocker], status: &str) -> String {

@@ -123,33 +123,13 @@ pub(super) async fn materialize_with_context(
         "archive",
     )
     .await?;
-    publish_checked(
-        &preservation,
-        &preservation_root,
-        "index",
-        &preview.index,
-        deadline,
-        context,
-    )
-    .await?;
-    publish_checked(
-        &preservation,
-        &preservation_root,
-        "staged.patch",
-        &preview.staged,
-        deadline,
-        context,
-    )
-    .await?;
-    publish_checked(
-        &preservation,
-        &preservation_root,
-        "unstaged.patch",
-        &preview.unstaged,
-        deadline,
-        context,
-    )
-    .await?;
+    for (name, bytes) in [
+        ("index", preview.index.as_slice()),
+        ("staged.patch", preview.staged.as_slice()),
+        ("unstaged.patch", preview.unstaged.as_slice()),
+    ] {
+        publish_checked(&preservation, &preservation_root, name, bytes, deadline, context).await?;
+    }
     let manifest = serde_json::to_vec(preview)?;
     publish_checked(
         &preservation,
@@ -438,6 +418,41 @@ async fn finish_phase(
     Ok(())
 }
 
+async fn publish_pending_file(
+    parent: &SafeRoot,
+    pending: &str,
+    name: &str,
+    deadline: Option<Deadline>,
+    context: Option<&PreparationContext>,
+    conflict_context: &str,
+) -> Result<()> {
+    let from = CString::new(pending)?;
+    let to = CString::new(name)?;
+    let result = unsafe {
+        libc::linkat(
+            parent.file.as_raw_fd(),
+            from.as_ptr(),
+            parent.file.as_raw_fd(),
+            to.as_ptr(),
+            0,
+        )
+    };
+    if result < 0 {
+        return Err(io::Error::last_os_error()).context(conflict_context.to_owned());
+    }
+    parent.file.sync_all()?;
+    match (deadline, context) {
+        (Some(deadline), context) => check_current(context, deadline).await?,
+        (None, Some(context)) => context.check_current().await?,
+        (None, None) => {}
+    }
+    if unsafe { libc::unlinkat(parent.file.as_raw_fd(), from.as_ptr(), 0) } < 0 {
+        return Err(io::Error::last_os_error().into());
+    }
+    parent.file.sync_all()?;
+    Ok(())
+}
+
 /// Keep the final link (authoritative publication) behind a fresh generation check,
 /// including when cancellation happens during a large write or fsync.
 pub(super) async fn publish_checked(
@@ -465,27 +480,15 @@ pub(super) async fn publish_checked(
     file.sync_all()?;
     checkpoint(context, deadline, &format!("publish_ready:{name}")).await?;
     root.verify_path(path)?;
-    let from = CString::new(pending)?;
-    let to = CString::new(name)?;
-    let result = unsafe {
-        libc::linkat(
-            root.file.as_raw_fd(),
-            from.as_ptr(),
-            root.file.as_raw_fd(),
-            to.as_ptr(),
-            0,
-        )
-    };
-    if result < 0 {
-        return Err(io::Error::last_os_error()).context("destination_conflict: publication");
-    }
-    root.file.sync_all()?;
-    check_current(context, deadline).await?;
-    let result = unsafe { libc::unlinkat(root.file.as_raw_fd(), from.as_ptr(), 0) };
-    if result < 0 {
-        return Err(io::Error::last_os_error().into());
-    }
-    root.file.sync_all()?;
+    publish_pending_file(
+        root,
+        &pending,
+        name,
+        Some(deadline),
+        context,
+        "destination_conflict: publication",
+    )
+    .await?;
     checkpoint(context, deadline, &format!("published:{name}")).await
 }
 
@@ -624,26 +627,14 @@ pub(super) async fn copy_verified_input(
     );
     destination.verify_path(destination_path)?;
     parent.verify_path(&parent_path)?;
-    let from = CString::new(pending)?;
-    let to = CString::new(name)?;
-    if unsafe {
-        libc::linkat(
-            parent.file.as_raw_fd(),
-            from.as_ptr(),
-            parent.file.as_raw_fd(),
-            to.as_ptr(),
-            0,
-        )
-    } < 0
-    {
-        return Err(io::Error::last_os_error())
-            .context("destination_conflict: selected input publication");
-    }
-    parent.file.sync_all()?;
-    context.check_current().await?;
-    if unsafe { libc::unlinkat(parent.file.as_raw_fd(), from.as_ptr(), 0) } < 0 {
-        return Err(io::Error::last_os_error().into());
-    }
-    parent.file.sync_all()?;
+    publish_pending_file(
+        &parent,
+        &pending,
+        name,
+        None,
+        Some(context),
+        "destination_conflict: selected input publication",
+    )
+    .await?;
     context.checkpoint("input:published").await
 }

@@ -177,34 +177,18 @@ pub fn route_proposal_reviewers(
         input_snapshot_hashes: input_hashes.clone(),
     };
 
-    let receipt = RoutingReceipt {
-        receipt_id,
+    let (receipt, system_execution) = build_outcome_meta(
         run_id,
-        stage_id: stage_id.into(),
+        stage_id,
         attempt_id,
         system_execution_id,
-        status: RoutingReceiptStatus::Succeeded,
-        failure_kind: None,
-        plan_hash: Some(plan_hash.clone()),
-        input_snapshot_hashes_json: serde_json::to_string(input_hashes).ok(),
-        operator_actions_json: operator_actions_json(options),
-        created_at: now,
-    };
-
-    let system_execution = SystemExecution {
-        id: system_execution_id,
-        run_id,
-        stage_id: stage_id.into(),
-        attempt_id,
-        task_id: "proposal_review_router".into(),
-        task_type: "proposal_review_router".into(),
-        status: SystemExecutionStatus::Succeeded,
-        started_at: now,
-        completed_at: Some(now),
-        receipt_id: Some(receipt_id),
-        plan_hash: Some(plan_hash),
-        failure_kind: None,
-    };
+        receipt_id,
+        input_hashes,
+        now,
+        None,
+        Some(plan_hash),
+        operator_actions_json(options),
+    );
 
     RoutingOutcome::Success {
         plan,
@@ -272,6 +256,31 @@ fn validate_overrides(
     Ok(())
 }
 
+fn record_tag_matches(
+    refs: &mut Vec<RoutingEvidenceRef>,
+    prefix: &str,
+    evidence_type: &str,
+    candidates: &[String],
+    mut matches: impl FnMut(&str) -> bool,
+) -> i64 {
+    let mut count = 0i64;
+    for value in candidates {
+        if matches(value) {
+            count += 1;
+            refs.push(RoutingEvidenceRef {
+                evidence_id: format!("{prefix}:{value}"),
+                evidence_type: evidence_type.into(),
+                hash: hash_string(value),
+                normalized_value: Some(value.clone()),
+                path: None,
+                symbol: None,
+                span: None,
+            });
+        }
+    }
+    count
+}
+
 fn score_candidate(
     binding: &CompiledDynamicAgentBinding,
     fingerprint: &ProposalFingerprint,
@@ -288,135 +297,92 @@ fn score_candidate(
         rationale_parts.push("force_include override".to_string());
     }
 
-    // Stack matches.
-    let stack_count = meta
-        .stacks
-        .iter()
-        .filter(|s| fingerprint.stacks.contains(s))
-        .count() as i64;
+    let stack_count = record_tag_matches(
+        &mut evidence_refs,
+        "stack",
+        "stack_match",
+        &meta.stacks,
+        |s| fingerprint.stacks.iter().any(|item| item == s),
+    );
     terms.stack_matches = stack_count;
     if stack_count > 0 {
         rationale_parts.push(format!("{stack_count} stack match(es)"));
     }
 
-    // Surface matches.
-    let surface_count = meta
-        .surfaces
-        .iter()
-        .filter(|s| fingerprint.surfaces.contains(s))
-        .count() as i64;
+    let surface_count = record_tag_matches(
+        &mut evidence_refs,
+        "surface",
+        "surface_match",
+        &meta.surfaces,
+        |s| fingerprint.surfaces.iter().any(|item| item == s),
+    );
     terms.surface_matches = surface_count;
     if surface_count > 0 {
         rationale_parts.push(format!("{surface_count} surface match(es)"));
     }
 
-    // Risk matches.
-    let risk_count = meta
-        .risks
-        .iter()
-        .filter(|r| fingerprint.risks.contains(r))
-        .count() as i64;
+    let risk_count = record_tag_matches(
+        &mut evidence_refs,
+        "risk",
+        "risk_match",
+        &meta.risks,
+        |r| fingerprint.risks.iter().any(|item| item == r),
+    );
     terms.risk_matches = risk_count;
     if risk_count > 0 {
         rationale_parts.push(format!("{risk_count} risk match(es)"));
     }
 
-    // Strong keyword matches.
     let keyword_tags = if meta.strong_proposal_keywords.is_empty() {
         &meta.capabilities
     } else {
         &meta.strong_proposal_keywords
     };
-    let keyword_count = keyword_tags
-        .iter()
-        .filter(|c| fingerprint.strong_keywords.contains(c))
-        .count() as i64;
-    terms.strong_keyword_matches = keyword_count;
+    terms.strong_keyword_matches = record_tag_matches(
+        &mut evidence_refs,
+        "keyword",
+        "strong_keyword_match",
+        keyword_tags,
+        |k| fingerprint.strong_keywords.iter().any(|item| item == k),
+    );
 
-    // Repo signal matches.
-    let repo_signal_tags: Vec<&String> = meta
+    let repo_signal_tags: Vec<&str> = meta
         .strong_repo_files
         .iter()
         .chain(meta.strong_repo_symbols.iter())
+        .map(String::as_str)
         .collect();
-    let repo_count = fingerprint
-        .repo_signals
-        .iter()
-        .filter(|s| {
-            repo_signal_tags.contains(s)
+    terms.repo_signal_matches = record_tag_matches(
+        &mut evidence_refs,
+        "repo",
+        "repo_signal_match",
+        &fingerprint.repo_signals,
+        |s| {
+            repo_signal_tags.contains(&s)
                 || (repo_signal_tags.is_empty()
-                    && (meta.stacks.contains(s) || meta.surfaces.contains(s)))
-        })
-        .count() as i64;
-    terms.repo_signal_matches = repo_count;
+                    && (meta.stacks.iter().any(|item| item == s)
+                        || meta.surfaces.iter().any(|item| item == s)))
+        },
+    );
 
-    // Cross-stack dependency matches.
-    let cross_stack_count = fingerprint
-        .cross_stack_dependencies
-        .iter()
-        .filter(|d| meta.stacks.contains(d))
-        .count() as i64;
-    terms.cross_stack_dependency_matches = cross_stack_count;
+    terms.cross_stack_dependency_matches = record_tag_matches(
+        &mut evidence_refs,
+        "cross_stack",
+        "cross_stack_dependency_match",
+        &fingerprint.cross_stack_dependencies,
+        |d| meta.stacks.iter().any(|item| item == d),
+    );
 
-    // Baseline gap matches.
-    let baseline_count = fingerprint
-        .baseline_gaps
-        .iter()
-        .filter(|g| meta.capabilities.contains(g) || meta.risks.contains(g))
-        .count() as i64;
-    terms.baseline_gap_matches = baseline_count;
-
-    let push_evidence = |refs: &mut Vec<RoutingEvidenceRef>, prefix: &str, evidence_type: &str, value: &str| {
-        refs.push(RoutingEvidenceRef {
-            evidence_id: format!("{prefix}:{value}"),
-            evidence_type: evidence_type.into(),
-            hash: hash_string(value),
-            normalized_value: Some(value.to_string()),
-            path: None,
-            symbol: None,
-            span: None,
-        });
-    };
-
-    // Build evidence refs for matched items.
-    for stack in &meta.stacks {
-        if fingerprint.stacks.contains(stack) {
-            push_evidence(&mut evidence_refs, "stack", "stack_match", stack);
-        }
-    }
-    for surface in &meta.surfaces {
-        if fingerprint.surfaces.contains(surface) {
-            push_evidence(&mut evidence_refs, "surface", "surface_match", surface);
-        }
-    }
-    for risk in &meta.risks {
-        if fingerprint.risks.contains(risk) {
-            push_evidence(&mut evidence_refs, "risk", "risk_match", risk);
-        }
-    }
-    for keyword in keyword_tags {
-        if fingerprint.strong_keywords.contains(keyword) {
-            push_evidence(&mut evidence_refs, "keyword", "strong_keyword_match", keyword);
-        }
-    }
-    for signal in &fingerprint.repo_signals {
-        if repo_signal_tags.contains(&signal)
-            || (repo_signal_tags.is_empty()
-                && (meta.stacks.contains(signal) || meta.surfaces.contains(signal)))
-        {
-            push_evidence(&mut evidence_refs, "repo", "repo_signal_match", signal);
-        }
-    }
-    for dependency in &fingerprint.cross_stack_dependencies {
-        if meta.stacks.contains(dependency) {
-            push_evidence(&mut evidence_refs, "cross_stack", "cross_stack_dependency_match", dependency);
-        }
-    }
-    for gap in &fingerprint.baseline_gaps {
-        if meta.capabilities.contains(gap) || meta.risks.contains(gap) {
-            push_evidence(&mut evidence_refs, "baseline_gap", "baseline_gap_match", gap);
-        }
-    }
+    terms.baseline_gap_matches = record_tag_matches(
+        &mut evidence_refs,
+        "baseline_gap",
+        "baseline_gap_match",
+        &fingerprint.baseline_gaps,
+        |g| {
+            meta.capabilities.iter().any(|item| item == g)
+                || meta.risks.iter().any(|item| item == g)
+        },
+    );
 
     // Mandatory check.
     let mandatory = meta.mandatory_when.iter().any(|rule| {
@@ -459,14 +425,15 @@ impl ScoredCandidate {
     }
 }
 
+fn cmp_by_score_desc_then_id(a: &ScoredCandidate, b: &ScoredCandidate) -> std::cmp::Ordering {
+    b.total_score()
+        .cmp(&a.total_score())
+        .then_with(|| a.agent_id.cmp(&b.agent_id))
+}
+
 fn apply_overlap_penalties(scored: &mut [ScoredCandidate]) {
     let mut order: Vec<usize> = (0..scored.len()).collect();
-    order.sort_by(|a, b| {
-        scored[*b]
-            .total_score()
-            .cmp(&scored[*a].total_score())
-            .then_with(|| scored[*a].agent_id.cmp(&scored[*b].agent_id))
-    });
+    order.sort_by(|a, b| cmp_by_score_desc_then_id(&scored[*a], &scored[*b]));
 
     for position in 0..order.len() {
         let idx = order[position];
@@ -510,11 +477,7 @@ fn select_reviewers(
     let mut selected: Vec<&ScoredCandidate> = scored.iter().filter(|c| c.mandatory).collect();
     let mut mandatory_overflow_pruned_agent_ids = Vec::new();
     if selected.len() > MAX_SELECTED_REVIEWERS {
-        selected.sort_by(|a, b| {
-            b.total_score()
-                .cmp(&a.total_score())
-                .then_with(|| a.agent_id.cmp(&b.agent_id))
-        });
+        selected.sort_by(|a, b| cmp_by_score_desc_then_id(a, b));
         mandatory_overflow_pruned_agent_ids = selected
             .iter()
             .skip(MAX_SELECTED_REVIEWERS)
@@ -552,11 +515,7 @@ fn select_reviewers(
         .collect();
 
     // Sort by score descending, then by agent_id alphabetically for ties.
-    optional_candidates.sort_by(|a, b| {
-        b.total_score()
-            .cmp(&a.total_score())
-            .then_with(|| a.agent_id.cmp(&b.agent_id))
-    });
+    optional_candidates.sort_by(|a, b| cmp_by_score_desc_then_id(a, b));
 
     for c in optional_candidates {
         if selected.len() >= MAX_SELECTED_REVIEWERS {
@@ -587,8 +546,7 @@ fn select_reviewers(
     selected.sort_by(|a, b| {
         b.mandatory
             .cmp(&a.mandatory)
-            .then_with(|| b.total_score().cmp(&a.total_score()))
-            .then_with(|| a.agent_id.cmp(&b.agent_id))
+            .then_with(|| cmp_by_score_desc_then_id(a, b))
     });
 
     Ok(SelectionResult {
@@ -611,6 +569,58 @@ fn select_reviewers(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
+fn build_outcome_meta(
+    run_id: domain::ids::RunId,
+    stage_id: &str,
+    attempt_id: i64,
+    system_execution_id: SystemExecutionId,
+    receipt_id: RoutingReceiptId,
+    input_hashes: &InputSnapshotHashes,
+    now: chrono::DateTime<chrono::Utc>,
+    failure_kind: Option<&RoutingFailureKind>,
+    plan_hash: Option<String>,
+    operator_actions_json: Option<String>,
+) -> (RoutingReceipt, SystemExecution) {
+    let failure_kind_str = failure_kind.map(ToString::to_string);
+    let (receipt_status, execution_status) = if failure_kind.is_some() {
+        (RoutingReceiptStatus::Failed, SystemExecutionStatus::Failed)
+    } else {
+        (
+            RoutingReceiptStatus::Succeeded,
+            SystemExecutionStatus::Succeeded,
+        )
+    };
+    let receipt = RoutingReceipt {
+        receipt_id,
+        run_id,
+        stage_id: stage_id.into(),
+        attempt_id,
+        system_execution_id,
+        status: receipt_status,
+        failure_kind: failure_kind_str.clone(),
+        plan_hash: plan_hash.clone(),
+        input_snapshot_hashes_json: serde_json::to_string(input_hashes).ok(),
+        operator_actions_json,
+        created_at: now,
+    };
+    let system_execution = SystemExecution {
+        id: system_execution_id,
+        run_id,
+        stage_id: stage_id.into(),
+        attempt_id,
+        task_id: "proposal_review_router".into(),
+        task_type: "proposal_review_router".into(),
+        status: execution_status,
+        started_at: now,
+        completed_at: Some(now),
+        receipt_id: Some(receipt_id),
+        plan_hash,
+        failure_kind: failure_kind_str,
+    };
+    (receipt, system_execution)
+}
+
 fn make_failure(
     failure_kind: RoutingFailureKind,
     run_id: domain::ids::RunId,
@@ -627,34 +637,18 @@ fn make_failure(
     })
     .to_string();
 
-    let receipt = RoutingReceipt {
-        receipt_id,
+    let (receipt, system_execution) = build_outcome_meta(
         run_id,
-        stage_id: stage_id.into(),
+        stage_id,
         attempt_id,
         system_execution_id,
-        status: RoutingReceiptStatus::Failed,
-        failure_kind: Some(failure_kind.to_string()),
-        plan_hash: None,
-        input_snapshot_hashes_json: serde_json::to_string(input_hashes).ok(),
-        operator_actions_json: None,
-        created_at: now,
-    };
-
-    let system_execution = SystemExecution {
-        id: system_execution_id,
-        run_id,
-        stage_id: stage_id.into(),
-        attempt_id,
-        task_id: "proposal_review_router".into(),
-        task_type: "proposal_review_router".into(),
-        status: SystemExecutionStatus::Failed,
-        started_at: now,
-        completed_at: Some(now),
-        receipt_id: Some(receipt_id),
-        plan_hash: None,
-        failure_kind: Some(failure_kind.to_string()),
-    };
+        receipt_id,
+        input_hashes,
+        now,
+        Some(&failure_kind),
+        None,
+        None,
+    );
 
     RoutingOutcome::Failure {
         failure_kind,
@@ -741,33 +735,18 @@ pub fn build_legacy_fixed_routing_outcome(
         input_snapshot_hashes: input_hashes.clone(),
     };
 
-    let receipt = RoutingReceipt {
-        receipt_id,
+    let (receipt, system_execution) = build_outcome_meta(
         run_id,
-        stage_id: stage_id.into(),
+        stage_id,
         attempt_id,
         system_execution_id,
-        status: RoutingReceiptStatus::Succeeded,
-        failure_kind: None,
-        plan_hash: Some(plan_hash.clone()),
-        input_snapshot_hashes_json: serde_json::to_string(input_hashes).ok(),
-        operator_actions_json: None,
-        created_at: now,
-    };
-    let system_execution = SystemExecution {
-        id: system_execution_id,
-        run_id,
-        stage_id: stage_id.into(),
-        attempt_id,
-        task_id: "proposal_review_router".into(),
-        task_type: "proposal_review_router".into(),
-        status: SystemExecutionStatus::Succeeded,
-        started_at: now,
-        completed_at: Some(now),
-        receipt_id: Some(receipt_id),
-        plan_hash: Some(plan_hash),
-        failure_kind: None,
-    };
+        receipt_id,
+        input_hashes,
+        now,
+        None,
+        Some(plan_hash),
+        None,
+    );
 
     RoutingOutcome::Success {
         plan,

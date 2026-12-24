@@ -1,3 +1,4 @@
+// boundary-no-op: internal engine mission/routing/review-context deduplication; no boundary contract change
 use anyhow::{Context, Result};
 use db::repos::{escalation, lead_conflict_mediations, workflow_conflicts};
 use domain::agent::AgentExecution;
@@ -17,6 +18,10 @@ pub const MAX_MISSION_CONTEXT_BYTES: usize = 24 * 1024;
 const MISSION_CONTEXT_VERSION: &str = "agent_mission_context_v1";
 const MISSION_HEADER: &str = "## Mission Context";
 const PRECEDENCE_HEADER: &str = "Frozen precedence rules:";
+
+fn incompatible(message: impl std::fmt::Display) -> anyhow::Error {
+    anyhow::anyhow!("frozen_snapshot_contract_incompatible: {message}")
+}
 
 pub(super) fn uses_v1(plan: &RunPlan) -> bool {
     plan.mission_context_version.as_deref() == Some(MISSION_CONTEXT_VERSION)
@@ -262,25 +267,16 @@ pub fn p058_mediation_copy_truth(
         .find(|policy| {
             policy.policy_id == ledger.policy_id && policy.policy_hash == ledger.policy_hash
         })
-        .ok_or_else(|| {
-            anyhow::anyhow!(
-                "frozen_snapshot_contract_incompatible: P058 ledger policy differs from frozen plan"
-            )
-        })?;
-    let current_tier_id = ledger.current_tier_id.as_deref().ok_or_else(|| {
-        anyhow::anyhow!(
-            "frozen_snapshot_contract_incompatible: P058 mediation ledger has no current tier"
-        )
-    })?;
+        .ok_or_else(|| incompatible("P058 ledger policy differs from frozen plan"))?;
+    let current_tier_id = ledger
+        .current_tier_id
+        .as_deref()
+        .ok_or_else(|| incompatible("P058 mediation ledger has no current tier"))?;
     let tier = policy
         .tiers
         .iter()
         .find(|tier| tier.tier_id == current_tier_id)
-        .ok_or_else(|| {
-            anyhow::anyhow!(
-                "frozen_snapshot_contract_incompatible: P058 ledger tier is absent from frozen plan"
-            )
-        })?;
+        .ok_or_else(|| incompatible("P058 ledger tier is absent from frozen plan"))?;
     if ledger.run_id != run.id
         || !plan.states.contains_key(&ledger.stage_id)
         || tier.kind != "lead_mediation"
@@ -328,19 +324,14 @@ pub async fn load_mediation_copy_truth_for_execution(
                 "frozen_snapshot_contract_incompatible: P017 execution payload lost its mediation origin"
             );
         }
-        let owner_id = execution.owner_id.as_deref().ok_or_else(|| {
-            anyhow::anyhow!(
-                "frozen_snapshot_contract_incompatible: P017 execution has no mediation owner"
-            )
-        })?;
+        let owner_id = execution
+            .owner_id
+            .as_deref()
+            .ok_or_else(|| incompatible("P017 execution has no mediation owner"))?;
         let mediation_id = execution
             .lead_mediation_record_id
             .as_deref()
-            .ok_or_else(|| {
-                anyhow::anyhow!(
-                    "frozen_snapshot_contract_incompatible: P017 execution has no mediation relation"
-                )
-            })?;
+            .ok_or_else(|| incompatible("P017 execution has no mediation relation"))?;
         if owner_id != mediation_id {
             anyhow::bail!(
                 "frozen_snapshot_contract_incompatible: P017 execution owner and mediation relation differ"
@@ -348,20 +339,12 @@ pub async fn load_mediation_copy_truth_for_execution(
         }
         let mediation = lead_conflict_mediations::find_by_id(pool, mediation_id)
             .await?
-            .ok_or_else(|| {
-                anyhow::anyhow!(
-                    "frozen_snapshot_contract_incompatible: P017 durable mediation is missing"
-                )
-            })?;
+            .ok_or_else(|| incompatible("P017 durable mediation is missing"))?;
         let conflict = workflow_conflicts::list_conflict_history_for_run(pool, run.id)
             .await?
             .into_iter()
             .find(|conflict| conflict.conflict_id == mediation.conflict_id)
-            .ok_or_else(|| {
-                anyhow::anyhow!(
-                    "frozen_snapshot_contract_incompatible: P017 durable conflict is missing"
-                )
-            })?;
+            .ok_or_else(|| incompatible("P017 durable conflict is missing"))?;
         let truth = p017_mediation_copy_truth(plan, run, &conflict, &mediation)?;
         if execution.agent_id != truth.lead_agent_id {
             anyhow::bail!(
@@ -371,18 +354,13 @@ pub async fn load_mediation_copy_truth_for_execution(
         return Ok(Some(truth));
     }
     if p058_owned {
-        let ledger_id = execution.escalation_ledger_id.as_deref().ok_or_else(|| {
-            anyhow::anyhow!(
-                "frozen_snapshot_contract_incompatible: P058 lead execution has no escalation ledger"
-            )
-        })?;
+        let ledger_id = execution
+            .escalation_ledger_id
+            .as_deref()
+            .ok_or_else(|| incompatible("P058 lead execution has no escalation ledger"))?;
         let ledger = escalation::find_ledger_by_id(pool, ledger_id)
             .await?
-            .ok_or_else(|| {
-                anyhow::anyhow!(
-                    "frozen_snapshot_contract_incompatible: P058 durable ledger is missing"
-                )
-            })?;
+            .ok_or_else(|| incompatible("P058 durable ledger is missing"))?;
         return p058_mediation_copy_truth_for_execution(plan, run, &ledger, execution, payload);
     }
     if claimed_origin.is_some() {
@@ -456,13 +434,7 @@ pub fn finalize_owner_prompt_v1(
     body: &str,
 ) -> Result<String> {
     require_v1(plan)?;
-    let assignment = Assignment::StateOwner {
-        agent_id: state.owner.agent_id.clone(),
-        consumers: transition_consumers(plan, state),
-        completion: Completion {
-            kind: "state_owner_transition",
-        },
-    };
+    let assignment = state_owner_assignment(plan, state);
     finalize_prompt(plan, run.id, idea, state, &state.owner, assignment, body)
 }
 
@@ -498,13 +470,7 @@ pub fn preflight_run_mission_context(plan: &RunPlan, run_id: RunId, idea: &Idea)
     validate_idea_size(idea)?;
     for state in plan.states.values() {
         if state.tasks.is_empty() && state.post_approval_tasks.is_empty() && !state.is_end {
-            let assignment = Assignment::StateOwner {
-                agent_id: state.owner.agent_id.clone(),
-                consumers: transition_consumers(plan, state),
-                completion: Completion {
-                    kind: "state_owner_transition",
-                },
-            };
+            let assignment = state_owner_assignment(plan, state);
             serialize_context(plan, run_id, idea, state, &state.owner, assignment)?;
         }
         for task in state.tasks.iter().chain(&state.post_approval_tasks) {
@@ -524,6 +490,30 @@ pub fn validate_persisted_v1_prompt(plan: &RunPlan, prompt: &str) -> Result<()> 
     Ok(())
 }
 
+fn state_owner_assignment(plan: &RunPlan, state: &CompiledState) -> Assignment {
+    Assignment::StateOwner {
+        agent_id: state.owner.agent_id.clone(),
+        consumers: transition_consumers(plan, state),
+        completion: Completion {
+            kind: "state_owner_transition",
+        },
+    }
+}
+
+fn parse_and_validate_payload_context(
+    plan: &RunPlan,
+    payload: &serde_json::Value,
+) -> Result<PersistedAgentMissionContextV1> {
+    let prompt = payload
+        .get("prompt")
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(|| incompatible("V1 retry payload has no persisted prompt"))?;
+    let context = parse_persisted_v1_prompt(prompt)?;
+    validate_persisted_context_shape(plan, &context)?;
+    validate_persisted_payload_authority(plan, payload, &context)?;
+    Ok(context)
+}
+
 pub fn validate_persisted_v1_payload_prompt(
     plan: &RunPlan,
     payload: &serde_json::Value,
@@ -531,17 +521,8 @@ pub fn validate_persisted_v1_payload_prompt(
     if plan.mission_context_version.as_deref() != Some(MISSION_CONTEXT_VERSION) {
         return Ok(());
     }
-    let prompt = payload
-        .get("prompt")
-        .and_then(serde_json::Value::as_str)
-        .ok_or_else(|| {
-            anyhow::anyhow!(
-                "frozen_snapshot_contract_incompatible: V1 retry payload has no persisted prompt"
-            )
-        })?;
-    let context = parse_persisted_v1_prompt(prompt)?;
-    validate_persisted_context_shape(plan, &context)?;
-    validate_persisted_payload_authority(plan, payload, &context)
+    parse_and_validate_payload_context(plan, payload)?;
+    Ok(())
 }
 
 pub fn validate_persisted_v1_payload_prompt_with_truth(
@@ -563,17 +544,7 @@ pub fn validate_persisted_v1_payload_prompt_with_copy_truth(
     if plan.mission_context_version.as_deref() != Some(MISSION_CONTEXT_VERSION) {
         return Ok(());
     }
-    let prompt = payload
-        .get("prompt")
-        .and_then(serde_json::Value::as_str)
-        .ok_or_else(|| {
-            anyhow::anyhow!(
-                "frozen_snapshot_contract_incompatible: V1 retry payload has no persisted prompt"
-            )
-        })?;
-    let context = parse_persisted_v1_prompt(prompt)?;
-    validate_persisted_context_shape(plan, &context)?;
-    validate_persisted_payload_authority(plan, payload, &context)?;
+    let context = parse_and_validate_payload_context(plan, payload)?;
     validate_persisted_durable_truth(run, idea, &context)?;
     validate_persisted_mediation_copy_truth(payload, &context, mediation_truth)
 }
@@ -604,11 +575,8 @@ fn parse_persisted_v1_prompt(prompt: &str) -> Result<PersistedAgentMissionContex
             MAX_MISSION_CONTEXT_BYTES
         );
     }
-    serde_json::from_str(blocks[0]).map_err(|error| {
-        anyhow::anyhow!(
-            "frozen_snapshot_contract_incompatible: persisted V1 mission block is malformed: {error}"
-        )
-    })
+    serde_json::from_str(blocks[0])
+        .map_err(|error| incompatible(format!("persisted V1 mission block is malformed: {error}")))
 }
 
 fn validate_persisted_context_shape(
@@ -624,10 +592,10 @@ fn validate_persisted_context_shape(
         );
     }
     let state = plan.states.get(&context.stage.state_id).ok_or_else(|| {
-        anyhow::anyhow!(
-            "frozen_snapshot_contract_incompatible: persisted mission state '{}' is absent from the frozen plan",
+        incompatible(format!(
+            "persisted mission state '{}' is absent from the frozen plan",
             context.stage.state_id
-        )
+        ))
     })?;
     if context.stage.label != state.label {
         anyhow::bail!(
@@ -655,19 +623,10 @@ fn validate_persisted_context_shape(
                     "frozen_snapshot_contract_incompatible: persisted task assignment contract is invalid"
                 );
             }
-            if origin == "static" {
-                let frozen_task = state
-                    .tasks
-                    .iter()
-                    .chain(&state.post_approval_tasks)
-                    .find(|candidate| {
-                        candidate.task_name == *task && candidate.agent.agent_id == *agent_id
-                    })
-                    .ok_or_else(|| {
-                        anyhow::anyhow!(
-                            "frozen_snapshot_contract_incompatible: persisted static task is absent from frozen state"
-                        )
-                    })?;
+            let static_task = if origin == "static" {
+                let frozen_task = find_static_task(state, task, agent_id).ok_or_else(|| {
+                    incompatible("persisted static task is absent from frozen state")
+                })?;
                 if frozen_task.phase != *phase
                     || frozen_task.parallel != *parallel
                     || frozen_task.outputs != *declared_outputs
@@ -676,44 +635,25 @@ fn validate_persisted_context_shape(
                         "frozen_snapshot_contract_incompatible: persisted static task differs from frozen plan"
                     );
                 }
-                let expected_agent = &frozen_task.agent.agent_id;
-                if expected_agent != agent_id {
+                Some(frozen_task)
+            } else {
+                if *phase != 0 || !*parallel {
                     anyhow::bail!(
-                        "frozen_snapshot_contract_incompatible: persisted static task agent differs from frozen plan"
+                        "frozen_snapshot_contract_incompatible: persisted dynamic task phase/parallel differs from frozen contract"
                     );
                 }
-            } else if *phase != 0 || !*parallel {
-                anyhow::bail!(
-                    "frozen_snapshot_contract_incompatible: persisted dynamic task phase/parallel differs from frozen contract"
-                );
-            }
-            let expected_provider = declared_outputs
-                .iter()
-                .filter(|output| !is_control_plane_owned_output(output))
-                .cloned()
-                .collect::<Vec<_>>();
-            let expected_engine = declared_outputs
-                .iter()
-                .filter(|output| is_control_plane_owned_output(output))
-                .cloned()
-                .collect::<Vec<_>>();
+                None
+            };
+            let (expected_provider, expected_engine) = partition_outputs(declared_outputs);
             if provider_outputs != &expected_provider || engine_owned_outputs != &expected_engine {
                 anyhow::bail!(
                     "frozen_snapshot_contract_incompatible: persisted output ownership projection is invalid"
                 );
             }
-            if origin == "static" {
-                let frozen_task = state
-                    .tasks
-                    .iter()
-                    .chain(&state.post_approval_tasks)
-                    .find(|candidate| {
-                        candidate.task_name == *task && candidate.agent.agent_id == *agent_id
-                    })
-                    .expect("static task existence was checked above");
+            if let Some(frozen_task) = static_task {
                 task_consumers(plan, state, frozen_task)
             } else {
-                dynamic_task_consumers(plan, state, *phase)
+                next_phase_task_consumers(plan, state, &state.tasks, *phase)
             }
         }
         PersistedAssignment::StateOwner {
@@ -803,9 +743,7 @@ fn validate_persisted_mediation_copy_truth(
         return Ok(());
     };
     let expected = expected.ok_or_else(|| {
-        anyhow::anyhow!(
-            "frozen_snapshot_contract_incompatible: copied mediation mission has no durable authority anchor"
-        )
+        incompatible("copied mediation mission has no durable authority anchor")
     })?;
     if origin != &expected.origin
         || context.stage.state_id != expected.stage_id
@@ -818,16 +756,13 @@ fn validate_persisted_mediation_copy_truth(
         );
     }
     if expected.origin == "p017_conflict" {
-        let mediation_record_id = expected.mediation_record_id.as_deref().ok_or_else(|| {
-            anyhow::anyhow!(
-                "frozen_snapshot_contract_incompatible: P017 durable mediation relation is missing"
-            )
-        })?;
-        let object = payload.as_object().ok_or_else(|| {
-            anyhow::anyhow!(
-                "frozen_snapshot_contract_incompatible: V1 retry payload must be an object"
-            )
-        })?;
+        let mediation_record_id = expected
+            .mediation_record_id
+            .as_deref()
+            .ok_or_else(|| incompatible("P017 durable mediation relation is missing"))?;
+        let object = payload
+            .as_object()
+            .ok_or_else(|| incompatible("V1 retry payload must be an object"))?;
         require_payload_string(object, "owner_kind", "lead_conflict_mediation")?;
         require_payload_string(object, "owner_id", mediation_record_id)?;
         require_payload_string(object, "mediation_record_id", mediation_record_id)?;
@@ -840,9 +775,9 @@ fn validate_persisted_payload_authority(
     payload: &serde_json::Value,
     context: &PersistedAgentMissionContextV1,
 ) -> Result<()> {
-    let object = payload.as_object().ok_or_else(|| {
-        anyhow::anyhow!("frozen_snapshot_contract_incompatible: V1 retry payload must be an object")
-    })?;
+    let object = payload
+        .as_object()
+        .ok_or_else(|| incompatible("V1 retry payload must be an object"))?;
     require_payload_string(object, "run_id", &context.run_id)?;
     require_payload_string(object, "stage_id", &context.stage.state_id)?;
     let assignment_agent_id = match &context.assignment {
@@ -861,19 +796,13 @@ fn validate_persisted_payload_authority(
                 let binding_id = object
                     .get("p060_binding_id")
                     .and_then(serde_json::Value::as_str)
-                    .ok_or_else(|| {
-                        anyhow::anyhow!(
-                            "frozen_snapshot_contract_incompatible: dynamic retry payload has no binding identity"
-                        )
-                    })?;
+                    .ok_or_else(|| incompatible("dynamic retry payload has no binding identity"))?;
                 let binding = plan
                     .dynamic_candidate_bindings
                     .iter()
                     .find(|binding| binding.binding_id == binding_id)
                     .ok_or_else(|| {
-                        anyhow::anyhow!(
-                            "frozen_snapshot_contract_incompatible: dynamic retry binding is absent from frozen plan"
-                        )
+                        incompatible("dynamic retry binding is absent from frozen plan")
                     })?;
                 let expected_outputs = vec![dynamic_review_output_name(&binding.agent_id)];
                 if binding.agent_id != *agent_id
@@ -929,16 +858,8 @@ fn validate_persisted_payload_authority(
             let frozen_task = plan
                 .states
                 .get(&context.stage.state_id)
-                .into_iter()
-                .flat_map(|state| state.tasks.iter().chain(&state.post_approval_tasks))
-                .find(|candidate| {
-                    candidate.task_name == *task && candidate.agent.agent_id == *agent_id
-                })
-                .ok_or_else(|| {
-                    anyhow::anyhow!(
-                        "frozen_snapshot_contract_incompatible: persisted static task is absent from frozen state"
-                    )
-                })?;
+                .and_then(|state| find_static_task(state, task, agent_id))
+                .ok_or_else(|| incompatible("persisted static task is absent from frozen state"))?;
             crate::worktree::effective_worktree_strategy_for_task(frozen_task)
         }
         _ => agent.worktree_strategy.clone(),
@@ -952,38 +873,33 @@ fn validate_persisted_payload_authority(
             "frozen_snapshot_contract_incompatible: persisted mission runtime differs from frozen agent authority"
         );
     }
-    let (backend_profile_id, provider, model, effort, max_turns) = provider_authority
-        .as_ref()
-        .map(|authority| {
-            (
-                authority.backend_profile_id.clone(),
-                authority.provider.clone(),
-                authority.model.clone(),
-                authority.effort.clone(),
-                authority.max_turns,
-            )
-        })
-        .unwrap_or_else(|| {
-            (
-                agent.backend_profile_id.clone(),
-                agent.provider.clone(),
-                agent.model.clone(),
-                agent.effort.clone(),
-                agent.max_turns,
-            )
-        });
+    let authority = provider_authority.as_ref();
     for (field, expected) in [
-        ("backend_profile_id", serde_json::json!(backend_profile_id)),
-        ("provider", serde_json::json!(provider)),
-        ("model", serde_json::json!(model)),
-        ("effort", serde_json::json!(effort)),
-        ("max_turns", serde_json::json!(max_turns)),
+        (
+            "backend_profile_id",
+            serde_json::json!(authority
+                .map(|a| &a.backend_profile_id)
+                .unwrap_or(&agent.backend_profile_id)),
+        ),
+        (
+            "provider",
+            serde_json::json!(authority.map(|a| &a.provider).unwrap_or(&agent.provider)),
+        ),
+        (
+            "model",
+            serde_json::json!(authority.map(|a| &a.model).unwrap_or(&agent.model)),
+        ),
+        (
+            "effort",
+            serde_json::json!(authority.map(|a| &a.effort).unwrap_or(&agent.effort)),
+        ),
+        (
+            "max_turns",
+            serde_json::json!(authority.map(|a| a.max_turns).unwrap_or(agent.max_turns)),
+        ),
         (
             "temperature",
-            serde_json::json!(provider_authority
-                .as_ref()
-                .map(|authority| authority.temperature)
-                .unwrap_or(agent.temperature)),
+            serde_json::json!(authority.map(|a| a.temperature).unwrap_or(agent.temperature)),
         ),
         (
             "permission_profile",
@@ -1062,24 +978,17 @@ fn health_fallback_provider_authority(
     if raw_fallback.is_null() {
         return Ok(None);
     }
-    let fallback = raw_fallback.as_object().ok_or_else(|| {
-        anyhow::anyhow!(
-            "frozen_snapshot_contract_incompatible: provider health fallback attestation must be an object"
-        )
-    })?;
+    let fallback = raw_fallback
+        .as_object()
+        .ok_or_else(|| incompatible("provider health fallback attestation must be an object"))?;
     let reason = fallback
         .get("reason")
         .and_then(serde_json::Value::as_str)
-        .ok_or_else(|| {
-            anyhow::anyhow!(
-                "frozen_snapshot_contract_incompatible: provider health fallback has no reason"
-            )
-        })?;
-    let frozen_backend_profile_id = frozen_agent.backend_profile_id.as_deref().ok_or_else(|| {
-        anyhow::anyhow!(
-            "frozen_snapshot_contract_incompatible: health fallback source has no frozen backend profile"
-        )
-    })?;
+        .ok_or_else(|| incompatible("provider health fallback has no reason"))?;
+    let frozen_backend_profile_id = frozen_agent
+        .backend_profile_id
+        .as_deref()
+        .ok_or_else(|| incompatible("health fallback source has no frozen backend profile"))?;
     require_payload_string(fallback, "from_provider", &frozen_agent.provider)?;
     require_payload_string(
         fallback,
@@ -1090,25 +999,14 @@ fn health_fallback_provider_authority(
     let target_backend_profile_id = fallback
         .get("to_backend_profile_id")
         .and_then(serde_json::Value::as_str)
-        .ok_or_else(|| {
-            anyhow::anyhow!(
-                "frozen_snapshot_contract_incompatible: provider health fallback has no target backend profile"
-            )
-        })?;
-    let catalog: AgentCatalogFile =
-        serde_json::from_str(&plan.catalog_snapshot_json).map_err(|error| {
-            anyhow::anyhow!(
-                "frozen_snapshot_contract_incompatible: frozen agent catalog is malformed: {error}"
-            )
-        })?;
+        .ok_or_else(|| incompatible("provider health fallback has no target backend profile"))?;
+    let catalog = load_frozen_catalog(plan)?;
     let profile = catalog
         .backend_profiles
         .as_ref()
         .and_then(|profiles| profiles.get(target_backend_profile_id))
         .ok_or_else(|| {
-            anyhow::anyhow!(
-                "frozen_snapshot_contract_incompatible: provider health fallback target profile is absent from frozen catalog"
-            )
+            incompatible("provider health fallback target profile is absent from frozen catalog")
         })?;
     require_payload_string(fallback, "to_provider", &profile.provider)?;
 
@@ -1119,9 +1017,7 @@ fn health_fallback_provider_authority(
                 .and_then(serde_json::Value::as_str)
                 .filter(|id| !id.trim().is_empty())
                 .ok_or_else(|| {
-                    anyhow::anyhow!(
-                        "frozen_snapshot_contract_incompatible: provider health fallback has no failed execution identity"
-                    )
+                    incompatible("provider health fallback has no failed execution identity")
                 })?;
             if failed_execution_id != failed_execution_id.trim() {
                 anyhow::bail!(
@@ -1154,6 +1050,31 @@ fn health_fallback_provider_authority(
     }))
 }
 
+fn extract_targeted_provider_fallback<'a>(
+    payload: &'a serde_json::Map<String, serde_json::Value>,
+) -> Option<(
+    &'a serde_json::Map<String, serde_json::Value>,
+    &'a serde_json::Map<String, serde_json::Value>,
+    &'a str,
+)> {
+    let retry = payload
+        .get("targeted_retry")
+        .and_then(serde_json::Value::as_object)?;
+    let fallback = retry
+        .get("provider_fallback")
+        .and_then(serde_json::Value::as_object)?;
+    let reason = fallback.get("reason").and_then(serde_json::Value::as_str)?;
+    if !matches!(
+        reason,
+        "p058_backend_profile_tier"
+            | "p058_same_backend_retry"
+            | "source_contract_outputs_missing"
+    ) {
+        return None;
+    }
+    Some((retry, fallback, reason))
+}
+
 /// A retry chooses a profile from the frozen catalog, without changing the agent's
 /// mission, permissions, tool access or output contract. The asynchronous copy
 /// boundary additionally anchors this declaration to the persisted execution.
@@ -1163,28 +1084,9 @@ fn targeted_retry_provider_authority(
     payload: &serde_json::Map<String, serde_json::Value>,
     frozen_agent: &ResolvedAgent,
 ) -> Result<Option<HealthFallbackProviderAuthority>> {
-    let Some(retry) = payload
-        .get("targeted_retry")
-        .and_then(serde_json::Value::as_object)
-    else {
+    let Some((retry, fallback, reason)) = extract_targeted_provider_fallback(payload) else {
         return Ok(None);
     };
-    let Some(fallback) = retry
-        .get("provider_fallback")
-        .and_then(serde_json::Value::as_object)
-    else {
-        return Ok(None);
-    };
-    if !matches!(
-        fallback.get("reason").and_then(serde_json::Value::as_str),
-        Some(
-            "p058_backend_profile_tier"
-                | "p058_same_backend_retry"
-                | "source_contract_outputs_missing"
-        )
-    ) {
-        return Ok(None);
-    }
     let field =
         |object: &serde_json::Map<String, serde_json::Value>, name: &str| -> Result<String> {
             object
@@ -1192,43 +1094,42 @@ fn targeted_retry_provider_authority(
                 .and_then(serde_json::Value::as_str)
                 .filter(|value| !value.is_empty())
                 .map(str::to_owned)
-                .ok_or_else(|| {
-                    anyhow::anyhow!(
-                "frozen_snapshot_contract_incompatible: targeted provider fallback has no {name}")
-                })
+                .ok_or_else(|| incompatible(format!("targeted provider fallback has no {name}")))
         };
     let target = field(fallback, "to_backend_profile_id")?;
     let source = field(fallback, "from_backend_profile_id")?;
-    let reason = field(fallback, "reason")?;
     let catalog: AgentCatalogFile = serde_json::from_str(&plan.catalog_snapshot_json)?;
-    let profiles = catalog.backend_profiles.as_ref().ok_or_else(|| {
-        anyhow::anyhow!(
-            "frozen_snapshot_contract_incompatible: targeted fallback has no frozen profiles"
-        )
-    })?;
-    let profile = profiles.get(&target).ok_or_else(|| anyhow::anyhow!(
-        "frozen_snapshot_contract_incompatible: targeted fallback profile is absent from frozen catalog"))?;
-    let source_profile = profiles.get(&source).ok_or_else(|| anyhow::anyhow!(
-        "frozen_snapshot_contract_incompatible: targeted fallback source is absent from frozen catalog"))?;
+    let profiles = catalog
+        .backend_profiles
+        .as_ref()
+        .ok_or_else(|| incompatible("targeted fallback has no frozen profiles"))?;
+    let profile = profiles
+        .get(&target)
+        .ok_or_else(|| incompatible("targeted fallback profile is absent from frozen catalog"))?;
+    let source_profile = profiles
+        .get(&source)
+        .ok_or_else(|| incompatible("targeted fallback source is absent from frozen catalog"))?;
     require_provider_alias(fallback, "to_provider", &profile.provider)?;
     require_provider_alias(fallback, "from_provider", &source_profile.provider)?;
-    match reason.as_str() {
+    match reason {
         "p058_backend_profile_tier" | "p058_same_backend_retry" => {
             require_payload_string(retry, "reason", "p058_escalation_retry")?;
             let escalation = retry
                 .get("escalation")
                 .and_then(serde_json::Value::as_object)
-                .ok_or_else(|| {
-                    anyhow::anyhow!(
-                        "frozen_snapshot_contract_incompatible: P058 retry has no tier authority"
-                    )
-                })?;
+                .ok_or_else(|| incompatible("P058 retry has no tier authority"))?;
             let policy_id = field(escalation, "policy_id")?;
             let tier_id = field(escalation, "tier_id")?;
-            let policy = plan.escalation_policies.iter().find(|policy| policy.policy_id == policy_id)
-                .ok_or_else(|| anyhow::anyhow!("frozen_snapshot_contract_incompatible: P058 retry policy is absent from frozen plan"))?;
-            let tier = policy.tiers.iter().find(|tier| tier.tier_id == tier_id)
-                .ok_or_else(|| anyhow::anyhow!("frozen_snapshot_contract_incompatible: P058 retry tier is absent from frozen plan"))?;
+            let policy = plan
+                .escalation_policies
+                .iter()
+                .find(|policy| policy.policy_id == policy_id)
+                .ok_or_else(|| incompatible("P058 retry policy is absent from frozen plan"))?;
+            let tier = policy
+                .tiers
+                .iter()
+                .find(|tier| tier.tier_id == tier_id)
+                .ok_or_else(|| incompatible("P058 retry tier is absent from frozen plan"))?;
             require_payload_string(escalation, "tier_kind_raw", &tier.kind)?;
             if (reason == "p058_backend_profile_tier"
                 && (tier.kind != "backend_profile"
@@ -1313,31 +1214,11 @@ async fn validate_targeted_provider_copy_truth(
     execution: &AgentExecution,
     payload: &serde_json::Value,
 ) -> Result<()> {
-    let Some(retry) = payload
-        .get("targeted_retry")
-        .and_then(serde_json::Value::as_object)
+    let Some((retry, fallback, _)) = payload.as_object().and_then(extract_targeted_provider_fallback)
     else {
         return Ok(());
     };
-    let Some(fallback) = retry
-        .get("provider_fallback")
-        .and_then(serde_json::Value::as_object)
-    else {
-        return Ok(());
-    };
-    if !matches!(
-        fallback.get("reason").and_then(serde_json::Value::as_str),
-        Some(
-            "p058_backend_profile_tier"
-                | "p058_same_backend_retry"
-                | "source_contract_outputs_missing"
-        )
-    ) {
-        return Ok(());
-    }
-    let missing = || {
-        anyhow::anyhow!("frozen_snapshot_contract_incompatible: targeted provider retry lacks durable execution lineage")
-    };
+    let missing = || incompatible("targeted provider retry lacks durable execution lineage");
     let authority_id = payload
         .get("retry_authority_id")
         .and_then(serde_json::Value::as_str)
@@ -1501,32 +1382,44 @@ fn frozen_agent(plan: &RunPlan, agent_id: &str) -> Result<ResolvedAgent> {
         .filter(|binding| binding.agent_id == agent_id)
         .find_map(|binding| serde_json::from_str(&binding.resolved_agent_snapshot_json).ok())
         .ok_or_else(|| {
-            anyhow::anyhow!(
-                "frozen_snapshot_contract_incompatible: payload agent '{agent_id}' is absent from frozen plan"
-            )
+            incompatible(format!(
+                "payload agent '{agent_id}' is absent from frozen plan"
+            ))
         })
 }
 
+fn load_frozen_catalog(plan: &RunPlan) -> Result<AgentCatalogFile> {
+    serde_json::from_str(&plan.catalog_snapshot_json)
+        .map_err(|error| incompatible(format!("frozen agent catalog is malformed: {error}")))
+}
+
+fn find_static_task<'a>(
+    state: &'a CompiledState,
+    task: &str,
+    agent_id: &str,
+) -> Option<&'a CompiledTask> {
+    state
+        .tasks
+        .iter()
+        .chain(&state.post_approval_tasks)
+        .find(|candidate| candidate.task_name == task && candidate.agent.agent_id == agent_id)
+}
+
+fn partition_outputs(declared_outputs: &[String]) -> (Vec<String>, Vec<String>) {
+    declared_outputs
+        .iter()
+        .cloned()
+        .partition(|output| !is_control_plane_owned_output(output))
+}
+
 fn frozen_system_lead_authority(plan: &RunPlan) -> Result<(ResolvedAgent, String)> {
-    let catalog: AgentCatalogFile =
-        serde_json::from_str(&plan.catalog_snapshot_json).map_err(|error| {
-            anyhow::anyhow!(
-                "frozen_snapshot_contract_incompatible: frozen agent catalog is malformed: {error}"
-            )
-        })?;
-    let lead_entry = validate_catalog_has_exactly_one_system_lead(&catalog).map_err(|error| {
-        anyhow::anyhow!(
-            "frozen_snapshot_contract_incompatible: frozen system lead authority is invalid: {error}"
-        )
-    })?;
+    let catalog = load_frozen_catalog(plan)?;
+    let lead_entry = validate_catalog_has_exactly_one_system_lead(&catalog)
+        .map_err(|error| incompatible(format!("frozen system lead authority is invalid: {error}")))?;
     let lead_resolution_contract = lead_entry
         .lead_resolution_contract
         .as_deref()
-        .ok_or_else(|| {
-            anyhow::anyhow!(
-                "frozen_snapshot_contract_incompatible: frozen system lead has no resolution contract"
-            )
-        })?
+        .ok_or_else(|| incompatible("frozen system lead has no resolution contract"))?
         .to_string();
     let lead = frozen_agent(plan, &lead_entry.id)?;
     Ok((lead, lead_resolution_contract))
@@ -1734,16 +1627,7 @@ fn task_assignment(plan: &RunPlan, state: &CompiledState, task: &CompiledTask) -
         "dynamic_parallel"
     };
     let declared_outputs = task.outputs.clone();
-    let provider_outputs = declared_outputs
-        .iter()
-        .filter(|output| !is_control_plane_owned_output(output))
-        .cloned()
-        .collect();
-    let engine_owned_outputs = declared_outputs
-        .iter()
-        .filter(|output| is_control_plane_owned_output(output))
-        .cloned()
-        .collect();
+    let (provider_outputs, engine_owned_outputs) = partition_outputs(&declared_outputs);
     Assignment::Task {
         origin,
         task: task.task_name.clone(),
@@ -1782,34 +1666,22 @@ fn task_consumers(plan: &RunPlan, state: &CompiledState, task: &CompiledTask) ->
     } else {
         &state.tasks
     };
-    let next_phase = declared_tasks
-        .iter()
-        .map(|candidate| candidate.phase)
-        .filter(|phase| *phase > task.phase)
-        .min();
-    if let Some(next_phase) = next_phase {
-        return declared_tasks
-            .iter()
-            .filter(|candidate| candidate.phase == next_phase)
-            .map(|candidate| Consumer::Task {
-                task: candidate.task_name.clone(),
-                agent_id: candidate.agent.agent_id.clone(),
-            })
-            .collect();
-    }
-    transition_consumers(plan, state)
+    next_phase_task_consumers(plan, state, declared_tasks, task.phase)
 }
 
-fn dynamic_task_consumers(plan: &RunPlan, state: &CompiledState, phase: u32) -> Vec<Consumer> {
-    let next_phase = state
-        .tasks
+fn next_phase_task_consumers(
+    plan: &RunPlan,
+    state: &CompiledState,
+    tasks: &[CompiledTask],
+    phase: u32,
+) -> Vec<Consumer> {
+    let next_phase = tasks
         .iter()
         .map(|candidate| candidate.phase)
         .filter(|candidate_phase| *candidate_phase > phase)
         .min();
     if let Some(next_phase) = next_phase {
-        return state
-            .tasks
+        return tasks
             .iter()
             .filter(|candidate| candidate.phase == next_phase)
             .map(|candidate| Consumer::Task {
