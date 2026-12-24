@@ -11108,11 +11108,6 @@ fn resolve_predicate_artifact_path(
     None
 }
 
-fn read_json_file(path: &str) -> Option<serde_json::Value> {
-    let content = std::fs::read_to_string(path).ok()?;
-    serde_json::from_str(&content).ok()
-}
-
 fn resolve_run_template(template: &str, run: &domain::run::Run) -> String {
     resolve_path_template(
         template,
