@@ -10708,7 +10708,7 @@ impl BackgroundExecutor {
         stage_id: &str,
         provider: &str,
         model: Option<String>,
-        cont: &db::repos::agent_work_continuations::ContinuationRecord,
+        cont: &domain::continuation::ContinuationRecord,
         continuation_id: &str,
         worker_pid: i64,
         daemon_generation_id: &str,
@@ -15289,7 +15289,7 @@ impl BackgroundExecutor {
                 let _degraded_outputs_satisfy_stage = import_result.degraded_outputs_satisfy_stage;
                 // SEC-P079-SETTLEMENT-002: terminal P079 settle runs AFTER CAS.
                 repair_outcome
-                    .settle_after_import(&self.pool, import_result.output_settlement)
+                    .settle_after_import(&self.pool, &import_result.output_settlement)
                     .await;
                 if let Some(capture) = result.provider_session_store_capture.as_ref() {
                     let preserve_failure = final_agent_status == AgentStatus::Failed;

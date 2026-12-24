@@ -1507,13 +1507,13 @@ impl RepairOutcome {
     pub(super) async fn settle_after_import(
         &self,
         pool: &PgPool,
-        disposition: domain::agent::AgentOutputSettlement,
+        disposition: &domain::agent::AgentOutputSettlement,
     ) {
         let Some((repair, recovered_settlement)) = &self.materialized else {
             return;
         };
         let now = chrono::Utc::now().to_rfc3339();
-        let cas_rejected = disposition == domain::agent::AgentOutputSettlement::IgnoredLateOutputs;
+        let cas_rejected = *disposition == domain::agent::AgentOutputSettlement::IgnoredLateOutputs;
         let (status, action, settlement, lease_result) = if cas_rejected {
             (
                 "blocked",
