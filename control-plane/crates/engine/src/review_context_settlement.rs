@@ -27,8 +27,8 @@ fn resolve_declared_source(
     value: &Value,
     run_id: Option<RunId>,
     origins: &BTreeMap<String, Vec<SourceReference>>,
-    missing_id_msg: &str,
-    unknown_issue_msg: &str,
+    missing_id_msg: &'static str,
+    unknown_issue_msg: &'static str,
     mismatch_msg: &str,
 ) -> Result<(String, SourceReference)> {
     let id = value
