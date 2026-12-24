@@ -327,8 +327,7 @@ struct ArtifactContentRenderer: View {
                 Label(notice.message, systemImage: "scissors")
                     .font(.caption).foregroundStyle(.secondary)
                     .padding(.horizontal, 10).padding(.vertical, 7)
-                    .background(Color.secondary.opacity(0.08))
-                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .artifactMutedSurface(cornerRadius: 8)
                     .textSelection(.enabled)
             }
             switch prepared.intent {
@@ -542,7 +541,7 @@ private struct MarkdownDocumentBlockView: View {
                 if let language, !language.isEmpty { Text(language.uppercased()).font(.caption.monospaced()).foregroundStyle(.secondary) }
                 MarkdownDocumentTextView(attributedString: MarkdownAttributedStringBuilder.build(markdown: code, role: .codeBlock), backgroundColor: NSColor.controlBackgroundColor)
                     .frame(maxWidth: .infinity, alignment: .leading).padding(12)
-                    .background(Color.secondary.opacity(0.08)).clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .artifactMutedSurface(cornerRadius: 12)
             }
         case let .table(table):
             Grid(alignment: .leading, horizontalSpacing: 0, verticalSpacing: 0) {
@@ -590,7 +589,7 @@ private struct MarkdownDocumentBlockView: View {
                 }
             }
             .padding(10).frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color.secondary.opacity(0.08)).clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .artifactMutedSurface(cornerRadius: 10)
         }
     }
 }
@@ -782,7 +781,7 @@ private struct ProposalReviewSummaryArtifactView: View {
                     proposalSection("Advisory Follow-Ups", items: p.advisoryFollowUps)
                     proposalSection("Recurring Themes", items: p.recurringThemes)
                 }
-                .padding(12).background(Color.secondary.opacity(0.08)).clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .padding(12).artifactMutedSurface(cornerRadius: 10)
             }
             DisclosureGroup("Raw JSON") { JSONTreeDocumentView(rawJSON: rawJSON).padding(.top, 8) }
         }
@@ -901,10 +900,9 @@ struct DiffArtifactView: View {
     }
 }
 
-enum ArtifactInspectorSkillTruthFormatter {
-    static func compactSummary(_ summary: String) -> String? {
-        let compacted = summary.components(separatedBy: .whitespacesAndNewlines).filter { !$0.isEmpty }.joined(separator: " ")
-        guard !compacted.isEmpty else { return nil }
-        return compacted.count > 221 ? String(compacted.prefix(220)) + "…" : compacted
+private extension View {
+    func artifactMutedSurface(cornerRadius: CGFloat) -> some View {
+        background(Color.secondary.opacity(0.08))
+            .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
     }
 }
