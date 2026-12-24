@@ -380,7 +380,7 @@ async fn load_unrecovered_interrupted_receipts(
 
 async fn load_signal_rows(
     pool: &PgPool,
-    sql: &str,
+    sql: &'static str,
     context: &'static str,
 ) -> Result<Vec<IssuedSignalRow>> {
     let rows = sqlx::query(sql).fetch_all(pool).await.context(context)?;

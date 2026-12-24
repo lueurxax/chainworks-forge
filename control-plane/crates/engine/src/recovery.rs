@@ -2775,7 +2775,7 @@ impl RecoveryService {
                         .or(staging_sha.as_deref())
                         .map(str::to_string);
                     if canonical_sha.is_some() && canonical_sha == expected_sha {
-                        self.commit_p090_recovered_row(row, canonical_sha, Some(Utc::now()))
+                        self.commit_p090_recovered_row(&row, canonical_sha, Some(Utc::now()))
                             .await?;
                         recovered += 1;
                     } else {
@@ -2799,7 +2799,7 @@ impl RecoveryService {
                 "committed" if row.canonical_after_sha256.is_none() => {
                     let canonical_sha = sha256_file_if_exists(&row.canonical_path)?;
                     self.commit_p090_recovered_row(
-                        row,
+                        &row,
                         canonical_sha,
                         row.committed_at.or(Some(Utc::now())),
                     )
