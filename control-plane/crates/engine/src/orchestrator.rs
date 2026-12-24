@@ -597,6 +597,36 @@ impl Orchestrator {
         });
     }
 
+    async fn maybe_complete_blocked_implementation_review(
+        &self,
+        run_id: RunId,
+        current_state_id: &str,
+        stage: &StageExecution,
+        state: &workflow::plan::CompiledState,
+        plan: &workflow::plan::RunPlan,
+        run: &domain::run::Run,
+    ) -> Result<Option<AdvanceProgress>> {
+        if !self
+            .synthesize_blocked_implementation_review_if_needed(run_id, stage, state, plan, run)
+            .await?
+        {
+            return Ok(None);
+        }
+        self.settle_stage_and_emit(
+            run_id,
+            stage.id,
+            StageSettlementKind::Completed,
+            StageStatus::Completed,
+            Utc::now(),
+        )
+        .await?;
+        let all_stages = stages::list_by_run(&self.pool, run_id).await?;
+        Ok(Some(
+            self.evaluate_and_transition(run_id, current_state_id, plan, &all_stages)
+                .await?,
+        ))
+    }
+
     async fn settle_stage_and_emit(
         &self,
         run_id: RunId,
@@ -1529,24 +1559,18 @@ impl Orchestrator {
             };
             stages::update_status(&self.pool, stage.id, StageStatus::Running).await?;
             self.emit_stage_status(run_id, stage.id, StageStatus::Running);
-            if self
-                .synthesize_blocked_implementation_review_if_needed(
-                    run_id, &stage, state, &plan, run,
+            if let Some(progress) = self
+                .maybe_complete_blocked_implementation_review(
+                    run_id,
+                    &current_state_id,
+                    &stage,
+                    state,
+                    &plan,
+                    run,
                 )
                 .await?
             {
-                self.settle_stage_and_emit(
-                    run_id,
-                    stage.id,
-                    StageSettlementKind::Completed,
-                    StageStatus::Completed,
-                    Utc::now(),
-                )
-                .await?;
-                let all_stages = stages::list_by_run(&self.pool, run_id).await?;
-                return self
-                    .evaluate_and_transition(run_id, &current_state_id, &plan, &all_stages)
-                    .await;
+                return Ok(progress);
             }
         }
 
@@ -1693,22 +1717,18 @@ impl Orchestrator {
             }
         }
 
-        if self
-            .synthesize_blocked_implementation_review_if_needed(run_id, &stage, state, &plan, &run)
+        if let Some(progress) = self
+            .maybe_complete_blocked_implementation_review(
+                run_id,
+                &current_state_id,
+                &stage,
+                state,
+                &plan,
+                &run,
+            )
             .await?
         {
-            self.settle_stage_and_emit(
-                run_id,
-                stage.id,
-                StageSettlementKind::Completed,
-                StageStatus::Completed,
-                Utc::now(),
-            )
-            .await?;
-            let all_stages = stages::list_by_run(&self.pool, run_id).await?;
-            return self
-                .evaluate_and_transition(run_id, &current_state_id, &plan, &all_stages)
-                .await;
+            return Ok(progress);
         }
 
         // Fetch the originating idea so we can inject its title+body into
@@ -1934,9 +1954,7 @@ impl Orchestrator {
         if status == stages::StageCommit::Unclaimed {
             return Ok(None);
         }
-        let _ = self.events.send(DomainEvent::StageStatusChanged {
-            run_id, stage_execution_id: stage.id, status: StageStatus::Running,
-        });
+        self.emit_stage_status(run_id, stage.id, StageStatus::Running);
         if run.status != RunStatus::Running {
             let _ = self.events.send(DomainEvent::RunStatusChanged {
                 run_id, status: RunStatus::Running,
@@ -3545,11 +3563,7 @@ impl Orchestrator {
                     .await?;
                 }
                 tx.commit().await?;
-                let _ = self.events.send(DomainEvent::StageStatusChanged {
-                    run_id,
-                    stage_execution_id: stage.id,
-                    status: StageStatus::Failed,
-                });
+                self.emit_stage_status(run_id, stage.id, StageStatus::Failed);
                 let _ = self.events.send(DomainEvent::RunStatusChanged {
                     run_id,
                     status: RunStatus::Blocked,
@@ -4551,11 +4565,7 @@ impl Orchestrator {
             .await?;
         tx.commit().await?;
         db::pool::log_write_transaction(operation_name, tx_started);
-        let _ = self.events.send(DomainEvent::StageStatusChanged {
-            run_id,
-            stage_execution_id: stage.id,
-            status: StageStatus::Failed,
-        });
+        self.emit_stage_status(run_id, stage.id, StageStatus::Failed);
         let _ = self.events.send(DomainEvent::RunStatusChanged {
             run_id,
             status: RunStatus::Blocked,
@@ -5575,9 +5585,7 @@ impl Orchestrator {
         published: bool,
     ) -> AdvanceProgress {
         let run_id = run.id;
-        let _ = self.events.send(DomainEvent::StageStatusChanged {
-            run_id, stage_execution_id: stage.id, status: StageStatus::WaitingApproval,
-        });
+        self.emit_stage_status(run_id, stage.id, StageStatus::WaitingApproval);
         let _ = self.events.send(DomainEvent::ApprovalRequested {
             run_id, approval_id: approval.id, stage_id: stage.stage_id.clone(),
         });
@@ -6280,11 +6288,7 @@ impl Orchestrator {
             "orchestrator.DynamicPromptFinalizationFailure",
             tx_started,
         );
-        let _ = self.events.send(DomainEvent::StageStatusChanged {
-            run_id,
-            stage_execution_id: stage.id,
-            status: StageStatus::Blocked,
-        });
+        self.emit_stage_status(run_id, stage.id, StageStatus::Blocked);
         let _ = self.events.send(DomainEvent::RunStatusChanged {
             run_id,
             status: RunStatus::Blocked,
@@ -6840,9 +6844,7 @@ impl Orchestrator {
                 let commit = basis.with_writer_pin(pin?).finishing(finishing)
                     .commit(&self.pool, &run, &cursor).await?;
                 if let Some(stage_execution_id) = completed {
-                    let _ = self.events.send(DomainEvent::StageStatusChanged {
-                        run_id, stage_execution_id, status: StageStatus::Completed,
-                    });
+                    self.emit_stage_status(run_id, stage_execution_id, StageStatus::Completed);
                 }
                 crate::work_queue::trace_advance_enqueued(
                     Some(run_id), &commit.id, "workflow.transition.commit", None,
@@ -8485,11 +8487,7 @@ impl Orchestrator {
                     info!(run_id = %run_id, stage_id = %stage.stage_id, "Activating next stage");
                     crate::agent_mission_context::validate_legacy_flat_invoke_agent(run)?;
                     stages::update_status(&self.pool, stage.id, StageStatus::Running).await?;
-                    let _ = self.events.send(DomainEvent::StageStatusChanged {
-                        run_id,
-                        stage_execution_id: stage.id,
-                        status: StageStatus::Running,
-                    });
+                    self.emit_stage_status(run_id, stage.id, StageStatus::Running);
 
                     if !matches!(run.status, RunStatus::Running) {
                         runs::update_status(&self.pool, run_id, RunStatus::Running).await?;
@@ -9298,28 +9296,19 @@ fn p058_escalation_tier_provider_fallback(
         );
 
         return Some(P058EscalationProviderOverride {
-            reason: "p058_lead_mediation_tier",
-            from_backend_profile_id,
-            from_provider,
-            backend_profile_id: target_backend_profile_id,
-            provider,
             agent_id: Some(lead_agent_id),
-            model: profile
-                .get("model")
-                .and_then(serde_json::Value::as_str)
-                .map(ToOwned::to_owned),
-            effort: profile
-                .get("effort")
-                .and_then(serde_json::Value::as_str)
-                .map(ToOwned::to_owned),
-            max_turns: profile.get("max_turns").and_then(serde_json::Value::as_i64),
-            temperature: profile
-                .get("temperature")
-                .and_then(serde_json::Value::as_f64),
             output_contract: Some(lead_resolution_contract_id),
             task_outputs: Some(vec!["lead_resolution".to_string()]),
             declared_outputs: Some(declared_outputs),
             prompt: Some(prompt),
+            ..build_p058_provider_override(
+                "p058_lead_mediation_tier",
+                from_backend_profile_id,
+                from_provider,
+                target_backend_profile_id,
+                provider,
+                profile,
+            )
         });
     }
 
@@ -9334,13 +9323,31 @@ fn p058_escalation_tier_provider_fallback(
         .as_object()?;
     let provider = profile.get("provider")?.as_str()?.to_string();
 
-    Some(P058EscalationProviderOverride {
-        reason: "p058_backend_profile_tier",
+    Some(build_p058_provider_override(
+        "p058_backend_profile_tier",
         from_backend_profile_id,
         from_provider,
-        backend_profile_id: target_backend_profile_id.to_string(),
+        target_backend_profile_id.to_string(),
         provider,
+        profile,
+    ))
+}
+
+fn build_p058_provider_override(
+    reason: &'static str,
+    from_backend_profile_id: Option<String>,
+    from_provider: String,
+    backend_profile_id: String,
+    provider: String,
+    profile: &serde_json::Map<String, serde_json::Value>,
+) -> P058EscalationProviderOverride {
+    P058EscalationProviderOverride {
+        reason,
+        from_backend_profile_id,
+        from_provider,
         agent_id: None,
+        backend_profile_id,
+        provider,
         model: profile
             .get("model")
             .and_then(serde_json::Value::as_str)
@@ -9357,7 +9364,7 @@ fn p058_escalation_tier_provider_fallback(
         task_outputs: None,
         declared_outputs: None,
         prompt: None,
-    })
+    }
 }
 
 async fn provider_family_quota_wait_active(
