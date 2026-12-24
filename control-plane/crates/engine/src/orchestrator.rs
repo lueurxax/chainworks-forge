@@ -561,15 +561,53 @@ impl Orchestrator {
         &self,
         run: &domain::run::Run,
     ) -> Result<AdvanceProgress> {
-        // boundary-no-op: internal orchestrator status/completion helpers; no wire/auth boundary change.
+        // boundary-no-op: internal engine orchestrator deduplication; no boundary contract change
         let now = Utc::now();
         self.mark_run_completed_and_refresh(run.id, now).await?;
+        self.finish_completed_run_hooks(run, false, now).await
+    }
+
+    async fn finish_completed_run_hooks(
+        &self,
+        run: &domain::run::Run,
+        cleanup_worktree: bool,
+        now: chrono::DateTime<Utc>,
+    ) -> Result<AdvanceProgress> {
         self.enqueue_steward_analysis(Some(run.id)).await?;
+        if cleanup_worktree {
+            self.cleanup_worktree_if_needed(run).await;
+        }
         let _ = self.events.send(DomainEvent::RunStatusChanged {
             run_id: run.id,
             status: RunStatus::Completed,
         });
         Ok(AdvanceProgress::completed(run, now))
+    }
+
+    fn emit_stage_status(
+        &self,
+        run_id: RunId,
+        stage_execution_id: StageExecutionId,
+        status: StageStatus,
+    ) {
+        let _ = self.events.send(DomainEvent::StageStatusChanged {
+            run_id,
+            stage_execution_id,
+            status,
+        });
+    }
+
+    async fn settle_stage_and_emit(
+        &self,
+        run_id: RunId,
+        stage_execution_id: StageExecutionId,
+        kind: StageSettlementKind,
+        status: StageStatus,
+        now: chrono::DateTime<Utc>,
+    ) -> Result<()> {
+        stages::settle(&self.pool, stage_execution_id, kind, now).await?;
+        self.emit_stage_status(run_id, stage_execution_id, status);
+        Ok(())
     }
 
     async fn set_run_status_and_emit(&self, run_id: RunId, status: RunStatus) -> Result<()> {
@@ -1248,25 +1286,24 @@ impl Orchestrator {
                                 stages::StageCommit::Unclaimed
                             };
                             if closing == stages::StageCommit::Unclaimed {
-                                stages::settle(&self.pool, stage.id, kind, now).await?;
+                                self.settle_stage_and_emit(
+                                    run_id,
+                                    stage.id,
+                                    kind,
+                                    settle_status.clone(),
+                                    now,
+                                )
+                                .await?;
+                            } else {
+                                self.emit_stage_status(run_id, stage.id, settle_status.clone());
                             }
-                            let _ = self.events.send(DomainEvent::StageStatusChanged {
-                                run_id,
-                                stage_execution_id: stage.id,
-                                status: settle_status.clone(),
-                            });
                             if closing != stages::StageCommit::Unclaimed {
                                 if closing != stages::StageCommit::Projected {
                                     projections::publish_run_progress(&self.pool,run_id).await?;
                                 }
-                                self.enqueue_steward_analysis(Some(run_id)).await?;
-                                if state.is_end {
-                                    self.cleanup_worktree_if_needed(run).await;
-                                }
-                                let _ = self.events.send(DomainEvent::RunStatusChanged {
-                                    run_id, status:RunStatus::Completed,
-                                });
-                                return Ok(AdvanceProgress::completed(run, now));
+                                return self
+                                    .finish_completed_run_hooks(run, state.is_end, now)
+                                    .await;
                             }
                             if settle_status == StageStatus::Completed {
                                 // P044 §3h: End states with tasks complete the run
@@ -1281,13 +1318,9 @@ impl Orchestrator {
                                         "End state with tasks complete — marking run Completed"
                                     );
                                     self.mark_run_completed_and_refresh(run_id, now).await?;
-                                    self.enqueue_steward_analysis(Some(run_id)).await?;
-                                    self.cleanup_worktree_if_needed(&run).await;
-                                    let _ = self.events.send(DomainEvent::RunStatusChanged {
-                                        run_id,
-                                        status: RunStatus::Completed,
-                                    });
-                                    return Ok(AdvanceProgress::completed(run, now));
+                                    return self
+                                        .finish_completed_run_hooks(run, true, now)
+                                        .await;
                                 }
                                 // P077: Synthesize and persist closeout readiness before
                                 // transition evaluation so implementation_closeout_readiness_v1
@@ -1374,13 +1407,7 @@ impl Orchestrator {
                                 "End state has a prior completed attempt — marking run Completed despite later failed retry"
                             );
                             self.mark_run_completed_and_refresh(run_id, now).await?;
-                            self.enqueue_steward_analysis(Some(run_id)).await?;
-                            self.cleanup_worktree_if_needed(&run).await;
-                            let _ = self.events.send(DomainEvent::RunStatusChanged {
-                                run_id,
-                                status: RunStatus::Completed,
-                            });
-                            return Ok(AdvanceProgress::completed(run, now));
+                            return self.finish_completed_run_hooks(run, true, now).await;
                         }
                         // Stage failed — update run status
                         if run.status != RunStatus::Blocked {
@@ -1454,14 +1481,8 @@ impl Orchestrator {
                 if commit != stages::StageCommit::Projected {
                     projections::publish_run_progress(&self.pool, run_id).await?;
                 }
-                self.enqueue_steward_analysis(Some(run_id)).await?;
                 // Worktree cleanup on completion (Proposal 007).
-                self.cleanup_worktree_if_needed(&run).await;
-                let _ = self.events.send(DomainEvent::RunStatusChanged {
-                    run_id,
-                    status: RunStatus::Completed,
-                });
-                return Ok(AdvanceProgress::completed(run, now));
+                return self.finish_completed_run_hooks(run, true, now).await;
             }
             // End state with tasks — fall through to regular compute-state
             // handling. evaluate_and_transition will see is_end and mark
@@ -1507,30 +1528,21 @@ impl Orchestrator {
                     .await?
             };
             stages::update_status(&self.pool, stage.id, StageStatus::Running).await?;
-            let _ = self.events.send(DomainEvent::StageStatusChanged {
-                run_id,
-                stage_execution_id: stage.id,
-                status: StageStatus::Running,
-            });
+            self.emit_stage_status(run_id, stage.id, StageStatus::Running);
             if self
                 .synthesize_blocked_implementation_review_if_needed(
                     run_id, &stage, state, &plan, run,
                 )
                 .await?
             {
-                let now = Utc::now();
-                stages::settle(
-                    &self.pool,
+                self.settle_stage_and_emit(
+                    run_id,
                     stage.id,
-                    domain::stage::StageSettlementKind::Completed,
-                    now,
+                    StageSettlementKind::Completed,
+                    StageStatus::Completed,
+                    Utc::now(),
                 )
                 .await?;
-                let _ = self.events.send(DomainEvent::StageStatusChanged {
-                    run_id,
-                    stage_execution_id: stage.id,
-                    status: StageStatus::Completed,
-                });
                 let all_stages = stages::list_by_run(&self.pool, run_id).await?;
                 return self
                     .evaluate_and_transition(run_id, &current_state_id, &plan, &all_stages)
@@ -1611,11 +1623,7 @@ impl Orchestrator {
 
         stages::update_status(&self.pool, stage.id, StageStatus::Running).await?;
 
-        let _ = self.events.send(DomainEvent::StageStatusChanged {
-            run_id,
-            stage_execution_id: stage.id,
-            status: StageStatus::Running,
-        });
+        self.emit_stage_status(run_id, stage.id, StageStatus::Running);
 
         if !matches!(run.status, RunStatus::Running) {
             runs::update_status(&self.pool, run_id, RunStatus::Running).await?;
@@ -1689,19 +1697,14 @@ impl Orchestrator {
             .synthesize_blocked_implementation_review_if_needed(run_id, &stage, state, &plan, &run)
             .await?
         {
-            let now = Utc::now();
-            stages::settle(
-                &self.pool,
+            self.settle_stage_and_emit(
+                run_id,
                 stage.id,
-                domain::stage::StageSettlementKind::Completed,
-                now,
+                StageSettlementKind::Completed,
+                StageStatus::Completed,
+                Utc::now(),
             )
             .await?;
-            let _ = self.events.send(DomainEvent::StageStatusChanged {
-                run_id,
-                stage_execution_id: stage.id,
-                status: StageStatus::Completed,
-            });
             let all_stages = stages::list_by_run(&self.pool, run_id).await?;
             return self
                 .evaluate_and_transition(run_id, &current_state_id, &plan, &all_stages)
@@ -2419,11 +2422,7 @@ impl Orchestrator {
             runs::update_status(&self.pool, run_id, RunStatus::Blocked).await?;
         }
         artifact_contracts::rebuild_projection_and_exports(&self.pool, run_id).await?;
-        let _ = self.events.send(DomainEvent::StageStatusChanged {
-            run_id,
-            stage_execution_id: stage.id,
-            status: StageStatus::Blocked,
-        });
+        self.emit_stage_status(run_id, stage.id, StageStatus::Blocked);
         let _ = self.events.send(DomainEvent::RunStatusChanged {
             run_id,
             status: RunStatus::Blocked,
@@ -2568,11 +2567,7 @@ impl Orchestrator {
         if run.status != RunStatus::Blocked {
             runs::update_status(&self.pool, run_id, RunStatus::Blocked).await?;
         }
-        let _ = self.events.send(DomainEvent::StageStatusChanged {
-            run_id,
-            stage_execution_id: stage.id,
-            status: StageStatus::Blocked,
-        });
+        self.emit_stage_status(run_id, stage.id, StageStatus::Blocked);
         let _ = self.events.send(DomainEvent::RunStatusChanged {
             run_id,
             status: RunStatus::Blocked,
@@ -3442,27 +3437,17 @@ impl Orchestrator {
             return Ok(None);
         };
 
-        let Some(catalog_json) = run.catalog_snapshot_json.as_deref() else {
-            return Ok(None);
-        };
-        let catalog: serde_json::Value = serde_json::from_str(catalog_json)
-            .context("parse catalog_snapshot_json for provider health fallback")?;
-        let Some(profiles) = catalog
-            .get("backend_profiles")
-            .and_then(serde_json::Value::as_object)
-        else {
-            return Ok(None);
-        };
-        let Some(fallback_profile) = select_run_local_health_fallback_profile(
-            &self.pool,
-            profiles,
-            &agent.agent_id,
-            task_outputs,
-            output_contract,
-            &source_provider,
-            run_id,
-        )
-        .await?
+        let Some(fallback_profile) = self
+            .resolve_run_local_health_fallback_profile(
+                run,
+                run_id,
+                &agent.agent_id,
+                task_outputs,
+                output_contract,
+                &source_provider,
+                "parse catalog_snapshot_json for provider health fallback",
+            )
+            .await?
         else {
             return Ok(None);
         };
@@ -3722,59 +3707,29 @@ impl Orchestrator {
                 continue;
             }
 
-            let Some(catalog_json) = run.catalog_snapshot_json.as_deref() else {
-                continue;
-            };
-            let catalog: serde_json::Value = serde_json::from_str(catalog_json)
-                .context("parse catalog_snapshot_json for auto contract output retry")?;
-            let Some(profiles) = catalog
-                .get("backend_profiles")
-                .and_then(serde_json::Value::as_object)
-            else {
-                continue;
-            };
-            let Some(fallback_profile) = select_run_local_health_fallback_profile(
-                &self.pool,
-                profiles,
-                &execution.agent_id,
-                &task_outputs,
-                output_contract.as_deref(),
-                &source_provider,
-                run_id,
-            )
-            .await?
+            let Some(fallback_profile) = self
+                .resolve_run_local_health_fallback_profile(
+                    run,
+                    run_id,
+                    &execution.agent_id,
+                    &task_outputs,
+                    output_contract.as_deref(),
+                    &source_provider,
+                    "parse catalog_snapshot_json for auto contract output retry",
+                )
+                .await?
             else {
                 continue;
             };
 
-            let next_attempt_number = matching_stages
-                .iter()
-                .filter(|candidate| candidate.stage_id == stage.stage_id)
-                .map(|candidate| candidate.attempt_number)
-                .max()
-                .unwrap_or(stage.attempt_number)
-                + 1;
             let now = Utc::now();
-            let new_stage = StageExecution {
-                id: domain::ids::StageExecutionId::new(),
+            let new_stage = Self::build_retry_stage_execution(
                 run_id,
-                stage_id: stage.stage_id.clone(),
-                label: stage.label.clone(),
-                status: StageStatus::Running,
-                iteration: stage.iteration,
-                attempt_number: next_attempt_number,
-                settlement_kind: None,
-                started_at: now,
-                completed_at: None,
-                owner_agent: stage.owner_agent.clone(),
-                provider: stage.provider.clone(),
-                model: stage.model.clone(),
-                stage_type: stage.stage_type.clone(),
-                validation_failure_json: None,
-                evidence_packet_json: None,
-                recovery_snapshot_json: None,
-                retry_reason: Some(retry_reason.clone()),
-            };
+                stage,
+                matching_stages,
+                retry_reason.clone(),
+                now,
+            );
             let retry_work_item_id = format!(
                 "auto-contract-output-retry:{}:{}",
                 new_stage.id, execution.id
@@ -3790,40 +3745,14 @@ impl Orchestrator {
             let Some(object) = retry_payload.as_object_mut() else {
                 continue;
             };
-            for field in [
-                "p058_claimed",
-                "target_stage_execution_id",
-                "source_stage_execution_id",
-                "source_agent_execution_id",
-                "source_work_item_id",
-                "retry_authority_id",
-            ] {
-                object.remove(field);
-            }
-            object.insert("run_id".into(), serde_json::json!(run_id.to_string()));
-            object.insert("stage_id".into(), serde_json::json!(stage.stage_id));
-            object.insert(
-                "stage_execution_id".into(),
-                serde_json::json!(new_stage.id.to_string()),
-            );
-            object.insert(
-                "target_stage_execution_id".into(),
-                serde_json::json!(new_stage.id.to_string()),
-            );
-            object.insert(
-                "retry_authority_id".into(),
-                serde_json::json!(retry_authority_id),
-            );
-            object.insert(
-                "provider".into(),
-                serde_json::json!(fallback_profile.provider.clone()),
-            );
-            object.insert(
-                "backend_profile_id".into(),
-                serde_json::json!(fallback_profile.backend_profile_id.clone()),
-            );
-            object.insert(
-                "model".into(),
+            Self::prepare_retry_payload_header(
+                object,
+                run_id,
+                &stage.stage_id,
+                new_stage.id,
+                &retry_authority_id,
+                &fallback_profile.provider,
+                &fallback_profile.backend_profile_id,
                 fallback_profile
                     .profile
                     .get("model")
@@ -3859,46 +3788,18 @@ impl Orchestrator {
             }
             object.insert("targeted_retry".into(), targeted_retry);
 
-            let tx_started = std::time::Instant::now();
-            let mut tx = self
-                .begin_orchestrator_transaction(
-                    "orchestrator.AutoContractOutputRetry",
-                    format!("orchestrator.AutoContractOutputRetry:{}", stage.id),
-                )
-                .await?;
-            stages::settle_tx(&mut tx, stage.id, StageSettlementKind::Skipped, now).await?;
-            stages::insert_tx(&mut tx, &new_stage).await?;
-            retry_stage_execution_authorities::create_active_targeted_agent_retry_tx(
-                &mut tx,
+            let retry_payload_json = serde_json::to_string(&retry_payload)?;
+            self.commit_skipped_stage_retry_tx(
+                "orchestrator.AutoContractOutputRetry",
                 run_id,
-                &stage.stage_id,
-                new_stage.id,
-                None,
-                None,
-                retry_work_item_id.clone(),
-                Some(execution.id.to_string()),
+                stage,
+                &new_stage,
+                execution.id.to_string(),
+                retry_work_item_id,
+                retry_payload_json,
                 now,
             )
             .await?;
-            sqlx::query("UPDATE runs SET status = $1, current_state = $2 WHERE id = $3")
-                .bind(RunStatus::Running.to_string())
-                .bind(stage.stage_id.as_str())
-                .bind(run_id.to_string())
-                .execute(&mut **tx)
-                .await?;
-            work_items::enqueue_tx(
-                &mut tx,
-                &Self::new_pending_invoke_item(
-                    retry_work_item_id,
-                    serde_json::to_string(&retry_payload)?,
-                    run_id,
-                    &stage.stage_id,
-                    now,
-                ),
-            )
-            .await?;
-            tx.commit().await?;
-            db::pool::log_write_transaction("orchestrator.AutoContractOutputRetry", tx_started);
 
             warn!(
                 run_id = %run_id,
@@ -3911,21 +3812,8 @@ impl Orchestrator {
                 to_backend_profile_id = %retry_payload["backend_profile_id"].as_str().unwrap_or_default(),
                 "Scheduled auto targeted retry after missing required outputs"
             );
-            let _ = self.events.send(DomainEvent::StageStatusChanged {
-                run_id,
-                stage_execution_id: stage.id,
-                status: StageStatus::Skipped,
-            });
-            let _ = self.events.send(DomainEvent::StageStatusChanged {
-                run_id,
-                stage_execution_id: new_stage.id,
-                status: StageStatus::Running,
-            });
-            let _ = self.events.send(DomainEvent::RunStatusChanged {
-                run_id,
-                status: RunStatus::Running,
-            });
-            projections::publish_run_progress(&self.pool, run_id).await?;
+            self.emit_skipped_stage_retry_events(run_id, stage.id, new_stage.id)
+                .await?;
             return Ok(true);
         }
 
@@ -4293,34 +4181,14 @@ impl Orchestrator {
                 continue;
             }
 
-            let next_attempt_number = matching_stages
-                .iter()
-                .filter(|candidate| candidate.stage_id == stage.stage_id)
-                .map(|candidate| candidate.attempt_number)
-                .max()
-                .unwrap_or(stage.attempt_number)
-                + 1;
             let now = Utc::now();
-            let new_stage = StageExecution {
-                id: domain::ids::StageExecutionId::new(),
+            let new_stage = Self::build_retry_stage_execution(
                 run_id,
-                stage_id: stage.stage_id.clone(),
-                label: stage.label.clone(),
-                status: StageStatus::Running,
-                iteration: stage.iteration,
-                attempt_number: next_attempt_number,
-                settlement_kind: None,
-                started_at: now,
-                completed_at: None,
-                owner_agent: stage.owner_agent.clone(),
-                provider: stage.provider.clone(),
-                model: stage.model.clone(),
-                stage_type: stage.stage_type.clone(),
-                validation_failure_json: None,
-                evidence_packet_json: None,
-                recovery_snapshot_json: None,
-                retry_reason: Some(retry_reason.clone()),
-            };
+                stage,
+                matching_stages,
+                retry_reason.clone(),
+                now,
+            );
             let retry_work_item_id =
                 format!("p058-escalation-retry:{}:{}", new_stage.id, execution.id);
             let retry_authority_id = format!("p091-retry-authority:{}", new_stage.id);
@@ -4328,39 +4196,16 @@ impl Orchestrator {
             let Some(object) = retry_payload.as_object_mut() else {
                 continue;
             };
-            for field in [
-                "p058_claimed",
-                "target_stage_execution_id",
-                "source_stage_execution_id",
-                "source_agent_execution_id",
-                "source_work_item_id",
-                "retry_authority_id",
-            ] {
-                object.remove(field);
-            }
-            object.insert("run_id".into(), serde_json::json!(run_id.to_string()));
-            object.insert("stage_id".into(), serde_json::json!(stage.stage_id));
-            object.insert(
-                "stage_execution_id".into(),
-                serde_json::json!(new_stage.id.to_string()),
+            Self::prepare_retry_payload_header(
+                object,
+                run_id,
+                &stage.stage_id,
+                new_stage.id,
+                &retry_authority_id,
+                &fallback.provider,
+                &fallback.backend_profile_id,
+                serde_json::json!(fallback.model.clone()),
             );
-            object.insert(
-                "target_stage_execution_id".into(),
-                serde_json::json!(new_stage.id.to_string()),
-            );
-            object.insert(
-                "retry_authority_id".into(),
-                serde_json::json!(retry_authority_id.clone()),
-            );
-            object.insert(
-                "provider".into(),
-                serde_json::json!(fallback.provider.clone()),
-            );
-            object.insert(
-                "backend_profile_id".into(),
-                serde_json::json!(fallback.backend_profile_id.clone()),
-            );
-            object.insert("model".into(), serde_json::json!(fallback.model.clone()));
             if let Some(agent_id) = fallback.agent_id.clone() {
                 object.insert("agent_id".into(), serde_json::json!(agent_id));
             }
@@ -4423,46 +4268,18 @@ impl Orchestrator {
                 validate_p058_lead_retry_payload(&plan, run, &idea, &ledger, &retry_payload)?;
             }
 
-            let tx_started = std::time::Instant::now();
-            let mut tx = self
-                .begin_orchestrator_transaction(
-                    "orchestrator.P058EscalationRetry",
-                    format!("orchestrator.P058EscalationRetry:{}", stage.id),
-                )
-                .await?;
-            stages::settle_tx(&mut tx, stage.id, StageSettlementKind::Skipped, now).await?;
-            stages::insert_tx(&mut tx, &new_stage).await?;
-            retry_stage_execution_authorities::create_active_targeted_agent_retry_tx(
-                &mut tx,
+            let retry_payload_json = serde_json::to_string(&retry_payload)?;
+            self.commit_skipped_stage_retry_tx(
+                "orchestrator.P058EscalationRetry",
                 run_id,
-                &stage.stage_id,
-                new_stage.id,
-                None,
-                None,
-                retry_work_item_id.clone(),
-                Some(execution.id.to_string()),
+                stage,
+                &new_stage,
+                execution.id.to_string(),
+                retry_work_item_id,
+                retry_payload_json,
                 now,
             )
             .await?;
-            work_items::enqueue_tx(
-                &mut tx,
-                &Self::new_pending_invoke_item(
-                    retry_work_item_id,
-                    serde_json::to_string(&retry_payload)?,
-                    run_id,
-                    &stage.stage_id,
-                    now,
-                ),
-            )
-            .await?;
-            sqlx::query("UPDATE runs SET status = $1, current_state = $2 WHERE id = $3")
-                .bind(RunStatus::Running.to_string())
-                .bind(stage.stage_id.as_str())
-                .bind(run_id.to_string())
-                .execute(&mut **tx)
-                .await?;
-            tx.commit().await?;
-            db::pool::log_write_transaction("orchestrator.P058EscalationRetry", tx_started);
 
             warn!(
                 run_id = %run_id,
@@ -4477,25 +4294,195 @@ impl Orchestrator {
                 to_backend_profile_id = %fallback.backend_profile_id,
                 "Scheduled P058 escalation retry from durable current tier"
             );
-            let _ = self.events.send(DomainEvent::StageStatusChanged {
-                run_id,
-                stage_execution_id: stage.id,
-                status: StageStatus::Skipped,
-            });
-            let _ = self.events.send(DomainEvent::StageStatusChanged {
-                run_id,
-                stage_execution_id: new_stage.id,
-                status: StageStatus::Running,
-            });
-            let _ = self.events.send(DomainEvent::RunStatusChanged {
-                run_id,
-                status: RunStatus::Running,
-            });
-            projections::publish_run_progress(&self.pool, run_id).await?;
+            self.emit_skipped_stage_retry_events(run_id, stage.id, new_stage.id)
+                .await?;
             return Ok(true);
         }
 
         Ok(false)
+    }
+
+    async fn resolve_run_local_health_fallback_profile(
+        &self,
+        run: &domain::run::Run,
+        run_id: RunId,
+        agent_id: &str,
+        task_outputs: &[String],
+        output_contract: Option<&str>,
+        source_provider: &str,
+        parse_context: &'static str,
+    ) -> Result<Option<RunLocalHealthFallbackProfile>> {
+        let Some(catalog_json) = run.catalog_snapshot_json.as_deref() else {
+            return Ok(None);
+        };
+        let catalog: serde_json::Value =
+            serde_json::from_str(catalog_json).context(parse_context)?;
+        let Some(profiles) = catalog
+            .get("backend_profiles")
+            .and_then(serde_json::Value::as_object)
+        else {
+            return Ok(None);
+        };
+        select_run_local_health_fallback_profile(
+            &self.pool,
+            profiles,
+            agent_id,
+            task_outputs,
+            output_contract,
+            source_provider,
+            run_id,
+        )
+        .await
+    }
+
+    fn build_retry_stage_execution(
+        run_id: RunId,
+        stage: &StageExecution,
+        matching_stages: &[StageExecution],
+        retry_reason: String,
+        now: chrono::DateTime<Utc>,
+    ) -> StageExecution {
+        let next_attempt_number = matching_stages
+            .iter()
+            .filter(|candidate| candidate.stage_id == stage.stage_id)
+            .map(|candidate| candidate.attempt_number)
+            .max()
+            .unwrap_or(stage.attempt_number)
+            + 1;
+        StageExecution {
+            id: domain::ids::StageExecutionId::new(),
+            run_id,
+            stage_id: stage.stage_id.clone(),
+            label: stage.label.clone(),
+            status: StageStatus::Running,
+            iteration: stage.iteration,
+            attempt_number: next_attempt_number,
+            settlement_kind: None,
+            started_at: now,
+            completed_at: None,
+            owner_agent: stage.owner_agent.clone(),
+            provider: stage.provider.clone(),
+            model: stage.model.clone(),
+            stage_type: stage.stage_type.clone(),
+            validation_failure_json: None,
+            evidence_packet_json: None,
+            recovery_snapshot_json: None,
+            retry_reason: Some(retry_reason),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn prepare_retry_payload_header(
+        object: &mut serde_json::Map<String, serde_json::Value>,
+        run_id: RunId,
+        stage_id: &str,
+        new_stage_id: StageExecutionId,
+        retry_authority_id: &str,
+        provider: &str,
+        backend_profile_id: &str,
+        model: serde_json::Value,
+    ) {
+        for field in [
+            "p058_claimed",
+            "target_stage_execution_id",
+            "source_stage_execution_id",
+            "source_agent_execution_id",
+            "source_work_item_id",
+            "retry_authority_id",
+        ] {
+            object.remove(field);
+        }
+        object.insert("run_id".into(), serde_json::json!(run_id.to_string()));
+        object.insert("stage_id".into(), serde_json::json!(stage_id));
+        object.insert(
+            "stage_execution_id".into(),
+            serde_json::json!(new_stage_id.to_string()),
+        );
+        object.insert(
+            "target_stage_execution_id".into(),
+            serde_json::json!(new_stage_id.to_string()),
+        );
+        object.insert(
+            "retry_authority_id".into(),
+            serde_json::json!(retry_authority_id),
+        );
+        object.insert("provider".into(), serde_json::json!(provider));
+        object.insert(
+            "backend_profile_id".into(),
+            serde_json::json!(backend_profile_id),
+        );
+        object.insert("model".into(), model);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn commit_skipped_stage_retry_tx(
+        &self,
+        tx_op_name: &'static str,
+        run_id: RunId,
+        stage: &StageExecution,
+        new_stage: &StageExecution,
+        execution_id: String,
+        retry_work_item_id: String,
+        retry_payload_json: String,
+        now: chrono::DateTime<Utc>,
+    ) -> Result<()> {
+        let tx_started = std::time::Instant::now();
+        let mut tx = self
+            .begin_orchestrator_transaction(
+                tx_op_name,
+                format!("{tx_op_name}:{}", stage.id),
+            )
+            .await?;
+        stages::settle_tx(&mut tx, stage.id, StageSettlementKind::Skipped, now).await?;
+        stages::insert_tx(&mut tx, new_stage).await?;
+        retry_stage_execution_authorities::create_active_targeted_agent_retry_tx(
+            &mut tx,
+            run_id,
+            &stage.stage_id,
+            new_stage.id,
+            None,
+            None,
+            retry_work_item_id.clone(),
+            Some(execution_id),
+            now,
+        )
+        .await?;
+        sqlx::query("UPDATE runs SET status = $1, current_state = $2 WHERE id = $3")
+            .bind(RunStatus::Running.to_string())
+            .bind(stage.stage_id.as_str())
+            .bind(run_id.to_string())
+            .execute(&mut **tx)
+            .await?;
+        work_items::enqueue_tx(
+            &mut tx,
+            &Self::new_pending_invoke_item(
+                retry_work_item_id,
+                retry_payload_json,
+                run_id,
+                &stage.stage_id,
+                now,
+            ),
+        )
+        .await?;
+        tx.commit().await?;
+        db::pool::log_write_transaction(tx_op_name, tx_started);
+        Ok(())
+    }
+
+    async fn emit_skipped_stage_retry_events(
+        &self,
+        run_id: RunId,
+        source_stage_id: StageExecutionId,
+        retry_stage_id: StageExecutionId,
+    ) -> Result<()> {
+        self.emit_stage_status(run_id, source_stage_id, StageStatus::Skipped);
+        self.emit_stage_status(run_id, retry_stage_id, StageStatus::Running);
+        let _ = self.events.send(DomainEvent::RunStatusChanged {
+            run_id,
+            status: RunStatus::Running,
+        });
+        projections::publish_run_progress(&self.pool, run_id).await?;
+        Ok(())
     }
 
     async fn pause_p058_escalation_stage(
