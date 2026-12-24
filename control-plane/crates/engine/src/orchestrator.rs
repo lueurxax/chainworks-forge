@@ -3740,7 +3740,7 @@ impl Orchestrator {
             let new_stage = Self::build_retry_stage_execution(
                 run_id,
                 stage,
-                matching_stages,
+                &matching_stages,
                 retry_reason.clone(),
                 now,
             );
@@ -4199,7 +4199,7 @@ impl Orchestrator {
             let new_stage = Self::build_retry_stage_execution(
                 run_id,
                 stage,
-                matching_stages,
+                &matching_stages,
                 retry_reason.clone(),
                 now,
             );
