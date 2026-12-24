@@ -128,18 +128,16 @@ pub async fn recover_shutdown_state(pool: &PgPool) -> Result<ShutdownRecoveryRep
 
     for session in &active_sessions {
         report.sessions_scanned += 1;
-        let summary = SessionShutdownRecoverySummary {
-            provider_session_id: session.provider_session_id.clone(),
-            provider: session.provider.clone(),
-            action: ShutdownRecoveryAction::IdentityAmbiguousHold,
-            signal_kind: None,
-            shutdown_epoch: None,
-            generation: None,
-            reason: Some("process_fate=identity_ambiguous on startup".to_string()),
-        };
-        record_p083_provider_cancellation_intent(&session.provider, "held", "shutdown_recovery");
-        report.identity_ambiguous_count += 1;
-        report.summaries.push(summary);
+        push_recovery_summary(
+            &mut report,
+            session.provider_session_id.clone(),
+            session.provider.clone(),
+            ShutdownRecoveryAction::IdentityAmbiguousHold,
+            None,
+            None,
+            None,
+            "process_fate=identity_ambiguous on startup".to_string(),
+        );
     }
 
     // Scan for planned signals that were never issued before the crash.
@@ -151,43 +149,33 @@ pub async fn recover_shutdown_state(pool: &PgPool) -> Result<ShutdownRecoveryRep
     // rather than RetrySignal to avoid issuing a signal to a potentially wrong PID.
     let planned_signals = load_planned_without_issued(pool).await?;
     for signal in planned_signals {
-        let provider = resolve_provider_for_session(pool, &signal.provider_session_id).await;
+        let provider = resolve_provider_for_session(pool, &signal.provider_session_id)
+            .await
+            .unwrap_or_else(|| "unknown".to_string());
         let process_fate =
             resolve_process_fate_for_session(pool, &signal.provider_session_id).await;
         report.sessions_scanned += 1;
-        if process_fate.as_deref() == Some("identity_ambiguous") {
-            record_p083_provider_cancellation_intent(
-                provider.as_deref().unwrap_or("unknown"),
-                "held",
-                "shutdown_recovery",
-            );
-            report.identity_ambiguous_count += 1;
-            report.summaries.push(SessionShutdownRecoverySummary {
-                provider_session_id: signal.provider_session_id.clone(),
-                provider: provider.unwrap_or_else(|| "unknown".to_string()),
-                action: ShutdownRecoveryAction::IdentityAmbiguousHold,
-                signal_kind: Some(signal.signal_kind.clone()),
-                shutdown_epoch: Some(signal.shutdown_epoch),
-                generation: Some(signal.generation),
-                reason: Some(
-                    "process_fate=identity_ambiguous: signal not retried until identity verified"
-                        .to_string(),
-                ),
-            });
+        let (action, reason) = if process_fate.as_deref() == Some("identity_ambiguous") {
+            (
+                ShutdownRecoveryAction::IdentityAmbiguousHold,
+                "process_fate=identity_ambiguous: signal not retried until identity verified",
+            )
         } else {
-            report.retry_signal_count += 1;
-            report.summaries.push(SessionShutdownRecoverySummary {
-                provider_session_id: signal.provider_session_id.clone(),
-                provider: provider.unwrap_or_else(|| "unknown".to_string()),
-                action: ShutdownRecoveryAction::RetrySignal,
-                signal_kind: Some(signal.signal_kind.clone()),
-                shutdown_epoch: Some(signal.shutdown_epoch),
-                generation: Some(signal.generation),
-                reason: Some(
-                    "planned without issued_at on restart (crash-after-planned)".to_string(),
-                ),
-            });
-        }
+            (
+                ShutdownRecoveryAction::RetrySignal,
+                "planned without issued_at on restart (crash-after-planned)",
+            )
+        };
+        push_recovery_summary(
+            &mut report,
+            signal.provider_session_id,
+            provider,
+            action,
+            Some(signal.signal_kind),
+            Some(signal.shutdown_epoch),
+            Some(signal.generation),
+            reason.to_string(),
+        );
     }
 
     // Load all non-terminal interrupted receipts.
@@ -211,45 +199,35 @@ pub async fn recover_shutdown_state(pool: &PgPool) -> Result<ShutdownRecoveryRep
             ShutdownRecoveryAction::ObservationRequired
         };
 
-        match &action {
-            ShutdownRecoveryAction::RetrySignal => report.retry_signal_count += 1,
-            ShutdownRecoveryAction::IdentityAmbiguousHold => {
-                report.identity_ambiguous_count += 1;
-                record_p083_provider_cancellation_intent(&provider, "held", "shutdown_recovery");
-            }
-            _ => report.observation_required_count += 1,
-        }
-        report.summaries.push(SessionShutdownRecoverySummary {
-            provider_session_id: session_id,
+        push_recovery_summary(
+            &mut report,
+            session_id,
             provider,
             action,
-            signal_kind: None,
-            shutdown_epoch: Some(epoch),
-            generation: None,
-            reason: Some(format!(
-                "unrecovered receipt state={state} queue_rank={queue_rank:?}"
-            )),
-        });
+            None,
+            Some(epoch),
+            None,
+            format!("unrecovered receipt state={state} queue_rank={queue_rank:?}"),
+        );
     }
 
     // Scan for issued signals that were not observed before restart.
     let issued_signals = load_issued_without_observation(pool).await?;
     for signal in issued_signals {
-        let provider = resolve_provider_for_session(pool, &signal.provider_session_id).await;
-        record_p083_shutdown_interrupted_receipt(
-            provider.as_deref().unwrap_or("unknown"),
-            "kill_signal_issued",
+        let provider = resolve_provider_for_session(pool, &signal.provider_session_id)
+            .await
+            .unwrap_or_else(|| "unknown".to_string());
+        record_p083_shutdown_interrupted_receipt(&provider, "kill_signal_issued");
+        push_recovery_summary(
+            &mut report,
+            signal.provider_session_id,
+            provider,
+            ShutdownRecoveryAction::ObservationRequired,
+            Some(signal.signal_kind),
+            Some(signal.shutdown_epoch),
+            Some(signal.generation),
+            "issued without observed_exit_at on restart".to_string(),
         );
-        report.observation_required_count += 1;
-        report.summaries.push(SessionShutdownRecoverySummary {
-            provider_session_id: signal.provider_session_id.clone(),
-            provider: provider.unwrap_or_else(|| "unknown".to_string()),
-            action: ShutdownRecoveryAction::ObservationRequired,
-            signal_kind: Some(signal.signal_kind.clone()),
-            shutdown_epoch: Some(signal.shutdown_epoch),
-            generation: Some(signal.generation),
-            reason: Some("issued without observed_exit_at on restart".to_string()),
-        });
     }
 
     if report.sessions_scanned > 0 {
@@ -330,6 +308,36 @@ pub async fn suppress_duplicate_signal(
 
 // ── private helpers ──────────────────────────────────────────────────────────
 
+#[allow(clippy::too_many_arguments)]
+fn push_recovery_summary(
+    report: &mut ShutdownRecoveryReport,
+    provider_session_id: String,
+    provider: String,
+    action: ShutdownRecoveryAction,
+    signal_kind: Option<String>,
+    shutdown_epoch: Option<i64>,
+    generation: Option<i64>,
+    reason: String,
+) {
+    match action {
+        ShutdownRecoveryAction::IdentityAmbiguousHold => {
+            record_p083_provider_cancellation_intent(&provider, "held", "shutdown_recovery");
+            report.identity_ambiguous_count += 1;
+        }
+        ShutdownRecoveryAction::RetrySignal => report.retry_signal_count += 1,
+        _ => report.observation_required_count += 1,
+    }
+    report.summaries.push(SessionShutdownRecoverySummary {
+        provider_session_id,
+        provider,
+        action,
+        signal_kind,
+        shutdown_epoch,
+        generation,
+        reason: Some(reason),
+    });
+}
+
 struct IssuedSignalRow {
     provider_session_id: String,
     shutdown_epoch: i64,
@@ -370,21 +378,12 @@ async fn load_unrecovered_interrupted_receipts(
         .collect())
 }
 
-/// Load planned signals that were never dispatched (crash-after-planned recovery).
-/// Per shutdown_contract_v1.recovery_rules: intent_state='planned' with NULL
-/// issued_at_monotonic_ms means the signal was recorded but never sent.
-async fn load_planned_without_issued(pool: &PgPool) -> Result<Vec<IssuedSignalRow>> {
-    let rows = sqlx::query(
-        r#"SELECT provider_session_id, shutdown_epoch, signal_kind, generation
-             FROM shutdown_signal_side_effects
-            WHERE intent_state = 'planned'
-              AND issued_at_monotonic_ms IS NULL
-            ORDER BY shutdown_epoch, generation"#,
-    )
-    .fetch_all(pool)
-    .await
-    .context("shutdown_service: load_planned_without_issued")?;
-
+async fn load_signal_rows(
+    pool: &PgPool,
+    sql: &str,
+    context: &'static str,
+) -> Result<Vec<IssuedSignalRow>> {
+    let rows = sqlx::query(sql).fetch_all(pool).await.context(context)?;
     use sqlx::Row;
     Ok(rows
         .into_iter()
@@ -397,28 +396,33 @@ async fn load_planned_without_issued(pool: &PgPool) -> Result<Vec<IssuedSignalRo
         .collect())
 }
 
+/// Load planned signals that were never dispatched (crash-after-planned recovery).
+/// Per shutdown_contract_v1.recovery_rules: intent_state='planned' with NULL
+/// issued_at_monotonic_ms means the signal was recorded but never sent.
+async fn load_planned_without_issued(pool: &PgPool) -> Result<Vec<IssuedSignalRow>> {
+    load_signal_rows(
+        pool,
+        r#"SELECT provider_session_id, shutdown_epoch, signal_kind, generation
+             FROM shutdown_signal_side_effects
+            WHERE intent_state = 'planned'
+              AND issued_at_monotonic_ms IS NULL
+            ORDER BY shutdown_epoch, generation"#,
+        "shutdown_service: load_planned_without_issued",
+    )
+    .await
+}
+
 async fn load_issued_without_observation(pool: &PgPool) -> Result<Vec<IssuedSignalRow>> {
-    let rows = sqlx::query(
+    load_signal_rows(
+        pool,
         r#"SELECT provider_session_id, shutdown_epoch, signal_kind, generation
              FROM shutdown_signal_side_effects
             WHERE intent_state = 'issued'
               AND observed_exit_at_monotonic_ms IS NULL
             ORDER BY shutdown_epoch, generation"#,
+        "shutdown_service: load_issued_without_observation",
     )
-    .fetch_all(pool)
     .await
-    .context("shutdown_service: load_issued_without_observation")?;
-
-    use sqlx::Row;
-    Ok(rows
-        .into_iter()
-        .map(|r| IssuedSignalRow {
-            provider_session_id: r.get("provider_session_id"),
-            shutdown_epoch: r.get("shutdown_epoch"),
-            signal_kind: r.get("signal_kind"),
-            generation: r.get("generation"),
-        })
-        .collect())
 }
 
 // ── SEC-P083-HIGH-001: Signal dispatch ──────────────────────────────────────
@@ -431,6 +435,31 @@ struct PlannedSignalDetail {
     generation: i64,
     process_id: i64,
     process_start_identity: String,
+}
+
+fn map_planned_signal_detail(
+    r: &sqlx::postgres::PgRow,
+    require_positive_pid: bool,
+) -> Option<PlannedSignalDetail> {
+    use sqlx::Row;
+    let pid: Option<i64> = r.get("process_id");
+    let psi: Option<String> = r.get("process_start_identity");
+    // Only dispatch rows that have both process identity fields (they always should).
+    match (pid, psi) {
+        (Some(process_id), Some(process_start_identity))
+            if !process_start_identity.is_empty() && (!require_positive_pid || process_id > 0) =>
+        {
+            Some(PlannedSignalDetail {
+                provider_session_id: r.get("provider_session_id"),
+                shutdown_epoch: r.get("shutdown_epoch"),
+                signal_kind: r.get("signal_kind"),
+                generation: r.get("generation"),
+                process_id,
+                process_start_identity,
+            })
+        }
+        _ => None,
+    }
 }
 
 async fn load_planned_for_dispatch(pool: &PgPool) -> Result<Vec<PlannedSignalDetail>> {
@@ -471,29 +500,9 @@ async fn load_planned_for_dispatch(pool: &PgPool) -> Result<Vec<PlannedSignalDet
     .await
     .context("shutdown_service: load_planned_for_dispatch")?;
 
-    use sqlx::Row;
     Ok(rows
-        .into_iter()
-        .filter_map(|r| {
-            let pid: Option<i64> = r.get("process_id");
-            let psi: Option<String> = r.get("process_start_identity");
-            // Only dispatch rows that have both process identity fields (they always should).
-            match (pid, psi) {
-                (Some(process_id), Some(process_start_identity))
-                    if !process_start_identity.is_empty() =>
-                {
-                    Some(PlannedSignalDetail {
-                        provider_session_id: r.get("provider_session_id"),
-                        shutdown_epoch: r.get("shutdown_epoch"),
-                        signal_kind: r.get("signal_kind"),
-                        generation: r.get("generation"),
-                        process_id,
-                        process_start_identity,
-                    })
-                }
-                _ => None,
-            }
-        })
+        .iter()
+        .filter_map(|r| map_planned_signal_detail(r, false))
         .collect())
 }
 
@@ -526,28 +535,9 @@ async fn load_planned_for_dispatch_scoped(
     .await
     .context("shutdown_service: load_planned_for_dispatch_scoped")?;
 
-    use sqlx::Row;
     Ok(rows
-        .into_iter()
-        .filter_map(|r| {
-            let pid: Option<i64> = r.get("process_id");
-            let psi: Option<String> = r.get("process_start_identity");
-            match (pid, psi) {
-                (Some(process_id), Some(process_start_identity))
-                    if !process_start_identity.is_empty() && process_id > 0 =>
-                {
-                    Some(PlannedSignalDetail {
-                        provider_session_id: r.get("provider_session_id"),
-                        shutdown_epoch: r.get("shutdown_epoch"),
-                        signal_kind: r.get("signal_kind"),
-                        generation: r.get("generation"),
-                        process_id,
-                        process_start_identity,
-                    })
-                }
-                _ => None,
-            }
-        })
+        .iter()
+        .filter_map(|r| map_planned_signal_detail(r, true))
         .collect())
 }
 
@@ -849,30 +839,31 @@ async fn dispatch_signal_batch(
 
         // Step 2: identity verification.
         match verify_process_identity(pid, &signal.process_start_identity) {
-            IdentityVerificationResult::Mismatch => {
+            verification @ (IdentityVerificationResult::Mismatch
+            | IdentityVerificationResult::Unverifiable) => {
+                let (reason, log_msg, err_ctx) = match verification {
+                    IdentityVerificationResult::Mismatch => (
+                        "identity_mismatch_on_recovery",
+                        "P083 dispatch: process identity mismatch; not issuing signal",
+                        "P083 dispatch: failed to mark identity_mismatch",
+                    ),
+                    _ => (
+                        "identity_unverifiable_on_recovery",
+                        "P083 dispatch: cannot verify process identity; holding for manual review",
+                        "P083 dispatch: failed to mark identity_mismatch for unverifiable",
+                    ),
+                };
                 warn!(
                     provider_session_id = %signal.provider_session_id,
                     pid,
                     signal_kind = %signal.signal_kind,
                     generation = signal.generation,
-                    "P083 dispatch: process identity mismatch; not issuing signal"
+                    "{}",
+                    log_msg
                 );
-                mark_signal_mismatch(pool, &signal, "identity_mismatch_on_recovery", "P083 dispatch: failed to mark identity_mismatch").await;
+                mark_signal_mismatch(pool, &signal, reason, err_ctx).await;
                 // SEC-P083-MED-001: also update provider_sessions.process_fate and hold the
                 // active cancellation intent so the manual-check UI source state is populated.
-                mark_session_identity_ambiguous(pool, &signal.provider_session_id).await;
-            }
-
-            IdentityVerificationResult::Unverifiable => {
-                warn!(
-                    provider_session_id = %signal.provider_session_id,
-                    pid,
-                    signal_kind = %signal.signal_kind,
-                    generation = signal.generation,
-                    "P083 dispatch: cannot verify process identity; holding for manual review"
-                );
-                mark_signal_mismatch(pool, &signal, "identity_unverifiable_on_recovery", "P083 dispatch: failed to mark identity_mismatch for unverifiable").await;
-                // SEC-P083-MED-001: update process_fate and hold active cancellation intent.
                 mark_session_identity_ambiguous(pool, &signal.provider_session_id).await;
             }
 

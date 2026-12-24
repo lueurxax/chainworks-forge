@@ -286,7 +286,8 @@ impl ReclaimMarker {
     /// - `freshness_window_ms`: the freshness window used during stale-owner
     ///   observation. Per proposal Section 6.3 this is
     ///   `min(120_000, gate_deadline_remaining_ms / 4)`.
-    pub fn blocked_manual_recovery(
+    fn from_lease(
+        overall_status: &str,
         abandoned_lease: &LeaseRecord,
         missing_pgid_metadata: bool,
         observable_descendants: bool,
@@ -297,16 +298,12 @@ impl ReclaimMarker {
     ) -> Self {
         Self {
             schema_version: "parity-control-reclaim-marker.v1".to_string(),
-            overall_status: "blocked_manual_recovery".to_string(),
+            overall_status: overall_status.to_string(),
             abandoned_generation_id: abandoned_lease.publication_generation_id.clone(),
             preserved_generation_root,
             owner_pid: abandoned_lease.pid,
             owner_process_birth_unix_ms: abandoned_lease.process_birth_unix_ms,
-            owner_pgid: if abandoned_lease.pgid > 0 {
-                Some(abandoned_lease.pgid)
-            } else {
-                None
-            },
+            owner_pgid: (abandoned_lease.pgid > 0).then_some(abandoned_lease.pgid),
             owner_hostname: abandoned_lease.hostname.clone(),
             owner_last_heartbeat_unix_ms: abandoned_lease.heartbeat_unix_ms,
             owner_last_control_sequence: abandoned_lease.control_sequence,
@@ -319,6 +316,27 @@ impl ReclaimMarker {
         }
     }
 
+    pub fn blocked_manual_recovery(
+        abandoned_lease: &LeaseRecord,
+        missing_pgid_metadata: bool,
+        observable_descendants: bool,
+        preserved_generation_root: Option<String>,
+        observation_count: u32,
+        freshness_window_ms: u64,
+        diagnostic_message: impl Into<String>,
+    ) -> Self {
+        Self::from_lease(
+            "blocked_manual_recovery",
+            abandoned_lease,
+            missing_pgid_metadata,
+            observable_descendants,
+            preserved_generation_root,
+            observation_count,
+            freshness_window_ms,
+            diagnostic_message,
+        )
+    }
+
     /// Build a `reclaim_allowed` marker (Case D: PID gone, pgid metadata
     /// present, descendant absence proven).
     ///
@@ -328,29 +346,16 @@ impl ReclaimMarker {
         abandoned_lease: &LeaseRecord,
         preserved_generation_root: Option<String>,
     ) -> Self {
-        Self {
-            schema_version: "parity-control-reclaim-marker.v1".to_string(),
-            overall_status: "reclaim_allowed".to_string(),
-            abandoned_generation_id: abandoned_lease.publication_generation_id.clone(),
+        Self::from_lease(
+            "reclaim_allowed",
+            abandoned_lease,
+            false,
+            false,
             preserved_generation_root,
-            owner_pid: abandoned_lease.pid,
-            owner_process_birth_unix_ms: abandoned_lease.process_birth_unix_ms,
-            owner_pgid: if abandoned_lease.pgid > 0 {
-                Some(abandoned_lease.pgid)
-            } else {
-                None
-            },
-            owner_hostname: abandoned_lease.hostname.clone(),
-            owner_last_heartbeat_unix_ms: abandoned_lease.heartbeat_unix_ms,
-            owner_last_control_sequence: abandoned_lease.control_sequence,
-            observation_count: 1,
-            freshness_window_ms: 120_000,
-            missing_pgid_metadata: false,
-            observable_descendants: false,
-            written_at_unix_ms: now_unix_ms(),
-            diagnostic_message: "PID gone, pgid metadata present, descendant absence proven."
-                .to_string(),
-        }
+            1,
+            120_000,
+            "PID gone, pgid metadata present, descendant absence proven.",
+        )
     }
 }
 
@@ -762,9 +767,7 @@ pub fn evaluate_reclaim_decision(
 ) -> &'static str {
     if pid_alive {
         "blocked_in_progress"
-    } else if !pgid_metadata_available {
-        "blocked_manual_recovery"
-    } else if !descendant_absence_proven {
+    } else if !pgid_metadata_available || !descendant_absence_proven {
         "blocked_manual_recovery"
     } else {
         "reclaim_allowed"

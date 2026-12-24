@@ -101,141 +101,87 @@ pub async fn ensure_policy(
             )
             .await?
             {
-                invalidate_generation(
+                return invalidate_and_recreate(
                     pool,
-                    &lineage,
+                    lineage,
+                    input,
                     &active_generation,
                     CLAUDE_LONG_CONTEXT_CREDITS_REQUIRED_REASON,
+                    SessionReuseDisposition::FreshAfterInvalidation,
+                    Some(CLAUDE_LONG_CONTEXT_CREDITS_REQUIRED_REASON.to_string()),
                 )
-                .await?;
-                return Ok(with_generation_to_close(
-                    create_generation(
-                        pool,
-                        lineage,
-                        input,
-                        SessionReuseDisposition::FreshAfterInvalidation,
-                        Some(CLAUDE_LONG_CONTEXT_CREDITS_REQUIRED_REASON.to_string()),
-                        None,
-                    )
-                    .await?,
-                    &active_generation.id,
-                ));
+                .await;
             }
 
             if active_generation_has_missing_required_outputs_failure(pool, &active_generation.id)
                 .await?
             {
-                invalidate_generation(
+                return invalidate_and_recreate(
                     pool,
-                    &lineage,
+                    lineage,
+                    input,
                     &active_generation,
                     PREVIOUS_MISSING_REQUIRED_OUTPUTS_REASON,
+                    SessionReuseDisposition::FreshAfterInvalidation,
+                    None,
                 )
-                .await?;
-                return Ok(with_generation_to_close(
-                    create_generation(
-                        pool,
-                        lineage,
-                        input,
-                        SessionReuseDisposition::FreshAfterInvalidation,
-                        None,
-                        None,
-                    )
-                    .await?,
-                    &active_generation.id,
-                ));
+                .await;
             }
 
             if active_generation_has_tool_output_budget_failure(pool, &active_generation.id).await?
             {
-                invalidate_generation(
+                return invalidate_and_recreate(
                     pool,
-                    &lineage,
+                    lineage,
+                    input,
                     &active_generation,
                     TOOL_OUTPUT_BUDGET_EXCEEDED_REASON,
+                    SessionReuseDisposition::FreshAfterInvalidation,
+                    Some(TOOL_OUTPUT_BUDGET_EXCEEDED_REASON.to_string()),
                 )
-                .await?;
-                return Ok(with_generation_to_close(
-                    create_generation(
-                        pool,
-                        lineage,
-                        input,
-                        SessionReuseDisposition::FreshAfterInvalidation,
-                        Some(TOOL_OUTPUT_BUDGET_EXCEEDED_REASON.to_string()),
-                        None,
-                    )
-                    .await?,
-                    &active_generation.id,
-                ));
+                .await;
             }
 
             let scope = lineage.session_reuse_scope.as_str();
             if scope == "none" {
-                invalidate_generation(
+                return invalidate_and_recreate(
                     pool,
-                    &lineage,
+                    lineage,
+                    input,
                     &active_generation,
                     "scope_none_requires_fresh_session",
+                    SessionReuseDisposition::FreshSessionRequired,
+                    Some("policy_forbid".to_string()),
                 )
-                .await?;
-                return Ok(with_generation_to_close(
-                    create_generation(
-                        pool,
-                        lineage,
-                        input,
-                        SessionReuseDisposition::FreshSessionRequired,
-                        Some("policy_forbid".to_string()),
-                        None,
-                    )
-                    .await?,
-                    &active_generation.id,
-                ));
+                .await;
             }
 
             if active_generation.binding_fingerprint != input.binding_fingerprint {
-                invalidate_generation(
+                return invalidate_and_recreate(
                     pool,
-                    &lineage,
+                    lineage,
+                    input,
                     &active_generation,
                     "binding_fingerprint_changed",
+                    SessionReuseDisposition::FreshSessionRequired,
+                    Some("provider_mismatch".to_string()),
                 )
-                .await?;
-                return Ok(with_generation_to_close(
-                    create_generation(
-                        pool,
-                        lineage,
-                        input,
-                        SessionReuseDisposition::FreshSessionRequired,
-                        Some("provider_mismatch".to_string()),
-                        None,
-                    )
-                    .await?,
-                    &active_generation.id,
-                ));
+                .await;
             }
 
             if scope == "same_invocation_owner"
                 && active_generation.invocation_owner_key != input.invocation_owner_key
             {
-                invalidate_generation(
+                return invalidate_and_recreate(
                     pool,
-                    &lineage,
+                    lineage,
+                    input,
                     &active_generation,
                     "invocation_owner_changed",
+                    SessionReuseDisposition::FreshSessionRequired,
+                    Some("policy_forbid".to_string()),
                 )
-                .await?;
-                return Ok(with_generation_to_close(
-                    create_generation(
-                        pool,
-                        lineage,
-                        input,
-                        SessionReuseDisposition::FreshSessionRequired,
-                        Some("policy_forbid".to_string()),
-                        None,
-                    )
-                    .await?,
-                    &active_generation.id,
-                ));
+                .await;
             }
 
             match budget::evaluate(
@@ -268,78 +214,51 @@ pub async fn ensure_policy(
                     let checkpoint_artifact_id = domain::ids::ArtifactId::new().to_string();
                     let end_reason =
                         format!("budget_compaction_checkpoint:{checkpoint_artifact_id}");
-                    sessions::end_generation(
+                    end_generation_with_event(
                         pool,
-                        &active_generation.id,
+                        &lineage,
+                        &active_generation,
                         SessionGenerationStatus::Closed,
                         &end_reason,
-                        Utc::now(),
+                        SessionEventType::Compacted,
+                        Some(serde_json::json!({
+                            "reason": reason,
+                            "checkpoint_artifact_id": checkpoint_artifact_id,
+                        })),
                     )
                     .await?;
-                    sessions::insert_event(
+                    return recreate_closing_generation(
                         pool,
-                        &SessionEvent {
-                            id: uuid::Uuid::new_v4().to_string(),
-                            lineage_id: lineage.id.clone(),
-                            generation_id: active_generation.id.clone(),
-                            event_type: SessionEventType::Compacted,
-                            recorded_at: Utc::now(),
-                            details_json: Some(
-                                serde_json::json!({
-                                    "reason": reason,
-                                    "checkpoint_artifact_id": checkpoint_artifact_id,
-                                })
-                                .to_string(),
-                            ),
-                        },
-                    )
-                    .await?;
-                    return Ok(with_generation_to_close(
-                        create_generation(
-                            pool,
-                            lineage,
-                            input,
-                            SessionReuseDisposition::ReusedAfterResume,
-                            None,
-                            Some(checkpoint_artifact_id),
-                        )
-                        .await?,
+                        lineage,
+                        input,
+                        SessionReuseDisposition::ReusedAfterResume,
+                        None,
+                        Some(checkpoint_artifact_id),
                         &active_generation.id,
-                    ));
+                    )
+                    .await;
                 }
                 BudgetDecision::Invalidate { reason } => {
-                    sessions::end_generation(
+                    end_generation_with_event(
                         pool,
-                        &active_generation.id,
+                        &lineage,
+                        &active_generation,
                         SessionGenerationStatus::Invalidated,
                         &reason,
-                        Utc::now(),
+                        SessionEventType::BudgetExceeded,
+                        Some(serde_json::json!({ "reason": reason })),
                     )
                     .await?;
-                    sessions::insert_event(
+                    return recreate_closing_generation(
                         pool,
-                        &SessionEvent {
-                            id: uuid::Uuid::new_v4().to_string(),
-                            lineage_id: lineage.id.clone(),
-                            generation_id: active_generation.id.clone(),
-                            event_type: SessionEventType::BudgetExceeded,
-                            recorded_at: Utc::now(),
-                            details_json: Some(serde_json::json!({ "reason": reason }).to_string()),
-                        },
-                    )
-                    .await?;
-                    return Ok(with_generation_to_close(
-                        create_generation(
-                            pool,
-                            lineage,
-                            input,
-                            SessionReuseDisposition::FreshAfterBudget,
-                            None,
-                            None,
-                        )
-                        .await?,
+                        lineage,
+                        input,
+                        SessionReuseDisposition::FreshAfterBudget,
+                        None,
+                        None,
                         &active_generation.id,
-                    ));
+                    )
+                    .await;
                 }
             }
         }
@@ -421,33 +340,19 @@ async fn invalidate_duplicate_active_generation(
     generation: &SessionGeneration,
     surviving_generation_id: &str,
 ) -> Result<()> {
-    sessions::end_generation(
+    end_generation_with_event(
         pool,
-        &generation.id,
+        lineage,
+        generation,
         SessionGenerationStatus::Invalidated,
         DUPLICATE_ACTIVE_SESSION_OWNER_REASON,
-        Utc::now(),
+        SessionEventType::Invalidated,
+        Some(serde_json::json!({
+            "reason": DUPLICATE_ACTIVE_SESSION_OWNER_REASON,
+            "surviving_generation_id": surviving_generation_id,
+        })),
     )
-    .await?;
-    sessions::insert_event(
-        pool,
-        &SessionEvent {
-            id: uuid::Uuid::new_v4().to_string(),
-            lineage_id: lineage.id.clone(),
-            generation_id: generation.id.clone(),
-            event_type: SessionEventType::Invalidated,
-            recorded_at: Utc::now(),
-            details_json: Some(
-                serde_json::json!({
-                    "reason": DUPLICATE_ACTIVE_SESSION_OWNER_REASON,
-                    "surviving_generation_id": surviving_generation_id,
-                })
-                .to_string(),
-            ),
-        },
-    )
-    .await?;
-    Ok(())
+    .await
 }
 
 pub async fn invalidate_generation_after_missing_required_outputs(
@@ -697,33 +602,92 @@ fn extract_reset_reason(generation: &SessionGeneration) -> Option<String> {
     generation.end_reason.clone()
 }
 
-async fn invalidate_generation(
+async fn end_generation_with_event(
     pool: &PgPool,
     lineage: &SessionLineage,
     generation: &SessionGeneration,
-    reason: &str,
+    status: SessionGenerationStatus,
+    end_reason: &str,
+    event_type: SessionEventType,
+    details_json: Option<serde_json::Value>,
 ) -> Result<()> {
-    sessions::end_generation(
-        pool,
-        &generation.id,
-        SessionGenerationStatus::Invalidated,
-        reason,
-        Utc::now(),
-    )
-    .await?;
+    sessions::end_generation(pool, &generation.id, status, end_reason, Utc::now()).await?;
     sessions::insert_event(
         pool,
         &SessionEvent {
             id: uuid::Uuid::new_v4().to_string(),
             lineage_id: lineage.id.clone(),
             generation_id: generation.id.clone(),
-            event_type: SessionEventType::Invalidated,
+            event_type,
             recorded_at: Utc::now(),
-            details_json: Some(serde_json::json!({ "reason": reason }).to_string()),
+            details_json: details_json.map(|details| details.to_string()),
         },
     )
     .await?;
     Ok(())
+}
+
+async fn recreate_closing_generation(
+    pool: &PgPool,
+    lineage: SessionLineage,
+    input: SessionPolicyInput,
+    disposition: SessionReuseDisposition,
+    session_reset_reason: Option<String>,
+    rehydrated_from_checkpoint_artifact_id: Option<String>,
+    closing_generation_id: &str,
+) -> Result<SessionPolicyDecision> {
+    Ok(with_generation_to_close(
+        create_generation(
+            pool,
+            lineage,
+            input,
+            disposition,
+            session_reset_reason,
+            rehydrated_from_checkpoint_artifact_id,
+        )
+        .await?,
+        closing_generation_id,
+    ))
+}
+
+async fn invalidate_and_recreate(
+    pool: &PgPool,
+    lineage: SessionLineage,
+    input: SessionPolicyInput,
+    active_generation: &SessionGeneration,
+    invalidation_reason: &str,
+    disposition: SessionReuseDisposition,
+    session_reset_reason: Option<String>,
+) -> Result<SessionPolicyDecision> {
+    invalidate_generation(pool, &lineage, active_generation, invalidation_reason).await?;
+    recreate_closing_generation(
+        pool,
+        lineage,
+        input,
+        disposition,
+        session_reset_reason,
+        None,
+        &active_generation.id,
+    )
+    .await
+}
+
+async fn invalidate_generation(
+    pool: &PgPool,
+    lineage: &SessionLineage,
+    generation: &SessionGeneration,
+    reason: &str,
+) -> Result<()> {
+    end_generation_with_event(
+        pool,
+        lineage,
+        generation,
+        SessionGenerationStatus::Invalidated,
+        reason,
+        SessionEventType::Invalidated,
+        Some(serde_json::json!({ "reason": reason })),
+    )
+    .await
 }
 
 async fn invalidate_generation_tx(

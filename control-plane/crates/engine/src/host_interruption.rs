@@ -316,16 +316,7 @@ impl HostInterruptionService {
             )
             .await?;
         let writer_wait_ms = writer_wait_started_at.elapsed().as_millis() as i64;
-        let epoch = scheduler::HostInterruptionEpoch {
-            id: uuid::Uuid::new_v4().to_string(),
-            kind: event.kind.as_str().to_string(),
-            started_at: event.started_at,
-            ended_at: event.ended_at,
-            monotonic_gap_ms: event.monotonic_gap_ms,
-            wall_clock_gap_ms: event.wall_clock_gap_ms,
-            details_json: event.details_json,
-            created_at: now,
-        };
+        let epoch = build_epoch(&event, now);
         scheduler::insert_host_interruption_epoch_tx(&mut tx, &epoch).await?;
 
         let affected_end = event.ended_at.unwrap_or(now);
@@ -421,16 +412,49 @@ impl HostInterruptionService {
             if cleanup_status == "failed" {
                 summary.retries_deferred_cleanup_failed += 1;
                 settlement_status = "retry_deferred_cleanup_failed".to_string();
-            } else if let Some(provider_family) = provider_family.as_deref() {
-                let family = ProviderFamily::resolve(provider_family)
-                    .context("resolve affected execution provider family")?;
-                let provider_batch = provider_batches
-                    .entry(provider_family.to_string())
-                    .or_insert(0);
+            } else {
+                let defer_capacity = match provider_family.as_deref() {
+                    Some(provider_family) => {
+                        let family = ProviderFamily::resolve(provider_family)
+                            .context("resolve affected execution provider family")?;
+                        let provider_batch = provider_batches
+                            .entry(provider_family.to_string())
+                            .or_insert(0);
 
-                if *provider_batch >= RETRY_BATCH_PER_PROVIDER
-                    || !slots.try_reserve(execution.run_id, family, &self.capacity_config)
-                {
+                        if *provider_batch >= RETRY_BATCH_PER_PROVIDER
+                            || !slots.try_reserve(execution.run_id, family, &self.capacity_config)
+                        {
+                            true
+                        } else {
+                            let scheduled_at = now
+                                + Duration::seconds(
+                                    RETRY_JITTER_MIN_SECONDS
+                                        + (summary.retries_enqueued as i64
+                                            % RETRY_JITTER_SPAN_SECONDS),
+                                );
+                            if requeue_retry_for_execution_tx(
+                                &mut tx,
+                                &execution,
+                                scheduled_at,
+                                &epoch.id,
+                            )
+                            .await?
+                            .is_none()
+                            {
+                                slots.release(execution.run_id, family);
+                                summary.retries_missing_work_item += 1;
+                                settlement_status = "retry_missing_work_item".to_string();
+                            } else {
+                                *provider_batch += 1;
+                                summary.retries_enqueued += 1;
+                                retry_enqueued_at = Some(scheduled_at);
+                            }
+                            false
+                        }
+                    }
+                    None => true,
+                };
+                if defer_capacity {
                     let scheduled_at = delayed_retry_at(now, summary.retries_deferred_capacity);
                     if requeue_retry_for_execution_tx(&mut tx, &execution, scheduled_at, &epoch.id)
                         .await?
@@ -443,37 +467,6 @@ impl HostInterruptionService {
                         settlement_status = "retry_deferred_capacity".to_string();
                         retry_enqueued_at = Some(scheduled_at);
                     }
-                } else {
-                    let scheduled_at = now
-                        + Duration::seconds(
-                            RETRY_JITTER_MIN_SECONDS
-                                + (summary.retries_enqueued as i64 % RETRY_JITTER_SPAN_SECONDS),
-                        );
-                    if requeue_retry_for_execution_tx(&mut tx, &execution, scheduled_at, &epoch.id)
-                        .await?
-                        .is_none()
-                    {
-                        slots.release(execution.run_id, family);
-                        summary.retries_missing_work_item += 1;
-                        settlement_status = "retry_missing_work_item".to_string();
-                    } else {
-                        *provider_batch += 1;
-                        summary.retries_enqueued += 1;
-                        retry_enqueued_at = Some(scheduled_at);
-                    }
-                }
-            } else {
-                let scheduled_at = delayed_retry_at(now, summary.retries_deferred_capacity);
-                if requeue_retry_for_execution_tx(&mut tx, &execution, scheduled_at, &epoch.id)
-                    .await?
-                    .is_none()
-                {
-                    summary.retries_missing_work_item += 1;
-                    settlement_status = "retry_missing_work_item".to_string();
-                } else {
-                    summary.retries_deferred_capacity += 1;
-                    settlement_status = "retry_deferred_capacity".to_string();
-                    retry_enqueued_at = Some(scheduled_at);
                 }
             }
 
@@ -521,16 +514,7 @@ impl HostInterruptionService {
         event: HostInterruptionEvent,
         now: DateTime<Utc>,
     ) -> Result<HostInterruptionRecoverySummary> {
-        let epoch = scheduler::HostInterruptionEpoch {
-            id: uuid::Uuid::new_v4().to_string(),
-            kind: event.kind.as_str().to_string(),
-            started_at: event.started_at,
-            ended_at: event.ended_at,
-            monotonic_gap_ms: event.monotonic_gap_ms,
-            wall_clock_gap_ms: event.wall_clock_gap_ms,
-            details_json: event.details_json,
-            created_at: now,
-        };
+        let epoch = build_epoch(&event, now);
         let refresh = if let Some(refresh) = self
             .db_writer
             .record_network_migration(&epoch, &self.capacity_config)
@@ -601,7 +585,7 @@ impl HostInterruptionService {
             };
             summary.attempted += 1;
             let execution_id = execution.id.to_string();
-            match timeout(
+            let status = match timeout(
                 RUNTIME_CLEANUP_TIMEOUT,
                 runtime_cleanup.close_session_generation(generation_id),
             )
@@ -609,9 +593,7 @@ impl HostInterruptionService {
             {
                 Ok(Ok(())) => {
                     summary.succeeded += 1;
-                    summary
-                        .execution_status
-                        .insert(execution_id, "succeeded".to_string());
+                    "succeeded"
                 }
                 Ok(Err(error)) => {
                     warn!(
@@ -621,9 +603,7 @@ impl HostInterruptionService {
                         "host interruption runtime cleanup failed before retry enqueue"
                     );
                     summary.failed += 1;
-                    summary
-                        .execution_status
-                        .insert(execution_id, "failed".to_string());
+                    "failed"
                 }
                 Err(_) => {
                     warn!(
@@ -633,11 +613,12 @@ impl HostInterruptionService {
                         "host interruption runtime cleanup timed out before retry enqueue"
                     );
                     summary.failed += 1;
-                    summary
-                        .execution_status
-                        .insert(execution_id, "failed".to_string());
+                    "failed"
                 }
-            }
+            };
+            summary
+                .execution_status
+                .insert(execution_id, status.to_string());
         }
 
         summary
@@ -652,6 +633,22 @@ struct RuntimeCleanupSummary {
     succeeded: usize,
     failed: usize,
     execution_status: BTreeMap<String, String>,
+}
+
+fn build_epoch(
+    event: &HostInterruptionEvent,
+    now: DateTime<Utc>,
+) -> scheduler::HostInterruptionEpoch {
+    scheduler::HostInterruptionEpoch {
+        id: uuid::Uuid::new_v4().to_string(),
+        kind: event.kind.as_str().to_string(),
+        started_at: event.started_at,
+        ended_at: event.ended_at,
+        monotonic_gap_ms: event.monotonic_gap_ms,
+        wall_clock_gap_ms: event.wall_clock_gap_ms,
+        details_json: event.details_json.clone(),
+        created_at: now,
+    }
 }
 
 async fn requeue_retry_for_execution_tx(
