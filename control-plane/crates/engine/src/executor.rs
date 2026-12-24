@@ -17951,133 +17951,62 @@ impl BackgroundExecutor {
             let commit_message = format!("[{}] {} :: {}", run_id, idea_title, stage_id);
             let git_service = GitReleaseService;
             let commit_target_key = format!("git_commit://{}:{}", run_id, stage_execution_id);
-            let commit_idempotency_key = derive_p078_idempotency_key(
-                "git_commit",
-                run_id,
-                stage_execution_id,
-                Some(agent_exec_id),
-                &commit_target_key,
-                1,
-            );
-            let commit_request_fingerprint = derive_p078_request_fingerprint(
-                "git_commit",
-                &[
-                    ("target_branch", delivery_config.target_branch.as_str()),
-                    ("commit_message", commit_message.as_str()),
-                    ("worktree_root", worktree_root.as_str()),
-                ],
-            );
-            let commit_evidence_root = self.p078_side_effect_evidence_root(
-                &run,
-                stage_execution_id,
-                &agent_id,
-                &EffectKind::GitCommit,
-                &commit_idempotency_key,
-            )?;
-            let commit_expected_evidence_json = self.p078_expected_evidence_json(
-                &EffectKind::GitCommit,
-                &commit_target_key,
-                &commit_evidence_root,
-            )?;
-            let commit_deadline = release_options.deadline(&EffectKind::GitCommit);
-            let commit_intent = PrepareEffectIntent {
-                run_id,
-                stage_execution_id,
-                agent_execution_id: Some(agent_exec_id),
-                effect_kind: EffectKind::GitCommit,
-                target_key: commit_target_key,
-                idempotency_key: commit_idempotency_key,
-                idempotency_key_version: 1,
-                request_fingerprint: commit_request_fingerprint,
-                request_fingerprint_version: 1,
-                expected_evidence_json: Some(commit_expected_evidence_json),
-                evidence_root: Some(commit_evidence_root.clone()),
-                deadline_at: Some(commit_deadline),
-            };
-            let mut commit_lease = coordinator.prepare_and_lease(commit_intent).await?;
-            if !coordinator.mark_write_started(&commit_lease).await? {
-                return Err(anyhow::anyhow!(
-                    "side_effect_cas_lost: mark_write_started CAS missed for effect {}; release adapter not invoked",
-                    commit_lease.effect_id
-                ));
-            }
+            let (mut commit_lease, _, commit_evidence_root, commit_deadline) = self
+                .prepare_and_start_release_effect(
+                    &run,
+                    &coordinator,
+                    &release_options,
+                    stage_execution_id,
+                    agent_exec_id,
+                    &agent_id,
+                    EffectKind::GitCommit,
+                    "git_commit",
+                    commit_target_key,
+                    None,
+                    &[
+                        ("target_branch", delivery_config.target_branch.as_str()),
+                        ("commit_message", commit_message.as_str()),
+                        ("worktree_root", worktree_root.as_str()),
+                    ],
+                )
+                .await?;
 
             let commit_manifest = match Box::pin(crate::release::supervision::run(
-                    &self.pool,
-                    &coordinator,
-                    &mut commit_lease,
-                    &EffectKind::GitCommit,
-                    commit_deadline,
-                    git_service.commit_changes(
-                        &worktree_root,
-                        &delivery_config.target_branch,
-                        &commit_message,
-                    ),
-                ))
-                .await
+                &self.pool,
+                &coordinator,
+                &mut commit_lease,
+                &EffectKind::GitCommit,
+                commit_deadline,
+                git_service.commit_changes(
+                    &worktree_root,
+                    &delivery_config.target_branch,
+                    &commit_message,
+                ),
+            ))
+            .await
             {
                 Ok(manifest) => {
-                    let manifest_artifact = self.prepare_release_json_artifact(
+                    self.settle_release_step_success(
                         &run,
                         &stage_id,
+                        stage_execution_id,
+                        agent_exec_id,
                         &agent_id,
                         &provider,
                         model.clone(),
+                        &EffectKind::GitCommit,
+                        &commit_lease,
+                        &commit_evidence_root,
                         "release_manifest",
                         &manifest,
-                    )?;
-                    let manifest_artifact_id = manifest_artifact.id.to_string();
-                    let manifest_path = manifest_artifact.file_path.clone();
-                    let evidence_summary = self
-                        .write_p078_side_effect_evidence_manifest(
-                            &run,
-                            stage_execution_id,
-                            &stage_id,
-                            &agent_id,
-                            &commit_evidence_root,
-                            &EffectKind::GitCommit,
-                            &manifest_path,
-                            "settled",
-                        )
-                        .await?;
-                    let mut tx = self
-                        .begin_executor_transaction(
-                            "executor.release_git_commit_success",
-                            format!(
-                                "executor.release_git_commit_success:{}:{}",
-                                stage_execution_id, commit_lease.effect_id
-                            ),
-                        )
-                        .await?;
-                    artifacts::insert_tx(&mut tx, &manifest_artifact).await?;
-                    let settle_params = db::repos::side_effects::ExecutorSettleCasParams {
-                        effect_id: &commit_lease.effect_id,
-                        owner_instance_id: &commit_lease.owner_instance_id,
-                        settlement_attempt_id: &commit_lease.attempt_id,
-                        observed_lease_renewed_at: commit_lease.lease_renewed_at,
-                        new_status: domain::side_effect::SideEffectStatus::Settled,
-                        observed_evidence_summary_json: Some(evidence_summary.as_str()),
-                        settlement_txn_id: &uuid::Uuid::new_v4().to_string(),
-                        last_error_kind: None,
-                        last_error: None,
-                        now: chrono::Utc::now(),
-                        settlement_source: "executor",
-                        receipt_artifact_id: Some(manifest_artifact_id.as_str()),
-                        decision_json: None,
-                        decision_json_hash: None,
-                        disposition_id: None,
-                    };
-                    db::repos::side_effects::executor_settle_cas_tx(&mut tx, &settle_params)
-                        .await?;
-                    tx.commit().await?;
-                    self.emit_artifact_created(run_id, manifest_artifact.id);
-                    projections::rebuild_all_for_run(&self.pool, run_id).await?;
-                    info!(
-                        run_id = %run_id,
-                        stage_id = %stage_id,
-                        artifact_path = %manifest_path,
-                        "Release git_commit step completed"
-                    );
+                        "executor.release_git_commit_success",
+                        None,
+                        chrono::Utc::now(),
+                        false,
+                        false,
+                        "Release git_commit step completed",
+                    )
+                    .await?;
                     manifest
                 }
                 Err(error) => {
@@ -18094,152 +18023,75 @@ impl BackgroundExecutor {
             };
 
             let push_target_key = format!("refs/heads/{}", delivery_config.target_branch);
-            let push_idempotency_key = derive_p078_idempotency_key(
-                "git_push",
-                run_id,
-                stage_execution_id,
-                Some(agent_exec_id),
-                &push_target_key,
-                1,
-            );
-            let push_request_fingerprint = derive_p078_request_fingerprint(
-                "git_push",
-                &[
-                    ("target_branch", delivery_config.target_branch.as_str()),
-                    ("commit_sha", commit_manifest.commit_sha.as_str()),
-                    ("worktree_root", worktree_root.as_str()),
-                ],
-            );
-            let push_evidence_root = self.p078_side_effect_evidence_root(
-                &run,
-                stage_execution_id,
-                &agent_id,
-                &EffectKind::GitPush,
-                &push_idempotency_key,
-            )?;
-            let push_expected_evidence_json = self.p078_expected_evidence_json(
-                &EffectKind::GitPush,
-                &push_target_key,
-                &push_evidence_root,
-            )?;
-            let push_deadline = release_options.deadline(&EffectKind::GitPush);
-            let push_intent = PrepareEffectIntent {
-                run_id,
-                stage_execution_id,
-                agent_execution_id: Some(agent_exec_id),
-                effect_kind: EffectKind::GitPush,
-                target_key: push_target_key,
-                idempotency_key: push_idempotency_key,
-                idempotency_key_version: 1,
-                request_fingerprint: push_request_fingerprint,
-                request_fingerprint_version: 1,
-                expected_evidence_json: Some(push_expected_evidence_json),
-                evidence_root: Some(push_evidence_root.clone()),
-                deadline_at: Some(push_deadline),
-            };
-            let mut push_lease = coordinator.prepare_and_lease(push_intent).await?;
-            if !coordinator.mark_write_started(&push_lease).await? {
-                return Err(anyhow::anyhow!(
-                    "side_effect_cas_lost: mark_write_started CAS missed for effect {}; release adapter not invoked",
-                    push_lease.effect_id
-                ));
-            }
+            let (mut push_lease, _, push_evidence_root, push_deadline) = self
+                .prepare_and_start_release_effect(
+                    &run,
+                    &coordinator,
+                    &release_options,
+                    stage_execution_id,
+                    agent_exec_id,
+                    &agent_id,
+                    EffectKind::GitPush,
+                    "git_push",
+                    push_target_key,
+                    None,
+                    &[
+                        ("target_branch", delivery_config.target_branch.as_str()),
+                        ("commit_sha", commit_manifest.commit_sha.as_str()),
+                        ("worktree_root", worktree_root.as_str()),
+                    ],
+                )
+                .await?;
 
             match Box::pin(crate::release::supervision::run(
-                    &self.pool,
-                    &coordinator,
-                    &mut push_lease,
-                    &EffectKind::GitPush,
-                    push_deadline,
-                    async {
-                        if release_options.verified_sandbox {
-                            let receiver = crate::release::git::PushReceiver::resolve(&worktree_root).await?;
-                            git_service.push_recorded_commit(
-                                &worktree_root, &delivery_config.target_branch,
-                                &commit_manifest.commit_sha, &receiver.fingerprint(),
-                            ).await
-                        } else {
-                            git_service.push_commit(&worktree_root, &delivery_config.target_branch).await
-                        }
-                    },
-                ))
-                .await
+                &self.pool,
+                &coordinator,
+                &mut push_lease,
+                &EffectKind::GitPush,
+                push_deadline,
+                async {
+                    if release_options.verified_sandbox {
+                        let receiver =
+                            crate::release::git::PushReceiver::resolve(&worktree_root).await?;
+                        git_service
+                            .push_recorded_commit(
+                                &worktree_root,
+                                &delivery_config.target_branch,
+                                &commit_manifest.commit_sha,
+                                &receiver.fingerprint(),
+                            )
+                            .await
+                    } else {
+                        git_service
+                            .push_commit(&worktree_root, &delivery_config.target_branch)
+                            .await
+                    }
+                },
+            ))
+            .await
             {
                 Ok(receipt) => {
-                    let receipt_artifact = self.prepare_release_json_artifact(
+                    self.settle_release_step_success(
                         &run,
                         &stage_id,
+                        stage_execution_id,
+                        agent_exec_id,
                         &agent_id,
                         &provider,
                         model.clone(),
+                        &EffectKind::GitPush,
+                        &push_lease,
+                        &push_evidence_root,
                         "git_push_receipt",
                         &receipt,
-                    )?;
-                    let receipt_path = receipt_artifact.file_path.clone();
-                    let receipt_artifact_id = receipt_artifact.id.to_string();
-                    let evidence_summary = self
-                        .write_p078_side_effect_evidence_manifest(
-                            &run,
-                            stage_execution_id,
-                            &stage_id,
-                            &agent_id,
-                            &push_evidence_root,
-                            &EffectKind::GitPush,
-                            &receipt_path,
-                            "settled",
-                        )
-                        .await?;
-                    let advance_run = self.build_advance_run_work_item(run_id)?;
-                    let mut tx = self
-                        .begin_executor_transaction(
-                            "executor.release_git_push_success",
-                            format!(
-                                "executor.release_git_push_success:{}:{}",
-                                stage_execution_id, push_lease.effect_id
-                            ),
-                        )
-                        .await?;
-                    artifacts::insert_tx(&mut tx, &receipt_artifact).await?;
-                    let settle_params = db::repos::side_effects::ExecutorSettleCasParams {
-                        effect_id: &push_lease.effect_id,
-                        owner_instance_id: &push_lease.owner_instance_id,
-                        settlement_attempt_id: &push_lease.attempt_id,
-                        observed_lease_renewed_at: push_lease.lease_renewed_at,
-                        new_status: domain::side_effect::SideEffectStatus::Settled,
-                        observed_evidence_summary_json: Some(evidence_summary.as_str()),
-                        settlement_txn_id: &uuid::Uuid::new_v4().to_string(),
-                        last_error_kind: None,
-                        last_error: None,
+                        "executor.release_git_push_success",
+                        None,
                         now,
-                        settlement_source: "executor",
-                        receipt_artifact_id: Some(receipt_artifact_id.as_str()),
-                        decision_json: None,
-                        decision_json_hash: None,
-                        disposition_id: None,
-                    };
-                    agent_executions::update_completed_tx(
-                        &mut tx,
-                        agent_exec_id,
-                        AgentStatus::Completed,
-                        now,
+                        true,
+                        false,
+                        "Release git_push step completed",
                     )
                     .await?;
-                    Self::mark_release_agent_outputs_valid_tx(&mut tx, agent_exec_id, now).await?;
-                    work_items::enqueue_coupled(&mut tx, &advance_run).await?;
-                    db::repos::side_effects::executor_settle_cas_tx(&mut tx, &settle_params)
-                        .await?;
-                    tx.commit().await?;
-                    self.work_queue.notify_ready();
-                    self.emit_artifact_created(run_id, receipt_artifact.id);
-                    self.emit_runtime_status_changed(run_id, stage_id.clone(), agent_id.clone(), provider.clone(), "session_completed".to_string());
-                    projections::rebuild_all_for_run(&self.pool, run_id).await?;
-                    info!(
-                        run_id = %run_id,
-                        stage_id = %stage_id,
-                        receipt_path = %receipt_path,
-                        status = "completed",
-                        "Release git_push step completed"
-                    );
                     return Ok(());
                 }
                 Err(error) => {
@@ -18263,140 +18115,80 @@ impl BackgroundExecutor {
                 .await?;
             let publish_service = ConnectPublishService;
             let build_target_key = format!("build_archive://{}:{}", run_id, stage_execution_id);
-            let build_idempotency_key = derive_p078_idempotency_key(
-                "build_archive",
-                run_id,
-                stage_execution_id,
-                Some(agent_exec_id),
-                &build_target_key,
-                1,
-            );
-            let build_request_fingerprint = derive_p078_request_fingerprint(
-                "build_archive",
-                &[
-                    ("commit_sha", git_receipt.commit_sha.as_str()),
-                    ("worktree_root", worktree_root.as_str()),
-                    ("target_branch", delivery_config.target_branch.as_str()),
-                ],
-            );
-            let build_evidence_root = self.p078_side_effect_evidence_root(
-                &run,
-                stage_execution_id,
-                &agent_id,
-                &EffectKind::BuildArchive,
-                &build_idempotency_key,
-            )?;
-            let build_expected_evidence_json = self.p078_expected_evidence_json(
-                &EffectKind::BuildArchive,
-                &build_target_key,
-                &build_evidence_root,
-            )?;
-            let build_deadline = release_options.deadline(&EffectKind::BuildArchive);
-            let build_intent = PrepareEffectIntent {
-                run_id,
-                stage_execution_id,
-                agent_execution_id: Some(agent_exec_id),
-                effect_kind: EffectKind::BuildArchive,
-                target_key: build_target_key,
-                idempotency_key: build_idempotency_key,
-                idempotency_key_version: 1,
-                request_fingerprint: build_request_fingerprint,
-                request_fingerprint_version: 1,
-                expected_evidence_json: Some(build_expected_evidence_json),
-                evidence_root: Some(build_evidence_root.clone()),
-                deadline_at: Some(build_deadline),
-            };
-            let mut build_lease = coordinator.prepare_and_lease(build_intent).await?;
-            if !coordinator.mark_write_started(&build_lease).await? {
-                return Err(anyhow::anyhow!(
-                    "side_effect_cas_lost: mark_write_started CAS missed for effect {}; release adapter not invoked",
-                    build_lease.effect_id
-                ));
-            }
+            let (mut build_lease, _, build_evidence_root, build_deadline) = self
+                .prepare_and_start_release_effect(
+                    &run,
+                    &coordinator,
+                    &release_options,
+                    stage_execution_id,
+                    agent_exec_id,
+                    &agent_id,
+                    EffectKind::BuildArchive,
+                    "build_archive",
+                    build_target_key,
+                    None,
+                    &[
+                        ("commit_sha", git_receipt.commit_sha.as_str()),
+                        ("worktree_root", worktree_root.as_str()),
+                        ("target_branch", delivery_config.target_branch.as_str()),
+                    ],
+                )
+                .await?;
 
             let bundle_manifest = match Box::pin(crate::release::supervision::run(
-                    &self.pool,
-                    &coordinator,
-                    &mut build_lease,
-                    &EffectKind::BuildArchive,
-                    build_deadline,
-                    async {
-                        if release_options.verified_sandbox {
-                            publish_service.build_archive_verified(
-                                &worktree_root, &git_receipt, &release_manifest, &delivery_config,
-                                std::path::Path::new(&run.artifact_root), run_id,
-                            ).await
-                        } else {
-                            publish_service.build_archive(
-                                &worktree_root, &git_receipt, &release_manifest, &delivery_config,
-                            ).await
-                        }
-                    },
-                ))
-                .await
+                &self.pool,
+                &coordinator,
+                &mut build_lease,
+                &EffectKind::BuildArchive,
+                build_deadline,
+                async {
+                    if release_options.verified_sandbox {
+                        publish_service
+                            .build_archive_verified(
+                                &worktree_root,
+                                &git_receipt,
+                                &release_manifest,
+                                &delivery_config,
+                                std::path::Path::new(&run.artifact_root),
+                                run_id,
+                            )
+                            .await
+                    } else {
+                        publish_service
+                            .build_archive(
+                                &worktree_root,
+                                &git_receipt,
+                                &release_manifest,
+                                &delivery_config,
+                            )
+                            .await
+                    }
+                },
+            ))
+            .await
             {
                 Ok(bundle_manifest) => {
-                    let bundle_artifact = self.prepare_release_json_artifact(
+                    self.settle_release_step_success(
                         &run,
                         &stage_id,
+                        stage_execution_id,
+                        agent_exec_id,
                         &agent_id,
                         &provider,
                         model.clone(),
+                        &EffectKind::BuildArchive,
+                        &build_lease,
+                        &build_evidence_root,
                         "release_bundle_manifest",
                         &bundle_manifest,
-                    )?;
-                    let bundle_artifact_id = bundle_artifact.id.to_string();
-                    let bundle_path = bundle_artifact.file_path.clone();
-                    let evidence_summary = self
-                        .write_p078_side_effect_evidence_manifest(
-                            &run,
-                            stage_execution_id,
-                            &stage_id,
-                            &agent_id,
-                            &build_evidence_root,
-                            &EffectKind::BuildArchive,
-                            &bundle_path,
-                            "settled",
-                        )
-                        .await?;
-                    let mut tx = self
-                        .begin_executor_transaction(
-                            "executor.release_build_archive_success",
-                            format!(
-                                "executor.release_build_archive_success:{}:{}",
-                                stage_execution_id, build_lease.effect_id
-                            ),
-                        )
-                        .await?;
-                    artifacts::insert_tx(&mut tx, &bundle_artifact).await?;
-                    let settle_params = db::repos::side_effects::ExecutorSettleCasParams {
-                        effect_id: &build_lease.effect_id,
-                        owner_instance_id: &build_lease.owner_instance_id,
-                        settlement_attempt_id: &build_lease.attempt_id,
-                        observed_lease_renewed_at: build_lease.lease_renewed_at,
-                        new_status: domain::side_effect::SideEffectStatus::Settled,
-                        observed_evidence_summary_json: Some(evidence_summary.as_str()),
-                        settlement_txn_id: &uuid::Uuid::new_v4().to_string(),
-                        last_error_kind: None,
-                        last_error: None,
-                        now: chrono::Utc::now(),
-                        settlement_source: "executor",
-                        receipt_artifact_id: Some(bundle_artifact_id.as_str()),
-                        decision_json: None,
-                        decision_json_hash: None,
-                        disposition_id: None,
-                    };
-                    db::repos::side_effects::executor_settle_cas_tx(&mut tx, &settle_params)
-                        .await?;
-                    tx.commit().await?;
-                    self.emit_artifact_created(run_id, bundle_artifact.id);
-                    projections::rebuild_all_for_run(&self.pool, run_id).await?;
-                    info!(
-                        run_id = %run_id,
-                        stage_id = %stage_id,
-                        bundle_path = %bundle_path,
-                        "Release build_archive step completed"
-                    );
+                        "executor.release_build_archive_success",
+                        None,
+                        chrono::Utc::now(),
+                        false,
+                        false,
+                        "Release build_archive step completed",
+                    )
+                    .await?;
                     bundle_manifest
                 }
                 Err(error) => {
@@ -18419,103 +18211,78 @@ impl BackgroundExecutor {
                 delivery_config.release_target_id.as_deref().unwrap_or(""),
                 bundle_manifest.checksum_sha256
             );
-            let connect_idempotency_key = if release_options.verified_sandbox {
+            let connect_idempotency_override = if release_options.verified_sandbox {
                 // A retried invocation, even after rebuilding, must not initiate
                 // another POST after an uncertain or already settled delivery.
-                format!("sandbox-upload-v1:{}", sha256_hex(
-                    &serde_json::to_vec(&(run_id, &stage_id, &delivery_config.release_target_id))?,
+                Some(format!(
+                    "sandbox-upload-v1:{}",
+                    sha256_hex(&serde_json::to_vec(&(
+                        run_id,
+                        &stage_id,
+                        &delivery_config.release_target_id,
+                    ))?)
                 ))
             } else {
-                derive_p078_idempotency_key(
-                    "connect_upload", run_id, stage_execution_id, Some(agent_exec_id),
-                    &connect_target_key, 1,
+                None
+            };
+            let (mut connect_lease, connect_idempotency_key, connect_evidence_root, connect_deadline) =
+                self.prepare_and_start_release_effect(
+                    &run,
+                    &coordinator,
+                    &release_options,
+                    stage_execution_id,
+                    agent_exec_id,
+                    &agent_id,
+                    EffectKind::ConnectUpload,
+                    "connect_upload",
+                    connect_target_key,
+                    connect_idempotency_override,
+                    &[
+                        ("commit_sha", git_receipt.commit_sha.as_str()),
+                        ("bundle_checksum", bundle_manifest.checksum_sha256.as_str()),
+                        (
+                            "release_mode",
+                            delivery_config.release_mode.as_deref().unwrap_or(""),
+                        ),
+                        (
+                            "release_target_id",
+                            delivery_config.release_target_id.as_deref().unwrap_or(""),
+                        ),
+                    ],
                 )
-            };
-            let connect_request_fingerprint = derive_p078_request_fingerprint(
-                "connect_upload",
-                &[
-                    ("commit_sha", git_receipt.commit_sha.as_str()),
-                    ("bundle_checksum", bundle_manifest.checksum_sha256.as_str()),
-                    (
-                        "release_mode",
-                        delivery_config.release_mode.as_deref().unwrap_or(""),
-                    ),
-                    (
-                        "release_target_id",
-                        delivery_config.release_target_id.as_deref().unwrap_or(""),
-                    ),
-                ],
-            );
-            let connect_evidence_root = self.p078_side_effect_evidence_root(
-                &run,
-                stage_execution_id,
-                &agent_id,
-                &EffectKind::ConnectUpload,
-                &connect_idempotency_key,
-            )?;
-            let connect_expected_evidence_json = self.p078_expected_evidence_json(
-                &EffectKind::ConnectUpload,
-                &connect_target_key,
-                &connect_evidence_root,
-            )?;
-            let connect_deadline = release_options.deadline(&EffectKind::ConnectUpload);
-            let connect_intent = PrepareEffectIntent {
-                run_id,
-                stage_execution_id,
-                agent_execution_id: Some(agent_exec_id),
-                effect_kind: EffectKind::ConnectUpload,
-                target_key: connect_target_key,
-                idempotency_key: connect_idempotency_key.clone(),
-                idempotency_key_version: 1,
-                request_fingerprint: connect_request_fingerprint,
-                request_fingerprint_version: 1,
-                expected_evidence_json: Some(connect_expected_evidence_json),
-                evidence_root: Some(connect_evidence_root.clone()),
-                deadline_at: Some(connect_deadline),
-            };
-            let mut connect_lease = coordinator.prepare_and_lease(connect_intent).await?;
-            if !coordinator.mark_write_started(&connect_lease).await? {
-                return Err(anyhow::anyhow!(
-                    "side_effect_cas_lost: mark_write_started CAS missed for effect {}; release adapter not invoked",
-                    connect_lease.effect_id
-                ));
-            }
+                .await?;
 
             match Box::pin(crate::release::supervision::run(
-                    &self.pool,
-                    &coordinator,
-                    &mut connect_lease,
-                    &EffectKind::ConnectUpload,
-                    connect_deadline,
-                    async {
-                        if release_options.verified_sandbox {
-                            publish_service.upload_archive_verified(
-                                &git_receipt, &bundle_manifest, &delivery_config, &connect_idempotency_key,
-                            ).await
-                        } else {
-                            publish_service.upload_archive(
-                                &git_receipt, &bundle_manifest, &delivery_config,
-                            ).await
-                        }
-                    },
-                ))
-                .await
+                &self.pool,
+                &coordinator,
+                &mut connect_lease,
+                &EffectKind::ConnectUpload,
+                connect_deadline,
+                async {
+                    if release_options.verified_sandbox {
+                        publish_service
+                            .upload_archive_verified(
+                                &git_receipt,
+                                &bundle_manifest,
+                                &delivery_config,
+                                &connect_idempotency_key,
+                            )
+                            .await
+                    } else {
+                        publish_service
+                            .upload_archive(&git_receipt, &bundle_manifest, &delivery_config)
+                            .await
+                    }
+                },
+            ))
+            .await
             {
                 Ok(upload_receipt) => {
-                    let upload_artifact = self.prepare_release_json_artifact(
-                        &run,
-                        &stage_id,
-                        &agent_id,
-                        &provider,
-                        model.clone(),
-                        "connect_upload_receipt",
-                        &upload_receipt,
-                    )?;
                     let release_result = ReleaseResult {
                         git_manifest: Some(release_manifest),
                         git_receipt: Some(git_receipt),
                         bundle_manifest: Some(bundle_manifest),
-                        upload_receipt: Some(upload_receipt),
+                        upload_receipt: Some(upload_receipt.clone()),
                         succeeded: true,
                         failure_stage: None,
                         failure_reason: None,
@@ -18532,84 +18299,27 @@ impl BackgroundExecutor {
                             model.clone(),
                         )
                         .await?;
-                    let upload_path = upload_artifact.file_path.clone();
-                    let upload_artifact_id = upload_artifact.id.to_string();
-                    let evidence_summary = self
-                        .write_p078_side_effect_evidence_manifest(
-                            &run,
-                            stage_execution_id,
-                            &stage_id,
-                            &agent_id,
-                            &connect_evidence_root,
-                            &EffectKind::ConnectUpload,
-                            &upload_path,
-                            "settled",
-                        )
-                        .await?;
-                    let advance_run = self.build_advance_run_work_item(run_id)?;
-                    let mut tx = self
-                        .begin_executor_transaction(
-                            "executor.release_connect_upload_success",
-                            format!(
-                                "executor.release_connect_upload_success:{}:{}",
-                                stage_execution_id, connect_lease.effect_id
-                            ),
-                        )
-                        .await?;
-                    artifacts::insert_tx(&mut tx, &upload_artifact).await?;
-                    if let Some(artifact) = delivery_artifact.as_ref() {
-                        artifacts::insert_tx(&mut tx, artifact).await?;
-                    }
-                    let settle_params = db::repos::side_effects::ExecutorSettleCasParams {
-                        effect_id: &connect_lease.effect_id,
-                        owner_instance_id: &connect_lease.owner_instance_id,
-                        settlement_attempt_id: &connect_lease.attempt_id,
-                        observed_lease_renewed_at: connect_lease.lease_renewed_at,
-                        new_status: domain::side_effect::SideEffectStatus::Settled,
-                        observed_evidence_summary_json: Some(evidence_summary.as_str()),
-                        settlement_txn_id: &uuid::Uuid::new_v4().to_string(),
-                        last_error_kind: None,
-                        last_error: None,
-                        now,
-                        settlement_source: "executor",
-                        receipt_artifact_id: Some(upload_artifact_id.as_str()),
-                        decision_json: None,
-                        decision_json_hash: None,
-                        disposition_id: None,
-                    };
-                    agent_executions::update_completed_tx(
-                        &mut tx,
-                        agent_exec_id,
-                        AgentStatus::Completed,
-                        now,
-                    )
-                    .await?;
-                    Self::mark_release_agent_outputs_valid_tx(&mut tx, agent_exec_id, now).await?;
-                    stages::settle_tx(
-                        &mut tx,
+                    self.settle_release_step_success(
+                        &run,
+                        &stage_id,
                         stage_execution_id,
-                        domain::stage::StageSettlementKind::Completed,
+                        agent_exec_id,
+                        &agent_id,
+                        &provider,
+                        model.clone(),
+                        &EffectKind::ConnectUpload,
+                        &connect_lease,
+                        &connect_evidence_root,
+                        "connect_upload_receipt",
+                        &upload_receipt,
+                        "executor.release_connect_upload_success",
+                        delivery_artifact,
                         now,
+                        true,
+                        true,
+                        "Release connect_upload step completed",
                     )
                     .await?;
-                    work_items::enqueue_coupled(&mut tx, &advance_run).await?;
-                    db::repos::side_effects::executor_settle_cas_tx(&mut tx, &settle_params)
-                        .await?;
-                    tx.commit().await?;
-                    self.work_queue.notify_ready();
-                    self.emit_artifact_created(run_id, upload_artifact.id);
-                    if let Some(artifact) = delivery_artifact {
-                        self.emit_artifact_created(run_id, artifact.id);
-                    }
-                    self.emit_runtime_status_changed(run_id, stage_id.clone(), agent_id.clone(), provider.clone(), "session_completed".to_string());
-                    self.emit_stage_status_changed(run_id, stage_execution_id, domain::stage::StageStatus::Completed);
-                    projections::rebuild_all_for_run(&self.pool, run_id).await?;
-                    info!(
-                        run_id = %run_id,
-                        stage_id = %stage_id,
-                        upload_path = %upload_path,
-                        "Release connect_upload step completed"
-                    );
                     return Ok(());
                 }
                 Err(error) => {
@@ -18626,6 +18336,206 @@ impl BackgroundExecutor {
                 }
             }
         }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn prepare_and_start_release_effect(
+        &self,
+        run: &domain::run::Run,
+        coordinator: &DurableEffectCoordinator,
+        release_options: &crate::release::supervision::ReleaseOptions,
+        stage_execution_id: domain::ids::StageExecutionId,
+        agent_exec_id: domain::ids::AgentExecutionId,
+        agent_id: &str,
+        effect_kind: EffectKind,
+        key_kind: &str,
+        target_key: String,
+        idempotency_key_override: Option<String>,
+        fingerprint_fields: &[(&str, &str)],
+    ) -> Result<(
+        crate::side_effects::ExecutorLease,
+        String,
+        String,
+        chrono::DateTime<chrono::Utc>,
+    )> {
+        let idempotency_key = idempotency_key_override.unwrap_or_else(|| {
+            derive_p078_idempotency_key(
+                key_kind,
+                run.id,
+                stage_execution_id,
+                Some(agent_exec_id),
+                &target_key,
+                1,
+            )
+        });
+        let request_fingerprint = derive_p078_request_fingerprint(key_kind, fingerprint_fields);
+        let evidence_root = self.p078_side_effect_evidence_root(
+            run,
+            stage_execution_id,
+            agent_id,
+            &effect_kind,
+            &idempotency_key,
+        )?;
+        let expected_evidence_json =
+            self.p078_expected_evidence_json(&effect_kind, &target_key, &evidence_root)?;
+        let deadline = release_options.deadline(&effect_kind);
+        let intent = PrepareEffectIntent {
+            run_id: run.id,
+            stage_execution_id,
+            agent_execution_id: Some(agent_exec_id),
+            effect_kind,
+            target_key,
+            idempotency_key: idempotency_key.clone(),
+            idempotency_key_version: 1,
+            request_fingerprint,
+            request_fingerprint_version: 1,
+            expected_evidence_json: Some(expected_evidence_json),
+            evidence_root: Some(evidence_root.clone()),
+            deadline_at: Some(deadline),
+        };
+        let lease = coordinator.prepare_and_lease(intent).await?;
+        if !coordinator.mark_write_started(&lease).await? {
+            return Err(anyhow::anyhow!(
+                "side_effect_cas_lost: mark_write_started CAS missed for effect {}; release adapter not invoked",
+                lease.effect_id
+            ));
+        }
+        Ok((lease, idempotency_key, evidence_root, deadline))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn settle_release_step_success<T: Serialize>(
+        &self,
+        run: &domain::run::Run,
+        stage_id: &str,
+        stage_execution_id: domain::ids::StageExecutionId,
+        agent_exec_id: domain::ids::AgentExecutionId,
+        agent_id: &str,
+        provider: &str,
+        model: Option<String>,
+        effect_kind: &EffectKind,
+        lease: &crate::side_effects::ExecutorLease,
+        evidence_root: &str,
+        artifact_kind: &str,
+        receipt: &T,
+        tx_op: &'static str,
+        delivery_artifact: Option<domain::artifact::Artifact>,
+        settle_now: chrono::DateTime<chrono::Utc>,
+        complete_agent: bool,
+        settle_stage: bool,
+        log_msg: &'static str,
+    ) -> Result<()> {
+        let receipt_artifact = self.prepare_release_json_artifact(
+            run,
+            stage_id,
+            agent_id,
+            provider,
+            model,
+            artifact_kind,
+            receipt,
+        )?;
+        let receipt_path = receipt_artifact.file_path.clone();
+        let receipt_artifact_id = receipt_artifact.id.to_string();
+        let evidence_summary = self
+            .write_p078_side_effect_evidence_manifest(
+                run,
+                stage_execution_id,
+                stage_id,
+                agent_id,
+                evidence_root,
+                effect_kind,
+                &receipt_path,
+                "settled",
+            )
+            .await?;
+        let advance_run = if complete_agent {
+            Some(self.build_advance_run_work_item(run.id)?)
+        } else {
+            None
+        };
+        let mut tx = self
+            .begin_executor_transaction(
+                tx_op,
+                format!("{tx_op}:{}:{}", stage_execution_id, lease.effect_id),
+            )
+            .await?;
+        artifacts::insert_tx(&mut tx, &receipt_artifact).await?;
+        if let Some(artifact) = delivery_artifact.as_ref() {
+            artifacts::insert_tx(&mut tx, artifact).await?;
+        }
+        let settle_params = db::repos::side_effects::ExecutorSettleCasParams {
+            effect_id: &lease.effect_id,
+            owner_instance_id: &lease.owner_instance_id,
+            settlement_attempt_id: &lease.attempt_id,
+            observed_lease_renewed_at: lease.lease_renewed_at,
+            new_status: domain::side_effect::SideEffectStatus::Settled,
+            observed_evidence_summary_json: Some(evidence_summary.as_str()),
+            settlement_txn_id: &uuid::Uuid::new_v4().to_string(),
+            last_error_kind: None,
+            last_error: None,
+            now: settle_now,
+            settlement_source: "executor",
+            receipt_artifact_id: Some(receipt_artifact_id.as_str()),
+            decision_json: None,
+            decision_json_hash: None,
+            disposition_id: None,
+        };
+        if complete_agent {
+            agent_executions::update_completed_tx(
+                &mut tx,
+                agent_exec_id,
+                AgentStatus::Completed,
+                settle_now,
+            )
+            .await?;
+            Self::mark_release_agent_outputs_valid_tx(&mut tx, agent_exec_id, settle_now).await?;
+        }
+        if settle_stage {
+            stages::settle_tx(
+                &mut tx,
+                stage_execution_id,
+                domain::stage::StageSettlementKind::Completed,
+                settle_now,
+            )
+            .await?;
+        }
+        if let Some(advance_run) = advance_run.as_ref() {
+            work_items::enqueue_coupled(&mut tx, advance_run).await?;
+        }
+        db::repos::side_effects::executor_settle_cas_tx(&mut tx, &settle_params).await?;
+        tx.commit().await?;
+        if complete_agent {
+            self.work_queue.notify_ready();
+        }
+        self.emit_artifact_created(run.id, receipt_artifact.id);
+        if let Some(artifact) = delivery_artifact {
+            self.emit_artifact_created(run.id, artifact.id);
+        }
+        if complete_agent {
+            self.emit_runtime_status_changed(
+                run.id,
+                stage_id.to_string(),
+                agent_id.to_string(),
+                provider.to_string(),
+                "session_completed".to_string(),
+            );
+        }
+        if settle_stage {
+            self.emit_stage_status_changed(
+                run.id,
+                stage_execution_id,
+                domain::stage::StageStatus::Completed,
+            );
+        }
+        projections::rebuild_all_for_run(&self.pool, run.id).await?;
+        info!(
+            run_id = %run.id,
+            stage_id = %stage_id,
+            receipt_path = %receipt_path,
+            "{}",
+            log_msg
+        );
+        Ok(())
     }
 
     #[allow(clippy::too_many_arguments)]
