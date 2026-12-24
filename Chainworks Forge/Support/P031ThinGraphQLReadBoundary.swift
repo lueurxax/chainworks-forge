@@ -329,20 +329,13 @@ struct P031URLSessionGraphQLReadTransport: P031GraphQLReadTransport, @unchecked 
     let encodedBody: Data
     do { encodedBody = try JSONSerialization.data(withJSONObject: request.jsonPayload) }
     catch { throw P031GraphQLReadBoundaryError.decodingFailed(error.localizedDescription) }
-
-    var urlRequest = URLRequest(url: endpoint.graphqlURL)
-    urlRequest.httpMethod = "POST"; urlRequest.httpBody = encodedBody
-    urlRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
-    urlRequest.setValue("Bearer \(endpoint.bearerToken)", forHTTPHeaderField: "Authorization")
-
-    let (data, response): (Data, URLResponse)
-    do { (data, response) = try await urlSession.data(for: urlRequest) }
-    catch { throw P031GraphQLReadBoundaryError.transportFailed(error.localizedDescription) }
-    guard let http = response as? HTTPURLResponse else { throw P031GraphQLReadBoundaryError.httpFailure(status: -1, body: "no HTTP response") }
-    guard (200..<300).contains(http.statusCode) else {
-      throw P031GraphQLReadBoundaryError.httpFailure(status: http.statusCode, body: String(data: data, encoding: .utf8) ?? "<binary>")
+    do { return try await DaemonClientEndpoint.postGraphQL(to: endpoint, body: encodedBody, urlSession: urlSession) }
+    catch DaemonGraphQLTransportError.transport(let error) {
+      throw P031GraphQLReadBoundaryError.transportFailed(error.localizedDescription)
     }
-    return data
+    catch DaemonGraphQLTransportError.httpFailure(let status, let body) {
+      throw P031GraphQLReadBoundaryError.httpFailure(status: status, body: body)
+    }
   }
 }
 
@@ -360,17 +353,15 @@ struct P031URLSessionGraphQLSubscriptionTransport: P031GraphQLSubscriptionTransp
   }
 
   nonisolated static func subscribeRequest(for endpoint: DaemonClientEndpoint) -> URLRequest {
-    var request = URLRequest(url: endpoint.graphqlWSURL)
-    request.setValue("graphql-transport-ws", forHTTPHeaderField: "Sec-WebSocket-Protocol")
-    return request
+    endpoint.graphqlWebSocketRequest()
   }
 
   static func connectionInitFrame(bearerToken: String) throws -> String {
-    try encodeJSON(["type": "connection_init", "payload": ["Authorization": "Bearer \(bearerToken)"]])
+    try DaemonClientEndpoint.graphqlConnectionInitFrame(bearerToken: bearerToken)
   }
 
   static func subscribeFrame(for request: P031GraphQLReadRequest) throws -> String {
-    try encodeJSON(["id": request.operationName, "type": "subscribe", "payload": request.jsonPayload])
+    try DaemonClientEndpoint.encodeJSONString(["id": request.operationName, "type": "subscribe", "payload": request.jsonPayload])
   }
 
   static func decodeFrame(_ text: String) throws -> P031GraphQLWebSocketFrameAction {
@@ -407,19 +398,15 @@ struct P031URLSessionGraphQLSubscriptionTransport: P031GraphQLSubscriptionTransp
         case .next(let payload):
           if case .dropped = continuation.yield(payload) { throw P031GraphQLReadBoundaryError.transportFailed("buffer_overflow") }
         case .complete: continuation.finish(); return
-        case .ignore: _ = try? await socket.send(.string(try encodeJSON(["type": "pong"])))
+        case .ignore: _ = try? await socket.send(.string(try DaemonClientEndpoint.encodeJSONString(["type": "pong"])))
         }
       }
     } catch { continuation.finish(throwing: error) }
   }
 
   private static func graphQLErrorMessages(from object: [String: Any]) -> [String] {
-    let messages = (object["payload"] as? [[String: Any]])?.compactMap { $0["message"] as? String } ?? []
+    let messages = DaemonClientEndpoint.graphqlErrorMessages(from: object)
     return messages.isEmpty ? ["subscription error"] : messages
-  }
-
-  private static func encodeJSON(_ object: [String: Any]) throws -> String {
-    String(data: try JSONSerialization.data(withJSONObject: object), encoding: .utf8) ?? "{}"
   }
 }
 
@@ -1913,12 +1900,6 @@ enum ReportMetadataRowPresenter {
   }
 }
 
-enum DiagnosticDetailsPresenter {
-  static func operatorDebugDetail(_ detail: String?, operatorAuthorized: Bool) -> String? {
-    operatorAuthorized ? detail : nil
-  }
-}
-
 struct P031FirstRunOrientationPresentation: Equatable, Sendable {
   let title: String, body: String, externalWritePathLabel: String, canDismiss: Bool
 }
@@ -2497,15 +2478,13 @@ enum P031RunDetailPresenter {
         ?? stageExecution(for: artifact, windowsByStageID: stageWindowsByStageID)
       return P031ArtifactViewerPresenter.presentation(for: artifact, stage: stage)
     }
-    let pendingApprovals = run?.pendingApprovals ?? 0
-
     return P031RunDetailPresentation(
       title: runRow?.title ?? "Run unavailable",
       runID: run?.id,
       workflowLabel: runRow?.workflowLabel,
       statusLabel: run.map { P031ThinPresentationFormatting.titleCase($0.status) } ?? "Unavailable",
-      progressLabel: run?.completedStages.flatMap { c in run?.totalStages.map { "\(c)/\($0) stages" } },
-      pendingApprovalsLabel: pendingApprovals > 0 ? "\(pendingApprovals) approvals pending" : nil,
+      progressLabel: runRow?.progressLabel,
+      pendingApprovalsLabel: runRow?.pendingApprovalsLabel,
       rolloutDecisionSummary: run?.rolloutDecisionSummary,
       ideaContext: P031IdeaContextPresenter.presentation(for: detail.idea, fallbackRun: run),
       stageTransitions: detail.stages.map { P031StageTransitionPresenter.presentation(for: $0) },
