@@ -4953,41 +4953,22 @@ impl Orchestrator {
                 });
 
                 if is_shadow {
-                    let legacy_outcome =
-                        crate::proposal_review_router::build_legacy_fixed_routing_outcome(
+                    let legacy_plan_hash = self
+                        .persist_legacy_fixed_routing_plan(
                             run_id,
-                            &stage.stage_id,
-                            stage.attempt_number,
-                            &plan.dynamic_candidate_bindings,
+                            run,
+                            stage,
+                            plan,
                             &fingerprint,
                             &input_hashes,
-                        );
-                    let crate::proposal_review_router::RoutingOutcome::Success {
-                        plan: legacy_plan,
-                        receipt: legacy_receipt,
-                        system_execution: legacy_system_execution,
-                    } = legacy_outcome
-                    else {
-                        anyhow::bail!(
-                            "P060: shadow_dynamic failed to synthesize legacy fixed dispatch plan"
-                        );
-                    };
-                    self.persist_routing_success_artifact(
-                        run_id,
-                        run,
-                        stage,
-                        &legacy_plan,
-                        &legacy_receipt,
-                        &legacy_system_execution,
-                        "agent-selection-plan.v1.json",
-                        "agent_selection_plan_v1",
-                        record_frontier,
-                    )
-                    .await?;
+                            record_frontier,
+                            "P060: shadow_dynamic failed to synthesize legacy fixed dispatch plan",
+                        )
+                        .await?;
                     info!(
                         run_id = %run_id,
                         dynamic_plan_hash = %selection_plan.plan_hash,
-                        legacy_plan_hash = %legacy_plan.plan_hash,
+                        legacy_plan_hash = %legacy_plan_hash,
                         "P060: Shadow routing recorded — dispatching legacy fixed quartet"
                     );
                     return Ok(true);
@@ -5026,41 +5007,22 @@ impl Orchestrator {
                         status: "shadow_failed".to_string(),
                         plan_hash: None,
                     });
-                    let legacy_outcome =
-                        crate::proposal_review_router::build_legacy_fixed_routing_outcome(
+                    let legacy_plan_hash = self
+                        .persist_legacy_fixed_routing_plan(
                             run_id,
-                            &stage.stage_id,
-                            stage.attempt_number,
-                            &plan.dynamic_candidate_bindings,
+                            run,
+                            stage,
+                            plan,
                             &fingerprint,
                             &input_hashes,
-                        );
-                    let crate::proposal_review_router::RoutingOutcome::Success {
-                        plan: legacy_plan,
-                        receipt: legacy_receipt,
-                        system_execution: legacy_system_execution,
-                    } = legacy_outcome
-                    else {
-                        anyhow::bail!(
-                            "P060: shadow_dynamic failure fallback failed to synthesize legacy fixed dispatch plan"
-                        );
-                    };
-                    self.persist_routing_success_artifact(
-                        run_id,
-                        run,
-                        stage,
-                        &legacy_plan,
-                        &legacy_receipt,
-                        &legacy_system_execution,
-                        "agent-selection-plan.v1.json",
-                        "agent_selection_plan_v1",
-                        record_frontier,
-                    )
-                    .await?;
+                            record_frontier,
+                            "P060: shadow_dynamic failure fallback failed to synthesize legacy fixed dispatch plan",
+                        )
+                        .await?;
                     info!(
                         run_id = %run_id,
                         failure = %failure_kind,
-                        legacy_plan_hash = %legacy_plan.plan_hash,
+                        legacy_plan_hash = %legacy_plan_hash,
                         "P060: Shadow routing failure recorded — dispatching legacy fixed quartet"
                     );
                     return Ok(true);
@@ -5076,24 +5038,62 @@ impl Orchestrator {
                 )
                 .await?;
 
-                let now = Utc::now();
-                stages::settle(
-                    &self.pool,
+                self.settle_stage_and_emit(
+                    run_id,
                     stage.id,
-                    domain::stage::StageSettlementKind::Failed,
-                    now,
+                    StageSettlementKind::Failed,
+                    StageStatus::Failed,
+                    Utc::now(),
                 )
                 .await?;
-                let _ = self.events.send(DomainEvent::StageStatusChanged {
-                    run_id,
-                    stage_execution_id: stage.id,
-                    status: StageStatus::Failed,
-                });
                 self.set_run_status_and_emit(run_id, RunStatus::Blocked).await?;
 
                 Ok(true)
             }
         }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn persist_legacy_fixed_routing_plan(
+        &self,
+        run_id: RunId,
+        run: &domain::run::Run,
+        stage: &StageExecution,
+        plan: &workflow::plan::RunPlan,
+        fingerprint: &crate::proposal_review_router::ProposalFingerprint,
+        input_hashes: &domain::routing::InputSnapshotHashes,
+        record_frontier: Option<i64>,
+        bail_message: &'static str,
+    ) -> Result<String> {
+        let legacy_outcome = crate::proposal_review_router::build_legacy_fixed_routing_outcome(
+            run_id,
+            &stage.stage_id,
+            stage.attempt_number,
+            &plan.dynamic_candidate_bindings,
+            fingerprint,
+            input_hashes,
+        );
+        let crate::proposal_review_router::RoutingOutcome::Success {
+            plan: legacy_plan,
+            receipt: legacy_receipt,
+            system_execution: legacy_system_execution,
+        } = legacy_outcome
+        else {
+            anyhow::bail!("{bail_message}");
+        };
+        self.persist_routing_success_artifact(
+            run_id,
+            run,
+            stage,
+            &legacy_plan,
+            &legacy_receipt,
+            &legacy_system_execution,
+            "agent-selection-plan.v1.json",
+            "agent_selection_plan_v1",
+            record_frontier,
+        )
+        .await?;
+        Ok(legacy_plan.plan_hash)
     }
 
     async fn execute_quality_gate_boundary_evaluator(
@@ -5232,144 +5232,164 @@ impl Orchestrator {
 
         if let Some(frontier) = frontier {
             versioned_boundary::settle(self, stage, frontier, &evaluation).await?;
-            let _ = self.events.send(DomainEvent::StageStatusChanged {
-                run_id,
-                stage_execution_id: stage.id,
-                status: StageStatus::Completed,
-            });
+            self.emit_stage_status(run_id, stage.id, StageStatus::Completed);
             return Ok(());
         }
 
-        let target_path = plan
-            .artifact_paths
-            .get("blocker_boundary_status")
-            .map(|template| resolve_run_template(template, run))
-            .unwrap_or_else(|| {
-                format!(
-                    "{}/quality-gate/blocker-boundary-status.json",
-                    run.artifact_root.trim_end_matches('/')
-                )
-            });
-        if let Some(parent) = std::path::Path::new(&target_path).parent() {
-            std::fs::create_dir_all(parent).with_context(|| {
-                format!(
-                    "create blocker boundary status directory {}",
-                    parent.display()
-                )
-            })?;
-        }
-        let bytes = serde_json::to_vec_pretty(&evaluation.payload)
-            .context("serialize blocker_boundary_status_v1")?;
-        std::fs::write(&target_path, &bytes)
-            .with_context(|| format!("write blocker boundary status {target_path}"))?;
-
-        let artifact_id = ArtifactId::new();
         let generation_id = format!("{}-p094-boundary-status", stage.id);
-        artifact_contracts::upsert_verified_generation_and_rebuild(
-            &self.pool,
-            domain::artifact_contracts::ActiveArtifactGenerationInput {
+        let artifact_id = self
+            .persist_boundary_evaluator_artifact(
                 run_id,
-                artifact_id,
-                contract_id: "blocker_boundary_status_v1".into(),
-                canonical_path: target_path.clone(),
-                raw_path: target_path.clone(),
-                raw_status: evaluation.status.clone(),
-                generation_id: generation_id.clone(),
-                source_agent_execution_id: None,
-                source_stage_execution_id: Some(stage.id.to_string()),
-                source_session_generation_id: None,
-                source_work_item_id: None,
-                supersedes_generation_id: None,
-                output_settlement: AgentOutputSettlement::ValidOutputsFromCompletedExecution,
-                partial: false,
-                warnings: vec![],
-            },
-        )
-        .await?;
-
-        artifacts::insert(
-            &self.pool,
-            &base_orchestrator_artifact(artifact_id, run_id, stage.stage_id.clone(), "quality_gate_boundary_evaluator".to_string(), "blocker_boundary_status".to_string(), "blocker_boundary_status_v1".to_string(), ArtifactFormat::Json, target_path, Some(format!("{:x}", Sha256::digest(&bytes))), Some(bytes.len() as i64), "system.quality_gate_boundary".to_string()),
-        )
-        .await?;
+                run,
+                stage,
+                plan,
+                "blocker_boundary_status",
+                "blocker-boundary-status.json",
+                "blocker_boundary_status_v1",
+                &evaluation.status,
+                &generation_id,
+                &evaluation.payload,
+                "blocker boundary status",
+            )
+            .await?;
 
         if matches!(
             evaluation.status.as_str(),
             "blocked_no_progress" | "awaiting_human_boundary_approval"
         ) {
-            let request_path = plan
-                .artifact_paths
-                .get("blocker_boundary_approval_request")
-                .map(|template| resolve_run_template(template, run))
-                .unwrap_or_else(|| {
-                    format!(
-                        "{}/quality-gate/blocker-boundary-approval-request.json",
-                        run.artifact_root.trim_end_matches('/')
-                    )
-                });
-            if let Some(parent) = std::path::Path::new(&request_path).parent() {
-                std::fs::create_dir_all(parent).with_context(|| {
-                    format!(
-                        "create blocker boundary approval request directory {}",
-                        parent.display()
-                    )
-                })?;
-            }
             let mut request_payload = versioned_boundary::approval_request(stage, &evaluation);
             request_payload["blocker_boundary_status_artifact_id"] = serde_json::json!(artifact_id);
             request_payload["blocker_boundary_status_generation_id"] =
                 serde_json::json!(generation_id);
-            let request_bytes = serde_json::to_vec_pretty(&request_payload)
-                .context("serialize blocker_boundary_approval_request_v1")?;
-            std::fs::write(&request_path, &request_bytes).with_context(|| {
-                format!("write blocker boundary approval request {request_path}")
-            })?;
-
-            let request_artifact_id = ArtifactId::new();
             let request_generation_id = format!("{}-p094-boundary-approval-request", stage.id);
-            artifact_contracts::upsert_verified_generation_and_rebuild(
-                &self.pool,
-                domain::artifact_contracts::ActiveArtifactGenerationInput {
-                    run_id,
-                    artifact_id: request_artifact_id,
-                    contract_id: "blocker_boundary_approval_request_v1".into(),
-                    canonical_path: request_path.clone(),
-                    raw_path: request_path.clone(),
-                    raw_status: "requested".into(),
-                    generation_id: request_generation_id,
-                    source_agent_execution_id: None,
-                    source_stage_execution_id: Some(stage.id.to_string()),
-                    source_session_generation_id: None,
-                    source_work_item_id: None,
-                    supersedes_generation_id: None,
-                    output_settlement: AgentOutputSettlement::ValidOutputsFromCompletedExecution,
-                    partial: false,
-                    warnings: vec![],
-                },
-            )
-            .await?;
-
-            artifacts::insert(
-                &self.pool,
-                &base_orchestrator_artifact(request_artifact_id, run_id, stage.stage_id.clone(), "quality_gate_boundary_evaluator".to_string(), "blocker_boundary_approval_request".to_string(), "blocker_boundary_approval_request_v1".to_string(), ArtifactFormat::Json, request_path, Some(format!("{:x}", Sha256::digest(&request_bytes))), Some(request_bytes.len() as i64), "system.quality_gate_boundary".to_string()),
+            self.persist_boundary_evaluator_artifact(
+                run_id,
+                run,
+                stage,
+                plan,
+                "blocker_boundary_approval_request",
+                "blocker-boundary-approval-request.json",
+                "blocker_boundary_approval_request_v1",
+                "requested",
+                &request_generation_id,
+                &request_payload,
+                "blocker boundary approval request",
             )
             .await?;
         }
 
-        let now = Utc::now();
-        stages::settle(
-            &self.pool,
+        self.settle_stage_and_emit(
+            run_id,
             stage.id,
-            domain::stage::StageSettlementKind::Completed,
-            now,
+            StageSettlementKind::Completed,
+            StageStatus::Completed,
+            Utc::now(),
         )
         .await?;
-        let _ = self.events.send(DomainEvent::StageStatusChanged {
-            run_id,
-            stage_execution_id: stage.id,
-            status: StageStatus::Completed,
-        });
         Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn persist_boundary_evaluator_artifact(
+        &self,
+        run_id: RunId,
+        run: &domain::run::Run,
+        stage: &StageExecution,
+        plan: &workflow::plan::RunPlan,
+        artifact_name: &str,
+        default_file_name: &str,
+        contract_id: &str,
+        raw_status: &str,
+        generation_id: &str,
+        payload: &serde_json::Value,
+        label: &str,
+    ) -> Result<ArtifactId> {
+        let target_path = plan
+            .artifact_paths
+            .get(artifact_name)
+            .map(|template| resolve_run_template(template, run))
+            .unwrap_or_else(|| {
+                format!(
+                    "{}/quality-gate/{default_file_name}",
+                    run.artifact_root.trim_end_matches('/')
+                )
+            });
+        if let Some(parent) = std::path::Path::new(&target_path).parent() {
+            std::fs::create_dir_all(parent).with_context(|| {
+                format!("create {label} directory {}", parent.display())
+            })?;
+        }
+        let bytes =
+            serde_json::to_vec_pretty(payload).with_context(|| format!("serialize {contract_id}"))?;
+        std::fs::write(&target_path, &bytes)
+            .with_context(|| format!("write {label} {target_path}"))?;
+
+        let artifact_id = ArtifactId::new();
+        artifact_contracts::upsert_verified_generation_and_rebuild(
+            &self.pool,
+            Self::boundary_generation_input(
+                run_id,
+                artifact_id,
+                contract_id,
+                target_path.clone(),
+                target_path.clone(),
+                raw_status,
+                generation_id.to_string(),
+                stage.id,
+                None,
+            ),
+        )
+        .await?;
+
+        artifacts::insert(
+            &self.pool,
+            &base_orchestrator_artifact(
+                artifact_id,
+                run_id,
+                stage.stage_id.clone(),
+                "quality_gate_boundary_evaluator".to_string(),
+                artifact_name.to_string(),
+                contract_id.to_string(),
+                ArtifactFormat::Json,
+                target_path,
+                Some(format!("{:x}", Sha256::digest(&bytes))),
+                Some(bytes.len() as i64),
+                "system.quality_gate_boundary".to_string(),
+            ),
+        )
+        .await?;
+        Ok(artifact_id)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn boundary_generation_input(
+        run_id: RunId,
+        artifact_id: ArtifactId,
+        contract_id: &str,
+        canonical_path: String,
+        raw_path: String,
+        raw_status: &str,
+        generation_id: String,
+        source_stage_execution_id: StageExecutionId,
+        supersedes_generation_id: Option<String>,
+    ) -> domain::artifact_contracts::ActiveArtifactGenerationInput {
+        domain::artifact_contracts::ActiveArtifactGenerationInput {
+            run_id,
+            artifact_id,
+            contract_id: contract_id.into(),
+            canonical_path,
+            raw_path,
+            raw_status: raw_status.into(),
+            generation_id,
+            source_agent_execution_id: None,
+            source_stage_execution_id: Some(source_stage_execution_id.to_string()),
+            source_session_generation_id: None,
+            source_work_item_id: None,
+            supersedes_generation_id,
+            output_settlement: AgentOutputSettlement::ValidOutputsFromCompletedExecution,
+            partial: false,
+            warnings: vec![],
+        }
     }
 
     async fn p094_server_no_progress_proofs(
@@ -5617,26 +5637,20 @@ impl Orchestrator {
         let artifact_id = ArtifactId::new();
         artifact_contracts::upsert_verified_generation_and_rebuild(
             &self.pool,
-            domain::artifact_contracts::ActiveArtifactGenerationInput {
-                run_id: approval.run_id,
+            Self::boundary_generation_input(
+                approval.run_id,
                 artifact_id,
-                contract_id: "blocker_boundary_approval_request_v1".into(),
-                canonical_path: active_request.canonical_path.clone(),
-                raw_path: request_path.clone(),
-                raw_status: "requested".into(),
-                generation_id: format!(
+                "blocker_boundary_approval_request_v1",
+                active_request.canonical_path.clone(),
+                request_path.clone(),
+                "requested",
+                format!(
                     "{}-p094-boundary-approval-request-linked",
                     approval_stage_execution_id
                 ),
-                source_agent_execution_id: None,
-                source_stage_execution_id: Some(approval_stage_execution_id.to_string()),
-                source_session_generation_id: None,
-                source_work_item_id: None,
-                supersedes_generation_id: Some(active_request.generation_id),
-                output_settlement: AgentOutputSettlement::ValidOutputsFromCompletedExecution,
-                partial: false,
-                warnings: vec![],
-            },
+                approval_stage_execution_id,
+                Some(active_request.generation_id),
+            ),
         )
         .await?;
 
@@ -8362,36 +8376,9 @@ impl Orchestrator {
             _ => return None,
         }
 
-        // Find the artifact file path
-        let path = if let Some(template) = plan.artifact_paths.get(artifact_name) {
-            let resolved = resolve_run_template(template, run);
-            if std::path::Path::new(&resolved).exists() {
-                resolved
-            } else if run.chainworks_meta_root.is_none() {
-                // Legacy fallback: try artifact_root (only for pre-P050 runs).
-                // P050: Post-P050 runs must NOT fall back to shared artifact_root.
-                let alt = format!("{}/{}", run.artifact_root, artifact_name);
-                if std::path::Path::new(&alt).exists() {
-                    alt
-                } else {
-                    let alt2 = format!("{}/{}/{}", run.artifact_root, run.id, artifact_name);
-                    if std::path::Path::new(&alt2).exists() {
-                        alt2
-                    } else {
-                        return None;
-                    }
-                }
-            } else {
-                // Post-P050 run: no artifact_root fallback — canonical path is the only truth.
-                return None;
-            }
-        } else {
-            return None;
-        };
-
-        // Read and parse JSON
-        let content = std::fs::read_to_string(&path).ok()?;
-        let json: serde_json::Value = serde_json::from_str(&content).ok()?;
+        // Find and parse the artifact JSON
+        let path = resolve_predicate_artifact_path(artifact_name, run, plan)?;
+        let json = read_json_file(&path)?;
 
         extract_json_field(&json, field_name)
     }
@@ -8422,31 +8409,8 @@ impl Orchestrator {
                 .ok()??;
             return serde_json::from_str(&record.content).ok();
         }
-        let path = if let Some(template) = plan.artifact_paths.get(artifact_name) {
-            let resolved = resolve_run_template(template, run);
-            if std::path::Path::new(&resolved).exists() {
-                resolved
-            } else if run.chainworks_meta_root.is_none() {
-                let alt = format!("{}/{}", run.artifact_root, artifact_name);
-                if std::path::Path::new(&alt).exists() {
-                    alt
-                } else {
-                    let alt2 = format!("{}/{}/{}", run.artifact_root, run.id, artifact_name);
-                    if std::path::Path::new(&alt2).exists() {
-                        alt2
-                    } else {
-                        return None;
-                    }
-                }
-            } else {
-                return None;
-            }
-        } else {
-            return None;
-        };
-
-        let content = std::fs::read_to_string(&path).ok()?;
-        serde_json::from_str(&content).ok()
+        let path = resolve_predicate_artifact_path(artifact_name, run, plan)?;
+        read_json_file(&path)
     }
 
     async fn active_implementation_self_assessment_summary_field(
@@ -11112,6 +11076,35 @@ fn base_branch_from_catalog_snapshot_json(catalog_snapshot_json: &str) -> Option
 }
 
 
+
+fn resolve_predicate_artifact_path(
+    artifact_name: &str,
+    run: &domain::run::Run,
+    plan: &workflow::plan::RunPlan,
+) -> Option<String> {
+    let template = plan.artifact_paths.get(artifact_name)?;
+    let resolved = resolve_run_template(template, run);
+    if std::path::Path::new(&resolved).exists() {
+        return Some(resolved);
+    }
+    // Legacy fallback: only pre-P050 runs may fall back to shared artifact_root.
+    if run.chainworks_meta_root.is_none() {
+        let alt = format!("{}/{}", run.artifact_root, artifact_name);
+        if std::path::Path::new(&alt).exists() {
+            return Some(alt);
+        }
+        let alt2 = format!("{}/{}/{}", run.artifact_root, run.id, artifact_name);
+        if std::path::Path::new(&alt2).exists() {
+            return Some(alt2);
+        }
+    }
+    None
+}
+
+fn read_json_file(path: &str) -> Option<serde_json::Value> {
+    let content = std::fs::read_to_string(path).ok()?;
+    serde_json::from_str(&content).ok()
+}
 
 fn resolve_run_template(template: &str, run: &domain::run::Run) -> String {
     resolve_path_template(
