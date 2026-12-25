@@ -1935,6 +1935,10 @@ impl DbWriter {
         };
         flush_coalesced_to_channel(ready, &self.coalesced_projection_tx).await;
     }
+
+    async fn flush_entries_to_lane(&self, entries: Vec<CoalescedEntry>) {
+        flush_coalesced_to_channel(entries, &self.coalesced_projection_tx).await;
+    }
 }
 
 // ---------------------------------------------------------------------------
