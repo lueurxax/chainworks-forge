@@ -263,12 +263,7 @@ impl Drop for Password {
     }
 }
 
-async fn open_backend(
-    config: &Configuration,
-    mode: DaemonMode,
-    fixture_source: bool,
-) -> Result<(PgPool,Option<db::review_storage::recovery::cold::RecoveryPoint>), ReviewStorageError> {
-    config.validate(mode, fixture_source)?;
+fn reject_libpq_env() -> Result<(), ReviewStorageError> {
     // Refuse libpq settings rather than allow them to supplement the explicit
     // config (PGOPTIONS, TLS client keys and pgpass are credentials too).
     if std::env::vars_os().any(|(name, _)| {
@@ -278,6 +273,16 @@ async fn open_backend(
     }) {
         return Err(ReviewStorageError::Configuration);
     }
+    Ok(())
+}
+
+async fn open_backend(
+    config: &Configuration,
+    mode: DaemonMode,
+    fixture_source: bool,
+) -> Result<(PgPool,Option<db::review_storage::recovery::cold::RecoveryPoint>), ReviewStorageError> {
+    config.validate(mode, fixture_source)?;
+    reject_libpq_env()?;
     let mut options = config.options();
     let mut namespace = config.fixture_owner;
     let mut point=config.fixture_receipt.clone();
@@ -350,13 +355,7 @@ async fn open_backup_session(
     connections: PgPoolOptions,
     probe_override: bool,
 ) -> Result<db::review_storage::backend::BackupSession, ReviewStorageError> {
-    if std::env::vars_os().any(|(name, _)| {
-        name.to_string_lossy()
-            .to_ascii_uppercase()
-            .starts_with("PG")
-    }) {
-        return Err(ReviewStorageError::Configuration);
-    }
+    reject_libpq_env()?;
     let (binding, password) =
         tokio::task::spawn_blocking(move || native::backup_material(probe_override))
             .await
@@ -570,10 +569,6 @@ impl ExecutionStorage {
         }
         Ok(())
     }
-}
-
-fn log_failure(error: ReviewStorageError) {
-    tracing::warn!(code = %error, request_id = %uuid::Uuid::new_v4(), "review-storage initialization held");
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -1299,8 +1294,7 @@ mod native {
             .map_err(|_| ReviewStorageError::CredentialAcl)
     }
 
-    fn open_probe_keychain(path: &Path) -> Result<Owned, ReviewStorageError> {
-        let c_path = validate_probe_keychain_path(path)?;
+    fn open_unlocked_keychain(c_path: &std::ffi::CStr) -> Result<Owned, ReviewStorageError> {
         let mut keychain = null();
         unsafe {
             if SecKeychainOpen(c_path.as_ptr(), &mut keychain) != 0 {
@@ -1308,11 +1302,18 @@ mod native {
             }
             let keychain = Owned::checked(keychain, ReviewStorageError::CredentialAcl)?;
             let mut status = 0;
+            // A locked/missing keychain is not evidence that the signed ACL
+            // denied an otherwise available synthetic credential.
             if SecKeychainGetStatus(keychain.0, &mut status) != 0 || status & 1 == 0 {
                 return Err(ReviewStorageError::CredentialAcl);
             }
             Ok(keychain)
         }
+    }
+
+    fn open_probe_keychain(path: &Path) -> Result<Owned, ReviewStorageError> {
+        let c_path = validate_probe_keychain_path(path)?;
+        open_unlocked_keychain(&c_path)
     }
 
     // Selected only for the separately signed installation-proof bundle.
@@ -1592,28 +1593,16 @@ mod native {
         let path = std::ffi::CString::new(path.as_os_str().as_bytes())
             .map_err(|_| ReviewStorageError::CredentialAcl)?;
         let _interaction = no_interaction()?;
-        let mut keychain = null();
-        unsafe {
-            if SecKeychainOpen(path.as_ptr(), &mut keychain) != 0 {
-                return Err(ReviewStorageError::CredentialAcl);
+        let keychain = open_unlocked_keychain(&path)?;
+        match find_password(keychain.0, service, "provider-probe") {
+            Ok(password) => {
+                drop(password);
+                Ok(false)
             }
-            let keychain = Owned::checked(keychain, ReviewStorageError::CredentialAcl)?;
-            let mut status = 0;
-            // A locked/missing keychain is not evidence that the signed ACL
-            // denied an otherwise available synthetic credential.
-            if SecKeychainGetStatus(keychain.0, &mut status) != 0 || status & 1 == 0 {
-                return Err(ReviewStorageError::CredentialAcl);
-            }
-            match find_password(keychain.0, service, "provider-probe") {
-                Ok(password) => {
-                    drop(password);
-                    Ok(false)
-                }
-                // errSecAuthFailed / errSecInteractionNotAllowed are actual
-                // denied reads. Missing item and transport errors prove nothing.
-                Err(-25293 | -25308) => Ok(true),
-                Err(_) => Err(ReviewStorageError::CredentialAcl),
-            }
+            // errSecAuthFailed / errSecInteractionNotAllowed are actual
+            // denied reads. Missing item and transport errors prove nothing.
+            Err(-25293 | -25308) => Ok(true),
+            Err(_) => Err(ReviewStorageError::CredentialAcl),
         }
     }
 
@@ -1834,12 +1823,15 @@ mod native {
             }
             let item = Owned::checked(item, ReviewStorageError::CredentialAcl)?;
             exclusive_daemon_acl(item.0)?;
-            let observed = find_password(temporary.keychain.0, &service, "provider-probe")
-                .map_err(|_| ReviewStorageError::CredentialAcl)?;
-            if observed.0 != canary.0 {
-                return Err(ReviewStorageError::CredentialAcl);
-            }
-            drop(observed);
+            let verify_probe_canary = || -> Result<(), ReviewStorageError> {
+                let observed = find_password(temporary.keychain.0, &service, "provider-probe")
+                    .map_err(|_| ReviewStorageError::CredentialAcl)?;
+                if observed.0 != canary.0 {
+                    return Err(ReviewStorageError::CredentialAcl);
+                }
+                Ok(())
+            };
+            verify_probe_canary()?;
             let binary = temporary.root.join("provider-probe");
             make_provider_copy(&binary)?;
             let mut probe = std::process::Command::new(&binary);
@@ -1860,11 +1852,7 @@ mod native {
             verify_provider_connection_denial(&binary, &temporary.root, &binding)?;
             // A post-probe self read distinguishes ACL denial from an item that
             // disappeared or a keychain that became inaccessible mid-test.
-            let observed = find_password(temporary.keychain.0, &service, "provider-probe")
-                .map_err(|_| ReviewStorageError::CredentialAcl)?;
-            if observed.0 != canary.0 {
-                return Err(ReviewStorageError::CredentialAcl);
-            }
+            verify_probe_canary()?;
             Ok(())
         }
     }

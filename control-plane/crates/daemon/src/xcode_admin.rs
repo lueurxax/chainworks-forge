@@ -143,6 +143,25 @@ pub fn parse_cli(args: &[String]) -> Result<Option<XcodeAdminCommand>> {
         .map_err(|_| anyhow::anyhow!("xcode_admin_invalid_request"))
 }
 
+async fn authorize_trust_project(
+    principal: &Principal,
+    run_id: Uuid,
+    root: ResolvedExecutionRoot,
+    selector: Option<String>,
+    effects: &XcodeEffectAdmin,
+) -> Result<TrustedProject> {
+    authorize(
+        principal,
+        domain::CapabilityToolId::XcodeProjectTrust,
+        Some(run_id),
+    )?;
+    let project = TrustedProject::resolve(root, selector.as_deref(), unsafe { libc::geteuid() })?;
+    effects
+        .authorize_trust_target(principal, run_id, &project)
+        .await?;
+    Ok(project)
+}
+
 pub async fn execute(
     command: XcodeAdminCommand,
     principal: &Principal,
@@ -161,16 +180,8 @@ pub async fn execute(
             root,
             selector,
         } => {
-            authorize(
-                principal,
-                domain::CapabilityToolId::XcodeProjectTrust,
-                Some(run_id),
-            )?;
             let project =
-                TrustedProject::resolve(root, selector.as_deref(), unsafe { libc::geteuid() })?;
-            effects
-                .authorize_trust_target(principal, run_id, &project)
-                .await?;
+                authorize_trust_project(principal, run_id, root, selector, effects).await?;
             let digest = trust.grant(&project, &principal.id)?;
             Ok(serde_json::json!({"granted": true, "trust_digest": digest}))
         }
@@ -179,16 +190,8 @@ pub async fn execute(
             root,
             selector,
         } => {
-            authorize(
-                principal,
-                domain::CapabilityToolId::XcodeProjectTrust,
-                Some(run_id),
-            )?;
             let project =
-                TrustedProject::resolve(root, selector.as_deref(), unsafe { libc::geteuid() })?;
-            effects
-                .authorize_trust_target(principal, run_id, &project)
-                .await?;
+                authorize_trust_project(principal, run_id, root, selector, effects).await?;
             trust.revoke(&project, &principal.id)?;
             Ok(serde_json::json!({"revoked": true}))
         }

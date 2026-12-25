@@ -121,6 +121,24 @@ pub fn resolve_existing_paths(mode: DaemonMode) -> Result<ModePaths> {
     resolve_paths_at(mode, home, false)
 }
 
+fn canonical_or_normalized(path: &Path) -> PathBuf {
+    if path.exists() {
+        std::fs::canonicalize(path).unwrap_or_else(|_| normalize_path_components(path))
+    } else {
+        normalize_path_components(path)
+    }
+}
+
+fn resolve_packaged_auth_paths(home: &Path, candidate: &Path) -> Result<(PathBuf, PathBuf)> {
+    reject_symlinked_auth_root_components(home)
+        .context("packaged mode auth root symlink check")?;
+    let auth_root = home.join(".chainworks").join("auth");
+    Ok((
+        canonical_or_normalized(&auth_root),
+        canonical_or_normalized(candidate),
+    ))
+}
+
 fn resolve_paths_at(mode: DaemonMode, home: PathBuf, create: bool) -> Result<ModePaths> {
     let (app_support_dir, default_log, default_bind) = match mode {
         DaemonMode::PackagedApp | DaemonMode::PackagedHelper => {
@@ -179,20 +197,7 @@ fn resolve_paths_at(mode: DaemonMode, home: PathBuf, create: bool) -> Result<Mod
             // canonicalization. Canonicalizing a symlinked auth_root would make the symlink
             // target the trusted root, allowing an attacker to redirect auth loading.
             if mode.is_packaged() {
-                reject_symlinked_auth_root_components(&home)
-                    .context("packaged mode auth root symlink check")?;
-                let auth_root = home.join(".chainworks").join("auth");
-                let effective_root = if auth_root.exists() {
-                    std::fs::canonicalize(&auth_root)
-                        .unwrap_or_else(|_| normalize_path_components(&auth_root))
-                } else {
-                    normalize_path_components(&auth_root)
-                };
-                let effective_path = if p.exists() {
-                    std::fs::canonicalize(&p).unwrap_or_else(|_| normalize_path_components(&p))
-                } else {
-                    normalize_path_components(&p)
-                };
+                let (effective_root, effective_path) = resolve_packaged_auth_paths(&home, &p)?;
                 anyhow::ensure!(
                     effective_path.starts_with(&effective_root),
                     "CHAINWORKS_AUTH_PRINCIPALS_PATH must be within {} in packaged mode, got: {}",
@@ -211,21 +216,8 @@ fn resolve_paths_at(mode: DaemonMode, home: PathBuf, create: bool) -> Result<Mod
             // canonicalization so a symlinked .chainworks or .chainworks/auth cannot
             // redirect auth loading to an attacker-controlled directory.
             if mode.is_packaged() {
-                reject_symlinked_auth_root_components(&home)
-                    .context("packaged mode auth root symlink check")?;
-                let auth_root = home.join(".chainworks").join("auth");
-                let effective_root = if auth_root.exists() {
-                    std::fs::canonicalize(&auth_root)
-                        .unwrap_or_else(|_| normalize_path_components(&auth_root))
-                } else {
-                    normalize_path_components(&auth_root)
-                };
-                let effective_path = if default_path.exists() {
-                    std::fs::canonicalize(&default_path)
-                        .unwrap_or_else(|_| normalize_path_components(&default_path))
-                } else {
-                    normalize_path_components(&default_path)
-                };
+                let (effective_root, effective_path) =
+                    resolve_packaged_auth_paths(&home, &default_path)?;
                 anyhow::ensure!(
                     effective_path.starts_with(&effective_root),
                     "default principals.json path resolved outside auth root (symlinked parent?): \
