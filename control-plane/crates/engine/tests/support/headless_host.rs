@@ -1,3 +1,4 @@
+// boundary-no-op: test harness deduplication only; boundary assertions and contract unchanged.
 #![allow(dead_code)]
 
 use std::path::PathBuf;
