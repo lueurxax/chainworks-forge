@@ -1912,7 +1912,7 @@ impl DbWriter {
             }
         };
 
-        flush_coalesced_to_channel(flushed, &self.coalesced_projection_tx).await;
+        self.flush_entries_to_lane(flushed).await;
 
         let remaining = remaining_deadline(deadline, submit_start);
         if remaining == Duration::ZERO {
@@ -1933,7 +1933,7 @@ impl DbWriter {
             let mut buffer = self.coalescing.lock().unwrap();
             keys.iter().filter_map(|key| buffer.entries.remove(key)).collect()
         };
-        flush_coalesced_to_channel(ready, &self.coalesced_projection_tx).await;
+        self.flush_entries_to_lane(ready).await;
     }
 
     async fn flush_entries_to_lane(&self, entries: Vec<CoalescedEntry>) {
