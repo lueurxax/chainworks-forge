@@ -228,12 +228,12 @@ impl OllamaTextAdapter {
                 && req.p079_repair_canonical_paths.is_some(),
             "ollama_text_permission_scope"
         );
-        ensure!(
-            req.model.as_deref() == Some(PINNED_MODEL),
-            "ollama_text_model_pin_required"
-        );
+        // Dispatch only the exact frozen identity. Catalog lookup below must
+        // still confirm its digest, including for a pre-upgrade snapshot.
+        let model = domain::provider::ollama_text_pin(req.model.as_deref(), true)
+            .context("ollama_text_model_pin_required")?;
         ensure!(req.effort.is_none(), "ollama_text_effort_unsupported");
-        let (tag, digest) = PINNED_MODEL.split_once('@').expect("reviewed model pin");
+        let (tag, digest) = model.split_once('@').expect("reviewed model pin");
         let mut files = private_files::capture(req)?;
         let prompt = render_prompt(req)?;
         let payload = serde_json::to_vec(&json!({

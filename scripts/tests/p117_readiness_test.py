@@ -1,0 +1,185 @@
+"""Independent acceptance checks reject missing, stale or substituted observations."""
+from pathlib import Path
+import tempfile
+import unittest
+import sys
+import json
+
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+import p117_readiness as ready
+import p117_study_protocol as protocol
+from p117_observer_calibration import inspect
+
+
+def sample(parent):
+    phase = dict(ordered=[], controls=[], exit=0, unparsed=[], global_and_type_gaps=[])
+    count = {}
+
+    def add(pid, kind, *names):
+        rows = phase['ordered']
+        rows.append([len(rows),count.get(kind,0),0,kind,pid,'',list(names)])
+        count[kind] = count.get(kind,0) + 1
+
+    add(parent,'fork')
+    for role, pid in [('parent',parent),('child',parent+1)]:
+        phase['controls'].append(f'{role} {pid} parent_pid={pid-1} missing_stat=ENOENT operations=6')
+        old, new, absent = (f'p117-{name}-{role}' for name in ('original','renamed','never-created'))
+        add(pid,'lookup',absent)
+        for k in ('create','write','close'):
+            add(pid,k,old)
+        add(pid,'rename',old,new)
+        for k in ('open','close','unlink'):
+            add(pid,k,new)
+        add(pid,'exit')
+    return phase
+
+
+class Acceptance(unittest.TestCase):
+    def test_control_is_not_a_qualification(self):
+        probe = inspect([sample(100),sample(200)])
+        self.assertTrue(probe['continuous'])
+        self.assertFalse(probe['qualified_for_e1'])
+
+    def test_gaps_and_missing_descendant_cannot_pass(self):
+        for field in (0,1):
+            partial = sample(200)
+            partial['ordered'][4][field] += 2
+            self.assertFalse(inspect([sample(100),partial])['continuous'])
+        restart = sample(200)
+        restart['ordered'] = [r for r in restart['ordered'] if r[4] == 200]
+        self.assertFalse(inspect([sample(100),restart])['continuous'])
+        with self.assertRaises(ValueError):
+            inspect([sample(100),sample(100)])
+
+    def test_muse_pin_applies_to_author_and_masked_grader(self):
+        import types
+        study = types.SimpleNamespace(PIN='historical',TARGET='previous',DIGEST='old',
+                                      author=None,blind=None)
+        def run():
+            self.assertEqual(study.PIN, 'muse-glimmer-1.5:30b-nvfp4@sha256:4cf00de1d52460d18f0db1f3af41f2be666c46e95aa6b8f0120d923f9a6b63ab')
+            self.assertEqual(study.TARGET+'@'+study.DIGEST,study.PIN)
+            self.assertEqual(study.PIN, protocol.PIN)
+            self.assertTrue(callable(study.author) and callable(study.blind))
+            return 37
+        study.main=run
+        self.assertEqual(protocol.execute(study),37)
+        self.assertEqual((study.PIN,study.TARGET,study.DIGEST),('historical','previous','old'))
+
+    def test_census(self):
+        data = dict(source='MCP runs_list / runs_get / runs_list',stable=True,active=0,by_status_snapshot_mode={})
+        ready.census(data)
+        for change in (dict(stable=False),dict(active=1),dict(by_status_snapshot_mode={'files':1})):
+            with self.assertRaises(ValueError):
+                ready.census({**data,**change})
+
+    def test_duplicate_keys_and_stale_registration(self):
+        with tempfile.TemporaryDirectory() as name:
+            path = Path(name)
+            trial = path/'registration.json'
+            trial.write_text('{}')
+            evidence = path/'census.json'
+            evidence.write_text('{"active":1,"active":0}')
+            with self.assertRaises(ValueError):
+                ready.load(evidence)
+            evidence.write_text(json.dumps(dict(source_sha256='a', binary_sha256='b',
+                                                registration_sha256=ready.sha256(trial))))
+            ready.bound(path,'census.json','a','b',path)
+            trial.write_text('{"repeated":true}')
+            with self.assertRaises(ValueError):
+                ready.bound(path,'census.json','a','b',path)
+
+    def test_inventory_must_include_both_shipped_presets(self):
+        rows = [dict(id=k,status='unverified',transport='versioned_api',
+                     api_admission=dict(scope='shipped_new_run',status='admitted'))
+                for k in ('full_mvp_live','proposal_to_release')]
+        ready.verify_inventory({'workflows':rows,'opt_in_repair':{'model':protocol.PIN}})
+        with self.assertRaises(ValueError):
+            ready.verify_inventory({'workflows':rows,'opt_in_repair':{'model':'unbound'}})
+        rows[-1]['transport'] = 'files'
+        for items in (rows,rows[:1],rows[:1]*2):
+            with self.assertRaises(ValueError):
+                ready.verify_inventory({'workflows':items,'opt_in_repair':{'model':protocol.PIN}})
+
+    def test_all_nominal_edges_and_stage_cases_are_required(self):
+        rows = []
+        for name in ('full_mvp_live', 'proposal_to_release'):
+            main = name + '/nominal'
+            rows.append(dict(id=name, status='unverified', transport='versioned_api',
+                             api_admission=dict(scope='shipped_new_run',status='admitted'),
+                             nominal_trial=main, workflow_snapshot_sha256='a'*64, catalog_snapshot_sha256='b'*64,
+                             bindings=[dict(id=name+'/edit/run/0',stage='edit',agent='reviewer',profile='agent',
+                                            success_trial=main,dispatch='adapter',failure_trials=[name+'/edit/error'])],
+                             stages=[dict(id='gate',trial=main,manual_gate=True,terminal=False,
+                                          rejection_trial=name+'/gate/rejected',loop=None,
+                                          loop_exhaustion_trial=None),
+                                     dict(id='edit',trial=main,manual_gate=False,terminal=False,
+                                          rejection_trial=None,loop={'max':2,'counter':'edits'},
+                                          loop_exhaustion_trial=name+'/edit/loop_exhausted'),
+                                     dict(id='end',trial=main,manual_gate=False,terminal=True,
+                                          rejection_trial=None,loop=None,loop_exhaustion_trial=None)],
+                             routes=[{'from':s,'ordinal':0,'to':t,'when':'true','trial':main,
+                                      'status':'unverified'} for s,t in [('gate','edit'),('edit','end')]]))
+        matrix = {'workflows': rows, 'profiles':[{'id':'agent'}], 'opt_in_repair':{'model':protocol.PIN}}
+        expected = ready.route_inventory(matrix)
+        self.assertEqual(len(expected), 20)
+        for wf in rows:
+            main = wf['nominal_trial']
+            self.assertIsNone(expected[main,''][1])
+            self.assertIn((main,'edge/gate/0'),expected)
+            self.assertIn((main,'edge/edit/0'),expected)
+            self.assertIn((main,'stage/end'),expected)
+            self.assertIn((wf['id']+'/gate/rejected','rejected/gate'),expected)
+            self.assertIn((wf['id']+'/edit/loop_exhausted','loop_exhausted/edit'),expected)
+        from uuid import uuid4
+        runs = {t:str(uuid4()) for t,_ in expected}
+        receipts = []
+        for (t,key),(wf,action) in expected.items():
+            r = dict(trial=t,binding=key,workflow=wf['id'],run_id=runs[t],transport='versioned_api',
+                     snapshot='a'*64,catalog='b'*64,journal_sha256='c'*64,invoked_profiles=['agent'])
+            if not key:
+                r.update(final_status='completed',restart_verified=True)
+            elif key.startswith('edge/'):
+                r.update(edge=[action['from'],action['ordinal'],action['to']])
+            elif 'agent' in action:
+                r.update(stage='edit',agent='reviewer',profile='agent',version_ids=[str(uuid4())],
+                         error='held',failed_execution=str(uuid4()),recovered_execution=str(uuid4()),
+                         accepted_before=1,accepted_at_failure=1,resumed_from=1)
+            else:
+                r.update(stage=action['id'],stage_execution_id=str(uuid4()),
+                         decision='rejected',approval_id=str(uuid4()),counter='edits',limit=2,exhausted=True)
+            receipts.append(r)
+        proof = dict(receipts=receipts,adapters_sha256=ready.manifest_digest([]))
+        ready.routes(matrix, proof, [])
+        for i in range(len(receipts)):
+            with self.assertRaises(ValueError):
+                ready.routes(matrix, {**proof,'receipts': receipts[:i]+receipts[i+1:]}, [])
+        for idx,r in enumerate(receipts):
+            if r['binding']=='edge/gate/0':
+                with self.assertRaises(ValueError):
+                    ready.routes(matrix,{**proof,'receipts':receipts[:idx]+[dict(r,run_id=str(uuid4()))]
+                                         +receipts[idx+1:]},[])
+        routes = rows[0]['routes']
+        routes.append({'from':'end','to':'end','when':'true','ordinal':0,
+                       'trial':None,'status':'terminal_or_false'})
+        self.assertEqual(ready.route_inventory(matrix),expected)
+        routes[-1].update({'from':'edit','ordinal':1})
+        with self.assertRaises(ValueError):
+            ready.route_inventory(matrix)
+        routes[-1]=routes[0]
+        with self.assertRaises(ValueError):
+            ready.route_inventory(matrix)
+
+    def test_partial_stock_cannot_be_filled_from_a_release_suffix(self):
+        with self.assertRaises(ValueError):
+            ready.matched_stock(None, {'cases':[{'case':'p070-r4'}]})
+
+    def test_skipped_trial_is_not_positive_evidence(self):
+        data = dict(checks=[dict(id='current-binary-acceptance-trials',exit_code=2)], trial_failures=[],
+                    acceptance_trials=dict(failed_trials=[],trials={'one':{'status':'not_run'}},
+                                           obligations=ready.acceptance.obligations()))
+        with self.assertRaises(ValueError):
+            ready.complete_trials(data)
+
+
+if __name__ == '__main__':
+    unittest.main()

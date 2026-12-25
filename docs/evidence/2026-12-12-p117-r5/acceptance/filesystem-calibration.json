@@ -1,0 +1,58 @@
+{
+  "scope": "private negative probes, separate from the stock daemon",
+  "purposes": {
+    "control_plane": [
+      "internal database, WAL and object store",
+      "workflow and catalog source",
+      "human publications"
+    ],
+    "provider": [
+      "project sources",
+      "build products",
+      "isolated provider runtime"
+    ],
+    "release": [
+      "project sources",
+      "build products",
+      "private receiver"
+    ]
+  },
+  "forbidden": [
+    "legacy workflow path",
+    "renamed intermediate under executor scratch"
+  ],
+  "operations_required": [
+    "stat",
+    "read",
+    "create",
+    "write",
+    "rename",
+    "unlink"
+  ],
+  "uncovered": [
+    "unclassified paths",
+    "event losses",
+    "all descendants and restarts of the real daemon",
+    "writer-to-reader attribution across the entire run"
+  ],
+  "qualified_for_e1": false,
+  "status": "partial",
+  "old_read": {
+    "parent": 52583,
+    "child": 52584,
+    "exit": -9
+  },
+  "missing_stat": {
+    "parent": 52586,
+    "child": 52588,
+    "exit": 1
+  },
+  "missing_stat_detected": false,
+  "fresh_parent": true,
+  "child_rename": {
+    "parent": 52589,
+    "child": 52590,
+    "exit": -9
+  },
+  "old_read_and_rename_blocked": true
+}

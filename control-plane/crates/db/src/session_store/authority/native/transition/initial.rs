@@ -29,7 +29,7 @@ pub(crate) async fn paired(
     let item = super::PARENT
         .try_with(Clone::clone)
         .context("stage_parent_required")?;
-    if !item.id.starts_with(START) {
+    if !item.id.starts_with(START) || super::gate::needs_proposal_pin(&store, run).await? {
         return Ok(None);
     }
     request(

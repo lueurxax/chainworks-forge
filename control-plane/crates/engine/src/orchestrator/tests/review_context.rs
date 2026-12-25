@@ -1148,12 +1148,23 @@ async fn p117_unopted_stock_writer_receives_conditional_input_from_exact_transit
         .as_array()
         .unwrap()
         .contains(&json!("proposal_decomposition_plan")));
-    sqlx::query("UPDATE work_items SET status='running' WHERE id=$1")
-        .bind(&item.id)
-        .execute(&pool)
-        .await
-        .unwrap();
-    let generation = crate::workflow_records::pin(&pool, run.id, &item.id, AgentExecutionId::new())
+    let execution = AgentExecutionId::new();
+    let role = payload["agent_id"].as_str().unwrap();
+    let mut claimed = payload.clone();
+    claimed["p058_claimed"] = json!({"agent_execution_id": execution});
+    let now = Utc::now().to_rfc3339();
+    sqlx::query("INSERT INTO agent_executions(id,stage_execution_id,owner_id,agent_id,provider,status,started_at)
+        VALUES ($1,$2,$2,$3,'fixture','running',$4)")
+        .bind(execution.to_string()).bind(stage.id.to_string()).bind(role).bind(&now)
+        .execute(&pool).await.unwrap();
+    sqlx::query("UPDATE work_items SET status='running',attempt_count=1,payload_json=$2 WHERE id=$1")
+        .bind(&item.id).bind(claimed.to_string()).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO artifact_source_generation_claims
+        (run_id,owner_id,stage_execution_id,agent_execution_id,source_work_item_id,created_at,updated_at)
+        VALUES($1,$2,$2,$3,$4,$5,$5)")
+        .bind(run.id.to_string()).bind(stage.id.to_string()).bind(execution.to_string())
+        .bind(&item.id).bind(&now).execute(&pool).await.unwrap();
+    let generation = crate::workflow_records::pin(&pool, run.id, &item.id, execution)
         .await
         .unwrap();
     let record =

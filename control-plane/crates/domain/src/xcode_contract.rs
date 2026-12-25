@@ -389,6 +389,42 @@ fn integer(value: &Value, min: u64, max: u64, err: ContractError) -> Result<u64>
     Ok(f as u64)
 }
 
+// An installation identifies a service generation. A different well-formed
+// build must negotiate the very same protocol and open/read tool definitions.
+const MAX_VERSION_BYTES: usize = 64;
+
+pub fn valid_xcode_build(build: &str) -> bool {
+    build.len() <= MAX_VERSION_BYTES
+        && build.bytes().all(|b| b.is_ascii_alphanumeric())
+        && build.bytes().any(|b| b.is_ascii_digit())
+        && build.bytes().any(|b| b.is_ascii_uppercase())
+}
+
+pub fn valid_service_version(version: &str) -> bool {
+    version.len() <= MAX_VERSION_BYTES
+        && version
+            .split('.')
+            .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Describe live negotiation without rewriting the historic Apple v1 capture
+/// or changing the result schema attached to an already dispatched open.
+pub fn live_initialize_schema() -> Result<Value> {
+    let mut schema = schema_from_bundle(&bundle()?, "initialize")?;
+    let version = schema
+        .pointer_mut("/properties/serverInfo/properties/version")
+        .ok_or(ContractError::InvalidBundle)?;
+    *version = json!({
+        "type":"string", "minLength":1, "maxLength":MAX_VERSION_BYTES,
+        "pattern":"^[0-9]+(?:\\.[0-9]+)*(?![\\s\\S])"
+    });
+    Ok(schema)
+}
+
+pub fn live_initialize_digest() -> Result<String> {
+    canonical_digest("cw.xcode.live-initialize.v1", &live_initialize_schema()?)
+}
+
 pub fn validate_initialize(value: &Value) -> Result<()> {
     let err = ContractError::SchemaDrift;
     let fields = [
@@ -402,7 +438,7 @@ pub fn validate_initialize(value: &Value) -> Result<()> {
     let srv_f = ["name", "version"];
     let server = object(&root["serverInfo"], &srv_f, &srv_f, err)?;
     ensure(
-        server["name"] == "xcode-tools" && server["version"] == "25317",
+        server["name"] == "xcode-tools" && server["version"].as_str().is_some_and(valid_service_version),
         err,
     )?;
     let caps = object(&root["capabilities"], &["tools"], &["tools"], err)?;

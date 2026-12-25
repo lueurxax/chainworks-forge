@@ -14,6 +14,8 @@ use crate::write_class::WriteLane;
 use crate::writer::{begin_registered_immediate_transaction, class_a_operation};
 
 pub(super) mod native;
+mod receipt;
+pub use receipt::accepted_submission_generation;
 mod recovery;
 pub(super) use native::projected as projected_task;
 pub(crate) use native::verify_private_submission;
@@ -111,8 +113,10 @@ pub async fn latest_submission_for_task(
          WHERE d.run_id = $2 AND s.stage_id = $3 AND old.agent_id = $4 AND d.task_name = $5
            AND forge.field(current_item.payload_json,'$.workflow_output_execution')=cur.id
            AND forge.field(current_item.payload_json,'$.task_name')=d.task_name
-           AND forge.field(origin.task_payload_json,'$.task_inputs')=forge.field(current_item.payload_json,'$.task_inputs')
-           AND forge.field(origin.task_payload_json,'$.task_outputs')=forge.field(current_item.payload_json,'$.task_outputs')
+           AND jsonb_typeof(origin.task_payload_json::jsonb->'task_inputs')='array'
+           AND origin.task_payload_json::jsonb->'task_inputs' = current_item.payload_json::jsonb->'task_inputs'
+           AND jsonb_typeof(origin.task_payload_json::jsonb->'task_outputs')='array'
+           AND origin.task_payload_json::jsonb->'task_outputs' = current_item.payload_json::jsonb->'task_outputs'
          ORDER BY old.rowid DESC LIMIT 1",
     ).bind(before_exec).bind(run_id.to_string()).bind(stage_id).bind(agent_id).bind(task_name)
     };

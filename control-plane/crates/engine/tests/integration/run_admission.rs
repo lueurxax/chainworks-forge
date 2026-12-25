@@ -121,7 +121,8 @@ async fn test_start_run_persists_delivery_configuration_json() {
             "base_branch":"main",
             "worktree_base_path":"{}",
             "target_branch":"cw/release",
-            "release_target_id":"app-store"
+            "release_target_id":"http://127.0.0.1:8123/upload",
+            "release_mode":"sandbox"
         }}"#,
         repo.path().display(),
         worktrees.path().display()
@@ -146,6 +147,7 @@ async fn test_start_run_persists_delivery_configuration_json() {
     };
 
     let run = runs::find_by_id(&pool, run_id).await.unwrap().unwrap();
+    assert!(run.uses_versioned_outputs());
     assert_eq!(run.delivery_configuration_json, delivery_configuration_json);
     let meta_root = run
         .chainworks_meta_root
@@ -339,7 +341,8 @@ async fn delivery_preflight_success_persists_run_owned_result() {
             "base_branch":"main",
             "worktree_base_path":"{}",
             "target_branch":"cw/release",
-            "release_target_id":"app-store"
+            "release_target_id":"http://127.0.0.1:8123/upload",
+            "release_mode":"sandbox"
         }}"#,
         repo.path().display(),
         worktrees.path().display()
@@ -365,6 +368,7 @@ async fn delivery_preflight_success_persists_run_owned_result() {
         .expect("delivery preflight should persist");
     assert!(preflight.contains(r#""passed":true"#));
     assert!(preflight.contains("repo_root_exists"));
+    assert!(preflight.contains("verified_connect_receiver"));
 }
 
 #[tokio::test]

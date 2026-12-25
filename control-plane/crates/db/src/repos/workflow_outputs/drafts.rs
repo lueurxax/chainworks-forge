@@ -729,7 +729,7 @@ async fn outstanding_grant(
          LEFT JOIN workflow_proposal_draft_dispatches d ON d.grant_id=g.grant_id
          WHERE g.run_id=$1 AND g.parent_revision_id=$2 AND g.current_agent_execution_id=$3
            AND g.defect_id=$4 AND g.output_name=$5
-           AND ($6=0 OR (g.used_by_revision_id IS NULL AND d.reconciled_at IS NULL
+           AND (NOT $6 OR (g.used_by_revision_id IS NULL AND d.reconciled_at IS NULL
              AND EXISTS (SELECT 1 FROM workflow_proposal_draft_attempts a
                          WHERE a.grant_id=g.grant_id AND a.outcome='reserved')))
          ORDER BY g.created_at,g.grant_id LIMIT 1",

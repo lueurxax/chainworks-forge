@@ -2,7 +2,7 @@
 use std::collections::BTreeMap;
 
 use anyhow::Result;
-use domain::provider::{ProviderFamily, OLLAMA_TEXT_PINNED_MODEL, OLLAMA_TEXT_REFINEMENT_OUTPUTS};
+use domain::provider::{ollama_text_pin, ProviderFamily, OLLAMA_TEXT_REFINEMENT_OUTPUTS};
 
 use crate::plan::{CompiledState, CompiledTask, ResolvedAgent, RunPlan};
 
@@ -55,9 +55,18 @@ pub(crate) fn reject_profile(stage: &str, profile: &str, reason: &str) -> anyhow
     reject(stage, "profile", profile, reason)
 }
 
+pub(crate) fn is_repair_task(task: &CompiledTask) -> bool {
+    task.agent.agent_id == "proposal_writer" && task.task_name == "refine_proposal"
+}
+
 /// Only the targeted stage invocation receives the executor's P114 repair
 /// grant. An owner, ordinary writer, reviewer or fallback never inherits it.
-fn provider(stage: &str, agent: &ResolvedAgent, repair: Option<&CompiledTask>) -> Result<()> {
+fn provider(
+    stage: &str,
+    agent: &ResolvedAgent,
+    repair: Option<&CompiledTask>,
+    frozen: bool,
+) -> Result<()> {
     let id = agent
         .backend_profile_id
         .as_deref()
@@ -68,9 +77,7 @@ fn provider(stage: &str, agent: &ResolvedAgent, repair: Option<&CompiledTask>) -
         Ok(ProviderFamily::OllamaText) => (),
         Ok(_) => return Ok(()),
     }
-    let Some(task) = repair
-        .filter(|task| agent.agent_id == "proposal_writer" && task.task_name == "refine_proposal")
-    else {
+    let Some(task) = repair.filter(|task| is_repair_task(task)) else {
         return Err(invalid(
             "ollama_text requires the targeted_v1 proposal_writer/refine_proposal stage repair grant",
         ));
@@ -78,7 +85,7 @@ fn provider(stage: &str, agent: &ResolvedAgent, repair: Option<&CompiledTask>) -
     if !cfg!(unix) {
         return Err(invalid("ollama_text permission enforcement requires Unix"));
     }
-    if agent.model.as_deref() != Some(OLLAMA_TEXT_PINNED_MODEL) {
+    if ollama_text_pin(agent.model.as_deref(), frozen).is_none() {
         return Err(invalid("ollama_text_model_pin_required"));
     }
     if agent.worktree_write_enabled
@@ -188,6 +195,10 @@ fn schema(stage: &str, kind: &str, value: &str, expected: &str) -> Result<()> {
 /// post-approval native tasks, dynamic reviewers and escalation profiles.
 /// Legacy file snapshots keep their historical rules.
 pub fn validate(plan: &RunPlan) -> Result<()> {
+    validate_for_source(plan, false)
+}
+
+pub(crate) fn validate_for_source(plan: &RunPlan, frozen: bool) -> Result<()> {
     if !plan.versioned_outputs {
         return Ok(());
     }
@@ -204,7 +215,7 @@ pub fn validate(plan: &RunPlan) -> Result<()> {
             "P114 file control",
         ));
     }
-    validate_bindings(plan, true)
+    validate_bindings(plan, true, frozen)
 }
 
 fn ordered_states(plan: &RunPlan) -> Vec<&CompiledState> {
@@ -213,23 +224,74 @@ fn ordered_states(plan: &RunPlan) -> Vec<&CompiledState> {
     states
 }
 
-/// File-backed historical snapshots retain their original admission rules.
-/// A new file run still cannot supply the versioned P114 repair grant.
-pub(crate) fn validate_new_file_profiles(plan: &RunPlan) -> Result<()> {
-    validate_profiles(plan, &ordered_states(plan))
-}
-
-fn validate_profiles(plan: &RunPlan, states: &[&CompiledState]) -> Result<()> {
-    let targeted = plan.versioned_outputs
+fn targeted_repair(plan: &RunPlan) -> bool {
+    plan.versioned_outputs
         && plan
             .variables
             .get("p114_targeted_repair")
             .and_then(|v| v.as_bool())
-            == Some(true);
+            == Some(true)
+}
+
+/// Production StartRun must enforce P114 even if the task inherits its writer's
+/// profile. Historical snapshots and in-process fixtures retain their bindings
+/// and the executor still checks the actual adapter before dispatch.
+pub(crate) fn validate_new_run_profiles(plan: &RunPlan) -> Result<()> {
+    if !plan.versioned_outputs {
+        return validate_profiles(plan, &ordered_states(plan), false);
+    }
+    if !targeted_repair(plan) {
+        return Ok(());
+    }
+    for state in ordered_states(plan) {
+        for task in state
+            .tasks
+            .iter()
+            .chain(&state.post_approval_tasks)
+            .filter(|task| is_repair_task(task))
+        {
+            let agent = &task.agent;
+            let id = agent
+                .backend_profile_id
+                .as_deref()
+                .unwrap_or(&agent.agent_id);
+            if agent.provider != ProviderFamily::OllamaText.as_str() {
+                return Err(reject_profile(&state.id, id,
+                    "repair_permission_unavailable: targeted_v1 requires enforced repair permissions"));
+            }
+            // Only the directly bound Ollama task has the bounded repair grant.
+            // A matched escalation cannot exchange it for a different profile.
+            if let Some(policy) = crate::escalation_policy::resolve_policy_for_agent(
+                &plan.escalation_policies,
+                &state.id,
+                &agent.agent_id,
+                Some(id),
+            ) {
+                if let Some(fallback) = plan
+                    .escalation_policies
+                    .iter()
+                    .find(|p| p.policy_id == policy.policy_id)
+                    .and_then(|p| {
+                        p.tiers
+                            .iter()
+                            .find_map(|tier| tier.backend_profile_id.as_deref())
+                    })
+                {
+                    return Err(reject_profile(&state.id, fallback,
+                        "repair_permission_unavailable: targeted_v1 escalation lacks enforced repair permissions"));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn validate_profiles(plan: &RunPlan, states: &[&CompiledState], frozen: bool) -> Result<()> {
+    let targeted = targeted_repair(plan);
     let mut escalation_stages = BTreeMap::new();
     let mut check =
         |stage: &str, agent: &ResolvedAgent, repair: Option<&CompiledTask>| -> Result<()> {
-            provider(stage, agent, repair)?;
+            provider(stage, agent, repair, frozen)?;
             if let Some(policy) = crate::escalation_policy::resolve_policy_for_agent(
                 &plan.escalation_policies,
                 stage,
@@ -243,7 +305,7 @@ fn validate_profiles(plan: &RunPlan, states: &[&CompiledState]) -> Result<()> {
             Ok(())
         };
     for state in states {
-        provider(&state.id, &state.owner, None)?;
+        provider(&state.id, &state.owner, None, frozen)?;
         for task in &state.tasks {
             check(&state.id, &task.agent, targeted.then_some(task))?;
         }
@@ -305,9 +367,9 @@ fn validate_profiles(plan: &RunPlan, states: &[&CompiledState]) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn validate_bindings(plan: &RunPlan, strict_api: bool) -> Result<()> {
+pub(crate) fn validate_bindings(plan: &RunPlan, strict_api: bool, frozen: bool) -> Result<()> {
     let states = ordered_states(plan);
-    validate_profiles(plan, &states)?;
+    validate_profiles(plan, &states, frozen)?;
     for state in states {
         if let Some(system) = &state.system_task {
             if !matches!(

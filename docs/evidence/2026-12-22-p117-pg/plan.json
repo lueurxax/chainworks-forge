@@ -1,0 +1,15 @@
+{
+  "added_to_visits": {
+    "0": "3",
+    "100": "3",
+    "1000": "3"
+  },
+  "log": {
+    "bytes": 35172,
+    "finished_utc": "2026-12-22T21:46:02.194172+00:00",
+    "sha256": "ec9a635cf4815f360181a83c5ad23eb07025e65793e898e536a7f33628fef87f"
+  },
+  "sources": 1026,
+  "test": "large_publication_list_reads_only_reachable_sources",
+  "versions": 2
+}

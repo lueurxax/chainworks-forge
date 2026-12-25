@@ -110,6 +110,12 @@ sys.exit(0)
         ("normalized_stage", "Normalized Stage"),
     )
     .await;
+    // The PostgreSQL claim is fenced to the run's active stage.
+    sqlx::query("UPDATE runs SET current_state='normalized_stage' WHERE id=$1")
+        .bind(run_id.to_string())
+        .execute(&pool)
+        .await
+        .unwrap();
 
     let (work_queue, executor) = executor_and_queue(&pool, acp);
 
@@ -155,6 +161,23 @@ sys.exit(0)
         .expect("declared output should persist");
     assert_eq!(artifact.name, "proposal_review_summary");
     assert!(artifact.file_path.ends_with("proposal_review_summary.json"));
+
+    // No reaper, next stage or terminal checkpoint runs in this harness.
+    // The committed file must already have its own, matching operator entry.
+    let indexed: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM artifacts a JOIN artifact_index i
+           ON i.artifact_id=a.id AND i.run_id=a.run_id AND i.stage_id=a.stage_id
+          AND i.name=a.name AND i.file_path=a.file_path AND i.format=a.format
+          AND i.created_at=a.created_at AND i.is_pinned=a.is_pinned
+          AND i.report_kind IS NOT DISTINCT FROM a.report_kind
+         WHERE a.id=$1 AND a.run_id=$2",
+    )
+    .bind(artifact.id.to_string())
+    .bind(run_id.to_string())
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(indexed, 1, "declared file missing from artifact_index");
 }
 
 #[cfg(unix)]

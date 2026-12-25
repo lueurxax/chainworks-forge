@@ -3480,7 +3480,7 @@ async fn proposal_metadata_from_artifact(
         Ok(path) => path,
         Err(_) => return Ok(Some(ProposalMetadata::unknown_for_artifact(artifact))),
     };
-    if !artifact.file_path.starts_with("chainworks://") && !path.exists() {
+    if !carried_snapshot(run, artifact) && !artifact.file_path.starts_with("chainworks://") && !path.exists() {
         return Ok(None);
     }
     let data = match read_proposal_input(pool, run, artifact, &path).await {
@@ -3503,11 +3503,13 @@ async fn current_contract_identity(
         Ok(path) => path,
         Err(_) => return Ok(None),
     };
-    if !artifact.file_path.starts_with("chainworks://") && !path.exists() {
+    if !carried_snapshot(run, artifact) && !artifact.file_path.starts_with("chainworks://") && !path.exists() {
         return Ok(None);
     }
     let data = match read_proposal_input(pool, run, artifact, &path).await {
         Ok(data) => data,
+        // Missing or changed evidence must never reuse a cached authorization.
+        Err(err) if carried_snapshot(run, artifact) => return Err(err.into()),
         Err(_) => return Ok(None),
     };
     let value: serde_json::Value = match serde_json::from_slice(&data) {
@@ -3574,8 +3576,16 @@ fn proposal_content_hash(_artifact: &Artifact, data: &[u8]) -> String {
     format!("sha256:{digest:x}")
 }
 
+fn carried_snapshot(run: &Run, artifact: &Artifact) -> bool {
+    !run.uses_versioned_outputs()
+        && artifact.name == "approved_proposal"
+        && artifact.agent_id == "engine"
+        && artifact.provider == "engine"
+        && std::path::Path::new(&artifact.file_path).is_absolute()
+}
+
 fn rollout_input_path(run: &Run, artifact: &Artifact) -> Result<std::path::PathBuf> {
-    if artifact.file_path.starts_with("chainworks://") {
+    if carried_snapshot(run, artifact) || artifact.file_path.starts_with("chainworks://") {
         // Only used as the logical source for inline validation. The object store
         // is private; the real bytes are obtained by the run-scoped API below.
         return Ok(std::path::PathBuf::from(&artifact.name));
@@ -3586,6 +3596,15 @@ fn rollout_input_path(run: &Run, artifact: &Artifact) -> Result<std::path::PathB
 async fn read_proposal_input(
     pool: &PgPool, run: &Run, artifact: &Artifact, path: &std::path::Path,
 ) -> std::io::Result<Vec<u8>> {
+    if carried_snapshot(run, artifact) {
+        let bytes = Box::pin(crate::run_carry_forward::inputs::carried_approval_bytes(
+            pool, run, artifact,
+        )).await.map_err(std::io::Error::other)?;
+        if bytes.len() as u64 > MAX_ROLLOUT_CONTRACT_INPUT_BYTES {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "proposal too large"));
+        }
+        return Ok(bytes);
+    }
     if !artifact.file_path.starts_with("chainworks://") {
         return read_bounded_rollout_contract_input(path);
     }

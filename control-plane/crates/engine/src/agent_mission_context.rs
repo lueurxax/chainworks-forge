@@ -914,7 +914,13 @@ fn validate_persisted_payload_authority(
         }
     };
     require_payload_string(object, "agent_id", assignment_agent_id)?;
-    let agent = frozen_agent(plan, assignment_agent_id)?;
+    let binding = match &context.assignment {
+        PersistedAssignment::Task { origin, .. } if origin == "dynamic_parallel" => {
+            object.get("p060_binding_id").and_then(serde_json::Value::as_str)
+        }
+        _ => None,
+    };
+    let agent = frozen_assignment_agent(plan, assignment_agent_id, binding)?;
     let provider_authority = match targeted_retry_provider_authority(plan, object, &agent)? {
         Some(authority) => Some(authority),
         None => health_fallback_provider_authority(plan, object, &agent)?,
@@ -1485,6 +1491,26 @@ fn dynamic_review_output_name(agent_id: &str) -> String {
         .unwrap_or(agent_id)
         .replace('-', "_");
     format!("proposal_review_{suffix}")
+}
+
+pub(crate) fn frozen_assignment_agent(
+    plan: &RunPlan,
+    agent_id: &str,
+    binding_id: Option<&str>,
+) -> Result<ResolvedAgent> {
+    let Some(binding_id) = binding_id else {
+        return frozen_agent(plan, agent_id);
+    };
+    let invalid = "frozen_snapshot_contract_incompatible: invalid dynamic mission binding";
+    let binding = plan
+        .dynamic_candidate_bindings
+        .iter()
+        .find(|b| b.binding_id == binding_id && b.agent_id == agent_id)
+        .ok_or_else(|| anyhow::anyhow!(invalid))?;
+    let agent: ResolvedAgent = serde_json::from_str(&binding.resolved_agent_snapshot_json)
+        .map_err(|_| anyhow::anyhow!(invalid))?;
+    anyhow::ensure!(agent.agent_id == agent_id, invalid);
+    Ok(agent)
 }
 
 fn frozen_agent(plan: &RunPlan, agent_id: &str) -> Result<ResolvedAgent> {

@@ -1,0 +1,409 @@
+{
+  "scope": "separate direct invocation of unchanged p117_acceptance.py after canonical behavioral gate",
+  "native_report_sha256": "e0bd1faa40c54b01ef25a1099ae63e0dec5b6fb756bd0f7d3f73757a65ae2398",
+  "build_command": [
+    "/Users/user/.codex/worktrees/p117-r2/Chainworks Forge/scripts/cargo-managed",
+    "build",
+    "--locked",
+    "--offline",
+    "--message-format=json",
+    "-p",
+    "daemon",
+    "--bin",
+    "control-plane"
+  ],
+  "build_started_utc": "2026-12-12T09:50:04Z",
+  "build_completed_utc": "2026-12-12T09:50:05Z",
+  "build_log_sha256": "31f5b7c6e23f25566db00d7fa17b8b931d210588079c8f233fc81881838c1012",
+  "source_sha256": "2e4663d84a568e18ac8ac8a5a7b55dd93453e6faa3a15b81591dc38cc2f6a5ff",
+  "cargo_reported_build_artifact": "/Users/user/Library/Caches/Chainworks Forge/cargo-target/p117/debug/control-plane",
+  "daemon_binary_sha256": "79eca9a34140dbb9e287a5ab7fe049b473b8c32f542c81a822c13fe8b1fae514",
+  "candidate": "/private/tmp/p117-r2-final.its17Uop/native-7/control-plane",
+  "acceptance_command": [
+    "/opt/homebrew/opt/python@3.14/bin/python3.14",
+    "-E",
+    "-B",
+    "/Users/user/.codex/worktrees/p117-r2/Chainworks Forge/scripts/p117_acceptance.py",
+    "--binary",
+    "/private/tmp/p117-r2-final.its17Uop/native-7/control-plane",
+    "--sha256",
+    "79eca9a34140dbb9e287a5ab7fe049b473b8c32f542c81a822c13fe8b1fae514",
+    "--out",
+    "/private/tmp/p117-r2-final.its17Uop/native-7/acceptance",
+    "--source-sha256",
+    "2e4663d84a568e18ac8ac8a5a7b55dd93453e6faa3a15b81591dc38cc2f6a5ff",
+    "--build-artifact",
+    "/Users/user/Library/Caches/Chainworks Forge/cargo-target/p117/debug/control-plane",
+    "--archives",
+    "/Users/user/.codex/visualizations/2026/12/07/01a24f39-d1cc-7a30-94f6-f9042e148c58"
+  ],
+  "started_utc": "2026-12-12T09:53:03Z",
+  "completed_utc": "2026-12-12T10:00:29Z",
+  "exit_code": 1,
+  "acceptance_log_sha256": "ef0e1da3b4d349a4a4d2cfe5b6efb09f5cce104f9d0e14892692f7e42a85e383",
+  "final_source_sha256": "2e4663d84a568e18ac8ac8a5a7b55dd93453e6faa3a15b81591dc38cc2f6a5ff",
+  "trial_failures": [
+    "verify-load-1",
+    "verify-load-10",
+    "stock-p070-r14",
+    "stock-p070-r4",
+    "stock-p106-r5",
+    "stock-p106-r4"
+  ],
+  "acceptance_trials": {
+    "schema_version": "p117_partial_acceptance_trials_v2",
+    "full_cutover_status": "hold",
+    "scope": "partial_acceptance_trials",
+    "obligations": {
+      "E1": {
+        "status": "partial",
+        "requirement": "Complete process-tree observation including both negative controls, restart and loss calibration",
+        "observations": [
+          "filesystem-calibration"
+        ]
+      },
+      "E2": {
+        "status": "failed",
+        "requirement": "Original archive repair/quality comparison, complete matched route and stale competitor",
+        "observations": [
+          "p070-r4-repair",
+          "stock-p070-r14: stock route or replay incomplete",
+          "stock-p070-r4: stock route or replay incomplete",
+          "stock-p106-r5: stock route or replay incomplete",
+          "stock-p106-r4: stock route or replay incomplete",
+          "p070-r14-clean-files-api",
+          "p070-r14-crash-files",
+          "p070-r14-crash-api",
+          "p106-r5-clean-files-api",
+          "p106-r5-crash-files",
+          "p106-r5-crash-api"
+        ]
+      },
+      "E3": {
+        "status": "failed",
+        "requirement": "Original archive matched crash windows, replay and complete route comparison",
+        "observations": [
+          "stock-p070-r14: stock route or replay incomplete",
+          "stock-p070-r4: stock route or replay incomplete",
+          "stock-p106-r5: stock route or replay incomplete",
+          "stock-p106-r4: stock route or replay incomplete",
+          "p070-r14-clean-files-api",
+          "p070-r14-crash-files",
+          "p070-r14-crash-api",
+          "p106-r5-clean-files-api",
+          "p106-r5-crash-files",
+          "p106-r5-crash-api"
+        ]
+      },
+      "E4": {
+        "status": "failed",
+        "requirement": "Complete stock route, receiver reconciliation, identity and second restart",
+        "observations": [
+          "release",
+          "stock-p070-r14: stock route or replay incomplete",
+          "stock-p070-r4: stock route or replay incomplete",
+          "stock-p106-r5: stock route or replay incomplete",
+          "stock-p106-r4: stock route or replay incomplete"
+        ]
+      },
+      "DB1": {
+        "status": "failed",
+        "requirement": "Verified operator windows at both tiers, absolute and relative command latency and durable outcome",
+        "observations": [
+          "load-1-1-F",
+          "load-1-1-A",
+          "load-10-1-A",
+          "load-10-1-F",
+          "load-1-2-A",
+          "load-1-2-F",
+          "load-10-2-F",
+          "load-10-2-A",
+          "load-1-3-F",
+          "load-1-3-A",
+          "load-10-3-A",
+          "load-10-3-F",
+          "verify-load-1",
+          "verify-load-10"
+        ]
+      },
+      "DB2": {
+        "status": "passed",
+        "requirement": "WAL, pinned exact version and marked authorized search/queue catch-up during continued writes",
+        "observations": [
+          "load-1-1-F",
+          "load-1-1-A",
+          "load-10-1-A",
+          "load-10-1-F",
+          "load-1-2-A",
+          "load-1-2-F",
+          "load-10-2-F",
+          "load-10-2-A",
+          "load-1-3-F",
+          "load-1-3-A",
+          "load-10-3-A",
+          "load-10-3-F",
+          "verify-load-1",
+          "verify-load-10",
+          "Both SQLite tiers met WAL, marked queue and authorized search thresholds. P115 backend costs and restore are separate."
+        ]
+      },
+      "DB3": {
+        "status": "passed",
+        "requirement": "Matched loaded restart, replay, accepted versions, conflict and pinned receipt identity",
+        "observations": [
+          "loaded-restart",
+          "SQLite control and recovered release stores preserved commands, generations, exact receipts and receiver counts. P115 evidence is separate."
+        ]
+      },
+      "profile_matrix": {
+        "status": "not_proven",
+        "requirement": "All supported workflows and installed real adapter profiles",
+        "observations": []
+      },
+      "remote_ui": {
+        "status": "not_proven",
+        "requirement": "Approved remote UI execution",
+        "observations": []
+      }
+    },
+    "historical_relative_retry": {
+      "source": "docs/evidence/2026-12-09-p117-default-api/load/summary.json",
+      "source_sha256": "badfc67de5d3832b6ea0d452564b8448fd5e301628c4475aedd74b459c771c3a",
+      "binary_sha256": "28e0660b08a6efb9b223231e005ffee5badf0e0127dd85581cd6ba52c34890f9",
+      "api_max_retry_p99_ms": 44.153,
+      "file_ceiling_retry_p99_ms": 20.86,
+      "status": "failed"
+    },
+    "trials": {
+      "filesystem-calibration": {
+        "status": "observed",
+        "obligations": [
+          "E1"
+        ]
+      },
+      "release": {
+        "status": "observed",
+        "obligations": [
+          "E4"
+        ]
+      },
+      "loaded-restart": {
+        "status": "observed",
+        "obligations": [
+          "DB3"
+        ]
+      },
+      "load-1-1-F": {
+        "status": "observed",
+        "obligations": [
+          "DB1",
+          "DB2"
+        ]
+      },
+      "load-1-1-A": {
+        "status": "observed",
+        "obligations": [
+          "DB1",
+          "DB2"
+        ]
+      },
+      "load-10-1-A": {
+        "status": "observed",
+        "obligations": [
+          "DB1",
+          "DB2"
+        ]
+      },
+      "load-10-1-F": {
+        "status": "observed",
+        "obligations": [
+          "DB1",
+          "DB2"
+        ]
+      },
+      "load-1-2-A": {
+        "status": "observed",
+        "obligations": [
+          "DB1",
+          "DB2"
+        ]
+      },
+      "load-1-2-F": {
+        "status": "observed",
+        "obligations": [
+          "DB1",
+          "DB2"
+        ]
+      },
+      "load-10-2-F": {
+        "status": "observed",
+        "obligations": [
+          "DB1",
+          "DB2"
+        ]
+      },
+      "load-10-2-A": {
+        "status": "observed",
+        "obligations": [
+          "DB1",
+          "DB2"
+        ]
+      },
+      "load-1-3-F": {
+        "status": "observed",
+        "obligations": [
+          "DB1",
+          "DB2"
+        ]
+      },
+      "load-1-3-A": {
+        "status": "observed",
+        "obligations": [
+          "DB1",
+          "DB2"
+        ]
+      },
+      "load-10-3-A": {
+        "status": "observed",
+        "obligations": [
+          "DB1",
+          "DB2"
+        ]
+      },
+      "load-10-3-F": {
+        "status": "observed",
+        "obligations": [
+          "DB1",
+          "DB2"
+        ]
+      },
+      "verify-load-1": {
+        "status": "failed",
+        "obligations": [
+          "DB1",
+          "DB2"
+        ]
+      },
+      "verify-load-10": {
+        "status": "failed",
+        "obligations": [
+          "DB1",
+          "DB2"
+        ]
+      },
+      "p070-r4-repair": {
+        "status": "observed",
+        "obligations": [
+          "E2"
+        ]
+      },
+      "stock-p070-r14": {
+        "status": "failed",
+        "obligations": [
+          "E2",
+          "E3",
+          "E4"
+        ],
+        "error": "ValueError: stock route or replay incomplete"
+      },
+      "stock-p070-r4": {
+        "status": "failed",
+        "obligations": [
+          "E2",
+          "E3",
+          "E4"
+        ],
+        "error": "ValueError: stock route or replay incomplete"
+      },
+      "stock-p106-r5": {
+        "status": "failed",
+        "obligations": [
+          "E2",
+          "E3",
+          "E4"
+        ],
+        "error": "ValueError: stock route or replay incomplete"
+      },
+      "stock-p106-r4": {
+        "status": "failed",
+        "obligations": [
+          "E2",
+          "E3",
+          "E4"
+        ],
+        "error": "ValueError: stock route or replay incomplete"
+      },
+      "p070-r14-clean-files-api": {
+        "status": "observed",
+        "obligations": [
+          "E2",
+          "E3"
+        ]
+      },
+      "p070-r14-crash-files": {
+        "status": "observed",
+        "obligations": [
+          "E2",
+          "E3"
+        ]
+      },
+      "p070-r14-crash-api": {
+        "status": "observed",
+        "obligations": [
+          "E2",
+          "E3"
+        ]
+      },
+      "p106-r5-clean-files-api": {
+        "status": "observed",
+        "obligations": [
+          "E2",
+          "E3"
+        ]
+      },
+      "p106-r5-crash-files": {
+        "status": "observed",
+        "obligations": [
+          "E2",
+          "E3"
+        ]
+      },
+      "p106-r5-crash-api": {
+        "status": "observed",
+        "obligations": [
+          "E2",
+          "E3"
+        ]
+      }
+    },
+    "failed_trials": [
+      "verify-load-1",
+      "verify-load-10",
+      "stock-p070-r14",
+      "stock-p070-r4",
+      "stock-p106-r5",
+      "stock-p106-r4"
+    ],
+    "registration_sha256": "77756069ac020618549eb0fb9b71fb9410040922dd8d59264ffc3cd62541d479",
+    "missing": [
+      "E1",
+      "E2",
+      "E3",
+      "E4",
+      "DB1",
+      "profile_matrix",
+      "remote_ui"
+    ]
+  },
+  "acceptance_trial_status": "failed",
+  "full_cutover_status": "hold",
+  "missing_acceptance": [
+    "E1",
+    "E2",
+    "E3",
+    "E4",
+    "DB1",
+    "profile_matrix",
+    "remote_ui"
+  ]
+}

@@ -31,8 +31,7 @@ async fn fixture_db(
     } else {
         "".into()
     };
-    let pool = crate::pg_fixture::open(&url).await?;
-    db::writer::register_shared_writer(&pool, Arc::new(DbWriter::new(pool.clone()))).await?;
+    let pool = crate::pg_fixture::registered(&url).await?;
     let definition = format!(
         r#"schema_version: 1
 workflow:
@@ -324,6 +323,30 @@ async fn review_context_native_file_receipt_preserves_snapshot_and_original_sour
         .await?
         .unwrap();
     assert_eq!(persisted, first.file_path);
+    // A crash after the winning transaction may leave an indexed receipt
+    // without its projection. Repair uses only the accepted immutable bytes.
+    std::fs::remove_file(&canonical)?;
+    super::review_context_receipt::replay_file_projection(&pool, &run, &accepted).await?;
+    assert_eq!(std::fs::read(&canonical)?, accepted.content.as_bytes());
+    std::fs::remove_file(&canonical)?;
+    let duplicate = executor
+        .persist_delivery_receipt_if_absent(
+            &run,
+            &config,
+            &release,
+            "Receipt parity",
+            None,
+            "release",
+            "native",
+            None,
+        )
+        .await?;
+    assert!(duplicate.is_none());
+    assert_eq!(std::fs::read(&canonical)?, accepted.content.as_bytes());
+    assert_eq!(
+        workflow_outputs::current_generation(&pool, run.id).await?,
+        accepted.generation
+    );
     let reference =
         review_source_access::workflow_reference_for_uri(&pool, run.id, &persisted).await?;
     let recipient = Recipient::Principal {
@@ -616,8 +639,12 @@ async fn review_context_large_and_accumulated_decisions_freeze_complete_native_r
             let payload = json!({"task_name":format!("reviewer{n}"),"agent_id":format!("reviewer{n}"),
                 "stage_execution_id":stage,"task_inputs":[],"task_outputs":[format!("reviewer_{n}")],
                 "workflow_output_generation":0,"workflow_output_execution":id,
-                "workflow_data_plane":"forge_api_v1","p058_claimed":{"agent_execution_id":id}});
-            sqlx::query("INSERT INTO work_items(id,kind,payload_json,status,run_id,stage_id,created_at,scheduled_at) VALUES($1,'invoke_agent',$2,'running',$3,'release','now','now')")
+                "workflow_data_plane":"forge_api_v1","run_id":run.id,"stage_id":"release",
+                "p058_claimed":{"agent_execution_id":id,"artifact_claim_key":{
+                    "run_id":run.id,"stage_execution_id":stage,"owner_kind":"stage_execution",
+                    "owner_id":stage,"agent_execution_id":id,"source_work_item_id":id
+                }}});
+            sqlx::query("INSERT INTO work_items(id,kind,payload_json,status,run_id,stage_id,attempt_count,created_at,scheduled_at) VALUES($1,'invoke_agent',$2,'running',$3,'release',1,'now','now')")
                 .bind(&id).bind(payload.to_string()).bind(run.id.to_string()).execute(&pool).await?;
             sqlx::query("INSERT INTO artifact_source_generation_claims(run_id,owner_id,stage_execution_id,agent_execution_id,source_work_item_id,created_at,updated_at) VALUES($1,$2,$2,$3,$3,'now','now')")
                 .bind(run.id.to_string()).bind(&stage).bind(&id).execute(&pool).await?;
@@ -663,23 +690,23 @@ async fn review_context_large_and_accumulated_decisions_freeze_complete_native_r
             let name = format!("reviewer_{}", n % 5);
             let body = json!({"review_item_decisions":[decision]}).to_string();
             let outputs = BTreeMap::from([(name.clone(), body.clone())]);
+            // Match normal publication. The routing decision must see the
+            // committed claim, then acceptance and its receipt share a writer.
+            sqlx::query("UPDATE work_items SET payload_json=(payload_json::jsonb||jsonb_build_object('workflow_output_generation',$1::bigint))::text WHERE id=$2")
+                .bind(n as i64+1).bind(agent_execution_id).execute(&pool).await?;
+            let request = workflow_outputs::CommitOutputs {
+                run_id: run.id,
+                stage_execution_id: &stage,
+                agent_execution_id: Some(agent_execution_id),
+                expected_generation: n as i64 + 1,
+                idempotency_key: &format!("decision-{n}"),
+                inputs: &[],
+                outputs: &outputs,
+            };
+            let prepared = workflow_outputs::prepare(&pool, &request).await?;
             let mut tx =
                 db::writer::begin_repository_transaction(&pool, "workflow_outputs.commit").await?;
-            sqlx::query("UPDATE work_items SET payload_json=(payload_json::jsonb||jsonb_build_object('workflow_output_generation',$1::text))::text WHERE id=$2")
-                .bind(n as i64+1).bind(agent_execution_id).execute(&mut **tx).await?;
-            let generation = workflow_outputs::commit_tx(
-                &mut tx,
-                &workflow_outputs::CommitOutputs {
-                    run_id: run.id,
-                    stage_execution_id: &stage,
-                    agent_execution_id: Some(agent_execution_id),
-                    expected_generation: n as i64 + 1,
-                    idempotency_key: &format!("decision-{n}"),
-                    inputs: &[],
-                    outputs: &outputs,
-                },
-            )
-            .await?;
+            let generation = workflow_outputs::commit_prepared_tx(&mut tx, &prepared).await?;
             let source = SourceReference {
                 run_id: run.id,
                 name,
@@ -750,7 +777,7 @@ async fn review_context_large_and_accumulated_decisions_freeze_complete_native_r
         let digest = manifest["snapshot_sha256"].as_str().unwrap();
         drop(executor);
         pool.close().await;
-        let reopened = crate::pg_fixture::open(&format!(
+        let reopened = crate::pg_fixture::registered(&format!(
             "{}",
             dir.path().join("control.db").display()
         ))

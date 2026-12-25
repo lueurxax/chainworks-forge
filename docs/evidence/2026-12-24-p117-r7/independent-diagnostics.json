@@ -1,0 +1,646 @@
+{
+  "arms": {
+    "api": {
+      "independent_receiver_actions": 1,
+      "independent_receiver_requests": 1,
+      "outcome": {
+        "state": "state_12_workflow_complete",
+        "status": "completed"
+      },
+      "queue_errors": [],
+      "receiver_bytes_verified": true,
+      "receiver_verified": true
+    },
+    "api-recovery": {
+      "independent_receiver_actions": 1,
+      "independent_receiver_requests": 1,
+      "outcome": {
+        "state": "state_12_workflow_complete",
+        "status": "completed"
+      },
+      "queue_errors": [],
+      "receiver_bytes_verified": true,
+      "receiver_verified": true
+    },
+    "files": {
+      "independent_receiver_actions": 0,
+      "independent_receiver_requests": 0,
+      "outcome": {
+        "state": "state_11_manual_release",
+        "status": "blocked"
+      },
+      "queue_errors": [
+        {
+          "kind": "invoke_agent",
+          "last_error": "DbWriter transaction projections.rebuild_artifact_noise_summary did not commit: write_timeout"
+        }
+      ],
+      "receiver_bytes_verified": false,
+      "receiver_verified": false
+    }
+  },
+  "checks": {
+    "all_completed": false,
+    "equal_base": true,
+    "equal_canonical_results": false,
+    "equal_catalog_snapshot_sha256": false,
+    "equal_logical_approvals": false,
+    "equal_logical_hashes": false,
+    "equal_logical_parents": false,
+    "equal_receiver_commit": false,
+    "equal_receiver_parent": false,
+    "equal_tree": false,
+    "equal_workflow_without_transport_sha256": false,
+    "one_external_action_each": false
+  },
+  "scope": "Standalone rerun. Selected writer log events from retained tails only. No inference about unobserved HTTP responses.",
+  "source": {
+    "bytes": 93531,
+    "finished_utc": "2026-12-24T01:12:25.944795+00:00",
+    "sha256": "dff48ddf2f9455003e62891add0501af63cbaf28280bd420f4bd66ebc74ddcc6"
+  },
+  "windows": {
+    "load-1-1-F": {
+      "counts": {
+        "Failed to rebuild startup read projections": 1,
+        "deadline expired": 1,
+        "session_commit_unknown_restart_required": 0,
+        "stage_read_timeout": 0
+      },
+      "events": [
+        {
+          "actor_seq": "1",
+          "deadline_ms": "1000",
+          "event": "deadline expired",
+          "event_mono_us": "69784463531",
+          "lane": "coalesced_projection",
+          "operation_name": "projections.refresh_run_list_readbacks",
+          "queue_wait_ms": "1492",
+          "store_hash": "19bbd363bf70dfc4",
+          "submitted_mono_us": "69782970739",
+          "utc": "2026-12-24T01:13:01.493624Z",
+          "write_id_hash": "a0ea1727f068f0bd"
+        }
+      ],
+      "source": {
+        "bytes": 262144,
+        "finished_utc": "2026-12-24T01:13:02.015857+00:00",
+        "sha256": "ce61371a1b26c4a6d5fff540b20d855da98c9b0784b1c44c23788471e9f94a0e"
+      }
+    },
+    "load-1-2-F": {
+      "counts": {
+        "Failed to rebuild startup read projections": 1,
+        "deadline expired": 4,
+        "session_commit_unknown_restart_required": 0,
+        "stage_read_timeout": 0
+      },
+      "events": [
+        {
+          "actor_seq": "1",
+          "deadline_ms": "1000",
+          "event": "deadline expired",
+          "event_mono_us": "70109869527",
+          "lane": "coalesced_projection",
+          "operation_name": "projections.rebuild_artifact_noise_summary",
+          "queue_wait_ms": "1009",
+          "store_hash": "1bb8de6c1ceddd1d",
+          "submitted_mono_us": "70108860405",
+          "utc": "2026-12-24T01:18:26.900073Z",
+          "write_id_hash": "2ca5d8f2f7877644"
+        },
+        {
+          "actor_seq": "1",
+          "deadline_ms": "1000",
+          "event": "deadline expired",
+          "event_mono_us": "70109870180",
+          "lane": "coalesced_projection",
+          "operation_name": "projections.rebuild_artifact_noise_summary",
+          "queue_wait_ms": "1009",
+          "store_hash": "1bb8de6c1ceddd1d",
+          "submitted_mono_us": "70108860351",
+          "utc": "2026-12-24T01:18:26.900731Z",
+          "write_id_hash": "3be108e84a0058e6"
+        },
+        {
+          "actor_seq": "1",
+          "deadline_ms": "1000",
+          "event": "deadline expired",
+          "event_mono_us": "70109870762",
+          "lane": "telemetry_rollup",
+          "operation_name": "storage_health.insert_write_pressure_snapshot",
+          "queue_wait_ms": "1218",
+          "store_hash": "1bb8de6c1ceddd1d",
+          "submitted_mono_us": "70108651586",
+          "utc": "2026-12-24T01:18:26.901307Z",
+          "write_id_hash": "5f6a62be88afbe5e"
+        },
+        {
+          "actor_seq": "1",
+          "deadline_ms": "1000",
+          "event": "deadline expired",
+          "event_mono_us": "70109871316",
+          "lane": "telemetry_rollup",
+          "operation_name": "projection.invalidation.mark_consumed",
+          "queue_wait_ms": "1196",
+          "store_hash": "1bb8de6c1ceddd1d",
+          "submitted_mono_us": "70108674641",
+          "utc": "2026-12-24T01:18:26.901859Z",
+          "write_id_hash": "e705fa39c9a9e1d6"
+        }
+      ],
+      "source": {
+        "bytes": 262144,
+        "finished_utc": "2026-12-24T01:18:27.041541+00:00",
+        "sha256": "87459b16ec68604409d1b34093e1d7035fff67ebde18b4d59eef2676cce563c9"
+      }
+    },
+    "load-1-3-F": {
+      "counts": {
+        "Failed to rebuild startup read projections": 1,
+        "deadline expired": 9,
+        "session_commit_unknown_restart_required": 0,
+        "stage_read_timeout": 0
+      },
+      "events": [
+        {
+          "actor_seq": "1",
+          "deadline_ms": "1000",
+          "event": "deadline expired",
+          "event_mono_us": "70275885873",
+          "lane": "coalesced_projection",
+          "operation_name": "projections.rebuild_artifact_noise_summary",
+          "queue_wait_ms": "2263",
+          "store_hash": "0169ff1a7b59cfe5",
+          "submitted_mono_us": "70273622624",
+          "utc": "2026-12-24T01:21:12.916650Z",
+          "write_id_hash": "f451c440845fb758"
+        },
+        {
+          "actor_seq": "1",
+          "deadline_ms": "1000",
+          "event": "deadline expired",
+          "event_mono_us": "70275886702",
+          "lane": "coalesced_projection",
+          "operation_name": "projections.rebuild_artifact_noise_summary",
+          "queue_wait_ms": "2264",
+          "store_hash": "0169ff1a7b59cfe5",
+          "submitted_mono_us": "70273622560",
+          "utc": "2026-12-24T01:21:12.917480Z",
+          "write_id_hash": "590cde9c0fb78977"
+        },
+        {
+          "actor_seq": "1",
+          "deadline_ms": "1000",
+          "event": "deadline expired",
+          "event_mono_us": "70275887441",
+          "lane": "coalesced_projection",
+          "operation_name": "projections.rebuild_artifact_noise_summary",
+          "queue_wait_ms": "2264",
+          "store_hash": "0169ff1a7b59cfe5",
+          "submitted_mono_us": "70273622605",
+          "utc": "2026-12-24T01:21:12.918218Z",
+          "write_id_hash": "3ee5c0eaeb841732"
+        },
+        {
+          "actor_seq": "1",
+          "deadline_ms": "1000",
+          "event": "deadline expired",
+          "event_mono_us": "70275888134",
+          "lane": "coalesced_projection",
+          "operation_name": "projections.rebuild_artifact_noise_summary",
+          "queue_wait_ms": "2265",
+          "store_hash": "0169ff1a7b59cfe5",
+          "submitted_mono_us": "70273622584",
+          "utc": "2026-12-24T01:21:12.918911Z",
+          "write_id_hash": "a24d76e76c092eed"
+        },
+        {
+          "actor_seq": "1",
+          "deadline_ms": "1000",
+          "event": "deadline expired",
+          "event_mono_us": "70275888826",
+          "lane": "coalesced_projection",
+          "operation_name": "projections.rebuild_artifact_noise_summary",
+          "queue_wait_ms": "2266",
+          "store_hash": "0169ff1a7b59cfe5",
+          "submitted_mono_us": "70273622509",
+          "utc": "2026-12-24T01:21:12.919603Z",
+          "write_id_hash": "68b9551c85bef03c"
+        },
+        {
+          "actor_seq": "1",
+          "deadline_ms": "1000",
+          "event": "deadline expired",
+          "event_mono_us": "70275889465",
+          "lane": "coalesced_projection",
+          "operation_name": "projections.rebuild_artifact_noise_summary",
+          "queue_wait_ms": "2266",
+          "store_hash": "0169ff1a7b59cfe5",
+          "submitted_mono_us": "70273622643",
+          "utc": "2026-12-24T01:21:12.920239Z",
+          "write_id_hash": "8f2df1da783d858f"
+        },
+        {
+          "actor_seq": "1",
+          "deadline_ms": "1000",
+          "event": "deadline expired",
+          "event_mono_us": "70275890086",
+          "lane": "telemetry_rollup",
+          "operation_name": "maintenance.reaper.record",
+          "queue_wait_ms": "3278",
+          "store_hash": "0169ff1a7b59cfe5",
+          "submitted_mono_us": "70272611065",
+          "utc": "2026-12-24T01:21:12.920860Z",
+          "write_id_hash": "ecc4d7516a6976a2"
+        },
+        {
+          "actor_seq": "1",
+          "deadline_ms": "1000",
+          "event": "deadline expired",
+          "event_mono_us": "70275890821",
+          "lane": "telemetry_rollup",
+          "operation_name": "projection.invalidation.mark_consumed",
+          "queue_wait_ms": "1576",
+          "store_hash": "0169ff1a7b59cfe5",
+          "submitted_mono_us": "70274313870",
+          "utc": "2026-12-24T01:21:12.921598Z",
+          "write_id_hash": "e705fa39c9a9e1d6"
+        },
+        {
+          "actor_seq": "1",
+          "deadline_ms": "1000",
+          "event": "deadline expired",
+          "event_mono_us": "70275891638",
+          "lane": "telemetry_rollup",
+          "operation_name": "projection.invalidation.freeze_cursor",
+          "queue_wait_ms": "1268",
+          "store_hash": "0169ff1a7b59cfe5",
+          "submitted_mono_us": "70274623452",
+          "utc": "2026-12-24T01:21:12.922414Z",
+          "write_id_hash": "e14aa3553bc14c57"
+        }
+      ],
+      "source": {
+        "bytes": 262144,
+        "finished_utc": "2026-12-24T01:21:12.966028+00:00",
+        "sha256": "6794887a18127939e5031e85e2322919279d5503dad39b68f1c776f9bf208e8e"
+      }
+    },
+    "load-10-1-A": {
+      "counts": {
+        "Failed to rebuild startup read projections": 0,
+        "deadline expired": 5,
+        "session_commit_unknown_restart_required": 0,
+        "stage_read_timeout": 1
+      },
+      "events": [
+        {
+          "actor_seq": "1",
+          "error_kind": "other",
+          "event": "write failed",
+          "event_mono_us": "69947858405",
+          "lane": "critical_barrier",
+          "operation_name": "p114.runtime_hold",
+          "queue_wait_ms": "196",
+          "store_hash": "bb85ef7ad0870a0e",
+          "submitted_mono_us": "69944242722",
+          "tx_duration_ms": "3397",
+          "utc": "2026-12-24T01:15:44.888730Z",
+          "write_id_hash": "5cc2b8d8c8e81139"
+        },
+        {
+          "actor_seq": "1",
+          "deadline_ms": "2000",
+          "event": "deadline expired",
+          "event_mono_us": "69947860155",
+          "lane": "operator_command",
+          "operation_name": "command.RetryStage",
+          "queue_wait_ms": "3720",
+          "store_hash": "bb85ef7ad0870a0e",
+          "submitted_mono_us": "69944139213",
+          "utc": "2026-12-24T01:15:44.890473Z",
+          "write_id_hash": "93e887ce645f12ae"
+        },
+        {
+          "actor_seq": "1",
+          "deadline_ms": "2000",
+          "event": "deadline expired",
+          "event_mono_us": "69947862913",
+          "lane": "operator_command",
+          "operation_name": "command.RetryStage",
+          "queue_wait_ms": "3558",
+          "store_hash": "bb85ef7ad0870a0e",
+          "submitted_mono_us": "69944304676",
+          "utc": "2026-12-24T01:15:44.893603Z",
+          "write_id_hash": "95490265ef316e1b"
+        },
+        {
+          "actor_seq": "1",
+          "deadline_ms": "2000",
+          "event": "deadline expired",
+          "event_mono_us": "69947864062",
+          "lane": "operator_command",
+          "operation_name": "command.ResolveApproval",
+          "queue_wait_ms": "3737",
+          "store_hash": "bb85ef7ad0870a0e",
+          "submitted_mono_us": "69944126554",
+          "utc": "2026-12-24T01:15:44.894381Z",
+          "write_id_hash": "01a2a4e4d40431d6"
+        },
+        {
+          "actor_seq": "1",
+          "deadline_ms": "2000",
+          "event": "deadline expired",
+          "event_mono_us": "69947864556",
+          "lane": "operator_command",
+          "operation_name": "command.ResolveApproval",
+          "queue_wait_ms": "3571",
+          "store_hash": "bb85ef7ad0870a0e",
+          "submitted_mono_us": "69944292630",
+          "utc": "2026-12-24T01:15:44.894903Z",
+          "write_id_hash": "dc76df701ffb1a9c"
+        },
+        {
+          "actor_seq": "1",
+          "deadline_ms": "2000",
+          "event": "deadline expired",
+          "event_mono_us": "69950778999",
+          "lane": "critical_barrier",
+          "operation_name": "agent_executions.update_completed",
+          "queue_wait_ms": "2073",
+          "store_hash": "bb85ef7ad0870a0e",
+          "submitted_mono_us": "69948705282",
+          "utc": "2026-12-24T01:15:47.809327Z",
+          "write_id_hash": "2be8fd072c546e0f"
+        },
+        {
+          "actor_seq": "1",
+          "error_kind": "other",
+          "event": "write failed",
+          "event_mono_us": "69951239150",
+          "lane": "critical_barrier",
+          "operation_name": "agent_executions.update_completed",
+          "queue_wait_ms": "1896",
+          "store_hash": "bb85ef7ad0870a0e",
+          "submitted_mono_us": "69948883055",
+          "tx_duration_ms": "458",
+          "utc": "2026-12-24T01:15:48.269485Z",
+          "write_id_hash": "2be8fd072c546e0f"
+        }
+      ],
+      "source": {
+        "bytes": 262144,
+        "finished_utc": "2026-12-24T01:15:53.290136+00:00",
+        "sha256": "b15dd72fc3b845d878993f8a85c67138d3afac9ad9e158db97766360bd718fce"
+      }
+    },
+    "load-10-1-F": {
+      "counts": {
+        "Failed to rebuild startup read projections": 1,
+        "deadline expired": 1,
+        "session_commit_unknown_restart_required": 0,
+        "stage_read_timeout": 0
+      },
+      "events": [
+        {
+          "actor_seq": "1",
+          "deadline_ms": "1000",
+          "event": "deadline expired",
+          "event_mono_us": "69989594927",
+          "lane": "coalesced_projection",
+          "operation_name": "projections.rebuild_runtime_health_summary",
+          "queue_wait_ms": "1401",
+          "store_hash": "6a4cd8e32ab05de7",
+          "submitted_mono_us": "69988192935",
+          "utc": "2026-12-24T01:16:26.625311Z",
+          "write_id_hash": "1d223ae838234633"
+        }
+      ],
+      "source": {
+        "bytes": 262144,
+        "finished_utc": "2026-12-24T01:16:27.673395+00:00",
+        "sha256": "83493faf3b9a27e54c535b881d879e1381206fed9889ead5c18a11b1aedbd0f5"
+      }
+    },
+    "load-10-2-A": {
+      "counts": {
+        "Failed to rebuild startup read projections": 0,
+        "deadline expired": 2,
+        "session_commit_unknown_restart_required": 0,
+        "stage_read_timeout": 1
+      },
+      "events": [
+        {
+          "actor_seq": "1",
+          "error_kind": "other",
+          "event": "write failed",
+          "event_mono_us": "70232178649",
+          "lane": "operator_command",
+          "operation_name": "command.RetryStage",
+          "queue_wait_ms": "611",
+          "store_hash": "84b0570abc12309f",
+          "submitted_mono_us": "70228211011",
+          "tx_duration_ms": "3355",
+          "utc": "2026-12-24T01:20:29.209369Z",
+          "write_id_hash": "c1572470ccdb79f0"
+        },
+        {
+          "actor_seq": "1",
+          "deadline_ms": "1000",
+          "event": "deadline expired",
+          "event_mono_us": "70232179796",
+          "lane": "telemetry_rollup",
+          "operation_name": "storage_health.insert_write_pressure_snapshot",
+          "queue_wait_ms": "1280",
+          "store_hash": "84b0570abc12309f",
+          "submitted_mono_us": "70230898431",
+          "utc": "2026-12-24T01:20:29.210509Z",
+          "write_id_hash": "3c1e79c5e5d1d6c0"
+        },
+        {
+          "actor_seq": "1",
+          "error_kind": "other",
+          "event": "write failed",
+          "event_mono_us": "70234621521",
+          "lane": "critical_barrier",
+          "operation_name": "agent_executions.update_completed",
+          "queue_wait_ms": "1875",
+          "store_hash": "84b0570abc12309f",
+          "submitted_mono_us": "70232581955",
+          "tx_duration_ms": "163",
+          "utc": "2026-12-24T01:20:31.652254Z",
+          "write_id_hash": "2be8fd072c546e0f"
+        },
+        {
+          "actor_seq": "1",
+          "deadline_ms": "1000",
+          "event": "deadline expired",
+          "event_mono_us": "70238592455",
+          "lane": "telemetry_rollup",
+          "operation_name": "storage_health.insert_write_pressure_snapshot",
+          "queue_wait_ms": "2694",
+          "store_hash": "84b0570abc12309f",
+          "submitted_mono_us": "70235897237",
+          "utc": "2026-12-24T01:20:35.623179Z",
+          "write_id_hash": "1ac9e9e93cb9c0c0"
+        }
+      ],
+      "source": {
+        "bytes": 262144,
+        "finished_utc": "2026-12-24T01:20:36.308268+00:00",
+        "sha256": "fecdb28453789a618b2ba322f027a2570c25ecdf7d190aa51b2f59205319ea25"
+      }
+    },
+    "load-10-2-F": {
+      "counts": {
+        "Failed to rebuild startup read projections": 1,
+        "deadline expired": 1,
+        "session_commit_unknown_restart_required": 0,
+        "stage_read_timeout": 0
+      },
+      "events": [
+        {
+          "actor_seq": "1",
+          "deadline_ms": "1000",
+          "event": "deadline expired",
+          "event_mono_us": "70147095437",
+          "lane": "coalesced_projection",
+          "operation_name": "projections.refresh_run_list_readbacks",
+          "queue_wait_ms": "1296",
+          "store_hash": "3ceb0dda227d3678",
+          "submitted_mono_us": "70145799002",
+          "utc": "2026-12-24T01:19:04.126037Z",
+          "write_id_hash": "25e0cd3871fbfdda"
+        }
+      ],
+      "source": {
+        "bytes": 262144,
+        "finished_utc": "2026-12-24T01:19:04.850701+00:00",
+        "sha256": "a75882fb4e5ceb561dff3744a571be71f2036aa9dac036c67a1d2615a0837cba"
+      }
+    },
+    "load-10-3-A": {
+      "counts": {
+        "Failed to rebuild startup read projections": 0,
+        "deadline expired": 5,
+        "session_commit_unknown_restart_required": 1,
+        "stage_read_timeout": 2
+      },
+      "events": [
+        {
+          "actor_seq": "1",
+          "deadline_ms": "2000",
+          "event": "deadline expired",
+          "event_mono_us": "70455889248",
+          "lane": "critical_barrier",
+          "operation_name": "work_items.fail",
+          "queue_wait_ms": "2053",
+          "store_hash": "9d033ba34dae3711",
+          "submitted_mono_us": "70453836197",
+          "utc": "2026-12-24T01:24:12.920278Z",
+          "write_id_hash": "2beaf0d0acc0bca0"
+        },
+        {
+          "actor_seq": "1",
+          "deadline_ms": "2000",
+          "event": "deadline expired",
+          "event_mono_us": "70455889966",
+          "lane": "critical_barrier",
+          "operation_name": "work_items.fail",
+          "queue_wait_ms": "2024",
+          "store_hash": "9d033ba34dae3711",
+          "submitted_mono_us": "70453865910",
+          "utc": "2026-12-24T01:24:12.920996Z",
+          "write_id_hash": "2beaf0d0acc0bca0"
+        },
+        {
+          "actor_seq": "1",
+          "deadline_ms": "2000",
+          "event": "deadline expired",
+          "event_mono_us": "70455890983",
+          "lane": "critical_barrier",
+          "operation_name": "work_items.fail",
+          "queue_wait_ms": "2021",
+          "store_hash": "9d033ba34dae3711",
+          "submitted_mono_us": "70453869858",
+          "utc": "2026-12-24T01:24:12.922016Z",
+          "write_id_hash": "2beaf0d0acc0bca0"
+        },
+        {
+          "actor_seq": "1",
+          "error_kind": "other",
+          "event": "write failed",
+          "event_mono_us": "70455917815",
+          "lane": "critical_barrier",
+          "operation_name": "workflow_conflicts.upsert_transition_cursor",
+          "queue_wait_ms": "1977",
+          "store_hash": "9d033ba34dae3711",
+          "submitted_mono_us": "70453913721",
+          "tx_duration_ms": "25",
+          "utc": "2026-12-24T01:24:12.948849Z",
+          "write_id_hash": "41cee0af55dfeeea"
+        },
+        {
+          "actor_seq": "1",
+          "error_kind": "other",
+          "event": "write failed",
+          "event_mono_us": "70455962119",
+          "lane": "critical_barrier",
+          "operation_name": "work_items.fail",
+          "queue_wait_ms": "1994",
+          "store_hash": "9d033ba34dae3711",
+          "submitted_mono_us": "70453925217",
+          "tx_duration_ms": "41",
+          "utc": "2026-12-24T01:24:12.993159Z",
+          "write_id_hash": "2beaf0d0acc0bca0"
+        },
+        {
+          "actor_seq": "1",
+          "deadline_ms": "2000",
+          "event": "deadline expired",
+          "event_mono_us": "70455963326",
+          "lane": "critical_barrier",
+          "operation_name": "work_items.fail",
+          "queue_wait_ms": "2038",
+          "store_hash": "9d033ba34dae3711",
+          "submitted_mono_us": "70453925203",
+          "utc": "2026-12-24T01:24:12.994353Z",
+          "write_id_hash": "2beaf0d0acc0bca0"
+        },
+        {
+          "actor_seq": "1",
+          "deadline_ms": "2000",
+          "event": "deadline expired",
+          "event_mono_us": "70455963945",
+          "lane": "critical_barrier",
+          "operation_name": "work_items.fail",
+          "queue_wait_ms": "2013",
+          "store_hash": "9d033ba34dae3711",
+          "submitted_mono_us": "70453950487",
+          "utc": "2026-12-24T01:24:12.994971Z",
+          "write_id_hash": "2beaf0d0acc0bca0"
+        }
+      ],
+      "source": {
+        "bytes": 262144,
+        "finished_utc": "2026-12-24T01:25:08.015029+00:00",
+        "sha256": "0080f4c5cb529516bef8798b079c00fd59bd0dcd2654edf44cca34660cc9643b"
+      }
+    },
+    "load-10-3-F": {
+      "counts": {
+        "Failed to rebuild startup read projections": 1,
+        "deadline expired": 0,
+        "session_commit_unknown_restart_required": 0,
+        "stage_read_timeout": 0
+      },
+      "events": [],
+      "source": {
+        "bytes": 262144,
+        "finished_utc": "2026-12-24T01:25:43.218990+00:00",
+        "sha256": "4c4382bc3dd5dac725e3ccdcdf2d39c35ac6703aa8077ebfe5e64ce399059f23"
+      }
+    }
+  }
+}

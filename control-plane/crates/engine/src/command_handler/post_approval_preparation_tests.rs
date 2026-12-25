@@ -1034,6 +1034,26 @@ async fn grant_waiting_gate(resolve: bool, post_tasks: bool, other_wait: bool) {
             resumed += 1;
         }
     }
+    if post_tasks {
+        let orchestrator = crate::orchestrator::Orchestrator::new_with_db_writer(
+            fixture.pool.clone(),
+            fixture.handler.events.clone(),
+            fixture.handler.work_queue.clone(),
+            fixture.writer.clone(),
+        );
+        orchestrator.advance_run(run_id).await.unwrap();
+        orchestrator.advance_run(run_id).await.unwrap();
+        let advanced = durable(&fixture).await.unwrap();
+        assert_eq!(
+            advanced.run.status,
+            if other_wait { RunStatus::WaitingApproval } else { RunStatus::Running }
+        );
+        assert_eq!(
+            advanced.work.iter().filter(|w| w.kind == WorkItemKind::InvokeAgent).count(),
+            usize::from(!other_wait),
+        );
+        assert_eq!(advanced.approvals.len(), after.approvals.len());
+    }
     fixture.close().await;
     let resume = !post_tasks && !other_wait;
     assert_eq!(
@@ -1073,7 +1093,12 @@ async fn manual_grant_resumes_with_stage_approval() {
 #[tokio::test]
 async fn manual_grant_preserves_other_waits_and_post_approval_tasks() {
     grant_waiting_gate(true, false, true).await;
+}
+
+#[tokio::test]
+async fn p117_resume_post_approval_tasks_only_after_the_last_wait() {
     grant_waiting_gate(true, true, false).await;
+    grant_waiting_gate(true, true, true).await;
 }
 
 #[tokio::test]

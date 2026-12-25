@@ -1,0 +1,114 @@
+{
+  "index-green": {
+    "index.log": {
+      "observations": [
+        "test test_invoke_agent_persists_declared_machine_artifact_under_normalized_name ... ok",
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 243 filtered out; finished in 0.49s"
+      ],
+      "original": {
+        "bytes": 54430,
+        "finished_utc": "2026-12-22T22:25:53.682293+00:00",
+        "sha256": "28a7852de38ef26836173acd0eed82bebb63b7ecb503299f59d10295fdecff06"
+      }
+    },
+    "p117_gate_evidence_test.log": {
+      "observations": [
+        "test result: ok. 1 passed; 0 failed",
+        "Ran 36 tests in 1.729s",
+        "OK"
+      ],
+      "original": {
+        "bytes": 2825,
+        "finished_utc": "2026-12-22T22:24:45.827843+00:00",
+        "sha256": "f63a1a916e23a4c7396ab44564de783124e4bcc7adb7d753a5a81d4baee42afb"
+      }
+    },
+    "p117_load_test.log": {
+      "observations": [
+        "Ran 19 tests in 0.078s",
+        "OK"
+      ],
+      "original": {
+        "bytes": 118,
+        "finished_utc": "2026-12-22T22:24:45.987980+00:00",
+        "sha256": "87f887ba1200a6acf8227a21236970bee7bcf124efe4c86e6c33d92f95aaaeb6"
+      }
+    }
+  },
+  "index-red": {
+    "index.log": {
+      "observations": [
+        "test test_invoke_agent_persists_declared_machine_artifact_under_normalized_name ... FAILED",
+        "assertion failed: process_due_item(&executor).await.unwrap()",
+        "test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 243 filtered out; finished in 5.25s"
+      ],
+      "original": {
+        "bytes": 55003,
+        "finished_utc": "2026-12-22T22:22:47.185634+00:00",
+        "sha256": "13fc6f456e456bae13247276d1d3f726b7a9527a2e37715138ed77b1c2481764"
+      }
+    },
+    "p117_gate_evidence_test.log": {
+      "observations": [
+        "test result: ok. 1 passed; 0 failed",
+        "AttributeError: module 'p117_acceptance' has no attribute 'stock_workspace_evidence'",
+        "Ran 36 tests in 1.553s",
+        "FAILED (errors=1)"
+      ],
+      "original": {
+        "bytes": 3499,
+        "finished_utc": "2026-12-22T22:21:35.167066+00:00",
+        "sha256": "14fd6eea1f670cc5a1fa29a355512a1871b129b3b9d83833df22f069b3f0e119"
+      }
+    },
+    "p117_load_test.log": {
+      "observations": [
+        "KeyError: '1234567890abcdef'",
+        "Ran 19 tests in 0.088s",
+        "FAILED (errors=1)"
+      ],
+      "original": {
+        "bytes": 767,
+        "finished_utc": "2026-12-22T22:21:36.039392+00:00",
+        "sha256": "b79e189d0659928cebc92ffce2f42937dc82ca2d3638fc2d5e4fef8499d820e5"
+      }
+    }
+  },
+  "index-red2": {
+    "index.log": {
+      "observations": [
+        "test test_invoke_agent_persists_declared_machine_artifact_under_normalized_name ... FAILED",
+        "assertion `left == right` failed: declared file missing from artifact_index",
+        "test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 243 filtered out; finished in 1.55s"
+      ],
+      "original": {
+        "bytes": 55038,
+        "finished_utc": "2026-12-22T22:24:31.132319+00:00",
+        "sha256": "0cbcda8f2e1ceec7d71b228a3275666bd9808b4c3ea6f9e5cb896ff8ca9451c7"
+      }
+    },
+    "p117_gate_evidence_test.log": {
+      "observations": [
+        "test result: ok. 1 passed; 0 failed",
+        "Ran 36 tests in 1.159s",
+        "FAILED (errors=5)"
+      ],
+      "original": {
+        "bytes": 16878,
+        "finished_utc": "2026-12-22T22:23:26.675263+00:00",
+        "sha256": "02b65da34acbc540fada9208e5b28f96cb8b0991e96d79bebb6085a22bbcb61c"
+      }
+    },
+    "p117_load_test.log": {
+      "observations": [
+        "Ran 19 tests in 0.077s",
+        "OK"
+      ],
+      "original": {
+        "bytes": 118,
+        "finished_utc": "2026-12-22T22:23:26.833765+00:00",
+        "sha256": "448c76019b692cc408025d8da1deb207e9d6a488776376dcd99c1d790ddba9bc"
+      }
+    }
+  }
+}

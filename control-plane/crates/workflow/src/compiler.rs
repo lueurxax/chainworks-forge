@@ -146,9 +146,7 @@ where
     let plan = compile_loaded(wf, &cat, wf_raw, cat_raw, &cat_base, opts)?;
     validate_resolved_codex_matrix(&plan, &policy)?;
     validate_new_run_providers(&plan, &cat)?;
-    if !plan.versioned_outputs {
-        crate::versioned_admission::validate_new_file_profiles(&plan)?;
-    }
+    crate::versioned_admission::validate_new_run_profiles(&plan)?;
     Ok(plan)
 }
 
@@ -607,6 +605,7 @@ fn compile_loaded(
         None
     };
 
+    let frozen = opts.snapshots.is_some();
     let (workflow_snapshot_json, catalog_snapshot_json) = match opts.snapshots {
         Some(s) => (s.wf, s.cat),
         None => {
@@ -661,7 +660,7 @@ fn compile_loaded(
         let mut bound_repair_profile = false;
         for state in states.values_mut() {
             for task in state.tasks.iter_mut().chain(&mut state.post_approval_tasks) {
-                if task.agent.agent_id == "proposal_writer" && task.task_name == "refine_proposal" {
+                if crate::versioned_admission::is_repair_task(task) {
                     bind_repair_agent(
                         &state.id,
                         &mut task.agent,
@@ -727,9 +726,9 @@ fn compile_loaded(
     };
     // Frozen P114 controls use their independently admitted atomic file exchange.
     if file_control {
-        crate::versioned_admission::validate_bindings(&plan, false)?;
+        crate::versioned_admission::validate_bindings(&plan, false, frozen)?;
     } else {
-        crate::versioned_admission::validate(&plan)?;
+        crate::versioned_admission::validate_for_source(&plan, frozen)?;
     }
     // Keep catalog validation for unused agents and historical file plans.
     // Selected API bindings above report the actual stage and profile first.

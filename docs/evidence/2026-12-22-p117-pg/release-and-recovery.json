@@ -1,0 +1,931 @@
+{
+  "filesystem-calibration": {
+    "original": {
+      "bytes": 1213,
+      "finished_utc": "2026-12-22T22:04:13.479310+00:00",
+      "sha256": "dd317fae4e269e5cbc1c4c290650e757e42c6d07809103d1561a787873c320b0"
+    },
+    "qualified_for_e1": false,
+    "scope": "private negative probes, separate from the stock daemon",
+    "status": "partial",
+    "uncovered": [
+      "unclassified paths",
+      "event losses",
+      "all descendants and restarts of the real daemon",
+      "writer-to-reader attribution across the entire run"
+    ]
+  },
+  "loaded-restart": {
+    "arms": {
+      "control": {
+        "counts": {
+          "effects": 8,
+          "replayed_publications": 8,
+          "request_ids": 8,
+          "submission_receipts": 2
+        },
+        "run_id": "9c48f85f-f8e0-4e0a-a646-83b24cff8722"
+      },
+      "restart": {
+        "counts": {
+          "effects": 8,
+          "replayed_publications": 8,
+          "request_ids": 8,
+          "submission_receipts": 2
+        },
+        "run_id": "e67b35fc-f13b-4d56-8354-1c566fde819b"
+      }
+    },
+    "checks": {
+      "all_command_effects_observed": true,
+      "all_submission_receipts_replayed": true,
+      "concurrent_changed_body_conflicts": true,
+      "connect_receiver_unchanged": true,
+      "control_verified": true,
+      "eight_replayed_commands": true,
+      "matched_control_history": true,
+      "matched_delivery_results": true,
+      "pinned_delivery_receipts_and_effects_stable": true,
+      "pinned_versions_and_publication_keys_stable": true,
+      "replay_verified": true,
+      "restart_preserved_committed_prefix": true,
+      "same_journal_and_outcome_as_control": true
+    },
+    "connect_recheck": {
+      "control": true,
+      "restart": true
+    },
+    "interlock": {
+      "fault": {
+        "blocked_by_write_interlock": 4,
+        "daemon_exit_code": -9,
+        "delivered_tcp_requests": 8,
+        "durable_before_kill": 4,
+        "locked_targets": [
+          "60a09dbb-a04f-4b08-9a62-98fe5b673520",
+          "8283adc2-d5de-46b3-ab1e-6c72bc1c330b",
+          "abd02148-9441-4ced-9664-72c733fa196a",
+          "fb04970a-9548-46c2-b4db-36ebfa4738bb"
+        ],
+        "observed_blocked_sessions": 2,
+        "sent_unread": 8
+      },
+      "normalized_control_matches": true,
+      "source": "installed Forge daemon /mcp",
+      "storage": "postgresql"
+    },
+    "original": {
+      "bytes": 105196,
+      "finished_utc": "2026-12-22T22:06:38.611305+00:00",
+      "sha256": "d511b502d3a63f62b80a1ec6c90b3eac988b6799a99942baefc0c2341c0f69da"
+    },
+    "remaining": "P115 restore and backend costs require their own owner evidence"
+  },
+  "p070-r14-clean-files-api": {
+    "errors": 0,
+    "original": {
+      "bytes": 51098,
+      "finished_utc": "2026-12-22T22:20:13.070290+00:00",
+      "sha256": "e237d2f3737a086655b2896d6d5baf4d28305601a2ad9864b429676c04f55e3a"
+    },
+    "runs": {
+      "p070-r14-api-clean": {
+        "effects_count": 0,
+        "frozen_transport": {
+          "effective": "versioned_api",
+          "expected": "versioned_api",
+          "run_id": "e1de0389-6896-4b51-9278-31bd17228335",
+          "stored_value": "versioned_api",
+          "workflow_snapshot_hash": "1939c4942d2d24c12281511bcd5192840ae67c8e8c1350432b1eadd86f5dc7e2"
+        },
+        "state": "done",
+        "status": "completed",
+        "timeout": false,
+        "workflow_snapshot_hash": "1939c4942d2d24c12281511bcd5192840ae67c8e8c1350432b1eadd86f5dc7e2"
+      },
+      "p070-r14-files-clean": {
+        "effects_count": 0,
+        "frozen_transport": {
+          "effective": "files",
+          "expected": "files",
+          "run_id": "2c9ff66e-d070-4bba-ab6f-a82da401e2ed",
+          "stored_value": null,
+          "workflow_snapshot_hash": "4ebbf0b8d4f77f3d7dd87d4e314b9b4f8bcd6508d90e12c8a51427e4bdcf199f"
+        },
+        "state": "done",
+        "status": "completed",
+        "timeout": false,
+        "workflow_snapshot_hash": "4ebbf0b8d4f77f3d7dd87d4e314b9b4f8bcd6508d90e12c8a51427e4bdcf199f"
+      }
+    }
+  },
+  "p070-r14-crash-api": {
+    "errors": 0,
+    "original": {
+      "bytes": 33019,
+      "finished_utc": "2026-12-22T22:20:29.480331+00:00",
+      "sha256": "fd0367c192fa83e09c2684d76e7222cf4bfbca1aae598418471d754f484ed3cd"
+    },
+    "runs": {
+      "p070-r14-api-crash": {
+        "effects_count": 0,
+        "frozen_transport": {
+          "effective": "versioned_api",
+          "expected": "versioned_api",
+          "run_id": "5f25165f-81b1-4d66-85e0-695cecf1745d",
+          "stored_value": "versioned_api",
+          "workflow_snapshot_hash": "1939c4942d2d24c12281511bcd5192840ae67c8e8c1350432b1eadd86f5dc7e2"
+        },
+        "state": "done",
+        "status": "completed",
+        "timeout": false,
+        "workflow_snapshot_hash": "1939c4942d2d24c12281511bcd5192840ae67c8e8c1350432b1eadd86f5dc7e2"
+      }
+    }
+  },
+  "p070-r14-crash-files": {
+    "errors": 0,
+    "original": {
+      "bytes": 59720,
+      "finished_utc": "2026-12-22T22:20:20.838802+00:00",
+      "sha256": "8c6fb5a7cb73c2c62d1f38aa0313e4cf3c28f9356da78fa9049a7a142088b3cb"
+    },
+    "runs": {
+      "p070-r14-files-crash": {
+        "effects_count": 0,
+        "frozen_transport": {
+          "effective": "files",
+          "expected": "files",
+          "run_id": "a9a55dc4-f8b1-4256-9b5f-c57c9e349dc5",
+          "stored_value": null,
+          "workflow_snapshot_hash": "4ebbf0b8d4f77f3d7dd87d4e314b9b4f8bcd6508d90e12c8a51427e4bdcf199f"
+        },
+        "state": "author",
+        "status": "blocked",
+        "timeout": false,
+        "workflow_snapshot_hash": "4ebbf0b8d4f77f3d7dd87d4e314b9b4f8bcd6508d90e12c8a51427e4bdcf199f"
+      }
+    }
+  },
+  "p070-r14-reply-loss": {
+    "original": {
+      "bytes": 21667,
+      "finished_utc": "2026-12-22T22:20:35.249214+00:00",
+      "sha256": "da066091edf056f60415b27cb42a117cb2312db27b604b913b1720d685839da2"
+    },
+    "run": {
+      "effects_count": 0,
+      "frozen_transport": {
+        "effective": "versioned_api",
+        "expected": "versioned_api",
+        "run_id": "a4b4a6a6-a875-4e6d-813e-59f264f5126d",
+        "stored_value": "versioned_api",
+        "workflow_snapshot_hash": "1939c4942d2d24c12281511bcd5192840ae67c8e8c1350432b1eadd86f5dc7e2"
+      },
+      "state": "done",
+      "status": "completed",
+      "workflow_snapshot_hash": "1939c4942d2d24c12281511bcd5192840ae67c8e8c1350432b1eadd86f5dc7e2"
+    }
+  },
+  "p070-r4-repair": {
+    "arms": {
+      "api": {
+        "competitor": {
+          "base": 1,
+          "diagnostic": {
+            "failures": [
+              {
+                "contract_id": "proposal_feedback_coverage_v1",
+                "missing_fields": [
+                  "proposal_revision_id",
+                  "backlog_items_addressed",
+                  "backlog_items_unresolved",
+                  "backlog_items_deferred",
+                  "backlog_items_disputed",
+                  "sections_changed",
+                  "factual_claims_added_or_corrected",
+                  "notes"
+                ],
+                "output_name": "proposal_feedback_coverage",
+                "sha256": "edff04df0e17441e8b9d43207fc6095e11ce92c9f4b0583efa786755fbf4f7b7"
+              }
+            ],
+            "source_agent_execution_id": "dea56c65-f84a-460e-abe8-b1d62e86ea18",
+            "source_stage_execution_id": "f445bb98-1adc-41cc-9472-d80ec7909069"
+          },
+          "parallel": {
+            "conflict": "WORKFLOW_OUTPUT_GENERATION_CONFLICT",
+            "key": "older-ca74c72a-38be-4f92-bbcc-6cd5a89ce61c"
+          },
+          "retained": {
+            "proposal_current": "06502abadf48eaf703c4e3c8e1fa5e5218a60d8b88b038a5b6d304ac288996cd",
+            "proposal_feedback_coverage": "edff04df0e17441e8b9d43207fc6095e11ce92c9f4b0583efa786755fbf4f7b7",
+            "proposal_revision_summary": "1b8dbc101f3fa1ec773fb1fb8110d36262193b6014317b704eaf13a5ec09b4b1"
+          },
+          "stale_base": 0,
+          "type": "stale_competitor"
+        },
+        "effects_count": 0,
+        "final_state": "done",
+        "final_status": "completed",
+        "frozen_transport": {
+          "effective": "versioned_api",
+          "expected": "versioned_api",
+          "run_id": "8400d577-bd20-4295-ab68-370022350bec",
+          "stored_value": "versioned_api",
+          "workflow_snapshot_hash": "3d02e7b2fe59c3f1fbc72bd0c9a821fe31195a83644d5813c5f94cbfb4abf29e"
+        },
+        "published_coverage": {
+          "all_required_exactly_once": true,
+          "counts": {
+            "P070-API-R4-001": 1,
+            "P070-API-R4-002": 1,
+            "P070-API-R4-003": 1,
+            "P070-OBSROLL-R4-001": 1,
+            "P070-OBSROLL-R4-002": 1,
+            "P070-OBSROLL-R4-003": 1,
+            "P070-REL-R4-001": 1,
+            "P070-REL-R4-002": 1,
+            "P070-REL-R4-003": 1
+          },
+          "covered": 9,
+          "deferred": [
+            "P070-OBSROLL-R4-003"
+          ]
+        }
+      },
+      "files": {
+        "competitor": {},
+        "effects_count": 0,
+        "final_state": "done",
+        "final_status": "completed",
+        "frozen_transport": {
+          "effective": "files",
+          "expected": "files",
+          "run_id": "026fa059-b976-4ffc-b232-d774bc6a95db",
+          "stored_value": null,
+          "workflow_snapshot_hash": "754ba492b97edd7e23f09ae93d0c63efd8f7ba1e029220fa427ce23f41ed8ac2"
+        }
+      }
+    },
+    "backlog_guard": {
+      "absent_stat_qualified": false,
+      "negative_exits": {
+        "outputs/score_lift_backlog.json": -9,
+        "reviews/proposal/score-lift-backlog.json": -9
+      },
+      "scope": "P070-R4 API workspace and descendants, known backlog names only"
+    },
+    "original": {
+      "bytes": 42814,
+      "finished_utc": "2026-12-22T22:18:22.931460+00:00",
+      "sha256": "be6db23089d8c199e0b389a6d9e6c5f225cc27479a6f613db0d480c35e32868e"
+    }
+  },
+  "p106-r5-clean-files-api": {
+    "errors": 0,
+    "original": {
+      "bytes": 51075,
+      "finished_utc": "2026-12-22T22:20:44.545231+00:00",
+      "sha256": "6c2db15c7efad612e50d254d592e9c1a59655a96f52afdb14a513d212033aeec"
+    },
+    "runs": {
+      "p106-r5-api-clean": {
+        "effects_count": 0,
+        "frozen_transport": {
+          "effective": "versioned_api",
+          "expected": "versioned_api",
+          "run_id": "7d24c00a-9af7-49ed-a8bc-de7a90974c8a",
+          "stored_value": "versioned_api",
+          "workflow_snapshot_hash": "1939c4942d2d24c12281511bcd5192840ae67c8e8c1350432b1eadd86f5dc7e2"
+        },
+        "state": "done",
+        "status": "completed",
+        "timeout": false,
+        "workflow_snapshot_hash": "1939c4942d2d24c12281511bcd5192840ae67c8e8c1350432b1eadd86f5dc7e2"
+      },
+      "p106-r5-files-clean": {
+        "effects_count": 0,
+        "frozen_transport": {
+          "effective": "files",
+          "expected": "files",
+          "run_id": "e6de5f32-0593-4fc5-a2fd-f9605e43e039",
+          "stored_value": null,
+          "workflow_snapshot_hash": "4ebbf0b8d4f77f3d7dd87d4e314b9b4f8bcd6508d90e12c8a51427e4bdcf199f"
+        },
+        "state": "done",
+        "status": "completed",
+        "timeout": false,
+        "workflow_snapshot_hash": "4ebbf0b8d4f77f3d7dd87d4e314b9b4f8bcd6508d90e12c8a51427e4bdcf199f"
+      }
+    }
+  },
+  "p106-r5-crash-api": {
+    "errors": 0,
+    "original": {
+      "bytes": 33018,
+      "finished_utc": "2026-12-22T22:21:01.226730+00:00",
+      "sha256": "5861e880c9afa1c787d77300a62129ae87bf3548cfa36dfc72a27fa7c2d948aa"
+    },
+    "runs": {
+      "p106-r5-api-crash": {
+        "effects_count": 0,
+        "frozen_transport": {
+          "effective": "versioned_api",
+          "expected": "versioned_api",
+          "run_id": "9d7ffb6c-8b9e-4bcb-8e43-08344a4d12d7",
+          "stored_value": "versioned_api",
+          "workflow_snapshot_hash": "1939c4942d2d24c12281511bcd5192840ae67c8e8c1350432b1eadd86f5dc7e2"
+        },
+        "state": "done",
+        "status": "completed",
+        "timeout": false,
+        "workflow_snapshot_hash": "1939c4942d2d24c12281511bcd5192840ae67c8e8c1350432b1eadd86f5dc7e2"
+      }
+    }
+  },
+  "p106-r5-crash-files": {
+    "errors": 0,
+    "original": {
+      "bytes": 59855,
+      "finished_utc": "2026-12-22T22:20:52.859720+00:00",
+      "sha256": "24df94f3c4282591a5a7fcfbf474ef9265fcb54859b37fc2fa1c4e934e8db1e4"
+    },
+    "runs": {
+      "p106-r5-files-crash": {
+        "effects_count": 0,
+        "frozen_transport": {
+          "effective": "files",
+          "expected": "files",
+          "run_id": "3ee2880d-ea85-47fa-9017-42b900cab9c9",
+          "stored_value": null,
+          "workflow_snapshot_hash": "4ebbf0b8d4f77f3d7dd87d4e314b9b4f8bcd6508d90e12c8a51427e4bdcf199f"
+        },
+        "state": "author",
+        "status": "blocked",
+        "timeout": false,
+        "workflow_snapshot_hash": "4ebbf0b8d4f77f3d7dd87d4e314b9b4f8bcd6508d90e12c8a51427e4bdcf199f"
+      }
+    }
+  },
+  "p106-r5-reply-loss": {
+    "original": {
+      "bytes": 21666,
+      "finished_utc": "2026-12-22T22:21:07.102928+00:00",
+      "sha256": "3b3783941a887ecfff673175cb7ee02c47bda0253da92de0dc8b865e3c2b4d81"
+    },
+    "run": {
+      "effects_count": 0,
+      "frozen_transport": {
+        "effective": "versioned_api",
+        "expected": "versioned_api",
+        "run_id": "3cc22c61-fa64-44bc-b057-321bad7bb043",
+        "stored_value": "versioned_api",
+        "workflow_snapshot_hash": "1939c4942d2d24c12281511bcd5192840ae67c8e8c1350432b1eadd86f5dc7e2"
+      },
+      "state": "done",
+      "status": "completed",
+      "workflow_snapshot_hash": "1939c4942d2d24c12281511bcd5192840ae67c8e8c1350432b1eadd86f5dc7e2"
+    }
+  },
+  "release": {
+    "arms": {
+      "api": {
+        "base": "c24fcda3f1be3011b431793eae87e20af7f2f5e1",
+        "checks": {
+          "approved_proposal_bytes": true,
+          "base_and_worktree_match": true,
+          "complete_stage": true,
+          "exact_receiver_sha": true,
+          "final_report_matches_provider": true,
+          "fixture_provider_final_outputs": true,
+          "one_granted_release_decision": true,
+          "one_received_ref_update": true,
+          "raw_commit_rehash_and_parent": true,
+          "receipt_timestamp_in_release": true,
+          "release_succeeded": true,
+          "run_id_matches": true,
+          "state_readback": true
+        },
+        "finished": "2026-12-22T22:05:18.622564+00:00",
+        "frozen_transport": "versioned_api",
+        "outcome": {
+          "state": "state_12_workflow_complete",
+          "status": "completed",
+          "workflow_snapshot_hash": "930ea753f974e039adfe7eefa2c5204ea8ce695d4d1c9879a4723cb44e168392"
+        },
+        "output_hashes": {
+          "approved_proposal": "30ac62d05105d50b8bee0dd47a08e4f0d0297c92f3aa09056e6ad16668b7d48d",
+          "delivery_receipt": "a7ef4709006f46850555722c24956f2ed4f297ee600ab2fa5cb478f60a9bf2bf",
+          "git_push_receipt": "bbcd99951a42bef5098853832ae41a2ab0eb78a414ecd5c924689434a47aee31",
+          "run_report": "896cd9cad65ca21c68d1d9198bf717f651580b712792e409d6c3efc6a74ea8a5",
+          "run_state": "9c8ea46be520e856d86a1647f115822ad08decb258ec43b64e0b4ade2bfcd19a"
+        },
+        "receiver_bytes_verified": true,
+        "receiver_commit": "1def505cc061e8fcf086f091e8dac1f1539594e6",
+        "receiver_parent": "c24fcda3f1be3011b431793eae87e20af7f2f5e1",
+        "receiver_updates": [
+          "0000000000000000000000000000000000000000 1def505cc061e8fcf086f091e8dac1f1539594e6 refs/heads/cw/controlled-release/52e2c6b9"
+        ],
+        "receiver_verified": true,
+        "started": "2026-12-22T22:05:08.445415+00:00",
+        "terminal_state_sha256": "9c8ea46be520e856d86a1647f115822ad08decb258ec43b64e0b4ade2bfcd19a",
+        "tree": "83400c11ba11e438373b4130872782d21b6fec00"
+      },
+      "api-recovery": {
+        "base": "c24fcda3f1be3011b431793eae87e20af7f2f5e1",
+        "checks": {
+          "approved_release_binding": true,
+          "no_reconciliation_report_files": true,
+          "one_finalizer_reads_approved_proposal_and_both_receipts": true,
+          "one_receiver_update_and_push": true,
+          "one_reconciled_push_and_one_of_each_other_effect": true,
+          "pinned_generation_and_bytes_survive_redelivery": true,
+          "receipt_timed_at_verification": true,
+          "same_receiver_commit": true,
+          "single_git_and_delivery_receipts": true,
+          "terminal_report": true,
+          "unique_operator_settlement": true
+        },
+        "finished": "2026-12-22T22:06:03.420583+00:00",
+        "frozen_transport": "versioned_api",
+        "outcome": {
+          "state": "state_12_workflow_complete",
+          "status": "completed",
+          "workflow_snapshot_hash": "930ea753f974e039adfe7eefa2c5204ea8ce695d4d1c9879a4723cb44e168392"
+        },
+        "receiver_bytes_verified": true,
+        "receiver_commit": "1def505cc061e8fcf086f091e8dac1f1539594e6",
+        "receiver_parent": "c24fcda3f1be3011b431793eae87e20af7f2f5e1",
+        "receiver_updates": [
+          "0000000000000000000000000000000000000000 1def505cc061e8fcf086f091e8dac1f1539594e6 refs/heads/cw/controlled-release/a278cbc9"
+        ],
+        "receiver_verified": true,
+        "started": "2026-12-22T22:05:21.904677+00:00",
+        "terminal_state_sha256": "9c8ea46be520e856d86a1647f115822ad08decb258ec43b64e0b4ade2bfcd19a",
+        "tree": "83400c11ba11e438373b4130872782d21b6fec00"
+      },
+      "files": {
+        "base": "c24fcda3f1be3011b431793eae87e20af7f2f5e1",
+        "checks": {
+          "approved_proposal_bytes": true,
+          "base_and_worktree_match": true,
+          "complete_stage": true,
+          "exact_receiver_sha": true,
+          "final_report_matches_provider": true,
+          "fixture_provider_final_outputs": true,
+          "one_granted_release_decision": true,
+          "one_received_ref_update": true,
+          "raw_commit_rehash_and_parent": true,
+          "receipt_timestamp_in_release": true,
+          "release_succeeded": true,
+          "run_id_matches": true,
+          "state_readback": true
+        },
+        "finished": "2026-12-22T22:05:05.705932+00:00",
+        "frozen_transport": "files",
+        "outcome": {
+          "state": "state_12_workflow_complete",
+          "status": "completed",
+          "workflow_snapshot_hash": "0c8eb4c8d7852c7d0fcc481bf9a1e2f98582afb29cd4361fef291835f77d49ba"
+        },
+        "output_hashes": {
+          "approved_proposal": "30ac62d05105d50b8bee0dd47a08e4f0d0297c92f3aa09056e6ad16668b7d48d",
+          "delivery_receipt": "ce3824aa59ec20fdd67bea302b0f55c46ca6c2a15a156700b1ed0b281849a8ad",
+          "git_push_receipt": "4945f33acef685ad2823712c7c0baea837528b1708c70e853cc1adc3772eb471",
+          "run_report": "896cd9cad65ca21c68d1d9198bf717f651580b712792e409d6c3efc6a74ea8a5",
+          "run_state": "1c4f83a1953b7448a721b02ba74de1d110e71aa36250758d964014bba9caf250"
+        },
+        "receiver_bytes_verified": true,
+        "receiver_commit": "1def505cc061e8fcf086f091e8dac1f1539594e6",
+        "receiver_parent": "c24fcda3f1be3011b431793eae87e20af7f2f5e1",
+        "receiver_updates": [
+          "0000000000000000000000000000000000000000 1def505cc061e8fcf086f091e8dac1f1539594e6 refs/heads/cw/controlled-release/b3ef3d4e"
+        ],
+        "receiver_verified": true,
+        "started": "2026-12-22T22:04:52.271952+00:00",
+        "terminal_state_sha256": "1c4f83a1953b7448a721b02ba74de1d110e71aa36250758d964014bba9caf250",
+        "tree": "83400c11ba11e438373b4130872782d21b6fec00"
+      }
+    },
+    "comparison": {
+      "all_completed": true,
+      "equal_base": true,
+      "equal_canonical_results": true,
+      "equal_catalog_snapshot_sha256": true,
+      "equal_logical_approvals": true,
+      "equal_logical_hashes": true,
+      "equal_logical_parents": true,
+      "equal_receiver_commit": true,
+      "equal_receiver_parent": true,
+      "equal_tree": true,
+      "equal_workflow_without_transport_sha256": true,
+      "one_external_action_each": true
+    },
+    "controlled_release_passed": true,
+    "original": {
+      "bytes": 117443,
+      "finished_utc": "2026-12-22T22:06:03.983898+00:00",
+      "sha256": "406306aba0fae3654880ac27e50a93b35f3e6891e9e437d43fd219ea78957680"
+    },
+    "scope": "controlled_release_suffix",
+    "stock_idea_to_completion": false
+  },
+  "release-api": {
+    "original": {
+      "bytes": 30816,
+      "finished_utc": "2026-12-22T22:05:19.881757+00:00",
+      "sha256": "adf0343c15f36bcce69aab41ebb9e06f5b317b5d994129feb3c145b75e1a12ac"
+    }
+  },
+  "release-api-recovery": {
+    "original": {
+      "bytes": 45885,
+      "finished_utc": "2026-12-22T22:06:03.983354+00:00",
+      "sha256": "3c2d670439a249158dabd07a0d0f4cd5a2aa69fb6eef26d1bf10a66075eb7b86"
+    }
+  },
+  "release-files": {
+    "original": {
+      "bytes": 28168,
+      "finished_utc": "2026-12-22T22:05:05.974714+00:00",
+      "sha256": "4a388bab3512debf5ffc4c241dc71973afd27726d8b53322b8e7b4bb52dd126c"
+    }
+  },
+  "stock-p070-r14": {
+    "approval_replay_once": true,
+    "case": "p070-r14",
+    "catalog_sha256": "9bfcdea974257efe72f5fe4a713a98a0d84ac924353b91c6e6fc547be263767e",
+    "completed_stock_route": false,
+    "failures": [
+      {
+        "failure_class": "output_contract_mismatch",
+        "failure_summary": "proposal_current must satisfy implementation-freeze readiness before implementation approval: unknown_field: rollout_contract_v1.status_vocabulary is not allowed, missing_fixture_path: readback_fixture does not exist under workspace root: \"docs/evidence/rollout-contract/operator-"
+      },
+      {
+        "kind": "advance_run",
+        "last_error": "transition_run_changed"
+      },
+      {
+        "kind": "invoke_agent",
+        "last_error": "refusing to complete running InvokeAgent work item p058-invoke:3e41f889-bc55-44bf-a1c7-0f08d37c16af:0: runtime facts, active-or-closed source claim, and agent execution do not prove the same run owner with valid required outputs"
+      },
+      {
+        "kind": "invoke_agent",
+        "last_error": "xcode_mcp_broker_disabled: Xcode journal authority unavailable: persistent_identity_unavailable; operator recovery required"
+      },
+      {
+        "kind": "invoke_agent",
+        "last_error": "xcode_mcp_broker_disabled: Xcode journal authority unavailable: persistent_identity_unavailable; operator recovery required"
+      }
+    ],
+    "original": {
+      "bytes": 51385,
+      "finished_utc": "2026-12-22T22:18:49.637120+00:00",
+      "sha256": "475923575d2fa2670b56877c6a9fa725e968f7e0a7d42618e5eb6e4f08c2ccfe"
+    },
+    "outcome": {
+      "state": "state_7_implementation_started",
+      "status": "blocked",
+      "workflow_snapshot_hash": "bd72de1ed025d4dbe63f45dfeb298827000e6cf405ed118847d5c45d422ec635"
+    },
+    "preset_sha256": "f4719584ae9eea89398a6d281ce36a9fd5f0f762b2a4e6e352deab985d597ace",
+    "route": [
+      [
+        "state_1_idea_received",
+        "running"
+      ],
+      [
+        "state_2_proposal_drafted",
+        "running"
+      ],
+      [
+        "state_3_initial_proposal_approval",
+        "running"
+      ],
+      [
+        "state_3_initial_proposal_approval",
+        "waiting_approval"
+      ],
+      [
+        "state_4_proposal_reviewed",
+        "running"
+      ],
+      [
+        "state_5_proposal_refined",
+        "running"
+      ],
+      [
+        "state_5_proposal_refined",
+        "blocked"
+      ],
+      [
+        "state_5_proposal_refined",
+        "running"
+      ],
+      [
+        "state_4_proposal_reviewed",
+        "running"
+      ],
+      [
+        "state_5a_proposal_decomposition_reviewed",
+        "running"
+      ],
+      [
+        "state_6_implementation_approval",
+        "waiting_approval"
+      ],
+      [
+        "state_7_implementation_started",
+        "running"
+      ],
+      [
+        "state_7_implementation_started",
+        "blocked"
+      ]
+    ],
+    "stop": "stock workflow blocked"
+  },
+  "stock-p070-r14.receiver": {
+    "case": "p070-r14",
+    "failures": [],
+    "original": {
+      "bytes": 287,
+      "finished_utc": "2026-12-22T22:18:52.651222+00:00",
+      "sha256": "de65b845cee086c9c9228603e6e1a43c98859f157d3b96850f1260780611a1d7"
+    },
+    "outcome": {},
+    "receiver_verified": false
+  },
+  "stock-p070-r4": {
+    "approval_replay_once": true,
+    "case": "p070-r4",
+    "catalog_sha256": "9bfcdea974257efe72f5fe4a713a98a0d84ac924353b91c6e6fc547be263767e",
+    "completed_stock_route": false,
+    "failures": [
+      {
+        "failure_class": "output_contract_mismatch",
+        "failure_summary": "coverage is missing backlog item ID P070-OBSROLL-R4-003; proposal_current must satisfy implementation-freeze readiness before implementation approval: missing_fixture_path: readback_fixture does not exist under workspace root: \"docs/evidence/rollout-contract/operator-readback/p08"
+      },
+      {
+        "kind": "advance_run",
+        "last_error": "transition_run_changed"
+      },
+      {
+        "kind": "invoke_agent",
+        "last_error": "refusing to complete running InvokeAgent work item p058-invoke:36835611-b972-4efc-a789-91e21ccb81fa:0: runtime facts, active-or-closed source claim, and agent execution do not prove the same run owner with valid required outputs"
+      },
+      {
+        "kind": "invoke_agent",
+        "last_error": "xcode_mcp_broker_disabled: Xcode journal authority unavailable: persistent_identity_unavailable; operator recovery required"
+      },
+      {
+        "kind": "invoke_agent",
+        "last_error": "xcode_mcp_broker_disabled: Xcode journal authority unavailable: persistent_identity_unavailable; operator recovery required"
+      }
+    ],
+    "original": {
+      "bytes": 51372,
+      "finished_utc": "2026-12-22T22:19:20.065725+00:00",
+      "sha256": "d6a9fd0ec1c7b70162649aaa679d14aa50acac15f470337e3f93d8acc0816366"
+    },
+    "outcome": {
+      "state": "state_7_implementation_started",
+      "status": "blocked",
+      "workflow_snapshot_hash": "bd72de1ed025d4dbe63f45dfeb298827000e6cf405ed118847d5c45d422ec635"
+    },
+    "preset_sha256": "f4719584ae9eea89398a6d281ce36a9fd5f0f762b2a4e6e352deab985d597ace",
+    "route": [
+      [
+        "state_1_idea_received",
+        "running"
+      ],
+      [
+        "state_2_proposal_drafted",
+        "running"
+      ],
+      [
+        "state_3_initial_proposal_approval",
+        "running"
+      ],
+      [
+        "state_3_initial_proposal_approval",
+        "waiting_approval"
+      ],
+      [
+        "state_4_proposal_reviewed",
+        "running"
+      ],
+      [
+        "state_5_proposal_refined",
+        "running"
+      ],
+      [
+        "state_5_proposal_refined",
+        "blocked"
+      ],
+      [
+        "state_5_proposal_refined",
+        "running"
+      ],
+      [
+        "state_4_proposal_reviewed",
+        "running"
+      ],
+      [
+        "state_5a_proposal_decomposition_reviewed",
+        "running"
+      ],
+      [
+        "state_6_implementation_approval",
+        "waiting_approval"
+      ],
+      [
+        "state_7_implementation_started",
+        "running"
+      ],
+      [
+        "state_7_implementation_started",
+        "blocked"
+      ]
+    ],
+    "stop": "stock workflow blocked"
+  },
+  "stock-p070-r4.receiver": {
+    "case": "p070-r4",
+    "failures": [],
+    "original": {
+      "bytes": 286,
+      "finished_utc": "2026-12-22T22:19:23.081084+00:00",
+      "sha256": "0e680190a2858bc791c49f429a534c5ca35408e3edd5049cf97f96ae82c9d7ea"
+    },
+    "outcome": {},
+    "receiver_verified": false
+  },
+  "stock-p106-r4": {
+    "approval_replay_once": true,
+    "case": "p106-r4",
+    "catalog_sha256": "9bfcdea974257efe72f5fe4a713a98a0d84ac924353b91c6e6fc547be263767e",
+    "completed_stock_route": false,
+    "failures": [
+      {
+        "failure_class": "output_contract_mismatch",
+        "failure_summary": "proposal_current must satisfy implementation-freeze readiness before implementation approval: unknown_field: rollback_disposition.confirmation_signal is not allowed, unknown_field: rollback_disposition.escalation is not allowed, unknown_field: rollback_disposition.owner is not al"
+      },
+      {
+        "failure_class": "output_contract_mismatch",
+        "failure_summary": "proposal_current must satisfy implementation-freeze readiness before implementation approval: unknown_field: rollback_disposition.confirmation_signal is not allowed, unknown_field: rollback_disposition.escalation is not allowed, unknown_field: rollback_disposition.owner is not al"
+      },
+      {
+        "kind": "invoke_agent",
+        "last_error": "refusing to complete running InvokeAgent work item p058-invoke:0e91dd21-7e79-47a8-9ecc-c82ee7026957:0: runtime facts, active-or-closed source claim, and agent execution do not prove the same run owner with valid required outputs"
+      },
+      {
+        "kind": "invoke_agent",
+        "last_error": "refusing to complete running InvokeAgent work item p058-invoke:db797fb3-153c-4b6e-a624-493b5dbb374f:0: runtime facts, active-or-closed source claim, and agent execution do not prove the same run owner with valid required outputs"
+      }
+    ],
+    "original": {
+      "bytes": 32005,
+      "finished_utc": "2026-12-22T22:20:02.273287+00:00",
+      "sha256": "77e0e72166eed77a3ad5c47256f4d5fab363cc74d5d24567286d992ddc7c54ee"
+    },
+    "outcome": {
+      "state": "state_5_proposal_refined",
+      "status": "blocked",
+      "workflow_snapshot_hash": "bd72de1ed025d4dbe63f45dfeb298827000e6cf405ed118847d5c45d422ec635"
+    },
+    "preset_sha256": "f4719584ae9eea89398a6d281ce36a9fd5f0f762b2a4e6e352deab985d597ace",
+    "route": [
+      [
+        "state_1_idea_received",
+        "running"
+      ],
+      [
+        "state_2_proposal_drafted",
+        "running"
+      ],
+      [
+        "state_3_initial_proposal_approval",
+        "waiting_approval"
+      ],
+      [
+        "state_4_proposal_reviewed",
+        "running"
+      ],
+      [
+        "state_5_proposal_refined",
+        "running"
+      ],
+      [
+        "state_5_proposal_refined",
+        "blocked"
+      ],
+      [
+        "state_5_proposal_refined",
+        "running"
+      ],
+      [
+        "state_5_proposal_refined",
+        "blocked"
+      ]
+    ],
+    "stop": "stock workflow blocked"
+  },
+  "stock-p106-r4.receiver": {
+    "case": "p106-r4",
+    "failures": [],
+    "original": {
+      "bytes": 286,
+      "finished_utc": "2026-12-22T22:20:05.295363+00:00",
+      "sha256": "ae782f8b79f09f06c9fb83b883062ed990f403b2aeeabea71ae0349fb1a16ba2"
+    },
+    "outcome": {},
+    "receiver_verified": false
+  },
+  "stock-p106-r5": {
+    "approval_replay_once": true,
+    "case": "p106-r5",
+    "catalog_sha256": "9bfcdea974257efe72f5fe4a713a98a0d84ac924353b91c6e6fc547be263767e",
+    "completed_stock_route": false,
+    "failures": [
+      {
+        "failure_class": "output_contract_mismatch",
+        "failure_summary": "proposal_current must satisfy implementation-freeze readiness before implementation approval: missing_fixture_path: readback_fixture does not exist under workspace root: \"docs/evidence/rollout-contract/operator-readback/p084-full-surface.fixture.json\", missing_fixture_path: negat"
+      },
+      {
+        "kind": "advance_run",
+        "last_error": "transition_run_changed"
+      },
+      {
+        "kind": "invoke_agent",
+        "last_error": "refusing to complete running InvokeAgent work item p058-invoke:39fbc4b5-a478-4fde-9834-b2868f8ccd63:0: runtime facts, active-or-closed source claim, and agent execution do not prove the same run owner with valid required outputs"
+      }
+    ],
+    "original": {
+      "bytes": 46205,
+      "finished_utc": "2026-12-22T22:19:44.994841+00:00",
+      "sha256": "d02d2d823f4cd2d99b2fb39b4921d2ac50a3c262c93cb8211c75d22ccea39529"
+    },
+    "outcome": {
+      "state": "state_5_proposal_refined",
+      "status": "running",
+      "workflow_snapshot_hash": "bd72de1ed025d4dbe63f45dfeb298827000e6cf405ed118847d5c45d422ec635"
+    },
+    "preset_sha256": "f4719584ae9eea89398a6d281ce36a9fd5f0f762b2a4e6e352deab985d597ace",
+    "route": [
+      [
+        "state_1_idea_received",
+        "running"
+      ],
+      [
+        "state_2_proposal_drafted",
+        "running"
+      ],
+      [
+        "state_3_initial_proposal_approval",
+        "waiting_approval"
+      ],
+      [
+        "state_4_proposal_reviewed",
+        "running"
+      ],
+      [
+        "state_5_proposal_refined",
+        "running"
+      ],
+      [
+        "state_5_proposal_refined",
+        "blocked"
+      ],
+      [
+        "state_5_proposal_refined",
+        "running"
+      ],
+      [
+        "state_4_proposal_reviewed",
+        "running"
+      ],
+      [
+        "state_5a_proposal_decomposition_reviewed",
+        "running"
+      ],
+      [
+        "state_5_proposal_refined",
+        "running"
+      ]
+    ],
+    "stop": "source decomposition returned to refinement; no subsequent historical repair in this pass"
+  },
+  "stock-p106-r5.receiver": {
+    "case": "p106-r5",
+    "failures": [],
+    "original": {
+      "bytes": 286,
+      "finished_utc": "2026-12-22T22:19:48.018368+00:00",
+      "sha256": "d0bb17a2b3f2c968275a508b90a98fce8bb4284eb32cadbda54cf44a46a174ef"
+    },
+    "outcome": {},
+    "receiver_verified": false
+  }
+}

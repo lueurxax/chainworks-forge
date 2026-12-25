@@ -316,6 +316,15 @@ fn make_invoke_work_item(
     }
 }
 
+async fn enqueue_running_invoke(pool: &sqlx::PgPool, item: &WorkItem) {
+    work_items::enqueue(pool, item).await.unwrap();
+    let mut tx = pool.begin().await.unwrap();
+    work_items::mark_claimed_running_tx(&mut tx, &item.id, Utc::now())
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+}
+
 fn make_xcode_invoke_work_item(
     id: &str,
     run_id: RunId,
@@ -563,6 +572,53 @@ async fn approve_retry_cancel_p95_latency_stays_below_two_seconds_under_twenty_a
 }
 
 #[tokio::test]
+async fn p117_empty_queue_refresh_keeps_active_max_and_validates_running_work() {
+    let pool = test_pool().await;
+    let idea = seed_active_fake_agents(&pool, 2).await;
+    let capacity = DomainInvokeAgentCapacityConfig::default();
+    for index in 0..=3 {
+        if index > 0 {
+            let run = RunId::new();
+            let stage = StageExecutionId::new();
+            runs::insert(&pool, &make_run(run, idea)).await.unwrap();
+            stages::insert(&pool, &make_stage(run, stage, "running"))
+                .await
+                .unwrap();
+            let work = make_invoke_work_item(
+                &format!("refresh-{index}"),
+                run,
+                stage,
+                "running",
+                "codex",
+                -30,
+            );
+            enqueue_running_invoke(&pool, &work).await;
+        }
+        scheduler::refresh_queue_summaries(&pool, &capacity)
+            .await
+            .unwrap();
+        let snapshot = scheduler::latest_health_snapshot(&pool)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(snapshot.active_agent_executions, index.max(2));
+        assert_eq!(snapshot.global_queue_depth, 0);
+        assert!(scheduler::list_queue_summaries(&pool)
+            .await
+            .unwrap()
+            .is_empty());
+    }
+
+    sqlx::query("UPDATE work_items SET scheduled_at = 'invalid' WHERE id = 'refresh-1'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(scheduler::refresh_queue_summaries(&pool, &capacity)
+        .await
+        .is_err());
+}
+
+#[tokio::test]
 async fn command_handler_refreshes_scheduler_projection_with_configured_capacity() {
     let pool = test_pool().await;
     let idea_id = seed_active_fake_agents(&pool, 0).await;
@@ -675,7 +731,7 @@ async fn cancel_run_closes_journal_with_cancellation_settlement_and_scheduler_re
     agent_executions::insert(&pool, &running_execution)
         .await
         .unwrap();
-    let mut running_work = make_invoke_work_item(
+    let running_work = make_invoke_work_item(
         "running-cancelled-invoke",
         run_id,
         stage_execution_id,
@@ -683,8 +739,7 @@ async fn cancel_run_closes_journal_with_cancellation_settlement_and_scheduler_re
         "claude",
         -30,
     );
-    running_work.status = WorkItemStatus::Running;
-    work_items::enqueue(&pool, &running_work).await.unwrap();
+    enqueue_running_invoke(&pool, &running_work).await;
 
     let handler = CommandHandler::new(
         pool.clone(),
@@ -1884,7 +1939,7 @@ async fn start_run_closes_journal_with_run_wake_and_scheduler_refresh() {
             "base_branch":"main",
             "worktree_base_path":"{}",
             "target_branch":"cw/p061",
-            "release_target_id":"sandbox-target",
+            "release_target_id":"http://127.0.0.1:8123/upload",
             "release_mode":"sandbox"
         }}"#,
         repo.path().display(),
@@ -1918,6 +1973,9 @@ async fn start_run_closes_journal_with_run_wake_and_scheduler_refresh() {
 
     let run_id = match commanded.result {
         engine::command_handler::CommandResult::RunStarted { run_id } => run_id,
+        engine::command_handler::CommandResult::StartRunBlockedByDeliveryPreflight(blocked) => {
+            panic!("unexpected delivery preflight refusal: {:?}", blocked.delivery_preflight.checks)
+        }
         _ => panic!("expected StartRun to start a run"),
     };
     let journal_row: (String, Option<String>) =

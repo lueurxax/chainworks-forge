@@ -21,10 +21,7 @@ async fn replay_historical_upload(unknown: bool, opaque: bool) {
     enable_release_side_effects();
     let tmp = tempfile::tempdir().unwrap();
     let url = format!("{}", tmp.path().join("run.db").display());
-    let pool = crate::pg_fixture::open(&url).await.unwrap();
-    register_shared_writer(&pool, Arc::new(DbWriter::new(pool.clone())))
-        .await
-        .unwrap();
+    let pool = crate::pg_fixture::registered(&url).await.unwrap();
     let (repo, _) = init_release_repo(tmp.path());
     versioned_release_pairs::install_build_fixture(&repo);
     let idea = make_idea(IdeaId::new());
@@ -45,7 +42,7 @@ async fn replay_historical_upload(unknown: bool, opaque: bool) {
             process_due_item(&executor).await.unwrap();
         }
     }).await.unwrap();
-    let (effect,expected,roots,item):(String,String,String,String)=sqlx::query_as("SELECT e.id,e.expected_evidence_json,b.original_inputs_json,w.id FROM side_effects e JOIN native_release_effect_basis b ON b.effect_id=e.id JOIN work_items w ON w.payload_json->>'$.workflow_output_execution'=e.agent_execution_id WHERE e.effect_kind='connect_upload' AND e.run_id=$1")
+    let (effect,expected,roots,item):(String,String,String,String)=sqlx::query_as("SELECT e.id,e.expected_evidence_json,b.original_inputs_json,w.id FROM side_effects e JOIN native_release_effect_basis b ON b.effect_id=e.id JOIN work_items w ON w.payload_json::jsonb->>'workflow_output_execution'=e.agent_execution_id WHERE e.effect_kind='connect_upload' AND e.run_id=$1")
         .bind(id.to_string()).fetch_one(&pool).await.unwrap();
     let head = workflow_outputs::current_generation(&pool, id)
         .await
@@ -104,29 +101,25 @@ async fn replay_historical_upload(unknown: bool, opaque: bool) {
             .await
             .unwrap();
     }
-    sqlx::query("UPDATE side_effects SET expected_evidence_json=$1, request_fingerprint=$2, observed_evidence_summary_json=(observed_evidence_summary_json::jsonb||jsonb_build_object('fingerprint',$3))::text WHERE id=$4")
+    sqlx::query("UPDATE side_effects SET expected_evidence_json=$1, request_fingerprint=$2, observed_evidence_summary_json=(observed_evidence_summary_json::jsonb||jsonb_build_object('fingerprint',$3::text))::text WHERE id=$4")
         .bind(expected.to_string()).bind(&fingerprint).bind(&fingerprint).bind(&effect).execute(&mut *tx).await.unwrap();
-    // Restore the persisted schema and intent shape immediately preceding migration 138.
-    sqlx::query("DROP VIEW workflow_native_release_holds")
-        .execute(&mut *tx)
-        .await
-        .unwrap();
-    sqlx::query("ALTER TABLE native_release_effect_basis DROP COLUMN delivery_template_json")
-        .execute(&mut *tx)
-        .await
-        .unwrap();
-    sqlx::query("DELETE FROM _sqlx_migrations WHERE version=138")
-        .execute(&mut *tx)
-        .await
-        .unwrap();
+    // A pre-138 dispatch has no template. Restore that historical fact only
+    // in the test store, leaving the shared PostgreSQL schema intact.
+    let restored = sqlx::query(
+        "UPDATE public.publication_guards SET facts = facts - 'delivery_template_json'
+         WHERE store_id = current_setting('chainworks.store_id')
+           AND relation = 'control_native_release_effect_basis' AND facts->>'effect_id' = $1",
+    )
+    .bind(&effect)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    assert_eq!(restored.rows_affected(), 1);
     tx.commit().await.unwrap();
     drop(receiver);
     drop(executor);
     pool.close().await;
-    let pool = crate::pg_fixture::open(&url).await.unwrap();
-    register_shared_writer(&pool, Arc::new(DbWriter::new(pool.clone())))
-        .await
-        .unwrap();
+    let pool = crate::pg_fixture::registered(&url).await.unwrap();
     let template: Option<String> = sqlx::query_scalar(
         "SELECT delivery_template_json FROM native_release_effect_basis WHERE effect_id=$1",
     )
@@ -151,7 +144,7 @@ async fn replay_historical_upload(unknown: bool, opaque: bool) {
             "task_outputs":["release_bundle_manifest","connect_upload_receipt"],"task_index":0,"total_tasks":1,"provider":"claude","model":"test","effort":"low","session_reuse_scope":null
         })).await.unwrap();
         sqlx::query_scalar(
-            "SELECT id FROM work_items WHERE run_id=$1 AND payload_json->>'$.stage_execution_id'=$2",
+            "SELECT id FROM work_items WHERE run_id=$1 AND payload_json::jsonb->>'stage_execution_id'=$2",
         )
         .bind(id.to_string())
         .bind(again.id.to_string())
@@ -184,11 +177,12 @@ async fn replay_historical_upload(unknown: bool, opaque: bool) {
         .fetch_one(&pool)
         .await
         .unwrap();
-    let reason: Option<String> = sqlx::query_scalar("SELECT last_error FROM work_items WHERE id=$1")
-        .bind(&replay_item)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+    let reason: Option<String> =
+        sqlx::query_scalar("SELECT last_error FROM work_items WHERE id=$1")
+            .bind(&replay_item)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
     assert_eq!(
         status,
         if unknown { "running" } else { "completed" },
@@ -220,17 +214,8 @@ async fn replay_historical_upload(unknown: bool, opaque: bool) {
         .await
         .unwrap();
     assert_eq!(effects, 4);
-    let observed = crate::pg_fixture::open(&format!(
-        "{}?mode=ro",
-        storage.join("receiver.db").display()
-    ))
-    .await
-    .unwrap();
-    let counts: (i64, i64) =
-        sqlx::query_as("SELECT (SELECT COUNT(*) FROM requests),(SELECT COUNT(*) FROM uploads)")
-            .fetch_one(&observed)
-            .await
-            .unwrap();
+    let observed = versioned_release_pairs::p117_receiver::journal(&storage);
+    let counts = (observed.requests, observed.uploads.len());
     assert_eq!(counts, (1, 1));
 }
 
@@ -251,15 +236,9 @@ async fn replay_december(change: Option<&str>) {
     // The operator's checkout and the receiver are not required for replay.
     enable_release_side_effects();
     let tmp = tempfile::tempdir().unwrap();
-    let url = format!(
-        "{}",
-        tmp.path().join("archive.db").display()
-    );
-    let pool = crate::pg_fixture::open(&url).await.unwrap();
+    let url = format!("{}", tmp.path().join("archive.db").display());
+    let pool = crate::pg_fixture::registered(&url).await.unwrap();
     crate::pg_fixture::require_postgres(&pool).await.unwrap();
-    register_shared_writer(&pool, Arc::new(DbWriter::new(pool.clone())))
-        .await
-        .unwrap();
     let id: RunId = "5402ddf2-3464-4d6e-a53e-2128d5107fc1".parse().unwrap();
     let stage_id = "state_11_manual_release";
     let mut original_stage = make_stage(
@@ -288,11 +267,8 @@ async fn replay_december(change: Option<&str>) {
     ideas::insert(&pool, &idea).await.unwrap();
     runs::insert(&pool, &run).await.unwrap();
     stages::insert(&pool, &original_stage).await.unwrap();
-    sqlx::raw_sql(include_str!("../fixtures/p117_opaque_release_109.sql"))
-        .execute(&pool)
-        .await
-        .unwrap();
-    let delivery:String=sqlx::query_scalar("SELECT CAST(o.inline_body AS TEXT) FROM workflow_output_versions v JOIN workflow_output_objects o USING(sha256) WHERE v.name='delivery_receipt' AND v.generation=5")
+    import_retained_release(&pool, id).await.unwrap();
+    let delivery:String=sqlx::query_scalar("SELECT convert_from(o.inline_body,'UTF8') FROM workflow_output_versions v JOIN workflow_output_objects o USING(sha256) WHERE v.name='delivery_receipt' AND v.generation=5")
         .fetch_one(&pool).await.unwrap();
     let body: Value = serde_json::from_str(&delivery).unwrap();
     assert_eq!(
@@ -314,10 +290,7 @@ async fn replay_december(change: Option<&str>) {
     .await
     .unwrap();
     pool.close().await;
-    let pool = crate::pg_fixture::open(&url).await.unwrap();
-    register_shared_writer(&pool, Arc::new(DbWriter::new(pool.clone())))
-        .await
-        .unwrap();
+    let pool = crate::pg_fixture::registered(&url).await.unwrap();
     let attempt = original_stage;
     let attempts = || {
         sqlx::query_scalar::<_, i64>("SELECT count(*) FROM side_effect_attempts").fetch_one(&pool)
@@ -401,13 +374,18 @@ async fn replay_december(change: Option<&str>) {
         let outcome = tokio::time::timeout(std::time::Duration::from_secs(10), async {
             loop {
                 let processed = process_due_item(&executor).await?;
-                let status: String = sqlx::query_scalar("SELECT status FROM work_items WHERE id=$1")
-                    .bind(&item).fetch_one(&pool).await?;
+                let status: String =
+                    sqlx::query_scalar("SELECT status FROM work_items WHERE id=$1")
+                        .bind(&item)
+                        .fetch_one(&pool)
+                        .await?;
                 if status != "pending" {
                     return anyhow::Ok(processed);
                 }
             }
-        }).await.expect("queued stock release task was never claimed");
+        })
+        .await
+        .expect("queued stock release task was never claimed");
         if refusal {
             let error =
                 outcome.expect_err("changed source or grant cannot complete a new execution");
@@ -463,4 +441,86 @@ async fn replay_december(change: Option<&str>) {
             assert_eq!(retained.content, delivery);
         }
     }
+}
+
+// This archive predates the PostgreSQL acceptance ledger. Import the original
+// generations and their receipts atomically, retaining every original request,
+// producer, idempotency key and body. Never synthesize a replacement output.
+async fn import_retained_release(pool: &sqlx::PgPool, id: RunId) -> anyhow::Result<()> {
+    use db::review_storage::{bodies::BodyRef, candidates, routes};
+    use std::collections::BTreeMap;
+
+    let mut tx = db::writer::begin_repository_transaction(pool, "workflow_outputs.commit").await?;
+    sqlx::raw_sql(include_str!("../fixtures/p117_opaque_release_109.sql"))
+        .execute(&mut **tx)
+        .await?;
+    let route = routes::route_conn(&mut tx, id).await?;
+    let generations: Vec<(i64, i64, String, String, String)> = sqlx::query_as(
+        "SELECT generation, base_generation, inputs_json, idempotency_key, request_hash
+         FROM workflow_output_generations WHERE run_id=$1 ORDER BY generation",
+    )
+    .bind(id.to_string())
+    .fetch_all(&mut **tx)
+    .await?;
+    anyhow::ensure!(generations.len() == 5, "incomplete retained release");
+    let mut latest = BTreeMap::new();
+    for (generation, base, raw, key, hash) in generations {
+        let inputs: Vec<String> = serde_json::from_str(&raw)?;
+        let sources = inputs
+            .iter()
+            .filter_map(|name| {
+                latest
+                    .get(name)
+                    .cloned()
+                    .map(|source| (name.clone(), source))
+            })
+            .collect();
+        let rows: Vec<(String, String, i64, Vec<u8>)> = sqlx::query_as(
+            "SELECT v.name, v.sha256, o.size_bytes, o.inline_body FROM workflow_output_versions v
+             LEFT JOIN workflow_output_objects o USING(sha256) WHERE v.run_id=$1 AND v.generation=$2")
+            .bind(id.to_string()).bind(generation).fetch_all(&mut **tx).await?;
+        anyhow::ensure!(!rows.is_empty(), "missing retained outputs");
+        let mut outputs = BTreeMap::new();
+        for (name, sha256, size_bytes, bytes) in rows {
+            anyhow::ensure!(
+                size_bytes == bytes.len() as i64
+                    && db::evidence_spool::sha256_hex(&bytes) == sha256,
+                "retained release body mismatch"
+            );
+            latest.insert(
+                name.clone(),
+                candidates::SourceBasis {
+                    generation,
+                    sha256: sha256.clone(),
+                },
+            );
+            outputs.insert(
+                name.clone(),
+                BodyRef {
+                    access_scope_id: format!("workflow-output:{id}/{name}"),
+                    sha256,
+                    size_bytes,
+                    mime_type: "text/plain; charset=utf-8".into(),
+                },
+            );
+        }
+        let manifest = candidates::Manifest {
+            schema_version: 1,
+            run_id: id.to_string(),
+            backend: route.backend.clone(),
+            expected_generation: base,
+            inputs,
+            outputs,
+            sources,
+            absences: Vec::new(),
+            remote_outputs: Default::default(),
+            decisions: Default::default(),
+        };
+        let candidate =
+            candidates::local_candidate_tx(&mut tx, &route, manifest, &key, &hash).await?;
+        candidates::verify_for_acceptance_tx(&mut tx, &candidate).await?;
+        candidates::accept_tx(&mut tx, &candidate, generation).await?;
+    }
+    tx.commit().await?;
+    Ok(())
 }

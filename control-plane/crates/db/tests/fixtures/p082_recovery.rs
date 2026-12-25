@@ -385,7 +385,7 @@ impl RecoveryRun {
         snapshot: String,
     ) -> Result<sqlx::postgres::PgQueryResult, sqlx::Error> {
         sqlx::query(
-            r#"INSERT OR IGNORE INTO stage_executions
+            r#"INSERT INTO stage_executions
            (id, run_id, stage_id, label, status, iteration, attempt_number,
             started_at, owner_agent, provider, model, stage_type,
             recovery_snapshot_json)

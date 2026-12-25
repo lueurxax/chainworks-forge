@@ -166,6 +166,11 @@ async fn write_entry(
     if owner::active_advance(pool)?.is_none() {
         return Ok(StageCommit::Unclaimed);
     }
+    if let Some(Boundary::Manual(run, _)) = boundary {
+        if super::gate::needs_proposal_pin(&store, run).await? {
+            return Ok(StageCommit::Unclaimed);
+        }
+    }
     let item = PARENT
         .try_with(Clone::clone)
         .context("stage_parent_required")?;

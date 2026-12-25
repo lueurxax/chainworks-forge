@@ -322,6 +322,26 @@ async fn seeded_and_updated_transitions_match_control_rows_without_local_connect
 
 #[tokio::test]
 #[ignore = "isolated PostgreSQL"]
+async fn p117_pg_gate_blocker_waits_for_control_publication() -> Result<()> {
+    let f = Fixture::new().await?;
+    let tx = writer::begin_repository_transaction(
+        &f.db, "workflow_conflicts.upsert_transition_cursor",
+    ).await?;
+    {
+        let read = get_current_blocking_conflict(&f.db, f.run);
+        tokio::pin!(read);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(80), &mut read).await.is_err(),
+            "a blocker must not be decided across a control publication"
+        );
+        tx.rollback().await?;
+        assert_eq!(read.await?.as_ref(), Some(&f.conflict));
+    }
+    f.finish().await
+}
+
+#[tokio::test]
+#[ignore = "isolated PostgreSQL"]
 async fn transition_rechecks_control_rollback_and_cannot_fall_back_after_owner_loss() -> Result<()>
 {
     let mut f = Fixture::new().await?;

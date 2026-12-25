@@ -1,0 +1,14 @@
+{
+  "started_utc": "2026-12-24T01:38:58.412560+00:00",
+  "model": "muse-glimmer-1.5:30b-nvfp4@sha256:4cf00de1d52460d18f0db1f3af41f2be666c46e95aa6b8f0120d923f9a6b63ab",
+  "options": {
+    "num_ctx": 65536,
+    "num_predict": 6144,
+    "seed": 713,
+    "temperature": 0
+  },
+  "purpose": "Readiness probe with the registered context and a synthetic input. No study credit.",
+  "match": false,
+  "error": "TimeoutError: timed out",
+  "elapsed": 95.004
+}

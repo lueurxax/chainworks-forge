@@ -11,7 +11,6 @@ use std::sync::Arc;
 
 use chrono::Utc;
 use db::repos::{agent_executions, artifacts, ideas, runs, stages};
-use db::writer::{register_shared_writer, DbWriter};
 use domain::agent::AgentStatus;
 use domain::artifact::ArtifactFormat;
 use domain::idea::Idea;
@@ -27,12 +26,9 @@ use engine::release::receipt::DeliveryReceiptBuilder;
 use engine::work_queue::WorkQueue;
 
 async fn test_pool() -> sqlx::PgPool {
-    let pool = crate::pg_fixture::open("")
+    let pool = crate::pg_fixture::registered("")
         .await
         .expect("isolated PostgreSQL owner");
-    register_shared_writer(&pool, Arc::new(DbWriter::new(pool.clone())))
-        .await
-        .expect("register shared writer");
     pool
 }
 
@@ -845,16 +841,9 @@ cd "$SRCROOT/Sources"
     git(Path::new(&repo), &["commit", "-am", "later revision"]);
     std::fs::write(&source, module("P117_UNSTAGED_BYTES")).unwrap();
     versioned_release_pairs::drive_to_generation(&pool, id, &executor, 2).await;
-    let db = crate::pg_fixture::open(&format!(
-        "{}?mode=ro",
-        storage.join("receiver.db").display()
-    ))
-    .await
-    .unwrap();
-    let upload: String = sqlx::query_scalar("SELECT upload_id FROM uploads")
-        .fetch_one(&db)
-        .await
-        .unwrap();
+    let observed = versioned_release_pairs::p117_receiver::journal(&storage);
+    assert_eq!(observed.uploads.len(), 1);
+    let upload = observed.uploads[0].upload_id.clone();
     let executable = Command::new("/usr/bin/tar")
         .arg("-xOf")
         .arg(storage.join(&upload))
@@ -904,10 +893,7 @@ async fn p117_connect_lost_acknowledgement() {
     enable_release_side_effects();
     let temp = tempfile::tempdir().unwrap();
     let db_url = format!("{}", temp.path().join("run.db").display());
-    let pool = crate::pg_fixture::open(&db_url).await.unwrap();
-    register_shared_writer(&pool, Arc::new(DbWriter::new(pool.clone())))
-        .await
-        .unwrap();
+    let pool = crate::pg_fixture::registered(&db_url).await.unwrap();
     let (repo, _) = init_release_repo(temp.path());
     versioned_release_pairs::install_build_fixture(&repo);
     let idea = make_idea(IdeaId::new());
@@ -953,10 +939,7 @@ async fn p117_connect_lost_acknowledgement() {
         .bind(run_id.to_string()).fetch_one(&pool).await.unwrap();
     drop(executor);
     pool.close().await;
-    let pool = crate::pg_fixture::open(&db_url).await.unwrap();
-    register_shared_writer(&pool, Arc::new(DbWriter::new(pool.clone())))
-        .await
-        .unwrap();
+    let pool = crate::pg_fixture::registered(&db_url).await.unwrap();
     work_items::requeue_running_invoke_agent_on_startup(&pool, Utc::now(), "restart")
         .await
         .unwrap();
@@ -1022,16 +1005,9 @@ async fn p117_connect_lost_acknowledgement() {
     .await
     .unwrap();
     assert!(held);
-    let observed: sqlx::PgPool = crate::pg_fixture::open(&format!(
-        "{}?mode=ro",
-        storage.join("receiver.db").display()
-    ))
-    .await
-    .unwrap();
-    let upload_id: String = sqlx::query_scalar("SELECT upload_id FROM uploads")
-        .fetch_one(&observed)
-        .await
-        .unwrap();
+    let observed = versioned_release_pairs::p117_receiver::journal(&storage);
+    assert_eq!(observed.uploads.len(), 1);
+    let upload_id = observed.uploads[0].upload_id.clone();
     let stored = storage.join(upload_id);
     let bytes = std::fs::read(&stored).unwrap();
     std::fs::write(&stored, b"incomplete receiver artifact").unwrap();
@@ -1085,18 +1061,11 @@ async fn p117_connect_lost_acknowledgement() {
         record.base_generation
     );
     let original = record.content;
-    let (requests, actions): (i64, i64) =
-        sqlx::query_as("SELECT (SELECT COUNT(*) FROM requests),(SELECT COUNT(*) FROM uploads)")
-            .fetch_one(&observed)
-            .await
-            .unwrap();
-    assert_eq!((requests, actions), (1, 1));
+    let observed = versioned_release_pairs::p117_receiver::journal(&storage);
+    assert_eq!((observed.requests, observed.uploads.len()), (1, 1));
     drop(receiver);
     pool.close().await;
-    let pool = crate::pg_fixture::open(&db_url).await.unwrap();
-    register_shared_writer(&pool, Arc::new(DbWriter::new(pool.clone())))
-        .await
-        .unwrap();
+    let pool = crate::pg_fixture::registered(&db_url).await.unwrap();
     let settled = side_effects::find_by_id(&pool, &id).await.unwrap().unwrap();
     let check = connect_recovery::observe(&pool, &settled).await;
     let mut tx = db::writer::begin_repository_transaction(&pool,"test.release.recovery").await.unwrap();
@@ -1765,7 +1734,9 @@ async fn versioned_settled_archive_is_available_for_first_upload_after_restart(
 ) -> anyhow::Result<()> {
     // Give this test its own daemon scratch tree so losing it cannot affect another test.
     let Ok(parent) = std::env::var("P117_ARCHIVE_RESTART_FIXTURE") else {
-        let fixture = tempfile::tempdir()?;
+        // The child's TMPDIR is deliberately lost. Keep the durable PostgreSQL
+        // owner under a separate private fixture parent accepted across restart.
+        let fixture = tempfile::Builder::new().prefix("p117-archive-").tempdir_in("/tmp")?;
         let scratch = fixture.path().join("first-daemon-scratch");
         std::fs::create_dir(&scratch)?;
         let result = std::process::Command::new(std::env::current_exe()?)
@@ -1787,8 +1758,7 @@ async fn versioned_settled_archive_is_available_for_first_upload_after_restart(
         "{}",
         temp.path().join("release.db").display()
     );
-    let pool = crate::pg_fixture::open(&url).await?;
-    register_shared_writer(&pool, Arc::new(DbWriter::new(pool.clone()))).await?;
+    let pool = crate::pg_fixture::registered(&url).await?;
     let (repo, _) = init_release_repo(temp.path());
     versioned_release_pairs::install_build_fixture(&repo);
     let id = RunId::new();
@@ -1827,8 +1797,7 @@ async fn versioned_settled_archive_is_available_for_first_upload_after_restart(
     std::fs::remove_dir_all(&scratch)?;
     std::fs::create_dir(&scratch)?;
     assert!(archive.is_file());
-    let pool = crate::pg_fixture::open(&url).await?;
-    register_shared_writer(&pool, Arc::new(DbWriter::new(pool.clone()))).await?;
+    let pool = crate::pg_fixture::registered(&url).await?;
     let storage = temp.path().join("receiver");
     let receiver = versioned_release_pairs::p117_receiver::Receiver::start(&storage, false);
     cfg.release_target_id = Some(receiver.target.clone());

@@ -1,0 +1,4258 @@
+{
+  "protocol": {
+    "version": "p117_marked_search_postgresql_v3",
+    "scope": "additional API window per tier, separate from DB1",
+    "fixture_enabled": true,
+    "fixture_image": "postgres@sha256:742f40ea20b9ff2ff31db5458d127452988a2164df9e17441e191f3b72252193",
+    "placement": "postgresql_v1",
+    "publication_waves": 6,
+    "publication_schedule": "P115 two real ACP peers per run at 1 + 2 * wave + .35 * run seconds",
+    "reader_seconds": 4,
+    "operator_pairs": 2,
+    "interlocks": "hold the private search index through paired miss/exact/miss, hold four operator control_runs rows for simultaneous commands at reader release",
+    "search": "review_history.search.v1 by accepted run, source name, producing generation and SHA256",
+    "agent_history": "after DB2 sampling, run-scoped agent searches the same marked generation",
+    "limit_ms": 30000,
+    "wal_warning_bytes": 134217728
+  },
+  "tier": 1,
+  "binary_sha256": "54197371815dfd37e2ddefd4c3e149fb89bb96e5f79a0f236b5c1176867d8125",
+  "status": "observed",
+  "runs": [
+    "eac05afc-7e43-484b-90e4-b831e4a2eee5"
+  ],
+  "saturation": {
+    "provider_counts": {
+      "codex": 1,
+      "claude": 1
+    },
+    "peers": [
+      {
+        "run_id": "eac05afc-7e43-484b-90e4-b831e4a2eee5",
+        "task": "wave_0_alpha",
+        "provider": "codex",
+        "pid": 36678,
+        "scope_id": "6ba35ef7-d885-4dc3-acf5-a09859858441",
+        "agent_execution_id": "5042b12f-21f7-4249-b611-b613f58a3534"
+      },
+      {
+        "run_id": "eac05afc-7e43-484b-90e4-b831e4a2eee5",
+        "task": "wave_0_beta",
+        "provider": "claude",
+        "pid": 36679,
+        "scope_id": "006e54a2-a176-4b98-8ec7-6236ed89f0de",
+        "agent_execution_id": "2fc62ac0-8cbd-44ba-afd3-c6a9265296dd"
+      }
+    ]
+  },
+  "start_wall_epoch": 1797982683.4278429,
+  "wal_samples": [
+    [
+      -299.857,
+      9317264
+    ],
+    [
+      -266.818,
+      9317336
+    ],
+    [
+      -238.556,
+      9317336
+    ],
+    [
+      -209.994,
+      9317336
+    ],
+    [
+      -176.225,
+      9317336
+    ],
+    [
+      -148.424,
+      9317336
+    ],
+    [
+      -119.277,
+      9317336
+    ],
+    [
+      -88.303,
+      9317336
+    ],
+    [
+      -52.243,
+      9317336
+    ],
+    [
+      -24.286,
+      9317336
+    ],
+    [
+      9.766,
+      9317336
+    ],
+    [
+      36.422,
+      9317336
+    ],
+    [
+      69.766,
+      9317336
+    ],
+    [
+      101.406,
+      9317336
+    ],
+    [
+      136.535,
+      9317336
+    ],
+    [
+      170.097,
+      9317336
+    ],
+    [
+      205.514,
+      9317336
+    ],
+    [
+      239.434,
+      9317336
+    ],
+    [
+      274.941,
+      9317336
+    ],
+    [
+      303.12,
+      9317464
+    ],
+    [
+      336.435,
+      9317592
+    ],
+    [
+      369.763,
+      9317592
+    ],
+    [
+      401.418,
+      9317592
+    ],
+    [
+      428.093,
+      9317592
+    ],
+    [
+      462.967,
+      9317592
+    ],
+    [
+      498.551,
+      9317592
+    ],
+    [
+      533.006,
+      9317592
+    ],
+    [
+      558.851,
+      9317592
+    ],
+    [
+      588.663,
+      9317592
+    ],
+    [
+      614.339,
+      9317592
+    ],
+    [
+      642.483,
+      9317592
+    ],
+    [
+      676.414,
+      9317592
+    ],
+    [
+      709.0,
+      9317592
+    ],
+    [
+      744.39,
+      9317592
+    ],
+    [
+      777.718,
+      9317592
+    ],
+    [
+      811.034,
+      9317720
+    ],
+    [
+      844.736,
+      9317848
+    ],
+    [
+      877.746,
+      9317848
+    ],
+    [
+      911.038,
+      9317848
+    ],
+    [
+      944.757,
+      9317848
+    ],
+    [
+      980.162,
+      9317848
+    ],
+    [
+      1010.543,
+      9317848
+    ],
+    [
+      1043.075,
+      9317848
+    ],
+    [
+      1071.963,
+      9317848
+    ],
+    [
+      1099.389,
+      9317848
+    ],
+    [
+      1127.706,
+      9317848
+    ],
+    [
+      1154.099,
+      9317848
+    ],
+    [
+      1184.441,
+      9317848
+    ],
+    [
+      1210.234,
+      9317848
+    ],
+    [
+      1244.379,
+      9317848
+    ],
+    [
+      1275.636,
+      9317848
+    ],
+    [
+      1306.944,
+      9317848
+    ],
+    [
+      1342.046,
+      9317848
+    ],
+    [
+      1375.264,
+      9317848
+    ],
+    [
+      1403.303,
+      9317848
+    ],
+    [
+      1438.847,
+      9317848
+    ],
+    [
+      1470.199,
+      9317848
+    ],
+    [
+      1503.064,
+      9317848
+    ],
+    [
+      1536.654,
+      9317848
+    ],
+    [
+      1568.632,
+      9317848
+    ],
+    [
+      1594.419,
+      9317848
+    ],
+    [
+      1628.242,
+      9317848
+    ],
+    [
+      1660.744,
+      9317848
+    ],
+    [
+      1694.481,
+      9317848
+    ],
+    [
+      1724.412,
+      9317848
+    ],
+    [
+      1754.693,
+      9317848
+    ],
+    [
+      1784.953,
+      9317848
+    ],
+    [
+      1818.078,
+      9317848
+    ],
+    [
+      1844.41,
+      9317848
+    ],
+    [
+      1879.777,
+      9317848
+    ],
+    [
+      1911.086,
+      9317848
+    ],
+    [
+      1944.428,
+      9317848
+    ],
+    [
+      1969.925,
+      9317848
+    ],
+    [
+      2005.279,
+      9318000
+    ],
+    [
+      2038.893,
+      9318000
+    ],
+    [
+      2067.249,
+      9318000
+    ],
+    [
+      2093.948,
+      9318000
+    ],
+    [
+      2127.76,
+      9318624
+    ],
+    [
+      2157.876,
+      9325680
+    ],
+    [
+      2184.787,
+      9326176
+    ],
+    [
+      2211.1,
+      9331032
+    ],
+    [
+      2243.363,
+      9360376
+    ],
+    [
+      2277.756,
+      9387208
+    ],
+    [
+      2308.144,
+      9396704
+    ],
+    [
+      2338.769,
+      9399552
+    ],
+    [
+      2365.739,
+      9422024
+    ],
+    [
+      2397.488,
+      9440648
+    ],
+    [
+      2428.666,
+      9464960
+    ],
+    [
+      2457.098,
+      9483344
+    ],
+    [
+      2482.903,
+      9499112
+    ],
+    [
+      2512.057,
+      9504592
+    ],
+    [
+      2542.586,
+      9514952
+    ],
+    [
+      2568.874,
+      9519632
+    ],
+    [
+      2594.413,
+      9519632
+    ],
+    [
+      2622.719,
+      9525312
+    ],
+    [
+      2648.655,
+      9527920
+    ],
+    [
+      2676.01,
+      9527920
+    ],
+    [
+      2705.874,
+      9527920
+    ],
+    [
+      2732.658,
+      9527920
+    ],
+    [
+      2761.122,
+      9527920
+    ],
+    [
+      2794.247,
+      9527920
+    ],
+    [
+      2823.127,
+      9527920
+    ],
+    [
+      2852.24,
+      9527920
+    ],
+    [
+      2883.851,
+      9527920
+    ],
+    [
+      2919.242,
+      9527920
+    ],
+    [
+      2953.312,
+      9527920
+    ],
+    [
+      2989.58,
+      9527920
+    ],
+    [
+      3019.229,
+      9527920
+    ],
+    [
+      3053.063,
+      9527920
+    ],
+    [
+      3079.439,
+      9527920
+    ],
+    [
+      3115.031,
+      9527920
+    ],
+    [
+      3143.626,
+      9527920
+    ],
+    [
+      3175.613,
+      9527920
+    ],
+    [
+      3210.993,
+      9527920
+    ],
+    [
+      3246.371,
+      9527920
+    ],
+    [
+      3280.087,
+      9527920
+    ],
+    [
+      3314.402,
+      9527920
+    ],
+    [
+      3344.751,
+      9527920
+    ],
+    [
+      3377.861,
+      9527920
+    ],
+    [
+      3411.402,
+      9527920
+    ],
+    [
+      3444.835,
+      9527920
+    ],
+    [
+      3474.395,
+      9527920
+    ],
+    [
+      3503.296,
+      9527920
+    ],
+    [
+      3538.844,
+      9527920
+    ],
+    [
+      3574.184,
+      9527920
+    ],
+    [
+      3603.283,
+      9527920
+    ],
+    [
+      3636.47,
+      9527920
+    ],
+    [
+      3671.954,
+      9527920
+    ],
+    [
+      3703.135,
+      9527920
+    ],
+    [
+      3736.407,
+      9528144
+    ],
+    [
+      3762.341,
+      9528144
+    ],
+    [
+      3797.225,
+      9528144
+    ],
+    [
+      3827.556,
+      9528144
+    ],
+    [
+      3854.182,
+      9528144
+    ],
+    [
+      3884.088,
+      9528144
+    ],
+    [
+      3910.243,
+      9528144
+    ],
+    [
+      3942.717,
+      9528144
+    ],
+    [
+      3969.779,
+      9528144
+    ],
+    [
+      4003.957,
+      9528144
+    ],
+    [
+      4036.675,
+      9571256
+    ],
+    [
+      4063.138,
+      9604800
+    ],
+    [
+      4097.737,
+      9650512
+    ],
+    [
+      4124.906,
+      9699032
+    ],
+    [
+      4152.368,
+      9731280
+    ],
+    [
+      4181.661,
+      9771064
+    ],
+    [
+      4210.611,
+      9779552
+    ],
+    [
+      4238.65,
+      9780904
+    ],
+    [
+      4274.095,
+      9828176
+    ],
+    [
+      4300.307,
+      9835384
+    ],
+    [
+      4326.494,
+      9859008
+    ],
+    [
+      4359.327,
+      9869224
+    ],
+    [
+      4388.084,
+      9887792
+    ],
+    [
+      4418.628,
+      9908680
+    ],
+    [
+      4444.233,
+      9954104
+    ],
+    [
+      4478.924,
+      9978792
+    ],
+    [
+      4506.989,
+      9984328
+    ],
+    [
+      4535.188,
+      9991256
+    ],
+    [
+      4570.682,
+      9995296
+    ],
+    [
+      4597.874,
+      9996880
+    ],
+    [
+      4628.69,
+      10001040
+    ],
+    [
+      4654.844,
+      10003584
+    ],
+    [
+      4686.607,
+      10003584
+    ],
+    [
+      4723.095,
+      10003584
+    ],
+    [
+      4756.668,
+      10003584
+    ],
+    [
+      4786.095,
+      10003584
+    ],
+    [
+      4821.51,
+      10003584
+    ],
+    [
+      4847.692,
+      10003584
+    ],
+    [
+      4878.849,
+      10003584
+    ],
+    [
+      4911.243,
+      10003584
+    ],
+    [
+      4944.108,
+      10003584
+    ],
+    [
+      4970.193,
+      10003584
+    ],
+    [
+      5003.082,
+      10003584
+    ],
+    [
+      5040.112,
+      10003584
+    ],
+    [
+      5075.949,
+      10003584
+    ],
+    [
+      5111.277,
+      10003584
+    ],
+    [
+      5140.289,
+      10003584
+    ],
+    [
+      5175.577,
+      10003584
+    ],
+    [
+      5205.137,
+      10003584
+    ],
+    [
+      5230.977,
+      10003584
+    ],
+    [
+      5257.342,
+      10003584
+    ],
+    [
+      5289.679,
+      10003584
+    ],
+    [
+      5326.767,
+      10003584
+    ],
+    [
+      5356.386,
+      10003584
+    ],
+    [
+      5382.667,
+      10003584
+    ],
+    [
+      5413.563,
+      10003584
+    ],
+    [
+      5449.235,
+      10003584
+    ],
+    [
+      5484.72,
+      10003584
+    ],
+    [
+      5518.071,
+      10003584
+    ],
+    [
+      5551.423,
+      10003584
+    ],
+    [
+      5586.186,
+      10003584
+    ],
+    [
+      5612.716,
+      10003584
+    ],
+    [
+      5643.502,
+      10003584
+    ],
+    [
+      5669.589,
+      10003584
+    ],
+    [
+      5701.253,
+      10003584
+    ],
+    [
+      5728.043,
+      10003584
+    ],
+    [
+      5757.272,
+      10003584
+    ],
+    [
+      5785.859,
+      10003584
+    ],
+    [
+      5814.294,
+      10003584
+    ],
+    [
+      5844.734,
+      10003584
+    ],
+    [
+      5878.957,
+      10003584
+    ],
+    [
+      5914.391,
+      10003584
+    ],
+    [
+      5949.199,
+      10003584
+    ],
+    [
+      5984.735,
+      10003584
+    ],
+    [
+      6010.947,
+      10003584
+    ],
+    [
+      6042.424,
+      10003584
+    ],
+    [
+      6069.734,
+      10003584
+    ],
+    [
+      6105.095,
+      10003584
+    ],
+    [
+      6140.511,
+      10007400
+    ],
+    [
+      6166.25,
+      10010392
+    ],
+    [
+      6194.841,
+      10010392
+    ],
+    [
+      6227.202,
+      10019760
+    ],
+    [
+      6261.312,
+      10064184
+    ],
+    [
+      6293.673,
+      10076808
+    ],
+    [
+      6325.135,
+      10089816
+    ],
+    [
+      6350.962,
+      10116600
+    ],
+    [
+      6380.154,
+      10154312
+    ],
+    [
+      6409.802,
+      10190512
+    ],
+    [
+      6444.008,
+      10199288
+    ],
+    [
+      6475.777,
+      10208760
+    ],
+    [
+      6503.252,
+      10216264
+    ],
+    [
+      6531.438,
+      10216264
+    ],
+    [
+      6558.975,
+      10219384
+    ],
+    [
+      6592.622,
+      10224736
+    ],
+    [
+      6627.978,
+      10224736
+    ],
+    [
+      6661.307,
+      10224736
+    ],
+    [
+      6694.647,
+      10224736
+    ],
+    [
+      6727.932,
+      10224736
+    ],
+    [
+      6760.697,
+      10224736
+    ],
+    [
+      6786.493,
+      10224736
+    ],
+    [
+      6813.481,
+      10224736
+    ],
+    [
+      6846.887,
+      10224736
+    ],
+    [
+      6877.565,
+      10224736
+    ],
+    [
+      6912.624,
+      10224736
+    ],
+    [
+      6944.683,
+      10224736
+    ],
+    [
+      6978.063,
+      10224736
+    ],
+    [
+      7011.413,
+      10224736
+    ],
+    [
+      7044.682,
+      10224736
+    ],
+    [
+      7074.738,
+      10224736
+    ],
+    [
+      7103.053,
+      10224736
+    ],
+    [
+      7132.47,
+      10224736
+    ],
+    [
+      7159.896,
+      10224736
+    ],
+    [
+      7193.268,
+      10224736
+    ],
+    [
+      7221.269,
+      10224736
+    ],
+    [
+      7252.938,
+      10224736
+    ],
+    [
+      7288.352,
+      10224736
+    ],
+    [
+      7315.101,
+      10224736
+    ],
+    [
+      7350.435,
+      10224736
+    ],
+    [
+      7384.72,
+      10224736
+    ],
+    [
+      7411.45,
+      10224736
+    ],
+    [
+      7444.169,
+      10224736
+    ],
+    [
+      7478.061,
+      10224736
+    ],
+    [
+      7511.386,
+      10224736
+    ],
+    [
+      7543.048,
+      10224736
+    ],
+    [
+      7577.316,
+      10224736
+    ],
+    [
+      7612.953,
+      10224736
+    ],
+    [
+      7644.822,
+      10224736
+    ],
+    [
+      7678.058,
+      10224736
+    ],
+    [
+      7713.47,
+      10224736
+    ],
+    [
+      7748.942,
+      10224736
+    ],
+    [
+      7777.903,
+      10224736
+    ],
+    [
+      7808.718,
+      10224736
+    ],
+    [
+      7834.719,
+      10224736
+    ],
+    [
+      7861.413,
+      10224736
+    ],
+    [
+      7894.726,
+      10224736
+    ],
+    [
+      7928.061,
+      10224736
+    ],
+    [
+      7963.666,
+      10224736
+    ],
+    [
+      7997.713,
+      10224736
+    ],
+    [
+      8030.539,
+      10224736
+    ],
+    [
+      8061.396,
+      10224736
+    ],
+    [
+      8093.327,
+      10224736
+    ],
+    [
+      8126.408,
+      10228568
+    ],
+    [
+      8151.98,
+      10231184
+    ],
+    [
+      8180.969,
+      10231376
+    ],
+    [
+      8208.789,
+      10241496
+    ],
+    [
+      8235.291,
+      10285680
+    ],
+    [
+      8261.82,
+      10294840
+    ],
+    [
+      8295.117,
+      10304056
+    ],
+    [
+      8322.86,
+      10333288
+    ],
+    [
+      8349.652,
+      10365256
+    ],
+    [
+      8377.64,
+      10406672
+    ],
+    [
+      8410.394,
+      10426160
+    ],
+    [
+      8438.56,
+      10431760
+    ],
+    [
+      8467.242,
+      10432864
+    ],
+    [
+      8495.523,
+      10440456
+    ],
+    [
+      8524.847,
+      10444640
+    ],
+    [
+      8551.075,
+      10448712
+    ],
+    [
+      8585.891,
+      10452776
+    ],
+    [
+      8619.654,
+      10452816
+    ],
+    [
+      8655.183,
+      10452816
+    ],
+    [
+      8687.389,
+      10452816
+    ],
+    [
+      8717.446,
+      10452816
+    ],
+    [
+      8746.234,
+      10452816
+    ],
+    [
+      8778.293,
+      10452816
+    ],
+    [
+      8805.057,
+      10452816
+    ],
+    [
+      8833.693,
+      10452816
+    ],
+    [
+      8859.973,
+      10452816
+    ],
+    [
+      8892.836,
+      10454616
+    ],
+    [
+      8921.035,
+      10454616
+    ],
+    [
+      8955.532,
+      10454616
+    ],
+    [
+      8988.526,
+      10454616
+    ],
+    [
+      9024.019,
+      10454616
+    ],
+    [
+      9053.126,
+      10454616
+    ],
+    [
+      9078.996,
+      10454616
+    ],
+    [
+      9112.588,
+      10454616
+    ],
+    [
+      9144.996,
+      10454616
+    ],
+    [
+      9180.743,
+      10454616
+    ],
+    [
+      9206.104,
+      10454616
+    ],
+    [
+      9231.903,
+      10454616
+    ],
+    [
+      9267.073,
+      10454616
+    ],
+    [
+      9293.097,
+      10454616
+    ],
+    [
+      9328.694,
+      10454616
+    ],
+    [
+      9361.371,
+      10454616
+    ],
+    [
+      9394.728,
+      10454616
+    ],
+    [
+      9427.963,
+      10454616
+    ],
+    [
+      9461.479,
+      10454616
+    ],
+    [
+      9495.967,
+      10454616
+    ],
+    [
+      9531.045,
+      10454616
+    ],
+    [
+      9559.696,
+      10454616
+    ],
+    [
+      9594.818,
+      10454616
+    ],
+    [
+      9630.231,
+      10454616
+    ],
+    [
+      9661.313,
+      10454616
+    ],
+    [
+      9693.027,
+      10454616
+    ],
+    [
+      9727.103,
+      10454616
+    ],
+    [
+      9761.53,
+      10454616
+    ],
+    [
+      9788.13,
+      10454616
+    ],
+    [
+      9822.716,
+      10454616
+    ],
+    [
+      9853.131,
+      10454616
+    ],
+    [
+      9885.569,
+      10454616
+    ],
+    [
+      9917.25,
+      10454616
+    ],
+    [
+      9951.354,
+      10454616
+    ],
+    [
+      9986.893,
+      10454616
+    ],
+    [
+      10018.836,
+      10454616
+    ],
+    [
+      10051.83,
+      10454616
+    ],
+    [
+      10086.244,
+      10454616
+    ],
+    [
+      10119.614,
+      10459000
+    ],
+    [
+      10154.947,
+      10461824
+    ],
+    [
+      10181.687,
+      10463080
+    ],
+    [
+      10211.797,
+      10492728
+    ],
+    [
+      10237.831,
+      10520232
+    ],
+    [
+      10264.912,
+      10531832
+    ],
+    [
+      10293.764,
+      10540240
+    ],
+    [
+      10320.784,
+      10566416
+    ],
+    [
+      10346.934,
+      10591832
+    ],
+    [
+      10372.476,
+      10634600
+    ],
+    [
+      10398.693,
+      10650768
+    ],
+    [
+      10427.708,
+      10658184
+    ],
+    [
+      10454.234,
+      10662616
+    ],
+    [
+      10481.536,
+      10668080
+    ],
+    [
+      10508.634,
+      10668216
+    ],
+    [
+      10536.555,
+      10673672
+    ],
+    [
+      10562.76,
+      10676608
+    ],
+    [
+      10588.728,
+      10676608
+    ],
+    [
+      10614.695,
+      10676608
+    ],
+    [
+      10644.931,
+      10676608
+    ],
+    [
+      10676.759,
+      10676608
+    ],
+    [
+      10711.041,
+      10676608
+    ],
+    [
+      10743.827,
+      10676608
+    ],
+    [
+      10777.964,
+      10676608
+    ],
+    [
+      10811.604,
+      10676608
+    ],
+    [
+      10846.992,
+      10676608
+    ],
+    [
+      10877.972,
+      10676608
+    ],
+    [
+      10911.624,
+      10676608
+    ],
+    [
+      10948.24,
+      10676608
+    ],
+    [
+      10976.382,
+      10676608
+    ],
+    [
+      11002.223,
+      10676608
+    ],
+    [
+      11039.325,
+      10676608
+    ],
+    [
+      11069.385,
+      10676608
+    ],
+    [
+      11104.892,
+      10676608
+    ],
+    [
+      11140.432,
+      10676608
+    ],
+    [
+      11166.915,
+      10676608
+    ],
+    [
+      11194.875,
+      10676608
+    ],
+    [
+      11225.696,
+      10676608
+    ],
+    [
+      11255.18,
+      10676608
+    ],
+    [
+      11290.353,
+      10676608
+    ],
+    [
+      11315.886,
+      10676608
+    ],
+    [
+      11347.165,
+      10676608
+    ],
+    [
+      11380.16,
+      10676608
+    ],
+    [
+      11413.847,
+      10676608
+    ],
+    [
+      11441.642,
+      10676608
+    ],
+    [
+      11472.997,
+      10676608
+    ],
+    [
+      11507.335,
+      10676608
+    ],
+    [
+      11534.915,
+      10676608
+    ],
+    [
+      11563.538,
+      10676608
+    ],
+    [
+      11591.807,
+      10676608
+    ],
+    [
+      11618.049,
+      10676608
+    ],
+    [
+      11651.318,
+      10676608
+    ],
+    [
+      11683.879,
+      10676608
+    ],
+    [
+      11711.57,
+      10676608
+    ],
+    [
+      11744.888,
+      10676608
+    ],
+    [
+      11770.627,
+      10676608
+    ],
+    [
+      11806.039,
+      10676608
+    ],
+    [
+      11839.373,
+      10676608
+    ],
+    [
+      11868.092,
+      10676608
+    ],
+    [
+      11903.023,
+      10676608
+    ],
+    [
+      11935.996,
+      10676608
+    ],
+    [
+      11971.613,
+      10676608
+    ],
+    [
+      12006.16,
+      10676608
+    ],
+    [
+      12039.353,
+      10676608
+    ],
+    [
+      12067.749,
+      10676608
+    ],
+    [
+      12101.772,
+      10676608
+    ],
+    [
+      12134.675,
+      10676608
+    ],
+    [
+      12169.636,
+      10676608
+    ],
+    [
+      12197.538,
+      10676608
+    ],
+    [
+      12231.675,
+      10683736
+    ],
+    [
+      12265.598,
+      10683736
+    ],
+    [
+      12303.122,
+      10690776
+    ],
+    [
+      12334.66,
+      10739672
+    ],
+    [
+      12360.711,
+      10749032
+    ],
+    [
+      12395.666,
+      10767944
+    ],
+    [
+      12426.416,
+      10781056
+    ],
+    [
+      12452.781,
+      10808456
+    ],
+    [
+      12486.72,
+      10867896
+    ],
+    [
+      12518.138,
+      10895936
+    ],
+    [
+      12552.961,
+      10902864
+    ],
+    [
+      12578.638,
+      10911736
+    ],
+    [
+      12606.476,
+      10915728
+    ],
+    [
+      12631.955,
+      10918616
+    ],
+    [
+      12659.889,
+      10922752
+    ],
+    [
+      12694.725,
+      10929480
+    ],
+    [
+      12722.541,
+      10930600
+    ]
+  ],
+  "search": [
+    {
+      "start_ms": 4013.361,
+      "end_ms": 4065.743,
+      "coverage": "lagging",
+      "position": "9e2ae91d4f5e40b7b35d5e734fa42df043ca93a350e44e88a4621514b588d0d8",
+      "hits": [],
+      "accepted_before": 2,
+      "accepted_count": 2
+    },
+    {
+      "start_ms": 4100.983,
+      "end_ms": 4135.573,
+      "coverage": "lagging",
+      "position": "9e2ae91d4f5e40b7b35d5e734fa42df043ca93a350e44e88a4621514b588d0d8",
+      "hits": [],
+      "accepted_before": 2,
+      "accepted_count": 2
+    },
+    {
+      "start_ms": 4137.704,
+      "end_ms": 4194.769,
+      "coverage": "complete",
+      "position": "d1896746e6a749bd975025058b0aea041393cbef4c6340c493678341f2ef2db8",
+      "hits": [
+        {
+          "run_id": "eac05afc-7e43-484b-90e4-b831e4a2eee5",
+          "producing_generation": 1,
+          "sources": [
+            {
+              "name": "proposal_review_alpha",
+              "producing_generation": 1,
+              "run_id": "eac05afc-7e43-484b-90e4-b831e4a2eee5",
+              "source_sha256": "eea069871661677e099766f4a16a5af7483e09cc93aad024a643e8855d8f1748"
+            }
+          ]
+        },
+        {
+          "run_id": "eac05afc-7e43-484b-90e4-b831e4a2eee5",
+          "producing_generation": 2,
+          "sources": [
+            {
+              "name": "proposal_review_beta",
+              "producing_generation": 2,
+              "run_id": "eac05afc-7e43-484b-90e4-b831e4a2eee5",
+              "source_sha256": "a692bc43661cc8af552b2533e5ad1cd2599ffe519fbec2fb9bb859271a87a601"
+            }
+          ]
+        }
+      ],
+      "accepted_before": 2,
+      "accepted_count": 2
+    },
+    {
+      "start_ms": 4297.726,
+      "end_ms": 4360.458,
+      "coverage": "lagging",
+      "position": "e57a42170eaa4bec9576942641919817fdf2a6eff1c7428484d840eec22cdeb7",
+      "hits": [
+        {
+          "run_id": "eac05afc-7e43-484b-90e4-b831e4a2eee5",
+          "producing_generation": 1,
+          "sources": [
+            {
+              "name": "proposal_review_alpha",
+              "producing_generation": 1,
+              "run_id": "eac05afc-7e43-484b-90e4-b831e4a2eee5",
+              "source_sha256": "eea069871661677e099766f4a16a5af7483e09cc93aad024a643e8855d8f1748"
+            }
+          ]
+        },
+        {
+          "run_id": "eac05afc-7e43-484b-90e4-b831e4a2eee5",
+          "producing_generation": 2,
+          "sources": [
+            {
+              "name": "proposal_review_beta",
+              "producing_generation": 2,
+              "run_id": "eac05afc-7e43-484b-90e4-b831e4a2eee5",
+              "source_sha256": "a692bc43661cc8af552b2533e5ad1cd2599ffe519fbec2fb9bb859271a87a601"
+            }
+          ]
+        }
+      ],
+      "accepted_before": 4,
+      "accepted_count": 4
+    }
+  ],
+  "operator": [
+    {
+      "command": "approve",
+      "ordinal": 0,
+      "scheduled_ms": 3800,
+      "send_ms": 3803.052,
+      "accepted": true,
+      "reply_ms": 4039.727,
+      "latency_ms": 236.675,
+      "request_id": "87137e74-8683-4712-bed4-b553c31c8ecb",
+      "run_id": "8887811b-f2b2-4c9b-9177-32d6881656a6",
+      "kind": "approve",
+      "journal_id": "19c593a2-93af-4e5a-870c-c7a5787fc4bc",
+      "original_stage_execution_id": "8914b3dd-46f0-45b7-a48e-32e7e952dc11",
+      "target_approval_id": "22f4d584-c807-42f3-a4da-cac7e27769c6",
+      "write_id_hash": "4df00972951f0a7d",
+      "storage": "postgresql",
+      "queue_wait_ms": 0,
+      "writer_execution_start_ms": 3821.261,
+      "lock_wait_ms": 202,
+      "busy_retries": 0,
+      "writer_commit_ms": 4037.911
+    },
+    {
+      "command": "retry",
+      "ordinal": 0,
+      "scheduled_ms": 3800,
+      "send_ms": 3802.792,
+      "accepted": true,
+      "reply_ms": 4073.818,
+      "latency_ms": 271.026,
+      "request_id": "8dc4e8bd-2f90-4c82-931c-dc63817ba791",
+      "run_id": "25e21625-897d-4fca-9196-dd366fce3020",
+      "kind": "retry",
+      "journal_id": "4368ebcd-63f5-4e8a-b3d6-48e42599aabe",
+      "original_stage_execution_id": "0181b1f3-399f-42b6-8ddc-fc892f81524e",
+      "target_approval_id": null,
+      "write_id_hash": "6e4b4d62dea49b08",
+      "storage": "postgresql",
+      "queue_wait_ms": 215,
+      "writer_execution_start_ms": 4037.727,
+      "lock_wait_ms": 24,
+      "busy_retries": 0,
+      "writer_commit_ms": 4072.827
+    },
+    {
+      "command": "approve",
+      "ordinal": 1,
+      "scheduled_ms": 3800,
+      "send_ms": 3805.533,
+      "accepted": true,
+      "reply_ms": 4098.236,
+      "latency_ms": 292.703,
+      "request_id": "46ad5456-b59a-43a6-a51b-42c666fb1f85",
+      "run_id": "fc07433d-a08a-4af4-9ebc-2487a88b7f89",
+      "kind": "approve",
+      "journal_id": "fa82e9ab-0c48-4e11-a752-cbe2b5ce1584",
+      "original_stage_execution_id": "2d71835f-2bed-4bcd-aab8-8b7a2bf6ef47",
+      "target_approval_id": "53d25281-4a08-45ae-8e6b-62505a7b3c26",
+      "write_id_hash": "d44312a63fde22ff",
+      "storage": "postgresql",
+      "queue_wait_ms": 222,
+      "writer_execution_start_ms": 4045.436,
+      "lock_wait_ms": 35,
+      "busy_retries": 0,
+      "writer_commit_ms": 4096.941
+    },
+    {
+      "command": "retry",
+      "ordinal": 1,
+      "scheduled_ms": 3800,
+      "send_ms": 3802.642,
+      "accepted": true,
+      "reply_ms": 4047.08,
+      "latency_ms": 244.438,
+      "request_id": "b13273dd-08da-47e6-b4e3-d9b49cb11a16",
+      "run_id": "c7fff842-25ff-4822-9286-718d478f5003",
+      "kind": "retry",
+      "journal_id": "faaad744-3645-4df7-a326-e6bb8fd671cf",
+      "original_stage_execution_id": "a30e40f3-f3f6-4ab5-b648-f721fc314aab",
+      "target_approval_id": null,
+      "write_id_hash": "dbba196a6fe3ab56",
+      "storage": "postgresql",
+      "queue_wait_ms": 1,
+      "writer_execution_start_ms": 3822.826,
+      "lock_wait_ms": 215,
+      "busy_retries": 0,
+      "writer_commit_ms": 4045.435
+    }
+  ],
+  "health": [
+    {
+      "phase": "concurrent_publication",
+      "started_monotonic_ns": 7183214588041,
+      "started_at_ms": 1797982685431,
+      "observed_at_ms": 1797982685453,
+      "elapsed_ms": 21.87575,
+      "payload": {
+        "artifactNoiseProjection": {
+          "archiveEligibleCount": 0,
+          "artifactCount": 0,
+          "compactionRecommended": false,
+          "duplicateCandidateCount": 0,
+          "returnedRunCount": 0,
+          "runs": [],
+          "schemaVersion": "artifact_noise_projection.v1",
+          "supersededCount": 0,
+          "totalRunCount": 0,
+          "truncated": false
+        },
+        "dbState": "MIGRATION_EMPTY",
+        "degraded": null,
+        "evidenceSpool": {
+          "byStatus": {},
+          "bytesWrittenTotal": 0,
+          "checksumMismatchFiles": 0,
+          "enabled": true,
+          "filesWrittenTotal": 0,
+          "metadataRowsTotal": 0,
+          "orphanBytes": 0,
+          "orphanFiles": 0,
+          "pendingDeleteFiles": 0,
+          "recoveredFiles": 0,
+          "units": {
+            "bytesWrittenTotal": "bytes",
+            "checksumMismatchFiles": "count",
+            "filesWrittenTotal": "count",
+            "metadataRowsTotal": "count",
+            "orphanBytes": "bytes",
+            "orphanFiles": "count",
+            "pendingDeleteFiles": "count",
+            "recoveredFiles": "count",
+            "sizeBytes": "bytes"
+          }
+        },
+        "hotRead": {
+          "circuitState": "closed",
+          "reason": null,
+          "status": "healthy"
+        },
+        "hotReadGuards": [],
+        "isStale": false,
+        "killSwitches": {
+          "coalescingDisabledKeys": [],
+          "dbWriterBypassClasses": [],
+          "evidenceSpoolDisabledKinds": []
+        },
+        "maintenanceOperations": [],
+        "maintenanceReaper": {
+          "status": "healthy"
+        },
+        "p087EvaluatedMetrics": [
+          {
+            "band": "healthy",
+            "metric": "queued_depth_ratio_by_lane",
+            "thresholds": {
+              "action": "inspect_producer_rate",
+              "critical": 0.8,
+              "metric": "queued_depth_ratio_by_lane",
+              "unit": "ratio",
+              "warn": 0.5
+            },
+            "value": 0.0
+          },
+          {
+            "band": "healthy",
+            "metric": "oldest_queued_age_ms_class_a",
+            "thresholds": {
+              "action": "inspect_lock_holder",
+              "critical": 1500.0,
+              "metric": "oldest_queued_age_ms_class_a",
+              "unit": "milliseconds",
+              "warn": 500.0
+            },
+            "value": 0.0
+          },
+          {
+            "band": "healthy",
+            "metric": "write_lock_wait_p95_ms",
+            "thresholds": {
+              "action": "inspect_contention",
+              "critical": 500.0,
+              "metric": "write_lock_wait_p95_ms",
+              "unit": "milliseconds",
+              "warn": 100.0
+            },
+            "value": 8.0
+          },
+          {
+            "band": "healthy",
+            "metric": "class_a_transaction_duration_p95_ms",
+            "thresholds": {
+              "action": "audit_transaction_body",
+              "critical": 200.0,
+              "metric": "class_a_transaction_duration_p95_ms",
+              "unit": "milliseconds",
+              "warn": 50.0
+            },
+            "value": 12.0
+          },
+          {
+            "band": "healthy",
+            "metric": "busy_retry_rate_per_minute",
+            "thresholds": {
+              "action": "check_write_contention",
+              "critical": 30.0,
+              "metric": "busy_retry_rate_per_minute",
+              "unit": "count_per_minute",
+              "warn": 5.0
+            },
+            "value": 0.0
+          },
+          {
+            "band": "healthy",
+            "metric": "wal_size_bytes",
+            "thresholds": {
+              "action": "checkpoint_or_schedule_maintenance",
+              "critical": 536870912.0,
+              "metric": "wal_size_bytes",
+              "unit": "bytes",
+              "warn": 134217728.0
+            },
+            "value": 0.0
+          },
+          {
+            "band": "healthy",
+            "metric": "evidence_orphan_bytes",
+            "thresholds": {
+              "action": "run_storage_reconcile_evidence_orphans",
+              "critical": 104857600.0,
+              "metric": "evidence_orphan_bytes",
+              "unit": "bytes",
+              "warn": 10485760.0
+            },
+            "value": 0.0
+          },
+          {
+            "band": "healthy",
+            "metric": "mcp_hot_read_violation_total",
+            "thresholds": {
+              "action": "inspect_hot_read_latencies",
+              "critical": 10.0,
+              "metric": "mcp_hot_read_violation_total",
+              "unit": "count",
+              "warn": 1.0
+            },
+            "value": 0.0
+          },
+          {
+            "band": "healthy",
+            "metric": "storage_maintenance_reaper_sla_breach_total",
+            "thresholds": {
+              "action": "check_reaper_loop",
+              "critical": 5.0,
+              "metric": "storage_maintenance_reaper_sla_breach_total",
+              "unit": "count",
+              "warn": 1.0
+            },
+            "value": 0.0
+          },
+          {
+            "band": "healthy",
+            "metric": "projection_invalidation_coalesce_near_capacity_total",
+            "thresholds": {
+              "action": "increase_projection_concurrency",
+              "critical": 100.0,
+              "metric": "projection_invalidation_coalesce_near_capacity_total",
+              "unit": "count",
+              "warn": 1.0
+            },
+            "value": 0.0
+          },
+          {
+            "band": "healthy",
+            "metric": "runs_list_read_latency_ms",
+            "thresholds": {
+              "action": "check_postgresql_contention",
+              "critical": 500.0,
+              "metric": "runs_list_read_latency_ms",
+              "unit": "milliseconds",
+              "warn": 350.0
+            },
+            "value": 0.0
+          },
+          {
+            "band": "healthy",
+            "metric": "projection_lag_ms",
+            "thresholds": {
+              "action": "check_projection_writer",
+              "critical": 30000.0,
+              "metric": "projection_lag_ms",
+              "unit": "milliseconds",
+              "warn": 15000.0
+            },
+            "value": 0.0
+          },
+          {
+            "band": "healthy",
+            "metric": "hot_read_circuit_open_total",
+            "thresholds": {
+              "action": "check_storage_stability",
+              "critical": 1.0,
+              "metric": "hot_read_circuit_open_total",
+              "unit": "count",
+              "warn": 1.0
+            },
+            "value": 0.0
+          },
+          {
+            "band": "healthy",
+            "metric": "projection_invalidation_backlog_exceeded_total",
+            "thresholds": {
+              "action": "check_projection_backlog",
+              "critical": 1.0,
+              "metric": "projection_invalidation_backlog_exceeded_total",
+              "unit": "count",
+              "warn": 1.0
+            },
+            "value": 0.0
+          }
+        ],
+        "projectionFreshness": [],
+        "projections": {
+          "coalescedFlushAgeP95Ms": null,
+          "coalescedKeysPending": 0,
+          "coalescedMergedTotal": 0,
+          "latencyMs": null,
+          "pendingInvalidations": 0,
+          "projectionLagMs": null,
+          "rebuildDurationP95Ms": null
+        },
+        "readPath": {
+          "mcpLivenessGate": {
+            "lastRecordedAtMs": 1797982683126,
+            "mcp_liveness_gate_duration_ms": 11,
+            "p95Ms": 33,
+            "sampleCount": 12,
+            "status": "healthy"
+          },
+          "runsList": {
+            "p95Ms": 0,
+            "runs_list_read_latency_ms": null,
+            "sampleCount": 0,
+            "status": "healthy"
+          }
+        },
+        "readPathMetrics": {
+          "mcpLivenessGateDurationP95Ms": 33,
+          "mcpLivenessGateDurationSource": "runtime.health",
+          "mcpLivenessGateLastRecordedAtMs": 1797982683126,
+          "runsListReadLatencyP95Ms": null
+        },
+        "readbackDiagnostics": {
+          "partial": false,
+          "subqueryFailures": []
+        },
+        "rollout": {
+          "p087_flap_free_hours_min": 0.0,
+          "p087_graphql_storage_health_compatibility_status": "active",
+          "p087_hot_read_enforcement_status": "observe",
+          "p087_liveness_mode_config_status": "active",
+          "p087_liveness_mode_configured_value": null,
+          "p087_liveness_mode_enforcement_status": "active",
+          "p087_liveness_mode_production_required": false,
+          "p087_maintenance_active_count": 0,
+          "p087_maintenance_status_age_ms": null,
+          "p087_mcp_liveness_status": "active",
+          "p087_mcp_wire_compatibility_status": "active",
+          "p087_per_projection_freshness": "unproven",
+          "p087_per_surface_promotion_budget": [
+            {
+              "circuit_status": "closed",
+              "flap_free_hours": 0.0,
+              "governed_surface": "initialize",
+              "promotion_ready": false,
+              "total_requests": 0,
+              "total_would_open": 0,
+              "would_open_rate_pct": 0.0
+            },
+            {
+              "circuit_status": "closed",
+              "flap_free_hours": 0.0,
+              "governed_surface": "runs.list",
+              "promotion_ready": false,
+              "total_requests": 0,
+              "total_would_open": 0,
+              "would_open_rate_pct": 0.0
+            },
+            {
+              "circuit_status": "closed",
+              "flap_free_hours": 0.0,
+              "governed_surface": "tools.list",
+              "promotion_ready": false,
+              "total_requests": 0,
+              "total_would_open": 0,
+              "would_open_rate_pct": 0.0
+            },
+            {
+              "circuit_status": "closed",
+              "flap_free_hours": 0.0,
+              "governed_surface": "runtime.health",
+              "promotion_ready": false,
+              "total_requests": 0,
+              "total_would_open": 0,
+              "would_open_rate_pct": 0.0
+            },
+            {
+              "circuit_status": "closed",
+              "flap_free_hours": 0.0,
+              "governed_surface": "storage.health",
+              "promotion_ready": false,
+              "total_requests": 0,
+              "total_would_open": 0,
+              "would_open_rate_pct": 0.0
+            },
+            {
+              "circuit_status": "closed",
+              "flap_free_hours": 0.0,
+              "governed_surface": "artifacts.metadata.get",
+              "promotion_ready": false,
+              "total_requests": 0,
+              "total_would_open": 0,
+              "would_open_rate_pct": 0.0
+            }
+          ],
+          "p087_per_tool_circuit_state": "unproven",
+          "p087_projection_invalidation_backlog_status": "active",
+          "p087_projection_rebuild_status": "active",
+          "p087_promotion_budget_met": false,
+          "p087_restart_reaper_last_run": 1797982682576,
+          "p087_runs_list_projection_only_status": "active",
+          "p087_storage_exit_threshold_status": "active",
+          "p087_storage_tiering_status": "active",
+          "p087_total_requests_min": 0,
+          "p087_would_open_rate": 0.0,
+          "rollout_contract_action_id": "p087-enforce-cutover",
+          "rollout_contract_cutover_policy_revision": "p087-r6-2026-05-10-graphql-projection-compatibility",
+          "rollout_contract_decision": "hold",
+          "rollout_contract_diagnostic_redaction": "none",
+          "rollout_contract_disabled_reason_code": null,
+          "rollout_contract_enabled_state": "enabled",
+          "rollout_contract_enforcement_mode": "observe",
+          "rollout_contract_enforcement_mode_reason": "p087_hot_read_promotion_budget_pending",
+          "rollout_contract_failure_reasons": [
+            "p087_hot_read_promotion_budget_pending",
+            "p087_projection_freshness_window_not_met"
+          ],
+          "rollout_contract_hold_conditions": [
+            "p087_hot_read_promotion_budget_pending",
+            "p087_projection_freshness_window_not_met"
+          ],
+          "rollout_contract_next_steps": [
+            "inspect_p087_rollout_holds"
+          ],
+          "rollout_contract_operator_message": "P087 storage tiering read path has rollout holds.",
+          "rollout_contract_projection_integrity": "hold",
+          "rollout_contract_rollback_disposition": {
+            "data_loss_risk": "none",
+            "status": "not_required"
+          },
+          "rollout_contract_source_lane": "storage_health",
+          "rollout_contract_status": "hold",
+          "rollout_contract_waiver_expires_at": null,
+          "rollout_contract_waiver_state": "none"
+        },
+        "schemaVersion": "storage_health.v1",
+        "staleAfterMs": 5000,
+        "telemetryRollup": {
+          "flushCadenceMs": 5000,
+          "latestWindowLimit": 288,
+          "maxSamples": 10000,
+          "memoryCapBytes": 1048576,
+          "snapshotTtlHours": 24,
+          "units": {
+            "flushCadenceMs": "milliseconds",
+            "latestWindowLimit": "count",
+            "memoryCapBytes": "bytes",
+            "snapshotTtlHours": "hours"
+          }
+        },
+        "thresholds": [
+          {
+            "action": "inspect_producer_rate",
+            "critical": 0.8,
+            "metric": "queued_depth_ratio_by_lane",
+            "unit": "ratio",
+            "warn": 0.5
+          },
+          {
+            "action": "inspect_lock_holder",
+            "critical": 1500.0,
+            "metric": "oldest_queued_age_ms_class_a",
+            "unit": "milliseconds",
+            "warn": 500.0
+          },
+          {
+            "action": "inspect_contention",
+            "critical": 500.0,
+            "metric": "write_lock_wait_p95_ms",
+            "unit": "milliseconds",
+            "warn": 100.0
+          },
+          {
+            "action": "audit_transaction_body",
+            "critical": 200.0,
+            "metric": "class_a_transaction_duration_p95_ms",
+            "unit": "milliseconds",
+            "warn": 50.0
+          },
+          {
+            "action": "check_write_contention",
+            "critical": 30.0,
+            "metric": "busy_retry_rate_per_minute",
+            "unit": "count_per_minute",
+            "warn": 5.0
+          },
+          {
+            "action": "checkpoint_or_schedule_maintenance",
+            "critical": 536870912.0,
+            "metric": "wal_size_bytes",
+            "unit": "bytes",
+            "warn": 134217728.0
+          },
+          {
+            "action": "run_storage_reconcile_evidence_orphans",
+            "critical": 104857600.0,
+            "metric": "evidence_orphan_bytes",
+            "unit": "bytes",
+            "warn": 10485760.0
+          },
+          {
+            "action": "inspect_hot_read_latencies",
+            "critical": 10.0,
+            "metric": "mcp_hot_read_violation_total",
+            "unit": "count",
+            "warn": 1.0
+          },
+          {
+            "action": "check_reaper_loop",
+            "critical": 5.0,
+            "metric": "storage_maintenance_reaper_sla_breach_total",
+            "unit": "count",
+            "warn": 1.0
+          },
+          {
+            "action": "increase_projection_concurrency",
+            "critical": 100.0,
+            "metric": "projection_invalidation_coalesce_near_capacity_total",
+            "unit": "count",
+            "warn": 1.0
+          },
+          {
+            "action": "check_postgresql_contention",
+            "critical": 500.0,
+            "metric": "runs_list_read_latency_ms",
+            "unit": "milliseconds",
+            "warn": 350.0
+          },
+          {
+            "action": "check_projection_writer",
+            "critical": 30000.0,
+            "metric": "projection_lag_ms",
+            "unit": "milliseconds",
+            "warn": 15000.0
+          },
+          {
+            "action": "check_storage_stability",
+            "critical": 1.0,
+            "metric": "hot_read_circuit_open_total",
+            "unit": "count",
+            "warn": 1.0
+          },
+          {
+            "action": "check_projection_backlog",
+            "critical": 1.0,
+            "metric": "projection_invalidation_backlog_exceeded_total",
+            "unit": "count",
+            "warn": 1.0
+          }
+        ],
+        "updatedAt": "2026-12-22T23:38:05.436251+00:00",
+        "wal": {
+          "available": true,
+          "checkpointDurationP95Ms": null,
+          "criticalSizeBytes": 536870912,
+          "lastCheckpointAt": null,
+          "sizeBytes": 33554432,
+          "unavailableReason": null,
+          "warnSizeBytes": 134217728
+        },
+        "writePressure": {
+          "freshness": {
+            "ageMs": 3133,
+            "observedAt": "2026-12-22T23:38:02.314895+00:00",
+            "staleAfterMs": 300000,
+            "state": "fresh"
+          },
+          "latestSnapshot": {
+            "createdAt": "2026-12-22T23:38:02.314895+00:00",
+            "id": "da3736f0-97be-4823-8200-b9bf70c87be2",
+            "payload": {
+              "limits": {
+                "maxSamples": 10000,
+                "memoryCapBytes": 1048576,
+                "payloadCapBytes": 65536
+              },
+              "retention": {
+                "latestWindowLimit": 288,
+                "ttlHours": 24
+              },
+              "rollup": {
+                "coalescedMergedTotal": 0,
+                "coalescedRejectedTotal": 0,
+                "estimatedMemoryBytes": 978,
+                "lanes": [
+                  {
+                    "capacity": 1024,
+                    "lane": "critical_barrier",
+                    "oldestQueuedAgeMs": null,
+                    "queuedDepth": 0
+                  },
+                  {
+                    "capacity": 512,
+                    "lane": "operator_command",
+                    "oldestQueuedAgeMs": null,
+                    "queuedDepth": 0
+                  },
+                  {
+                    "capacity": 2048,
+                    "lane": "projection_invalidation",
+                    "oldestQueuedAgeMs": null,
+                    "queuedDepth": 0
+                  },
+                  {
+                    "capacity": 4096,
+                    "lane": "coalesced_projection",
+                    "oldestQueuedAgeMs": null,
+                    "queuedDepth": 0
+                  },
+                  {
+                    "capacity": 2048,
+                    "lane": "evidence_metadata",
+                    "oldestQueuedAgeMs": null,
+                    "queuedDepth": 0
+                  },
+                  {
+                    "capacity": 1024,
+                    "lane": "telemetry_rollup",
+                    "oldestQueuedAgeMs": null,
+                    "queuedDepth": 0
+                  }
+                ],
+                "sampleCapEnforced": true,
+                "sampleCount": 9,
+                "starvationTotal": 0,
+                "telemetryDroppedTotal": 0,
+                "totalQueued": 0,
+                "transactionDurationP50Ms": 6,
+                "transactionDurationP95Ms": 7,
+                "transactionDurationSampleCount": 3
+              },
+              "source": "dbwriter_telemetry_rollup",
+              "writerAlive": true
+            },
+            "windowEnd": "2026-12-22T23:38:02.314803+00:00",
+            "windowStart": "2026-12-22T23:38:02.313803+00:00"
+          },
+          "state": "available",
+          "units": {
+            "dbWriterWaitP95Ms": "milliseconds",
+            "oldestQueuedMs": "milliseconds",
+            "queueDepth": "count",
+            "walSizeBytes": "bytes"
+          }
+        },
+        "writer": {
+          "alive": true,
+          "busyRetryExhaustedTotal": 0,
+          "busyRetryRatePerMinute": 0.0,
+          "droppedTelemetryTotal": 0,
+          "lanes": [
+            {
+              "capacity": 1024,
+              "droppedTotal": 0,
+              "lane": "critical_barrier",
+              "oldestQueuedAgeMs": null,
+              "queuedDepth": 0,
+              "queuedDepthRatio": 0.0,
+              "rejectedTotal": 0
+            },
+            {
+              "capacity": 512,
+              "droppedTotal": 0,
+              "lane": "operator_command",
+              "oldestQueuedAgeMs": null,
+              "queuedDepth": 0,
+              "queuedDepthRatio": 0.0,
+              "rejectedTotal": 0
+            },
+            {
+              "capacity": 2048,
+              "droppedTotal": 0,
+              "lane": "projection_invalidation",
+              "oldestQueuedAgeMs": null,
+              "queuedDepth": 0,
+              "queuedDepthRatio": 0.0,
+              "rejectedTotal": 0
+            },
+            {
+              "capacity": 4096,
+              "droppedTotal": 0,
+              "lane": "coalesced_projection",
+              "oldestQueuedAgeMs": null,
+              "queuedDepth": 0,
+              "queuedDepthRatio": 0.0,
+              "rejectedTotal": 0
+            },
+            {
+              "capacity": 2048,
+              "droppedTotal": 0,
+              "lane": "evidence_metadata",
+              "oldestQueuedAgeMs": null,
+              "queuedDepth": 0,
+              "queuedDepthRatio": 0.0,
+              "rejectedTotal": 0
+            },
+            {
+              "capacity": 1024,
+              "droppedTotal": 0,
+              "lane": "telemetry_rollup",
+              "oldestQueuedAgeMs": null,
+              "queuedDepth": 0,
+              "queuedDepthRatio": 0.0,
+              "rejectedTotal": 0
+            }
+          ],
+          "lastDrainAt": "2026-12-22T23:38:02.810+00:00",
+          "lastHeartbeatAt": "2026-12-22T23:38:05.204+00:00",
+          "rejectedTotal": 0,
+          "totalQueued": 0,
+          "transactionDurationP50Ms": 5,
+          "transactionDurationP95Ms": 12,
+          "writeLockWaitP50Ms": 0,
+          "writeLockWaitP95Ms": 8
+        }
+      }
+    },
+    {
+      "phase": "concurrent_publication",
+      "started_monotonic_ns": 7185572582416,
+      "started_at_ms": 1797982687789,
+      "observed_at_ms": 1797982687804,
+      "elapsed_ms": 14.964125,
+      "payload": {
+        "artifactNoiseProjection": {
+          "archiveEligibleCount": 4,
+          "artifactCount": 4,
+          "compactionRecommended": true,
+          "duplicateCandidateCount": 2,
+          "returnedRunCount": 1,
+          "runs": [
+            {
+              "archiveEligibleCount": 4,
+              "artifactCount": 4,
+              "compactionRecommended": true,
+              "duplicateCandidateCount": 2,
+              "runId": "eac05afc-7e43-484b-90e4-b831e4a2eee5",
+              "supersededCount": 2
+            }
+          ],
+          "schemaVersion": "artifact_noise_projection.v1",
+          "supersededCount": 2,
+          "totalRunCount": 1,
+          "truncated": false
+        },
+        "dbState": "MIGRATION_EMPTY",
+        "degraded": null,
+        "evidenceSpool": {
+          "byStatus": {},
+          "bytesWrittenTotal": 0,
+          "checksumMismatchFiles": 0,
+          "enabled": true,
+          "filesWrittenTotal": 0,
+          "metadataRowsTotal": 0,
+          "orphanBytes": 0,
+          "orphanFiles": 0,
+          "pendingDeleteFiles": 0,
+          "recoveredFiles": 0,
+          "units": {
+            "bytesWrittenTotal": "bytes",
+            "checksumMismatchFiles": "count",
+            "filesWrittenTotal": "count",
+            "metadataRowsTotal": "count",
+            "orphanBytes": "bytes",
+            "orphanFiles": "count",
+            "pendingDeleteFiles": "count",
+            "recoveredFiles": "count",
+            "sizeBytes": "bytes"
+          }
+        },
+        "hotRead": {
+          "circuitState": "closed",
+          "reason": null,
+          "status": "healthy"
+        },
+        "hotReadGuards": [],
+        "isStale": false,
+        "killSwitches": {
+          "coalescingDisabledKeys": [],
+          "dbWriterBypassClasses": [],
+          "evidenceSpoolDisabledKinds": []
+        },
+        "maintenanceOperations": [],
+        "maintenanceReaper": {
+          "status": "healthy"
+        },
+        "p087EvaluatedMetrics": [
+          {
+            "band": "healthy",
+            "metric": "queued_depth_ratio_by_lane",
+            "thresholds": {
+              "action": "inspect_producer_rate",
+              "critical": 0.8,
+              "metric": "queued_depth_ratio_by_lane",
+              "unit": "ratio",
+              "warn": 0.5
+            },
+            "value": 0.0
+          },
+          {
+            "band": "healthy",
+            "metric": "oldest_queued_age_ms_class_a",
+            "thresholds": {
+              "action": "inspect_lock_holder",
+              "critical": 1500.0,
+              "metric": "oldest_queued_age_ms_class_a",
+              "unit": "milliseconds",
+              "warn": 500.0
+            },
+            "value": 0.0
+          },
+          {
+            "band": "healthy",
+            "metric": "write_lock_wait_p95_ms",
+            "thresholds": {
+              "action": "inspect_contention",
+              "critical": 500.0,
+              "metric": "write_lock_wait_p95_ms",
+              "unit": "milliseconds",
+              "warn": 100.0
+            },
+            "value": 8.0
+          },
+          {
+            "band": "healthy",
+            "metric": "class_a_transaction_duration_p95_ms",
+            "thresholds": {
+              "action": "audit_transaction_body",
+              "critical": 200.0,
+              "metric": "class_a_transaction_duration_p95_ms",
+              "unit": "milliseconds",
+              "warn": 50.0
+            },
+            "value": 12.0
+          },
+          {
+            "band": "healthy",
+            "metric": "busy_retry_rate_per_minute",
+            "thresholds": {
+              "action": "check_write_contention",
+              "critical": 30.0,
+              "metric": "busy_retry_rate_per_minute",
+              "unit": "count_per_minute",
+              "warn": 5.0
+            },
+            "value": 0.0
+          },
+          {
+            "band": "healthy",
+            "metric": "wal_size_bytes",
+            "thresholds": {
+              "action": "checkpoint_or_schedule_maintenance",
+              "critical": 536870912.0,
+              "metric": "wal_size_bytes",
+              "unit": "bytes",
+              "warn": 134217728.0
+            },
+            "value": 0.0
+          },
+          {
+            "band": "healthy",
+            "metric": "evidence_orphan_bytes",
+            "thresholds": {
+              "action": "run_storage_reconcile_evidence_orphans",
+              "critical": 104857600.0,
+              "metric": "evidence_orphan_bytes",
+              "unit": "bytes",
+              "warn": 10485760.0
+            },
+            "value": 0.0
+          },
+          {
+            "band": "healthy",
+            "metric": "mcp_hot_read_violation_total",
+            "thresholds": {
+              "action": "inspect_hot_read_latencies",
+              "critical": 10.0,
+              "metric": "mcp_hot_read_violation_total",
+              "unit": "count",
+              "warn": 1.0
+            },
+            "value": 0.0
+          },
+          {
+            "band": "healthy",
+            "metric": "storage_maintenance_reaper_sla_breach_total",
+            "thresholds": {
+              "action": "check_reaper_loop",
+              "critical": 5.0,
+              "metric": "storage_maintenance_reaper_sla_breach_total",
+              "unit": "count",
+              "warn": 1.0
+            },
+            "value": 0.0
+          },
+          {
+            "band": "healthy",
+            "metric": "projection_invalidation_coalesce_near_capacity_total",
+            "thresholds": {
+              "action": "increase_projection_concurrency",
+              "critical": 100.0,
+              "metric": "projection_invalidation_coalesce_near_capacity_total",
+              "unit": "count",
+              "warn": 1.0
+            },
+            "value": 0.0
+          },
+          {
+            "band": "healthy",
+            "metric": "runs_list_read_latency_ms",
+            "thresholds": {
+              "action": "check_postgresql_contention",
+              "critical": 500.0,
+              "metric": "runs_list_read_latency_ms",
+              "unit": "milliseconds",
+              "warn": 350.0
+            },
+            "value": 0.0
+          },
+          {
+            "band": "healthy",
+            "metric": "projection_lag_ms",
+            "thresholds": {
+              "action": "check_projection_writer",
+              "critical": 30000.0,
+              "metric": "projection_lag_ms",
+              "unit": "milliseconds",
+              "warn": 15000.0
+            },
+            "value": 0.0
+          },
+          {
+            "band": "healthy",
+            "metric": "hot_read_circuit_open_total",
+            "thresholds": {
+              "action": "check_storage_stability",
+              "critical": 1.0,
+              "metric": "hot_read_circuit_open_total",
+              "unit": "count",
+              "warn": 1.0
+            },
+            "value": 0.0
+          },
+          {
+            "band": "healthy",
+            "metric": "projection_invalidation_backlog_exceeded_total",
+            "thresholds": {
+              "action": "check_projection_backlog",
+              "critical": 1.0,
+              "metric": "projection_invalidation_backlog_exceeded_total",
+              "unit": "count",
+              "warn": 1.0
+            },
+            "value": 0.0
+          }
+        ],
+        "projectionFreshness": [
+          {
+            "backlogBytes": 0,
+            "backlogRows": 0,
+            "isPoisoned": false,
+            "lastError": null,
+            "projectionName": "run_summaries",
+            "sourceName": "runs",
+            "throttledUntilMs": null,
+            "updatedAtMs": 1797982687608,
+            "watermarkMs": 1797982687608
+          }
+        ],
+        "projections": {
+          "coalescedFlushAgeP95Ms": null,
+          "coalescedKeysPending": 0,
+          "coalescedMergedTotal": 0,
+          "latencyMs": null,
+          "pendingInvalidations": 0,
+          "projectionLagMs": null,
+          "rebuildDurationP95Ms": null
+        },
+        "readPath": {
+          "mcpLivenessGate": {
+            "lastRecordedAtMs": 1797982687788,
+            "mcp_liveness_gate_duration_ms": 61,
+            "p95Ms": 269,
+            "sampleCount": 22,
+            "status": "healthy"
+          },
+          "runsList": {
+            "p95Ms": 0,
+            "runs_list_read_latency_ms": null,
+            "sampleCount": 0,
+            "status": "healthy"
+          }
+        },
+        "readPathMetrics": {
+          "mcpLivenessGateDurationP95Ms": 269,
+          "mcpLivenessGateDurationSource": "runtime.health",
+          "mcpLivenessGateLastRecordedAtMs": 1797982687788,
+          "runsListReadLatencyP95Ms": null
+        },
+        "readbackDiagnostics": {
+          "partial": false,
+          "subqueryFailures": []
+        },
+        "rollout": {
+          "p087_flap_free_hours_min": 0.0,
+          "p087_graphql_storage_health_compatibility_status": "active",
+          "p087_hot_read_enforcement_status": "observe",
+          "p087_liveness_mode_config_status": "active",
+          "p087_liveness_mode_configured_value": null,
+          "p087_liveness_mode_enforcement_status": "active",
+          "p087_liveness_mode_production_required": false,
+          "p087_maintenance_active_count": 0,
+          "p087_maintenance_status_age_ms": null,
+          "p087_mcp_liveness_status": "active",
+          "p087_mcp_wire_compatibility_status": "active",
+          "p087_per_projection_freshness": "window_pending",
+          "p087_per_surface_promotion_budget": [
+            {
+              "circuit_status": "closed",
+              "flap_free_hours": 0.0,
+              "governed_surface": "initialize",
+              "promotion_ready": false,
+              "total_requests": 0,
+              "total_would_open": 0,
+              "would_open_rate_pct": 0.0
+            },
+            {
+              "circuit_status": "closed",
+              "flap_free_hours": 0.0,
+              "governed_surface": "runs.list",
+              "promotion_ready": false,
+              "total_requests": 0,
+              "total_would_open": 0,
+              "would_open_rate_pct": 0.0
+            },
+            {
+              "circuit_status": "closed",
+              "flap_free_hours": 0.0,
+              "governed_surface": "tools.list",
+              "promotion_ready": false,
+              "total_requests": 0,
+              "total_would_open": 0,
+              "would_open_rate_pct": 0.0
+            },
+            {
+              "circuit_status": "closed",
+              "flap_free_hours": 0.0,
+              "governed_surface": "runtime.health",
+              "promotion_ready": false,
+              "total_requests": 0,
+              "total_would_open": 0,
+              "would_open_rate_pct": 0.0
+            },
+            {
+              "circuit_status": "closed",
+              "flap_free_hours": 0.0,
+              "governed_surface": "storage.health",
+              "promotion_ready": false,
+              "total_requests": 0,
+              "total_would_open": 0,
+              "would_open_rate_pct": 0.0
+            },
+            {
+              "circuit_status": "closed",
+              "flap_free_hours": 0.0,
+              "governed_surface": "artifacts.metadata.get",
+              "promotion_ready": false,
+              "total_requests": 0,
+              "total_would_open": 0,
+              "would_open_rate_pct": 0.0
+            }
+          ],
+          "p087_per_tool_circuit_state": "unproven",
+          "p087_projection_invalidation_backlog_status": "active",
+          "p087_projection_rebuild_status": "active",
+          "p087_promotion_budget_met": false,
+          "p087_restart_reaper_last_run": 1797982682576,
+          "p087_runs_list_projection_only_status": "active",
+          "p087_storage_exit_threshold_status": "active",
+          "p087_storage_tiering_status": "active",
+          "p087_total_requests_min": 0,
+          "p087_would_open_rate": 0.0,
+          "rollout_contract_action_id": "p087-enforce-cutover",
+          "rollout_contract_cutover_policy_revision": "p087-r6-2026-05-10-graphql-projection-compatibility",
+          "rollout_contract_decision": "hold",
+          "rollout_contract_diagnostic_redaction": "none",
+          "rollout_contract_disabled_reason_code": null,
+          "rollout_contract_enabled_state": "enabled",
+          "rollout_contract_enforcement_mode": "observe",
+          "rollout_contract_enforcement_mode_reason": "p087_hot_read_promotion_budget_pending",
+          "rollout_contract_failure_reasons": [
+            "p087_hot_read_promotion_budget_pending",
+            "p087_projection_freshness_window_not_met"
+          ],
+          "rollout_contract_hold_conditions": [
+            "p087_hot_read_promotion_budget_pending",
+            "p087_projection_freshness_window_not_met"
+          ],
+          "rollout_contract_next_steps": [
+            "inspect_p087_rollout_holds"
+          ],
+          "rollout_contract_operator_message": "P087 storage tiering read path has rollout holds.",
+          "rollout_contract_projection_integrity": "hold",
+          "rollout_contract_rollback_disposition": {
+            "data_loss_risk": "none",
+            "status": "not_required"
+          },
+          "rollout_contract_source_lane": "storage_health",
+          "rollout_contract_status": "hold",
+          "rollout_contract_waiver_expires_at": null,
+          "rollout_contract_waiver_state": "none"
+        },
+        "schemaVersion": "storage_health.v1",
+        "staleAfterMs": 5000,
+        "telemetryRollup": {
+          "flushCadenceMs": 5000,
+          "latestWindowLimit": 288,
+          "maxSamples": 10000,
+          "memoryCapBytes": 1048576,
+          "snapshotTtlHours": 24,
+          "units": {
+            "flushCadenceMs": "milliseconds",
+            "latestWindowLimit": "count",
+            "memoryCapBytes": "bytes",
+            "snapshotTtlHours": "hours"
+          }
+        },
+        "thresholds": [
+          {
+            "action": "inspect_producer_rate",
+            "critical": 0.8,
+            "metric": "queued_depth_ratio_by_lane",
+            "unit": "ratio",
+            "warn": 0.5
+          },
+          {
+            "action": "inspect_lock_holder",
+            "critical": 1500.0,
+            "metric": "oldest_queued_age_ms_class_a",
+            "unit": "milliseconds",
+            "warn": 500.0
+          },
+          {
+            "action": "inspect_contention",
+            "critical": 500.0,
+            "metric": "write_lock_wait_p95_ms",
+            "unit": "milliseconds",
+            "warn": 100.0
+          },
+          {
+            "action": "audit_transaction_body",
+            "critical": 200.0,
+            "metric": "class_a_transaction_duration_p95_ms",
+            "unit": "milliseconds",
+            "warn": 50.0
+          },
+          {
+            "action": "check_write_contention",
+            "critical": 30.0,
+            "metric": "busy_retry_rate_per_minute",
+            "unit": "count_per_minute",
+            "warn": 5.0
+          },
+          {
+            "action": "checkpoint_or_schedule_maintenance",
+            "critical": 536870912.0,
+            "metric": "wal_size_bytes",
+            "unit": "bytes",
+            "warn": 134217728.0
+          },
+          {
+            "action": "run_storage_reconcile_evidence_orphans",
+            "critical": 104857600.0,
+            "metric": "evidence_orphan_bytes",
+            "unit": "bytes",
+            "warn": 10485760.0
+          },
+          {
+            "action": "inspect_hot_read_latencies",
+            "critical": 10.0,
+            "metric": "mcp_hot_read_violation_total",
+            "unit": "count",
+            "warn": 1.0
+          },
+          {
+            "action": "check_reaper_loop",
+            "critical": 5.0,
+            "metric": "storage_maintenance_reaper_sla_breach_total",
+            "unit": "count",
+            "warn": 1.0
+          },
+          {
+            "action": "increase_projection_concurrency",
+            "critical": 100.0,
+            "metric": "projection_invalidation_coalesce_near_capacity_total",
+            "unit": "count",
+            "warn": 1.0
+          },
+          {
+            "action": "check_postgresql_contention",
+            "critical": 500.0,
+            "metric": "runs_list_read_latency_ms",
+            "unit": "milliseconds",
+            "warn": 350.0
+          },
+          {
+            "action": "check_projection_writer",
+            "critical": 30000.0,
+            "metric": "projection_lag_ms",
+            "unit": "milliseconds",
+            "warn": 15000.0
+          },
+          {
+            "action": "check_storage_stability",
+            "critical": 1.0,
+            "metric": "hot_read_circuit_open_total",
+            "unit": "count",
+            "warn": 1.0
+          },
+          {
+            "action": "check_projection_backlog",
+            "critical": 1.0,
+            "metric": "projection_invalidation_backlog_exceeded_total",
+            "unit": "count",
+            "warn": 1.0
+          }
+        ],
+        "updatedAt": "2026-12-22T23:38:07.791984+00:00",
+        "wal": {
+          "available": true,
+          "checkpointDurationP95Ms": null,
+          "criticalSizeBytes": 536870912,
+          "lastCheckpointAt": null,
+          "sizeBytes": 33554432,
+          "unavailableReason": null,
+          "warnSizeBytes": 134217728
+        },
+        "writePressure": {
+          "freshness": {
+            "ageMs": 486,
+            "observedAt": "2026-12-22T23:38:07.315615+00:00",
+            "staleAfterMs": 300000,
+            "state": "fresh"
+          },
+          "latestSnapshot": {
+            "createdAt": "2026-12-22T23:38:07.315615+00:00",
+            "id": "0c92085b-6a6a-41e1-8a42-996f3e991da1",
+            "payload": {
+              "limits": {
+                "maxSamples": 10000,
+                "memoryCapBytes": 1048576,
+                "payloadCapBytes": 65536
+              },
+              "retention": {
+                "latestWindowLimit": 288,
+                "ttlHours": 24
+              },
+              "rollup": {
+                "coalescedMergedTotal": 0,
+                "coalescedRejectedTotal": 0,
+                "estimatedMemoryBytes": 981,
+                "lanes": [
+                  {
+                    "capacity": 1024,
+                    "lane": "critical_barrier",
+                    "oldestQueuedAgeMs": null,
+                    "queuedDepth": 0
+                  },
+                  {
+                    "capacity": 512,
+                    "lane": "operator_command",
+                    "oldestQueuedAgeMs": null,
+                    "queuedDepth": 0
+                  },
+                  {
+                    "capacity": 2048,
+                    "lane": "projection_invalidation",
+                    "oldestQueuedAgeMs": null,
+                    "queuedDepth": 0
+                  },
+                  {
+                    "capacity": 4096,
+                    "lane": "coalesced_projection",
+                    "oldestQueuedAgeMs": null,
+                    "queuedDepth": 0
+                  },
+                  {
+                    "capacity": 2048,
+                    "lane": "evidence_metadata",
+                    "oldestQueuedAgeMs": null,
+                    "queuedDepth": 0
+                  },
+                  {
+                    "capacity": 1024,
+                    "lane": "telemetry_rollup",
+                    "oldestQueuedAgeMs": null,
+                    "queuedDepth": 0
+                  }
+                ],
+                "sampleCapEnforced": true,
+                "sampleCount": 31,
+                "starvationTotal": 0,
+                "telemetryDroppedTotal": 0,
+                "totalQueued": 0,
+                "transactionDurationP50Ms": 5,
+                "transactionDurationP95Ms": 12,
+                "transactionDurationSampleCount": 25
+              },
+              "source": "dbwriter_telemetry_rollup",
+              "writerAlive": true
+            },
+            "windowEnd": "2026-12-22T23:38:07.315416+00:00",
+            "windowStart": "2026-12-22T23:38:07.314416+00:00"
+          },
+          "state": "available",
+          "units": {
+            "dbWriterWaitP95Ms": "milliseconds",
+            "oldestQueuedMs": "milliseconds",
+            "queueDepth": "count",
+            "walSizeBytes": "bytes"
+          }
+        },
+        "writer": {
+          "alive": true,
+          "busyRetryExhaustedTotal": 0,
+          "busyRetryRatePerMinute": 0.0,
+          "droppedTelemetryTotal": 0,
+          "lanes": [
+            {
+              "capacity": 1024,
+              "droppedTotal": 0,
+              "lane": "critical_barrier",
+              "oldestQueuedAgeMs": null,
+              "queuedDepth": 0,
+              "queuedDepthRatio": 0.0,
+              "rejectedTotal": 0
+            },
+            {
+              "capacity": 512,
+              "droppedTotal": 0,
+              "lane": "operator_command",
+              "oldestQueuedAgeMs": null,
+              "queuedDepth": 0,
+              "queuedDepthRatio": 0.0,
+              "rejectedTotal": 0
+            },
+            {
+              "capacity": 2048,
+              "droppedTotal": 0,
+              "lane": "projection_invalidation",
+              "oldestQueuedAgeMs": null,
+              "queuedDepth": 0,
+              "queuedDepthRatio": 0.0,
+              "rejectedTotal": 0
+            },
+            {
+              "capacity": 4096,
+              "droppedTotal": 0,
+              "lane": "coalesced_projection",
+              "oldestQueuedAgeMs": null,
+              "queuedDepth": 0,
+              "queuedDepthRatio": 0.0,
+              "rejectedTotal": 0
+            },
+            {
+              "capacity": 2048,
+              "droppedTotal": 0,
+              "lane": "evidence_metadata",
+              "oldestQueuedAgeMs": null,
+              "queuedDepth": 0,
+              "queuedDepthRatio": 0.0,
+              "rejectedTotal": 0
+            },
+            {
+              "capacity": 1024,
+              "droppedTotal": 0,
+              "lane": "telemetry_rollup",
+              "oldestQueuedAgeMs": null,
+              "queuedDepth": 0,
+              "queuedDepthRatio": 0.0,
+              "rejectedTotal": 0
+            }
+          ],
+          "lastDrainAt": "2026-12-22T23:38:07.477+00:00",
+          "lastHeartbeatAt": "2026-12-22T23:38:07.203+00:00",
+          "rejectedTotal": 0,
+          "totalQueued": 0,
+          "transactionDurationP50Ms": 5,
+          "transactionDurationP95Ms": 12,
+          "writeLockWaitP50Ms": 0,
+          "writeLockWaitP95Ms": 8
+        }
+      }
+    },
+    {
+      "phase": "completion",
+      "started_monotonic_ns": 7193629563000,
+      "started_at_ms": 1797982695846,
+      "observed_at_ms": 1797982695860,
+      "elapsed_ms": 14.524708,
+      "payload": {
+        "artifactNoiseProjection": {
+          "archiveEligibleCount": 10,
+          "artifactCount": 10,
+          "compactionRecommended": true,
+          "duplicateCandidateCount": 2,
+          "returnedRunCount": 1,
+          "runs": [
+            {
+              "archiveEligibleCount": 10,
+              "artifactCount": 10,
+              "compactionRecommended": true,
+              "duplicateCandidateCount": 2,
+              "runId": "eac05afc-7e43-484b-90e4-b831e4a2eee5",
+              "supersededCount": 8
+            }
+          ],
+          "schemaVersion": "artifact_noise_projection.v1",
+          "supersededCount": 8,
+          "totalRunCount": 1,
+          "truncated": false
+        },
+        "dbState": "MIGRATION_EMPTY",
+        "degraded": null,
+        "evidenceSpool": {
+          "byStatus": {},
+          "bytesWrittenTotal": 0,
+          "checksumMismatchFiles": 0,
+          "enabled": true,
+          "filesWrittenTotal": 0,
+          "metadataRowsTotal": 0,
+          "orphanBytes": 0,
+          "orphanFiles": 0,
+          "pendingDeleteFiles": 0,
+          "recoveredFiles": 0,
+          "units": {
+            "bytesWrittenTotal": "bytes",
+            "checksumMismatchFiles": "count",
+            "filesWrittenTotal": "count",
+            "metadataRowsTotal": "count",
+            "orphanBytes": "bytes",
+            "orphanFiles": "count",
+            "pendingDeleteFiles": "count",
+            "recoveredFiles": "count",
+            "sizeBytes": "bytes"
+          }
+        },
+        "hotRead": {
+          "circuitState": "closed",
+          "reason": null,
+          "status": "healthy"
+        },
+        "hotReadGuards": [],
+        "isStale": false,
+        "killSwitches": {
+          "coalescingDisabledKeys": [],
+          "dbWriterBypassClasses": [],
+          "evidenceSpoolDisabledKinds": []
+        },
+        "maintenanceOperations": [],
+        "maintenanceReaper": {
+          "status": "healthy"
+        },
+        "p087EvaluatedMetrics": [
+          {
+            "band": "healthy",
+            "metric": "queued_depth_ratio_by_lane",
+            "thresholds": {
+              "action": "inspect_producer_rate",
+              "critical": 0.8,
+              "metric": "queued_depth_ratio_by_lane",
+              "unit": "ratio",
+              "warn": 0.5
+            },
+            "value": 0.0
+          },
+          {
+            "band": "healthy",
+            "metric": "oldest_queued_age_ms_class_a",
+            "thresholds": {
+              "action": "inspect_lock_holder",
+              "critical": 1500.0,
+              "metric": "oldest_queued_age_ms_class_a",
+              "unit": "milliseconds",
+              "warn": 500.0
+            },
+            "value": 0.0
+          },
+          {
+            "band": "healthy",
+            "metric": "write_lock_wait_p95_ms",
+            "thresholds": {
+              "action": "inspect_contention",
+              "critical": 500.0,
+              "metric": "write_lock_wait_p95_ms",
+              "unit": "milliseconds",
+              "warn": 100.0
+            },
+            "value": 8.0
+          },
+          {
+            "band": "healthy",
+            "metric": "class_a_transaction_duration_p95_ms",
+            "thresholds": {
+              "action": "audit_transaction_body",
+              "critical": 200.0,
+              "metric": "class_a_transaction_duration_p95_ms",
+              "unit": "milliseconds",
+              "warn": 50.0
+            },
+            "value": 12.0
+          },
+          {
+            "band": "healthy",
+            "metric": "busy_retry_rate_per_minute",
+            "thresholds": {
+              "action": "check_write_contention",
+              "critical": 30.0,
+              "metric": "busy_retry_rate_per_minute",
+              "unit": "count_per_minute",
+              "warn": 5.0
+            },
+            "value": 0.0
+          },
+          {
+            "band": "healthy",
+            "metric": "wal_size_bytes",
+            "thresholds": {
+              "action": "checkpoint_or_schedule_maintenance",
+              "critical": 536870912.0,
+              "metric": "wal_size_bytes",
+              "unit": "bytes",
+              "warn": 134217728.0
+            },
+            "value": 0.0
+          },
+          {
+            "band": "healthy",
+            "metric": "evidence_orphan_bytes",
+            "thresholds": {
+              "action": "run_storage_reconcile_evidence_orphans",
+              "critical": 104857600.0,
+              "metric": "evidence_orphan_bytes",
+              "unit": "bytes",
+              "warn": 10485760.0
+            },
+            "value": 0.0
+          },
+          {
+            "band": "healthy",
+            "metric": "mcp_hot_read_violation_total",
+            "thresholds": {
+              "action": "inspect_hot_read_latencies",
+              "critical": 10.0,
+              "metric": "mcp_hot_read_violation_total",
+              "unit": "count",
+              "warn": 1.0
+            },
+            "value": 0.0
+          },
+          {
+            "band": "healthy",
+            "metric": "storage_maintenance_reaper_sla_breach_total",
+            "thresholds": {
+              "action": "check_reaper_loop",
+              "critical": 5.0,
+              "metric": "storage_maintenance_reaper_sla_breach_total",
+              "unit": "count",
+              "warn": 1.0
+            },
+            "value": 0.0
+          },
+          {
+            "band": "healthy",
+            "metric": "projection_invalidation_coalesce_near_capacity_total",
+            "thresholds": {
+              "action": "increase_projection_concurrency",
+              "critical": 100.0,
+              "metric": "projection_invalidation_coalesce_near_capacity_total",
+              "unit": "count",
+              "warn": 1.0
+            },
+            "value": 0.0
+          },
+          {
+            "band": "healthy",
+            "metric": "runs_list_read_latency_ms",
+            "thresholds": {
+              "action": "check_postgresql_contention",
+              "critical": 500.0,
+              "metric": "runs_list_read_latency_ms",
+              "unit": "milliseconds",
+              "warn": 350.0
+            },
+            "value": 0.0
+          },
+          {
+            "band": "healthy",
+            "metric": "projection_lag_ms",
+            "thresholds": {
+              "action": "check_projection_writer",
+              "critical": 30000.0,
+              "metric": "projection_lag_ms",
+              "unit": "milliseconds",
+              "warn": 15000.0
+            },
+            "value": 0.0
+          },
+          {
+            "band": "healthy",
+            "metric": "hot_read_circuit_open_total",
+            "thresholds": {
+              "action": "check_storage_stability",
+              "critical": 1.0,
+              "metric": "hot_read_circuit_open_total",
+              "unit": "count",
+              "warn": 1.0
+            },
+            "value": 0.0
+          },
+          {
+            "band": "healthy",
+            "metric": "projection_invalidation_backlog_exceeded_total",
+            "thresholds": {
+              "action": "check_projection_backlog",
+              "critical": 1.0,
+              "metric": "projection_invalidation_backlog_exceeded_total",
+              "unit": "count",
+              "warn": 1.0
+            },
+            "value": 0.0
+          }
+        ],
+        "projectionFreshness": [
+          {
+            "backlogBytes": 0,
+            "backlogRows": 0,
+            "isPoisoned": false,
+            "lastError": null,
+            "projectionName": "run_summaries",
+            "sourceName": "runs",
+            "throttledUntilMs": null,
+            "updatedAtMs": 1797982687608,
+            "watermarkMs": 1797982687608
+          }
+        ],
+        "projections": {
+          "coalescedFlushAgeP95Ms": null,
+          "coalescedKeysPending": 0,
+          "coalescedMergedTotal": 0,
+          "latencyMs": null,
+          "pendingInvalidations": 0,
+          "projectionLagMs": null,
+          "rebuildDurationP95Ms": null
+        },
+        "readPath": {
+          "mcpLivenessGate": {
+            "lastRecordedAtMs": 1797982687803,
+            "mcp_liveness_gate_duration_ms": 13,
+            "p95Ms": 269,
+            "sampleCount": 23,
+            "status": "healthy"
+          },
+          "runsList": {
+            "p95Ms": 0,
+            "runs_list_read_latency_ms": null,
+            "sampleCount": 0,
+            "status": "healthy"
+          }
+        },
+        "readPathMetrics": {
+          "mcpLivenessGateDurationP95Ms": 269,
+          "mcpLivenessGateDurationSource": "runtime.health",
+          "mcpLivenessGateLastRecordedAtMs": 1797982687803,
+          "runsListReadLatencyP95Ms": null
+        },
+        "readbackDiagnostics": {
+          "partial": false,
+          "subqueryFailures": []
+        },
+        "rollout": {
+          "p087_flap_free_hours_min": 0.0,
+          "p087_graphql_storage_health_compatibility_status": "active",
+          "p087_hot_read_enforcement_status": "observe",
+          "p087_liveness_mode_config_status": "active",
+          "p087_liveness_mode_configured_value": null,
+          "p087_liveness_mode_enforcement_status": "active",
+          "p087_liveness_mode_production_required": false,
+          "p087_maintenance_active_count": 0,
+          "p087_maintenance_status_age_ms": null,
+          "p087_mcp_liveness_status": "active",
+          "p087_mcp_wire_compatibility_status": "active",
+          "p087_per_projection_freshness": "window_pending",
+          "p087_per_surface_promotion_budget": [
+            {
+              "circuit_status": "closed",
+              "flap_free_hours": 0.0,
+              "governed_surface": "initialize",
+              "promotion_ready": false,
+              "total_requests": 0,
+              "total_would_open": 0,
+              "would_open_rate_pct": 0.0
+            },
+            {
+              "circuit_status": "closed",
+              "flap_free_hours": 0.0,
+              "governed_surface": "runs.list",
+              "promotion_ready": false,
+              "total_requests": 0,
+              "total_would_open": 0,
+              "would_open_rate_pct": 0.0
+            },
+            {
+              "circuit_status": "closed",
+              "flap_free_hours": 0.0,
+              "governed_surface": "tools.list",
+              "promotion_ready": false,
+              "total_requests": 0,
+              "total_would_open": 0,
+              "would_open_rate_pct": 0.0
+            },
+            {
+              "circuit_status": "closed",
+              "flap_free_hours": 0.0,
+              "governed_surface": "runtime.health",
+              "promotion_ready": false,
+              "total_requests": 0,
+              "total_would_open": 0,
+              "would_open_rate_pct": 0.0
+            },
+            {
+              "circuit_status": "closed",
+              "flap_free_hours": 0.0,
+              "governed_surface": "storage.health",
+              "promotion_ready": false,
+              "total_requests": 0,
+              "total_would_open": 0,
+              "would_open_rate_pct": 0.0
+            },
+            {
+              "circuit_status": "closed",
+              "flap_free_hours": 0.0,
+              "governed_surface": "artifacts.metadata.get",
+              "promotion_ready": false,
+              "total_requests": 0,
+              "total_would_open": 0,
+              "would_open_rate_pct": 0.0
+            }
+          ],
+          "p087_per_tool_circuit_state": "unproven",
+          "p087_projection_invalidation_backlog_status": "active",
+          "p087_projection_rebuild_status": "active",
+          "p087_promotion_budget_met": false,
+          "p087_restart_reaper_last_run": 1797982682576,
+          "p087_runs_list_projection_only_status": "active",
+          "p087_storage_exit_threshold_status": "active",
+          "p087_storage_tiering_status": "active",
+          "p087_total_requests_min": 0,
+          "p087_would_open_rate": 0.0,
+          "rollout_contract_action_id": "p087-enforce-cutover",
+          "rollout_contract_cutover_policy_revision": "p087-r6-2026-05-10-graphql-projection-compatibility",
+          "rollout_contract_decision": "hold",
+          "rollout_contract_diagnostic_redaction": "none",
+          "rollout_contract_disabled_reason_code": null,
+          "rollout_contract_enabled_state": "enabled",
+          "rollout_contract_enforcement_mode": "observe",
+          "rollout_contract_enforcement_mode_reason": "p087_hot_read_promotion_budget_pending",
+          "rollout_contract_failure_reasons": [
+            "p087_hot_read_promotion_budget_pending",
+            "p087_projection_freshness_window_not_met"
+          ],
+          "rollout_contract_hold_conditions": [
+            "p087_hot_read_promotion_budget_pending",
+            "p087_projection_freshness_window_not_met"
+          ],
+          "rollout_contract_next_steps": [
+            "inspect_p087_rollout_holds"
+          ],
+          "rollout_contract_operator_message": "P087 storage tiering read path has rollout holds.",
+          "rollout_contract_projection_integrity": "hold",
+          "rollout_contract_rollback_disposition": {
+            "data_loss_risk": "none",
+            "status": "not_required"
+          },
+          "rollout_contract_source_lane": "storage_health",
+          "rollout_contract_status": "hold",
+          "rollout_contract_waiver_expires_at": null,
+          "rollout_contract_waiver_state": "none"
+        },
+        "schemaVersion": "storage_health.v1",
+        "staleAfterMs": 5000,
+        "telemetryRollup": {
+          "flushCadenceMs": 5000,
+          "latestWindowLimit": 288,
+          "maxSamples": 10000,
+          "memoryCapBytes": 1048576,
+          "snapshotTtlHours": 24,
+          "units": {
+            "flushCadenceMs": "milliseconds",
+            "latestWindowLimit": "count",
+            "memoryCapBytes": "bytes",
+            "snapshotTtlHours": "hours"
+          }
+        },
+        "thresholds": [
+          {
+            "action": "inspect_producer_rate",
+            "critical": 0.8,
+            "metric": "queued_depth_ratio_by_lane",
+            "unit": "ratio",
+            "warn": 0.5
+          },
+          {
+            "action": "inspect_lock_holder",
+            "critical": 1500.0,
+            "metric": "oldest_queued_age_ms_class_a",
+            "unit": "milliseconds",
+            "warn": 500.0
+          },
+          {
+            "action": "inspect_contention",
+            "critical": 500.0,
+            "metric": "write_lock_wait_p95_ms",
+            "unit": "milliseconds",
+            "warn": 100.0
+          },
+          {
+            "action": "audit_transaction_body",
+            "critical": 200.0,
+            "metric": "class_a_transaction_duration_p95_ms",
+            "unit": "milliseconds",
+            "warn": 50.0
+          },
+          {
+            "action": "check_write_contention",
+            "critical": 30.0,
+            "metric": "busy_retry_rate_per_minute",
+            "unit": "count_per_minute",
+            "warn": 5.0
+          },
+          {
+            "action": "checkpoint_or_schedule_maintenance",
+            "critical": 536870912.0,
+            "metric": "wal_size_bytes",
+            "unit": "bytes",
+            "warn": 134217728.0
+          },
+          {
+            "action": "run_storage_reconcile_evidence_orphans",
+            "critical": 104857600.0,
+            "metric": "evidence_orphan_bytes",
+            "unit": "bytes",
+            "warn": 10485760.0
+          },
+          {
+            "action": "inspect_hot_read_latencies",
+            "critical": 10.0,
+            "metric": "mcp_hot_read_violation_total",
+            "unit": "count",
+            "warn": 1.0
+          },
+          {
+            "action": "check_reaper_loop",
+            "critical": 5.0,
+            "metric": "storage_maintenance_reaper_sla_breach_total",
+            "unit": "count",
+            "warn": 1.0
+          },
+          {
+            "action": "increase_projection_concurrency",
+            "critical": 100.0,
+            "metric": "projection_invalidation_coalesce_near_capacity_total",
+            "unit": "count",
+            "warn": 1.0
+          },
+          {
+            "action": "check_postgresql_contention",
+            "critical": 500.0,
+            "metric": "runs_list_read_latency_ms",
+            "unit": "milliseconds",
+            "warn": 350.0
+          },
+          {
+            "action": "check_projection_writer",
+            "critical": 30000.0,
+            "metric": "projection_lag_ms",
+            "unit": "milliseconds",
+            "warn": 15000.0
+          },
+          {
+            "action": "check_storage_stability",
+            "critical": 1.0,
+            "metric": "hot_read_circuit_open_total",
+            "unit": "count",
+            "warn": 1.0
+          },
+          {
+            "action": "check_projection_backlog",
+            "critical": 1.0,
+            "metric": "projection_invalidation_backlog_exceeded_total",
+            "unit": "count",
+            "warn": 1.0
+          }
+        ],
+        "updatedAt": "2026-12-22T23:38:15.849+00:00",
+        "wal": {
+          "available": true,
+          "checkpointDurationP95Ms": null,
+          "criticalSizeBytes": 536870912,
+          "lastCheckpointAt": null,
+          "sizeBytes": 33554432,
+          "unavailableReason": null,
+          "warnSizeBytes": 134217728
+        },
+        "writePressure": {
+          "freshness": {
+            "ageMs": 3541,
+            "observedAt": "2026-12-22T23:38:12.316248+00:00",
+            "staleAfterMs": 300000,
+            "state": "fresh"
+          },
+          "latestSnapshot": {
+            "createdAt": "2026-12-22T23:38:12.316248+00:00",
+            "id": "128c558b-eb4e-4f2e-a9da-2ef5ff3da248",
+            "payload": {
+              "limits": {
+                "maxSamples": 10000,
+                "memoryCapBytes": 1048576,
+                "payloadCapBytes": 65536
+              },
+              "retention": {
+                "latestWindowLimit": 288,
+                "ttlHours": 24
+              },
+              "rollup": {
+                "coalescedMergedTotal": 0,
+                "coalescedRejectedTotal": 0,
+                "estimatedMemoryBytes": 981,
+                "lanes": [
+                  {
+                    "capacity": 1024,
+                    "lane": "critical_barrier",
+                    "oldestQueuedAgeMs": null,
+                    "queuedDepth": 0
+                  },
+                  {
+                    "capacity": 512,
+                    "lane": "operator_command",
+                    "oldestQueuedAgeMs": null,
+                    "queuedDepth": 0
+                  },
+                  {
+                    "capacity": 2048,
+                    "lane": "projection_invalidation",
+                    "oldestQueuedAgeMs": null,
+                    "queuedDepth": 0
+                  },
+                  {
+                    "capacity": 4096,
+                    "lane": "coalesced_projection",
+                    "oldestQueuedAgeMs": null,
+                    "queuedDepth": 0
+                  },
+                  {
+                    "capacity": 2048,
+                    "lane": "evidence_metadata",
+                    "oldestQueuedAgeMs": null,
+                    "queuedDepth": 0
+                  },
+                  {
+                    "capacity": 1024,
+                    "lane": "telemetry_rollup",
+                    "oldestQueuedAgeMs": null,
+                    "queuedDepth": 0
+                  }
+                ],
+                "sampleCapEnforced": true,
+                "sampleCount": 32,
+                "starvationTotal": 0,
+                "telemetryDroppedTotal": 0,
+                "totalQueued": 0,
+                "transactionDurationP50Ms": 5,
+                "transactionDurationP95Ms": 12,
+                "transactionDurationSampleCount": 26
+              },
+              "source": "dbwriter_telemetry_rollup",
+              "writerAlive": true
+            },
+            "windowEnd": "2026-12-22T23:38:12.316038+00:00",
+            "windowStart": "2026-12-22T23:38:12.315038+00:00"
+          },
+          "state": "available",
+          "units": {
+            "dbWriterWaitP95Ms": "milliseconds",
+            "oldestQueuedMs": "milliseconds",
+            "queueDepth": "count",
+            "walSizeBytes": "bytes"
+          }
+        },
+        "writer": {
+          "alive": true,
+          "busyRetryExhaustedTotal": 0,
+          "busyRetryRatePerMinute": 0.0,
+          "droppedTelemetryTotal": 0,
+          "lanes": [
+            {
+              "capacity": 1024,
+              "droppedTotal": 0,
+              "lane": "critical_barrier",
+              "oldestQueuedAgeMs": null,
+              "queuedDepth": 0,
+              "queuedDepthRatio": 0.0,
+              "rejectedTotal": 0
+            },
+            {
+              "capacity": 512,
+              "droppedTotal": 0,
+              "lane": "operator_command",
+              "oldestQueuedAgeMs": null,
+              "queuedDepth": 0,
+              "queuedDepthRatio": 0.0,
+              "rejectedTotal": 0
+            },
+            {
+              "capacity": 2048,
+              "droppedTotal": 0,
+              "lane": "projection_invalidation",
+              "oldestQueuedAgeMs": null,
+              "queuedDepth": 0,
+              "queuedDepthRatio": 0.0,
+              "rejectedTotal": 0
+            },
+            {
+              "capacity": 4096,
+              "droppedTotal": 0,
+              "lane": "coalesced_projection",
+              "oldestQueuedAgeMs": null,
+              "queuedDepth": 0,
+              "queuedDepthRatio": 0.0,
+              "rejectedTotal": 0
+            },
+            {
+              "capacity": 2048,
+              "droppedTotal": 0,
+              "lane": "evidence_metadata",
+              "oldestQueuedAgeMs": null,
+              "queuedDepth": 0,
+              "queuedDepthRatio": 0.0,
+              "rejectedTotal": 0
+            },
+            {
+              "capacity": 1024,
+              "droppedTotal": 0,
+              "lane": "telemetry_rollup",
+              "oldestQueuedAgeMs": null,
+              "queuedDepth": 0,
+              "queuedDepthRatio": 0.0,
+              "rejectedTotal": 0
+            }
+          ],
+          "lastDrainAt": "2026-12-22T23:38:12.322+00:00",
+          "lastHeartbeatAt": "2026-12-22T23:38:15.203+00:00",
+          "rejectedTotal": 0,
+          "totalQueued": 0,
+          "transactionDurationP50Ms": 5,
+          "transactionDurationP95Ms": 12,
+          "writeLockWaitP50Ms": 0,
+          "writeLockWaitP95Ms": 8
+        }
+      }
+    }
+  ],
+  "locked_targets": [
+    "25e21625-897d-4fca-9196-dd366fce3020",
+    "8887811b-f2b2-4c9b-9177-32d6881656a6",
+    "c7fff842-25ff-4822-9286-718d478f5003",
+    "fc07433d-a08a-4af4-9ebc-2487a88b7f89"
+  ],
+  "marked": {
+    "event_id": 2,
+    "run_id": "eac05afc-7e43-484b-90e4-b831e4a2eee5",
+    "generation": 2,
+    "name": "proposal_review_beta",
+    "sha256": "a692bc43661cc8af552b2533e5ad1cd2599ffe519fbec2fb9bb859271a87a601",
+    "agent_execution_id": "2fc62ac0-8cbd-44ba-afd3-c6a9265296dd",
+    "stage_id": "wave_0",
+    "backend": "postgresql_v1"
+  },
+  "accepted_at_release": 2,
+  "release_ms": 4012.255,
+  "release_wall_ms": 4012.2809410095215,
+  "writer_released_ms": 4012.538,
+  "lag_read": {
+    "start_ms": 4066.709,
+    "sha256": "a692bc43661cc8af552b2533e5ad1cd2599ffe519fbec2fb9bb859271a87a601",
+    "end_ms": 4100.093
+  },
+  "projection_released_ms": 4136.75,
+  "publications": [
+    {
+      "event_id": 1,
+      "run_id": "eac05afc-7e43-484b-90e4-b831e4a2eee5",
+      "generation": 1,
+      "name": "proposal_review_alpha",
+      "sha256": "eea069871661677e099766f4a16a5af7483e09cc93aad024a643e8855d8f1748",
+      "agent_execution_id": "5042b12f-21f7-4249-b611-b613f58a3534",
+      "stage_id": "wave_0",
+      "backend": "postgresql_v1",
+      "expected_sha256": "eea069871661677e099766f4a16a5af7483e09cc93aad024a643e8855d8f1748",
+      "observed_sha256": "eea069871661677e099766f4a16a5af7483e09cc93aad024a643e8855d8f1748"
+    },
+    {
+      "event_id": 2,
+      "run_id": "eac05afc-7e43-484b-90e4-b831e4a2eee5",
+      "generation": 2,
+      "name": "proposal_review_beta",
+      "sha256": "a692bc43661cc8af552b2533e5ad1cd2599ffe519fbec2fb9bb859271a87a601",
+      "agent_execution_id": "2fc62ac0-8cbd-44ba-afd3-c6a9265296dd",
+      "stage_id": "wave_0",
+      "backend": "postgresql_v1",
+      "expected_sha256": "a692bc43661cc8af552b2533e5ad1cd2599ffe519fbec2fb9bb859271a87a601",
+      "observed_sha256": "a692bc43661cc8af552b2533e5ad1cd2599ffe519fbec2fb9bb859271a87a601"
+    },
+    {
+      "event_id": 3,
+      "run_id": "eac05afc-7e43-484b-90e4-b831e4a2eee5",
+      "generation": 3,
+      "name": "proposal_review_alpha",
+      "sha256": "f2a31185001f899526f0149837596a65e38ca186e01bfa888de523a067fddf55",
+      "agent_execution_id": "9434134f-8d39-4314-baa3-fdcbc1c8fcf4",
+      "stage_id": "wave_1",
+      "backend": "postgresql_v1",
+      "expected_sha256": "f2a31185001f899526f0149837596a65e38ca186e01bfa888de523a067fddf55",
+      "observed_sha256": "f2a31185001f899526f0149837596a65e38ca186e01bfa888de523a067fddf55"
+    },
+    {
+      "event_id": 4,
+      "run_id": "eac05afc-7e43-484b-90e4-b831e4a2eee5",
+      "generation": 4,
+      "name": "proposal_review_beta",
+      "sha256": "549ba3e24dd0c71440e557078353b820478f82afa64552797b608252848233c1",
+      "agent_execution_id": "355b85dc-768c-4dd6-bc53-2c1a2f02c746",
+      "stage_id": "wave_1",
+      "backend": "postgresql_v1",
+      "expected_sha256": "549ba3e24dd0c71440e557078353b820478f82afa64552797b608252848233c1",
+      "observed_sha256": "549ba3e24dd0c71440e557078353b820478f82afa64552797b608252848233c1"
+    },
+    {
+      "event_id": 5,
+      "run_id": "eac05afc-7e43-484b-90e4-b831e4a2eee5",
+      "generation": 5,
+      "name": "proposal_review_alpha",
+      "sha256": "5f6ddb1be23deee38eb3e8396277045c22ed4cfe52cff26a03500d30850b37dd",
+      "agent_execution_id": "f23eb7d1-1435-4212-b3e3-c7ada46f8ea3",
+      "stage_id": "wave_2",
+      "backend": "postgresql_v1",
+      "expected_sha256": "5f6ddb1be23deee38eb3e8396277045c22ed4cfe52cff26a03500d30850b37dd",
+      "observed_sha256": "5f6ddb1be23deee38eb3e8396277045c22ed4cfe52cff26a03500d30850b37dd"
+    },
+    {
+      "event_id": 6,
+      "run_id": "eac05afc-7e43-484b-90e4-b831e4a2eee5",
+      "generation": 6,
+      "name": "proposal_review_beta",
+      "sha256": "8cab148ff38d28af9c0879f037df312ac1cb1405be3ef0c74641e233d8f37ab8",
+      "agent_execution_id": "4eb3a1af-481e-4a56-b6a7-e21302687a28",
+      "stage_id": "wave_2",
+      "backend": "postgresql_v1",
+      "expected_sha256": "8cab148ff38d28af9c0879f037df312ac1cb1405be3ef0c74641e233d8f37ab8",
+      "observed_sha256": "8cab148ff38d28af9c0879f037df312ac1cb1405be3ef0c74641e233d8f37ab8"
+    },
+    {
+      "event_id": 7,
+      "run_id": "eac05afc-7e43-484b-90e4-b831e4a2eee5",
+      "generation": 7,
+      "name": "proposal_review_alpha",
+      "sha256": "eea069871661677e099766f4a16a5af7483e09cc93aad024a643e8855d8f1748",
+      "agent_execution_id": "11edb407-c933-4b05-bee1-94fda948771b",
+      "stage_id": "wave_3",
+      "backend": "postgresql_v1",
+      "expected_sha256": "eea069871661677e099766f4a16a5af7483e09cc93aad024a643e8855d8f1748",
+      "observed_sha256": "eea069871661677e099766f4a16a5af7483e09cc93aad024a643e8855d8f1748"
+    },
+    {
+      "event_id": 8,
+      "run_id": "eac05afc-7e43-484b-90e4-b831e4a2eee5",
+      "generation": 8,
+      "name": "proposal_review_beta",
+      "sha256": "a692bc43661cc8af552b2533e5ad1cd2599ffe519fbec2fb9bb859271a87a601",
+      "agent_execution_id": "195aeb85-57b5-484a-a975-239e6322f12f",
+      "stage_id": "wave_3",
+      "backend": "postgresql_v1",
+      "expected_sha256": "a692bc43661cc8af552b2533e5ad1cd2599ffe519fbec2fb9bb859271a87a601",
+      "observed_sha256": "a692bc43661cc8af552b2533e5ad1cd2599ffe519fbec2fb9bb859271a87a601"
+    },
+    {
+      "event_id": 9,
+      "run_id": "eac05afc-7e43-484b-90e4-b831e4a2eee5",
+      "generation": 9,
+      "name": "proposal_review_beta",
+      "sha256": "153f3aaa4215f60effa2c42179d32ffd6eeb5686aeb4460d0a53849b25603ef3",
+      "agent_execution_id": "f5653a6f-63b6-4002-9ed6-a4296804d803",
+      "stage_id": "wave_4",
+      "backend": "postgresql_v1",
+      "expected_sha256": "153f3aaa4215f60effa2c42179d32ffd6eeb5686aeb4460d0a53849b25603ef3",
+      "observed_sha256": "153f3aaa4215f60effa2c42179d32ffd6eeb5686aeb4460d0a53849b25603ef3"
+    },
+    {
+      "event_id": 10,
+      "run_id": "eac05afc-7e43-484b-90e4-b831e4a2eee5",
+      "generation": 10,
+      "name": "proposal_review_alpha",
+      "sha256": "0c3f135f3cbb74f6d02e948c5be1d888560e76b2b5044e8645de138daa08611a",
+      "agent_execution_id": "98907c2d-e641-4df7-8f73-4d641cbfe839",
+      "stage_id": "wave_4",
+      "backend": "postgresql_v1",
+      "expected_sha256": "0c3f135f3cbb74f6d02e948c5be1d888560e76b2b5044e8645de138daa08611a",
+      "observed_sha256": "0c3f135f3cbb74f6d02e948c5be1d888560e76b2b5044e8645de138daa08611a"
+    },
+    {
+      "event_id": 11,
+      "run_id": "eac05afc-7e43-484b-90e4-b831e4a2eee5",
+      "generation": 11,
+      "name": "proposal_review_alpha",
+      "sha256": "9a2ff94901a009d17946aaf1d25b76e66b2049b8bc25b377c0a4717cc57167ff",
+      "agent_execution_id": "9e88b540-c79a-4b94-82d4-ec5226ae17b0",
+      "stage_id": "wave_5",
+      "backend": "postgresql_v1",
+      "expected_sha256": "9a2ff94901a009d17946aaf1d25b76e66b2049b8bc25b377c0a4717cc57167ff",
+      "observed_sha256": "9a2ff94901a009d17946aaf1d25b76e66b2049b8bc25b377c0a4717cc57167ff"
+    },
+    {
+      "event_id": 12,
+      "run_id": "eac05afc-7e43-484b-90e4-b831e4a2eee5",
+      "generation": 12,
+      "name": "proposal_review_beta",
+      "sha256": "88adc96502d3900aae66ac03cd8d6529eddc75129849f792c1c699168aea6ac3",
+      "agent_execution_id": "2d7f7089-ed34-4c8a-aad9-e0811e8d57fc",
+      "stage_id": "wave_5",
+      "backend": "postgresql_v1",
+      "expected_sha256": "88adc96502d3900aae66ac03cd8d6529eddc75129849f792c1c699168aea6ac3",
+      "observed_sha256": "88adc96502d3900aae66ac03cd8d6529eddc75129849f792c1c699168aea6ac3"
+    }
+  ],
+  "clock_drift_ms": 0.0510535888679442,
+  "agent_history": {
+    "principal": {
+      "id": "p117-history-reader",
+      "class": "agent",
+      "run_scope": [
+        "eac05afc-7e43-484b-90e4-b831e4a2eee5"
+      ]
+    },
+    "method": "review_history.search.v1",
+    "arguments": {
+      "run_id": "eac05afc-7e43-484b-90e4-b831e4a2eee5",
+      "query": "\u043f\u0440\u043e\u0432\u0435\u0440\u043a\u0430",
+      "language": "ru",
+      "limit": 100
+    },
+    "total": 12,
+    "complete": true,
+    "hits": [
+      {
+        "run_id": "eac05afc-7e43-484b-90e4-b831e4a2eee5",
+        "producing_generation": 1,
+        "sources": [
+          {
+            "name": "proposal_review_alpha",
+            "producing_generation": 1,
+            "run_id": "eac05afc-7e43-484b-90e4-b831e4a2eee5",
+            "source_sha256": "eea069871661677e099766f4a16a5af7483e09cc93aad024a643e8855d8f1748"
+          }
+        ]
+      },
+      {
+        "run_id": "eac05afc-7e43-484b-90e4-b831e4a2eee5",
+        "producing_generation": 7,
+        "sources": [
+          {
+            "name": "proposal_review_alpha",
+            "producing_generation": 7,
+            "run_id": "eac05afc-7e43-484b-90e4-b831e4a2eee5",
+            "source_sha256": "eea069871661677e099766f4a16a5af7483e09cc93aad024a643e8855d8f1748"
+          }
+        ]
+      },
+      {
+        "run_id": "eac05afc-7e43-484b-90e4-b831e4a2eee5",
+        "producing_generation": 10,
+        "sources": [
+          {
+            "name": "proposal_review_alpha",
+            "producing_generation": 10,
+            "run_id": "eac05afc-7e43-484b-90e4-b831e4a2eee5",
+            "source_sha256": "0c3f135f3cbb74f6d02e948c5be1d888560e76b2b5044e8645de138daa08611a"
+          }
+        ]
+      },
+      {
+        "run_id": "eac05afc-7e43-484b-90e4-b831e4a2eee5",
+        "producing_generation": 5,
+        "sources": [
+          {
+            "name": "proposal_review_alpha",
+            "producing_generation": 5,
+            "run_id": "eac05afc-7e43-484b-90e4-b831e4a2eee5",
+            "source_sha256": "5f6ddb1be23deee38eb3e8396277045c22ed4cfe52cff26a03500d30850b37dd"
+          }
+        ]
+      },
+      {
+        "run_id": "eac05afc-7e43-484b-90e4-b831e4a2eee5",
+        "producing_generation": 3,
+        "sources": [
+          {
+            "name": "proposal_review_alpha",
+            "producing_generation": 3,
+            "run_id": "eac05afc-7e43-484b-90e4-b831e4a2eee5",
+            "source_sha256": "f2a31185001f899526f0149837596a65e38ca186e01bfa888de523a067fddf55"
+          }
+        ]
+      },
+      {
+        "run_id": "eac05afc-7e43-484b-90e4-b831e4a2eee5",
+        "producing_generation": 11,
+        "sources": [
+          {
+            "name": "proposal_review_alpha",
+            "producing_generation": 11,
+            "run_id": "eac05afc-7e43-484b-90e4-b831e4a2eee5",
+            "source_sha256": "9a2ff94901a009d17946aaf1d25b76e66b2049b8bc25b377c0a4717cc57167ff"
+          }
+        ]
+      },
+      {
+        "run_id": "eac05afc-7e43-484b-90e4-b831e4a2eee5",
+        "producing_generation": 2,
+        "sources": [
+          {
+            "name": "proposal_review_beta",
+            "producing_generation": 2,
+            "run_id": "eac05afc-7e43-484b-90e4-b831e4a2eee5",
+            "source_sha256": "a692bc43661cc8af552b2533e5ad1cd2599ffe519fbec2fb9bb859271a87a601"
+          }
+        ]
+      },
+      {
+        "run_id": "eac05afc-7e43-484b-90e4-b831e4a2eee5",
+        "producing_generation": 9,
+        "sources": [
+          {
+            "name": "proposal_review_beta",
+            "producing_generation": 9,
+            "run_id": "eac05afc-7e43-484b-90e4-b831e4a2eee5",
+            "source_sha256": "153f3aaa4215f60effa2c42179d32ffd6eeb5686aeb4460d0a53849b25603ef3"
+          }
+        ]
+      },
+      {
+        "run_id": "eac05afc-7e43-484b-90e4-b831e4a2eee5",
+        "producing_generation": 12,
+        "sources": [
+          {
+            "name": "proposal_review_beta",
+            "producing_generation": 12,
+            "run_id": "eac05afc-7e43-484b-90e4-b831e4a2eee5",
+            "source_sha256": "88adc96502d3900aae66ac03cd8d6529eddc75129849f792c1c699168aea6ac3"
+          }
+        ]
+      },
+      {
+        "run_id": "eac05afc-7e43-484b-90e4-b831e4a2eee5",
+        "producing_generation": 4,
+        "sources": [
+          {
+            "name": "proposal_review_beta",
+            "producing_generation": 4,
+            "run_id": "eac05afc-7e43-484b-90e4-b831e4a2eee5",
+            "source_sha256": "549ba3e24dd0c71440e557078353b820478f82afa64552797b608252848233c1"
+          }
+        ]
+      },
+      {
+        "run_id": "eac05afc-7e43-484b-90e4-b831e4a2eee5",
+        "producing_generation": 6,
+        "sources": [
+          {
+            "name": "proposal_review_beta",
+            "producing_generation": 6,
+            "run_id": "eac05afc-7e43-484b-90e4-b831e4a2eee5",
+            "source_sha256": "8cab148ff38d28af9c0879f037df312ac1cb1405be3ef0c74641e233d8f37ab8"
+          }
+        ]
+      },
+      {
+        "run_id": "eac05afc-7e43-484b-90e4-b831e4a2eee5",
+        "producing_generation": 8,
+        "sources": [
+          {
+            "name": "proposal_review_beta",
+            "producing_generation": 8,
+            "run_id": "eac05afc-7e43-484b-90e4-b831e4a2eee5",
+            "source_sha256": "a692bc43661cc8af552b2533e5ad1cd2599ffe519fbec2fb9bb859271a87a601"
+          }
+        ]
+      }
+    ]
+  }
+}

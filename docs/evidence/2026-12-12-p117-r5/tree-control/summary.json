@@ -1,0 +1,35 @@
+{
+  "scope": "Debian 12 ARM64 static negative control",
+  "qualified_for_stock_e1": false,
+  "phases": [
+    {
+      "phase": "first",
+      "writer": 5666,
+      "reader": 5665,
+      "path": "first/writer/renamed",
+      "detected": true
+    },
+    {
+      "phase": "restart",
+      "writer": 5668,
+      "reader": 5667,
+      "path": "restart/writer/renamed",
+      "detected": true
+    }
+  ],
+  "missing_stat": 4,
+  "legacy_read": 2,
+  "traced_pids": 5,
+  "events": 107,
+  "deleted_single_events_rejected": 107,
+  "missing_processes_rejected": 5,
+  "unknown_path_injections_rejected": 5,
+  "observation": "strace -ttt -ff -o event -yy -s 0 ./control",
+  "trace_sha256": {
+    "event.5664": "032093da4b61d2ea59eaf5af51063344f00679efe28540864662e655eb7b76f7",
+    "event.5665": "83f4de2d942b445e73f1f42db54af3f33374c64b0ffcb5cb4531e0e7c54b5322",
+    "event.5666": "d0144405953cf3d26c1157447e85426bf987bfe5d8f6ef593dba01b49cfc7025",
+    "event.5667": "ee8ae58c047abe1129c3072a5154166a2a5de811ce3ff0143b59436ed9f34b4a",
+    "event.5668": "2c9cbcd1abd228a3759e209c35aa505caceb7a8a3465640bc9eb40b4f5c2bb00"
+  }
+}

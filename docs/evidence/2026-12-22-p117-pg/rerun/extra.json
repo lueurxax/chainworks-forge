@@ -1,0 +1,41 @@
+{
+  "checks": {
+    "guardrails": {
+      "exit_code": 0,
+      "observations": [
+        "Proposal-number hygiene guard passed",
+        "check-boundary-coverage: no changed files relative to origin/main; skipping"
+      ],
+      "original": {
+        "bytes": 532,
+        "finished_utc": "2026-12-22T22:26:49.943213+00:00",
+        "sha256": "37871f062774f48d620e591c964fb0cb51a16cb0904f3e190e9e6a9f8729e4c9"
+      }
+    },
+    "operator-archive": {
+      "exit_code": 0,
+      "observations": [
+        "test review_storage::lifecycle::tests::operator_archive_and_physical_loss_restore_use_owned_paths_and_current_policy ... ok",
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 770 filtered out; finished in 0.76s"
+      ],
+      "original": {
+        "bytes": 57025,
+        "finished_utc": "2026-12-22T22:29:58.151926+00:00",
+        "sha256": "d2c8422ac220059d081a95fd98fb370b02f8768db8aa716589d09927810972da"
+      }
+    },
+    "proposal-117-swift": {
+      "exit_code": 0,
+      "observations": [
+        "􁁛 Test run with 24 tests in 1 suite passed after 0.087 seconds.",
+        "** TEST SUCCEEDED **"
+      ],
+      "original": {
+        "bytes": 521957,
+        "finished_utc": "2026-12-22T22:29:51.935477+00:00",
+        "sha256": "9ace32b52b06a1b204a4fa2e08af125b3b53b76a2c9cbbff20b9845a6af6a599"
+      }
+    }
+  },
+  "source": "939b527c2ad905b4a7c5c8dee1c81b75951c780c3808ed2f552a74012ae4b14e"
+}

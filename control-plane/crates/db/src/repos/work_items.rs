@@ -2022,22 +2022,22 @@ pub async fn requeue_running_invoke_agent_on_startup_tx(
         let notes_json = serde_json::json!({
             "p082_recovery_matrix_readback": p082_readback_with_summary,
         });
-        let record_result = super::startup_repairs::record_tx(
-            &mut **tx,
-            &repair_id,
-            &run_id_for_repair,
-            "p082_requeue_once",
-            scheduled_at,
-            Some(&notes_json.to_string()),
+        // A duplicate INSERT aborts a PostgreSQL transaction, including any
+        // subsequent attempt to classify the repair. Read the key while the
+        // startup writer owns this transaction. Never interpret a failed
+        // INSERT (including an unexpected concurrent insert) as a replay.
+        let prior: Option<(String, String, Option<String>)> = sqlx::query_as(
+            "SELECT run_id, repair_kind, notes FROM startup_repairs WHERE id = $1 FOR UPDATE",
         )
-        .await;
-        if record_result.is_err() {
-            let existing_notes: Option<String> =
-                sqlx::query_scalar("SELECT notes FROM startup_repairs WHERE id = $1")
-                    .bind(&repair_id)
-                    .fetch_optional(&mut **tx)
-                    .await
-                    .context("load startup repair notes for P082 crash replay")?;
+        .bind(&repair_id)
+        .fetch_optional(&mut **tx)
+        .await
+        .context("load P082 startup repair before requeue")?;
+        if let Some((owner, kind, existing_notes)) = prior {
+            anyhow::ensure!(
+                owner == run_id_for_repair && matches!(kind.as_str(), "p082_requeue_once" | "requeue_once"),
+                "startup repair owner or kind mismatch"
+            );
             let existing_r01_replay = existing_notes
                 .as_deref()
                 .and_then(|notes| serde_json::from_str::<serde_json::Value>(notes).ok())
@@ -2096,12 +2096,12 @@ pub async fn requeue_running_invoke_agent_on_startup_tx(
                                 "next_retry_or_backoff_time".to_string(),
                                 serde_json::Value::String(scheduled_at_rfc3339.clone()),
                             );
-                            let _ =
-                                sqlx::query("UPDATE startup_repairs SET notes = $1 WHERE id = $2")
-                                    .bind(notes_json.to_string())
-                                    .bind(&repair_id)
-                                    .execute(&mut **tx)
-                                    .await;
+                            sqlx::query("UPDATE startup_repairs SET notes = $1 WHERE id = $2")
+                                .bind(notes_json.to_string())
+                                .bind(&repair_id)
+                                .execute(&mut **tx)
+                                .await
+                                .context("record P082 startup repair replay")?;
                         }
                     }
                 }
@@ -2222,6 +2222,15 @@ pub async fn requeue_running_invoke_agent_on_startup_tx(
             .context("fail running InvokeAgent work item on startup requeue exhaustion")?;
             continue;
         }
+        super::startup_repairs::record_tx(
+            &mut **tx,
+            &repair_id,
+            &run_id_for_repair,
+            "p082_requeue_once",
+            scheduled_at,
+            Some(&notes_json.to_string()),
+        )
+        .await?;
         if let Some(object) = payload.as_object_mut() {
             object.remove("p058_claimed");
             object.insert(

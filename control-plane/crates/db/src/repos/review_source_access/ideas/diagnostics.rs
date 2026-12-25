@@ -97,6 +97,78 @@ impl DiagnosticRead {
         Ok(read)
     }
 
+    /// Rejected outputs are not accepted workflow generations. Bind each
+    /// diagnostic to its producer and the sources actually delivered to it.
+    pub async fn capture_artifact(
+        pool: &PgPool,
+        run: RunId,
+        principal_id: &str,
+        permits_run: impl Fn(RunId) -> bool,
+        id: &str,
+        name: &str,
+        sha256: Option<&str>,
+    ) -> Result<(Self, access::AuthorizationReceipt)> {
+        let path = format!("chainworks://runs/{run}/diagnostics/{id}");
+        let mut tx = pool.begin().await?;
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+            .execute(&mut *tx).await?;
+        let mut read = Self::capture(&mut tx, run, principal_id, &permits_run).await?;
+        read.store = crate::session_store::get(pool);
+        let (stage, execution): (String, String) = sqlx::query_as(
+            "SELECT s.id,e.id FROM workflow_diagnostics d
+             JOIN artifacts a ON a.id=d.artifact_id AND a.checksum_sha256=d.sha256
+             JOIN agent_executions e ON e.id=a.agent_execution_id AND e.agent_id=a.agent_id
+             JOIN stage_executions s ON s.id=e.stage_execution_id AND s.run_id=a.run_id AND s.stage_id=a.stage_id
+             WHERE a.run_id=$1 AND a.id=$2 AND a.name=$3 AND a.file_path=$4 AND d.sha256=$5
+               AND a.report_kind IN ('validation_failure','failed_stage_evidence')",
+        )
+        .bind(run.to_string())
+        .bind(id)
+        .bind(name)
+        .bind(path)
+        .bind(sha256)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(AccessError::NotFound)?;
+        let sources = access::producing_execution_sources(
+            &mut tx,
+            run,
+            &stage,
+            &execution,
+            i64::MAX,
+            !read.unversioned,
+        )
+        .await?;
+        let receipt = access::authorize_sources_conn(&mut tx, &read.recipient, &sources).await?;
+        tx.commit().await?;
+        Ok((read, receipt))
+    }
+
+    /// Check the original receipt inside the same writer barrier that
+    /// revalidates the frozen workflow and all origins of the shared Idea.
+    pub async fn admit_artifact(
+        &self,
+        pool: &PgPool,
+        receipt: &access::AuthorizationReceipt,
+        permits_run: impl Fn(RunId) -> bool,
+    ) -> Result<()> {
+        if let Some(captured) = &self.store {
+            anyhow::ensure!(crate::session_store::get(pool).is_some_and(|s| std::sync::Arc::ptr_eq(&s, captured)),
+                AccessError::StaleAuthorization);
+        }
+        if self.recipient != receipt.recipient || self.version != receipt.policy_version {
+            return Err(AccessError::StaleAuthorization.into());
+        }
+        admit_bound_local(
+            pool,
+            receipt,
+            self.idea,
+            WorkflowBinding::Snapshot(self.captured_workflow.as_deref()),
+            permits_run,
+        )
+        .await
+    }
+
     pub fn legacy(&self) -> bool {
         self.unversioned && self.version == 0
     }

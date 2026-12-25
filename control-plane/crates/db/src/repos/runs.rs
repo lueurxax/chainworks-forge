@@ -232,6 +232,53 @@ pub async fn resume_granted_gate_tx(
     Ok(result.rows_affected() == 1)
 }
 
+/// A gate with run_after_approval keeps the wait until its AdvanceRun.
+/// Claiming InvokeAgent requires a running run as well as a running stage.
+/// Recheck the grant and all competing waits in the same writer transaction.
+pub async fn resume_post_approval_tasks(
+    pool: &PgPool,
+    run: RunId,
+    state: &str,
+    stage: domain::ids::StageExecutionId,
+    legacy_files: bool,
+) -> Result<bool> {
+    let mut tx = crate::writer::begin_repository_transaction(pool, "runs.resume_post_approval_tasks").await?;
+    let granted = super::approvals::decision_for_attempt(
+        &mut tx, run, state, Some(stage), legacy_files,
+    ).await?;
+    if granted.as_deref() != Some("granted") {
+        tx.rollback().await?;
+        return Ok(false);
+    }
+    let changed = sqlx::query(
+        "UPDATE runs SET status='running'
+         WHERE id=$1 AND current_state=$2 AND status='waiting_approval'
+           AND completed_at IS NULL AND cancellation_requested_at IS NULL
+           AND cancellation_settled_at IS NULL
+           AND EXISTS (
+             SELECT 1 FROM stage_executions s
+             WHERE s.run_id=runs.id AND s.stage_id=runs.current_state AND s.id=$3
+               AND s.stage_type='manual_gate' AND s.status='running'
+               AND s.completed_at IS NULL AND s.settlement_kind IS NULL
+               AND s.id=(SELECT n.id FROM stage_executions n
+                         WHERE n.run_id=s.run_id AND n.stage_id=s.stage_id
+                         ORDER BY n.iteration DESC,n.attempt_number DESC,n.started_at DESC,n.rowid DESC LIMIT 1))
+           AND NOT EXISTS (SELECT 1 FROM stage_executions t WHERE t.run_id=runs.id
+                           AND t.status='waiting_approval')
+           AND NOT EXISTS (SELECT 1 FROM approvals p WHERE p.run_id=runs.id
+                           AND p.decision IN ('pending','requested'))",
+    )
+    .bind(run.to_string())
+    .bind(state)
+    .bind(stage.to_string())
+    .execute(&mut **tx)
+    .await
+    .context("resume post-approval tasks")?
+    .rows_affected() == 1;
+    tx.commit().await?;
+    Ok(changed)
+}
+
 pub async fn update_status(pool: &PgPool, id: RunId, status: RunStatus) -> Result<()> {
     let mut tx = crate::writer::begin_repository_transaction(pool, "runs.update_status").await?;
     update_status_tx(&mut tx, id, status).await?;

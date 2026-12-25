@@ -1,0 +1,12 @@
+{
+  "exit": 65,
+  "manifest": "49b6b018bb8329b64180d18b7cd1422eed604df740593ebe1a6102999ebfc8b7",
+  "original": "fbe8e7fbdcc85c0e1e1fe1f09ff97d3d238fd2283ec35824d866b847fd68fb71",
+  "tests": [
+    "    t =     8.11s Click \"Files\" RadioButton",
+    "    t =     8.25s Window at {{635.0, 244.0}, {439.0, 154.0}} from Application 'com.apple.SecurityAgent'",
+    "    t =     8.25s     Invoking UI interruption monitors for Window at {{635.0, 244.0}, {439.0, 154.0}} from Application 'com.apple.SecurityAgent'",
+    "Chainworks_ForgeUITests.swift:3136: error: -[Chainworks_ForgeUITests.Chainworks_ForgeUITests testProposal117FilesLoadOnlyOnSelectionAndRespectWithdrawal] : XCTAssertTrue failed",
+    "** TEST FAILED **"
+  ]
+}

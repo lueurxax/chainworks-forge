@@ -1,0 +1,10 @@
+FAILED (errors=1)
+failed load test
+test initialization_requires_installed_protocol_server_and_tools_capability ... FAILED
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 18 filtered out; finished in 0.00s
+error: test failed, to rerun pass `-p domain --test xcode_contract`
+failed version test
+test xcode_headless_host::tests::observed_bundle_version_is_not_mcp_server_version ... FAILED
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 273 filtered out; finished in 0.00s
+error: test failed, to rerun pass `-p acp --lib`
+failed host test

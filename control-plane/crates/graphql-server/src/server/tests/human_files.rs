@@ -1,3 +1,4 @@
+mod mixed_ui;
 mod publication_fixture {
     include!(concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -257,6 +258,8 @@ async fn human_files_http_boundary_separates_reports_and_downloads_only_the_sele
     );
 }
 
+// matrix_row: p081.ui_operator.graphql_query.read
+// Report metadata must respect the same source visibility as an artifact read.
 #[tokio::test]
 async fn human_files_http_boundary_reports_hide_denials_and_surface_receipt_outage() {
     let pool = test_pool().await;
@@ -291,4 +294,116 @@ async fn human_files_http_boundary_reports_hide_denials_and_surface_receipt_outa
     assert!(outage["data"]["reportMetadata"].is_null());
     test_receipt_outage.remove().await.unwrap();
     assert_eq!(query().await, allowed);
+}
+
+#[tokio::test]
+async fn human_files_http_boundary_diagnostic_requires_bound_producer_and_fresh_policy(
+) -> anyhow::Result<()> {
+    use crate::review_context::{admit_artifact, authorize_artifact};
+    use db::repos::{review_source_access as access, workflow_outputs};
+    use domain::artifact::{Artifact, ArtifactFormat};
+    use domain::ids::{AgentExecutionId, ArtifactId, StageExecutionId};
+    let pool = test_pool().await;
+    let idea = IdeaId::new();
+    let run = RunId::new();
+    ideas::insert(&pool, &make_idea(idea)).await?;
+    runs::insert(&pool, &make_run(run, idea)).await?;
+    let stage = StageExecutionId::new();
+    let execution = AgentExecutionId::new();
+    sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at) VALUES ($1,$2,'author','author','failed','now')")
+        .bind(stage.to_string()).bind(run.to_string()).execute(&pool).await?;
+    sqlx::query("INSERT INTO agent_executions(id,stage_execution_id,agent_id,provider,started_at,status) VALUES ($1,$2,'writer','fixture','now','failed')")
+        .bind(execution.to_string()).bind(stage.to_string()).execute(&pool).await?;
+    let mut row = Artifact {
+        id: ArtifactId::new(),
+        run_id: run,
+        stage_id: "author".into(),
+        agent_id: "writer".into(),
+        name: "validation_failure_writer".into(),
+        contract_id: "validation_failure_record".into(),
+        format: ArtifactFormat::Json,
+        file_path: String::new(),
+        checksum_sha256: None,
+        size_bytes: None,
+        provider: "fixture".into(),
+        model: None,
+        created_at: chrono::Utc::now(),
+        is_pinned: false,
+        report_kind: Some("validation_failure".into()),
+        report_version: Some(1),
+        agent_execution_id: Some(execution.to_string()),
+    };
+    workflow_outputs::store_diagnostic(&pool, &mut row, "{}".into()).await?;
+    let operator = auth::Principal::new("reader", auth::PrincipalClass::Operator);
+    let id = row.id.to_string();
+    let capture = || {
+        authorize_artifact(
+            &pool,
+            run,
+            &id,
+            &row.name,
+            &row.file_path,
+            row.checksum_sha256.as_deref(),
+            &operator,
+        )
+    };
+    let read = capture().await?;
+    admit_artifact(&pool, &read).await?;
+    assert!(authorize_artifact(
+        &pool,
+        run,
+        &id,
+        &row.name,
+        &row.file_path,
+        Some("incorrect"),
+        &operator
+    )
+    .await
+    .is_err());
+    let alien = ArtifactId::new().to_string();
+    assert!(authorize_artifact(
+        &pool,
+        run,
+        &alien,
+        &row.name,
+        &row.file_path,
+        row.checksum_sha256.as_deref(),
+        &operator
+    )
+    .await
+    .is_err());
+    let mut peer = operator.clone();
+    peer.run_scope = Some(vec![RunId::new().to_string()]);
+    assert!(authorize_artifact(
+        &pool,
+        run,
+        &id,
+        &row.name,
+        &row.file_path,
+        row.checksum_sha256.as_deref(),
+        &peer
+    )
+    .await
+    .is_err());
+    let version = access::configure(&pool, run, 0, &[]).await?;
+    assert!(admit_artifact(&pool, &read).await.is_err());
+    let fresh = capture().await?;
+    admit_artifact(&pool, &fresh).await?;
+    access::configure(
+        &pool,
+        run,
+        version,
+        &[access::PolicyRule {
+            recipient: access::Recipient::Principal {
+                run_id: run,
+                principal_id: operator.id.clone(),
+            },
+            source_name: "original".into(),
+            allowed: false,
+        }],
+    )
+    .await?;
+    assert!(admit_artifact(&pool, &fresh).await.is_err());
+    assert!(capture().await.is_err());
+    Ok(())
 }

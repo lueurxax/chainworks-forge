@@ -1,0 +1,63 @@
+   Compiling engine v0.1.0 (/Users/test/chainworks-p117-paPGc0B7/paired/control-plane/crates/engine)
+warning: function `content_for_uri_tx` is never used
+   --> crates/db/src/repos/workflow_outputs.rs:115:21
+    |
+115 | pub(super) async fn content_for_uri_tx(
+    |                     ^^^^^^^^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `db` (lib) generated 1 warning
+warning: use of deprecated method `tempfile::Builder::<'a, 'b>::keep`: Use Builder::disable_cleanup
+   --> crates/engine/tests/support/p114_matched_native.rs:120:10
+    |
+120 |         .keep(true)
+    |          ^^^^
+    |
+    = note: `#[warn(deprecated)]` on by default
+
+warning: use of deprecated method `tempfile::Builder::<'a, 'b>::keep`: Use Builder::disable_cleanup
+   --> crates/engine/tests/support/p114_transport_cost.rs:183:10
+    |
+183 |         .keep(true)
+    |          ^^^^
+
+warning: `engine` (test "p114_executor") generated 2 warnings
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 39.21s
+     Running tests/p114_executor.rs (/Users/test/Library/Caches/Chainworks Forge/cargo-target/p117-r5-paPGc0B7-ui/debug/deps/p114_executor-cf099a28009ab422)
+
+running 31 tests
+test accepted_repaired_child_and_work_completion_commit_as_one_transaction ... ok
+test active_stock_escalation_policy_restores_only_accounted_staged_writer ... ok
+test active_stock_escalation_policy_still_holds_unaccounted_provider_process ... ok
+test actual_refinement_accepts_one_provider_call_and_registers_a_checked_durable_root ... ok
+test changed_readset_at_same_generation_never_delivers_prior_private_draft_bytes ... ok
+test changed_review_pass_never_delivers_prior_private_draft_bytes_to_retry ... ok
+test double_restart_keeps_original_root_child_and_budget_after_intermediate_submission ... ok
+test initial_draft_keeps_two_outputs_and_ordinary_writer_permissions ... ok
+test malformed_amendment_uuid_is_rejected_then_repaired_with_fenced_diagnostics ... ok
+test native_file_publication_failure_holds_advance_and_startup_repairs_accepted_manifest ... ok
+test native_file_staged_repaired_child_recovers_without_reopening_provider_files ... ok
+test native_file_writer_publishes_actual_private_files_manifest_index_and_cohort ... ok
+test normal_executor_repairs_one_missing_field_without_regenerating_three_outputs ... ok
+test old_writable_snapshot_is_held_for_write_reconciliation_after_interruption ... ok
+test ordinary_stage_retry_keeps_repaired_tip_and_spent_budget_without_new_author_call ... ok
+test p114_executor_crash_child ... ignored, owned subprocess helper; requires CHAINWORKS_P114_CRASH_DIRECTORY
+test p114_matched_native::p114_matched_native_bridge ... ignored, requires a registered private research packet
+test p114_ollama_text_real_stock_task_api_and_native_file ... ignored, requires explicitly selected installed Ollama digest; two real local inference calls
+test p114_ordinary_pass_repairs_existing_wrong_coverage_shape_and_keeps_other_hashes ... ok
+test p114_transport_cost::p114_transport_cost_candidate_settlement ... ignored, requires a preregistered private archived candidate; zero inference
+test p114_unknown_coverage_id_stays_in_private_bytes_and_out_of_stage_failure ... ok
+test restart_after_real_writer_staging_accepts_original_root_without_second_provider_call ... ok
+test native_file_writer_rejects_partial_files_and_bad_direct_ref_without_api_fallback ... ok
+test restart_consumes_recorded_patch_response_without_another_provider_send ... ok
+test restart_holds_unknown_prior_send_without_refunding_budget_or_sending_again ... ok
+test schema_valid_eight_of_nine_fails_while_corrected_nine_of_nine_is_accepted ... ok
+test semantic_false_status_claim_remains_held_after_bounded_author_amendments ... ok
+test semantic_stderr_repair_updates_three_outputs_and_preserves_passing_status_check ... ok
+test sigkill_after_repaired_acceptance_preserves_completed_work_and_single_advance ... ok
+test sigkill_of_executor_test_process_preserves_root_and_avoids_second_author_call ... ok
+test unsupported_production_codex_fails_with_permission_diagnostic_before_dispatch ... ok
+
+test result: ok. 27 passed; 0 failed; 4 ignored; 0 measured; 0 filtered out; finished in 26.33s
+

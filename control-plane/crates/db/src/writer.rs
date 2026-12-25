@@ -1462,12 +1462,12 @@ impl DbWriter {
         };
         anyhow::ensure!(!self.shutdown_in_progress.load(Ordering::Acquire), "shutdown_admission_denied");
         let cancel = owner::cancellation();
-        let write = crate::session_store::authority::native::grant::execute(&store,grant,false);
+        let write = crate::session_store::authority::native::grant::try_execute(&store,grant,false);
         tokio::select! {
             biased;
             _ = cancel.cancelled() => anyhow::bail!("approval_cancelled_or_commit_unknown"),
             result = tokio::time::timeout(crate::review_storage::REMOTE_DEADLINE,write) =>
-                Ok(Some(result.map_err(|_| anyhow::anyhow!("approval_commit_unknown"))??))
+                result.map_err(|_| anyhow::anyhow!("approval_commit_unknown"))?
         }
     }
 

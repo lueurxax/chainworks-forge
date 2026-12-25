@@ -1,0 +1,412 @@
+{
+  "1": {
+    "bounds": {
+      "approve": {
+        "A": {
+          "busy_retries": 0,
+          "lock_p95": 24,
+          "p95": 64.049,
+          "p99": 68.284,
+          "queue_p95": 1
+        },
+        "F": {
+          "busy_retries": 0,
+          "lock_p95": 15,
+          "p95": 138.044,
+          "p99": 140.417,
+          "queue_p95": 43
+        }
+      },
+      "retry": {
+        "A": {
+          "busy_retries": 0,
+          "lock_p95": 33,
+          "p95": 61.283,
+          "p99": 81.157,
+          "queue_p95": 2
+        },
+        "F": {
+          "busy_retries": 0,
+          "lock_p95": 16,
+          "p95": 123.277,
+          "p99": 169.622,
+          "queue_p95": 45
+        }
+      }
+    },
+    "diagnostic_only": true,
+    "windows": {
+      "load-1-A.json": {
+        "advance_id_and_status": true,
+        "attempts": {
+          "1": 60
+        },
+        "commands": {
+          "approve": {
+            "accepted": 20,
+            "busy_retries": 0,
+            "lock_p95": 23,
+            "p95": 64.049,
+            "p99": 68.284,
+            "queue_p95": 1
+          },
+          "retry": {
+            "accepted": 20,
+            "busy_retries": 0,
+            "lock_p95": 31,
+            "p95": 61.283,
+            "p99": 81.157,
+            "queue_p95": 1
+          }
+        },
+        "incomplete": false,
+        "peak": 14091504,
+        "publications": 8
+      },
+      "load-1-F.incomplete.json": {
+        "advance_id_and_status": true,
+        "attempts": {
+          "1": 55,
+          "2": 5
+        },
+        "commands": {
+          "approve": {
+            "accepted": 20,
+            "busy_retries": 0,
+            "lock_p95": 15,
+            "p95": 138.044,
+            "p99": 140.417,
+            "queue_p95": 43
+          },
+          "retry": {
+            "accepted": 20,
+            "busy_retries": 0,
+            "lock_p95": 16,
+            "p95": 122.132,
+            "p99": 169.622,
+            "queue_p95": 35
+          }
+        },
+        "incomplete": true,
+        "peak": 21263368,
+        "publications": 8
+      },
+      "load-2-A.json": {
+        "advance_id_and_status": true,
+        "attempts": {
+          "1": 60
+        },
+        "commands": {
+          "approve": {
+            "accepted": 20,
+            "busy_retries": 0,
+            "lock_p95": 19,
+            "p95": 56.109,
+            "p99": 56.891,
+            "queue_p95": 1
+          },
+          "retry": {
+            "accepted": 20,
+            "busy_retries": 0,
+            "lock_p95": 16,
+            "p95": 39.807,
+            "p99": 40.266,
+            "queue_p95": 1
+          }
+        },
+        "incomplete": false,
+        "peak": 14050760,
+        "publications": 8
+      },
+      "load-2-F.json": {
+        "advance_id_and_status": true,
+        "attempts": {
+          "1": 60
+        },
+        "commands": {
+          "approve": {
+            "accepted": 20,
+            "busy_retries": 0,
+            "lock_p95": 10,
+            "p95": 109.736,
+            "p99": 110.237,
+            "queue_p95": 26
+          },
+          "retry": {
+            "accepted": 20,
+            "busy_retries": 0,
+            "lock_p95": 13,
+            "p95": 123.277,
+            "p99": 133.516,
+            "queue_p95": 45
+          }
+        },
+        "incomplete": false,
+        "peak": 21071504,
+        "publications": 8
+      },
+      "load-3-A.json": {
+        "advance_id_and_status": true,
+        "attempts": {
+          "1": 60
+        },
+        "commands": {
+          "approve": {
+            "accepted": 20,
+            "busy_retries": 0,
+            "lock_p95": 24,
+            "p95": 62.575,
+            "p99": 66.34,
+            "queue_p95": 1
+          },
+          "retry": {
+            "accepted": 20,
+            "busy_retries": 0,
+            "lock_p95": 33,
+            "p95": 61.257,
+            "p99": 65.248,
+            "queue_p95": 2
+          }
+        },
+        "incomplete": false,
+        "peak": 14088424,
+        "publications": 8
+      },
+      "load-3-F.incomplete.json": {
+        "advance_id_and_status": true,
+        "attempts": {
+          "1": 57,
+          "2": 3
+        },
+        "commands": {
+          "approve": {
+            "accepted": 20,
+            "busy_retries": 0,
+            "lock_p95": 13,
+            "p95": 116.116,
+            "p99": 136.102,
+            "queue_p95": 35
+          },
+          "retry": {
+            "accepted": 20,
+            "busy_retries": 0,
+            "lock_p95": 8,
+            "p95": 109.551,
+            "p99": 133.728,
+            "queue_p95": 44
+          }
+        },
+        "incomplete": true,
+        "peak": 21157864,
+        "publications": 8
+      }
+    }
+  },
+  "10": {
+    "bounds": {
+      "approve": {
+        "A": {
+          "busy_retries": 0,
+          "lock_p95": 38,
+          "p95": 102.524,
+          "p99": 111.284,
+          "queue_p95": 4
+        },
+        "F": {
+          "busy_retries": 0,
+          "lock_p95": 17,
+          "p95": 129.877,
+          "p99": 130.387,
+          "queue_p95": 35
+        }
+      },
+      "retry": {
+        "A": {
+          "busy_retries": 0,
+          "lock_p95": 40,
+          "p95": 89.854,
+          "p99": 90.77,
+          "queue_p95": 8
+        },
+        "F": {
+          "busy_retries": 0,
+          "lock_p95": 12,
+          "p95": 135.232,
+          "p99": 139.228,
+          "queue_p95": 31
+        }
+      }
+    },
+    "diagnostic_only": true,
+    "windows": {
+      "load-1-A.json": {
+        "advance_id_and_status": true,
+        "attempts": {
+          "1": 60
+        },
+        "commands": {
+          "approve": {
+            "accepted": 20,
+            "busy_retries": 0,
+            "lock_p95": 38,
+            "p95": 102.524,
+            "p99": 111.284,
+            "queue_p95": 2
+          },
+          "retry": {
+            "accepted": 20,
+            "busy_retries": 0,
+            "lock_p95": 36,
+            "p95": 89.854,
+            "p99": 90.77,
+            "queue_p95": 8
+          }
+        },
+        "incomplete": false,
+        "peak": 21591528,
+        "publications": 80
+      },
+      "load-1-F.incomplete.json": {
+        "advance_id_and_status": true,
+        "attempts": {
+          "1": 37,
+          "2": 22,
+          "3": 1
+        },
+        "commands": {
+          "approve": {
+            "accepted": 20,
+            "busy_retries": 0,
+            "lock_p95": 10,
+            "p95": 102.932,
+            "p99": 111.413,
+            "queue_p95": 25
+          },
+          "retry": {
+            "accepted": 20,
+            "busy_retries": 0,
+            "lock_p95": 9,
+            "p95": 99.323,
+            "p99": 139.117,
+            "queue_p95": 31
+          }
+        },
+        "incomplete": true,
+        "peak": 26020744,
+        "publications": 80
+      },
+      "load-2-A.json": {
+        "advance_id_and_status": true,
+        "attempts": {
+          "1": 60
+        },
+        "commands": {
+          "approve": {
+            "accepted": 20,
+            "busy_retries": 0,
+            "lock_p95": 32,
+            "p95": 97.882,
+            "p99": 99.179,
+            "queue_p95": 4
+          },
+          "retry": {
+            "accepted": 20,
+            "busy_retries": 0,
+            "lock_p95": 35,
+            "p95": 88.686,
+            "p99": 88.686,
+            "queue_p95": 4
+          }
+        },
+        "incomplete": false,
+        "peak": 20995040,
+        "publications": 80
+      },
+      "load-2-F.incomplete.json": {
+        "advance_id_and_status": true,
+        "attempts": {
+          "1": 28,
+          "2": 29,
+          "4": 3
+        },
+        "commands": {
+          "approve": {
+            "accepted": 20,
+            "busy_retries": 0,
+            "lock_p95": 17,
+            "p95": 129.877,
+            "p99": 130.387,
+            "queue_p95": 35
+          },
+          "retry": {
+            "accepted": 20,
+            "busy_retries": 0,
+            "lock_p95": 12,
+            "p95": 135.232,
+            "p99": 139.228,
+            "queue_p95": 30
+          }
+        },
+        "incomplete": true,
+        "peak": 24119280,
+        "publications": 80
+      },
+      "load-3-A.json": {
+        "advance_id_and_status": true,
+        "attempts": {
+          "1": 60
+        },
+        "commands": {
+          "approve": {
+            "accepted": 20,
+            "busy_retries": 0,
+            "lock_p95": 32,
+            "p95": 83.251,
+            "p99": 97.085,
+            "queue_p95": 2
+          },
+          "retry": {
+            "accepted": 20,
+            "busy_retries": 0,
+            "lock_p95": 40,
+            "p95": 84.033,
+            "p99": 88.364,
+            "queue_p95": 3
+          }
+        },
+        "incomplete": false,
+        "peak": 21144696,
+        "publications": 80
+      },
+      "load-3-F.incomplete.json": {
+        "advance_id_and_status": true,
+        "attempts": {
+          "1": 39,
+          "2": 18,
+          "3": 3
+        },
+        "commands": {
+          "approve": {
+            "accepted": 20,
+            "busy_retries": 0,
+            "lock_p95": 12,
+            "p95": 104.527,
+            "p99": 123.557,
+            "queue_p95": 21
+          },
+          "retry": {
+            "accepted": 20,
+            "busy_retries": 0,
+            "lock_p95": 10,
+            "p95": 94.193,
+            "p99": 105.906,
+            "queue_p95": 26
+          }
+        },
+        "incomplete": true,
+        "peak": 25388624,
+        "publications": 80
+      }
+    }
+  }
+}

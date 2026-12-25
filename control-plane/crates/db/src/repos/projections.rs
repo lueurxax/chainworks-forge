@@ -1510,21 +1510,34 @@ pub(crate) async fn materialize_run_progress(
     tx.commit().await?;
     if let Some(frontier) = export_frontier {
         artifact_contracts::export_projection_files(pool, run_id).await?;
-        let mut tx = crate::writer::begin_repository_transaction(
-            pool,
-            "projection.invalidation.mark_consumed",
-        )
-        .await?;
-        projection_invalidation::acknowledge_frontier_tx(
-            &mut tx,
-            "run_state_projections",
-            "runs",
-            Some(&key),
-            frontier,
-        )
-        .await?;
-        tx.commit().await?;
+        acknowledge_run_export(pool, &key, frontier).await?;
     }
+    Ok(())
+}
+
+async fn acknowledge_run_export(pool: &PgPool, key: &str, frontier: i64) -> Result<()> {
+    // The exported snapshot is the last mandatory step before the caller
+    // can acknowledge its durable revision. Do not send that step to the
+    // droppable telemetry lane. Preserve the original one-second deadline
+    // and leave background invalidation consumers on their existing lanes.
+    const OPERATION: &str = "run_progress.export_ack";
+    let mut operation = crate::writer::class_a_operation(
+        OPERATION,
+        crate::write_class::WriteLane::CriticalBarrier,
+        format!("{OPERATION}:{key}:{frontier}"),
+    );
+    operation.deadline = std::time::Duration::from_secs(1);
+    let mut tx = crate::writer::begin_registered_immediate_transaction(pool, operation, OPERATION)
+        .await?;
+    projection_invalidation::acknowledge_frontier_tx(
+        &mut tx,
+        "run_state_projections",
+        "runs",
+        Some(key),
+        frontier,
+    )
+    .await?;
+    tx.commit().await?;
     Ok(())
 }
 
@@ -1790,6 +1803,59 @@ mod tests {
     use super::*;
     use domain::idea::Idea;
     use domain::run::Run;
+
+    #[tokio::test]
+    async fn p117_required_export_ack_keeps_its_barrier_and_original_frontier() -> Result<()> {
+        use crate::write_class::WriteLane;
+        use crate::writer::{begin_repository_transaction, shared_writer_for};
+        use projection_invalidation::{frontier, record_invalidation};
+
+        let pool = crate::pg_fixture::registered("").await?;
+        let key = RunId::new().to_string();
+        let other = RunId::new().to_string();
+        for run in [&key, &other] {
+            record_invalidation(&pool, "run_state_projections", "runs", run, "upsert", None).await?;
+        }
+        let first = frontier(&pool).await?;
+        record_invalidation(&pool, "run_state_projections", "runs", &key, "upsert", None).await?;
+        let second = frontier(&pool).await?;
+        assert!(second > first);
+
+        let writer = shared_writer_for(&pool).await.unwrap();
+        // Hold one real writer turn. Observe lane admission without waiting for
+        // a queue timeout or assuming a particular machine speed.
+        let hold = begin_repository_transaction(&pool, "run_progress.publish").await?;
+        // The heartbeat includes the in-flight holder until its commit or rollback.
+        let baseline = writer.heartbeat.snapshot().lanes;
+        let ack = acknowledge_run_export(&pool, &key, first);
+        tokio::pin!(ack);
+        let lane = tokio::select! {
+            result = &mut ack => panic!("export ack bypassed writer: {result:?}"),
+            lane = async {
+                loop {
+                    if let Some(slot) = writer.heartbeat.snapshot().lanes.into_iter()
+                        .find(|slot| baseline.iter().any(|prior| {
+                            prior.lane == slot.lane && slot.queued_depth > prior.queued_depth
+                        }))
+                    {
+                        break slot.lane;
+                    }
+                    tokio::task::yield_now().await;
+                }
+            } => lane,
+        };
+        hold.rollback().await?;
+        ack.await?;
+        assert_eq!(lane, WriteLane::CriticalBarrier);
+
+        let pending = || pending_invalidation_keys(&pool, "run_state_projections", "runs", 128);
+        let keys = pending().await?;
+        assert!(keys.contains(&key) && keys.contains(&other));
+        acknowledge_run_export(&pool, &key, second).await?;
+        let keys = pending().await?;
+        assert!(!keys.contains(&key) && keys.contains(&other));
+        Ok(())
+    }
 
     fn make_idea(idea_id: domain::ids::IdeaId) -> Idea {
         Idea {

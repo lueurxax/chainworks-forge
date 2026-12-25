@@ -40,8 +40,183 @@ pub(crate) async fn receipt_sources(
     }
 }
 
+/// Keep the server-built body outside the writer until the worker wins its
+/// release CAS. An existing receipt is replayed only at its original identity.
+pub(super) struct ReviewReceipt {
+    run: RunId,
+    stage_id: String,
+    path: String,
+    content: String,
+    observed_generation: Option<i64>,
+}
+
+pub(super) enum ReleaseDelivery {
+    File(Option<PreparedReleaseArtifact>),
+    Review(ReviewReceipt),
+}
+
+impl ReleaseDelivery {
+    /// The caller holds the winning settlement transaction and has not yet
+    /// closed the producing stage. A rollback removes all three associations.
+    pub(super) async fn insert_tx(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        stage: domain::ids::StageExecutionId,
+    ) -> Result<Option<Artifact>> {
+        let artifact = match self {
+            Self::File(file) => file.as_ref().map(|file| file.artifact.clone()),
+            Self::Review(receipt) => Box::pin(receipt.accept_tx(tx, Some(stage))).await?,
+        };
+        if let Some(artifact) = &artifact {
+            artifacts::insert_tx(tx, artifact).await?;
+        }
+        Ok(artifact)
+    }
+
+    pub(super) fn publish_file(&self) -> Result<()> {
+        if let Self::File(Some(file)) = self {
+            file.publish()?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn project_after_commit(&self) {
+        if let Self::Review(receipt) = self {
+            if let Err(error) = write_projection(&receipt.path, &receipt.content) {
+                // Publication is durable. Replaying a projection must never retry
+                // the external operation or invalidate a completed work item.
+                tracing::warn!(run_id = %receipt.run, %error, "Accepted delivery receipt awaits projection replay");
+            }
+        }
+    }
+}
+
+impl ReviewReceipt {
+    async fn accept_tx(
+        &self,
+        conn: &mut sqlx::PgConnection,
+        stage: Option<domain::ids::StageExecutionId>,
+    ) -> Result<Option<Artifact>> {
+        let run = self.run;
+        let hash = db::evidence_spool::sha256_hex(self.content.as_bytes());
+        let frontier: i64 = sqlx::query_scalar(
+            "SELECT COALESCE(MAX(generation),0) FROM workflow_output_generations WHERE run_id=$1",
+        )
+        .bind(run.to_string())
+        .fetch_one(&mut *conn)
+        .await?;
+        let current =
+            workflow_outputs::read_at_metadata_conn(conn, run, "delivery_receipt", frontier)
+                .await?;
+        anyhow::ensure!(
+            current.as_ref().map(|record| record.generation) == self.observed_generation,
+            "delivery receipt changed during preparation"
+        );
+        let generation = if let Some(existing) = current {
+            anyhow::ensure!(
+                existing.sha256 == hash,
+                "delivery receipt changed on replay"
+            );
+            let system_owned: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM workflow_output_generations g
+                    JOIN workflow_output_input_provenance p ON p.run_id=g.run_id AND p.generation=g.generation
+                    WHERE g.run_id=$1 AND g.generation=$2 AND g.agent_execution_id IS NULL
+                      AND g.idempotency_key=$3 AND p.name='@p113_system_delivery_receipt')"
+            ).bind(run.to_string()).bind(existing.generation)
+                .bind(format!("p113-native-delivery:{run}")).fetch_one(&mut *conn).await?;
+            anyhow::ensure!(
+                system_owned,
+                "delivery receipt replay requires an accepted system snapshot"
+            );
+            let indexed: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM artifacts WHERE run_id=$1 AND name='delivery_receipt' AND file_path=$2)")
+                .bind(run.to_string()).bind(receipt_uri(run, existing.generation)).fetch_one(&mut *conn).await?;
+            if indexed {
+                return Ok(None);
+            }
+            existing.generation
+        } else {
+            let stage = match stage {
+                Some(id) => id.to_string(),
+                None => sqlx::query_scalar::<_, String>("SELECT id FROM stage_executions WHERE run_id=$1 AND (id=$2 OR stage_id=$3) AND status NOT IN ('completed','failed','skipped') ORDER BY iteration DESC,attempt_number DESC,started_at DESC,id DESC LIMIT 1")
+                    .bind(run.to_string()).bind(&self.stage_id).bind(&self.stage_id).fetch_optional(&mut *conn).await?
+                    .context("native receipt producer stage unavailable")?,
+            };
+            let receipt = serde_json::from_str::<crate::release::DeliveryReceipt>(&self.content)?;
+            let sources = receipt_sources(conn, run, &receipt).await?;
+            let outputs = BTreeMap::from([("delivery_receipt".into(), self.content.clone())]);
+            let key = format!("p113-native-delivery:{run}");
+            let req = workflow_outputs::CommitOutputs {
+                run_id: run,
+                stage_execution_id: &stage,
+                agent_execution_id: None,
+                expected_generation: frontier,
+                idempotency_key: &key,
+                inputs: &[],
+                outputs: &outputs,
+            };
+            let generation = Box::pin(workflow_outputs::commit_tx(conn, &req)).await?;
+            Box::pin(review_source_access::record_system_delivery_sources_tx(
+                conn, run, generation, &sources,
+            ))
+            .await?;
+            generation
+        };
+        Ok(Some(Artifact {
+            id: domain::ids::ArtifactId::new(),
+            run_id: run,
+            stage_id: self.stage_id.clone(),
+            agent_id: "system_delivery".into(),
+            name: "delivery_receipt".into(),
+            contract_id: "delivery_receipt".into(),
+            format: ArtifactFormat::Json,
+            file_path: receipt_uri(run, generation),
+            checksum_sha256: Some(hash),
+            size_bytes: Some(self.content.len() as i64),
+            provider: "control_plane".into(),
+            model: None,
+            created_at: chrono::Utc::now(),
+            is_pinned: false,
+            report_kind: None,
+            report_version: None,
+            agent_execution_id: None,
+        }))
+    }
+}
+
 impl BackgroundExecutor {
-    pub(super) async fn prepare_review_context_delivery_artifact(
+    pub(super) async fn stage_release_delivery(
+        &self,
+        run: &domain::run::Run,
+        config: &DeliveryConfiguration,
+        result: &ReleaseResult,
+        title: &str,
+        stage_id: &str,
+        provider: &str,
+        model: Option<String>,
+    ) -> Result<ReleaseDelivery> {
+        if crate::command_handler::compile_run_plan_from_snapshot(run)?
+            .is_some_and(|plan| crate::review_context_handoff::enabled(&plan))
+        {
+            return Ok(
+                match Box::pin(
+                    self.stage_review_receipt(run, config, result, title, None, stage_id),
+                )
+                .await?
+                {
+                    Some(receipt) => ReleaseDelivery::Review(receipt),
+                    None => ReleaseDelivery::File(None),
+                },
+            );
+        }
+        Ok(ReleaseDelivery::File(
+            Box::pin(self.prepare_file_delivery_receipt(
+                run, config, result, title, None, stage_id, provider, model,
+            ))
+            .await?,
+        ))
+    }
+
+    async fn stage_review_receipt(
         &self,
         run: &domain::run::Run,
         config: &DeliveryConfiguration,
@@ -49,19 +224,13 @@ impl BackgroundExecutor {
         title: &str,
         review_status: Option<&str>,
         stage_id: &str,
-    ) -> Result<Option<Artifact>> {
+    ) -> Result<Option<ReviewReceipt>> {
         let path = frozen_projection_path(run)?;
         let existing =
             crate::workflow_records::latest(&self.pool, run.id, "delivery_receipt").await?;
-        let (generation, content, hash) = if let Some(existing) = existing {
-            let uri = receipt_uri(run.id, existing.generation);
-            let indexed: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM artifacts WHERE run_id=$1 AND name='delivery_receipt' AND file_path=$2)")
-                .bind(run.id.to_string()).bind(&uri).fetch_one(&self.pool).await?;
-            if indexed {
-                return Ok(None);
-            }
+        let (content, observed_generation) = if let Some(existing) = existing {
             serde_json::from_str::<crate::release::DeliveryReceipt>(&existing.content)?;
-            (existing.generation, existing.content, existing.sha256)
+            (existing.content, Some(existing.generation))
         } else {
             anyhow::ensure!(
                 !Path::new(&path).exists(),
@@ -73,57 +242,80 @@ impl BackgroundExecutor {
             else {
                 return Ok(None);
             };
-            let content = serde_json::to_string_pretty(&receipt)?;
-            let hash = db::evidence_spool::sha256_hex(content.as_bytes());
-            let stage: String = sqlx::query_scalar("SELECT id FROM stage_executions WHERE run_id=$1 AND (id=$2 OR stage_id=$3) AND status NOT IN ('completed','failed','skipped') ORDER BY iteration DESC,attempt_number DESC,started_at DESC,rowid DESC LIMIT 1")
-                .bind(run.id.to_string()).bind(stage_id).bind(stage_id).fetch_optional(&self.pool).await?
-                .context("native receipt producer stage unavailable")?;
-            let outputs = BTreeMap::from([("delivery_receipt".into(), content.clone())]);
-            let key = format!("p113-native-delivery:{}", run.id);
-            let mut tx =
-                db::writer::begin_repository_transaction(&self.pool, "workflow_outputs.commit")
-                    .await?;
-            let sources = receipt_sources(&mut tx, run.id, &receipt).await?;
-            let frontier: i64 = sqlx::query_scalar("SELECT COALESCE(MAX(generation),0) FROM workflow_output_generations WHERE run_id=$1")
-                .bind(run.id.to_string()).fetch_one(&mut **tx).await?;
-            let req = workflow_outputs::CommitOutputs {
-                run_id: run.id,
-                stage_execution_id: &stage,
-                agent_execution_id: None,
-                expected_generation: frontier,
-                idempotency_key: &key,
-                inputs: &[],
-                outputs: &outputs,
-            };
-            let generation = Box::pin(workflow_outputs::commit_tx(&mut tx, &req)).await?;
-            Box::pin(review_source_access::record_system_delivery_sources_tx(
-                &mut tx, run.id, generation, &sources,
-            ))
-            .await?;
-            tx.commit().await?;
-            (generation, content, hash)
+            (serde_json::to_string_pretty(&receipt)?, None)
         };
-        write_projection(&path, &content)?;
-        Ok(Some(Artifact {
-            id: domain::ids::ArtifactId::new(),
-            run_id: run.id,
+        Ok(Some(ReviewReceipt {
+            run: run.id,
             stage_id: stage_id.into(),
-            agent_id: "system_delivery".into(),
-            name: "delivery_receipt".into(),
-            contract_id: "delivery_receipt".into(),
-            format: ArtifactFormat::Json,
-            file_path: receipt_uri(run.id, generation),
-            checksum_sha256: Some(hash),
-            size_bytes: Some(content.len() as i64),
-            provider: "control_plane".into(),
-            model: None,
-            created_at: chrono::Utc::now(),
-            is_pinned: false,
-            report_kind: None,
-            report_version: None,
-            agent_execution_id: None,
+            path,
+            content,
+            observed_generation,
         }))
     }
+
+    /// Standalone P113 publication still supports an interrupted artifact index.
+    /// Even an indexed receipt may need its projection restored after a crash.
+    pub(super) async fn prepare_review_context_delivery_artifact(
+        &self,
+        run: &domain::run::Run,
+        config: &DeliveryConfiguration,
+        result: &ReleaseResult,
+        title: &str,
+        review_status: Option<&str>,
+        stage_id: &str,
+    ) -> Result<Option<Artifact>> {
+        let Some(receipt) = Box::pin(self.stage_review_receipt(
+            run,
+            config,
+            result,
+            title,
+            review_status,
+            stage_id,
+        ))
+        .await?
+        else {
+            return Ok(None);
+        };
+        let mut tx =
+            db::writer::begin_repository_transaction(&self.pool, "workflow_outputs.commit").await?;
+        let artifact = Box::pin(receipt.accept_tx(&mut tx, None)).await?;
+        tx.commit().await?;
+        write_projection(&receipt.path, &receipt.content)?;
+        Ok(artifact)
+    }
+}
+
+/// Terminal repair is limited to accepted, indexed system receipts. Never
+/// synthesize a fresh snapshot or project an agent-provided JSON payload.
+pub(super) async fn replay_file_projection(
+    pool: &PgPool,
+    run: &domain::run::Run,
+    record: &workflow_outputs::OutputVersion,
+) -> Result<()> {
+    let owned: bool = sqlx::query_scalar(
+        "SELECT EXISTS(
+        SELECT 1 FROM workflow_output_generations g JOIN artifacts a ON a.run_id=g.run_id
+        WHERE g.run_id=$1 AND g.generation=$2 AND g.agent_execution_id IS NULL
+          AND g.idempotency_key=$3 AND a.name='delivery_receipt'
+          AND a.file_path=$4 AND a.checksum_sha256=$5)",
+    )
+    .bind(run.id.to_string())
+    .bind(record.generation)
+    .bind(format!("p113-native-delivery:{}", run.id))
+    .bind(receipt_uri(run.id, record.generation))
+    .bind(&record.sha256)
+    .fetch_one(pool)
+    .await?;
+    if owned {
+        anyhow::ensure!(
+            record.run_id == run.id
+                && record.name == "delivery_receipt"
+                && db::evidence_spool::sha256_hex(record.content.as_bytes()) == record.sha256,
+            "delivery receipt replay integrity mismatch"
+        );
+        write_projection(&frozen_projection_path(run)?, &record.content)?;
+    }
+    Ok(())
 }
 
 fn receipt_uri(run: RunId, generation: i64) -> String {

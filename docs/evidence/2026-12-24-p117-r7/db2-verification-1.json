@@ -1,0 +1,26 @@
+{
+  "result": {
+    "agent_history": {
+      "generation": 2,
+      "hits": 12,
+      "passed": true,
+      "run_id": "3398fd0e-f6db-4679-82c6-5cf5e0e5eec5"
+    },
+    "last_pending_reply_ms": 324.547,
+    "passed": true,
+    "queued_request_ids": [
+      "a263bbbc-d0a0-4700-ac7e-900b981af807",
+      "d7784f0c-9c25-4bd7-9897-f39c501982b2"
+    ],
+    "sha256": "b1459d52e51fcc0eaf7c7ac2d9ceffd037f7149e0a87a48df975aa57437b2538",
+    "status": "observed",
+    "verified_publications": 12,
+    "visible_during_publication_ms": 5041.529,
+    "wal_peak_bytes": 13555544
+  },
+  "source": {
+    "bytes": 140758,
+    "finished_utc": "2026-12-23T13:51:40.570310+00:00",
+    "sha256": "b1459d52e51fcc0eaf7c7ac2d9ceffd037f7149e0a87a48df975aa57437b2538"
+  }
+}

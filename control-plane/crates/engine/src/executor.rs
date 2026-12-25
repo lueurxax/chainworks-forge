@@ -1248,6 +1248,19 @@ fn apply_escalation_backend_override(
     (provider, model, backend_profile_id)
 }
 
+/// Reconstruct the persisted claim using the same operation as live dispatch.
+/// Pass an empty object to obtain just the frozen profile fields.
+pub(crate) fn frozen_escalation_claim(
+    run: &domain::run::Run,
+    tier: &workflow::plan::EscalationTierSnapshot,
+    mut payload: serde_json::Value,
+) -> Result<serde_json::Value> {
+    let profile = resolve_escalation_backend_profile_override(run, tier)?
+        .context("frozen_snapshot_contract_incompatible: missing escalation profile")?;
+    apply_escalation_backend_override(&mut payload, &profile);
+    Ok(payload)
+}
+
 pub async fn claim_next_invoke_agent_with_start(
     pool: &PgPool,
 ) -> Result<Option<ClaimedInvokeAgentStart>> {
@@ -3083,7 +3096,7 @@ async fn generate_declared_run_state_output(
                 && exported_path.as_deref() == Some(Path::new(&spec.target_path))
                 && row.run_state_json["run_id"].as_str() == Some(run.id.to_string().as_str())
                 && row.run_state_json["schema_version"] == "run-state-projection.v1"
-                && row.run_state_json["active_index_owner"] == "sqlite",
+                && row.run_state_json["active_index_owner"] == "postgresql",
             "run_state projection identity differs from the current run"
         );
         let bytes = serde_json::to_vec_pretty(&row.run_state_json)?;
@@ -6563,6 +6576,39 @@ fn build_steward_agent_prompt(
         ));
     }
     parts.join("\n\n")
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("side_effect_cas_lost: release ownership lost for effect {0}")]
+struct ReleaseOwnershipLost(domain::side_effect::SideEffectId);
+
+/// File receipts must not become visible to exists() until settlement wins.
+/// P078 can still spool the original response bytes as recovery evidence.
+struct PreparedReleaseArtifact {
+    artifact: Artifact,
+    bytes: Option<Vec<u8>>,
+}
+
+impl std::ops::Deref for PreparedReleaseArtifact {
+    type Target = Artifact;
+
+    fn deref(&self) -> &Artifact {
+        &self.artifact
+    }
+}
+
+impl PreparedReleaseArtifact {
+    fn publish(&self) -> Result<()> {
+        if let Some(bytes) = &self.bytes {
+            let path = Path::new(&self.file_path);
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::write(path, bytes)
+                .map_err(|e| anyhow::anyhow!("write artifact {}: {}", path.display(), e))?;
+        }
+        Ok(())
+    }
 }
 
 impl BackgroundExecutor {
@@ -11402,6 +11448,10 @@ impl BackgroundExecutor {
                             "Accepted workflow outcome retained; queue completion awaits terminal recovery");
                         Ok(true)
                     }
+                    Err(e) if e.is::<ReleaseOwnershipLost>() => {
+                        warn!(item_id = %item_id, error = %e, "Leaving release work for its current owner or recovery");
+                        Ok(true)
+                    }
                     Err(e) if e.is::<record_release::AwaitingNativeReceipt>() => {
                         warn!(item_id = %item_id, "Leaving ambiguous native release with its original execution for operator verification");
                         Ok(true)
@@ -12177,6 +12227,9 @@ impl BackgroundExecutor {
                                     info!(item_id = %item_id, attempt_count = captured_item.attempt_count,
                                         agent_execution_id = ?claimed_agent_execution_id,
                                         "Retained interrupted source invocation for startup reconciliation");
+                                }
+                                Err(e) if e.is::<ReleaseOwnershipLost>() => {
+                                    warn!(item_id = %item_id, error = %e, "Leaving release work for its current owner or recovery");
                                 }
                                 Err(e) if e.is::<record_release::AwaitingNativeReceipt>() => {
                                     warn!(item_id = %item_id, "Leaving ambiguous native release with its original execution for operator verification");
@@ -13409,6 +13462,7 @@ impl BackgroundExecutor {
                             &self.pool, run_id, generation, &task_inputs, &task_name,
                         ).await?
                     };
+                    let mut retry_diagnostic = None;
                     if stage_attempt_number > 1 && p114_refinement {
                         let current_basis = crate::workflow_records::draft_basis(
                             &self.pool, run_id,
@@ -13426,6 +13480,10 @@ impl BackgroundExecutor {
                                     sha256: selected.output_hashes[name].clone(), content: content.clone(),
                                 });
                             }
+                            retry_diagnostic = crate::workflow_records::retry_diagnostics::missing_fields(
+                                &declared_outputs, &inputs, &selected.settling_stage_execution_id,
+                                &selected.settling_agent_execution_id,
+                            );
                         }
                     } else if stage_attempt_number > 1 {
                         if let Some(draft) =
@@ -13451,14 +13509,17 @@ impl BackgroundExecutor {
                                     &stage_execution_id.context("workflow record stage missing")?.to_string(), &agent_exec_id.to_string(),
                                     generation, &task_inputs,
                                 ).await?;
-                            for (name, content) in draft.outputs {
-                                use sha2::Digest;
-                                inputs.push(acp::input_context::WorkflowInput {
-                                    name: format!("retained_draft/{name}"),
-                                    generation: draft.expected_generation,
-                                    sha256: format!("{:x}", sha2::Sha256::digest(content.as_bytes())), content,
-                                });
-                            }
+                                for (name, content) in draft.outputs {
+                                    use sha2::Digest;
+                                    inputs.push(acp::input_context::WorkflowInput {
+                                        name: format!("retained_draft/{name}"),
+                                        generation: draft.expected_generation,
+                                        sha256: format!("{:x}", sha2::Sha256::digest(content.as_bytes())), content,
+                                    });
+                                }
+                                retry_diagnostic = crate::workflow_records::retry_diagnostics::missing_fields(
+                                    &declared_outputs, &inputs, &draft.stage_execution_id, &draft.agent_execution_id,
+                                );
                             }
                         }
                     }
@@ -13471,11 +13532,14 @@ impl BackgroundExecutor {
                     legacy_broad_discovery_policy = LegacyBroadDiscoveryPolicy::Disabled;
                     let output_instruction = p114_private_paths.as_ref()
                         .map(|paths| crate::proposal_file_control::output_directive(paths, &provider)).transpose()?.unwrap_or_default();
-                    format!("{prompt}\nForge record binding: {}\nBlocks named retained_draft/ are unaccepted drafts for correction.\n{output_instruction}",
-                        serde_json::json!({"run_id":run_id, "stage_id":stage_id, "stage_execution_id":stage_execution_id,
+                    let mut binding = serde_json::json!({"run_id":run_id, "stage_id":stage_id, "stage_execution_id":stage_execution_id,
                         "agent_execution_id":agent_exec_id, "expected_generation":generation, "task_name":task_name,
                         "outputs":declared_outputs.iter().filter(|d|d.output_name!="changed_files_manifest")
-                            .flat_map(|d| std::iter::once(&d.output_name).chain(d.companion_output_name.iter())).collect::<Vec<_>>()}))
+                            .flat_map(|d| std::iter::once(&d.output_name).chain(d.companion_output_name.iter())).collect::<Vec<_>>()});
+                    if let Some(diagnostic) = retry_diagnostic {
+                        binding["retry_diagnostic"] = diagnostic;
+                    }
+                    format!("{prompt}\nForge record binding: {binding}\nBlocks named retained_draft/ are unaccepted drafts for correction.\n{output_instruction}")
                 } else if policy_decision.is_some() || !declared_outputs.is_empty()
                 {
                     prompt_with_runtime_invocation_contract(
@@ -18385,10 +18449,7 @@ impl BackgroundExecutor {
             };
             let mut commit_lease = coordinator.prepare_and_lease(commit_intent).await?;
             if !coordinator.mark_write_started(&commit_lease).await? {
-                return Err(anyhow::anyhow!(
-                    "side_effect_cas_lost: mark_write_started CAS missed for effect {}; release adapter not invoked",
-                    commit_lease.effect_id
-                ));
+                return Err(ReleaseOwnershipLost(commit_lease.effect_id).into());
             }
 
             let commit_manifest = match Box::pin(crate::release::supervision::run(
@@ -18416,7 +18477,6 @@ impl BackgroundExecutor {
                         &manifest,
                     )?;
                     let manifest_artifact_id = manifest_artifact.id.to_string();
-                    let manifest_path = manifest_artifact.file_path.clone();
                     let evidence_summary = self
                         .write_p078_side_effect_evidence_manifest(
                             &run,
@@ -18425,7 +18485,7 @@ impl BackgroundExecutor {
                             &agent_id,
                             &commit_evidence_root,
                             &EffectKind::GitCommit,
-                            &manifest_path,
+                            &manifest_artifact,
                             "settled",
                         )
                         .await?;
@@ -18456,8 +18516,11 @@ impl BackgroundExecutor {
                         decision_json_hash: None,
                         disposition_id: None,
                     };
-                    db::repos::side_effects::executor_settle_cas_tx(&mut tx, &settle_params)
-                        .await?;
+                    if !db::repos::side_effects::executor_settle_cas_tx(&mut tx, &settle_params).await? {
+                        tx.rollback().await?;
+                        return Err(ReleaseOwnershipLost(commit_lease.effect_id).into());
+                    }
+                    manifest_artifact.publish()?;
                     tx.commit().await?;
                     let _ = self
                         .events
@@ -18469,7 +18532,7 @@ impl BackgroundExecutor {
                     info!(
                         run_id = %run_id,
                         stage_id = %stage_id,
-                        artifact_path = %manifest_path,
+                        artifact_path = %manifest_artifact.file_path,
                         "Release git_commit step completed"
                     );
                     manifest
@@ -18485,13 +18548,12 @@ impl BackgroundExecutor {
                         failure_stage: Some("git_commit".to_string()),
                         failure_reason: Some(error_str.clone()),
                     };
-                    let delivery_artifact = self
-                        .prepare_delivery_receipt_artifact_if_absent(
+                    let pending_delivery = self
+                        .stage_release_delivery(
                             &run,
                             &delivery_config,
                             &release_result,
                             &idea_title,
-                            None,
                             &stage_id,
                             &provider,
                             model.clone(),
@@ -18506,9 +18568,6 @@ impl BackgroundExecutor {
                             ),
                         )
                         .await?;
-                    if let Some(artifact) = delivery_artifact.as_ref() {
-                        artifacts::insert_tx(&mut tx, artifact).await?;
-                    }
                     let fail_params = db::repos::side_effects::ExecutorFailCasParams {
                         effect_id: &commit_lease.effect_id,
                         owner_instance_id: &commit_lease.owner_instance_id,
@@ -18518,6 +18577,13 @@ impl BackgroundExecutor {
                         last_error: &error_str,
                         now: chrono::Utc::now(),
                     };
+                    if !db::repos::side_effects::executor_fail_cas_tx(&mut tx, &fail_params).await? {
+                        tx.rollback().await?;
+                        return Err(ReleaseOwnershipLost(commit_lease.effect_id).into());
+                    }
+                    let delivery_artifact =
+                        Box::pin(pending_delivery.insert_tx(&mut tx, stage_execution_id)).await?;
+                    let now = chrono::Utc::now();
                     agent_executions::update_completed_tx(
                         &mut tx,
                         agent_exec_id,
@@ -18532,8 +18598,9 @@ impl BackgroundExecutor {
                         now,
                     )
                     .await?;
-                    db::repos::side_effects::executor_fail_cas_tx(&mut tx, &fail_params).await?;
+                    pending_delivery.publish_file()?;
                     tx.commit().await?;
+                    pending_delivery.project_after_commit();
                     if let Some(artifact) = delivery_artifact {
                         let _ = self
                             .events
@@ -18616,10 +18683,7 @@ impl BackgroundExecutor {
             };
             let mut push_lease = coordinator.prepare_and_lease(push_intent).await?;
             if !coordinator.mark_write_started(&push_lease).await? {
-                return Err(anyhow::anyhow!(
-                    "side_effect_cas_lost: mark_write_started CAS missed for effect {}; release adapter not invoked",
-                    push_lease.effect_id
-                ));
+                return Err(ReleaseOwnershipLost(push_lease.effect_id).into());
             }
 
             match Box::pin(crate::release::supervision::run(
@@ -18652,7 +18716,6 @@ impl BackgroundExecutor {
                         "git_push_receipt",
                         &receipt,
                     )?;
-                    let receipt_path = receipt_artifact.file_path.clone();
                     let receipt_artifact_id = receipt_artifact.id.to_string();
                     let evidence_summary = self
                         .write_p078_side_effect_evidence_manifest(
@@ -18662,7 +18725,7 @@ impl BackgroundExecutor {
                             &agent_id,
                             &push_evidence_root,
                             &EffectKind::GitPush,
-                            &receipt_path,
+                            &receipt_artifact,
                             "settled",
                         )
                         .await?;
@@ -18677,6 +18740,16 @@ impl BackgroundExecutor {
                         )
                         .await?;
                     artifacts::insert_tx(&mut tx, &receipt_artifact).await?;
+                    let now = chrono::Utc::now();
+                    agent_executions::update_completed_tx(
+                        &mut tx,
+                        agent_exec_id,
+                        AgentStatus::Completed,
+                        now,
+                    )
+                    .await?;
+                    Self::mark_release_agent_outputs_valid_tx(&mut tx, agent_exec_id, now).await?;
+                    work_items::enqueue_coupled(&mut tx, &advance_run).await?;
                     let settle_params = db::repos::side_effects::ExecutorSettleCasParams {
                         effect_id: &push_lease.effect_id,
                         owner_instance_id: &push_lease.owner_instance_id,
@@ -18687,24 +18760,18 @@ impl BackgroundExecutor {
                         settlement_txn_id: &uuid::Uuid::new_v4().to_string(),
                         last_error_kind: None,
                         last_error: None,
-                        now,
+                        now: chrono::Utc::now(),
                         settlement_source: "executor",
                         receipt_artifact_id: Some(receipt_artifact_id.as_str()),
                         decision_json: None,
                         decision_json_hash: None,
                         disposition_id: None,
                     };
-                    agent_executions::update_completed_tx(
-                        &mut tx,
-                        agent_exec_id,
-                        AgentStatus::Completed,
-                        now,
-                    )
-                    .await?;
-                    Self::mark_release_agent_outputs_valid_tx(&mut tx, agent_exec_id, now).await?;
-                    work_items::enqueue_coupled(&mut tx, &advance_run).await?;
-                    db::repos::side_effects::executor_settle_cas_tx(&mut tx, &settle_params)
-                        .await?;
+                    if !db::repos::side_effects::executor_settle_cas_tx(&mut tx, &settle_params).await? {
+                        tx.rollback().await?;
+                        return Err(ReleaseOwnershipLost(push_lease.effect_id).into());
+                    }
+                    receipt_artifact.publish()?;
                     tx.commit().await?;
                     self.work_queue.notify_ready();
                     let _ = self
@@ -18726,7 +18793,7 @@ impl BackgroundExecutor {
                     info!(
                         run_id = %run_id,
                         stage_id = %stage_id,
-                        receipt_path = %receipt_path,
+                        receipt_path = %receipt_artifact.file_path,
                         status = "completed",
                         "Release git_push step completed"
                     );
@@ -18743,13 +18810,12 @@ impl BackgroundExecutor {
                         failure_stage: Some("git_push".to_string()),
                         failure_reason: Some(error_str.clone()),
                     };
-                    let delivery_artifact = self
-                        .prepare_delivery_receipt_artifact_if_absent(
+                    let pending_delivery = self
+                        .stage_release_delivery(
                             &run,
                             &delivery_config,
                             &release_result,
                             &idea_title,
-                            None,
                             &stage_id,
                             &provider,
                             model.clone(),
@@ -18764,9 +18830,6 @@ impl BackgroundExecutor {
                             ),
                         )
                         .await?;
-                    if let Some(artifact) = delivery_artifact.as_ref() {
-                        artifacts::insert_tx(&mut tx, artifact).await?;
-                    }
                     let fail_params = db::repos::side_effects::ExecutorFailCasParams {
                         effect_id: &push_lease.effect_id,
                         owner_instance_id: &push_lease.owner_instance_id,
@@ -18774,8 +18837,15 @@ impl BackgroundExecutor {
                         observed_lease_renewed_at: push_lease.lease_renewed_at,
                         last_error_kind: "git_push_failed",
                         last_error: &error_str,
-                        now,
+                        now: chrono::Utc::now(),
                     };
+                    if !db::repos::side_effects::executor_fail_cas_tx(&mut tx, &fail_params).await? {
+                        tx.rollback().await?;
+                        return Err(ReleaseOwnershipLost(push_lease.effect_id).into());
+                    }
+                    let delivery_artifact =
+                        Box::pin(pending_delivery.insert_tx(&mut tx, stage_execution_id)).await?;
+                    let now = chrono::Utc::now();
                     agent_executions::update_completed_tx(
                         &mut tx,
                         agent_exec_id,
@@ -18790,8 +18860,9 @@ impl BackgroundExecutor {
                         now,
                     )
                     .await?;
-                    db::repos::side_effects::executor_fail_cas_tx(&mut tx, &fail_params).await?;
+                    pending_delivery.publish_file()?;
                     tx.commit().await?;
+                    pending_delivery.project_after_commit();
                     if let Some(artifact) = delivery_artifact {
                         let _ = self
                             .events
@@ -18882,10 +18953,7 @@ impl BackgroundExecutor {
             };
             let mut build_lease = coordinator.prepare_and_lease(build_intent).await?;
             if !coordinator.mark_write_started(&build_lease).await? {
-                return Err(anyhow::anyhow!(
-                    "side_effect_cas_lost: mark_write_started CAS missed for effect {}; release adapter not invoked",
-                    build_lease.effect_id
-                ));
+                return Err(ReleaseOwnershipLost(build_lease.effect_id).into());
             }
 
             let bundle_manifest = match Box::pin(crate::release::supervision::run(
@@ -18920,7 +18988,6 @@ impl BackgroundExecutor {
                         &bundle_manifest,
                     )?;
                     let bundle_artifact_id = bundle_artifact.id.to_string();
-                    let bundle_path = bundle_artifact.file_path.clone();
                     let evidence_summary = self
                         .write_p078_side_effect_evidence_manifest(
                             &run,
@@ -18929,7 +18996,7 @@ impl BackgroundExecutor {
                             &agent_id,
                             &build_evidence_root,
                             &EffectKind::BuildArchive,
-                            &bundle_path,
+                            &bundle_artifact,
                             "settled",
                         )
                         .await?;
@@ -18960,8 +19027,11 @@ impl BackgroundExecutor {
                         decision_json_hash: None,
                         disposition_id: None,
                     };
-                    db::repos::side_effects::executor_settle_cas_tx(&mut tx, &settle_params)
-                        .await?;
+                    if !db::repos::side_effects::executor_settle_cas_tx(&mut tx, &settle_params).await? {
+                        tx.rollback().await?;
+                        return Err(ReleaseOwnershipLost(build_lease.effect_id).into());
+                    }
+                    bundle_artifact.publish()?;
                     tx.commit().await?;
                     let _ = self
                         .events
@@ -18973,7 +19043,7 @@ impl BackgroundExecutor {
                     info!(
                         run_id = %run_id,
                         stage_id = %stage_id,
-                        bundle_path = %bundle_path,
+                        bundle_path = %bundle_artifact.file_path,
                         "Release build_archive step completed"
                     );
                     bundle_manifest
@@ -18989,13 +19059,12 @@ impl BackgroundExecutor {
                         failure_stage: Some("build_archive".to_string()),
                         failure_reason: Some(error_str.clone()),
                     };
-                    let delivery_artifact = self
-                        .prepare_delivery_receipt_artifact_if_absent(
+                    let pending_delivery = self
+                        .stage_release_delivery(
                             &run,
                             &delivery_config,
                             &release_result,
                             &idea_title,
-                            None,
                             &stage_id,
                             &provider,
                             model.clone(),
@@ -19010,9 +19079,6 @@ impl BackgroundExecutor {
                             ),
                         )
                         .await?;
-                    if let Some(artifact) = delivery_artifact.as_ref() {
-                        artifacts::insert_tx(&mut tx, artifact).await?;
-                    }
                     let fail_params = db::repos::side_effects::ExecutorFailCasParams {
                         effect_id: &build_lease.effect_id,
                         owner_instance_id: &build_lease.owner_instance_id,
@@ -19020,8 +19086,15 @@ impl BackgroundExecutor {
                         observed_lease_renewed_at: build_lease.lease_renewed_at,
                         last_error_kind: "build_archive_failed",
                         last_error: &error_str,
-                        now,
+                        now: chrono::Utc::now(),
                     };
+                    if !db::repos::side_effects::executor_fail_cas_tx(&mut tx, &fail_params).await? {
+                        tx.rollback().await?;
+                        return Err(ReleaseOwnershipLost(build_lease.effect_id).into());
+                    }
+                    let delivery_artifact =
+                        Box::pin(pending_delivery.insert_tx(&mut tx, stage_execution_id)).await?;
+                    let now = chrono::Utc::now();
                     agent_executions::update_completed_tx(
                         &mut tx,
                         agent_exec_id,
@@ -19036,8 +19109,9 @@ impl BackgroundExecutor {
                         now,
                     )
                     .await?;
-                    db::repos::side_effects::executor_fail_cas_tx(&mut tx, &fail_params).await?;
+                    pending_delivery.publish_file()?;
                     tx.commit().await?;
+                    pending_delivery.project_after_commit();
                     if let Some(artifact) = delivery_artifact {
                         let _ = self
                             .events
@@ -19136,10 +19210,7 @@ impl BackgroundExecutor {
             };
             let mut connect_lease = coordinator.prepare_and_lease(connect_intent).await?;
             if !coordinator.mark_write_started(&connect_lease).await? {
-                return Err(anyhow::anyhow!(
-                    "side_effect_cas_lost: mark_write_started CAS missed for effect {}; release adapter not invoked",
-                    connect_lease.effect_id
-                ));
+                return Err(ReleaseOwnershipLost(connect_lease.effect_id).into());
             }
 
             match Box::pin(crate::release::supervision::run(
@@ -19181,19 +19252,17 @@ impl BackgroundExecutor {
                         failure_stage: None,
                         failure_reason: None,
                     };
-                    let delivery_artifact = self
-                        .prepare_delivery_receipt_artifact_if_absent(
+                    let pending_delivery = self
+                        .stage_release_delivery(
                             &run,
                             &delivery_config,
                             &release_result,
                             &idea_title,
-                            None,
                             &stage_id,
                             &provider,
                             model.clone(),
                         )
                         .await?;
-                    let upload_path = upload_artifact.file_path.clone();
                     let upload_artifact_id = upload_artifact.id.to_string();
                     let evidence_summary = self
                         .write_p078_side_effect_evidence_manifest(
@@ -19203,7 +19272,7 @@ impl BackgroundExecutor {
                             &agent_id,
                             &connect_evidence_root,
                             &EffectKind::ConnectUpload,
-                            &upload_path,
+                            &upload_artifact,
                             "settled",
                         )
                         .await?;
@@ -19218,9 +19287,6 @@ impl BackgroundExecutor {
                         )
                         .await?;
                     artifacts::insert_tx(&mut tx, &upload_artifact).await?;
-                    if let Some(artifact) = delivery_artifact.as_ref() {
-                        artifacts::insert_tx(&mut tx, artifact).await?;
-                    }
                     let settle_params = db::repos::side_effects::ExecutorSettleCasParams {
                         effect_id: &connect_lease.effect_id,
                         owner_instance_id: &connect_lease.owner_instance_id,
@@ -19231,13 +19297,20 @@ impl BackgroundExecutor {
                         settlement_txn_id: &uuid::Uuid::new_v4().to_string(),
                         last_error_kind: None,
                         last_error: None,
-                        now,
+                        now: chrono::Utc::now(),
                         settlement_source: "executor",
                         receipt_artifact_id: Some(upload_artifact_id.as_str()),
                         decision_json: None,
                         decision_json_hash: None,
                         disposition_id: None,
                     };
+                    if !db::repos::side_effects::executor_settle_cas_tx(&mut tx, &settle_params).await? {
+                        tx.rollback().await?;
+                        return Err(ReleaseOwnershipLost(connect_lease.effect_id).into());
+                    }
+                    let delivery_artifact =
+                        Box::pin(pending_delivery.insert_tx(&mut tx, stage_execution_id)).await?;
+                    let now = chrono::Utc::now();
                     agent_executions::update_completed_tx(
                         &mut tx,
                         agent_exec_id,
@@ -19254,10 +19327,11 @@ impl BackgroundExecutor {
                     )
                     .await?;
                     work_items::enqueue_coupled(&mut tx, &advance_run).await?;
-                    db::repos::side_effects::executor_settle_cas_tx(&mut tx, &settle_params)
-                        .await?;
+                    upload_artifact.publish()?;
+                    pending_delivery.publish_file()?;
                     tx.commit().await?;
                     self.work_queue.notify_ready();
+                    pending_delivery.project_after_commit();
                     let _ = self
                         .events
                         .send(domain::events::DomainEvent::ArtifactCreated {
@@ -19292,7 +19366,7 @@ impl BackgroundExecutor {
                     info!(
                         run_id = %run_id,
                         stage_id = %stage_id,
-                        upload_path = %upload_path,
+                        upload_path = %upload_artifact.file_path,
                         "Release connect_upload step completed"
                     );
                     return Ok(());
@@ -19308,13 +19382,12 @@ impl BackgroundExecutor {
                         failure_stage: Some("connect_upload".to_string()),
                         failure_reason: Some(error_str.clone()),
                     };
-                    let delivery_artifact = self
-                        .prepare_delivery_receipt_artifact_if_absent(
+                    let pending_delivery = self
+                        .stage_release_delivery(
                             &run,
                             &delivery_config,
                             &release_result,
                             &idea_title,
-                            None,
                             &stage_id,
                             &provider,
                             model.clone(),
@@ -19329,9 +19402,6 @@ impl BackgroundExecutor {
                             ),
                         )
                         .await?;
-                    if let Some(artifact) = delivery_artifact.as_ref() {
-                        artifacts::insert_tx(&mut tx, artifact).await?;
-                    }
                     let fail_params = db::repos::side_effects::ExecutorFailCasParams {
                         effect_id: &connect_lease.effect_id,
                         owner_instance_id: &connect_lease.owner_instance_id,
@@ -19339,8 +19409,15 @@ impl BackgroundExecutor {
                         observed_lease_renewed_at: connect_lease.lease_renewed_at,
                         last_error_kind: "connect_upload_failed",
                         last_error: &error_str,
-                        now,
+                        now: chrono::Utc::now(),
                     };
+                    if !db::repos::side_effects::executor_fail_cas_tx(&mut tx, &fail_params).await? {
+                        tx.rollback().await?;
+                        return Err(ReleaseOwnershipLost(connect_lease.effect_id).into());
+                    }
+                    let delivery_artifact =
+                        Box::pin(pending_delivery.insert_tx(&mut tx, stage_execution_id)).await?;
+                    let now = chrono::Utc::now();
                     agent_executions::update_completed_tx(
                         &mut tx,
                         agent_exec_id,
@@ -19355,8 +19432,9 @@ impl BackgroundExecutor {
                         now,
                     )
                     .await?;
-                    db::repos::side_effects::executor_fail_cas_tx(&mut tx, &fail_params).await?;
+                    pending_delivery.publish_file()?;
                     tx.commit().await?;
+                    pending_delivery.project_after_commit();
                     if let Some(artifact) = delivery_artifact {
                         let _ = self
                             .events
@@ -20025,7 +20103,7 @@ impl BackgroundExecutor {
             ).await?;
         }
         for artifact in &declared_artifacts_to_insert {
-            artifacts::insert_tx(&mut tx, artifact).await?;
+            artifacts::insert_declared_tx(&mut tx, artifact).await?;
         }
         let mut projection_dirty = false;
         // P083: track late-output overflow for cancel_late_output_overflow latch.
@@ -21124,17 +21202,10 @@ impl BackgroundExecutor {
         model: Option<String>,
         name: &str,
         value: &T,
-    ) -> Result<Artifact> {
+    ) -> Result<PreparedReleaseArtifact> {
         let path = self.resolve_release_artifact_path(run, name);
-        if let Some(parent) = std::path::Path::new(&path).parent() {
-            std::fs::create_dir_all(parent)
-                .map_err(|e| anyhow::anyhow!("create artifact dir {}: {}", parent.display(), e))?;
-        }
-        let json = serde_json::to_string_pretty(value)?;
-        std::fs::write(&path, &json)
-            .map_err(|e| anyhow::anyhow!("write artifact {}: {}", path, e))?;
-
-        Ok(Artifact {
+        let json = serde_json::to_vec_pretty(value)?;
+        let artifact = Artifact {
             id: domain::ids::ArtifactId::new(),
             run_id: run.id,
             stage_id: stage_id.to_string(),
@@ -21152,7 +21223,8 @@ impl BackgroundExecutor {
             report_kind: None,
             report_version: None,
             agent_execution_id: None,
-        })
+        };
+        Ok(PreparedReleaseArtifact { artifact, bytes: Some(json) })
     }
 
     fn p078_side_effect_evidence_root(
@@ -21220,11 +21292,11 @@ impl BackgroundExecutor {
         agent_id: &str,
         evidence_root: &str,
         effect_kind: &EffectKind,
-        receipt_path: &str,
+        receipt: &PreparedReleaseArtifact,
         status: &str,
     ) -> Result<String> {
-        let receipt_bytes = std::fs::read(receipt_path)
-            .map_err(|e| anyhow::anyhow!("read side-effect receipt {}: {}", receipt_path, e))?;
+        let receipt_path = &receipt.file_path;
+        let receipt_bytes = receipt.bytes.clone().ok_or_else(|| anyhow::anyhow!("missing release receipt bytes"))?;
         let receipt_sha = sha256_hex(&receipt_bytes);
         let evidence_root_hash = sha256_hex(evidence_root.as_bytes());
         let evidence_root_slug = &evidence_root_hash[..16];
@@ -21540,7 +21612,7 @@ impl BackgroundExecutor {
         stage_id: &str,
         provider: &str,
         model: Option<String>,
-    ) -> Result<Option<Artifact>> {
+    ) -> Result<Option<PreparedReleaseArtifact>> {
         if crate::command_handler::compile_run_plan_from_snapshot(run)?
             .is_some_and(|plan| crate::review_context_handoff::enabled(&plan))
         {
@@ -21552,8 +21624,24 @@ impl BackgroundExecutor {
                 review_status,
                 stage_id,
             ))
-            .await;
+            .await.map(|row| row.map(|artifact| PreparedReleaseArtifact { artifact, bytes: None }));
         }
+        self.prepare_file_delivery_receipt(
+            run, delivery_config, release_result, idea_title, review_status, stage_id, provider, model,
+        ).await
+    }
+
+    async fn prepare_file_delivery_receipt(
+        &self,
+        run: &domain::run::Run,
+        delivery_config: &DeliveryConfiguration,
+        release_result: &ReleaseResult,
+        idea_title: &str,
+        review_status: Option<&str>,
+        stage_id: &str,
+        provider: &str,
+        model: Option<String>,
+    ) -> Result<Option<PreparedReleaseArtifact>> {
         let Some(receipt) = self.build_release_delivery_receipt(
             run, delivery_config, release_result, idea_title, review_status,
         ).await? else { return Ok(None); };
@@ -21703,6 +21791,7 @@ impl BackgroundExecutor {
         else {
             return Ok(None);
         };
+        artifact.publish()?;
         let path = artifact.file_path.clone();
         artifacts::insert(&self.pool, &artifact).await?;
         let _ = self
@@ -21749,9 +21838,8 @@ impl BackgroundExecutor {
 
     async fn backfill_delivery_receipt_if_eligible(&self, run: &domain::run::Run) -> Result<bool> {
         let run_id = run.id;
-
-        if crate::command_handler::compile_run_plan_from_snapshot(run)?
-            .is_some_and(|p| p.versioned_outputs || crate::review_context_handoff::enabled(&p))
+        let plan = crate::command_handler::compile_run_plan_from_snapshot(&run)?;
+        if plan.as_ref().is_some_and(|p| p.versioned_outputs || crate::review_context_handoff::enabled(p))
         {
             // Versioned receipts settle with their external effect. File v1
             // receipts also require an accepted immutable snapshot; terminal
@@ -21760,6 +21848,9 @@ impl BackgroundExecutor {
                 crate::workflow_records::latest(&self.pool, run_id, "delivery_receipt").await?
             {
                 serde_json::from_str::<crate::release::DeliveryReceipt>(&record.content)?;
+                if plan.as_ref().is_some_and(|p| !p.versioned_outputs) {
+                    review_context_receipt::replay_file_projection(&self.pool, run, &record).await?;
+                }
             }
             return Ok(false);
         }

@@ -1,0 +1,120 @@
+{
+  "export-green": {
+    "index.log": {
+      "observations": [
+        "test repos::projections::tests::p117_required_export_ack_keeps_its_barrier_and_original_frontier ... ok",
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 771 filtered out; finished in 0.13s"
+      ],
+      "original": {
+        "bytes": 56953,
+        "finished_utc": "2026-12-22T23:11:20.345743+00:00",
+        "sha256": "00a6554a7f3ddb611e847abbcefa47f9882217f42cc77185f9beb0331952bb7f"
+      }
+    },
+    "p117_gate_evidence_test.log": {
+      "observations": [
+        "test result: ok. 1 passed; 0 failed",
+        "Ran 36 tests in 1.823s",
+        "OK"
+      ],
+      "original": {
+        "bytes": 2855,
+        "finished_utc": "2026-12-22T23:10:24.021007+00:00",
+        "sha256": "0186be2e0a71deba5dd6bd7ba8b604f0d026045c5fcacdfbb1e51f55861ebfaa"
+      }
+    },
+    "p117_load_test.log": {
+      "observations": [
+        "Ran 20 tests in 0.097s",
+        "OK"
+      ],
+      "original": {
+        "bytes": 119,
+        "finished_utc": "2026-12-22T23:10:24.216962+00:00",
+        "sha256": "6cf2c93016f6ac3aa0a3614274a55552f19b2846516e4081c404c45f2a3822cb"
+      }
+    }
+  },
+  "export-red": {
+    "index.log": {
+      "observations": [
+        "test repos::projections::tests::p117_required_export_ack_keeps_its_barrier_and_original_frontier ... ok",
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 771 filtered out; finished in 0.14s"
+      ],
+      "original": {
+        "bytes": 57177,
+        "finished_utc": "2026-12-22T23:08:50.980045+00:00",
+        "sha256": "46771f46d783e40c993e0bea20ed84f2f28cc67a06855c20d0cf80a9693e5913"
+      }
+    },
+    "p117_gate_evidence_test.log": {
+      "observations": [
+        "test result: ok. 1 passed; 0 failed",
+        "Ran 36 tests in 1.639s",
+        "OK"
+      ],
+      "original": {
+        "bytes": 2825,
+        "finished_utc": "2026-12-22T23:07:49.946437+00:00",
+        "sha256": "08ca38363201e5c2e89d83ad06a26f8d7ea109675be5643e6e640806ebf68898"
+      }
+    },
+    "p117_load_test.log": {
+      "observations": [
+        "AssertionError: Lists differ: ['observer', 'relay'] != ['relay', 'observer']",
+        "- ['observer', 'relay']",
+        "AssertionError: Lists differ: ['observer', 'relay'] != ['relay', 'observer']",
+        "- ['observer', 'relay']",
+        "AssertionError: Lists differ: ['observer', 'relay'] != ['relay', 'observer']",
+        "- ['observer', 'relay']",
+        "AssertionError: Lists differ: ['observer', 'relay'] != ['relay', 'observer']",
+        "- ['observer', 'relay']",
+        "Ran 20 tests in 0.093s",
+        "FAILED (failures=4)"
+      ],
+      "original": {
+        "bytes": 4219,
+        "finished_utc": "2026-12-22T23:07:50.804124+00:00",
+        "sha256": "84d9f6615f85ee540170eb1c1b8bfcaf0383adfa244f58d2347b42b3015cc739"
+      }
+    }
+  },
+  "export-red2": {
+    "index.log": {
+      "observations": [
+        "test repos::projections::tests::p117_required_export_ack_keeps_its_barrier_and_original_frontier ... FAILED",
+        "left: TelemetryRollup",
+        "right: CriticalBarrier",
+        "test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 771 filtered out; finished in 0.13s"
+      ],
+      "original": {
+        "bytes": 57564,
+        "finished_utc": "2026-12-22T23:10:09.018320+00:00",
+        "sha256": "1c9feb1273ff2722d6ddadf67a9ec80ca466cb09a6848fd9a65e481f99411ca0"
+      }
+    },
+    "p117_gate_evidence_test.log": {
+      "observations": [
+        "test result: ok. 1 passed; 0 failed",
+        "Ran 36 tests in 1.823s",
+        "OK"
+      ],
+      "original": {
+        "bytes": 2825,
+        "finished_utc": "2026-12-22T23:09:14.520742+00:00",
+        "sha256": "306eacab4e25798c3b4dea271e9a09dc48a18a83e7faf327af94095363c2619e"
+      }
+    },
+    "p117_load_test.log": {
+      "observations": [
+        "Ran 20 tests in 0.092s",
+        "OK"
+      ],
+      "original": {
+        "bytes": 119,
+        "finished_utc": "2026-12-22T23:09:14.704541+00:00",
+        "sha256": "3fa2921c1c1cd0fb98c90495e92cd35645cd336291b09b33d66018387f90ac8e"
+      }
+    }
+  }
+}

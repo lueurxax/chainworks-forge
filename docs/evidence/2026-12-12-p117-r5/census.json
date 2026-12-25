@@ -1,0 +1,29 @@
+{
+  "observations": [
+    {
+      "scope": "current control plane, visible runs only, read-only runs.list, runs.get for each active ID, runs.list",
+      "started_utc": "2026-12-12 13:08:52 UTC",
+      "ended_utc": "2026-12-12 13:08:53 UTC",
+      "stable_visible_ids_and_status": true,
+      "active": 8,
+      "unresolved": 0,
+      "by_status_snapshot_mode": {
+        "running_implicit_files": 3,
+        "blocked_implicit_files": 5
+      }
+    },
+    {
+      "scope": "current control plane, visible runs only, read-only runs.list, runs.get for each active ID, runs.list",
+      "started_utc": "2026-12-12 21:10:12 UTC",
+      "ended_utc": "2026-12-12 21:10:13 UTC",
+      "stable_visible_ids_and_status": true,
+      "active": 8,
+      "unresolved": 0,
+      "by_status_snapshot_mode": {
+        "running_implicit_files": 3,
+        "blocked_implicit_files": 5
+      }
+    }
+  ],
+  "notes": "Both captures were individually stable. Counts do not establish that the same IDs were visible in both observations. Missing execution.artifact_transport selects the historical file contract."
+}

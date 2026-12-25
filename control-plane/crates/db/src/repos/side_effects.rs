@@ -544,7 +544,7 @@ pub async fn executor_settle_cas_tx(
              )
              AND (
                (status = 'executing'
-                AND lease_expires_at >= $6
+                AND lease_expires_at::timestamptz >= $6::text::timestamptz
                 AND lease_renewed_at = $9)
                OR
                (status = 'externally_observed')
@@ -645,7 +645,7 @@ pub struct ExecutorFailCasParams<'a> {
 }
 
 /// Transition an executing effect to needs_reconciliation after a release failure.
-/// CAS predicate: status=executing AND owner matches AND lease_renewed_at matches.
+/// Requires a live executing lease with the same owner and renewal.
 /// Returns Ok(true) on success, Ok(false) if CAS lost (reaper already transitioned),
 /// Err(e) on DB error.
 pub async fn executor_fail_cas(
@@ -675,6 +675,7 @@ pub async fn executor_fail_cas_tx(
            WHERE id = $4
              AND status = 'executing'
              AND owner_instance_id = $5
+             AND lease_expires_at::timestamptz >= $3::text::timestamptz
              AND COALESCE(lease_renewed_at, lease_acquired_at) = $6"#,
     )
     .bind(params.last_error_kind)
@@ -1087,7 +1088,7 @@ pub async fn list_attempts(
 // ── Count helpers ─────────────────────────────────────────────────────────────
 
 /// Mark the effect as having started an external write.
-/// Requires: status='executing', matching owner_instance_id, external_write_attempted=0,
+/// Requires a live lease and deadline, executing status, matching owner, no prior write,
 /// and no existing settlement. Returns Ok(false) on CAS miss (caller must abort).
 pub async fn mark_external_write_started<'e>(
     executor: impl sqlx::Executor<'e, Database = Postgres>,
@@ -1104,6 +1105,8 @@ pub async fn mark_external_write_started<'e>(
              AND status = 'executing'
              AND owner_instance_id = $3
              AND external_write_attempted = 0
+             AND lease_expires_at::timestamptz > GREATEST($1::text::timestamptz, clock_timestamp())
+             AND (deadline_at IS NULL OR deadline_at::timestamptz > GREATEST($1::text::timestamptz, clock_timestamp()))
              AND NOT EXISTS (
                SELECT 1 FROM side_effect_settlements WHERE side_effect_id = $2
              )"#,

@@ -6,7 +6,23 @@ use thiserror::Error;
 
 /// The bounded proposal writer has one reviewed model and one initial bundle.
 /// Admission and the live adapter must enforce exactly the same contract.
-pub const OLLAMA_TEXT_PINNED_MODEL: &str = "qwen3.8:27b-dflash2-nvfp4@sha256:101561134c0159bc01bccaa939fdea35c8e885bb16ad6654d3255fa0dd481c41";
+pub const OLLAMA_TEXT_PINNED_MODEL: &str =
+    "muse-glimmer-1.5:30b-nvfp4@sha256:4cf00de1d52460d18f0db1f3af41f2be666c46e95aa6b8f0120d923f9a6b63ab";
+/// Previously admitted runs keep their exact catalog binding on resume.
+pub const OLLAMA_TEXT_PREVIOUS_MODEL: &str = "qwen3.8:27b-dflash2-nvfp4@sha256:101561134c0159bc01bccaa939fdea35c8e885bb16ad6654d3255fa0dd481c41";
+
+const FROZEN_QWEN4: &str =
+    "qwen4:35b-a3b-nvfp4@sha256:3586b16b4539c00b95fe3314a68008c45077540e0b490edea14495a1c22dcfb0";
+
+pub fn ollama_text_pin(model: Option<&str>, frozen: bool) -> Option<&'static str> {
+    match model {
+        Some(OLLAMA_TEXT_PINNED_MODEL) => Some(OLLAMA_TEXT_PINNED_MODEL),
+        Some(FROZEN_QWEN4) if frozen => Some(FROZEN_QWEN4),
+        Some(OLLAMA_TEXT_PREVIOUS_MODEL) if frozen => Some(OLLAMA_TEXT_PREVIOUS_MODEL),
+        _ => None,
+    }
+}
+
 pub const OLLAMA_TEXT_REFINEMENT_OUTPUTS: [&str; 3] = [
     "proposal_current",
     "proposal_revision_summary",

@@ -72,9 +72,9 @@ fn draft_basis_schema() -> Value {
 }
 
 pub fn submit_spec() -> McpTool {
-    McpTool {
+    let mut spec = McpTool {
         name: "workflow_outputs.submit".into(),
-        description: "Stage UTF-8 values for a claimed execution. For binary proofs PUT bytes with Content-Length to /mcp/runs/{run}/workflow-proofs/{stage}/{execution}/{base}/{name}/{sha256} and use the returned output descriptor as that value. The engine accepts the complete bundle at settlement. Identical retries return the same receipt.".into(),
+        description: "Stage UTF-8 values for a claimed execution. For binary proofs PUT bytes with Content-Length to /mcp/runs/{run}/workflow-proofs/{stage}/{execution}/{base}/{name}/{sha256} and use the returned output descriptor as that value. The engine accepts the complete bundle at settlement. Identical retries preserve the staged receipt. Set include_accepted_generation to read the accepted version of this exact submission, or null until settlement. This requires workflow output read access.".into(),
         input_schema: closed_object(json!({
             "run_id": {"type": "string", "format": "uuid"},
             "stage_execution_id": {"type": "string", "format": "uuid"},
@@ -92,7 +92,13 @@ pub fn submit_spec() -> McpTool {
             "expected_generation": generation_schema(),
             "idempotency_key": idempotency_key_schema(),
         }))),
-    }
+    };
+    // These are optional enrichments. Keep the original required keys for
+    // old submitters, including write-only operators.
+    spec.input_schema["properties"]["include_accepted_generation"] = json!({"type": "boolean"});
+    let schema = spec.output_schema.as_mut().expect("submit output schema");
+    schema["properties"]["accepted_generation"] = json!({"type": ["integer", "null"], "minimum": 1});
+    spec
 }
 
 pub fn amend_spec() -> McpTool {
@@ -257,6 +263,8 @@ struct SubmissionArgs {
     expected_generation: i64,
     idempotency_key: String,
     outputs: BTreeMap<String, String>,
+    #[serde(default)]
+    include_accepted_generation: bool,
 }
 
 fn require_run(principal: &auth::Principal, run_id: RunId) -> Result<()> {
@@ -285,24 +293,37 @@ pub async fn submit(
     {
         return Err(OutputError::Scope.into());
     }
-    workflow_outputs::submit(
-        pool,
-        &CommitOutputs {
-            run_id: args.run_id,
-            stage_execution_id: &args.stage_execution_id.to_string(),
-            agent_execution_id: Some(&args.agent_execution_id.to_string()),
-            expected_generation: args.expected_generation,
-            idempotency_key: &args.idempotency_key,
-            inputs: &[],
-            outputs: &args.outputs,
-        },
-    )
-    .await?;
-    Ok(json!({
+    if args.include_accepted_generation
+        && !auth::is_resource_allowed(
+            principal,
+            auth::ResourceTemplateId::ChainworksWorkflowOutput,
+        )
+    {
+        return Err(OutputError::Scope.into());
+    }
+    let stage = args.stage_execution_id.to_string();
+    let execution = args.agent_execution_id.to_string();
+    let request = CommitOutputs {
+        run_id: args.run_id,
+        stage_execution_id: &stage,
+        agent_execution_id: Some(&execution),
+        expected_generation: args.expected_generation,
+        idempotency_key: &args.idempotency_key,
+        inputs: &[],
+        outputs: &args.outputs,
+    };
+    workflow_outputs::submit(pool, &request).await?;
+    let mut receipt = json!({
         "schema_version": 1, "status": "staged", "run_id": args.run_id,
         "stage_execution_id": args.stage_execution_id, "agent_execution_id": args.agent_execution_id,
         "expected_generation": args.expected_generation, "idempotency_key": args.idempotency_key
-    }))
+    });
+    if args.include_accepted_generation {
+        let version =
+            workflow_outputs::accepted_submission_generation(pool, &request, &principal.id).await?;
+        receipt["accepted_generation"] = json!(version);
+    }
+    Ok(receipt)
 }
 
 pub async fn read(

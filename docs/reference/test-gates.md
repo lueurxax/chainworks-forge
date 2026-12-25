@@ -2421,3 +2421,28 @@ The gate exercises the production `ollama_text` adapter against local HTTP fixtu
 The separate ignored executor case `p114_ollama_text_real_stock_task_api_and_native_file` requires the exact installed local Ollama model. It runs one real inference in each output mode and checks the accepted generation, all three outputs and the bounded-model completion receipt. Default enrollment still requires its own evidence. [Supported model and transport](retained-proposal-drafts-and-repair.md#provider-calls-and-recovery)
 
 The registered matched model comparison, separate failed baseline, held-out defects and blind assessment run through `docs/evidence/2026-12-10-p114-r4/matched.py` and `blind.py`. Earlier trials remain under `docs/evidence/2026-12-09-p114/`. Timings, engineering-cost limitations and quality findings belong in their evidence records. A passing code gate does not satisfy model-quality or rollout-admission conditions by itself.
+
+### `proposal-117|p117`
+
+The [versioned API and Files](versioned-workflow-api-and-human-files.md) regression gate requires managed Cargo, Docker and the PostgreSQL image registered by the review storage fixture.
+
+```bash
+./scripts/test-gate.sh proposal-117 --behavioral-only
+./scripts/test-gate.sh proposal-117-swift
+```
+
+The first command creates a private loopback PostgreSQL instance and verifies its identity before running native tests. It checks the rollout declaration, independent receiver, workflow admission, persistence, release, HTTP, MCP and GraphQL predicates. The report lists each executed test and fingerprints its source. Its verdict covers behavioral checks. The Swift command runs the unit tests for the client read boundary.
+
+To inspect the Files query plan independently, run `python3 -E -B scripts/p117_list_cost.py`. The test uses PostgreSQL EXPLAIN ANALYZE. It compares the same two publications at 0, 100 and 1,000 unrelated outputs and checks the exact visible versions, the page index and the measured visits.
+
+Run the paired Files UI test only on the approved UI Mac with the same checkout and PostgreSQL fixture prerequisites.
+
+```bash
+ssh test@SMacBook.local "cd '/Users/test/chainworks-remote' && ./scripts/test-gate.sh proposal-117-ui"
+```
+
+The acceptance driver records the scheduled trials with `./scripts/test-gate.sh proposal-117 --acceptance-trials --out "$OUT" --archives "$ARCHIVES"`. The isolated local study uses the [same Muse pin as new proposal repairs](retained-proposal-drafts-and-repair.md). It retains previous editor budgets and grades each distinct candidate without revealing its transport. Prior model measurements remain separate.
+
+Use `./scripts/test-gate.sh proposal-117 --assess "$OUT" --evidence "$SUPPLEMENT"` to check the binding between that run and its supplementary records. Missing model, route, observer, operator or remote UI evidence keeps the gate on hold.
+
+Workflow cutover requires separate E1–E4 and DB1–DB3 evidence. Historical file and API trials retain their original storage and source identities. They cannot qualify a new PostgreSQL candidate.

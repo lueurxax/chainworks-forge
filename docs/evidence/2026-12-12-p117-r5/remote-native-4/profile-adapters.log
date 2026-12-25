@@ -1,0 +1,53 @@
+   Compiling engine v0.1.0 (/Users/test/chainworks-p117-paPGc0B7/paired/control-plane/crates/engine)
+warning: function `content_for_uri_tx` is never used
+   --> crates/db/src/repos/workflow_outputs.rs:115:21
+    |
+115 | pub(super) async fn content_for_uri_tx(
+    |                     ^^^^^^^^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `db` (lib) generated 1 warning
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 41.90s
+     Running tests/p117_profile_adapters.rs (/Users/test/Library/Caches/Chainworks Forge/cargo-target/p117-r5-paPGc0B7-ui/debug/deps/p117_profile_adapters-7eb30c2f2ec0a53a)
+
+running 1 test
+test p117_all_shipped_profiles_exchange_versioned_records_through_real_adapters ... ok
+
+successes:
+
+---- p117_all_shipped_profiles_exchange_versioned_records_through_real_adapters stdout ----
+P117 adapter {"adapter":"codex","observed":{"argv":[],"configs":[["reasoning_effort","high"]],"model":"gpt-6-astra","record":{"content":"profile/astra_audit_critical/real_adapter","generation":1,"name":"idea_brief","sha256":"40e5106b465409279737968a70623c74a2c7ed86bb1ddd082426fbd7d5ec35ca"}},"trial":"profile/astra_audit_critical/real_adapter"}
+P117 adapter {"adapter":"codex","observed":{"argv":[],"configs":[["reasoning_effort","high"]],"model":"gpt-6-astra","record":{"content":"profile/astra_builder_critical/real_adapter","generation":2,"name":"idea_brief","sha256":"93ee0984f0ce6736db7fc1dddb344195eec79f79f3ce9162fc57e7deb8f42c8c"}},"trial":"profile/astra_builder_critical/real_adapter"}
+P117 adapter {"adapter":"codex","observed":{"argv":[],"configs":[["reasoning_effort","high"]],"model":"gpt-6-astra","record":{"content":"profile/astra_orchestrator_critical/real_adapter","generation":3,"name":"idea_brief","sha256":"db076678e82958afe900920efb5048d8479c4f7a6a7cfb0adbe4f786e23ae18c"}},"trial":"profile/astra_orchestrator_critical/real_adapter"}
+P117 adapter {"adapter":"claude","observed":{"argv":[],"configs":[["model","claude-opus-5-5"]],"model":"claude-opus-5-5","record":{"content":"profile/claude_auditor_medium/real_adapter","generation":4,"name":"idea_brief","sha256":"c526f8df1bae5f04fe1951a2dad4d84fb8a9aa3402ae579b889e7bf71d5d7614"}},"trial":"profile/claude_auditor_medium/real_adapter"}
+P117 adapter {"adapter":"claude","observed":{"argv":[],"configs":[["model","claude-sonnet-5-5"]],"model":"claude-sonnet-5-5","record":{"content":"profile/claude_builder_high/real_adapter","generation":5,"name":"idea_brief","sha256":"03b4119b462480dff0ffd31440edb33acf30f41f12cac48bfe3fba69cefe5825"}},"trial":"profile/claude_builder_high/real_adapter"}
+P117 adapter {"adapter":"claude","observed":{"argv":[],"configs":[["model","claude-sonnet-5-5"]],"model":"claude-sonnet-5-5","record":{"content":"profile/claude_docs_medium/real_adapter","generation":6,"name":"idea_brief","sha256":"7ed02453e476830b3dcb07d193b832bfaad5093233e5c05f44edc839e6c7675b"}},"trial":"profile/claude_docs_medium/real_adapter"}
+P117 adapter {"adapter":"claude","observed":{"argv":[],"configs":[["model","claude-opus-5-5"]],"model":"claude-opus-5-5","record":{"content":"profile/claude_orchestrator_high/real_adapter","generation":7,"name":"idea_brief","sha256":"5bd3fd9dddfbaa54c2f630bf107e3d7a814993f1fefabeea6bd7d9b682695029"}},"trial":"profile/claude_orchestrator_high/real_adapter"}
+P117 adapter {"adapter":"claude","observed":{"argv":[],"configs":[["model","claude-opus-5-5"]],"model":"claude-opus-5-5","record":{"content":"profile/claude_prepush_medium/real_adapter","generation":8,"name":"idea_brief","sha256":"3969bc569174a267bb694aa5725de7961ea6c7583bb162f964d46012a12038f6"}},"trial":"profile/claude_prepush_medium/real_adapter"}
+P117 adapter {"adapter":"claude","observed":{"argv":[],"configs":[["model","claude-opus-5-5"]],"model":"claude-opus-5-5","record":{"content":"profile/claude_product_high/real_adapter","generation":9,"name":"idea_brief","sha256":"3dc2cc17f4b6a7878ce883d1b4eb5abd0e005edf0affc9a883313aed1b98b800"}},"trial":"profile/claude_product_high/real_adapter"}
+P117 adapter {"adapter":"claude","observed":{"argv":[],"configs":[["model","claude-sonnet-5-5"]],"model":"claude-sonnet-5-5","record":{"content":"profile/claude_retrospective_medium/real_adapter","generation":10,"name":"idea_brief","sha256":"d83337819a3ef7483dfce1540154003450fb810e7bfb1d20e2e5ec19704c9793"}},"trial":"profile/claude_retrospective_medium/real_adapter"}
+P117 adapter {"adapter":"claude","observed":{"argv":[],"configs":[["model","claude-opus-5-5"]],"model":"claude-opus-5-5","record":{"content":"profile/claude_security_high/real_adapter","generation":11,"name":"idea_brief","sha256":"0b31fa2c54db33ede29a537875eb431a35dbb8c4300208e8282ae2dd35fc6143"}},"trial":"profile/claude_security_high/real_adapter"}
+P117 adapter {"adapter":"claude","observed":{"argv":[],"configs":[["model","claude-opus-5-5"]],"model":"claude-opus-5-5","record":{"content":"profile/claude_steward_high/real_adapter","generation":12,"name":"idea_brief","sha256":"78daf2dd3417fb674b1a068a53f22e6eab0fd11a6421227bb110a6817b4fc709"}},"trial":"profile/claude_steward_high/real_adapter"}
+P117 adapter {"adapter":"claude","observed":{"argv":[],"configs":[["model","claude-opus-5-5"]],"model":"claude-opus-5-5","record":{"content":"profile/claude_writer_high/real_adapter","generation":13,"name":"idea_brief","sha256":"11084cc889a2cf3e193ab333bd18dde98cb11a3e41ea3319b063cf87f5d3bd2b"}},"trial":"profile/claude_writer_high/real_adapter"}
+P117 adapter {"adapter":"codex","observed":{"argv":[],"configs":[["reasoning_effort","high"]],"model":"gpt-6.1-sol","record":{"content":"profile/codex_architect_high/real_adapter","generation":14,"name":"idea_brief","sha256":"d4864acd94ea9f717d0a01414b9bf321c3cc878922c2d5e1dc4c101a9574d782"}},"trial":"profile/codex_architect_high/real_adapter"}
+P117 adapter {"adapter":"codex","observed":{"argv":[],"configs":[["reasoning_effort","high"]],"model":"gpt-6.1-sol","record":{"content":"profile/codex_audit_high/real_adapter","generation":15,"name":"idea_brief","sha256":"85f5d8e686a77dab690611338051af8866508d8e53b36e4675bada676bd7d175"}},"trial":"profile/codex_audit_high/real_adapter"}
+P117 adapter {"adapter":"codex","observed":{"argv":[],"configs":[["reasoning_effort","high"]],"model":"gpt-6.1-sol","record":{"content":"profile/codex_builder_high/real_adapter","generation":16,"name":"idea_brief","sha256":"a1d07029c354874a215b3f255ef27cd2b5ec1a3ce6900dddcf62c17ddd2df2fc"}},"trial":"profile/codex_builder_high/real_adapter"}
+P117 adapter {"adapter":"codex","observed":{"argv":[],"configs":[["reasoning_effort","high"]],"model":"gpt-6-luna","record":{"content":"profile/codex_ops_low/real_adapter","generation":17,"name":"idea_brief","sha256":"dab5d6c5ead7ce85cabddfe7af97a10b3440220b0d14990ffaef84a2f46fc326"}},"trial":"profile/codex_ops_low/real_adapter"}
+P117 adapter {"adapter":"codex","observed":{"argv":[],"configs":[["reasoning_effort","high"]],"model":"gpt-6.1-sol","record":{"content":"profile/codex_orchestrator_acp/real_adapter","generation":18,"name":"idea_brief","sha256":"b35a6d41d51497f1a43ff87c7e73efc2de41ce4b06e477a08403105ffd929ad9"}},"trial":"profile/codex_orchestrator_acp/real_adapter"}
+P117 adapter {"adapter":"codex","observed":{"argv":[],"configs":[["reasoning_effort","high"]],"model":"gpt-6.1-sol","record":{"content":"profile/codex_orchestrator_high/real_adapter","generation":19,"name":"idea_brief","sha256":"f17faffc0944db615e48d80b4e42281f3d03aa05eb7d3eeb7c7b9eed254f7c6e"}},"trial":"profile/codex_orchestrator_high/real_adapter"}
+P117 adapter {"adapter":"codex","observed":{"argv":[],"configs":[["reasoning_effort","high"]],"model":"gpt-6.1-sol","record":{"content":"profile/codex_writer_high/real_adapter","generation":20,"name":"idea_brief","sha256":"fb6c741ffbfaeca37a2326b15297be2e3a3464f344f610c56944cd2e80787f32"}},"trial":"profile/codex_writer_high/real_adapter"}
+P117 adapter {"adapter":"gemini","observed":{"argv":["--acp","--model","gemini-3.8-flash"],"configs":[],"model":"gemini-3.8-flash","record":{"content":"profile/gemini_builder_flash/real_adapter","generation":21,"name":"idea_brief","sha256":"81fe9c06063906547823d1b888733f9256ba7feac695d51167f1ca361c37f2e0"}},"trial":"profile/gemini_builder_flash/real_adapter"}
+P117 adapter {"adapter":"gemini","observed":{"argv":["--acp","--model","gemini-3.8-flash"],"configs":[],"model":"gemini-3.8-flash","record":{"content":"profile/gemini_docs_flash/real_adapter","generation":22,"name":"idea_brief","sha256":"eb3400f57e8e8a4909d53f1c1e9dba26794f3d46f8e39ccae1de6163f16cf7f7"}},"trial":"profile/gemini_docs_flash/real_adapter"}
+P117 adapter {"adapter":"gemini","observed":{"argv":["--acp","--model","gemini-3.5-flash-lite"],"configs":[],"model":"gemini-3.5-flash-lite","record":{"content":"profile/gemini_ops_flash_lite/real_adapter","generation":23,"name":"idea_brief","sha256":"ca8bf491e6b244c7c595bbbec232891ead1f61ebed7c6a5bca28fcf69407716f"}},"trial":"profile/gemini_ops_flash_lite/real_adapter"}
+P117 adapter {"adapter":"gemini","observed":{"argv":["--acp","--model","gemini-3.8-flash"],"configs":[],"model":"gemini-3.8-flash","record":{"content":"profile/gemini_prepush_flash/real_adapter","generation":24,"name":"idea_brief","sha256":"a04f7a5896fc6a7fa4b05c912bb60d9c69f049ece0390be312742296960fda29"}},"trial":"profile/gemini_prepush_flash/real_adapter"}
+P117 adapter {"adapter":"gemini","observed":{"argv":["--acp","--model","gemini-3.8-flash"],"configs":[],"model":"gemini-3.8-flash","record":{"content":"profile/gemini_reasoning_flash/real_adapter","generation":25,"name":"idea_brief","sha256":"5e7bca1adc0b7db03876c8d45a135f9a83e2cb07b2ba1809884586758e1a1c29"}},"trial":"profile/gemini_reasoning_flash/real_adapter"}
+P117 adapter {"adapter":"gemini","observed":{"argv":["--acp","--model","gemini-3.8-flash"],"configs":[],"model":"gemini-3.8-flash","record":{"content":"profile/gemini_review_flash/real_adapter","generation":26,"name":"idea_brief","sha256":"1a8e0b6278b1f58767f036f8785840a6da428da52ee7956dbb65c14edf4ed232"}},"trial":"profile/gemini_review_flash/real_adapter"}
+P117 adapter matrix completed profiles=26 catalog=d410174a8261f902bfe8c630daf2ca8cde37972cede83cfcd63c4fe572f7ea44
+
+
+successes:
+    p117_all_shipped_profiles_exchange_versioned_records_through_real_adapters
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.40s
+

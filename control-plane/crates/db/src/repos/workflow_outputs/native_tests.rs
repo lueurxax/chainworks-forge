@@ -329,6 +329,19 @@ async fn publish_and_recover(name: &str) -> Result<()> {
         review_storage::install_backend(&restarted, pg.clone()).await?;
     }
     crate::pg_fixture::require_owner(&restarted, pg.clone()).await?;
+    if remote {
+        let agent = e.agent.parse()?;
+        let expected = settlement().receipt.unwrap();
+        assert_eq!(
+            agent_execution_runtime_receipts::find_by_execution_id(&restarted, agent).await?.as_ref(),
+            Some(&expected),
+        );
+        let history = agent_execution_runtime_receipts::list_by_execution_id(&restarted, agent).await?;
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].runtime_receipt, expected);
+        let rows = agent_execution_runtime_receipts::list_by_run(&restarted, e.run).await?;
+        assert_eq!(rows, vec![expected]);
+    }
     crate::repos::work_items::complete(&restarted, &e.agent).await?;
     ensure!(
         crate::repos::scheduler::latest_health_snapshot(&restarted)

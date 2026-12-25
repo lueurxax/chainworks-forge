@@ -1,0 +1,10 @@
+root /tmp/p117-e1-papgc0b7/daemon-2/p117-db-g2u5uaws
+daemon 5995
+('running', 'write')
+('waiting_approval', 'approve')
+daemon 6016
+('waiting_approval', 'approve')
+('running', 'done')
+('completed', 'done')
+record keys ['agent_execution_id', 'attempt_number', 'base_generation', 'content', 'generation', 'inputs', 'iteration', 'name', 'run_id', 'schema_version', 'sha256', 'snapshot_generation', 'stage_execution_id', 'stage_id'] ['agent_execution_id', 'attempt_number', 'base_generation', 'content', 'generation', 'inputs', 'iteration', 'name', 'run_id', 'schema_version', 'sha256', 'snapshot_generation', 'stage_execution_id', 'stage_id']
+{"status": "completed", "processes": [5995, 6016], "approval": "b5afa054-fae0-4f74-9e7c-ad485f61d961", "challenge_sha256": "66213ab81025cd91cbda1075f944463c3fca2911ee5efdd490a2358ffe5781b5", "proof_sha256": "afb213ce6b2fb8c024d1bf1eb1f3e05c8c1ec639461fb0e38e300c45209a26b0", "stages": [{"id": "91d0521b-3836-43b4-a7e9-1ce350a7c634", "stage_id": "write", "attempt_number": 1, "status": "completed", "settlement_kind": "completed", "failure_reason": null}, {"id": "74e2a2c2-96e7-4277-a683-a8275e70eb38", "stage_id": "approve", "attempt_number": 1, "status": "completed", "settlement_kind": "completed", "failure_reason": null}, {"id": "d66b1f5c-a32d-4fe1-a287-a1721201d218", "stage_id": "read", "attempt_number": 1, "status": "completed", "settlement_kind": "completed", "failure_reason": null}, {"id": "c8f61c91-7e7a-42dc-9116-1be2c1d42e67", "stage_id": "done", "attempt_number": 1, "status": "completed", "settlement_kind": "completed", "failure_reason": null}]}

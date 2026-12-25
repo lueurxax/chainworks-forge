@@ -101,8 +101,7 @@ struct RunsHomeView: View {
     @StateObject private var p083SessionsModel: P083IdentityHoldSessionsModel
     @ObservedObject var workbench: RunsWorkbenchPresentationModel
     @State private var selectedRunDetailTab: P031RunDetailTab = .overview
-    @State private var focusedArtifactStageID: String?
-    @State private var selectedViewerArtifactID: String? = nil
+    @State private var selectedTimelineArtifact: P117TimelineArtifactSelection?
     @State private var closeoutReadinessScrollRequest = 0
     @State private var isInspectorPresented = false
     @State private var focusedLaneID: String? = nil
@@ -148,9 +147,22 @@ struct RunsHomeView: View {
             }
             .inspectorColumnWidth(min: 280, ideal: 320, max: 420)
         }
+        .sheet(item: $model.presentedHumanFile) { reference in
+            P117HumanFileViewer(
+                reference: reference,
+                load: model.loadHumanFile,
+                save: model.saveHumanFileComponent
+            )
+            .id(reference)
+        }
+        .onChange(of: selectedRunDetailTab) { _, tab in
+            model.clearRunSection(unlessOpen: tab)
+        }
+        .onDisappear { model.clearRunSection() }
         .accessibilityIdentifier("runs-home-owner-view")
         .task { await model.loadIfNeeded() }
         .onChange(of: model.selectedRunID) { _, newRunID in
+            selectedTimelineArtifact = nil
             p046Model.updateSelectedRun(newRunID)
             p083SessionsModel.updateSelectedRun(newRunID)
         }
@@ -280,7 +292,6 @@ struct RunsHomeView: View {
     private func runRow(row: P031RunsHomeRowPresentation) -> some View {
         Button {
             selectedRunDetailTab = .overview
-            focusedArtifactStageID = nil
             focusedLaneID = nil
             model.selectRun(row.runID)
         } label: {
@@ -354,7 +365,7 @@ struct RunsHomeView: View {
         .onReceive(model.$approvalInbox.compactMap { $0 }) { workbench.populate(from: $0) }
         .onReceive(NotificationCenter.default.publisher(for: .chainworksOpenRunInRunsHome)) { notification in
             if let runID = notification.object as? String {
-                selectedRunDetailTab = .overview; focusedArtifactStageID = nil; model.selectRun(runID)
+                selectedRunDetailTab = .overview; model.selectRun(runID)
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .chainworksFocusWaitingApprovalLane)) { _ in focusWaitingApprovalLane() }
@@ -454,7 +465,8 @@ struct RunsHomeView: View {
                         if let stageMap = workbench.stageMap {
                             P036OverviewCommandCenterCard(
                                 map: stageMap, activeAgents: workbench.activeTimelineAgents,
-                                artifacts: workbench.artifactsAndReports, recoveryEvidence: workbench.recoveryEvidence
+                                artifacts: workbench.artifactsAndReports, recoveryEvidence: workbench.recoveryEvidence,
+                                showTimeline: { selectedRunDetailTab = .timeline }
                             )
                         }
                         if let continuationReadback = runDetail.continuationReadback { P086ContinuationReadbackCard(presentation: continuationReadback) }
@@ -467,28 +479,65 @@ struct RunsHomeView: View {
                         if let stageMap = workbench.stageMap { P036StageMapCard(map: stageMap) }
                         if !p083SessionsModel.sessions.isEmpty { p083IdentityInbox(proxy: proxy) }
                     case .artifacts:
-                        P031ArtifactViewerCard(
-                            rows: runDetail.artifactViewerRows, focusedStageID: focusedArtifactStageID,
-                            loadArtifactPreview: { await model.loadArtifactPreview(artifactID: $0) },
-                            externalSelectedArtifactID: $selectedViewerArtifactID
-                        )
+                        if let runID = runDetail.runID {
+                            P117HumanFilesView(
+                                runID: runID,
+                                listing: model.humanFilesRead,
+                                load: model.loadHumanFiles,
+                                open: { model.presentedHumanFile = $0 }
+                            )
+                        }
                     case .approvals: approvalCard
                     case .timeline:
+                        let artifacts = model.timelineArtifactsRead ?? runDetail.artifactViewerRows
+                        if model.timelineArtifactsUnavailable {
+                            HStack {
+                                Text("Diagnostic artifacts are unavailable.")
+                                Button("Retry") {
+                                    if let id = runDetail.runID { Task { _ = await model.loadTimelineArtifactRows(id) } }
+                                }
+                            }
+                        }
                         P036TimelineWorkbenchCard(
                             entries: timelineEntriesForSelectedRun(), activeAgents: workbench.activeTimelineAgents,
                             stageCards: workbench.stageMap?.stages ?? [], escalationChains: runDetail.escalationChains,
-                            artifactViewerRows: runDetail.artifactViewerRows, stageExecutions: workbench.stageExecutions,
+                            artifactViewerRows: artifacts, stageExecutions: workbench.stageExecutions,
                             inspectedEntryID: model.timelineInspectionHold.inspectedEntryID, focusedEntryID: model.timelineInspectionHold.focusedEntryID,
                             inspectionHold: model.timelineInspectionHold, observationState: model.timelineObservationState,
                             receiptWatermarks: model.timelineReceiptWatermarks,
                             resolveTimelineRawDetail: { await model.resolveTimelineRawDetail(handle: $0) },
                             onInspectEntryChanged: { model.updateTimelineInspectionHold(entryID: $0) },
                             onFocusEntryChanged: { model.updateTimelineFocusedHold(entryID: $0) },
-                            onSelectArtifact: { selectedViewerArtifactID = $0; selectedRunDetailTab = .artifacts }
+                            onSelectArtifact: { artifactID in
+                                guard let row = artifacts.first(where: { $0.artifactID == artifactID }) else { return }
+                                selectedTimelineArtifact = P117TimelineArtifactSelection(row: row)
+                            }
                         )
+                        .task(id: runDetail.runID) {
+                            guard let runID = runDetail.runID else { return }
+                            _ = await model.loadTimelineArtifactRows(runID)
+                        }
+                        .sheet(item: $selectedTimelineArtifact) { selection in
+                            VStack(alignment: .trailing) {
+                                P031ArtifactViewerCard(
+                                    rows: [selection.row],
+                                    focusedStageID: nil,
+                                    loadArtifactPreview: model.loadArtifactPreview(artifactID:)
+                                )
+                                Button("Done") { selectedTimelineArtifact = nil }
+                                    .keyboardShortcut(.cancelAction)
+                            }
+                            .padding(20)
+                            .frame(minWidth: 720, minHeight: 480)
+                        }
                     case .reports:
-                        P031ReportMetadataCard(rows: workbench.reportRows)
-                        if let runID = runDetail.runID { TempArtifactInventoryView(runID: runID) }
+                        if let runID = runDetail.runID {
+                            P031ReportMetadataCard(
+                                runID: runID, result: model.reportMetadataRead, load: model.loadReportMetadata
+                            )
+                            TempArtifactInventoryView(runID: runID)
+
+                        }
                     case .system:
                         if let health = workbench.freshnessAndHealth { P036SystemReadinessCard(health: health) }
                         if let runID = runDetail.runID, !runDetail.escalationChains.isEmpty {
@@ -523,7 +572,8 @@ struct RunsHomeView: View {
             rows: workbench.inlineApprovals,
             onApprove: { await model.settleApproval($0, action: .approve) },
             onReject: { await model.settleApproval($0, action: .reject(reason: "inline_ui_reject")) },
-            resolvingIDs: model.resolvingApprovalIDs
+                                resolvingIDs: model.resolvingApprovalIDs,
+                                onOpenMaterial: { model.presentedHumanFile = .approval($0) }
         )
     }
 
@@ -918,7 +968,19 @@ enum P031RuntimeTimelineSubscriptionLoop {
 enum P031RunDetailTab: String, CaseIterable, Identifiable {
     case overview, stages, artifacts, approvals, timeline, reports, system
     var id: String { rawValue }
-    var title: String { rawValue.capitalized }
+    var title: String { self == .artifacts ? "Files" : rawValue.capitalized }
+}
+
+private enum P117RunSectionContent {
+    case files(P117HumanReadResult<[P117HumanFileMetadata]>)
+    case timeline([P031ArtifactViewerPresentation]?)
+    case reports(P031ReportMetadataListPresentation)
+}
+
+private struct P117TimelineArtifactSelection: Identifiable {
+    let row: P031ArtifactViewerPresentation
+
+    var id: String { row.artifactID }
 }
 
 private enum P077CloseoutReadinessAnchor: Hashable { case card }
@@ -977,6 +1039,13 @@ nonisolated final class P081ApprovalActionAttemptStore: @unchecked Sendable {
 final class P031ThinReadDashboardModel: ObservableObject {
     @Published private(set) var runsHome: P031RunsHomePresentation?
     @Published private(set) var runDetail: P031RunDetailPresentation?
+    @Published var presentedHumanFile: P117HumanFileReference? {
+        didSet {
+            humanFilePresentationEpoch += 1
+            presentsIndependentHumanFile = false
+        }
+    }
+    @Published private var runSectionContent: P117RunSectionContent?
     @Published private(set) var isTopologyStaleAfterReconnect = false
     @Published private(set) var approvalInbox: P031ApprovalInboxPresentation?
     @Published private(set) var daemonLifecycle: P031DaemonLifecyclePresentation?
@@ -997,6 +1066,11 @@ final class P031ThinReadDashboardModel: ObservableObject {
     private let loadRunsHomeAction: @Sendable (P031FreshnessSnapshot, Bool) async -> P031RunsHomePresentation
     private let loadRunDetailAction: @Sendable (String, P031FreshnessSnapshot) async -> P031RunDetailPresentation
     private let loadArtifactPreviewAction: (String) async -> P031ArtifactViewerPresentation?
+    private let loadTimelineArtifactRowsAction: @Sendable (String) async -> [P031ArtifactViewerPresentation]?
+    private let loadHumanFilesAction: @Sendable (String) async -> P117HumanReadResult<[P117HumanFileMetadata]>
+    private let loadHumanFileAction: @Sendable (P117HumanFileReference) async -> P117HumanReadResult<P117HumanFile>
+    private let loadReportMetadataAction: @Sendable (String) async -> P031ReportMetadataListPresentation
+    private let saveHumanFileComponentAction: @Sendable (String, P117HumanFileComponent, URL) async throws -> Void
     private let resolveTimelineRawDetailAction: @Sendable (String) async -> P031TimelineRawDetailReadModel
     private let loadApprovalInboxAction: @Sendable (P031FreshnessSnapshot) async -> P031ApprovalInboxPresentation
     private let loadDaemonLifecycleAction: @Sendable (P031FreshnessSnapshot) async -> P031DaemonLifecyclePresentation
@@ -1021,6 +1095,10 @@ final class P031ThinReadDashboardModel: ObservableObject {
     private var subscribedRuntimeTimelineRunID: String?
     private var runtimeTimelineBuffer = P036RuntimeTimelineBuffer()
     private var selectionEpoch: Int = 0
+    private var humanFilePresentationEpoch = 0
+    private var presentsIndependentHumanFile = false
+    private var openRunSection: P031RunDetailTab?
+    private var runSectionRequest = 0
     private var detailRequestEpoch: Int = 0
     private var subscriptionEpoch: Int = 0
     private var reconnectDetailTask: Task<Void, Never>?
@@ -1067,9 +1145,21 @@ final class P031ThinReadDashboardModel: ObservableObject {
         restartDaemonAction: @escaping @MainActor @Sendable () async -> String? = { await P031ThinReadDashboardModel.restartPackagedDaemon() },
         bundledDaemonBuildSHAAction: @escaping @Sendable () -> String? = { P031ThinReadDashboardModel.bundledDaemonBuildSHA() },
         loadSchedulerHealthAction: @escaping @Sendable () async -> SchedulerHealthReadback? = { nil },
+        saveHumanFileComponentAction: @escaping @Sendable (String, P117HumanFileComponent, URL) async throws -> Void = { _, _, _ in
+            throw P117HumanFileDownloadError.unavailable
+        },
         runtimeTimelineFlushInterval: TimeInterval = 2.0
     ) {
         self.settleApprovalAction = settleApprovalAction; self.restartDaemonAction = restartDaemonAction
+        self.saveHumanFileComponentAction = saveHumanFileComponentAction
+        loadTimelineArtifactRowsAction = { runID in
+            await coordinator.loadTimelineArtifactRows(runID: runID)
+        }
+        loadHumanFilesAction = { runID in await coordinator.loadHumanFiles(runID: runID) }
+        loadHumanFileAction = { reference in await coordinator.loadHumanFile(reference) }
+        loadReportMetadataAction = { runID in
+            await coordinator.loadReportMetadata(runID: runID, currentFreshness: P031FreshnessSnapshot(state: .refreshing))
+        }
         self.bundledDaemonBuildSHAAction = bundledDaemonBuildSHAAction; self.loadSchedulerHealthAction = loadSchedulerHealthAction
         self.runtimeTimelineFlushInterval = runtimeTimelineFlushInterval
         loadRunsHomeAction = { await coordinator.loadRunsHome(currentFreshness: $0, showFirstRunOrientation: $1) }
@@ -1096,6 +1186,7 @@ final class P031ThinReadDashboardModel: ObservableObject {
         let approvalMutationClient = P072ApprovalMutationClient(transport: readTransport)
         let coordinator = P031ThinWorkflowScreenCoordinator(store: store, writePathGuideData: P031OperatorWritePathGuideBootstrap.load().data)
         let lifecycleClient = DaemonLifecycleClient(endpoint: endpoint)
+        let humanFileDownloader = P117HumanFileDownloader(endpoint: endpoint)
         return P031ThinReadDashboardModel(
             coordinator: coordinator,
             settleApprovalAction: { approvalID, action in
@@ -1109,7 +1200,10 @@ final class P031ThinReadDashboardModel: ObservableObject {
                     return nil
                 } catch { return P031ReadErrorPresenter.description(for: error) }
             },
-            loadSchedulerHealthAction: { try? await lifecycleClient.schedulerReadback() }
+            loadSchedulerHealthAction: { try? await lifecycleClient.schedulerReadback() },
+            saveHumanFileComponentAction: { versionID, component, destination in
+                try await humanFileDownloader.save(versionID: versionID, component: component, to: destination)
+            }
         )
     }
 
@@ -1171,6 +1265,19 @@ final class P031ThinReadDashboardModel: ObservableObject {
         loadRunsHomeAction = { _, _ in runsHome }
         loadRunDetailAction = { _, _ in runDetail }
         loadArtifactPreviewAction = { id in runDetail.artifactViewerRows.first { $0.artifactID == id } }
+        loadTimelineArtifactRowsAction = { _ in runDetail.artifactViewerRows }
+        loadHumanFilesAction = { _ in .value([]) }
+        loadHumanFileAction = { _ in .unavailable }
+        loadReportMetadataAction = { _ in
+            P031ReportMetadataListPresentation(
+                rows: runDetail.reportRows,
+                freshness: runDetail.freshness,
+                refreshFeedbackText: runDetail.refreshFeedbackText,
+                emptyStateTitle: "No report metadata",
+                errorDescription: nil
+            )
+        }
+        saveHumanFileComponentAction = { _, _, _ in throw P117HumanFileDownloadError.unavailable }
         resolveTimelineRawDetailAction = { _ in
             P031TimelineRawDetailReadModel(status: .missing, rawDetail: nil, rawDetailBytes: nil, rawDetailDigest: nil, errorReason: .handleNotFound)
         }
@@ -1290,6 +1397,9 @@ final class P031ThinReadDashboardModel: ObservableObject {
         isLoading = true
         defer { isLoading = false }
 
+        let requestedRunID = selectedRunID
+        let requestedSection = openRunSection
+        let requestedSectionRead = runSectionRequest
         async let coreTask = fetchCoreReadback()
         async let daemonTask = loadDaemonLifecycleAction(daemonFreshness)
         let (core, daemonPresentation) = await (coreTask, daemonTask)
@@ -1297,15 +1407,18 @@ final class P031ThinReadDashboardModel: ObservableObject {
         daemonFreshness = daemonPresentation.freshness; daemonLifecycle = daemonPresentation
 
         let availableRunIDs = core.runs.rows.map(\.runID)
-        if let selectedRunID, availableRunIDs.contains(selectedRunID) {
-            await loadRunDetail(for: selectedRunID, expectedSelectionEpoch: selectionEpoch)
-            startLiveSubscriptions(for: selectedRunID)
-        } else if let firstRunID = availableRunIDs.first {
-            selectionEpoch += 1; selectedRunID = firstRunID
-            await loadRunDetail(for: firstRunID, expectedSelectionEpoch: selectionEpoch)
-            startLiveSubscriptions(for: firstRunID)
-        } else {
-            selectedRunID = nil; runDetail = nil; stopLiveSubscriptions()
+        if selectedRunID.map(availableRunIDs.contains) != true {
+            replaceRunSelection(with: availableRunIDs.first)
+        }
+        if let runID = selectedRunID {
+            let epoch = selectionEpoch
+            await loadRunDetail(for: runID, expectedSelectionEpoch: epoch)
+            if selectedRunID == runID, selectionEpoch == epoch {
+                startLiveSubscriptions(for: runID)
+                if runID == requestedRunID, runSectionRequest == requestedSectionRead {
+                    await refreshRunSection(requestedSection, runID: runID)
+                }
+            }
         }
         await refreshEscalationAttentionSnapshots(for: availableRunIDs)
     }
@@ -1316,14 +1429,110 @@ final class P031ThinReadDashboardModel: ObservableObject {
 
     func selectRun(_ runID: String) {
         guard selectedRunID != runID else { return }
-        selectionEpoch += 1
-        let currentSelectionEpoch = selectionEpoch
         recordTaskAttempt("runs.select_run", result: "started")
-        selectedRunID = runID; runDetail = nil; isTopologyStaleAfterReconnect = false
-        resetRuntimeTimelineBuffer()
-        reconnectDetailTask?.cancel(); reconnectDetailTask = nil
+        replaceRunSelection(with: runID)
+        let epoch = selectionEpoch
         startLiveSubscriptions(for: runID)
-        Task { await loadRunDetail(for: runID, expectedSelectionEpoch: currentSelectionEpoch) }
+        Task { await loadRunDetail(for: runID, expectedSelectionEpoch: epoch) }
+    }
+
+    private func replaceRunSelection(with runID: String?) {
+        guard selectedRunID != runID else { return }
+        selectionEpoch += 1
+        if selectedRunID != nil, !presentsIndependentHumanFile {
+            presentedHumanFile = nil
+        }
+        clearRunSection()
+        runDetail = nil
+        isTopologyStaleAfterReconnect = false
+        stopLiveSubscriptions()
+        selectedRunID = runID
+    }
+
+    var humanFilesRead: P117HumanReadResult<[P117HumanFileMetadata]>? {
+        if case .files(let result) = runSectionContent { return result }
+        return nil
+    }
+
+    var timelineArtifactsUnavailable: Bool {
+        if case .timeline(nil) = runSectionContent { return true }
+        return false
+    }
+
+    var timelineArtifactsRead: [P031ArtifactViewerPresentation]? {
+        if case .timeline(let rows) = runSectionContent { return rows }
+        return nil
+    }
+
+    var reportMetadataRead: P031ReportMetadataListPresentation? {
+        if case .reports(let result) = runSectionContent { return result }
+        return nil
+    }
+
+    func clearRunSection(unlessOpen tab: P031RunDetailTab? = nil) {
+        guard let openRunSection, openRunSection != tab else { return }
+        self.openRunSection = nil
+        runSectionRequest += 1
+        runSectionContent = nil
+    }
+
+    func loadTimelineArtifactRows(_ runID: String) async -> [P031ArtifactViewerPresentation]? {
+        await loadRunSection(.timeline, runID: runID, read: loadTimelineArtifactRowsAction, content: P117RunSectionContent.timeline) ?? nil
+    }
+
+    func loadHumanFiles(_ runID: String) async -> P117HumanReadResult<[P117HumanFileMetadata]> {
+        await loadRunSection(.artifacts, runID: runID, read: loadHumanFilesAction, content: P117RunSectionContent.files) ?? .unavailable
+    }
+
+    func openIndependentHumanFile(_ reference: P117HumanFileReference) {
+        presentedHumanFile = reference
+        presentsIndependentHumanFile = true
+    }
+
+    func loadHumanFile(_ reference: P117HumanFileReference) async -> P117HumanReadResult<P117HumanFile> {
+        let presentation = humanFilePresentationEpoch
+        let selection = selectionEpoch
+        let followsSelectedRun = selectedRunID != nil && !presentsIndependentHumanFile
+        let result = await loadHumanFileAction(reference)
+        guard !Task.isCancelled, presentation == humanFilePresentationEpoch,
+              !followsSelectedRun || selection == selectionEpoch else { return .unavailable }
+        return result
+    }
+
+    func loadReportMetadata(_ runID: String) async -> P031ReportMetadataListPresentation? {
+        await loadRunSection(.reports, runID: runID, read: loadReportMetadataAction, content: P117RunSectionContent.reports)
+    }
+
+    private func loadRunSection<Value: Sendable>(
+        _ tab: P031RunDetailTab,
+        runID: String,
+        read: @Sendable (String) async -> Value,
+        content: (Value) -> P117RunSectionContent
+    ) async -> Value? {
+        guard !Task.isCancelled, selectedRunID == runID else { return nil }
+        openRunSection = tab
+        runSectionRequest += 1
+        let request = runSectionRequest
+        runSectionContent = nil
+        let result = await read(runID)
+        guard !Task.isCancelled, runSectionRequest == request, selectedRunID == runID else { return nil }
+        runSectionContent = content(result)
+        return result
+    }
+
+    private func refreshRunSection(_ tab: P031RunDetailTab?, runID: String) async {
+        switch tab {
+        case .artifacts: _ = await loadHumanFiles(runID)
+        case .timeline: _ = await loadTimelineArtifactRows(runID)
+        case .reports: _ = await loadReportMetadata(runID)
+        default: break
+        }
+    }
+
+    func saveHumanFileComponent(
+        _ reference: P117HumanFileReference, _ component: P117HumanFileComponent, _ destination: URL
+    ) async throws {
+        try await saveHumanFileComponentAction(reference.versionID, component, destination)
     }
 
     func loadArtifactPreview(artifactID: String) async -> P031ArtifactViewerPresentation? {
@@ -2684,30 +2893,65 @@ private enum P031ArtifactTypeFilter: String, CaseIterable, Identifiable {
 }
 
 private struct P031ReportMetadataCard: View {
-    let rows: [P031ReportMetadataRowPresentation]
+    let runID: String
+    let result: P031ReportMetadataListPresentation?
+    let load: @MainActor @Sendable (String) async -> P031ReportMetadataListPresentation?
+
+    @State private var retry = 0
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Reports").font(.headline)
-            if rows.isEmpty {
-                ForgeEmptyState(title: "No reports", systemImage: "terminal", description: "No report metadata projections returned.")
-            } else {
-                ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack(alignment: .center, spacing: 12) {
-                            Text(row.title).font(.subheadline.weight(.semibold)).lineLimit(1).truncationMode(.middle)
-                            Spacer(minLength: 8)
-                            Label(row.availabilityLabel, systemImage: row.availabilitySymbolName)
-                                .font(.caption.weight(.medium)).foregroundStyle(row.canOpenPayload ? .primary : .secondary)
-                                .lineLimit(1).truncationMode(.middle).frame(width: CGFloat(row.payloadIndicatorSlotWidth), alignment: .trailing)
-                        }
-                        P031CopyItemsView(items: row.copyItems)
-                    }
-                    .padding(12).frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 12))
-                    .accessibilityLabel(row.accessibilityLabel)
+            Text("Reports")
+                .font(.headline)
+            if let result {
+                if let error = result.errorDescription {
+                    ForgeEmptyState(
+                        title: "Could not load reports",
+                        systemImage: "exclamationmark.triangle",
+                        description: error,
+                        actionTitle: "Retry",
+                        action: { retry += 1 }
+                    )
+                } else if result.rows.isEmpty {
+                    ForgeEmptyState(
+                        title: "No reports",
+                        systemImage: "terminal",
+                        description: "No report metadata projections returned."
+                    )
+                } else {
+                    reportRows(result.rows)
                 }
+            } else {
+                ProgressView("Loading reports…")
             }
+        }
+        .task(id: P117ReadTrigger(selection: runID, retry: retry)) {
+            _ = await load(runID)
+        }
+    }
+
+    private func reportRows(_ rows: [P031ReportMetadataRowPresentation]) -> some View {
+        ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(alignment: .center, spacing: 12) {
+                    Text(row.title)
+                        .font(.subheadline.weight(.semibold))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Spacer(minLength: 8)
+                    Label(row.availabilityLabel, systemImage: row.availabilitySymbolName)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(row.canOpenPayload ? .primary : .secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .frame(width: CGFloat(row.payloadIndicatorSlotWidth), alignment: .trailing)
+                }
+                P031CopyItemsView(items: row.copyItems)
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 12))
+            .accessibilityLabel(row.accessibilityLabel)
         }
     }
 }
@@ -3043,6 +3287,7 @@ private struct P036OverviewCommandCenterCard: View {
     let activeAgents: [RunsWorkbenchPresentationModel.ActiveTimelineAgent]
     let artifacts: [RunsWorkbenchPresentationModel.ArtifactReportRow]
     let recoveryEvidence: [RunsWorkbenchPresentationModel.RecoveryEvidenceRow]
+    let showTimeline: () -> Void
 
     private var markedCurrentStage: RunsWorkbenchPresentationModel.StageCard? { map.stages.first(where: \.isCurrent) }
     private var currentStage: RunsWorkbenchPresentationModel.StageCard? {
@@ -3081,7 +3326,7 @@ private struct P036OverviewCommandCenterCard: View {
                     P036OverviewNextStagesCard(transitions: Array((currentStage?.transitions ?? []).prefix(4)))
                 }
                 HStack(alignment: .top, spacing: 12) {
-                    P036OverviewArtifactsCard(stage: previousStage, rows: latestCompletedStageArtifacts)
+                    P036OverviewArtifactsCard(stage: previousStage, rows: latestCompletedStageArtifacts, showTimeline: showTimeline)
                     P036OverviewRecoveryDigest(rows: recoveryEvidence)
                 }
             }
@@ -3303,15 +3548,21 @@ private struct P036OverviewNextStagesCard: View {
 private struct P036OverviewArtifactsCard: View {
     let stage: RunsWorkbenchPresentationModel.StageCard?
     let rows: [RunsWorkbenchPresentationModel.ArtifactReportRow]
+    let showTimeline: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Latest completed-stage artifacts").font(ForgeTypography.body.weight(.semibold)).foregroundStyle(ForgeColor.Text.primary)
             Text(stage.map { "From \($0.title)" } ?? "No completed stage selected").font(ForgeTypography.micro).foregroundStyle(ForgeColor.Text.secondary).lineLimit(1)
             if rows.isEmpty {
-                Text("No latest-iteration artifacts returned for the previous completed stage.")
-                    .font(ForgeTypography.micro).foregroundStyle(ForgeColor.Text.tertiary)
-                    .frame(maxWidth: .infinity, minHeight: 54, alignment: .topLeading)
+                if let stage, stage.artifactCount > 0 {
+                    Button(stage.diagnosticArtifactsLabel, action: showTimeline)
+                        .accessibilityIdentifier("overview-show-stage-artifacts")
+                } else {
+                    Text("No artifacts recorded.")
+                        .font(ForgeTypography.micro)
+                        .foregroundStyle(ForgeColor.Text.tertiary)
+                }
             } else {
                 VStack(spacing: 6) {
                     ForEach(rows) { row in
@@ -4079,6 +4330,7 @@ private struct P036ApprovalWorkbenchCard: View {
     let onApprove: (String) async -> Void
     let onReject: (String) async -> Void
     let resolvingIDs: Set<String>
+    let onOpenMaterial: (String) -> Void
     @State private var orderedRows: [RunsWorkbenchPresentationModel.ApprovalRow] = []
 
     private func reconcileOrder() {
@@ -4104,6 +4356,9 @@ private struct P036ApprovalWorkbenchCard: View {
                         HStack(alignment: .top) {
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(row.title).font(.subheadline.weight(.medium))
+                                Button("Open saved material") { onOpenMaterial(row.id) }
+                                    .buttonStyle(.link)
+                                    .accessibilityIdentifier("p117-approval-material-\(row.id)")
                                 if let body = row.body { Text(body).font(.caption).foregroundStyle(.secondary).lineLimit(3) }
                                 if let followUpID = row.followUpID { Label(followUpID, systemImage: "link").font(.caption2).foregroundStyle(.secondary) }
                                 if let deferred = row.deferredState { Text(deferred.displayLabel).font(.caption2).foregroundStyle(deferred.tint) }

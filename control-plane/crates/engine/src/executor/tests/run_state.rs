@@ -185,7 +185,7 @@ async fn run_state_rebuild_replaces_forged_or_missing_export_without_importing_i
         let value: serde_json::Value = serde_json::from_slice(bytes).unwrap();
         assert_eq!(value["run_id"], run.id.to_string());
         assert_eq!(value["current_state"], "state_7_implementation_started");
-        assert_eq!(value["active_index_owner"], "sqlite");
+        assert_eq!(value["active_index_owner"], "postgresql");
         assert_eq!(std::fs::read(path).unwrap(), *bytes);
         // A provider cannot alter the accepted bytes after the DB snapshot/export.
         std::fs::write(path, b"forged again").unwrap();

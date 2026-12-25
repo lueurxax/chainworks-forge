@@ -87,19 +87,20 @@ impl acp::adapters::AcpAdapter for PromptFixtureAdapter {
 }
 
 impl Fixture {
-    async fn execute_queued_preparation(&self) -> PathBuf {
+    async fn execute_queued_preparation(&mut self) -> PathBuf {
         Box::pin(self.execute_preparation(false)).await
     }
 
-    async fn execute_preparation(&self, fail_session_new: bool) -> PathBuf {
+    async fn execute_preparation(&mut self, fail_session_new: bool) -> PathBuf {
         // Prior transitions were driven through advance_run. Drain only their
         // redundant wakeups so process_next_item claims the ordinary InvokeAgent.
         pg_test_support::execute!(
             &self.pool,
-            "UPDATE work_items SET status='completed' WHERE run_id=? AND kind='advance_run'",
+            "UPDATE work_items SET status='completed',completed_at=$2 WHERE status IN ('running','pending') AND run_id=$1 AND kind='advance_run'",
             self.run.id.to_string(),
+            Utc::now().to_rfc3339(),
         );
-        let provider: String = sqlx::query_scalar("SELECT json_extract(payload_json,'$.provider') FROM work_items WHERE run_id=? AND kind='invoke_agent' AND status='pending' ORDER BY created_at LIMIT 1")
+        let provider: String = sqlx::query_scalar("SELECT forge.field(payload_json,'$.provider') FROM work_items WHERE run_id=$1 AND kind='invoke_agent' AND status='pending' ORDER BY created_at LIMIT 1")
             .bind(self.run.id.to_string()).fetch_one(&self.pool).await.unwrap();
         let provider = domain::provider::ProviderFamily::canonicalize_known_alias(&provider)
             .unwrap_or(provider);
@@ -138,8 +139,14 @@ for line in sys.stdin:
             },
         )]));
         let events = engine::event_bus::new_bus(64);
+        self.restart().await;
         let queue = WorkQueue::new(self.pool.clone());
-        let orchestrator = Arc::new(self.restarted_orchestrator().await);
+        let orchestrator = Arc::new(Orchestrator::new_with_db_writer(
+            self.pool.clone(),
+            events.clone(),
+            WorkQueue::new(self.pool.clone()),
+            db::writer::shared_writer_for(&self.pool).await.unwrap(),
+        ));
         let executor = engine::executor::BackgroundExecutor::new(
             self.pool.clone(),
             queue,
@@ -184,15 +191,21 @@ for line in sys.stdin:
         marker
     }
 
-    async fn restarted_orchestrator(&self) -> Orchestrator {
-        let base = fs::canonicalize(self._temp.path()).unwrap();
-        let (pool, writer) = repository::open_pool(&base.join("fixture.db")).await;
-        Orchestrator::new_with_db_writer(
+    async fn restart(&mut self) {
+        let path = fs::canonicalize(self._temp.path()).unwrap().join("fixture.db");
+        // A PostgreSQL owner has a single lease. Close it before recovery and
+        // rebuild every client against the reopened pool and its shared writer.
+        self.pool.close().await;
+        let (pool, writer) = repository::open_pool(&path).await;
+        let events = engine::event_bus::new_bus(32);
+        self.orchestrator = Orchestrator::new_with_db_writer(
             pool.clone(),
-            engine::event_bus::new_bus(32),
-            WorkQueue::new(pool),
+            events.clone(),
+            WorkQueue::new(pool.clone()),
             writer,
-        )
+        );
+        self.handler = CommandHandler::new(pool.clone(), events, WorkQueue::new(pool.clone()));
+        self.pool = pool;
     }
 
     async fn new() -> Self {
@@ -204,9 +217,16 @@ for line in sys.stdin:
         let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..");
         repository::copy_tree(&repo.join("examples/agents"), &root.join("examples/agents"));
         fs::create_dir_all(root.join("examples/workflows")).unwrap();
-        fs::copy(
-            repo.join("examples/workflows/workflow.yaml"),
+        // This fixture replays an approval based on file artifacts written
+        // before cutover. Its transport cannot follow new-run defaults.
+        let mut historical: serde_yaml::Value = serde_yaml::from_slice(
+            &fs::read(repo.join("examples/workflows/workflow.yaml")).unwrap(),
+        )
+        .unwrap();
+        historical["workflow"]["execution"]["artifact_transport"] = "files".into();
+        fs::write(
             root.join("examples/workflows/current.yaml"),
+            serde_yaml::to_string(&historical).unwrap(),
         )
         .unwrap();
         fs::write(root.join(".gitignore"), ".chainworks/\n").unwrap();
@@ -329,10 +349,14 @@ for line in sys.stdin:
                 .as_deref(),
             Some(REVIEW)
         );
-        // A provider-free completed review result; the production evaluator, not
-        // this fixture, chooses and persists the review -> gate transition.
+        // The real review dispatch has moved this activated run out of
+        // Pending before a provider can finish. Let the production evaluator
+        // choose and persist the transition from the completed review.
+        runs::update_status(&self.pool, self.run.id, domain::run::RunStatus::Running)
+            .await
+            .unwrap();
         let stage = StageExecutionId::new();
-        sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,iteration,attempt_number,started_at,completed_at) VALUES (?,?,?,'Fresh review','completed',0,1,?,?)")
+        sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,iteration,attempt_number,started_at,completed_at) VALUES ($1,$2,$3,'Fresh review','completed',0,1,$4,$5)")
             .bind(stage.to_string()).bind(self.run.id.to_string()).bind(REVIEW).bind(Utc::now().to_rfc3339()).bind(Utc::now().to_rfc3339()).execute(&self.pool).await.unwrap();
         let path = Path::new(&self.run.artifact_root).join("reviews/proposal/summary.json");
         fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -363,11 +387,11 @@ for line in sys.stdin:
         fs::write(path, bytes).unwrap();
         let agent = Uuid::new_v4();
         let now = Utc::now().to_rfc3339();
-        sqlx::query("INSERT INTO agent_executions(id,stage_execution_id,agent_id,status,provider,started_at,completed_at) VALUES (?,?,'lead_orchestrator','completed','fixture',?,?)")
+        sqlx::query("INSERT INTO agent_executions(id,stage_execution_id,owner_id,agent_id,status,provider,started_at,completed_at) VALUES ($1,$2,$2,'lead_orchestrator','completed','fixture',$3,$4)")
             .bind(agent.to_string()).bind(stage.to_string()).bind(&now).bind(&now).execute(&self.pool).await.unwrap();
-        sqlx::query("INSERT INTO agent_execution_runtime_facts(agent_execution_id,output_settlement,valid_required_outputs,created_at,updated_at) VALUES (?,'valid_outputs_from_completed_execution',1,?,?)")
+        sqlx::query("INSERT INTO agent_execution_runtime_facts(agent_execution_id,output_settlement,valid_required_outputs,created_at,updated_at) VALUES ($1,'valid_outputs_from_completed_execution',1,$2,$3)")
             .bind(agent.to_string()).bind(&now).bind(&now).execute(&self.pool).await.unwrap();
-        sqlx::query("INSERT INTO artifacts(id,run_id,stage_id,agent_id,name,contract_id,format,file_path,checksum_sha256,size_bytes,provider,agent_execution_id,created_at) VALUES (?,?,?,'lead_orchestrator',?,?,'json',?,?,?,'fixture',?,?)")
+        sqlx::query("INSERT INTO artifacts(id,run_id,stage_id,agent_id,name,contract_id,format,file_path,checksum_sha256,size_bytes,provider,agent_execution_id,created_at) VALUES ($1,$2,$3,'lead_orchestrator',$4,$5,'json',$6,$7,$8,'fixture',$9,$10)")
             .bind(Uuid::new_v4().to_string()).bind(self.run.id.to_string()).bind(logical_stage).bind(name).bind(name)
             .bind(path.to_str().unwrap()).bind(ContentDigest::of(bytes).as_str().trim_start_matches("sha256:")).bind(bytes.len() as i64).bind(agent.to_string()).bind(now).execute(&self.pool).await.unwrap();
     }
@@ -467,6 +491,14 @@ async fn ordinary_gate_creates_exact_binding_and_stale_code_cannot_commit_decisi
     let approval = f.enter_gate().await;
     let binding = f.binding().await;
     assert_eq!(binding.approval_id, approval.id.to_string());
+    let attempt: String = sqlx::query_scalar(
+        "SELECT stage_execution_id FROM workflow_gate_approval_attempts WHERE approval_id=$1",
+    )
+    .bind(approval.id.to_string())
+    .fetch_one(&f.pool)
+    .await
+    .unwrap();
+    assert_eq!(attempt, binding.stage_execution_id);
     let stage = stages::find_by_id(&f.pool, binding.stage_execution_id.parse().unwrap())
         .await
         .unwrap()
@@ -479,9 +511,15 @@ async fn ordinary_gate_creates_exact_binding_and_stale_code_cannot_commit_decisi
 
 #[tokio::test]
 async fn ordinary_waiting_gate_repairs_atomic_creation_gap_after_restart() {
-    let f = Fixture::new().await;
+    let mut f = Fixture::new().await;
     f.finish_review().await;
-    pg_test_support::execute!(&f.pool, "CREATE TRIGGER fail_approval_binding BEFORE INSERT ON run_continuation_approval_bindings BEGIN SELECT RAISE(ABORT,'crash before binding publication'); END");
+    let fault = repository::pg_fixture::WriteProbe::install(
+        &f.pool,
+        "publication_guards",
+        "INSERT",
+        "NEW.relation='run_continuation_approval_bindings'",
+        "RAISE EXCEPTION 'crash before binding publication'",
+    ).await.unwrap();
     assert!(f.orchestrator.advance_run(f.run.id).await.is_err());
     assert!(approvals::list_by_run(&f.pool, f.run.id)
         .await
@@ -498,9 +536,9 @@ async fn ordinary_waiting_gate_repairs_atomic_creation_gap_after_restart() {
         .find(|s| s.stage_id == GATE)
         .unwrap();
     assert_eq!(waiting.status, domain::stage::StageStatus::WaitingApproval);
-    pg_test_support::execute!(&f.pool, "DROP TRIGGER fail_approval_binding");
-    let restarted = f.restarted_orchestrator().await;
-    restarted.advance_run(f.run.id).await.unwrap();
+    fault.remove().await.unwrap();
+    f.restart().await;
+    f.orchestrator.advance_run(f.run.id).await.unwrap();
     let approvals = approvals::list_by_run(&f.pool, f.run.id).await.unwrap();
     assert_eq!(
         (approvals.len(), &approvals[0].decision),
@@ -511,7 +549,7 @@ async fn ordinary_waiting_gate_repairs_atomic_creation_gap_after_restart() {
         (binding.stage_execution_id, binding.approval_id),
         (waiting.id.to_string(), approvals[0].id.to_string())
     );
-    restarted.advance_run(f.run.id).await.unwrap();
+    f.orchestrator.advance_run(f.run.id).await.unwrap();
     assert_eq!(
         approvals::list_by_run(&f.pool, f.run.id)
             .await
@@ -520,11 +558,11 @@ async fn ordinary_waiting_gate_repairs_atomic_creation_gap_after_restart() {
         1
     );
     f.resolve(&approvals[0]).await.unwrap();
-    restarted.advance_run(f.run.id).await.unwrap();
-    restarted.advance_run(f.run.id).await.unwrap();
+    f.orchestrator.advance_run(f.run.id).await.unwrap();
+    f.orchestrator.advance_run(f.run.id).await.unwrap();
     assert!(f.binding().await.consumed_transition_id.is_some());
     assert!(
-        pg_test_support::scalar!(i64; &f.pool, "SELECT COUNT(*) FROM work_items WHERE run_id=? AND kind='invoke_agent'", f.run.id.to_string())
+        pg_test_support::scalar!(i64; &f.pool, "SELECT COUNT(*) FROM work_items WHERE run_id=$1 AND kind='invoke_agent'", f.run.id.to_string())
             > 0
     );
 }
@@ -546,7 +584,7 @@ async fn ordinary_waiting_gate_holds_inconsistent_existing_binding() {
 
 #[tokio::test]
 async fn ordinary_grant_transitions_and_first_dispatch_consumes_entry_once() {
-    let f = Fixture::new().await;
+    let mut f = Fixture::new().await;
     let approval = f.enter_gate().await;
     f.resolve(&approval).await.unwrap();
     f.orchestrator.advance_run(f.run.id).await.unwrap();
@@ -559,11 +597,11 @@ async fn ordinary_grant_transitions_and_first_dispatch_consumes_entry_once() {
     fs::write(&snapshot_path, b"unregistered approved proposal").unwrap();
     assert!(f.orchestrator.advance_run(f.run.id).await.is_err());
     assert_eq!(
-        pg_test_support::scalar!(i64; &f.pool, "SELECT COUNT(*) FROM artifacts WHERE run_id=? AND name='approved_proposal'", f.run.id.to_string()),
+        pg_test_support::scalar!(i64; &f.pool, "SELECT COUNT(*) FROM artifacts WHERE run_id=$1 AND name='approved_proposal'", f.run.id.to_string()),
         0
     );
     assert_eq!(
-        pg_test_support::scalar!(i64; &f.pool, "SELECT COUNT(*) FROM work_items WHERE run_id=? AND kind='invoke_agent'", f.run.id.to_string()),
+        pg_test_support::scalar!(i64; &f.pool, "SELECT COUNT(*) FROM work_items WHERE run_id=$1 AND kind='invoke_agent'", f.run.id.to_string()),
         0
     );
     fs::remove_file(&snapshot_path).unwrap();
@@ -580,7 +618,7 @@ async fn ordinary_grant_transitions_and_first_dispatch_consumes_entry_once() {
     );
     let queued: i64 = pg_test_support::scalar!(
         &f.pool,
-        "SELECT COUNT(*) FROM work_items WHERE run_id=? AND kind='invoke_agent' AND stage_id=?",
+        "SELECT COUNT(*) FROM work_items WHERE run_id=$1 AND kind='invoke_agent' AND stage_id=$2",
         f.run.id.to_string(),
         PREPARE
     );
@@ -604,14 +642,14 @@ async fn ordinary_grant_transitions_and_first_dispatch_consumes_entry_once() {
     assert!(started.first_execution_id.is_some() && started.first_execution_started_at.is_some());
     assert_eq!(fs::read(&snapshot_path).unwrap(), approved_bytes);
     f.write_product("legitimate implementation edit");
-    let restarted = f.restarted_orchestrator().await;
-    restarted.advance_run(f.run.id).await.unwrap();
+    f.restart().await;
+    f.orchestrator.advance_run(f.run.id).await.unwrap();
     assert_eq!(
-        pg_test_support::scalar!(i64; &f.pool, "SELECT COUNT(*) FROM work_items WHERE run_id=? AND kind='invoke_agent' AND json_extract(payload_json,'$.agent_id')='code_writer'", f.run.id.to_string()),
+        pg_test_support::scalar!(i64; &f.pool, "SELECT COUNT(*) FROM work_items WHERE run_id=$1 AND kind='invoke_agent' AND forge.field(payload_json,'$.agent_id')='code_writer'", f.run.id.to_string()),
         1
     );
     assert_eq!(
-        pg_test_support::scalar!(i64; &f.pool, "SELECT COUNT(*) FROM artifacts WHERE run_id=? AND name='approved_proposal' AND provider='engine'", f.run.id.to_string()),
+        pg_test_support::scalar!(i64; &f.pool, "SELECT COUNT(*) FROM artifacts WHERE run_id=$1 AND name='approved_proposal' AND provider='engine'", f.run.id.to_string()),
         1
     );
     assert_eq!(
@@ -623,16 +661,16 @@ async fn ordinary_grant_transitions_and_first_dispatch_consumes_entry_once() {
 #[tokio::test]
 async fn queued_but_unclaimed_preparation_rechecks_code_and_snapshot_identity_bytes() {
     for change in ["code", "snapshot_bytes", "snapshot_identity"] {
-        let f = Fixture::new().await;
+        let mut f = Fixture::new().await;
         f.grant_and_prepare().await;
         if change == "snapshot_identity" {
             let snapshot = f.binding().await.snapshot_artifact_id.unwrap();
             pg_test_support::execute!(
                 &f.pool,
-                "UPDATE artifacts SET is_pinned=0 WHERE id=?",
+                "UPDATE artifacts SET is_pinned=0 WHERE id=$1",
                 &snapshot
             );
-            pg_test_support::execute!(&f.pool, "INSERT INTO artifacts(id,run_id,stage_id,agent_id,name,contract_id,format,file_path,checksum_sha256,size_bytes,provider,is_pinned,created_at) SELECT ?,run_id,stage_id,agent_id,name,contract_id,format,file_path,checksum_sha256,size_bytes,provider,1,created_at FROM artifacts WHERE id=?", Uuid::new_v4().to_string(), snapshot);
+            pg_test_support::execute!(&f.pool, "INSERT INTO artifacts(id,run_id,stage_id,agent_id,name,contract_id,format,file_path,checksum_sha256,size_bytes,provider,is_pinned,created_at) SELECT $1,run_id,stage_id,agent_id,name,contract_id,format,file_path,checksum_sha256,size_bytes,provider,1,created_at FROM artifacts WHERE id=$2", Uuid::new_v4().to_string(), snapshot);
         } else if change == "snapshot_bytes" {
             fs::write(
                 Path::new(&f.run.artifact_root).join("proposals/approved/proposal.md"),
@@ -649,14 +687,14 @@ async fn queued_but_unclaimed_preparation_rechecks_code_and_snapshot_identity_by
 
 #[tokio::test]
 async fn admitted_execution_without_prompt_sent_keeps_original_tuple_after_restart() {
-    let f = Fixture::new().await;
+    let mut f = Fixture::new().await;
     f.grant_and_prepare().await;
     assert!(!Box::pin(f.execute_preparation(true)).await.exists());
     let binding = f.binding().await;
     assert!(binding.first_execution_id.is_some() && binding.first_execution_started_at.is_none());
     f.write_product("changed after failed first admission");
-    let restarted = f.restarted_orchestrator().await;
-    let _ = Box::pin(restarted.advance_run(f.run.id)).await;
+    f.restart().await;
+    let _ = Box::pin(f.orchestrator.advance_run(f.run.id)).await;
     assert!(
         engine::run_carry_forward::approval::consumed_entry_evidence(&f.pool, f.run.id)
             .await
@@ -667,22 +705,28 @@ async fn admitted_execution_without_prompt_sent_keeps_original_tuple_after_resta
 
 #[tokio::test]
 async fn prompt_sink_failure_does_not_turn_admission_into_started_authority() {
-    let f = Fixture::new().await;
+    let mut f = Fixture::new().await;
     f.grant_and_prepare().await;
-    pg_test_support::execute!(&f.pool, "CREATE TRIGGER fail_started_evidence BEFORE UPDATE OF first_execution_started_at ON run_continuation_approval_bindings BEGIN SELECT RAISE(ABORT,'started evidence unavailable'); END");
+    let fault = repository::pg_fixture::WriteProbe::install(
+        &f.pool,
+        "publication_guards",
+        "UPDATE",
+        "NEW.relation='run_continuation_approval_bindings' AND NEW.facts->>'first_execution_started_at' IS DISTINCT FROM OLD.facts->>'first_execution_started_at'",
+        "RAISE EXCEPTION 'started evidence unavailable'",
+    ).await.unwrap();
     assert!(Box::pin(f.execute_queued_preparation()).await.exists());
     let binding = f.binding().await;
     assert!(binding.first_execution_id.is_some() && binding.first_execution_started_at.is_none());
-    pg_test_support::execute!(&f.pool, "DROP TRIGGER fail_started_evidence");
+    fault.remove().await.unwrap();
     f.write_product("changed without durable PromptSent");
-    let restarted = f.restarted_orchestrator().await;
-    assert!(Box::pin(restarted.advance_run(f.run.id)).await.is_err());
+    f.restart().await;
+    assert!(Box::pin(f.orchestrator.advance_run(f.run.id)).await.is_err());
     assert!(f.binding().await.first_execution_started_at.is_none());
 }
 
 #[tokio::test]
 async fn failed_snapshot_publication_then_restart_does_not_spend_code_freshness() {
-    let f = Fixture::new().await;
+    let mut f = Fixture::new().await;
     let approval = f.enter_gate().await;
     f.resolve(&approval).await.unwrap();
     f.orchestrator.advance_run(f.run.id).await.unwrap();
@@ -694,10 +738,10 @@ async fn failed_snapshot_publication_then_restart_does_not_spend_code_freshness(
         .is_err());
     fs::remove_file(snapshot).unwrap();
     f.write_product("unreviewed after failed publication");
-    let restarted = f.restarted_orchestrator().await;
-    assert!(restarted.advance_run(f.run.id).await.is_err());
+    f.restart().await;
+    assert!(f.orchestrator.advance_run(f.run.id).await.is_err());
     assert_eq!(
-        pg_test_support::scalar!(i64; &f.pool, "SELECT COUNT(*) FROM work_items WHERE run_id=? AND kind='invoke_agent'", f.run.id.to_string()),
+        pg_test_support::scalar!(i64; &f.pool, "SELECT COUNT(*) FROM work_items WHERE run_id=$1 AND kind='invoke_agent'", f.run.id.to_string()),
         0
     );
 }
@@ -723,7 +767,7 @@ async fn changed_code_after_transition_cannot_authorize_first_dispatch() {
     f.write_product("changed before first dispatch");
     let _ = f.orchestrator.advance_run(f.run.id).await;
     assert_eq!(
-        pg_test_support::scalar!(i64; &f.pool, "SELECT COUNT(*) FROM work_items WHERE run_id=? AND kind='invoke_agent' AND stage_id=?", f.run.id.to_string(), PREPARE),
+        pg_test_support::scalar!(i64; &f.pool, "SELECT COUNT(*) FROM work_items WHERE run_id=$1 AND kind='invoke_agent' AND stage_id=$2", f.run.id.to_string(), PREPARE),
         0
     );
     assert!(f.binding().await.consumed_transition_id.is_none());
@@ -750,7 +794,7 @@ async fn altered_seed_or_manifest_cannot_commit_an_ordinary_decision() {
 
 #[tokio::test]
 async fn rejection_refinement_and_new_review_create_a_new_gate_binding() {
-    let f = Fixture::new().await;
+    let mut f = Fixture::new().await;
     let historical_grant = domain::approval::Approval {
         stage_id: GATE.into(),
         decision: ApprovalDecision::Granted,
@@ -765,7 +809,7 @@ async fn rejection_refinement_and_new_review_create_a_new_gate_binding() {
     f.orchestrator.advance_run(f.run.id).await.unwrap();
     assert_eq!(f.current_state().await.as_deref(), Some(GATE));
     assert_eq!(
-        pg_test_support::scalar!(i64; &f.pool, "SELECT COUNT(*) FROM work_items WHERE run_id=? AND kind='invoke_agent'", f.run.id.to_string()),
+        pg_test_support::scalar!(i64; &f.pool, "SELECT COUNT(*) FROM work_items WHERE run_id=$1 AND kind='invoke_agent'", f.run.id.to_string()),
         0
     );
     let previous = f.binding().await;
@@ -778,7 +822,7 @@ async fn rejection_refinement_and_new_review_create_a_new_gate_binding() {
         Some("state_5_proposal_refined")
     );
     let refinement = StageExecutionId::new();
-    pg_test_support::execute!(&f.pool, "INSERT INTO stage_executions(id,run_id,stage_id,label,status,iteration,attempt_number,started_at,completed_at) VALUES (?,?,'state_5_proposal_refined','Refined','completed',0,1,?,?)", refinement.to_string(), f.run.id.to_string(), Utc::now().to_rfc3339(), Utc::now().to_rfc3339());
+    pg_test_support::execute!(&f.pool, "INSERT INTO stage_executions(id,run_id,stage_id,label,status,iteration,attempt_number,started_at,completed_at) VALUES ($1,$2,'state_5_proposal_refined','Refined','completed',0,1,$3,$4)", refinement.to_string(), f.run.id.to_string(), Utc::now().to_rfc3339(), Utc::now().to_rfc3339());
     let proposal = Path::new(&f.run.artifact_root).join("proposals/current/proposal.md");
     let mut content: Value = serde_json::from_slice(&fs::read(&proposal).unwrap()).unwrap();
     content["title"] = json!("Fresh refinement following rejection");
@@ -792,13 +836,19 @@ async fn rejection_refinement_and_new_review_create_a_new_gate_binding() {
     .await;
     f.orchestrator.advance_run(f.run.id).await.unwrap();
     f.finish_review().await;
-    pg_test_support::execute!(&f.pool, "CREATE TRIGGER fail_later_binding BEFORE INSERT ON run_continuation_approval_bindings BEGIN SELECT RAISE(ABORT,'later gate publication crash'); END");
+    let fault = repository::pg_fixture::WriteProbe::install(
+        &f.pool,
+        "publication_guards",
+        "INSERT",
+        "NEW.relation='run_continuation_approval_bindings'",
+        "RAISE EXCEPTION 'later gate publication crash'",
+    ).await.unwrap();
     assert!(f.orchestrator.advance_run(f.run.id).await.is_err());
     assert_eq!(f.binding().await.approval_id, previous.approval_id);
-    pg_test_support::execute!(&f.pool, "DROP TRIGGER fail_later_binding");
-    let restarted = f.restarted_orchestrator().await;
-    Box::pin(restarted.advance_run(f.run.id)).await.unwrap();
-    Box::pin(restarted.advance_run(f.run.id)).await.unwrap();
+    fault.remove().await.unwrap();
+    f.restart().await;
+    Box::pin(f.orchestrator.advance_run(f.run.id)).await.unwrap();
+    Box::pin(f.orchestrator.advance_run(f.run.id)).await.unwrap();
     let second = approvals::list_by_run(&f.pool, f.run.id)
         .await
         .unwrap()
@@ -806,7 +856,7 @@ async fn rejection_refinement_and_new_review_create_a_new_gate_binding() {
         .find(|a| a.decision == ApprovalDecision::Requested)
         .unwrap();
     assert_eq!(
-        pg_test_support::scalar!(i64; &f.pool, "SELECT COUNT(*) FROM approvals WHERE run_id=? AND decision='requested'", f.run.id.to_string()),
+        pg_test_support::scalar!(i64; &f.pool, "SELECT COUNT(*) FROM approvals WHERE run_id=$1 AND decision='requested'", f.run.id.to_string()),
         1
     );
     let current = f.binding().await;
@@ -830,7 +880,7 @@ async fn successor_with_ordinary_fresh_grant_can_preview_a_linear_fork_from_its_
     let f = Fixture::new().await;
     f.grant_and_prepare().await;
     assert!(
-        pg_test_support::scalar!(i64; &f.pool, "SELECT COUNT(*) FROM work_items WHERE run_id=? AND kind='invoke_agent'", f.run.id.to_string())
+        pg_test_support::scalar!(i64; &f.pool, "SELECT COUNT(*) FROM work_items WHERE run_id=$1 AND kind='invoke_agent'", f.run.id.to_string())
             > 0
     );
     let run = runs::find_by_id(&f.pool, f.run.id).await.unwrap().unwrap();
@@ -847,12 +897,13 @@ async fn successor_with_ordinary_fresh_grant_can_preview_a_linear_fork_from_its_
         .unwrap();
     pg_test_support::execute!(
         &f.pool,
-        "UPDATE work_items SET status='completed' WHERE run_id=?",
-        run.id.to_string()
+        "UPDATE work_items SET status='completed',completed_at=$2 WHERE status IN ('running','pending') AND run_id=$1",
+        run.id.to_string(),
+        Utc::now().to_rfc3339()
     );
     pg_test_support::execute!(
         &f.pool,
-        "UPDATE stage_executions SET status='blocked' WHERE run_id=? AND stage_id=?",
+        "UPDATE stage_executions SET status='blocked' WHERE run_id=$1 AND stage_id=$2",
         run.id.to_string(),
         PREPARE
     );
@@ -920,12 +971,12 @@ async fn rollout_preflight_rejects_external_forged_and_tampered_approval_snapsho
         .into_iter()
         .find(|a| a.name == "approved_proposal")
         .unwrap();
+    let allowed = preflight(&f.pool, &run, Some(&snapshot)).await.unwrap();
     assert_eq!(
-        preflight(&f.pool, &run, Some(&snapshot))
-            .await
-            .unwrap()
-            .action,
-        RolloutContractPreflightAction::Allow
+        allowed.action,
+        RolloutContractPreflightAction::Allow,
+        "rollout check failures: {:?}",
+        allowed.check.failure_reasons,
     );
     let original = fs::read(&snapshot.file_path).unwrap();
     let external = f._temp.path().join("unrelated-proposal.json");
@@ -940,7 +991,7 @@ async fn rollout_preflight_rejects_external_forged_and_tampered_approval_snapsho
         .is_err());
     pg_test_support::execute!(
         &f.pool,
-        "UPDATE artifacts SET stage_id=? WHERE id=?",
+        "UPDATE artifacts SET stage_id=$1 WHERE id=$2",
         GATE,
         snapshot.id.to_string()
     );
@@ -951,7 +1002,7 @@ async fn rollout_preflight_rejects_external_forged_and_tampered_approval_snapsho
     assert!(preflight(&f.pool, &run, Some(&old_gate)).await.is_err());
     pg_test_support::execute!(
         &f.pool,
-        "UPDATE artifacts SET stage_id=? WHERE id=?",
+        "UPDATE artifacts SET stage_id=$1 WHERE id=$2",
         PREPARE,
         snapshot.id.to_string()
     );

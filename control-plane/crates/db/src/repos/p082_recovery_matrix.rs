@@ -798,8 +798,9 @@ pub async fn readbacks_for_run(
 		           WHERE sl.run_id = $1
 		             AND se.details_json IS NOT NULL
 		             AND LENGTH(se.details_json) <= $2
-		             AND forge.valid_json(se.details_json)
-		             AND forge.field(se.details_json,'$.p082_recovery_matrix_readback.scenario_id') IN ('P082-R04', 'P082-R17')
+		             AND CASE WHEN forge.valid_json(se.details_json)
+                          THEN forge.field(se.details_json,'$.p082_recovery_matrix_readback.scenario_id')
+                        END IN ('P082-R04', 'P082-R17')
            ORDER BY se.recorded_at ASC
            LIMIT $3"#,
     )
@@ -886,7 +887,8 @@ pub async fn readbacks_for_run(
 		                    WHEN wi.payload_json IS NOT NULL
 		                      AND LENGTH(wi.payload_json) <= $2
 		                      AND forge.valid_json(wi.payload_json)
-		                    THEN CASE forge.field(wi.payload_json,'$.xcode_broker_required') WHEN 'true' THEN 1::bigint WHEN 'false' THEN 0::bigint ELSE forge.field(wi.payload_json,'$.xcode_broker_required')::bigint END
+		                    THEN json_typeof(wi.payload_json::json -> 'xcode_broker_required') = 'boolean'
+                           AND forge.field(wi.payload_json,'$.xcode_broker_required') = 'true'
 	                    ELSE NULL
 	                  END AS payload_xcode_broker_required,
 	                  CASE
@@ -939,9 +941,7 @@ pub async fn readbacks_for_run(
         // requested_mcp_server_ids). Falls back to runtime_provider/model for generations
         // that have no associated running work item (e.g. already-orphaned generations).
         let payload_xcode_broker_required: bool = row
-            .try_get::<Option<bool>, _>("payload_xcode_broker_required")
-            .ok()
-            .flatten()
+            .try_get::<Option<bool>, _>("payload_xcode_broker_required")?
             .unwrap_or(false);
         let payload_mcp_ids_raw: Option<String> = row
             .try_get::<Option<String>, _>("payload_requested_mcp_server_ids")

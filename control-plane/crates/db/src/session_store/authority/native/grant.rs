@@ -102,6 +102,19 @@ pub(crate) async fn execute(
     g: &ApprovalGrant<'_>,
     paired: bool,
 ) -> Result<Granted> {
+    try_execute(store, g, paired)
+        .await?
+        .context("approval_enriched_projection_required")
+}
+
+/// Select the general command transaction when the locked run owns rich
+/// projection inputs. Only an explicit pre-settlement rollback can return
+/// None. Source mismatches, failed writes and ambiguous commits stay errors.
+pub(crate) async fn try_execute(
+    store: &Arc<Store>,
+    g: &ApprovalGrant<'_>,
+    paired: bool,
+) -> Result<Option<Granted>> {
     let request = g.validate()?;
     let (admission, mut tx) =
         super::operator::Admission::enter(store, OP, g.command.run_id, g.journal_id).await?;
@@ -123,7 +136,7 @@ pub(crate) async fn execute(
             g.intent_hash,
         )
         .await?;
-        sqlx::query(include_str!("grant/lock.sql"))
+        let enriched: bool = sqlx::query_scalar(include_str!("grant/lock.sql"))
             .bind(&tx.id)
             .bind(&key)
             .bind(&c.stage_id)
@@ -143,6 +156,10 @@ pub(crate) async fn execute(
             &key,
         )
         .await?;
+        if enriched {
+            tx.pg.rollback().await?;
+            return Ok(None);
+        }
         let durable: Option<bool> = sqlx::query_scalar(
             "SELECT run_status='waiting_approval' AND current_state=$3 AND completed_at IS NULL
               AND applied_revision=revision
@@ -231,12 +248,12 @@ pub(crate) async fn execute(
     receipts(&mut tx, g, request, &work_id).await?;
     audit(&mut tx, g).await?;
     admission.commit(tx).await?;
-    Ok(Granted {
+    Ok(Some(Granted {
         work_id,
         stage,
         requested_mono_us,
         scheduler,
-    })
+    }))
 }
 
 async fn receipts(

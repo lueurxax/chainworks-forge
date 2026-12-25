@@ -1,0 +1,18 @@
+{
+  "utc": "2026-12-23T12:35:41.801530+00:00",
+  "scope": "diagnostic, first saturated PostgreSQL API window at tier 10",
+  "elapsed": 780,
+  "events": 60,
+  "prefix_bytes": 1029964,
+  "prefix_sha256": "d76ab1517fc151aa1969ca09fda343301f6edeff431db47115b19c16138a318a",
+  "markers": {
+    "session_commit_unknown_restart_required": 2,
+    "session_store_restart_required": 119,
+    "session_store_unavailable": 0,
+    "ledger_readback_error: session_store_restart_required": 3,
+    "side_effect_ledger_readback_circuit_open": 8,
+    "write_timeout": 0,
+    "timeout while waiting for an open connection": 0,
+    "statement timeout": 0
+  }
+}

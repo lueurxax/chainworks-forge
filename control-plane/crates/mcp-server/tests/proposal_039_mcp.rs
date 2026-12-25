@@ -1291,10 +1291,8 @@ mod activation_lost_ack {
             .await
             .unwrap();
 
-        let pool = pg_fixture::open(&fixture.db_url).await.unwrap();
-        db::writer::register_shared_writer(&pool, Arc::new(db::writer::DbWriter::new(pool.clone())))
-            .await
-            .unwrap();
+        // Recovery can publish progress while reopening the database.
+        let pool = pg_fixture::registered(&fixture.db_url).await.unwrap();
         db::repos::run_continuations::recover_preparations(&pool)
             .await
             .unwrap();

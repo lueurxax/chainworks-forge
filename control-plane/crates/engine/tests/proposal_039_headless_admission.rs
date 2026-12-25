@@ -104,7 +104,7 @@ impl HeadlessPeer for FixturePeer {
     async fn open(&mut self, path: &str) -> Result<Value> {
         self.host.calls.lock().await.opens.push(path.to_owned());
         let held: i64 =
-            sqlx::query_scalar("SELECT count(*) FROM xcode_project_holds WHERE canonical_path=?")
+            sqlx::query_scalar("SELECT count(*) FROM xcode_project_holds WHERE canonical_path=$1")
                 .bind(path)
                 .fetch_one(&self.host.pool)
                 .await?;
@@ -345,7 +345,9 @@ impl Fixture {
             Arc::new(DbXcodeProjectHoldCheck(pool.clone())),
         )
         .unwrap();
-        let auth = FixtureJournalAuthority::open(&base.join("authority"), &db_path).unwrap();
+        // Bind only to this fixture's persistent PostgreSQL owner marker.
+        let owner = db_path.with_extension("sqlite.postgresql").join("identity");
+        let auth = FixtureJournalAuthority::open(&base.join("authority"), &owner).unwrap();
         let runtime = HeadlessRuntime::new_fixture(controller.clone(), coord, trust.clone(), auth);
         let journal = Arc::new(DbXcodeEffectJournal::new(
             pool.clone(),

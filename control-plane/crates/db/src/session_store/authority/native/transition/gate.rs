@@ -110,6 +110,22 @@ impl Boundary<'_> {
     }
 }
 
+/// The compact writer only inserts the request, attempt and inbox guards.
+/// A proposal also needs the approval version and human publication, both
+/// created by the relational approvals insert in the same transaction.
+pub(super) async fn needs_proposal_pin(store: &Store, run: &Run) -> Result<bool> {
+    crate::review_storage::bounded(
+        sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM public.workflow_output_versions
+               WHERE store_id=$1 AND run_id=$2 AND name='proposal_current')",
+        )
+        .bind(&store.id)
+        .bind(run.id.to_string())
+        .fetch_one(&store.pg),
+    )
+    .await
+}
+
 async fn request(
     pg: &mut PgConnection,
     store: &Store,
@@ -144,6 +160,8 @@ async fn request(
             WHERE store_id=$1 AND relation='stage_executions'
               AND facts->>'run_id'=$3 AND facts->>'stage_id'=$4
             ORDER BY (facts->>'rowid')::bigint DESC LIMIT 1)
+          AND NOT EXISTS (SELECT 1 FROM public.workflow_output_versions
+             WHERE store_id=$1 AND run_id=$3 AND name='proposal_current')
           AND NOT EXISTS (SELECT 1 FROM public.publication_guards
              WHERE store_id=$1 AND relation IN ('control_approvals','approvals')
               AND facts->>'run_id'=$3 AND facts->>'stage_id'=$4

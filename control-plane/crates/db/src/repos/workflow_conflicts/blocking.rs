@@ -75,6 +75,14 @@ pub(super) async fn read(
     // both the token and sequence in the same snapshot as the conflict.
     // The caller already resolved this pool to its admitted authority.
     ensure!(!pool.is_closed(), "conflict_owner_missing");
+    // Match the transition cursor. Admit the read before borrowing a
+    // connection and retain the same publication frontier through readback.
+    let _admission = tokio::time::timeout(
+        crate::review_storage::REMOTE_DEADLINE,
+        store.publication_read(),
+    )
+    .await
+    .context("conflict_read_timeout")?;
     native::require_confirmed(store)?;
     let frontier = store.execution_confirmed();
     let token = store.execution_token();

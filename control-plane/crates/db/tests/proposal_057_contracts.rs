@@ -183,7 +183,7 @@ async fn seed_run_with_meta(pool: &sqlx::PgPool, meta_root: Option<String>) -> (
 }
 
 #[tokio::test]
-async fn proposal_057_active_index_is_sqlite_owned_and_json_export_is_rebuildable() {
+async fn proposal_057_active_index_is_postgresql_owned_and_json_export_is_rebuildable() {
     let pool = test_pool().await;
     let tmp = tempfile::tempdir().unwrap();
     let (run_id, _) =
@@ -242,12 +242,12 @@ async fn proposal_057_active_index_is_sqlite_owned_and_json_export_is_rebuildabl
         serde_json::from_slice(&std::fs::read(&active_index_path).unwrap()).unwrap();
     let exported_run_state: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&run_state_path).unwrap()).unwrap();
-    assert_eq!(exported_active["owner"], "sqlite");
+    assert_eq!(exported_active["owner"], "postgresql");
     assert_eq!(
         exported_active["contracts"]["prepush_review_v1"]["status"],
         "pass"
     );
-    assert_eq!(exported_run_state["active_index_owner"], "sqlite");
+    assert_eq!(exported_run_state["active_index_owner"], "postgresql");
 }
 
 #[tokio::test]
@@ -757,7 +757,7 @@ async fn proposal_057_agent_written_run_state_is_advisory_and_superseded() {
             source_work_item_id: Some("work-item-run-state".into()),
             output_settlement: domain::agent::AgentOutputSettlement::None,
             warnings: vec![
-                "agent-authored state/run-state.json is advisory only; sqlite projection remains canonical"
+                "agent-authored state/run-state.json is advisory only; PostgreSQL projection remains canonical"
                     .into(),
             ],
             ..generation::artifact_generation(run_id, ArtifactId::new(), "agent-run-state-1", "run_state_projection_v1", "state/run-state.json", "superseded_advisory")
@@ -789,7 +789,7 @@ async fn proposal_057_agent_written_run_state_is_advisory_and_superseded() {
 
     let exported: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&raw_path).unwrap()).unwrap();
-    assert_eq!(exported["active_index_owner"], "sqlite");
+    assert_eq!(exported["active_index_owner"], "postgresql");
     assert_ne!(exported["schema_version"], "agent-authored");
 }
 

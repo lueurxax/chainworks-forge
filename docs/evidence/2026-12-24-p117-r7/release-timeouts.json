@@ -1,0 +1,747 @@
+{
+  "acceptance": "not_run",
+  "after": "f8098c98382587ebe8b7a2b364bebb665493d7ba4269aa245726d81746921970",
+  "before": "f8098c98382587ebe8b7a2b364bebb665493d7ba4269aa245726d81746921970",
+  "checks": [
+    {
+      "elapsed_seconds": 0.049,
+      "exit_code": 0,
+      "id": "declaration",
+      "log_sha256": "c26de83abdc9496cd1301470918ec39ecca1cf389ef0ae1c6504da1800d1c431",
+      "passed_tests": []
+    },
+    {
+      "elapsed_seconds": 0.528,
+      "exit_code": 0,
+      "id": "receiver-oracle",
+      "log_sha256": "c3f87f14a781b421e08c09eeca04cbe724462ac8c742dce7b2b78852756e41c1",
+      "passed_tests": []
+    },
+    {
+      "elapsed_seconds": 4.479,
+      "exit_code": 0,
+      "id": "gate-evidence",
+      "log_sha256": "2d45499db933d7c4857311ef0155332b63a6f3e919d843754aee408b21b4088a",
+      "passed_tests": []
+    },
+    {
+      "elapsed_seconds": 0.095,
+      "exit_code": 0,
+      "id": "response-oracle",
+      "log_sha256": "24adda79e21044fef19cdc7f0606a9cd7770fc9a99c705a8622ee923c13bce5d",
+      "passed_tests": []
+    },
+    {
+      "elapsed_seconds": 0.328,
+      "exit_code": 0,
+      "id": "load-oracle",
+      "log_sha256": "c4a23e307af475c48893b974e9bc6415ec497bdd433c797835a1c72579d78a3f",
+      "passed_tests": []
+    },
+    {
+      "elapsed_seconds": 0.201,
+      "exit_code": 0,
+      "id": "readiness-oracle",
+      "log_sha256": "670a39115e7523a8984e4842e16547cb2094b03fad392b037b4b9dc8b2656e62",
+      "passed_tests": []
+    },
+    {
+      "elapsed_seconds": 0.124,
+      "exit_code": 0,
+      "id": "editor-protocol",
+      "log_sha256": "6273232de4d3ef7acd4ecafa5c86beeeb974f56586b21089a2990b3f72facbe6",
+      "passed_tests": []
+    },
+    {
+      "elapsed_seconds": 7.006,
+      "exit_code": 0,
+      "id": "declaration-owner",
+      "log_sha256": "e8d01881480fd347c3d818a71bc717f3150b7b6809d9d554c83635fb21e1407e",
+      "passed_tests": [
+        "p117_real_sidecar_enforce_preflight_passes_without_attesting_cutover"
+      ]
+    },
+    {
+      "elapsed_seconds": 132.125,
+      "exit_code": 0,
+      "id": "admission",
+      "log_sha256": "3bbde973b1cf68d25793988802ad917c42d68b795c6ea24920dd22c8acc72273",
+      "passed_tests": [
+        "p114_atomic_control_compiles_independently_of_strict_api_admission",
+        "p117_conditional_retry_input_is_checked",
+        "p117_both_executable_presets_admit_inline_idea_without_file_binding",
+        "p117_conditional_topology_rejects_a_dynamic_phase_with_a_sole_writer",
+        "p117_conditional_topology_allows_the_unopted_exact_edge_and_stock_p113_handoff",
+        "p117_conditional_topology_rejects_a_lone_then_writer",
+        "p117_conditional_topology_rejects_a_phase_zero_sibling",
+        "p117_conditional_topology_rejects_a_system_phase_with_a_sole_writer",
+        "p117_conditional_topology_rejects_an_ordinary_predecessor_producing_a_writer_input",
+        "p117_conditional_topology_rejects_two_edges_from_the_same_p113_source",
+        "p117_direct_file_reference_is_not_a_versioned_input",
+        "p117_file_snapshots_retain_legacy_binding_rules",
+        "p117_new_run_rejects_targeted_escalation_without_enforced_permissions",
+        "p117_new_run_rejects_inherited_targeted_writer_without_enforced_permissions",
+        "p117_ollama_admits_only_bounded_targeted_repair",
+        "p117_ollama_preserves_frozen_file_bindings",
+        "p117_ollama_rejects_dynamic_and_escalation_profiles",
+        "p117_ollama_rejects_non_writer_and_ordinary_writer",
+        "p117_production_repair_admission_preserves_ordinary_and_frozen_codex",
+        "p117_qwen4_new_run_and_frozen_writer_use_distinct_exact_pins",
+        "p117_stock_api_workflow_is_admissible",
+        "p117_unknown_exists_binding_is_rejected",
+        "p117_ollama_rejects_unpinned_or_incompatible_repair",
+        "p117_unknown_failure_handler_input_is_checked",
+        "p117_unknown_input_is_rejected_with_stage_name_and_reason",
+        "p117_unknown_output_is_rejected_before_provider_dispatch",
+        "rejects_a_dynamic_reviewer_with_an_incompatible_output_schema",
+        "rejects_known_conditional_input_on_ordinary_task",
+        "rejects_missing_native_inputs_and_outputs",
+        "rejects_conditions_the_engine_cannot_evaluate",
+        "rejects_unsupported_dynamic_contracts"
+      ]
+    },
+    {
+      "elapsed_seconds": 2.962,
+      "exit_code": 0,
+      "id": "profile-inventory",
+      "log_sha256": "7a47978f92d06c459ab460ce6f7e67b5335e43d59cfc38f8b69b4385f29ac42b",
+      "passed_tests": [
+        "p117_profile_matrix_covers_routes_and_real_adapters"
+      ]
+    },
+    {
+      "elapsed_seconds": 1.876,
+      "exit_code": 0,
+      "id": "bounded-writer",
+      "log_sha256": "9891e636b6ed9724149913d3e0834b8ff77d750c1cc4a41e0116afd317a9df48",
+      "passed_tests": [
+        "adapters::ollama_text::tests::bounded_http_has_exact_admission_order_and_no_tool_authority",
+        "adapters::ollama_text::tests::bounded_http_rejects_noncanonical_output_envelopes_after_one_send",
+        "adapters::ollama_text::tests::bounded_http_does_not_dispatch_without_exact_model_catalog",
+        "adapters::ollama_text::tests::exact_frozen_catalog_rejects_retagging_or_duplicate_descriptors",
+        "adapters::ollama_text::tests::strict_envelope_accepts_one_canonical_amendment",
+        "adapters::ollama_text::tests::bounded_http_writes_only_precreated_private_bundle_and_returns_strict_refs"
+      ]
+    },
+    {
+      "elapsed_seconds": 96.429,
+      "exit_code": 0,
+      "id": "physical-loss",
+      "log_sha256": "aa3dafc01a7f0d2c83977eff6513986270b38545be2cdd8f8105d376f77852ee",
+      "passed_tests": [
+        "review_storage::lifecycle::tests::operator_archive_and_physical_loss_restore_use_owned_paths_and_current_policy"
+      ]
+    },
+    {
+      "elapsed_seconds": 118.871,
+      "exit_code": 0,
+      "id": "profile-adapters",
+      "log_sha256": "8ebba3c9c4ef7278fe85e9a2575ef954ac69c342d336bce3826987e516442f5d",
+      "passed_tests": [
+        "p117_all_shipped_profiles_exchange_versioned_records_through_real_adapters"
+      ]
+    },
+    {
+      "elapsed_seconds": 1.919,
+      "exit_code": 0,
+      "id": "frozen-transport",
+      "log_sha256": "96b7f67259724c45557b8379efd88a5debc38de291285fb6a1debd4428c5abe2",
+      "passed_tests": [
+        "p117_transport_is_frozen_and_legacy_snapshots_keep_the_file_contract"
+      ]
+    },
+    {
+      "elapsed_seconds": 4.543,
+      "exit_code": 0,
+      "id": "publication-release",
+      "log_sha256": "3d9189f4c76912493ddf13cf19976b0a58fcbc5f18de69ecc7143e92ab65c943",
+      "passed_tests": [
+        "repos::human_files::release_tests::component_metadata_hides_stale_read_snapshot",
+        "repos::human_files::release_tests::empty_text_publication_preserves_empty_inline_content",
+        "repos::human_files::release_tests::human_stream_retains_original_receipt_for_first_and_later_chunks",
+        "repos::human_files::release_tests::list_release_covers_exact_union_empty_and_stale_snapshots",
+        "repos::human_files::release_tests::revoked_metadata_stays_hidden_and_new_allowing_reads_succeed",
+        "repos::human_files::release_tests::open_metadata_and_inline_text_hide_stale_read_snapshot",
+        "repos::human_files::release_tests::verified_human_stream_hides_stale_metadata_before_first_chunk"
+      ]
+    },
+    {
+      "elapsed_seconds": 54.594,
+      "exit_code": 0,
+      "id": "publication-store",
+      "log_sha256": "cc2a4fa989d2d1b0e1013d4ed2e2779650062df46fc59446425230803dbe9012",
+      "passed_tests": [
+        "corrupt_inline_question_never_links_another_decision_on_upgrade_or_restore",
+        "historical_boundary_decisions_keep_exact_linked_questions_across_restart",
+        "large_publication_list_reads_only_reachable_sources",
+        "pinned_approval_survives_restart_and_machine_output_growth",
+        "shared_idea_and_historical_artifact_cannot_be_republished_as_run_local_sources",
+        "publication_replay_restrictions_and_streamed_integrity_follow_ownership",
+        "upgrade_exposes_only_verified_old_pins_without_reading_bodies_in_the_list"
+      ]
+    },
+    {
+      "elapsed_seconds": 52.356,
+      "exit_code": 0,
+      "id": "workflow-output-store",
+      "log_sha256": "e90831e49293bc9e52c2b990de669ee58cc24a411539f9868c64325bdac6fdd5",
+      "passed_tests": [
+        "native_release_prefix_on_provider_submit_remains_readable",
+        "gate_binds_the_exact_live_attempt_and_never_reinterprets_an_older_request",
+        "p117_equal_review_and_ordinary_bytes_survive_a_cold_open",
+        "private_submission_is_fenced_to_claim_preserved_across_restart_and_hash_checked",
+        "proof_tests::p117_proof_headers_and_human_metadata_require_fresh_release",
+        "proof_tests::p117_proof_interrupt_retry_and_wrong_execution_never_link_by_hash",
+        "proof_tests::p117_proof_reclaimed_execution_transfers_only_submitted_bytes",
+        "publication_rechecks_claim_and_cancellation_and_versions_optional_absence",
+        "snapshot_bundle_cas_idempotency_scope_and_transaction_rollback",
+        "waiting_gate_requires_the_current_attempts_grant_at_dispatch_and_settlement",
+        "proof_tests::p117_proof_stream_exceeds_text_limit_and_survives_atomic_replay"
+      ]
+    },
+    {
+      "elapsed_seconds": 3.787,
+      "exit_code": 0,
+      "id": "export-ack",
+      "log_sha256": "d36304a3bc2df2b0d6e875886e2db7f748baca105b4156e860a8a8ef6e7c3e64",
+      "passed_tests": [
+        "repos::projections::tests::p117_required_export_ack_keeps_its_barrier_and_original_frontier"
+      ]
+    },
+    {
+      "elapsed_seconds": 49.888,
+      "exit_code": 0,
+      "id": "proof-recovery",
+      "log_sha256": "c9484568d8b58a06e1e1a31c3ca6f1d8277adcd05e64ccef7ab47869c10fe46c",
+      "passed_tests": [
+        "review_storage::recovery::proof_files::fd_tests::proof_directory_descriptor_stays_anchored_after_parent_replacement",
+        "review_storage::recovery::proof_files::records::streamed_ancestors_match_existing_seals_and_reject_a_changed_tail",
+        "review_storage::recovery::proof_files_tests::b_proof_archive_missing_refs_metadata_corruption_and_wrong_identity_hold",
+        "review_storage::recovery::proof_files_tests::cancelled_b_archive_drains_physical_copy_before_retry_and_keeps_held_route",
+        "review_storage::recovery::proof_files_tests::cancelled_proof_backup_retains_existing_lock_until_physical_copy_finishes",
+        "review_storage::recovery::proof_files_tests::cold_snapshot_covers_private_external_draft_without_a_publication",
+        "review_storage::recovery::proof_files_tests::cold_snapshot_proof_restore_reads_chunks_and_rechecks_revocation",
+        "review_storage::recovery::proof_files_tests::draft_proof_metadata_conflicting_lengths_and_invalid_hash_hold",
+        "review_storage::recovery::proof_files_tests::empty_postgres_backup_retains_an_explicit_empty_proof_table",
+        "review_storage::recovery::proof_files_tests::failed_b_archive_keeps_prior_pointer_and_legacy_serialization_bytes",
+        "review_storage::recovery::proof_files_tests::missing_proof_backup_preserves_last_verified_and_retry_is_safe",
+        "review_storage::recovery::proof_files_tests::postgres_mixed_b_archive_recovers_actual_pg_rows_and_raw_proof_loss",
+        "review_storage::recovery::proof_files_tests::postgres_proof_only_b_archive_restores_before_activation_and_missing_blob_holds",
+        "review_storage::recovery::proof_files_tests::proof_backup_covers_accepted_and_unaccepted_raw_payloads",
+        "review_storage::recovery::proof_files_tests::proof_files_reject_fifo_symlinks_and_parent_redirection_without_blocking",
+        "review_storage::recovery::proof_files_tests::proof_manifest_requires_exact_keys_and_component_membership",
+        "review_storage::recovery::proof_files_tests::proof_only_b_archive_restores_from_sidecar_without_original_raw_source",
+        "review_storage::recovery::proof_files_tests::proof_raw_integrity_rejects_missing_corrupt_short_and_long_payloads",
+        "review_storage::recovery::proof_files_tests::snapshot_proof_metadata_requires_exact_descriptor_producer_and_length"
+      ]
+    },
+    {
+      "elapsed_seconds": 18.028,
+      "exit_code": 0,
+      "id": "startup-replay",
+      "log_sha256": "7e315bda61025b9744e6a0cf189b1a59017d627eae2de0701691f862f926a2f3",
+      "passed_tests": [
+        "p082_allowlist_strips_injected_keys_from_startup_repair_notes",
+        "p082_gate_harness_emits_gate_result_per_scenario_assertion",
+        "p082_generic_failed_command_journal_error_does_not_create_r02_readback",
+        "p082_legacy_plain_text_command_journal_error_is_safe",
+        "p082_legacy_plain_text_error_produces_unavailable_fallback_row",
+        "p082_malformed_typed_command_error_produces_tamper_fallback_row",
+        "p082_omitted_optional_subcontract_keys_do_not_reach_readback_lanes",
+        "p082_r01_production_startup_repair_with_summary_stores_p082_readback",
+        "p082_r01_production_startup_requeue_uses_command_journal_key",
+        "p082_r01_startup_repair_record_is_idempotent",
+        "p082_r01_startup_requeue_constants_are_defined",
+        "p082_r01_startup_requeue_crash_replay_requeues_same_generation",
+        "p082_r01_startup_requeue_integration_creates_idempotency_row",
+        "p082_r02_rejected_command_writes_typed_envelope_to_error_column",
+        "p082_r03_stage_recovery_snapshot_json_accessor_reads_readback",
+        "p082_r03_tampered_stage_recovery_snapshot_produces_valid_tamper_fallback",
+        "p082_r04_duplicate_session_owner_accessor_reads_repaired_event",
+        "p082_r05_durable_readback_persists_after_stale_startup_repair",
+        "p082_r05_pre_session_repair_uses_work_item_payload_owner",
+        "p082_r05_repair_writes_real_source_command_journal_id_and_requeue_generation_1",
+        "p082_r05_stale_xcode_startup_accessor_derives_operator_message",
+        "p082_r05_xcode_payload_claude_default_not_standard_stale_within_grace",
+        "p082_r06_stale_scheduler_owner_accessor_derives_repaired_readback_from_work_item_owner",
+        "p082_r06_stale_scheduler_owner_held_requires_unresolved_side_effect_evidence",
+        "p082_r06_stale_scheduler_without_side_effect_evidence_does_not_infer_hold",
+        "p082_r07_db_held_state_readback_has_non_null_blocking_status",
+        "p082_r08_identifier_guidance_stored_in_command_journal_error",
+        "p082_r09_pending_approval_accessor_derives_operator_action_readback",
+        "p082_r10_duplicate_mediation_accessor_derives_rejected_owner_readback",
+        "p082_r11_cancellation_settlement_log_accessor_reads_readback",
+        "p082_r11_cancellation_settlement_log_allows_parallel_entries_with_shared_action_id",
+        "p082_r11_cancellation_settlement_log_missing_or_duplicate_action_id_tampers",
+        "p082_r15_crash_after_cancellation_settlement_log_update_readback_accessible",
+        "p082_r15_crash_after_command_journal_error_settlement_readback_derives_correctly",
+        "p082_r15_crash_after_idempotency_row_insert_replays_idempotently",
+        "p082_r15_crash_after_readback_projection_write_no_duplicate_rows",
+        "p082_r15_crash_after_session_invalidation_before_idempotency_row_recovers",
+        "p082_r15_crash_after_side_effect_hold_recording_blocks_retry",
+        "p082_r15_crash_after_work_item_status_mutation_is_idempotent",
+        "p082_r15_crash_loop_replay_repeated_restarts_converge_on_single_owner",
+        "p082_r15_replayed_startup_repair_accessor_derives_crash_resume_readback",
+        "p082_r16_exhausted_hold_not_classified_as_r15_crash_resume",
+        "p082_r16_metric_emitted_on_startup_requeue_exhausted",
+        "p082_r16_startup_requeue_exhausted_held_state_readback_in_notes",
+        "p082_r16_startup_requeue_exhausted_non_replay_holds_without_duplicating_work",
+        "p082_r17_cancelled_provider_late_output_accessor_reads_readback",
+        "p082_readback_accessor_ignores_oversized_work_item_payload_json_claims",
+        "p082_readback_accessor_tolerates_malformed_mutable_json_columns",
+        "p082_required_matrix_metrics_are_emitted_from_readback_accessor",
+        "p082_sec_001_allowed_string_arrays_are_recursively_redacted",
+        "p082_sec_001_objects_inside_allowed_arrays_fail_closed",
+        "p082_sec_high1_nested_subcontract_injection_is_stripped",
+        "p082_sec_medium1_nested_allowed_strings_redact_token_query_params",
+        "p082_sec_medium1_tampered_startup_repair_readback_produces_tamper_detected_row",
+        "p082_sec_p082_001_oversized_string_field_is_capped",
+        "p082_stale_pre_session_requeue_uses_work_item_run_id_when_payload_run_id_is_tampered",
+        "p082_stale_startup_requeue_ignores_malformed_work_item_payload_json",
+        "p082_startup_repairs_notes_stores_readback_json",
+        "p082_startup_requeue_uses_work_item_run_id_when_payload_run_id_is_tampered",
+        "p082_tampered_stage_snapshot_fallback_row_validates_readback_shape",
+        "p117_startup_requeue_rejects_an_unrelated_repair_without_overwriting_it"
+      ]
+    },
+    {
+      "elapsed_seconds": 0.707,
+      "exit_code": 0,
+      "id": "postgres-approval",
+      "log_sha256": "ad23df0f7405c90f0e7c8f42d1fb37b606fa9767acaff20bad93ba1340117485",
+      "passed_tests": [
+        "repos::workflow_conflicts::transition_tests::p117_pg_gate_blocker_waits_for_control_publication",
+        "session_store::authority::native::transition::tests::p117_pg_gate_requires_approval_pin_after_proposal_publication"
+      ]
+    },
+    {
+      "elapsed_seconds": 4.402,
+      "exit_code": 0,
+      "id": "postgres-receipt",
+      "log_sha256": "48adf10b0cb687bb863b5eb85ed77dd405146c80ad2cd0fb220782a6e38cb80c",
+      "passed_tests": [
+        "repos::workflow_outputs::native::tests::postgres_history_has_one_live_body_and_a_verified_independent_archive"
+      ]
+    },
+    {
+      "elapsed_seconds": 3.275,
+      "exit_code": 0,
+      "id": "frozen-plan-cache",
+      "log_sha256": "933b990d02d826c0fa2d67d631195c90317395e2a2e920b55617f42a96735635",
+      "passed_tests": [
+        "compiler::snapshot_cache::portable_tests::portable_concurrent_results_remain_independent_and_duplicates_bounded",
+        "compiler::snapshot_cache::portable_tests::portable_format2_full_plan_reuses_total_work_across_bases",
+        "compiler::snapshot_cache::portable_tests::portable_legacy_catalogs_preserve_exact_path_identity",
+        "compiler::snapshot_cache::portable_tests::portable_invalid_changed_and_unknown_snapshots_keep_canonical_results",
+        "compiler::snapshot_cache::portable_tests::portable_oversized_context_and_input_keep_uncached_fallback",
+        "compiler::snapshot_cache::portable_tests::portable_local_retention_and_unlearned_entries_obey_limits",
+        "compiler::snapshot_cache::portable_tests::portable_relative_cwd_and_root_only_contexts_remain_exact",
+        "compiler::snapshot_cache::tests::encoded_budget_and_duplicate_keys_do_not_expand_retention",
+        "compiler::snapshot_cache::tests::entry_limit_evicts_the_least_recently_used_compiled_plan",
+        "compiler::snapshot_cache::tests::relative_context_is_recorded_and_oversized_keys_are_not_retained",
+        "compiler::snapshot_plan_cache_tests::catalog_path_context_is_part_of_frozen_compilation_identity",
+        "compiler::snapshot_plan_cache_tests::changed_frozen_workflow_and_catalog_keep_their_own_compiled_behavior",
+        "compiler::snapshot_plan_cache_tests::concurrent_frozen_replays_return_equal_independent_plans",
+        "compiler::snapshot_plan_cache_tests::invalid_frozen_contract_still_fails_after_a_valid_plan_was_compiled",
+        "compiler::snapshot_cache::portable_tests::portable_oversized_encoded_plan_is_never_retained",
+        "compiler::snapshot_plan_cache_tests::repeated_frozen_plan_reuses_compilation_and_returns_independent_values",
+        "compiler::snapshot_plan_cache_tests::oversized_successful_plan_keeps_uncached_behavior"
+      ]
+    },
+    {
+      "elapsed_seconds": 3.552,
+      "exit_code": 0,
+      "id": "preset-surface-parity",
+      "log_sha256": "27d78776f417a2b6c20c665e10061186c4085b6ecc7c93f17b5d1632dbb3ac74",
+      "passed_tests": [
+        "test_graphql_and_mcp_produce_identical_run_for_start_run"
+      ]
+    },
+    {
+      "elapsed_seconds": 7.18,
+      "exit_code": 0,
+      "id": "preset-start",
+      "log_sha256": "70b2682a6b2e21eb3112dd8079e916937f55395d50df14da52ea14090e2be9b7",
+      "passed_tests": [
+        "test_start_run_persists_delivery_configuration_json"
+      ]
+    },
+    {
+      "elapsed_seconds": 0.642,
+      "exit_code": 0,
+      "id": "preset-preflight",
+      "log_sha256": "de61faa3a08e42d84036635f601a155b96886fe25cb7e7ac64e13d93522644c4",
+      "passed_tests": [
+        "delivery_preflight_failure_blocks_before_run_creation",
+        "delivery_preflight_success_persists_run_owned_result"
+      ]
+    },
+    {
+      "elapsed_seconds": 75.887,
+      "exit_code": 0,
+      "id": "preset-idea-authority",
+      "log_sha256": "34d1208a5e7d03061461563be462d231396cd96f5f98fa146dedbc44c98aa6f3",
+      "passed_tests": [
+        "idea_seed::p113_idea_seed_run_start_replays_and_new_requests_require_source_authority"
+      ]
+    },
+    {
+      "elapsed_seconds": 7.304,
+      "exit_code": 0,
+      "id": "scheduler-refresh",
+      "log_sha256": "a17e530a9ebb1c278f0d237217c08c070c21a2ec73f42685dccb15d96cd5a135",
+      "passed_tests": [
+        "cancel_run_closes_journal_with_cancellation_settlement_and_scheduler_refresh",
+        "command_handler_refreshes_scheduler_projection_with_configured_capacity",
+        "p117_empty_queue_refresh_keeps_active_max_and_validates_running_work",
+        "approve_and_reject_stage_close_journal_with_stage_mutation_and_scheduler_refresh",
+        "retry_stage_capacity_refresh_clears_superseded_invoke_backpressure",
+        "start_run_closes_journal_with_run_wake_and_scheduler_refresh",
+        "reset_session_closes_journal_with_repair_wake_and_scheduler_refresh",
+        "work_queue_refresh_publishes_scheduler_backpressure_domain_event_on_transition",
+        "startup_repair_blocks_stale_running_stage_enqueues_wake_and_scheduler_refresh"
+      ]
+    },
+    {
+      "elapsed_seconds": 13.051,
+      "exit_code": 0,
+      "id": "proof-http-boundary",
+      "log_sha256": "908dd73c0042cb01fce52ca290940846c92bf31c3b89e946ec0c169bd952b586",
+      "passed_tests": [
+        "server::workflow_proofs::tests::p117_proof_http_requires_live_capabilities_and_pinned_source"
+      ]
+    },
+    {
+      "elapsed_seconds": 9.555,
+      "exit_code": 0,
+      "id": "retained-draft-store",
+      "log_sha256": "1dd8c98a60bc0463728df7acb44b5308d60b32df72f977eefddc215a4fb5181b",
+      "passed_tests": [
+        "adding_an_absent_required_input_cannot_reuse_old_manifest",
+        "ambiguous_markdown_and_failed_test_operation_leave_private_tip_unchanged",
+        "competing_amendments_cas_and_replay_after_execution_completion",
+        "distinct_rejected_amendments_spend_per_defect_and_overall_budget",
+        "engine_retry_links_original_source_and_current_settling_execution",
+        "exact_source_identity_and_input_hashes_are_required_for_private_readback",
+        "json_patch_preserves_explicit_null_values_from_wire",
+        "invalid_second_operation_and_scope_escape_do_not_move_tip",
+        "json_test_compares_numbers_mathematically_without_large_integer_rounding",
+        "logical_item_is_resolved_again_after_array_shift_and_protected_fields_stay_unchanged",
+        "markdown_requires_one_exact_range_and_budget_is_reserved_at_grant_issue",
+        "original_submission_import_survives_repinning_the_same_work_item",
+        "new_stage_retry_requires_an_engine_bound_original_root",
+        "provider_send_fence_survives_restart_and_reports_redacted_attempts",
+        "recovered_dispatch_applies_durable_response_under_current_claim_without_resend",
+        "recovery_source_requires_current_claim_for_the_exact_work_item_and_inputs",
+        "rejected_provider_response_can_reconcile_and_reserve_second_grant_for_same_defect",
+        "rejected_response_diagnostics_survive_restart_and_require_current_exact_parent",
+        "retry_prompt_does_not_read_old_bytes_when_an_absent_input_is_added",
+        "second_restart_keeps_original_source_child_and_reserved_budget",
+        "sequential_array_ops_and_escaped_pointer_fields_preserve_other_outputs",
+        "settlement_rechecks_private_tip_inside_writer_transaction",
+        "stale_pass_generation_and_cancelled_claim_fail_before_disclosing_draft_bytes",
+        "transport_failure_keeps_original_send_unresolved_after_restart",
+        "two_immutable_edits_replay_after_restart_and_private_publication_boundary",
+        "unknown_original_dispatch_holds_new_execution_until_its_outcome_is_reconciled"
+      ]
+    },
+    {
+      "elapsed_seconds": 29.993,
+      "exit_code": 0,
+      "id": "retained-draft-executor",
+      "log_sha256": "c1e164683b06d82dd485b818ed897ddc7a64656e9eb3133de0fd43e9006ca373",
+      "passed_tests": [
+        "accepted_repaired_child_and_work_completion_commit_as_one_transaction",
+        "active_stock_escalation_policy_restores_only_accounted_staged_writer",
+        "active_stock_escalation_policy_still_holds_unaccounted_provider_process",
+        "actual_refinement_accepts_one_provider_call_and_registers_a_checked_durable_root",
+        "changed_readset_at_same_generation_never_delivers_prior_private_draft_bytes",
+        "double_restart_keeps_original_root_child_and_budget_after_intermediate_submission",
+        "changed_review_pass_never_delivers_prior_private_draft_bytes_to_retry",
+        "initial_draft_keeps_two_outputs_and_ordinary_writer_permissions",
+        "malformed_amendment_uuid_is_rejected_then_repaired_with_fenced_diagnostics",
+        "native_file_publication_failure_holds_advance_and_startup_repairs_accepted_manifest",
+        "native_file_writer_publishes_actual_private_files_manifest_index_and_cohort",
+        "native_file_staged_repaired_child_recovers_without_reopening_provider_files",
+        "normal_executor_repairs_one_missing_field_without_regenerating_three_outputs",
+        "old_writable_snapshot_is_held_for_write_reconciliation_after_interruption",
+        "ordinary_stage_retry_keeps_repaired_tip_and_spent_budget_without_new_author_call",
+        "native_file_writer_rejects_partial_files_and_bad_direct_ref_without_api_fallback",
+        "p114_unknown_coverage_id_stays_in_private_bytes_and_out_of_stage_failure",
+        "p114_ordinary_pass_repairs_existing_wrong_coverage_shape_and_keeps_other_hashes",
+        "restart_after_real_writer_staging_accepts_original_root_without_second_provider_call",
+        "restart_consumes_recorded_patch_response_without_another_provider_send",
+        "restart_holds_unknown_prior_send_without_refunding_budget_or_sending_again",
+        "schema_valid_eight_of_nine_fails_while_corrected_nine_of_nine_is_accepted",
+        "semantic_false_status_claim_remains_held_after_bounded_author_amendments",
+        "semantic_stderr_repair_updates_three_outputs_and_preserves_passing_status_check",
+        "sigkill_after_repaired_acceptance_preserves_completed_work_and_single_advance",
+        "unsupported_production_codex_fails_with_permission_diagnostic_before_dispatch",
+        "sigkill_of_executor_test_process_preserves_root_and_avoids_second_author_call"
+      ]
+    },
+    {
+      "elapsed_seconds": 21.925,
+      "exit_code": 0,
+      "id": "human-http-boundary",
+      "log_sha256": "325086c1b106c799126f7652a21500f6ba528adb3cb33646c06836053e9cc002",
+      "passed_tests": [
+        "server::tests::human_files::human_files_http_boundary_lists_metadata_and_authenticates_known_part_routes",
+        "server::tests::human_files::human_files_http_boundary_diagnostic_requires_bound_producer_and_fresh_policy",
+        "server::tests::human_files::human_files_http_boundary_rechecks_live_principal_before_content_headers",
+        "server::tests::human_files::human_files_http_boundary_reports_hide_denials_and_surface_receipt_outage",
+        "server::tests::human_files::human_files_http_boundary_separates_reports_and_downloads_only_the_selected_part"
+      ]
+    },
+    {
+      "elapsed_seconds": 220.991,
+      "exit_code": 0,
+      "id": "human-daemon-revocation",
+      "log_sha256": "b6eb4020e7a1bafc6b7ffffcedff00a61bb910ec631ec7e846b5992bf91957a0",
+      "passed_tests": [
+        "human_files::human_file_http_observes_principal_reload_on_the_normal_daemon"
+      ]
+    },
+    {
+      "elapsed_seconds": 122.721,
+      "exit_code": 0,
+      "id": "versioned-engine",
+      "log_sha256": "fa77fe15b35bf92ab588adbb4ed585272985e77a1c5c0fe51f32562d71cd746d",
+      "passed_tests": [
+        "command_handler::tests::p117_post_approval_absence_is_bound_to_both_verified_snapshots_and_stage",
+        "command_handler::post_approval_preparation_tests::p117_resume_post_approval_tasks_only_after_the_last_wait",
+        "command_handler::tests::p117_post_approval_legacy_file_run_never_reuses_snapshot_absence",
+        "orchestrator::tests::p114_cohort::p117_approval_rejection_and_new_grant_follow_their_own_gate_attempts",
+        "orchestrator::tests::p114_cohort::p117_branch_uses_one_frontier_for_operator_override_and_accepted_records",
+        "orchestrator::tests::p114_cohort::p117_legacy_file_gate_requires_the_decision_of_its_own_attempt",
+        "command_handler::tests::p117_post_approval_contention_and_eviction_use_the_compiler",
+        "orchestrator::tests::p114_cohort::p117_right_operand_requires_readable_record_and_field",
+        "orchestrator::tests::p117_dynamic_review_claim_pins_selection_and_rejects_another_attempt",
+        "orchestrator::tests::review_context::p117_unopted_stock_writer_receives_conditional_input_from_exact_transition",
+        "orchestrator::tests::versioned_boundary_outputs::p117_boundary_missing_assessment_ignores_a_legacy_passing_file",
+        "orchestrator::tests::versioned_boundary_outputs::p117_boundary_approval_uses_exact_versions_without_workflow_files",
+        "orchestrator::tests::versioned_boundary_outputs::p117_only_the_finalizer_run_report_is_published_for_humans",
+        "orchestrator::tests::versioned_boundary_outputs::p117_required_read_outage_preserves_exact_generation_and_blocks_boundary",
+        "release::process::tests::p117_dropped_release_future_kills_descendant_holding_pipe_after_leader_exit",
+        "release::supervision::tests::p117_verified_sandbox_requires_explicit_frozen_configuration",
+        "release::verified_build::tests::p117_build_snapshot_private_under_shared_tmp_with_permissive_umask",
+        "release::verified_build::tests::p117_build_snapshot_private_under_shared_tmp_with_permissive_umask",
+        "release::verified_build::tests::p117_build_snapshot_source_links_resolve_inside_the_pushed_checkout",
+        "release::verified_build::tests::p117_build_snapshot_stays_with_its_open_product_directory",
+        "orchestrator::tests::versioned_handoff::p117_repeat_approval_preserves_the_presented_proposal_and_survives_retry",
+        "workflow_records::retry_diagnostics::tests::p117_only_frozen_missing_field_names_reach_the_retry_binding",
+        "rollout_contract_preflight::tests::p117_readback_uses_saved_transport_and_one_accepted_generation"
+      ]
+    },
+    {
+      "elapsed_seconds": 3.473,
+      "exit_code": 0,
+      "id": "run-state-owner",
+      "log_sha256": "b524ac49253928f6325aba860e98679a67da0c2001566aa805db67ebbc016347",
+      "passed_tests": [
+        "executor::run_state_output_tests::completion_receipt_never_promotes_generated_run_state_to_agent_output",
+        "executor::run_state_output_tests::generated_run_state_exclusion_covers_macos_canonical_path_alias",
+        "executor::run_state_output_tests::generated_run_state_failure_is_engine_failure_and_cannot_request_provider_repair",
+        "executor::run_state_output_tests::rejected_generated_run_state_is_not_imported_as_agent_evidence",
+        "executor::run_state_output_tests::repair_other_output_keeps_run_state_owned_by_control_plane",
+        "executor::run_state_output_tests::run_state_directory_cannot_bypass_failed_projection_export",
+        "executor::run_state_output_tests::run_state_relative_meta_root_resolves_against_run_workspace",
+        "executor::run_state_output_tests::run_state_rebuild_replaces_forged_or_missing_export_without_importing_it",
+        "executor::run_state_output_tests::run_state_requires_trusted_projection_even_when_disk_and_envelope_look_valid",
+        "executor::run_state_output_tests::unrelated_persistence_failures_keep_provider_contract_classification",
+        "executor::run_state_output_tests::unchanged_run_state_is_db_owned_across_codex_claude_and_no_manifest"
+      ]
+    },
+    {
+      "elapsed_seconds": 1.076,
+      "exit_code": 0,
+      "id": "input-preflight",
+      "log_sha256": "31fcc3aca3505dc200303bb8898978fc97e7e0ef1b1a21c4d205c85c551068fb",
+      "passed_tests": [
+        "orchestrator::tests::p049_input_preflight_failure_does_not_reuse_prior_escalation_trigger"
+      ]
+    },
+    {
+      "elapsed_seconds": 1.075,
+      "exit_code": 0,
+      "id": "escalation-authority",
+      "log_sha256": "4d52df0cda1397957d5519516261b2c0c7137b2b527c357d30599ae24cc8efe1",
+      "passed_tests": [
+        "orchestrator::tests::p058_escalation_retry_uses_durable_current_backend_profile_tier"
+      ]
+    },
+    {
+      "elapsed_seconds": 10.58,
+      "exit_code": 0,
+      "id": "review-context-receipts",
+      "log_sha256": "6b62ee8e75f4466bb4c19ce3defd349aae02aa68a4183908b2bd2be0299b0104",
+      "passed_tests": [
+        "executor::review_context_receipt_tests::review_context_native_file_receipt_preserves_snapshot_and_original_source_authorization",
+        "executor::review_context_receipt_tests::review_context_native_receipt_builder_freezes_shared_readback",
+        "executor::review_context_receipt_tests::review_context_native_receipt_partial_projection_failure_replays_accepted_bytes",
+        "executor::review_context_receipt_tests::review_context_native_receipt_projection_uses_frozen_catalog_path_on_prepare_and_replay",
+        "executor::review_context_receipt_tests::review_context_large_and_accumulated_decisions_freeze_complete_native_receipts"
+      ]
+    },
+    {
+      "elapsed_seconds": 82.625,
+      "exit_code": 0,
+      "id": "dynamic-review",
+      "log_sha256": "4660c1e33773744b8182156596e47a5e2fca006ec7af48a54b38b75db53327bb",
+      "passed_tests": [
+        "p117_dynamic_review_rejects_an_earlier_attempts_output",
+        "p117_dynamic_review_routes_and_aggregates_without_artifact_files"
+      ]
+    },
+    {
+      "elapsed_seconds": 2.899,
+      "exit_code": 0,
+      "id": "declared-file-index",
+      "log_sha256": "da239fe5a89dddec7ff95b57dbc8301ef450e784b1cd774fa8ec22228ab6fd03",
+      "passed_tests": [
+        "test_invoke_agent_persists_declared_machine_artifact_under_normalized_name"
+      ]
+    },
+    {
+      "elapsed_seconds": 0.929,
+      "exit_code": 0,
+      "id": "legacy-transport-recovery",
+      "log_sha256": "edbbfc37364fd5ab52f27ec98341d003c688adf071f3277ce3a780fb284ad1f4",
+      "passed_tests": [
+        "p117_snapshotless_run_keeps_file_transport_before_current_api_admission"
+      ]
+    },
+    {
+      "elapsed_seconds": 2.07,
+      "exit_code": 0,
+      "id": "rollback",
+      "log_sha256": "f58a36df8d0941242526252a0b2cd924d632941b8a6104712917b9de3431cb13",
+      "passed_tests": [
+        "p117_rollback_stops_new_admission_and_preserves_both_snapshots"
+      ]
+    },
+    {
+      "elapsed_seconds": 11.295,
+      "exit_code": 0,
+      "id": "receiver-delivery",
+      "log_sha256": "26b7a3d2305a99ba67af60c18918f6be8808ed8268b8e57d17d327daf70d07db",
+      "passed_tests": [
+        "p117_connect_sends_real_bytes_and_requires_receiver_acknowledgement",
+        "failed_current_build_with_a_preexisting_product_never_uploads"
+      ]
+    },
+    {
+      "elapsed_seconds": 145.966,
+      "exit_code": 101,
+      "id": "release-recovery",
+      "log_sha256": "3e71ebaefbfeb50a1457001a1b2deed197892184d544f1f550ca3d9491a5fd85",
+      "passed_tests": [
+        "p117_historical_upload::versioned_historical_private_receiver_replays_the_december_9_release_bytes",
+        "p117_historical_upload::versioned_historical_private_receiver_unknown_upload_keeps_its_hold",
+        "p117_historical_upload::versioned_historical_accepted_upload_replays_offline",
+        "p117_historical_upload::versioned_historical_unknown_upload_keeps_its_original_hold",
+        "p117_release_supervision::versioned_file_control_expired_dispatch_reaches_no_receiver",
+        "p117_release_supervision::versioned_file_control_p113_stale_settlement_preserves_receipt_frontier",
+        "p117_release_supervision::versioned_file_control_stale_settlement_rolls_back_both_outcomes",
+        "p117_release_supervision::versioned_matched_file_control_requires_receiver_acknowledgement",
+        "p117_release_supervision::versioned_stalled_build_releases_capacity_and_reaps_process_group",
+        "review_context_native_versioned_receipt_settles_with_immutable_system_snapshot",
+        "versioned_connect_builds_the_pushed_revision_after_the_checkout_changes",
+        "versioned_release_rejects_an_unsupported_target_before_git",
+        "versioned_connect_lost_acknowledgement_holds_without_another_upload",
+        "versioned_release_settles_receipts_and_native_bundle_with_one_local_receiver_update",
+        "versioned_split_release_rejects_an_unsupported_target_before_git",
+        "versioned_settled_archive_is_available_for_first_upload_after_restart"
+      ]
+    },
+    {
+      "elapsed_seconds": 255.511,
+      "exit_code": 0,
+      "id": "mcp-versioned-read-write",
+      "log_sha256": "34759f6a4ad66bbba927bf3e077405d065daf86ff9768ba30de314046be10c3a",
+      "passed_tests": [
+        "server::tests::p114_workflow_outputs_mcp_stages_privately_and_reads_verified_run_scoped_version"
+      ]
+    },
+    {
+      "elapsed_seconds": 8.284,
+      "exit_code": 0,
+      "id": "mcp-live-p117-readback",
+      "log_sha256": "a8d67c4c532f23dd97ccf7bcc8cbde2924e391e4adfd2e8a1187b0082c6141e6",
+      "passed_tests": [
+        "server::tests::p117_readback_resource_and_runs_get_enforce_operator_visibility",
+        "server::tests::p117_readback_public_start_and_receipt_generation_after_finalizer"
+      ]
+    },
+    {
+      "elapsed_seconds": 32.965,
+      "exit_code": 0,
+      "id": "mcp-force-reconcile",
+      "log_sha256": "b6639b3b9778e8efabbdf891bc4fb366bd0a85e33dcbaced0348e0eed9a68e0e",
+      "passed_tests": [
+        "p117_connect_force_reconcile_preserves_original_effect"
+      ]
+    },
+    {
+      "elapsed_seconds": 48.889,
+      "exit_code": 0,
+      "id": "graphql-force-reconcile",
+      "log_sha256": "49fe7f39172a53cb06ce1516dd37a420d04e383bf691e8cb7dc2ac01f6ba1f76",
+      "passed_tests": [
+        "schema::tests::p117_force_reconcile_returns_the_verified_settlement_tool"
+      ]
+    }
+  ],
+  "exit_code": 1,
+  "failures": [
+    "release-recovery",
+    "missing_test:versioned_file_control_expired_dispatch_reaches_no_receiver",
+    "missing_test:versioned_file_control_stale_settlement_rolls_back_both_outcomes",
+    "missing_test:versioned_file_control_p113_stale_settlement_preserves_receipt_frontier",
+    "missing_test:versioned_stalled_build_releases_capacity_and_reaps_process_group",
+    "missing_test:versioned_cancelled_build_releases_capacity_and_reaps_process_group",
+    "missing_test:versioned_matched_file_control_requires_receiver_acknowledgement",
+    "missing_test:versioned_connect_lost_acknowledgement_holds_without_another_upload",
+    "missing_test:versioned_replay_rejects_republished_identical_git_or_connect_inputs",
+    "missing_test:versioned_settled_archive_is_available_for_first_upload_after_restart"
+  ],
+  "isolated": {
+    "after": "f8098c98382587ebe8b7a2b364bebb665493d7ba4269aa245726d81746921970",
+    "source": "f8098c98382587ebe8b7a2b364bebb665493d7ba4269aa245726d81746921970",
+    "tests": [
+      {
+        "elapsed_s": 12.558,
+        "exit_code": 0,
+        "result": [
+          "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 29 filtered out; finished in 11.47s"
+        ],
+        "sha256": "9a325946ef8b350ce3366af3836240fc79240713c113b9d86827ce2188ea523f",
+        "success": true,
+        "test": "versioned_replay_rejects_republished_identical_git_or_connect_inputs"
+      },
+      {
+        "elapsed_s": 5.292,
+        "exit_code": 0,
+        "result": [
+          "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 29 filtered out; finished in 4.79s"
+        ],
+        "sha256": "723519cb5cc23750518dbd37f14e5da8be7a26acdbf4f26f7a547add6a4ac126",
+        "success": true,
+        "test": "versioned_cancelled_build_releases_capacity_and_reaps_process_group"
+      }
+    ]
+  },
+  "observations": [
+    "test p117_historical_upload::versioned_replay_rejects_republished_identical_git_or_connect_inputs ... FAILED",
+    "test p117_release_supervision::versioned_cancelled_build_releases_capacity_and_reaps_process_group ... FAILED",
+    "DbWriter transaction projections.rebuild_runtime_health_summary did not commit: write_timeout",
+    "test p117_release_supervision::versioned_cancelled_build_releases_capacity_and_reaps_process_group ... FAILED",
+    "publish failure was never observed: Elapsed(())"
+  ],
+  "original": {
+    "bytes": 96958,
+    "finished_utc": "2026-12-23T10:51:09.050407+00:00",
+    "sha256": "7614119b3cb7cf63521313977e51b37746f133c325ada0dcc808aa7d9c580a4c"
+  },
+  "status": "fail"
+}

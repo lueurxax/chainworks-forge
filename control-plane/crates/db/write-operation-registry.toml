@@ -1185,6 +1185,13 @@ duplicate_application_test_path = "crates/db/tests/proposal_039_storage.rs::expl
 
 
 [[operations]]
+operation_name = "human_files.present_proof"
+class = "A"
+replay_policy = "caller_guarded"
+idempotency_key_kind = "run-scoped operator, accepted proof version and binary digest"
+duplicate_application_test_path = "control-plane/crates/mcp-server/src/server/workflow_proofs/tests.rs"
+
+[[operations]]
 operation_name = "workflow_outputs.stage_proof"
 class = "A"
 replay_policy = "caller_guarded"

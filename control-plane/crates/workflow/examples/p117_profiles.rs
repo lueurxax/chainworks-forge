@@ -350,18 +350,19 @@ fn p117_profile_matrix_covers_routes_and_real_adapters() -> Result<()> {
     assert!(profiles
         .iter()
         .all(|p| p["status"] == "unverified" && p["adapter_trial"].is_string()));
-    assert!(profiles.iter().any(|p| p["id"] == "astra_builder_critical"
+    assert!(profiles.iter().any(|p| p["id"] == "antigravity_builder"
         && p["binding_trials"].as_array().unwrap().iter().any(|id| id
             .as_str()
             .unwrap()
             .ends_with("/escalation/transport_failure"))));
     assert!(profiles.iter().any(|p| p["binding_trials"] == json!([])));
     let presets = m["workflows"].as_array().unwrap();
-    let file = presets.iter().find(|p| p["transport"] == "files").unwrap();
-    assert_eq!(
-        file["api_admission"]["scope"],
-        "transport_only_snapshot_probe"
-    );
+    for name in ["full_mvp_live", "proposal_to_release"] {
+        let preset = presets.iter().find(|p| p["id"] == name).unwrap();
+        assert_eq!(preset["transport"], "versioned_api", "{name}");
+        assert_eq!(preset["api_admission"]["status"], "admitted", "{name}");
+        assert_eq!(preset["api_admission"]["scope"], "shipped_new_run", "{name}");
+    }
     assert!(presets.iter().any(|p| p["status"] == "compact_reference"));
     let live = presets.iter().find(|p| p["id"] == "full_mvp_live").unwrap();
     assert_eq!(live["api_admission"]["status"], "admitted");

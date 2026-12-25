@@ -33,3 +33,37 @@ impl Drop for Receiver {
         let _ = self.process.wait();
     }
 }
+
+// The receiver is an external Python service with its own journal. Its
+// independent readback must never use the control plane's PostgreSQL fixture.
+#[derive(serde::Deserialize)]
+pub struct Journal {
+    pub requests: i64,
+    pub uploads: Vec<Upload>,
+}
+
+#[derive(serde::Deserialize)]
+pub struct Upload {
+    pub operation: String,
+    pub sha256: String,
+    pub upload_id: String,
+}
+
+pub fn journal(storage: &Path) -> Journal {
+    let output = Command::new("python3")
+        .args(["-I", "-B", "-c", r#"
+from pathlib import Path
+import json, sqlite3, sys
+uri = Path(sys.argv[1]).resolve(strict=True).as_uri() + '?mode=ro'
+with sqlite3.connect(uri, uri=True) as db:
+    db.row_factory = sqlite3.Row
+    db.execute('BEGIN')
+    print(json.dumps(dict(requests=db.execute('SELECT count(*) FROM requests').fetchone()[0],
+                          uploads=[dict(row) for row in db.execute('SELECT * FROM uploads')])))
+"#])
+        .arg(storage.join("receiver.db"))
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    serde_json::from_slice(&output.stdout).unwrap()
+}

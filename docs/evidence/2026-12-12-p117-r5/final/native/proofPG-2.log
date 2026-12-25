@@ -1,0 +1,60 @@
+    Blocking waiting for file lock on artifact directory
+   Compiling ring v0.17.14
+   Compiling libsqlite3-sys v0.37.0
+   Compiling rustls-webpki v0.103.13
+   Compiling rustls v0.23.40
+   Compiling sqlx-core v0.9.0
+   Compiling sqlx-postgres v0.9.0
+   Compiling sqlx-sqlite v0.9.0
+   Compiling sqlx-macros-core v0.9.0
+   Compiling sqlx-macros v0.9.0
+   Compiling sqlx v0.9.0
+   Compiling db v0.1.0 (/Users/user/.codex/worktrees/p117-r2/Chainworks Forge/control-plane/crates/db)
+warning: function `content_for_uri_tx` is never used
+   --> crates/db/src/repos/workflow_outputs.rs:115:21
+    |
+115 | pub(super) async fn content_for_uri_tx(
+    |                     ^^^^^^^^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: hiding a lifetime that's elided elsewhere is confusing
+    --> crates/db/src/writer.rs:2917:17
+     |
+2917 |         fn code(&self) -> Option<std::borrow::Cow<str>> {
+     |                 ^^^^^            ^^^^^^^^^^^^^^^^^^^^^ the same lifetime is hidden here
+     |                 |
+     |                 the lifetime is elided here
+     |
+     = help: the same lifetime is referred to in inconsistent ways, making the signature confusing
+     = note: `#[warn(mismatched_lifetime_syntaxes)]` on by default
+help: use `'_` for type paths
+     |
+2917 |         fn code(&self) -> Option<std::borrow::Cow<'_, str>> {
+     |                                                   +++
+
+warning: `db` (lib test) generated 2 warnings (run `cargo fix --lib -p db --tests` to apply 1 suggestion)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 2m 24s
+     Running unittests src/lib.rs (/Users/user/Library/Caches/Chainworks Forge/cargo-target/p117/debug/deps/db-27bad69d491ba482)
+
+running 17 tests
+test review_storage::recovery::proof_files::fd_tests::proof_directory_descriptor_stays_anchored_after_parent_replacement ... ok
+test review_storage::recovery::proof_files_tests::b_proof_archive_missing_refs_metadata_corruption_and_wrong_identity_hold ... ok
+test review_storage::recovery::proof_files_tests::cancelled_b_archive_drains_physical_copy_before_retry_and_keeps_held_route ... ok
+test review_storage::recovery::proof_files_tests::cancelled_proof_backup_retains_existing_lock_until_physical_copy_finishes ... ok
+test review_storage::recovery::proof_files_tests::cold_snapshot_proof_restore_reads_chunks_and_rechecks_revocation ... ok
+test review_storage::recovery::proof_files_tests::draft_proof_metadata_conflicting_lengths_and_invalid_hash_hold ... ok
+test review_storage::recovery::proof_files_tests::failed_b_archive_keeps_prior_pointer_and_legacy_serialization_bytes ... ok
+test review_storage::recovery::proof_files_tests::legacy_backup_without_proof_table_or_rows_keeps_empty_subset ... ok
+test review_storage::recovery::proof_files_tests::missing_proof_backup_preserves_last_verified_and_retry_is_safe ... ok
+test review_storage::recovery::proof_files_tests::postgres_mixed_b_archive_recovers_actual_pg_rows_and_raw_proof_loss ... ok
+test review_storage::recovery::proof_files_tests::postgres_proof_only_b_archive_restores_before_activation_and_missing_blob_holds ... ok
+test review_storage::recovery::proof_files_tests::proof_backup_covers_accepted_and_unaccepted_raw_payloads ... ok
+test review_storage::recovery::proof_files_tests::proof_files_reject_fifo_symlinks_and_parent_redirection_without_blocking ... ok
+test review_storage::recovery::proof_files_tests::proof_manifest_requires_exact_keys_and_component_membership ... ok
+test review_storage::recovery::proof_files_tests::proof_only_b_archive_restores_from_sidecar_without_original_raw_source ... ok
+test review_storage::recovery::proof_files_tests::proof_raw_integrity_rejects_missing_corrupt_short_and_long_payloads ... ok
+test review_storage::recovery::proof_files_tests::snapshot_proof_metadata_requires_exact_descriptor_producer_and_length ... ok
+
+test result: ok. 17 passed; 0 failed; 0 ignored; 0 measured; 561 filtered out; finished in 14.20s
+

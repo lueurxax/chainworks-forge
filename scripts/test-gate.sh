@@ -1363,7 +1363,7 @@ approved_remote_ui_hosts() {
 
 gate_requires_remote_ui_host() {
   case "${1:-}" in
-    ui-smoke|p111-ui|proposal-006|p006|proposal-012|p012|proposal-013|p013|proposal-014|p014|proposal-015|p015|proposal-022|p022|proposal-024|p024|proposal-036|p036|proposal-077-ui|p077-ui|proposal-093|p093|proposal-103|p103|full)
+    ui-smoke|p111-ui|proposal-006|p006|proposal-012|p012|proposal-013|p013|proposal-014|p014|proposal-015|p015|proposal-022|p022|proposal-024|p024|proposal-036|p036|proposal-077-ui|p077-ui|proposal-093|p093|proposal-103|p103|proposal-117-ui|full)
       return 0
       ;;
     *)
@@ -1390,6 +1390,7 @@ emit_forwarded_chainworks_env() {
 	    CHAINWORKS_GUI_GATE_TIMEOUT_SECONDS
     CHAINWORKS_CODESIGN_KEYCHAIN
     CHAINWORKS_PREBUILT_CONTROL_PLANE_DAEMON
+    FORGE_BUILD_OPENSSL_PREFIX
     TEST_RUNNER_CHAINWORKS_P111_UI_FIXTURE_PATH
 	    CHAINWORKS_P013_UI_SUCCESS_GRACE_SECONDS
     CHAINWORKS_P013_UI_HARD_TIMEOUT_SECONDS
@@ -1964,6 +1965,12 @@ run_targeted_tests() {
     -derivedDataPath "$derived_data"
   )
 
+  if [[ "$gate_name" == proposal-117-ui && -n "${FORGE_BUILD_OPENSSL_PREFIX:-}" ]]; then
+    [[ "$FORGE_BUILD_OPENSSL_PREFIX" == /* && -f "$FORGE_BUILD_OPENSSL_PREFIX/lib/libcrypto.3.dylib" ]] ||
+      die "FORGE_BUILD_OPENSSL_PREFIX must contain an OpenSSL 3 build"
+    cmd+=("FORGE_BUILD_OPENSSL_PREFIX=$FORGE_BUILD_OPENSSL_PREFIX")
+  fi
+
   local includes_ui=0
 
   local test_id
@@ -2365,6 +2372,9 @@ Available gates:
   review-context      Versioned review provenance, independent decisions, authorized evidence and handoff gate
   review-storage      PostgreSQL installation, authority, recovery, search and 20 load windows
   execution-isolation Native execution-scoped source confinement, broker and restart proof
+  proposal-117|p117   Versioned workflow API native checks and partial acceptance trials
+  proposal-117-ui    Remote Files dashboard, selected version and withdrawal
+  proposal-117-swift Human Files and report metadata Swift client tests
   proposal-114|p114   Retained proposal drafts, bounded repair, recovery and bundle-publication gate
   codex-planned-variant-slice
                   Pinned Codex model/effort admission, ACP, readback, and SwiftUI label gate
@@ -5129,6 +5139,50 @@ JSON
       run_codex_variant_cargo_test -p graphql-server --lib p036_run_stage_topology_ -- --nocapture
     )
     log "Codex planned variant slice gate passed"
+    ;;
+  proposal-117|p117)
+    bash "$ROOT_DIR/scripts/p117-gate.sh" "${@:2}"
+    ;;
+  proposal-117-ui)
+    check_idle_environment strict
+    require_remote_ui_host
+    prepare_codesign_keychain
+    (
+      # The server owns a disposable PostgreSQL database. Its only loopback route
+      # accepts the exact three GraphQL operations observed by this test.
+      control="$(mktemp -d "$GATE_SCRATCH/p117-ui.XXXXXX")"
+      fixture_log="$TMP_BASE/p117-mixed-files-server.log"
+      export PATH="$HOME/.cargo/bin:$PATH"
+      export CHAINWORKS_P117_UI_CONTROL="$control"
+      export CARGO_BUILD_JOBS=2 CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=1
+      export CHAINWORKS_AUTO_CACHE_CLEANUP=0
+      python3 -E -B "$ROOT_DIR/scripts/p117_postgres.py" "$control" \
+      "$ROOT_DIR/scripts/cargo-managed" test --locked --offline --manifest-path "$ROOT_DIR/control-plane/Cargo.toml" \
+        -p graphql-server --lib p117_mixed_files_ui_session -- --ignored --nocapture > "$fixture_log" 2>&1 &
+      fixture_pid=$!
+      trap 'touch "$control/stop"; wait "$fixture_pid" || true' EXIT
+      until [[ -s "$control/ready" ]]; do
+        if ! kill -0 "$fixture_pid" 2>/dev/null; then
+          tail -32 "$fixture_log"
+          die "P117 server did not start"
+        fi
+        sleep 1
+      done
+      TEST_RUNNER_CHAINWORKS_P117_UI_SESSION="$(cat "$control/ready")"
+      export TEST_RUNNER_CHAINWORKS_P117_UI_SESSION
+      run_targeted_tests proposal-117-ui "Chainworks ForgeUITests/Chainworks_ForgeUITests/testProposal117FilesLoadOnlyOnSelectionAndRespectWithdrawal"
+      touch "$control/stop"
+      rc=0
+      wait "$fixture_pid" || rc=$?
+      trap - EXIT
+      tail -14 "$fixture_log"
+      [[ "$rc" == 0 ]] && grep -q '^test result: ok. 1 passed' "$fixture_log" || die "P117 server observations incomplete"
+    )
+    ;;
+  proposal-117-swift)
+    export CHAINWORKS_TEST_GATE_BUILD_JOBS="${CHAINWORKS_TEST_GATE_BUILD_JOBS:-2}"
+    export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-2}"
+    run_targeted_tests proposal-117-swift "Chainworks ForgeTests/Proposal031ThinGraphQLReadBoundaryTests"
     ;;
   proposal-114|p114)
     export RUST_MIN_STACK=8388608

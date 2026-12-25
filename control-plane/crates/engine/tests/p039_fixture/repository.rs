@@ -86,11 +86,9 @@ pub(crate) fn commit_fixture_base(root: &Path, message: &str) {
 
 pub(crate) async fn open_pool(path: &Path) -> (PgPool, Arc<db::writer::DbWriter>) {
     let url = format!("{}", path.display());
-    let pool = pg_fixture::open(&url).await.unwrap();
-    let writer = Arc::new(db::writer::DbWriter::new(pool.clone()));
-    db::writer::register_shared_writer(&pool, writer.clone())
-        .await
-        .unwrap();
+    // Startup recovery may publish progress before the test regains control.
+    let pool = pg_fixture::registered(&url).await.unwrap();
+    let writer = db::writer::shared_writer_for(&pool).await.unwrap();
     (pool, writer)
 }
 
@@ -215,6 +213,6 @@ pub(crate) fn preview_input(
 }
 
 #[cfg(test)]
-mod pg_fixture {
+pub(crate) mod pg_fixture {
     include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
 }

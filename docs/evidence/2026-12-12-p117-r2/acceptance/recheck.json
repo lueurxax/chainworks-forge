@@ -1,0 +1,21 @@
+{
+  "verified": {
+    "p070-r4-repair": "9ed08fad57a64550bd64f250048f29aa400d84cfd100d53a1cf4a8d8851766ba",
+    "p070-r14-clean-files-api": "97e1b42468594d4a32fb523749595848460f26bf3ecaa00da3f97f6c90c64c12",
+    "p070-r14-crash-files": "e20a657ee2cfb625be5ac27835392fca01e4cd32726b15f3461b0a25adc115dc",
+    "p070-r14-crash-api": "e0f51f472416bc47ad6126e0e3c3fe8e299a3a6b5621f43e2dd392d9e4ab26b5",
+    "p106-r5-clean-files-api": "f0527af485d9fdad1e52ab901d58dafecfcb895a482fa657211570d064f8ddd2",
+    "p106-r5-crash-files": "d35465517be1b81f44580b6d86e436a6343386a21ee4ebe613302086312d8ffb",
+    "p106-r5-crash-api": "39eef66da7d1942cc683bd988111551a88b60d1acabe1426dd40a7e138055b15",
+    "verify-load-1.json": "717103032dcd6c8fa98b361b3541239a94f58e0f0c6b2872650e6c7e7d9e9dde",
+    "verify-load-10.json": "c38104044526babc0fb63624b437e78e4012e9ba0c91dfdb40e480b43a5ae567",
+    "loaded-restart.json": "e9d6d4a8293f62a9680333962371a90148d9bd88af8f069d61f40cd4b468b8fa",
+    "release.json": "7b58b1c2ea028af40375b1bfbcb07da551d622feb77a88dd5a6291fd1aeb7a84"
+  },
+  "failed": {
+    "stock-p070-r14": "ValueError: stock route or replay incomplete",
+    "stock-p070-r4": "ValueError: stock route or replay incomplete",
+    "stock-p106-r5": "ValueError: stock route or replay incomplete",
+    "stock-p106-r4": "ValueError: stock route or replay incomplete"
+  }
+}

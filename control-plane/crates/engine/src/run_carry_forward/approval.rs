@@ -21,7 +21,7 @@ pub struct ResolutionEvidence {
     pub evidence: ApprovalEvidenceV1,
 }
 
-async fn context(
+pub(super) async fn context(
     pool: &PgPool,
     run: RunId,
 ) -> Result<Option<(Run, run_continuations::Continuation, ManifestV1)>> {
@@ -100,15 +100,27 @@ async fn evidence(
     })
 }
 
-/// All ordinary gates keep their existing behavior except the declared P039 gate.
-pub async fn create(pool: &PgPool, approval: &Approval, stage: StageExecutionId) -> Result<()> {
-    if let Some((run, operation, manifest)) = context(pool, approval.run_id).await? {
-        if manifest.target.profile.approval_state == approval.stage_id {
-            let evidence = evidence(pool, &run, &operation, &manifest, None).await?;
-            return bindings::create(pool, approval, stage, &evidence).await;
-        }
+/// Only the declared gate of an activated successor needs this evidence.
+/// The durable waiting stage lets repair_missing recover an interrupted
+/// publication. The request, evidence and inbox must commit together.
+pub(crate) async fn enter_if_bound(
+    pool: &PgPool,
+    approval: &Approval,
+    stage: StageExecutionId,
+) -> Result<bool> {
+    let Some((run, operation, manifest)) = context(pool, approval.run_id).await? else {
+        return Ok(false);
+    };
+    if manifest.target.profile.approval_state != approval.stage_id {
+        return Ok(false);
     }
-    approvals::insert(pool, approval).await
+    let fresh = evidence(pool, &run, &operation, &manifest, None).await?;
+    stages::update_status(pool, stage, domain::stage::StageStatus::WaitingApproval).await?;
+    ensure!(
+        bindings::repair_missing(pool, approval, stage, &fresh).await?,
+        "stale_approval_binding: request already published"
+    );
+    Ok(true)
 }
 
 /// Ordinary retry of the stage-status/request-publication crash gap. Never

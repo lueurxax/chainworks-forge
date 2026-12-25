@@ -204,6 +204,9 @@ pub async fn interrupted_submission(
     ).bind(run.to_string()).bind(stage).bind(item).bind(&source).bind(generation).bind(&task.task_name)
         .fetch_optional(&mut **tx).await?.ok_or(OutputError::Scope)?;
     projected_task(&mut tx, run, &source).await?;
+    super::super::proofs::recover_tx(
+        &mut tx, &request, &source, row.try_get("output_hashes_json")?,
+    ).await?;
     sqlx::query(
         "WITH proposed AS MATERIALIZED (
     SELECT ($1)::text AS run_id, ($2)::text AS agent_execution_id, ($3)::text AS stage_execution_id, ($4)::text AS source_work_item_id, ($5)::text AS source_agent_execution_id, ($6)::bigint AS expected_generation

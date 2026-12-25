@@ -3616,9 +3616,20 @@ mod tests {
             .await
             .error
             .is_some());
+        let mut with_generation = args.clone();
+        with_generation["include_accepted_generation"] = json!(true);
+        let mut write_only = op.clone();
+        write_only.resource_capabilities.remove(&auth::ResourceTemplateId::ChainworksWorkflowOutput);
+        assert!(server.handle_request(call(with_generation.clone()), &write_only).await.error.is_some());
+        assert_eq!(sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM workflow_output_submissions WHERE run_id=$1"
+        ).bind(run.to_string()).fetch_one(&pool).await?, 0);
         let first = server.handle_request(call(args.clone()), &op).await;
         assert!(first.error.is_none(), "{:?}", first.error);
         let receipt = first.result.unwrap();
+        assert!(receipt["structuredContent"].get("accepted_generation").is_none());
+        let staged = server.handle_request(call(with_generation.clone()), &op).await.result.unwrap();
+        assert_eq!(staged["structuredContent"].get("accepted_generation"), Some(&Value::Null));
         let text_receipt: Value = serde_json::from_str(receipt["content"][0]["text"].as_str().unwrap())?;
         assert_eq!(receipt["structuredContent"], text_receipt);
         assert_eq!(receipt["structuredContent"]["status"], "staged");
@@ -3662,6 +3673,13 @@ mod tests {
             },
         )
         .await?;
+        let replay = server.handle_request(call(with_generation.clone()), &op).await.result.unwrap();
+        assert_eq!(replay["structuredContent"]["accepted_generation"], json!(1));
+        assert_eq!(replay["structuredContent"]["status"], "staged");
+        assert_eq!(server.handle_request(call(with_generation.clone()), &op).await.result, Some(replay));
+        assert!(server.handle_request(call(with_generation.clone()), &write_only).await.error.is_some());
+        let legacy = server.handle_request(call(args.clone()), &op).await.result.unwrap();
+        assert_eq!(legacy["structuredContent"], text_receipt);
         let content = server.handle_request(resource(), &op).await.result.unwrap();
         let record: Value = serde_json::from_str(content["contents"][0]["text"].as_str().unwrap())?;
         assert_eq!(record["content"], "actual body\n");
@@ -3870,14 +3888,42 @@ mod tests {
             auth::PrincipalTable::test_fixture(),
         );
         for atomic in [false, true] {
-            let workflow = if atomic {
+            let (workflow, catalog) = if atomic {
+                // P114 atomic exchange requires a permission-enforcing targeted writer.
+                // Keep the stock catalog and its policy/skill directory intact.
                 let path = temp.path().join("atomic.yaml");
                 let stock_yaml = std::fs::read_to_string(&stock)?;
-                std::fs::write(&path, stock_yaml.replace("    artifact_transport: versioned_api",
-                    "    artifact_transport: versioned_api\n    proposal_repair: targeted_v1\n    proposal_file_control: atomic_v1"))?;
-                path
+                std::fs::write(
+                    &path,
+                    stock_yaml.replacen(
+                        "    artifact_transport: versioned_api",
+                        "    artifact_transport: versioned_api\n    proposal_repair: targeted_v1\n    proposal_repair_backend_profile: p114_local_text\n    proposal_file_control: atomic_v1",
+                        1,
+                    ),
+                )?;
+                let source = examples.join("agents");
+                let local = temp.path().join("agents");
+                std::fs::create_dir(&local)?;
+                let policy = "codex-model-variant-matrix.v1.json";
+                std::fs::copy(source.join(policy), local.join(policy))?;
+                for skill in std::fs::read_dir(source.join("skills"))? {
+                    let relative = std::path::Path::new("skills").join(skill?.file_name());
+                    std::fs::create_dir_all(local.join(&relative))?;
+                    let file = relative.join("SKILL.md");
+                    std::fs::copy(source.join(&file), local.join(&file))?;
+                }
+                let local_catalog = local.join("agents.yaml");
+                let profile = format!(
+                    "backend_profiles:\n  p114_local_text:\n    provider: ollama_text\n    model: \"{}\"\n    max_turns: 1\n    temperature: 0\n    structured_output: json\n",
+                    domain::provider::OLLAMA_TEXT_PINNED_MODEL
+                );
+                std::fs::write(
+                    &local_catalog,
+                    std::fs::read_to_string(&catalog)?.replacen("backend_profiles:\n", &profile, 1),
+                )?;
+                (path, local_catalog)
             } else {
-                stock.clone()
+                (stock.clone(), catalog.clone())
             };
             let delivery = domain::run::DeliveryConfiguration {
                 repo_identifier: "fixture".into(),

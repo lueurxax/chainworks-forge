@@ -1803,16 +1803,20 @@ async fn check_versioned_review_aggregation(missing_current_review: bool) {
 
     let pool = test_pool().await;
     let temp = tempfile::tempdir().unwrap();
-    let workflow_path = temp.path().join("workflow.yaml");
-    let mut workflow: serde_yaml::Value =
-        serde_yaml::from_slice(&std::fs::read(test_workflow_yaml_path()).unwrap()).unwrap();
-    workflow["workflow"]["execution"]["artifact_transport"] = "versioned_api".into();
-    std::fs::write(&workflow_path, serde_yaml::to_string(&workflow).unwrap()).unwrap();
+    let workflow_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../examples/workflows/full-mvp-live.yaml");
     let idea_id = IdeaId::new();
     ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
     let run_id = RunId::new();
     let mut run = make_run(run_id, idea_id, RunStatus::Running);
     run.workspace_root = temp.path().to_str().unwrap().into();
+    run.review_routing_json = Some(serde_json::to_string(&domain::routing::ReviewRoutingOptions {
+        mode: domain::routing::ReviewRoutingMode::Dynamic,
+        force_include: ["proposal_reviewer_product_owner", "proposal_reviewer_architect",
+            "proposal_reviewer_ui", "proposal_reviewer_ux"].map(str::to_owned).into(),
+        override_reason: Some("Exercise the same four native review producers on both attempts".into()),
+        ..Default::default()
+    }).unwrap());
     run.current_state = Some("state_4_proposal_reviewed".into());
     run.workflow_yaml_path = Some(workflow_path.to_str().unwrap().into());
     run.agent_catalog_yaml_path = Some(test_agent_catalog_yaml_path());
@@ -1829,7 +1833,7 @@ async fn check_versioned_review_aggregation(missing_current_review: bool) {
     stages::insert(&pool, &previous).await.unwrap();
     stages::insert(&pool, &stage).await.unwrap();
     let stage_key = stage.id.to_string();
-    let proposal = "Review the Rust scheduler.";
+    let proposal = "Review the proposal.";
     workflow_outputs::commit(
         &pool,
         &CommitOutputs {
@@ -1890,10 +1894,13 @@ async fn check_versioned_review_aggregation(missing_current_review: bool) {
         agent.agent_id = payload["agent_id"].as_str().unwrap().into();
         agent_executions::insert(&pool, &agent).await.unwrap();
         let execution_key = agent.id.to_string();
-        sqlx::query("UPDATE work_items SET status='running', payload_json=json_set(payload_json,
-            '$.p058_claimed.agent_execution_id', $1, '$.workflow_output_execution', $1,
-            '$.workflow_output_generation', $2, '$.workflow_data_plane', 'forge_api_v1') WHERE id=$3")
-            .bind(&execution_key).bind(generation).bind(&item.id).execute(&pool).await.unwrap();
+        let mut claimed = payload.clone();
+        claimed["p058_claimed"]["agent_execution_id"] = serde_json::json!(&execution_key);
+        claimed["workflow_output_execution"] = serde_json::json!(&execution_key);
+        claimed["workflow_output_generation"] = serde_json::json!(generation);
+        claimed["workflow_data_plane"] = serde_json::json!("forge_api_v1");
+        sqlx::query("UPDATE work_items SET status='running', attempt_count=1, payload_json=$1 WHERE id=$2 AND status='pending'")
+            .bind(claimed.to_string()).bind(&item.id).execute(&pool).await.unwrap();
         sqlx::query("INSERT INTO artifact_source_generation_claims
             (run_id,owner_id,stage_execution_id,agent_execution_id,source_work_item_id,created_at,updated_at)
             VALUES ($1,$2,$2,$3,$4,$5,$5)")
@@ -1918,13 +1925,8 @@ async fn check_versioned_review_aggregation(missing_current_review: bool) {
             .await
             .unwrap();
         }
-        sqlx::query("UPDATE agent_executions SET status='completed' WHERE id=?")
+        sqlx::query("UPDATE agent_executions SET status='completed' WHERE id=$1")
             .bind(&execution_key)
-            .execute(&pool)
-            .await
-            .unwrap();
-        sqlx::query("UPDATE work_items SET status='completed' WHERE id=?")
-            .bind(&item.id)
             .execute(&pool)
             .await
             .unwrap();
@@ -1934,6 +1936,7 @@ async fn check_versioned_review_aggregation(missing_current_review: bool) {
         agent_execution_runtime_facts::upsert(&pool, &facts)
             .await
             .unwrap();
+        work_items::complete(&pool, &item.id).await.unwrap();
         names.push(name);
     }
     orchestrator.advance_run(run_id).await.unwrap();
@@ -2974,7 +2977,16 @@ async fn p117_rollback_stops_new_admission_and_preserves_both_snapshots() -> any
     ideas::insert(&pool, &make_idea(idea)).await?;
     let api = test_workflow_yaml_path().replace("/workflow.yaml", "/full-mvp-live.yaml");
     let mut existing = Vec::new();
-    for (path, versioned) in [(test_workflow_yaml_path(), false), (api.clone(), true)] {
+    // Both shipped presets now use the API. Model the pre-cutover snapshot
+    // explicitly so this check still covers a real, frozen files run.
+    let historical = tempfile::tempdir()?;
+    let legacy = historical.path().join("before-cutover.yaml");
+    let mut definition: serde_yaml::Value =
+        serde_yaml::from_slice(&std::fs::read(test_workflow_yaml_path())?)?;
+    assert_eq!(definition["workflow"]["execution"]["artifact_transport"], "versioned_api");
+    definition["workflow"]["execution"]["artifact_transport"] = "files".into();
+    std::fs::write(&legacy, serde_yaml::to_string(&definition)?)?;
+    for (path, versioned) in [(legacy.display().to_string(), false), (api.clone(), true)] {
         let prior = IdeaId::new();
         ideas::insert(&pool, &make_idea(prior)).await?;
         let mut run = make_run(RunId::new(), prior, RunStatus::Running);
@@ -2984,11 +2996,17 @@ async fn p117_rollback_stops_new_admission_and_preserves_both_snapshots() -> any
         runs::insert(&pool, &run).await?;
         existing.push((run, versioned));
     }
-    let command = Command::StartRun(base_start_run_cmd(idea, "full_mvp_live".into(), "API".into(), workspace.path().to_string_lossy().into_owned(), workspace.path().join("artifacts").to_string_lossy().into_owned(), api, test_agent_catalog_yaml_path()));
-    let Err(error) = handler.handle(command, CallerContext::test_fixture()).await else {
-        panic!("paused StartRun must not reach delivery or create a run");
-    };
-    assert!(error.to_string().contains("versioned_workflow_admission_paused"), "{error:#}");
+    for (id, path) in [("proposal_to_release", test_workflow_yaml_path()), ("full_mvp_live", api)] {
+        let command = Command::StartRun(base_start_run_cmd(
+            idea, id.into(), "API".into(), workspace.path().to_string_lossy().into_owned(),
+            workspace.path().join("artifacts").to_string_lossy().into_owned(), path,
+            test_agent_catalog_yaml_path(),
+        ));
+        let Err(error) = handler.handle(command, CallerContext::test_fixture()).await else {
+            panic!("paused StartRun must not reach delivery or create a run");
+        };
+        assert!(error.to_string().contains("versioned_workflow_admission_paused"), "{error:#}");
+    }
     assert_eq!(std::fs::read_dir(workspace.path())?.count(), 0);
     assert_eq!(sqlx::query_scalar::<_, i64>("SELECT count(*) FROM runs").fetch_one(&pool).await?, 2);
     for (before, mode) in existing {
@@ -3003,11 +3021,16 @@ async fn p117_rollback_stops_new_admission_and_preserves_both_snapshots() -> any
 
 #[test]
 fn p117_snapshotless_run_keeps_file_transport_before_current_api_admission() {
-    // This historical graph has a file-only input, which strict API admission rejects.
+    // Reconstruct the historical optional file binding. The shipped preset
+    // now gets the complete idea inline, but old graphs still need recovery.
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("workflow.yaml");
     let mut wf: serde_yaml::Value =
         serde_yaml::from_slice(&std::fs::read(test_workflow_yaml_path()).unwrap()).unwrap();
+    wf["states"]["state_1_idea_received"]["run"]["sequence"][0]["inputs"]
+        .as_sequence_mut()
+        .unwrap()
+        .push("input.file".into());
     wf["workflow"]["execution"]["artifact_transport"] = "versioned_api".into();
     std::fs::write(&path, serde_yaml::to_string(&wf).unwrap()).unwrap();
     let catalog = test_agent_catalog_yaml_path();

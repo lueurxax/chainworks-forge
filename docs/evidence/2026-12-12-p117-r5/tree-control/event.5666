@@ -1,0 +1,11 @@
+1797084982.083805 set_robust_list(0x3ae8d0e0, 24) = 0
+1797084982.083850 newfstatat(AT_FDCWD</tmp/p117-e1-papgc0b7/probe-3/first>, "legacy/absent-child", 0xffffe0106f70, 0) = -1 ENOENT (No such file or directory)
+1797084982.083864 openat(AT_FDCWD</tmp/p117-e1-papgc0b7/probe-3/first>, "writer/payload.tmp", O_WRONLY|O_CREAT|O_EXCL, 0600) = 3</tmp/p117-e1-papgc0b7/probe-3/first/writer/payload.tmp>
+1797084982.083882 write(3</tmp/p117-e1-papgc0b7/probe-3/first/writer/payload.tmp>, ""..., 5) = 5
+1797084982.083890 close(3</tmp/p117-e1-papgc0b7/probe-3/first/writer/payload.tmp>) = 0
+1797084982.083897 renameat(AT_FDCWD</tmp/p117-e1-papgc0b7/probe-3/first>, "writer/payload.tmp", AT_FDCWD</tmp/p117-e1-papgc0b7/probe-3/first>, "writer/renamed") = 0
+1797084982.083909 openat(AT_FDCWD</tmp/p117-e1-papgc0b7/probe-3/first>, "writer/renamed", O_RDONLY) = 3</tmp/p117-e1-papgc0b7/probe-3/first/writer/renamed>
+1797084982.083917 read(3</tmp/p117-e1-papgc0b7/probe-3/first/writer/renamed>, ""..., 5) = 5
+1797084982.083924 close(3</tmp/p117-e1-papgc0b7/probe-3/first/writer/renamed>) = 0
+1797084982.083933 exit_group(0)         = ?
+1797084982.083950 +++ exited with 0 +++

@@ -514,14 +514,22 @@ async fn boundary_assessment_with_legacy_file(outage: bool) {
                 .bind(run.id.to_string()).fetch_one(&pool).await.unwrap()
         };
         let before = counts().await;
-        sqlx::query("ALTER TABLE workflow_output_versions RENAME TO unavailable_versions").execute(&pool).await.unwrap();
+        // Preserve the generation, receipt and source metadata. Make only the
+        // required object unreadable in this store, never rename a shared view.
+        let replace_body = "UPDATE public.workflow_output_objects SET inline_body=encode($1,'hex')
+            WHERE store_id=current_setting('chainworks.store_id') AND sha256=$2 AND inline_body IS NOT NULL";
+        let damaged = vec![0_u8; accepted.content.len()];
+        assert_eq!(sqlx::query(replace_body).bind(&damaged).bind(&accepted.sha256)
+            .execute(&pool).await.unwrap().rows_affected(), 1);
+        assert!(workflow_outputs::read_at(&pool,run.id,name,4).await.is_err());
         let failure = orchestrator.execute_quality_gate_boundary_evaluator(run.id, &run, &stage, &plan).await.unwrap_err();
-        assert!(format!("{failure:#}").contains("no such table"), "{failure:#}");
+        assert!(format!("{failure:#}").contains("workflow output integrity check failed"), "{failure:#}");
         assert_eq!(counts().await,before);
         assert_eq!(runs::find_by_id(&pool,run.id).await.unwrap().unwrap().current_state.as_deref(),Some("evaluate"));
         assert_eq!(stages::find_by_id(&pool,stage.id).await.unwrap().unwrap().status,stage.status);
         assert_eq!(workflow_outputs::current_generation(&pool,run.id).await.unwrap(),4);
-        sqlx::query("ALTER TABLE unavailable_versions RENAME TO workflow_output_versions").execute(&pool).await.unwrap();
+        assert_eq!(sqlx::query(replace_body).bind(accepted.content.as_bytes()).bind(&accepted.sha256)
+            .execute(&pool).await.unwrap().rows_affected(), 1);
         let recovered = workflow_outputs::read_at(&pool,run.id,name,4).await.unwrap().unwrap();
         assert_eq!((recovered.generation,recovered.sha256,recovered.content,recovered.agent_execution_id),
             (accepted.generation,accepted.sha256,accepted.content,accepted.agent_execution_id));

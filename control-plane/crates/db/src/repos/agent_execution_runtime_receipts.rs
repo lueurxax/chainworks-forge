@@ -1,6 +1,6 @@
 use anyhow::Result;
 
-use sqlx::{Row, Postgres, PgPool, Transaction};
+use sqlx::{PgPool, Postgres, Row, Transaction};
 
 use domain::agent::{AgentExecutionRuntimePromptReceiptRecord, AgentExecutionRuntimeReceiptRecord};
 use domain::ids::{AgentExecutionId, RunId};
@@ -111,30 +111,77 @@ SELECT * FROM changed UNION ALL SELECT * FROM added"#,
     Ok(())
 }
 
+// A native publication stores the original runtime receipt in the immutable
+// settlement. The prompt guard carries identity and template metadata only.
+// Read both in one statement, scoped to the session, run, stage and execution.
+// Later prompts and receipts from the relational writer keep their own detail.
+fn receipt_query(selection: &'static str) -> String {
+    format!(
+        "SELECT ar.*,
+            (SELECT NULLIF(z.terminal->'receipt', 'null'::jsonb)::text
+             FROM public.publication_settlements z
+             JOIN agent_executions execution ON execution.id=z.agent_execution_id
+             JOIN stage_executions stage ON stage.id=execution.stage_execution_id
+                 AND stage.run_id=z.run_id
+             WHERE z.store_id=current_setting('chainworks.store_id')
+               AND z.agent_execution_id=ar.agent_execution_id
+               AND ar.prompt_kind='original' AND ar.turn_index=0) AS settled_receipt
+         FROM agent_execution_runtime_receipts ar {selection}"
+    )
+}
+
+fn runtime_row(row: &sqlx::postgres::PgRow) -> Result<AgentExecutionRuntimeReceiptRecord> {
+    if let Some(raw) = row.try_get::<Option<String>, _>("settled_receipt")? {
+        let saved: AgentExecutionRuntimeReceiptRecord = serde_json::from_str(&raw)?;
+        anyhow::ensure!(
+            saved.agent_execution_id.to_string()
+                == row.try_get::<String, _>("agent_execution_id")?
+                && row.try_get::<String, _>("runtime_receipt_id")?
+                    == default_runtime_receipt_id(saved.agent_execution_id, "original", 0),
+            "publication_prompt_identity"
+        );
+        return Ok(saved);
+    }
+    // A dangling guard has no detail. Reject it before the generated
+    // decoder reads any of the required columns.
+    use sqlx::ValueRef;
+    for column in [
+        "agent_execution_id",
+        "provider",
+        "transport_family",
+        "status",
+        "event_count",
+        "receipt_json",
+        "created_at",
+        "updated_at",
+    ] {
+        anyhow::ensure!(
+            !row.try_get_raw(column)?.is_null(),
+            "runtime_receipt_detail_missing"
+        );
+    }
+    parse_row(row)
+}
+
 pub async fn find_by_execution_id(
     pool: &PgPool,
     agent_execution_id: AgentExecutionId,
 ) -> Result<Option<AgentExecutionRuntimeReceiptRecord>> {
-    let row = sqlx::query(
-        r#"SELECT agent_execution_id, provider, transport_family, status, failure_phase,
-                  event_count, last_event_kind, last_event_at_ms, receipt_json,
-                  created_at, updated_at
-           FROM agent_execution_runtime_receipts
-           WHERE agent_execution_id = $1 AND prompt_kind = 'original' AND turn_index = 0"#,
-    )
+    let row = sqlx::query(sqlx::AssertSqlSafe(receipt_query(
+        "WHERE ar.agent_execution_id=$1 AND ar.prompt_kind='original' AND ar.turn_index=0",
+    )))
     .bind(agent_execution_id.to_string())
     .fetch_optional(pool)
     .await?;
-    row.map(|row| parse_row(&row)).transpose()
+    row.as_ref().map(runtime_row).transpose()
 }
 
 pub async fn list_by_execution_id(
     pool: &PgPool,
     agent_execution_id: AgentExecutionId,
 ) -> Result<Vec<AgentExecutionRuntimePromptReceiptRecord>> {
-    // The SELECT list and suffix are compile-time constants.
-    let rows = sqlx::query(sqlx::AssertSqlSafe(prompt_select_sql(
-        "WHERE agent_execution_id = $1 ORDER BY turn_index ASC, prompt_kind ASC",
+    let rows = sqlx::query(sqlx::AssertSqlSafe(receipt_query(
+        "WHERE ar.agent_execution_id=$1 ORDER BY ar.turn_index ASC, ar.prompt_kind ASC",
     )))
     .bind(agent_execution_id.to_string())
     .fetch_all(pool)
@@ -146,37 +193,20 @@ pub async fn list_by_run(
     pool: &PgPool,
     run_id: RunId,
 ) -> Result<Vec<AgentExecutionRuntimeReceiptRecord>> {
-    let rows = sqlx::query(
-        r#"SELECT ar.agent_execution_id, ar.provider, ar.transport_family, ar.status,
-                  ar.failure_phase, ar.event_count, ar.last_event_kind,
-                  ar.last_event_at_ms, ar.receipt_json, ar.created_at, ar.updated_at
-           FROM agent_execution_runtime_receipts ar
-           INNER JOIN agent_executions ae ON ae.id = ar.agent_execution_id
-           LEFT JOIN stage_executions se ON se.id = ae.stage_execution_id
-           LEFT JOIN lead_conflict_mediations lcm
-             ON ae.owner_kind = 'lead_conflict_mediation'
-             AND ae.lead_mediation_record_id = lcm.id
-           WHERE (se.run_id = $1 OR lcm.run_id = $1)
-             AND ar.prompt_kind = 'original'
-             AND ar.turn_index = 0
-           ORDER BY ae.started_at ASC"#,
-    )
+    let rows = sqlx::query(sqlx::AssertSqlSafe(receipt_query(
+        "INNER JOIN agent_executions ae ON ae.id = ar.agent_execution_id
+         LEFT JOIN stage_executions se ON se.id = ae.stage_execution_id
+         LEFT JOIN lead_conflict_mediations lcm
+           ON ae.owner_kind = 'lead_conflict_mediation'
+           AND ae.lead_mediation_record_id = lcm.id
+         WHERE (se.run_id = $1 OR lcm.run_id = $1)
+           AND ar.prompt_kind = 'original' AND ar.turn_index = 0
+         ORDER BY ae.started_at ASC",
+    )))
     .bind(run_id.to_string())
     .fetch_all(pool)
     .await?;
-    rows.iter().map(parse_row).collect()
-}
-
-fn prompt_select_sql(where_clause: &str) -> String {
-    format!(
-        r#"SELECT runtime_receipt_id, agent_execution_id, prompt_kind, turn_index,
-                  prompt_template_id, prompt_template_version, prompt_sha256,
-                  redacted_prompt_artifact_path, expected_output_contract_snapshot_sha256,
-                  expected_output_contract_snapshot_path, repair_or_settlement_reason,
-                  provider, transport_family, status, failure_phase, event_count,
-                  last_event_kind, last_event_at_ms, receipt_json, created_at, updated_at
-           FROM agent_execution_runtime_receipts {where_clause}"#
-    )
+    rows.iter().map(runtime_row).collect()
 }
 
 pub(crate) fn original_identity(agent: AgentExecutionId) -> String {
@@ -194,21 +224,22 @@ pub(crate) fn default_runtime_receipt_id(
 fn parse_prompt_row(
     row: &sqlx::postgres::PgRow,
 ) -> Result<AgentExecutionRuntimePromptReceiptRecord> {
-    let runtime = parse_row(row)?;
+    let runtime = runtime_row(row)?;
     let agent_execution_id = runtime.agent_execution_id;
     Ok(AgentExecutionRuntimePromptReceiptRecord {
-        runtime_receipt_id: row.get("runtime_receipt_id"),
+        runtime_receipt_id: row.try_get("runtime_receipt_id")?,
         agent_execution_id,
-        prompt_kind: row.get("prompt_kind"),
-        turn_index: row.get("turn_index"),
-        prompt_template_id: row.get("prompt_template_id"),
-        prompt_template_version: row.get("prompt_template_version"),
-        prompt_sha256: row.get("prompt_sha256"),
-        redacted_prompt_artifact_path: row.get("redacted_prompt_artifact_path"),
+        prompt_kind: row.try_get("prompt_kind")?,
+        turn_index: row.try_get("turn_index")?,
+        prompt_template_id: row.try_get("prompt_template_id")?,
+        prompt_template_version: row.try_get("prompt_template_version")?,
+        prompt_sha256: row.try_get("prompt_sha256")?,
+        redacted_prompt_artifact_path: row.try_get("redacted_prompt_artifact_path")?,
         expected_output_contract_snapshot_sha256: row
-            .get("expected_output_contract_snapshot_sha256"),
-        expected_output_contract_snapshot_path: row.get("expected_output_contract_snapshot_path"),
-        repair_or_settlement_reason: row.get("repair_or_settlement_reason"),
+            .try_get("expected_output_contract_snapshot_sha256")?,
+        expected_output_contract_snapshot_path: row
+            .try_get("expected_output_contract_snapshot_path")?,
+        repair_or_settlement_reason: row.try_get("repair_or_settlement_reason")?,
         runtime_receipt: runtime,
     })
 }

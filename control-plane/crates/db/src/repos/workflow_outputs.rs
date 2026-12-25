@@ -18,6 +18,7 @@ pub(crate) mod response;
 mod submissions;
 pub(crate) use submissions::verify_private_submission;
 pub use submissions::{
+    accepted_submission_generation,
     current_submission, interrupted_submission, latest_submission_for_task, read_submission, submit, OutputSubmission,
 };
 
@@ -506,6 +507,13 @@ pub async fn prepare<'a>(
             pool, &route, manifest, req.idempotency_key, &prepared.request_hash,
         ).await?,
     };
+    // A PostgreSQL review object can own the shared digest row without an
+    // inline value. An ordinary output with the same bytes must remain readable
+    // from its own spool, independently of registration order and body cache.
+    let remote_hashes = candidate.manifest.remote_outputs.iter()
+        .map(|name| prepared.objects.hashes[name.as_str()].clone())
+        .collect();
+    prepared.objects.require_private_spool(&remote_hashes);
     // Reservation is durably committed before either body producer starts.
     prepared
         .objects

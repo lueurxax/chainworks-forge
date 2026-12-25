@@ -1,0 +1,47 @@
+   Compiling engine v0.1.0 (/Users/test/chainworks-p117-paPGc0B7/paired/control-plane/crates/engine)
+   Compiling db v0.1.0 (/Users/test/chainworks-p117-paPGc0B7/paired/control-plane/crates/db)
+   Compiling filetime v0.2.29
+warning: function `content_for_uri_tx` is never used
+   --> crates/db/src/repos/workflow_outputs.rs:115:21
+    |
+115 | pub(super) async fn content_for_uri_tx(
+    |                     ^^^^^^^^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `db` (lib) generated 1 warning
+   Compiling graphql-server v0.1.0 (/Users/test/chainworks-p117-paPGc0B7/paired/control-plane/crates/graphql-server)
+   Compiling mcp-server v0.1.0 (/Users/test/chainworks-p117-paPGc0B7/paired/control-plane/crates/mcp-server)
+warning: function `public_artifact_index_row` is never used
+    --> crates/mcp-server/src/tools/reports.rs:1678:15
+     |
+1678 | pub(crate) fn public_artifact_index_row(
+     |               ^^^^^^^^^^^^^^^^^^^^^^^^^
+     |
+     = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `artifact_report_json` is never used
+    --> crates/mcp-server/src/tools/reports.rs:1713:21
+     |
+1713 | pub(crate) async fn artifact_report_json(
+     |                     ^^^^^^^^^^^^^^^^^^^^
+
+warning: `mcp-server` (lib) generated 2 warnings
+   Compiling daemon v0.1.0 (/Users/test/chainworks-p117-paPGc0B7/paired/control-plane/crates/daemon)
+warning: function `exclusive_access` is never used
+    --> crates/daemon/src/review_storage.rs:1205:8
+     |
+1205 |     fn exclusive_access(actual: Ref) -> Result<(), ReviewStorageError> {
+     |        ^^^^^^^^^^^^^^^^
+     |
+     = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `daemon` (lib) generated 1 warning
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1m 19s
+     Running tests/review_context_quarantine.rs (/Users/test/Library/Caches/Chainworks Forge/cargo-target/p117-r5-paPGc0B7-ui/debug/deps/review_context_quarantine-fc06a67d158481f6)
+
+running 1 test
+test human_files::human_file_http_observes_principal_reload_on_the_normal_daemon ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 4.03s
+

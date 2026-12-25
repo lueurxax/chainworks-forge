@@ -3108,6 +3108,51 @@ final class Chainworks_ForgeUITests: XCTestCase {
         screenshot(app, name: "P036_RunsApprovalTimelineSettingsFlow")
     }
 
+    func testProposal117FilesLoadOnlyOnSelectionAndRespectWithdrawal() throws {
+        let app = makeApp(
+            directSurface: "p117_files_proof",
+            disableEagerBootstrap: true,
+            uiTestWindowSize: "wide"
+        )
+        if let session = ProcessInfo.processInfo.environment["CHAINWORKS_P117_UI_SESSION"] {
+            app.launchEnvironment["CHAINWORKS_P117_UI_SESSION"] = session
+        }
+        defer { terminateIfRunning(app) }
+        launchClean(app)
+
+        func captureWindow(_ name: String) {
+            let attachment = XCTAttachment(screenshot: app.windows.firstMatch.screenshot())
+            attachment.name = name
+            attachment.lifetime = .keepAlways
+            add(attachment)
+        }
+        let files = app.radioButtons["Files"].firstMatch
+        XCTAssertTrue(files.waitForExistence(timeout: 25))
+        XCTAssertTrue(anyElement(app, identifier: "p117-counts-0-0-0").waitForExistence(timeout: 5))
+        files.click()
+
+        let approved = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Presented proposal")).firstMatch
+        let withdrawn = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Later decision")).firstMatch
+        XCTAssertTrue(approved.waitForExistence(timeout: 10))
+        XCTAssertTrue(withdrawn.exists)
+        XCTAssertTrue(anyElement(app, identifier: "p117-counts-1-0-0").exists)
+        XCTAssertFalse(app.staticTexts["Accepted revision 7"].exists)
+        captureWindow("P117 Files metadata")
+
+        approved.click()
+        XCTAssertTrue(app.staticTexts["Accepted revision 7"].waitForExistence(timeout: 10))
+        captureWindow("P117 Approved revision")
+        app.buttons["Done"].firstMatch.click()
+        XCTAssertTrue(anyElement(app, identifier: "p117-counts-1-1-0").waitForExistence(timeout: 10))
+
+        withdrawn.click()
+        XCTAssertTrue(app.staticTexts["Saved material unavailable"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.staticTexts["Accepted revision 7"].exists)
+        captureWindow("P117 Withdrawn material")
+        app.buttons["Done"].firstMatch.click()
+        XCTAssertTrue(anyElement(app, identifier: "p117-counts-1-2-0").waitForExistence(timeout: 10))
+    }
+
     func testProposal093TimelineCardExpansionRemoteProof() throws {
         let app = makeApp(
             directSurface: "p093_timeline_proof",

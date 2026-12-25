@@ -11486,14 +11486,13 @@ reviewer_override:
         );
     }
 
-    #[test]
-    fn compile_run_plan_prefers_frozen_snapshots_over_yaml_paths() {
+    fn frozen_approval_run() -> Run {
         let workflow_path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../examples/workflows/full-mvp-live.yaml");
         let catalog_path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../examples/agents/agents.yaml");
         let frozen = workflow::compiler::compile(workflow_path, catalog_path)
             .expect("example workflow should compile for snapshot fixture");
 
-        let run = Run {
+        Run {
             id: RunId::new(),
             idea_id: IdeaId::new(),
             status: RunStatus::Running,
@@ -11528,8 +11527,100 @@ reviewer_override:
             chainworks_meta_root: None,
             review_routing_json: None,
             closeout_readiness_mode: None,
-        };
+        }
+    }
 
+    #[tokio::test]
+    async fn p117_post_approval_absence_is_bound_to_both_verified_snapshots_and_stage() {
+        let simple = "state_6_implementation_approval";
+        let release = "state_11_manual_release";
+        for transport in ["files", "versioned_api"] {
+            let mut run = frozen_approval_run();
+            let mut source: serde_json::Value =
+                serde_json::from_str(run.workflow_snapshot_json.as_deref().unwrap()).unwrap();
+            source["workflow"]["execution"]["artifact_transport"] = transport.into();
+            let body = source.to_string();
+            run.workflow_snapshot_hash = Some(db::evidence_spool::sha256_hex(body.as_bytes()));
+            run.workflow_snapshot_json = Some(body);
+            let plan = compile_run_plan_for_run(&run).unwrap().unwrap();
+            assert_eq!(plan.versioned_outputs, transport == "versioned_api");
+            assert!(plan.states[simple].post_approval_tasks.is_empty());
+            assert_eq!(plan.states[release].post_approval_tasks.len(), 2);
+            let prepare = |run: &Run| post_approval_preparation::prepare(std::sync::Arc::new(run.clone()), simple);
+            let current = prepare(&run).await.unwrap();
+            assert!(!current.facts_for(&run, simple).unwrap().any);
+            assert!(current.facts_for(&run, release).is_none());
+            assert!(retry_state_has_release_post_approval_tasks(&run, release).unwrap());
+            assert!(!retry_state_has_release_post_approval_tasks(&run, simple).unwrap());
+            let mut invalid = run.clone();
+            let broken = r#"{"catalog_snapshot_format_version":2}"#;
+            invalid.catalog_snapshot_json = Some(broken.to_string());
+            invalid.catalog_snapshot_hash = Some(db::evidence_spool::sha256_hex(broken.as_bytes()));
+            assert!(current.facts_for(&invalid, simple).is_none());
+            for _ in 0..2 {
+                assert!(prepare(&invalid).await.is_none());
+                assert!(compile_run_plan_for_run(&invalid).is_err());
+            }
+            for catalog in [false, true] {
+                let mut stale = run.clone();
+                let body = if catalog { &mut stale.catalog_snapshot_json } else { &mut stale.workflow_snapshot_json };
+                body.as_mut().unwrap().push(' ');
+                assert!(current.facts_for(&stale, simple).is_none());
+                assert!(prepare(&stale).await.is_none());
+                assert!(compile_run_plan_for_run(&stale).is_err());
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn p117_post_approval_legacy_file_run_never_reuses_snapshot_absence() {
+        let mut run = frozen_approval_run();
+        let simple = "state_3_initial_proposal_approval";
+        let prepared = post_approval_preparation::prepare(std::sync::Arc::new(run.clone()), simple).await.unwrap();
+        assert!(!prepared.facts_for(&run, simple).unwrap().any);
+        run.workflow_snapshot_hash = None;
+        run.catalog_snapshot_hash = None;
+        run.workflow_snapshot_json = None;
+        run.catalog_snapshot_json = None;
+        assert!(prepared.facts_for(&run, simple).is_none());
+        assert!(compile_run_plan_for_run(&run).is_err());
+        let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../examples");
+        run.workflow_yaml_path = Some(examples.join("workflows/full-mvp-live.yaml").display().to_string());
+        run.agent_catalog_yaml_path = Some(examples.join("agents/agents.yaml").display().to_string());
+        for _ in 0..2 {
+            assert!(post_approval_preparation::prepare(std::sync::Arc::new(run.clone()), simple).await.is_none());
+            assert!(!compile_run_plan_for_run(&run).unwrap().unwrap().versioned_outputs);
+        }
+        assert!(retry_state_has_release_post_approval_tasks(&run, "state_11_manual_release").unwrap());
+    }
+
+    #[test]
+    fn p117_post_approval_contention_and_eviction_use_the_compiler() {
+        let run = frozen_approval_run();
+        let stage = "state_11_manual_release";
+        let start = std::sync::Barrier::new(4);
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    start.wait();
+                    assert!(retry_state_has_release_post_approval_tasks(&run, stage).unwrap());
+                });
+            }
+        });
+        // More distinct verified snapshots than the frozen compiler's 64 slots.
+        let mut next = run.clone();
+        for _ in 0..65 {
+            let text = next.workflow_snapshot_json.as_mut().unwrap();
+            text.push(' ');
+            next.workflow_snapshot_hash = Some(db::evidence_spool::sha256_hex(text.as_bytes()));
+            assert!(retry_state_has_release_post_approval_tasks(&next, stage).unwrap());
+        }
+        assert!(retry_state_has_release_post_approval_tasks(&run, stage).unwrap());
+    }
+
+    #[test]
+    fn compile_run_plan_prefers_frozen_snapshots_over_yaml_paths() {
+        let run = frozen_approval_run();
         let plan = compile_run_plan_for_run(&run)
             .expect("snapshot-backed run should compile")
             .expect("plan should exist");

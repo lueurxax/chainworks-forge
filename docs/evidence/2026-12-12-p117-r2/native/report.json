@@ -1,0 +1,1460 @@
+{
+  "schema_version": "p117_native_gate_report_v2",
+  "scope": "behavioral",
+  "source_sha256": "2e4663d84a568e18ac8ac8a5a7b55dd93453e6faa3a15b81591dc38cc2f6a5ff",
+  "behavioral_status": "pass",
+  "full_cutover_status": "hold",
+  "acceptance_trial_status": "not_run",
+  "checks": [
+    {
+      "id": "declaration",
+      "command": [
+        "/Users/user/.codex/worktrees/p117-r2/Chainworks Forge/scripts/lint-rollout-contract",
+        "/Users/user/.codex/worktrees/p117-r2/Chainworks Forge/docs/evidence/rollout-contract/versioned-workflow-api/rollout-contract.json"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 0.044,
+      "log": "/private/tmp/p117-r2-final.its17Uop/native-6/declaration.log",
+      "log_sha256": "c26de83abdc9496cd1301470918ec39ecca1cf389ef0ae1c6504da1800d1c431",
+      "passed_tests": [],
+      "harness_pass_counts": [],
+      "executed_tests": 0
+    },
+    {
+      "id": "receiver-oracle",
+      "command": [
+        "/opt/homebrew/opt/python@3.14/bin/python3.14",
+        "-E",
+        "-B",
+        "/Users/user/.codex/worktrees/p117-r2/Chainworks Forge/scripts/tests/p117-receiver-test.py"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 0.44,
+      "log": "/private/tmp/p117-r2-final.its17Uop/native-6/receiver-oracle.log",
+      "log_sha256": "c233455c805af6c3925a802d1d82d2bb58edd5f035cd2ae7d04f11ff9b72f1aa",
+      "passed_tests": [],
+      "harness_pass_counts": [
+        1
+      ],
+      "executed_tests": 1
+    },
+    {
+      "id": "gate-evidence",
+      "command": [
+        "/opt/homebrew/opt/python@3.14/bin/python3.14",
+        "-E",
+        "-B",
+        "/Users/user/.codex/worktrees/p117-r2/Chainworks Forge/scripts/tests/p117_gate_evidence_test.py"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 2.099,
+      "log": "/private/tmp/p117-r2-final.its17Uop/native-6/gate-evidence.log",
+      "log_sha256": "002d887235af14787288af10397245228eb7b352a7a852d8f041bac3778f6827",
+      "passed_tests": [],
+      "harness_pass_counts": [
+        23
+      ],
+      "executed_tests": 23
+    },
+    {
+      "id": "load-oracle",
+      "command": [
+        "/opt/homebrew/opt/python@3.14/bin/python3.14",
+        "-E",
+        "-B",
+        "/Users/user/.codex/worktrees/p117-r2/Chainworks Forge/scripts/tests/p117_load_test.py"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 0.167,
+      "log": "/private/tmp/p117-r2-final.its17Uop/native-6/load-oracle.log",
+      "log_sha256": "39e318b7c69f4f407e0b4e000b39f47db108a302dbe0cafa0c95519ac6912503",
+      "passed_tests": [],
+      "harness_pass_counts": [
+        12
+      ],
+      "executed_tests": 12
+    },
+    {
+      "id": "declaration-owner",
+      "command": [
+        "/Users/user/.codex/worktrees/p117-r2/Chainworks Forge/scripts/cargo-managed",
+        "test",
+        "--locked",
+        "--offline",
+        "-p",
+        "engine",
+        "--test",
+        "p117_rollout_declaration",
+        "--",
+        "--test-threads=2"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 31.602,
+      "log": "/private/tmp/p117-r2-final.its17Uop/native-6/declaration-owner.log",
+      "log_sha256": "f32394740a0ed918e64346cd8c5fc279288c299e90c2becbd3ce70351fe117ec",
+      "passed_tests": [
+        "p117_real_sidecar_enforce_preflight_passes_without_attesting_cutover"
+      ],
+      "harness_pass_counts": [
+        1
+      ],
+      "executed_tests": 1
+    },
+    {
+      "id": "admission",
+      "command": [
+        "/Users/user/.codex/worktrees/p117-r2/Chainworks Forge/scripts/cargo-managed",
+        "test",
+        "--locked",
+        "--offline",
+        "-p",
+        "workflow",
+        "--test",
+        "p117_admission",
+        "--",
+        "--test-threads=2"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 64.859,
+      "log": "/private/tmp/p117-r2-final.its17Uop/native-6/admission.log",
+      "log_sha256": "2edbfbd23748e4a7de57f724f10e5788ab8abdf245019e5b9f8a8a445cd2c04f",
+      "passed_tests": [
+        "p114_atomic_control_compiles_independently_of_strict_api_admission",
+        "p117_conditional_retry_input_is_checked",
+        "p117_conditional_topology_rejects_a_dynamic_phase_with_a_sole_writer",
+        "p117_conditional_topology_rejects_a_lone_then_writer",
+        "p117_conditional_topology_allows_the_unopted_exact_edge_and_stock_p113_handoff",
+        "p117_conditional_topology_rejects_a_phase_zero_sibling",
+        "p117_conditional_topology_rejects_a_system_phase_with_a_sole_writer",
+        "p117_conditional_topology_rejects_two_edges_from_the_same_p113_source",
+        "p117_conditional_topology_rejects_an_ordinary_predecessor_producing_a_writer_input",
+        "p117_file_snapshots_retain_legacy_binding_rules",
+        "p117_direct_file_reference_is_not_a_versioned_input",
+        "p117_new_run_rejects_targeted_escalation_without_enforced_permissions",
+        "p117_new_run_rejects_inherited_targeted_writer_without_enforced_permissions",
+        "p117_ollama_admits_only_bounded_targeted_repair",
+        "p117_ollama_preserves_frozen_file_bindings",
+        "p117_ollama_rejects_dynamic_and_escalation_profiles",
+        "p117_ollama_rejects_non_writer_and_ordinary_writer",
+        "p117_production_repair_admission_preserves_ordinary_and_frozen_codex",
+        "p117_stock_api_workflow_is_admissible",
+        "p117_unknown_exists_binding_is_rejected",
+        "p117_unknown_failure_handler_input_is_checked",
+        "p117_unknown_input_is_rejected_with_stage_name_and_reason",
+        "p117_unknown_output_is_rejected_before_provider_dispatch",
+        "rejects_a_dynamic_reviewer_with_an_incompatible_output_schema",
+        "p117_ollama_rejects_unpinned_or_incompatible_repair",
+        "rejects_known_conditional_input_on_ordinary_task",
+        "rejects_conditions_the_engine_cannot_evaluate",
+        "rejects_missing_native_inputs_and_outputs",
+        "rejects_unsupported_dynamic_contracts"
+      ],
+      "harness_pass_counts": [
+        29
+      ],
+      "executed_tests": 29
+    },
+    {
+      "id": "profile-inventory",
+      "command": [
+        "/Users/user/.codex/worktrees/p117-r2/Chainworks Forge/scripts/cargo-managed",
+        "test",
+        "--locked",
+        "--offline",
+        "-p",
+        "workflow",
+        "--example",
+        "p117_profiles",
+        "--",
+        "--test-threads=2"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 1.116,
+      "log": "/private/tmp/p117-r2-final.its17Uop/native-6/profile-inventory.log",
+      "log_sha256": "bab3a0e3b60ab37efb9f86b8c142791ca9638e96001230532fb7f4c0a7272598",
+      "passed_tests": [
+        "p117_profile_matrix_covers_routes_and_real_adapters"
+      ],
+      "harness_pass_counts": [
+        1
+      ],
+      "executed_tests": 1
+    },
+    {
+      "id": "profile-adapters",
+      "command": [
+        "/Users/user/.codex/worktrees/p117-r2/Chainworks Forge/scripts/cargo-managed",
+        "test",
+        "--locked",
+        "--offline",
+        "-p",
+        "engine",
+        "--test",
+        "p117_profile_adapters",
+        "--",
+        "--test-threads=2",
+        "--show-output"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 56.496,
+      "log": "/private/tmp/p117-r2-final.its17Uop/native-6/profile-adapters.log",
+      "log_sha256": "4e0115e86b330b6d9422e077ee68f924099dc2b8df15fb18650182ab53bd8af8",
+      "passed_tests": [
+        "p117_all_shipped_profiles_exchange_versioned_records_through_real_adapters"
+      ],
+      "harness_pass_counts": [
+        1
+      ],
+      "executed_tests": 1
+    },
+    {
+      "id": "frozen-transport",
+      "command": [
+        "/Users/user/.codex/worktrees/p117-r2/Chainworks Forge/scripts/cargo-managed",
+        "test",
+        "--locked",
+        "--offline",
+        "-p",
+        "workflow",
+        "--test",
+        "integration",
+        "p117_transport",
+        "--",
+        "--test-threads=2"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 60.167,
+      "log": "/private/tmp/p117-r2-final.its17Uop/native-6/frozen-transport.log",
+      "log_sha256": "3e896aa38ad4dc5d76673b33e12ec764233cc41244493e23a0908bcd7c856654",
+      "passed_tests": [
+        "p117_transport_is_frozen_and_legacy_snapshots_keep_the_file_contract"
+      ],
+      "harness_pass_counts": [
+        1
+      ],
+      "executed_tests": 1
+    },
+    {
+      "id": "publication-store",
+      "command": [
+        "/Users/user/.codex/worktrees/p117-r2/Chainworks Forge/scripts/cargo-managed",
+        "test",
+        "--locked",
+        "--offline",
+        "-p",
+        "db",
+        "--test",
+        "human_files",
+        "--",
+        "--test-threads=2",
+        "--show-output"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 44.64,
+      "log": "/private/tmp/p117-r2-final.its17Uop/native-6/publication-store.log",
+      "log_sha256": "c86614765a72245ef17af316a08faa6a8c997bbb9e0e4bc91fb7f98d887e62eb",
+      "passed_tests": [
+        "corrupt_inline_question_never_links_another_decision_on_upgrade_or_restore",
+        "historical_boundary_decisions_keep_exact_linked_questions_across_restart",
+        "pinned_approval_survives_restart_and_machine_output_growth",
+        "large_publication_list_reads_only_reachable_sources",
+        "publication_replay_restrictions_and_streamed_integrity_follow_ownership",
+        "shared_idea_and_historical_artifact_cannot_be_republished_as_run_local_sources",
+        "stale_inline_text_returns_the_same_absence_as_a_missing_file",
+        "upgrade_exposes_only_verified_old_pins_without_reading_bodies_in_the_list"
+      ],
+      "harness_pass_counts": [
+        8
+      ],
+      "executed_tests": 8
+    },
+    {
+      "id": "workflow-output-store",
+      "command": [
+        "/Users/user/.codex/worktrees/p117-r2/Chainworks Forge/scripts/cargo-managed",
+        "test",
+        "--locked",
+        "--offline",
+        "-p",
+        "db",
+        "--test",
+        "workflow_outputs",
+        "--",
+        "--test-threads=2"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 27.521,
+      "log": "/private/tmp/p117-r2-final.its17Uop/native-6/workflow-output-store.log",
+      "log_sha256": "e00ae3e0c77e590ae076eab06e095ed8098d666953533efabbd1fbe5f7d5d3f2",
+      "passed_tests": [
+        "private_submission_is_fenced_to_claim_preserved_across_restart_and_hash_checked",
+        "native_release_prefix_on_provider_submit_remains_readable",
+        "proof_tests::p117_proof_headers_and_human_metadata_require_fresh_release",
+        "proof_tests::p117_proof_interrupt_retry_and_wrong_execution_never_link_by_hash",
+        "proof_tests::p117_proof_reclaimed_execution_transfers_only_submitted_bytes",
+        "publication_rechecks_claim_and_cancellation_and_versions_optional_absence",
+        "snapshot_bundle_cas_idempotency_scope_and_transaction_rollback",
+        "upgrade_binds_only_unambiguous_preexisting_gate_requests",
+        "waiting_gate_requires_the_current_attempts_grant_at_dispatch_and_settlement",
+        "proof_tests::p117_proof_stream_exceeds_text_limit_and_survives_atomic_replay"
+      ],
+      "harness_pass_counts": [
+        10
+      ],
+      "executed_tests": 10
+    },
+    {
+      "id": "proof-http-boundary",
+      "command": [
+        "/Users/user/.codex/worktrees/p117-r2/Chainworks Forge/scripts/cargo-managed",
+        "test",
+        "--locked",
+        "--offline",
+        "-p",
+        "mcp-server",
+        "--lib",
+        "p117_proof_http",
+        "--",
+        "--test-threads=2"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 115.131,
+      "log": "/private/tmp/p117-r2-final.its17Uop/native-6/proof-http-boundary.log",
+      "log_sha256": "931a100514fc32f35af7076876e649a53c1a6a77031101a35373574e2e31b81a",
+      "passed_tests": [
+        "server::workflow_proofs::tests::p117_proof_http_requires_live_capabilities_and_pinned_source"
+      ],
+      "harness_pass_counts": [
+        1
+      ],
+      "executed_tests": 1
+    },
+    {
+      "id": "retained-draft-store",
+      "command": [
+        "/Users/user/.codex/worktrees/p117-r2/Chainworks Forge/scripts/cargo-managed",
+        "test",
+        "--locked",
+        "--offline",
+        "-p",
+        "db",
+        "--test",
+        "p114_workflow_drafts",
+        "--",
+        "--test-threads=2"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 49.781,
+      "log": "/private/tmp/p117-r2-final.its17Uop/native-6/retained-draft-store.log",
+      "log_sha256": "f57b5733f7f20522b7ddd543a9ed7a93e50a313ec2add5b2c271da8838cd63ba",
+      "passed_tests": [
+        "adding_an_absent_required_input_cannot_reuse_old_manifest",
+        "ambiguous_markdown_and_failed_test_operation_leave_private_tip_unchanged",
+        "competing_amendments_cas_and_replay_after_execution_completion",
+        "distinct_rejected_amendments_spend_per_defect_and_overall_budget",
+        "exact_source_identity_and_input_hashes_are_required_for_private_readback",
+        "engine_retry_links_original_source_and_current_settling_execution",
+        "json_patch_preserves_explicit_null_values_from_wire",
+        "json_test_compares_numbers_mathematically_without_large_integer_rounding",
+        "invalid_second_operation_and_scope_escape_do_not_move_tip",
+        "logical_item_is_resolved_again_after_array_shift_and_protected_fields_stay_unchanged",
+        "markdown_requires_one_exact_range_and_budget_is_reserved_at_grant_issue",
+        "original_submission_import_survives_repinning_the_same_work_item",
+        "new_stage_retry_requires_an_engine_bound_original_root",
+        "provider_send_fence_survives_restart_and_reports_redacted_attempts",
+        "recovered_dispatch_applies_durable_response_under_current_claim_without_resend",
+        "recovery_source_requires_current_claim_for_the_exact_work_item_and_inputs",
+        "rejected_provider_response_can_reconcile_and_reserve_second_grant_for_same_defect",
+        "rejected_response_diagnostics_survive_restart_and_require_current_exact_parent",
+        "retry_prompt_does_not_read_old_bytes_when_an_absent_input_is_added",
+        "second_restart_keeps_original_source_child_and_reserved_budget",
+        "sequential_array_ops_and_escaped_pointer_fields_preserve_other_outputs",
+        "settlement_rechecks_private_tip_inside_writer_transaction",
+        "stale_pass_generation_and_cancelled_claim_fail_before_disclosing_draft_bytes",
+        "transport_failure_keeps_original_send_unresolved_after_restart",
+        "two_immutable_edits_replay_after_restart_and_private_publication_boundary",
+        "unknown_original_dispatch_holds_new_execution_until_its_outcome_is_reconciled"
+      ],
+      "harness_pass_counts": [
+        26
+      ],
+      "executed_tests": 26
+    },
+    {
+      "id": "retained-draft-executor",
+      "command": [
+        "/Users/user/.codex/worktrees/p117-r2/Chainworks Forge/scripts/cargo-managed",
+        "test",
+        "--locked",
+        "--offline",
+        "-p",
+        "engine",
+        "--test",
+        "p114_executor",
+        "--",
+        "--test-threads=2"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 63.405,
+      "log": "/private/tmp/p117-r2-final.its17Uop/native-6/retained-draft-executor.log",
+      "log_sha256": "cc3d05229db9546e7bef193e5732dc6f2b01d1f95ee16e84e28529ce28ec9ec0",
+      "passed_tests": [
+        "accepted_repaired_child_and_work_completion_commit_as_one_transaction",
+        "active_stock_escalation_policy_restores_only_accounted_staged_writer",
+        "active_stock_escalation_policy_still_holds_unaccounted_provider_process",
+        "actual_refinement_accepts_one_provider_call_and_registers_a_checked_durable_root",
+        "changed_readset_at_same_generation_never_delivers_prior_private_draft_bytes",
+        "changed_review_pass_never_delivers_prior_private_draft_bytes_to_retry",
+        "double_restart_keeps_original_root_child_and_budget_after_intermediate_submission",
+        "initial_draft_keeps_two_outputs_and_ordinary_writer_permissions",
+        "malformed_amendment_uuid_is_rejected_then_repaired_with_fenced_diagnostics",
+        "native_file_publication_failure_holds_advance_and_startup_repairs_accepted_manifest",
+        "native_file_staged_repaired_child_recovers_without_reopening_provider_files",
+        "native_file_writer_publishes_actual_private_files_manifest_index_and_cohort",
+        "normal_executor_repairs_one_missing_field_without_regenerating_three_outputs",
+        "old_writable_snapshot_is_held_for_write_reconciliation_after_interruption",
+        "ordinary_stage_retry_keeps_repaired_tip_and_spent_budget_without_new_author_call",
+        "p114_ordinary_pass_repairs_existing_wrong_coverage_shape_and_keeps_other_hashes",
+        "p114_unknown_coverage_id_stays_in_private_bytes_and_out_of_stage_failure",
+        "restart_after_real_writer_staging_accepts_original_root_without_second_provider_call",
+        "restart_consumes_recorded_patch_response_without_another_provider_send",
+        "native_file_writer_rejects_partial_files_and_bad_direct_ref_without_api_fallback",
+        "restart_holds_unknown_prior_send_without_refunding_budget_or_sending_again",
+        "schema_valid_eight_of_nine_fails_while_corrected_nine_of_nine_is_accepted",
+        "semantic_false_status_claim_remains_held_after_bounded_author_amendments",
+        "semantic_stderr_repair_updates_three_outputs_and_preserves_passing_status_check",
+        "sigkill_after_repaired_acceptance_preserves_completed_work_and_single_advance",
+        "unsupported_production_codex_fails_with_permission_diagnostic_before_dispatch",
+        "sigkill_of_executor_test_process_preserves_root_and_avoids_second_author_call"
+      ],
+      "harness_pass_counts": [
+        27
+      ],
+      "executed_tests": 27
+    },
+    {
+      "id": "human-http-boundary",
+      "command": [
+        "/Users/user/.codex/worktrees/p117-r2/Chainworks Forge/scripts/cargo-managed",
+        "test",
+        "--locked",
+        "--offline",
+        "-p",
+        "graphql-server",
+        "--lib",
+        "human_files_http_boundary",
+        "--",
+        "--test-threads=2"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 24.17,
+      "log": "/private/tmp/p117-r2-final.its17Uop/native-6/human-http-boundary.log",
+      "log_sha256": "04452bbc0443eb31657289840f0ea2370a2a62bab0f5525d6b8adb59ed72bd9d",
+      "passed_tests": [
+        "server::tests::human_files::human_files_http_boundary_diagnostic_requires_bound_producer_and_fresh_policy",
+        "server::tests::human_files::human_files_http_boundary_lists_metadata_and_authenticates_known_part_routes",
+        "server::tests::human_files::human_files_http_boundary_separates_reports_and_downloads_only_the_selected_part",
+        "server::tests::human_files::human_files_http_boundary_reports_hide_denials_and_surface_receipt_outage"
+      ],
+      "harness_pass_counts": [
+        4
+      ],
+      "executed_tests": 4
+    },
+    {
+      "id": "human-daemon-revocation",
+      "command": [
+        "/Users/user/.codex/worktrees/p117-r2/Chainworks Forge/scripts/cargo-managed",
+        "test",
+        "--locked",
+        "--offline",
+        "-p",
+        "daemon",
+        "--test",
+        "review_context_quarantine",
+        "human_file_http_observes_principal_reload",
+        "--",
+        "--test-threads=2"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 58.029,
+      "log": "/private/tmp/p117-r2-final.its17Uop/native-6/human-daemon-revocation.log",
+      "log_sha256": "ebccdad8db2f4ce6b65605dc1a3e958fa4eb4e2c246c2a36f86f51f72dbd9ca1",
+      "passed_tests": [
+        "human_files::human_file_http_observes_principal_reload_on_the_normal_daemon"
+      ],
+      "harness_pass_counts": [
+        1
+      ],
+      "executed_tests": 1
+    },
+    {
+      "id": "versioned-engine",
+      "command": [
+        "/Users/user/.codex/worktrees/p117-r2/Chainworks Forge/scripts/cargo-managed",
+        "test",
+        "--locked",
+        "--offline",
+        "-p",
+        "engine",
+        "--lib",
+        "p117",
+        "--",
+        "--test-threads=2"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 42.824,
+      "log": "/private/tmp/p117-r2-final.its17Uop/native-6/versioned-engine.log",
+      "log_sha256": "a118f8e843347f4a51bc9aff0af9bb0830349cb8f2bf7a3ecf5f9ca716c0446d",
+      "passed_tests": [
+        "orchestrator::tests::p114_cohort::p117_branch_uses_one_frontier_for_operator_override_and_accepted_records",
+        "orchestrator::tests::p114_cohort::p117_approval_rejection_and_new_grant_follow_their_own_gate_attempts",
+        "orchestrator::tests::p114_cohort::p117_right_operand_requires_readable_record_and_field",
+        "orchestrator::tests::p114_cohort::p117_legacy_file_gate_requires_the_decision_of_its_own_attempt",
+        "orchestrator::tests::p117_dynamic_review_claim_pins_selection_and_rejects_another_attempt",
+        "orchestrator::tests::review_context::p117_unopted_stock_writer_receives_conditional_input_from_exact_transition",
+        "orchestrator::tests::versioned_boundary_outputs::p117_boundary_approval_uses_exact_versions_without_workflow_files",
+        "orchestrator::tests::versioned_boundary_outputs::p117_boundary_missing_assessment_ignores_a_legacy_passing_file",
+        "orchestrator::tests::versioned_boundary_outputs::p117_only_the_finalizer_run_report_is_published_for_humans",
+        "orchestrator::tests::versioned_boundary_outputs::p117_required_read_outage_preserves_exact_generation_and_blocks_boundary",
+        "release::process::tests::p117_dropped_release_future_kills_descendant_holding_pipe_after_leader_exit",
+        "release::supervision::tests::p117_verified_sandbox_requires_explicit_frozen_configuration",
+        "release::verified_build::tests::p117_build_snapshot_private_under_shared_tmp_with_permissive_umask",
+        "release::verified_build::tests::p117_build_snapshot_private_under_shared_tmp_with_permissive_umask",
+        "release::verified_build::tests::p117_build_snapshot_source_links_resolve_inside_the_pushed_checkout",
+        "release::verified_build::tests::p117_build_snapshot_stays_with_its_open_product_directory",
+        "rollout_contract_preflight::tests::p117_readback_uses_saved_transport_and_one_accepted_generation",
+        "orchestrator::tests::versioned_handoff::p117_repeat_approval_preserves_the_presented_proposal_and_survives_retry"
+      ],
+      "harness_pass_counts": [
+        1,
+        17
+      ],
+      "executed_tests": 17
+    },
+    {
+      "id": "escalation-authority",
+      "command": [
+        "/Users/user/.codex/worktrees/p117-r2/Chainworks Forge/scripts/cargo-managed",
+        "test",
+        "--locked",
+        "--offline",
+        "-p",
+        "engine",
+        "--lib",
+        "p058_escalation_retry_uses_durable_current_backend_profile_tier",
+        "--",
+        "--test-threads=2"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 1.128,
+      "log": "/private/tmp/p117-r2-final.its17Uop/native-6/escalation-authority.log",
+      "log_sha256": "4b2b13cdcb4fabac7e646eba00d6ebbe1935a852b868fc5da84e353c2f402412",
+      "passed_tests": [
+        "orchestrator::tests::p058_escalation_retry_uses_durable_current_backend_profile_tier"
+      ],
+      "harness_pass_counts": [
+        1
+      ],
+      "executed_tests": 1
+    },
+    {
+      "id": "review-context-receipts",
+      "command": [
+        "/Users/user/.codex/worktrees/p117-r2/Chainworks Forge/scripts/cargo-managed",
+        "test",
+        "--locked",
+        "--offline",
+        "-p",
+        "engine",
+        "--lib",
+        "review_context_receipt_tests",
+        "--",
+        "--test-threads=2"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 5.101,
+      "log": "/private/tmp/p117-r2-final.its17Uop/native-6/review-context-receipts.log",
+      "log_sha256": "6a616aedf40926e789261f65ac84c10fd38811a1b1744a57a4bab37084846b3d",
+      "passed_tests": [
+        "executor::review_context_receipt_tests::review_context_native_file_receipt_preserves_snapshot_and_original_source_authorization",
+        "executor::review_context_receipt_tests::review_context_native_receipt_builder_freezes_shared_readback",
+        "executor::review_context_receipt_tests::review_context_native_receipt_partial_projection_failure_replays_accepted_bytes",
+        "executor::review_context_receipt_tests::review_context_large_and_accumulated_decisions_freeze_complete_native_receipts",
+        "executor::review_context_receipt_tests::review_context_native_receipt_projection_uses_frozen_catalog_path_on_prepare_and_replay"
+      ],
+      "harness_pass_counts": [
+        5
+      ],
+      "executed_tests": 5
+    },
+    {
+      "id": "dynamic-review",
+      "command": [
+        "/Users/user/.codex/worktrees/p117-r2/Chainworks Forge/scripts/cargo-managed",
+        "test",
+        "--locked",
+        "--offline",
+        "-p",
+        "engine",
+        "--test",
+        "integration",
+        "p117_dynamic_review",
+        "--",
+        "--test-threads=2"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 7.492,
+      "log": "/private/tmp/p117-r2-final.its17Uop/native-6/dynamic-review.log",
+      "log_sha256": "4db0c6a644cbde5ca131c5ee362ac35323d1cb9ad81981ab4af1b9ef53f691ba",
+      "passed_tests": [
+        "p117_dynamic_review_rejects_an_earlier_attempts_output",
+        "p117_dynamic_review_routes_and_aggregates_without_artifact_files"
+      ],
+      "harness_pass_counts": [
+        2
+      ],
+      "executed_tests": 2
+    },
+    {
+      "id": "legacy-transport-recovery",
+      "command": [
+        "/Users/user/.codex/worktrees/p117-r2/Chainworks Forge/scripts/cargo-managed",
+        "test",
+        "--locked",
+        "--offline",
+        "-p",
+        "engine",
+        "--test",
+        "integration",
+        "p117_snapshotless",
+        "--",
+        "--test-threads=2"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 0.45,
+      "log": "/private/tmp/p117-r2-final.its17Uop/native-6/legacy-transport-recovery.log",
+      "log_sha256": "b1ca58f9e8e9a6c73c6ed358e4998dec65b6ee6be4cc03870f382eb6897eb55b",
+      "passed_tests": [
+        "p117_snapshotless_run_keeps_file_transport_before_current_api_admission"
+      ],
+      "harness_pass_counts": [
+        1
+      ],
+      "executed_tests": 1
+    },
+    {
+      "id": "rollback",
+      "command": [
+        "/Users/user/.codex/worktrees/p117-r2/Chainworks Forge/scripts/cargo-managed",
+        "test",
+        "--locked",
+        "--offline",
+        "-p",
+        "engine",
+        "--test",
+        "integration",
+        "p117_rollback",
+        "--",
+        "--test-threads=2"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 1.247,
+      "log": "/private/tmp/p117-r2-final.its17Uop/native-6/rollback.log",
+      "log_sha256": "4a5fab78f36bfe46d56e23189b1e99ab390c2e73c31804a73b7139f4b511cc29",
+      "passed_tests": [
+        "p117_rollback_stops_new_admission_and_preserves_both_snapshots"
+      ],
+      "harness_pass_counts": [
+        1
+      ],
+      "executed_tests": 1
+    },
+    {
+      "id": "receiver-delivery",
+      "command": [
+        "/Users/user/.codex/worktrees/p117-r2/Chainworks Forge/scripts/cargo-managed",
+        "test",
+        "--locked",
+        "--offline",
+        "-p",
+        "engine",
+        "--test",
+        "p117_receiver",
+        "--",
+        "--test-threads=2"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 1.847,
+      "log": "/private/tmp/p117-r2-final.its17Uop/native-6/receiver-delivery.log",
+      "log_sha256": "5ebd447b96e0cc4154a9b1d53a9d22dbdde599edd5c95e8cfde51f753ac79647",
+      "passed_tests": [
+        "p117_connect_sends_real_bytes_and_requires_receiver_acknowledgement",
+        "failed_current_build_with_a_preexisting_product_never_uploads"
+      ],
+      "harness_pass_counts": [
+        2
+      ],
+      "executed_tests": 2
+    },
+    {
+      "id": "release-recovery",
+      "command": [
+        "/Users/user/.codex/worktrees/p117-r2/Chainworks Forge/scripts/cargo-managed",
+        "test",
+        "--locked",
+        "--offline",
+        "-p",
+        "engine",
+        "--test",
+        "release",
+        "versioned_",
+        "--",
+        "--test-threads=2"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 66.212,
+      "log": "/private/tmp/p117-r2-final.its17Uop/native-6/release-recovery.log",
+      "log_sha256": "1cd993a061ab74e4d0f4d375c52f8909bb82e798463bf128d1a18b7c1066ceff",
+      "passed_tests": [
+        "p117_historical_upload::versioned_historical_private_receiver_replays_the_december_9_release_bytes",
+        "p117_historical_upload::versioned_historical_accepted_upload_replays_offline",
+        "p117_historical_upload::versioned_historical_private_receiver_unknown_upload_keeps_its_hold",
+        "p117_historical_upload::versioned_historical_unknown_upload_keeps_its_original_hold",
+        "p117_release_supervision::versioned_cancelled_build_releases_capacity_and_reaps_process_group",
+        "p117_historical_upload::versioned_replay_rejects_republished_identical_git_or_connect_inputs",
+        "p117_release_supervision::versioned_file_control_expired_dispatch_reaches_no_receiver",
+        "p117_release_supervision::versioned_file_control_p113_stale_settlement_preserves_receipt_frontier",
+        "p117_release_supervision::versioned_file_control_stale_settlement_rolls_back_both_outcomes",
+        "p117_release_supervision::versioned_matched_file_control_requires_receiver_acknowledgement",
+        "p117_release_supervision::versioned_stalled_build_releases_capacity_and_reaps_process_group",
+        "review_context_native_versioned_receipt_settles_with_immutable_system_snapshot",
+        "versioned_connect_builds_the_pushed_revision_after_the_checkout_changes",
+        "versioned_connect_lost_acknowledgement_holds_without_another_upload",
+        "versioned_release_rejects_an_unsupported_target_before_git",
+        "versioned_release_settles_receipts_and_native_bundle_with_one_local_receiver_update",
+        "versioned_settled_archive_is_available_for_first_upload_after_restart",
+        "versioned_split_release_rejects_an_unsupported_target_before_git"
+      ],
+      "harness_pass_counts": [
+        18
+      ],
+      "executed_tests": 18
+    },
+    {
+      "id": "mcp-versioned-read-write",
+      "command": [
+        "/Users/user/.codex/worktrees/p117-r2/Chainworks Forge/scripts/cargo-managed",
+        "test",
+        "--locked",
+        "--offline",
+        "-p",
+        "mcp-server",
+        "--lib",
+        "p114_workflow_outputs_mcp",
+        "--",
+        "--test-threads=2"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 1.311,
+      "log": "/private/tmp/p117-r2-final.its17Uop/native-6/mcp-versioned-read-write.log",
+      "log_sha256": "c98132c4e461b440fa0e80a3e70857ea4c7f9eb8fccfb91937b8fa2643e28451",
+      "passed_tests": [
+        "server::tests::p114_workflow_outputs_mcp_stages_privately_and_reads_verified_run_scoped_version"
+      ],
+      "harness_pass_counts": [
+        1
+      ],
+      "executed_tests": 1
+    },
+    {
+      "id": "mcp-live-p117-readback",
+      "command": [
+        "/Users/user/.codex/worktrees/p117-r2/Chainworks Forge/scripts/cargo-managed",
+        "test",
+        "--locked",
+        "--offline",
+        "-p",
+        "mcp-server",
+        "--lib",
+        "p117_readback",
+        "--",
+        "--test-threads=2"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 3.701,
+      "log": "/private/tmp/p117-r2-final.its17Uop/native-6/mcp-live-p117-readback.log",
+      "log_sha256": "c37ff576ef1fadc9442fe3b187624ed3c1121b3aed7102d67dabd4b8d719a83b",
+      "passed_tests": [
+        "server::tests::p117_readback_public_start_and_receipt_generation_after_finalizer",
+        "server::tests::p117_readback_resource_and_runs_get_enforce_operator_visibility"
+      ],
+      "harness_pass_counts": [
+        2
+      ],
+      "executed_tests": 2
+    },
+    {
+      "id": "mcp-force-reconcile",
+      "command": [
+        "/Users/user/.codex/worktrees/p117-r2/Chainworks Forge/scripts/cargo-managed",
+        "test",
+        "--locked",
+        "--offline",
+        "-p",
+        "mcp-server",
+        "--test",
+        "proposal_078_effects_tools",
+        "p117_connect_force_reconcile",
+        "--",
+        "--test-threads=2"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 8.52,
+      "log": "/private/tmp/p117-r2-final.its17Uop/native-6/mcp-force-reconcile.log",
+      "log_sha256": "e4b4e679d9da9a3d770e2ae5e5deaaabfe39b3a0207fb3ffeaa32a348441290b",
+      "passed_tests": [
+        "p117_connect_force_reconcile_preserves_original_effect"
+      ],
+      "harness_pass_counts": [
+        1
+      ],
+      "executed_tests": 1
+    },
+    {
+      "id": "graphql-force-reconcile",
+      "command": [
+        "/Users/user/.codex/worktrees/p117-r2/Chainworks Forge/scripts/cargo-managed",
+        "test",
+        "--locked",
+        "--offline",
+        "-p",
+        "graphql-server",
+        "--lib",
+        "p117_force_reconcile",
+        "--",
+        "--test-threads=2"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 0.423,
+      "log": "/private/tmp/p117-r2-final.its17Uop/native-6/graphql-force-reconcile.log",
+      "log_sha256": "cc0bd64c6d6a60bf6f9d1d267165ee5178a171beccbfbb77a3497428fdd4a831",
+      "passed_tests": [
+        "schema::tests::p117_force_reconcile_returns_the_verified_settlement_tool"
+      ],
+      "harness_pass_counts": [
+        1
+      ],
+      "executed_tests": 1
+    }
+  ],
+  "obligations": {
+    "E1": {
+      "status": "not_proven",
+      "requirement": "Complete process-tree observation including both negative controls, restart and loss calibration",
+      "observations": []
+    },
+    "E2": {
+      "status": "not_proven",
+      "requirement": "Original archive repair/quality comparison, complete matched route and stale competitor",
+      "observations": []
+    },
+    "E3": {
+      "status": "not_proven",
+      "requirement": "Original archive matched crash windows, replay and complete route comparison",
+      "observations": []
+    },
+    "E4": {
+      "status": "not_proven",
+      "requirement": "Complete stock route, receiver reconciliation, identity and second restart",
+      "observations": []
+    },
+    "DB1": {
+      "status": "not_proven",
+      "requirement": "Verified operator windows at both tiers, absolute and relative command latency and durable outcome",
+      "observations": []
+    },
+    "DB2": {
+      "status": "not_proven",
+      "requirement": "WAL, pinned exact version and marked authorized search/queue catch-up during continued writes",
+      "observations": []
+    },
+    "DB3": {
+      "status": "not_proven",
+      "requirement": "Matched loaded restart, replay, accepted versions, conflict and pinned receipt identity",
+      "observations": []
+    },
+    "profile_matrix": {
+      "status": "not_proven",
+      "requirement": "All supported workflows and installed real adapter profiles",
+      "observations": []
+    },
+    "remote_ui": {
+      "status": "not_proven",
+      "requirement": "Approved remote UI execution",
+      "observations": []
+    }
+  },
+  "historical_relative_retry": {
+    "source": "docs/evidence/2026-12-09-p117-default-api/load/summary.json",
+    "source_sha256": "badfc67de5d3832b6ea0d452564b8448fd5e301628c4475aedd74b459c771c3a",
+    "binary_sha256": "28e0660b08a6efb9b223231e005ffee5badf0e0127dd85581cd6ba52c34890f9",
+    "api_max_retry_p99_ms": 44.153,
+    "file_ceiling_retry_p99_ms": 20.86,
+    "status": "failed"
+  },
+  "behavioral_failures": [],
+  "trial_failures": [],
+  "missing_acceptance": [
+    "E1",
+    "E2",
+    "E3",
+    "E4",
+    "DB1",
+    "DB2",
+    "DB3",
+    "profile_matrix",
+    "remote_ui"
+  ],
+  "case_evidence": [
+    {
+      "case_id": "declaration-preflight-and-unproven-cutover",
+      "criteria": [
+        "rollout"
+      ],
+      "predicates": [
+        {
+          "check": "declaration-owner",
+          "expected_test": "p117_real_sidecar_enforce_preflight_passes_without_attesting_cutover",
+          "executed_test": "p117_real_sidecar_enforce_preflight_passes_without_attesting_cutover",
+          "status": "passed"
+        },
+        {
+          "check": "frozen-transport",
+          "expected_test": "p117_transport_is_frozen_and_legacy_snapshots_keep_the_file_contract",
+          "executed_test": "p117_transport_is_frozen_and_legacy_snapshots_keep_the_file_contract",
+          "status": "passed"
+        }
+      ],
+      "remaining": "Stock route handoff and qualified cutover observation",
+      "native_regressions": "partial",
+      "full_acceptance": "not_proven"
+    },
+    {
+      "case_id": "unsupported-binding-and-real-adapter-admission",
+      "criteria": [
+        "E1",
+        "supported_profile_matrix"
+      ],
+      "predicates": [
+        {
+          "check": "admission",
+          "expected_test": "p117_unknown_input_is_rejected_with_stage_name_and_reason",
+          "executed_test": "p117_unknown_input_is_rejected_with_stage_name_and_reason",
+          "status": "passed"
+        },
+        {
+          "check": "admission",
+          "expected_test": "p117_unknown_output_is_rejected_before_provider_dispatch",
+          "executed_test": "p117_unknown_output_is_rejected_before_provider_dispatch",
+          "status": "passed"
+        },
+        {
+          "check": "admission",
+          "expected_test": "p117_unknown_exists_binding_is_rejected",
+          "executed_test": "p117_unknown_exists_binding_is_rejected",
+          "status": "passed"
+        },
+        {
+          "check": "admission",
+          "expected_test": "p117_conditional_retry_input_is_checked",
+          "executed_test": "p117_conditional_retry_input_is_checked",
+          "status": "passed"
+        },
+        {
+          "check": "admission",
+          "expected_test": "p117_ollama_rejects_non_writer_and_ordinary_writer",
+          "executed_test": "p117_ollama_rejects_non_writer_and_ordinary_writer",
+          "status": "passed"
+        },
+        {
+          "check": "admission",
+          "expected_test": "p117_ollama_rejects_dynamic_and_escalation_profiles",
+          "executed_test": "p117_ollama_rejects_dynamic_and_escalation_profiles",
+          "status": "passed"
+        },
+        {
+          "check": "admission",
+          "expected_test": "p117_ollama_rejects_unpinned_or_incompatible_repair",
+          "executed_test": "p117_ollama_rejects_unpinned_or_incompatible_repair",
+          "status": "passed"
+        },
+        {
+          "check": "admission",
+          "expected_test": "p117_ollama_admits_only_bounded_targeted_repair",
+          "executed_test": "p117_ollama_admits_only_bounded_targeted_repair",
+          "status": "passed"
+        },
+        {
+          "check": "admission",
+          "expected_test": "p117_ollama_preserves_frozen_file_bindings",
+          "executed_test": "p117_ollama_preserves_frozen_file_bindings",
+          "status": "passed"
+        },
+        {
+          "check": "admission",
+          "expected_test": "p117_new_run_rejects_inherited_targeted_writer_without_enforced_permissions",
+          "executed_test": "p117_new_run_rejects_inherited_targeted_writer_without_enforced_permissions",
+          "status": "passed"
+        },
+        {
+          "check": "admission",
+          "expected_test": "p117_new_run_rejects_targeted_escalation_without_enforced_permissions",
+          "executed_test": "p117_new_run_rejects_targeted_escalation_without_enforced_permissions",
+          "status": "passed"
+        },
+        {
+          "check": "admission",
+          "expected_test": "p117_production_repair_admission_preserves_ordinary_and_frozen_codex",
+          "executed_test": "p117_production_repair_admission_preserves_ordinary_and_frozen_codex",
+          "status": "passed"
+        },
+        {
+          "check": "retained-draft-executor",
+          "expected_test": "unsupported_production_codex_fails_with_permission_diagnostic_before_dispatch",
+          "executed_test": "unsupported_production_codex_fails_with_permission_diagnostic_before_dispatch",
+          "status": "passed"
+        },
+        {
+          "check": "profile-inventory",
+          "expected_test": "p117_profile_matrix_covers_routes_and_real_adapters",
+          "executed_test": "p117_profile_matrix_covers_routes_and_real_adapters",
+          "status": "passed"
+        },
+        {
+          "check": "profile-adapters",
+          "expected_test": "p117_all_shipped_profiles_exchange_versioned_records_through_real_adapters",
+          "executed_test": "p117_all_shipped_profiles_exchange_versioned_records_through_real_adapters",
+          "status": "passed"
+        },
+        {
+          "check": "admission",
+          "expected_test": "rejects_known_conditional_input_on_ordinary_task",
+          "executed_test": "rejects_known_conditional_input_on_ordinary_task",
+          "status": "passed"
+        },
+        {
+          "check": "versioned-engine",
+          "expected_test": "p117_unopted_stock_writer_receives_conditional_input_from_exact_transition",
+          "executed_test": "orchestrator::tests::review_context::p117_unopted_stock_writer_receives_conditional_input_from_exact_transition",
+          "status": "passed"
+        },
+        {
+          "check": "escalation-authority",
+          "expected_test": "p058_escalation_retry_uses_durable_current_backend_profile_tier",
+          "executed_test": "orchestrator::tests::p058_escalation_retry_uses_durable_current_backend_profile_tier",
+          "status": "passed"
+        },
+        {
+          "check": "admission",
+          "expected_test": "p117_unknown_failure_handler_input_is_checked",
+          "executed_test": "p117_unknown_failure_handler_input_is_checked",
+          "status": "passed"
+        }
+      ],
+      "remaining": "Full installed adapter/profile matrix",
+      "native_regressions": "partial",
+      "full_acceptance": "not_proven"
+    },
+    {
+      "case_id": "whole-process-file-observer-calibration",
+      "criteria": [
+        "E1"
+      ],
+      "predicates": [
+        {
+          "check": "versioned-engine",
+          "expected_test": "p117_boundary_missing_assessment_ignores_a_legacy_passing_file",
+          "executed_test": "orchestrator::tests::versioned_boundary_outputs::p117_boundary_missing_assessment_ignores_a_legacy_passing_file",
+          "status": "passed"
+        }
+      ],
+      "remaining": "Lossless process-tree observation including absent stat and unclassified paths on the stock route",
+      "native_regressions": "partial",
+      "full_acceptance": "not_proven"
+    },
+    {
+      "case_id": "atomic-triple-output-and-stale-competitor",
+      "criteria": [
+        "E2"
+      ],
+      "predicates": [
+        {
+          "check": "workflow-output-store",
+          "expected_test": "p117_proof_stream_exceeds_text_limit_and_survives_atomic_replay",
+          "executed_test": "proof_tests::p117_proof_stream_exceeds_text_limit_and_survives_atomic_replay",
+          "status": "passed"
+        },
+        {
+          "check": "workflow-output-store",
+          "expected_test": "p117_proof_reclaimed_execution_transfers_only_submitted_bytes",
+          "executed_test": "proof_tests::p117_proof_reclaimed_execution_transfers_only_submitted_bytes",
+          "status": "passed"
+        },
+        {
+          "check": "workflow-output-store",
+          "expected_test": "p117_proof_headers_and_human_metadata_require_fresh_release",
+          "executed_test": "proof_tests::p117_proof_headers_and_human_metadata_require_fresh_release",
+          "status": "passed"
+        },
+        {
+          "check": "workflow-output-store",
+          "expected_test": "p117_proof_interrupt_retry_and_wrong_execution_never_link_by_hash",
+          "executed_test": "proof_tests::p117_proof_interrupt_retry_and_wrong_execution_never_link_by_hash",
+          "status": "passed"
+        },
+        {
+          "check": "proof-http-boundary",
+          "expected_test": "p117_proof_http_requires_live_capabilities_and_pinned_source",
+          "executed_test": "server::workflow_proofs::tests::p117_proof_http_requires_live_capabilities_and_pinned_source",
+          "status": "passed"
+        },
+        {
+          "check": "workflow-output-store",
+          "expected_test": "snapshot_bundle_cas_idempotency_scope_and_transaction_rollback",
+          "executed_test": "snapshot_bundle_cas_idempotency_scope_and_transaction_rollback",
+          "status": "passed"
+        },
+        {
+          "check": "retained-draft-executor",
+          "expected_test": "schema_valid_eight_of_nine_fails_while_corrected_nine_of_nine_is_accepted",
+          "executed_test": "schema_valid_eight_of_nine_fails_while_corrected_nine_of_nine_is_accepted",
+          "status": "passed"
+        },
+        {
+          "check": "retained-draft-executor",
+          "expected_test": "normal_executor_repairs_one_missing_field_without_regenerating_three_outputs",
+          "executed_test": "normal_executor_repairs_one_missing_field_without_regenerating_three_outputs",
+          "status": "passed"
+        }
+      ],
+      "remaining": "Matched archived 9-ID repair, external wait and competing submission in the same trial",
+      "native_regressions": "partial",
+      "full_acceptance": "not_proven"
+    },
+    {
+      "case_id": "draft-and-accepted-response-crash-windows",
+      "criteria": [
+        "E3"
+      ],
+      "predicates": [
+        {
+          "check": "retained-draft-executor",
+          "expected_test": "restart_after_real_writer_staging_accepts_original_root_without_second_provider_call",
+          "executed_test": "restart_after_real_writer_staging_accepts_original_root_without_second_provider_call",
+          "status": "passed"
+        },
+        {
+          "check": "retained-draft-executor",
+          "expected_test": "accepted_repaired_child_and_work_completion_commit_as_one_transaction",
+          "executed_test": "accepted_repaired_child_and_work_completion_commit_as_one_transaction",
+          "status": "passed"
+        }
+      ],
+      "remaining": "Two archive crash windows and uninterrupted routes",
+      "native_regressions": "partial",
+      "full_acceptance": "not_proven"
+    },
+    {
+      "case_id": "approval-binding-and-external-reconciliation",
+      "criteria": [
+        "E4"
+      ],
+      "predicates": [
+        {
+          "check": "versioned-engine",
+          "expected_test": "p117_verified_sandbox_requires_explicit_frozen_configuration",
+          "executed_test": "release::supervision::tests::p117_verified_sandbox_requires_explicit_frozen_configuration",
+          "status": "passed"
+        },
+        {
+          "check": "review-context-receipts",
+          "expected_test": "review_context_native_file_receipt_preserves_snapshot_and_original_source_authorization",
+          "executed_test": "executor::review_context_receipt_tests::review_context_native_file_receipt_preserves_snapshot_and_original_source_authorization",
+          "status": "passed"
+        },
+        {
+          "check": "review-context-receipts",
+          "expected_test": "review_context_native_receipt_partial_projection_failure_replays_accepted_bytes",
+          "executed_test": "executor::review_context_receipt_tests::review_context_native_receipt_partial_projection_failure_replays_accepted_bytes",
+          "status": "passed"
+        },
+        {
+          "check": "versioned-engine",
+          "expected_test": "p117_dropped_release_future_kills_descendant_holding_pipe_after_leader_exit",
+          "executed_test": "release::process::tests::p117_dropped_release_future_kills_descendant_holding_pipe_after_leader_exit",
+          "status": "passed"
+        },
+        {
+          "check": "release-recovery",
+          "expected_test": "versioned_file_control_expired_dispatch_reaches_no_receiver",
+          "executed_test": "p117_release_supervision::versioned_file_control_expired_dispatch_reaches_no_receiver",
+          "status": "passed"
+        },
+        {
+          "check": "release-recovery",
+          "expected_test": "versioned_file_control_stale_settlement_rolls_back_both_outcomes",
+          "executed_test": "p117_release_supervision::versioned_file_control_stale_settlement_rolls_back_both_outcomes",
+          "status": "passed"
+        },
+        {
+          "check": "release-recovery",
+          "expected_test": "versioned_file_control_p113_stale_settlement_preserves_receipt_frontier",
+          "executed_test": "p117_release_supervision::versioned_file_control_p113_stale_settlement_preserves_receipt_frontier",
+          "status": "passed"
+        },
+        {
+          "check": "release-recovery",
+          "expected_test": "versioned_stalled_build_releases_capacity_and_reaps_process_group",
+          "executed_test": "p117_release_supervision::versioned_stalled_build_releases_capacity_and_reaps_process_group",
+          "status": "passed"
+        },
+        {
+          "check": "release-recovery",
+          "expected_test": "versioned_cancelled_build_releases_capacity_and_reaps_process_group",
+          "executed_test": "p117_release_supervision::versioned_cancelled_build_releases_capacity_and_reaps_process_group",
+          "status": "passed"
+        },
+        {
+          "check": "release-recovery",
+          "expected_test": "versioned_matched_file_control_requires_receiver_acknowledgement",
+          "executed_test": "p117_release_supervision::versioned_matched_file_control_requires_receiver_acknowledgement",
+          "status": "passed"
+        },
+        {
+          "check": "versioned-engine",
+          "expected_test": "p117_boundary_approval_uses_exact_versions_without_workflow_files",
+          "executed_test": "orchestrator::tests::versioned_boundary_outputs::p117_boundary_approval_uses_exact_versions_without_workflow_files",
+          "status": "passed"
+        },
+        {
+          "check": "release-recovery",
+          "expected_test": "versioned_connect_lost_acknowledgement_holds_without_another_upload",
+          "executed_test": "versioned_connect_lost_acknowledgement_holds_without_another_upload",
+          "status": "passed"
+        },
+        {
+          "check": "versioned-engine",
+          "expected_test": "p117_approval_rejection_and_new_grant_follow_their_own_gate_attempts",
+          "executed_test": "orchestrator::tests::p114_cohort::p117_approval_rejection_and_new_grant_follow_their_own_gate_attempts",
+          "status": "passed"
+        },
+        {
+          "check": "release-recovery",
+          "expected_test": "versioned_replay_rejects_republished_identical_git_or_connect_inputs",
+          "executed_test": "p117_historical_upload::versioned_replay_rejects_republished_identical_git_or_connect_inputs",
+          "status": "passed"
+        },
+        {
+          "check": "release-recovery",
+          "expected_test": "versioned_settled_archive_is_available_for_first_upload_after_restart",
+          "executed_test": "versioned_settled_archive_is_available_for_first_upload_after_restart",
+          "status": "passed"
+        },
+        {
+          "check": "mcp-live-p117-readback",
+          "expected_test": "p117_readback_public_start_and_receipt_generation_after_finalizer",
+          "executed_test": "server::tests::p117_readback_public_start_and_receipt_generation_after_finalizer",
+          "status": "passed"
+        },
+        {
+          "check": "receiver-delivery",
+          "expected_test": "p117_connect_sends_real_bytes_and_requires_receiver_acknowledgement",
+          "executed_test": "p117_connect_sends_real_bytes_and_requires_receiver_acknowledgement",
+          "status": "passed"
+        },
+        {
+          "check": "mcp-force-reconcile",
+          "expected_test": "p117_connect_force_reconcile_preserves_original_effect",
+          "executed_test": "p117_connect_force_reconcile_preserves_original_effect",
+          "status": "passed"
+        },
+        {
+          "check": "graphql-force-reconcile",
+          "expected_test": "p117_force_reconcile_returns_the_verified_settlement_tool",
+          "executed_test": "schema::tests::p117_force_reconcile_returns_the_verified_settlement_tool",
+          "status": "passed"
+        }
+      ],
+      "remaining": "Complete stock route and pinned external receiver across two restarts",
+      "native_regressions": "partial",
+      "full_acceptance": "not_proven"
+    },
+    {
+      "case_id": "human-files-lazy-authorization-and-old-links",
+      "criteria": [
+        "humanFiles",
+        "humanFile"
+      ],
+      "predicates": [
+        {
+          "check": "publication-store",
+          "expected_test": "pinned_approval_survives_restart_and_machine_output_growth",
+          "executed_test": "pinned_approval_survives_restart_and_machine_output_growth",
+          "status": "passed"
+        },
+        {
+          "check": "publication-store",
+          "expected_test": "large_publication_list_reads_only_reachable_sources",
+          "executed_test": "large_publication_list_reads_only_reachable_sources",
+          "status": "passed"
+        },
+        {
+          "check": "publication-store",
+          "expected_test": "stale_inline_text_returns_the_same_absence_as_a_missing_file",
+          "executed_test": "stale_inline_text_returns_the_same_absence_as_a_missing_file",
+          "status": "passed"
+        },
+        {
+          "check": "human-http-boundary",
+          "expected_test": "human_files_http_boundary_separates_reports_and_downloads_only_the_selected_part",
+          "executed_test": "server::tests::human_files::human_files_http_boundary_separates_reports_and_downloads_only_the_selected_part",
+          "status": "passed"
+        },
+        {
+          "check": "human-http-boundary",
+          "expected_test": "human_files_http_boundary_reports_hide_denials_and_surface_receipt_outage",
+          "executed_test": "server::tests::human_files::human_files_http_boundary_reports_hide_denials_and_surface_receipt_outage",
+          "status": "passed"
+        },
+        {
+          "check": "human-http-boundary",
+          "expected_test": "human_files_http_boundary_diagnostic_requires_bound_producer_and_fresh_policy",
+          "executed_test": "server::tests::human_files::human_files_http_boundary_diagnostic_requires_bound_producer_and_fresh_policy",
+          "status": "passed"
+        },
+        {
+          "check": "human-daemon-revocation",
+          "expected_test": "human_file_http_observes_principal_reload_on_the_normal_daemon",
+          "executed_test": "human_files::human_file_http_observes_principal_reload_on_the_normal_daemon",
+          "status": "passed"
+        }
+      ],
+      "remaining": "Full UI and list read-cost measurements",
+      "native_regressions": "partial",
+      "full_acceptance": "not_proven"
+    },
+    {
+      "case_id": "required-api-read-outage",
+      "criteria": [
+        "execution",
+        "rollback"
+      ],
+      "predicates": [
+        {
+          "check": "versioned-engine",
+          "expected_test": "p117_required_read_outage_preserves_exact_generation_and_blocks_boundary",
+          "executed_test": "orchestrator::tests::versioned_boundary_outputs::p117_required_read_outage_preserves_exact_generation_and_blocks_boundary",
+          "status": "passed"
+        },
+        {
+          "check": "versioned-engine",
+          "expected_test": "p117_right_operand_requires_readable_record_and_field",
+          "executed_test": "orchestrator::tests::p114_cohort::p117_right_operand_requires_readable_record_and_field",
+          "status": "passed"
+        },
+        {
+          "check": "versioned-engine",
+          "expected_test": "p117_branch_uses_one_frontier_for_operator_override_and_accepted_records",
+          "executed_test": "orchestrator::tests::p114_cohort::p117_branch_uses_one_frontier_for_operator_override_and_accepted_records",
+          "status": "passed"
+        }
+      ],
+      "remaining": "Operator-visible reason and calibrated observation of attempted file operations",
+      "native_regressions": "partial",
+      "full_acceptance": "not_proven"
+    },
+    {
+      "case_id": "relative-and-absolute-command-latency",
+      "criteria": [
+        "DB1"
+      ],
+      "predicates": [],
+      "remaining": "Preregistered paired DB1 workload",
+      "native_regressions": "not_proven",
+      "full_acceptance": "not_proven"
+    },
+    {
+      "case_id": "wal-search-catchup-and-exact-read",
+      "criteria": [
+        "DB2"
+      ],
+      "predicates": [],
+      "remaining": "Marked command and authorized search catch-up",
+      "native_regressions": "not_proven",
+      "full_acceptance": "not_proven"
+    },
+    {
+      "case_id": "load-restart-and-command-replay-integrity",
+      "criteria": [
+        "DB3"
+      ],
+      "predicates": [
+        {
+          "check": "workflow-output-store",
+          "expected_test": "snapshot_bundle_cas_idempotency_scope_and_transaction_rollback",
+          "executed_test": "snapshot_bundle_cas_idempotency_scope_and_transaction_rollback",
+          "status": "passed"
+        }
+      ],
+      "remaining": "Loaded process restart, redelivery and pinned receipt comparison",
+      "native_regressions": "partial",
+      "full_acceptance": "not_proven"
+    },
+    {
+      "case_id": "rollback-preserves-frozen-modes-and-history",
+      "criteria": [
+        "rollout",
+        "rollback",
+        "full_cutover"
+      ],
+      "predicates": [
+        {
+          "check": "rollback",
+          "expected_test": "p117_rollback_stops_new_admission_and_preserves_both_snapshots",
+          "executed_test": "p117_rollback_stops_new_admission_and_preserves_both_snapshots",
+          "status": "passed"
+        },
+        {
+          "check": "legacy-transport-recovery",
+          "expected_test": "p117_snapshotless_run_keeps_file_transport_before_current_api_admission",
+          "executed_test": "p117_snapshotless_run_keeps_file_transport_before_current_api_admission",
+          "status": "passed"
+        },
+        {
+          "check": "versioned-engine",
+          "expected_test": "p117_legacy_file_gate_requires_the_decision_of_its_own_attempt",
+          "executed_test": "orchestrator::tests::p114_cohort::p117_legacy_file_gate_requires_the_decision_of_its_own_attempt",
+          "status": "passed"
+        },
+        {
+          "check": "admission",
+          "expected_test": "p114_atomic_control_compiles_independently_of_strict_api_admission",
+          "executed_test": "p114_atomic_control_compiles_independently_of_strict_api_admission",
+          "status": "passed"
+        },
+        {
+          "check": "frozen-transport",
+          "expected_test": "p117_transport_is_frozen_and_legacy_snapshots_keep_the_file_contract",
+          "executed_test": "p117_transport_is_frozen_and_legacy_snapshots_keep_the_file_contract",
+          "status": "passed"
+        }
+      ],
+      "remaining": "Close new experimental admissions while file and API runs coexist and recheck all history",
+      "native_regressions": "partial",
+      "full_acceptance": "not_proven"
+    }
+  ],
+  "native_source_sha256": "2e4663d84a568e18ac8ac8a5a7b55dd93453e6faa3a15b81591dc38cc2f6a5ff",
+  "final_source_sha256": "2e4663d84a568e18ac8ac8a5a7b55dd93453e6faa3a15b81591dc38cc2f6a5ff"
+}

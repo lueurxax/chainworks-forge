@@ -355,7 +355,7 @@ async fn active_output(
         };
     };
     let mut declared_schema = None;
-    if !row.try_get::<bool, _>("valid_required_outputs")? {
+    if row.try_get::<i64, _>("valid_required_outputs")? != 1 {
         let stage: String = row.try_get("stage_id")?;
         let agent: String = row.try_get("agent_id")?;
         let provider: String = row.try_get("provider")?;
@@ -578,6 +578,50 @@ pub(crate) async fn verify_effective_provider(
     Ok(())
 }
 
+/// Historical P039 snapshots are outside the ordinary workspace. Resolve
+/// through the same confined, hash-checked reader as dispatch. The caller's
+/// absolute path is an assertion to verify, never the path opened here.
+pub(crate) async fn carried_approval_bytes(
+    pool: &PgPool,
+    supplied: &Run,
+    artifact: &domain::artifact::Artifact,
+) -> Result<Vec<u8>> {
+    let (run, _, manifest) = super::approval::context(pool, supplied.id)
+        .await?
+        .context("artifact_provenance_invalid: no activated successor")?;
+    ensure!(
+        !run.uses_versioned_outputs()
+            && !manifest.target.plan.versioned_outputs
+            && run.artifact_root == supplied.artifact_root
+            && run.workspace_root == supplied.workspace_root
+            && run.chainworks_meta_root == supplied.chainworks_meta_root
+            && run.worktree_root == supplied.worktree_root
+            && artifact.run_id == run.id,
+        "artifact_provenance_invalid: approval root"
+    );
+    let snapshot = approved_output(pool, &run, &manifest.target.plan)
+        .await?
+        .context("artifact_provenance_invalid: missing approval snapshot")?;
+    let stored = db::repos::artifacts::find_by_id(pool, artifact.id)
+        .await?
+        .context("artifact_provenance_invalid: approval identity")?;
+    ensure!(
+        snapshot.artifact_id == Some(artifact.id)
+            && stored.run_id == run.id
+            && stored.file_path == artifact.file_path
+            && stored.stage_id == artifact.stage_id
+            && stored.name == artifact.name
+            && stored.agent_id == artifact.agent_id
+            && stored.provider == artifact.provider
+            && stored.contract_id == artifact.contract_id
+            && stored.is_pinned == artifact.is_pinned
+            && stored.checksum_sha256 == artifact.checksum_sha256
+            && stored.size_bytes == artifact.size_bytes,
+        "artifact_provenance_invalid: approval descriptor"
+    );
+    Ok(snapshot.content.into_bytes())
+}
+
 async fn approved_output(
     pool: &PgPool,
     run: &Run,
@@ -646,6 +690,10 @@ pub async fn ensure_approved_snapshot(
     let Some(op) = incoming(pool, run).await? else {
         return Ok(None);
     };
+    ensure!(
+        !plan.versioned_outputs && !run.uses_versioned_outputs(),
+        "versioned approval requires the Forge API"
+    );
     if let Some(output) = active_output(pool, run, plan, "approved_proposal").await? {
         return db::repos::artifacts::find_by_id(
             pool,

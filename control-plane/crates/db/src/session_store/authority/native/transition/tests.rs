@@ -1284,6 +1284,53 @@ async fn ordinary_progress_materializes_and_acknowledges_only_its_revision() -> 
 
 #[tokio::test]
 #[ignore = "isolated PostgreSQL"]
+async fn p117_pg_gate_requires_approval_pin_after_proposal_publication() -> Result<()> {
+    use crate::repos::{approvals, stages, workflow_outputs};
+    use domain::approval::{Approval, ApprovalDecision};
+    let mut f = Fixture::provision(false, false, true).await?;
+    let mut stage = next_attempt(&f).await?;
+    stage.stage_type = Some("manual_gate".into());
+    stages::insert(&f.db, &stage).await?;
+    let outputs = std::collections::BTreeMap::from([("proposal_current".into(), "reviewed".into())]);
+    workflow_outputs::commit(&f.db, &workflow_outputs::CommitOutputs {
+        run_id: f.run.id,
+        stage_execution_id: &stage.id.to_string(),
+        agent_execution_id: None,
+        expected_generation: 0,
+        idempotency_key: "p117-before-gate",
+        inputs: &[],
+        outputs: &outputs,
+    }).await?;
+    let (parent, claim, permit) = f.claim().await?.into_parts();
+    let approval = Approval {
+        id: domain::ids::ApprovalId::new(),
+        run_id: f.run.id,
+        stage_id: stage.stage_id.clone(),
+        decision: ApprovalDecision::Requested,
+        requested_at: Utc::now(),
+        decided_at: None,
+        expires_at: None,
+        comment: None,
+    };
+    claim.owner.scope(with_parent(&parent, async {
+        assert!(!stages::enter_claimed_gate(&f.db, &f.run, &stage, &approval).await?,
+            "compact gate skipped the proposal pin");
+        let mut tx = writer::begin_repository_transaction(&f.db, "approval.enter_manual_gate").await?;
+        stages::update_status_tx(&mut tx, stage.id, domain::stage::StageStatus::WaitingApproval).await?;
+        approvals::insert_tx(&mut tx, &approval).await?;
+        tx.commit().await?;
+        anyhow::Ok(())
+    })).await?;
+    drop(permit);
+    let pin: (i64, i64) = sqlx::query_as(
+        "SELECT generation,observed_generation FROM workflow_approval_versions WHERE approval_id=$1 AND run_id=$2",
+    ).bind(approval.id.to_string()).bind(f.run.id.to_string()).fetch_one(&f.db).await?;
+    assert_eq!(pin, (1, 1));
+    f.close().await
+}
+
+#[tokio::test]
+#[ignore = "isolated PostgreSQL"]
 async fn manual_grant_commits_operator_receipts_and_wake_without_a_local_connection() -> Result<()>
 {
     use crate::repos::{command_idempotency, command_journal::ApprovalGrant, stages};

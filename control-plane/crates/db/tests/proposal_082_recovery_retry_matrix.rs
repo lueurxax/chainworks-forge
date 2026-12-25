@@ -2574,6 +2574,52 @@ async fn p082_r17_cancelled_provider_late_output_accessor_reads_readback() {
 
 // ── P082-R01: Integration: actual startup requeue creates idempotency row ──────
 
+#[tokio::test]
+async fn p117_startup_requeue_rejects_an_unrelated_repair_without_overwriting_it() {
+    for different_owner in [true, false] {
+        let case = RecoveryRun::persisted().await;
+        let run = case.id.to_string();
+        let journal = format!("cj-owner-{run}");
+        let item = format!("wi-owner-{run}");
+        let repair = format!("p082-requeue:{journal}:{item}:1");
+        case.journal_command(&journal, RecoveryJournalOrigin::EngineInvoke, None)
+            .await
+            .expect("record command journal");
+        let (owner, kind) = if different_owner {
+            (domain::ids::RunId::new().to_string(), "p082_requeue_once")
+        } else {
+            (run, "unrelated")
+        };
+        startup_repairs::record(&case.pool, &repair, &owner, kind, case.now, Some("{}"))
+            .await
+            .expect("record unrelated repair");
+        case.scheduled_invoke(&item, &journal)
+            .await
+            .expect("invoke");
+        let result = work_items::requeue_running_invoke_agent_on_startup(
+            &case.pool,
+            case.now,
+            "must_not_replay",
+        )
+        .await;
+        let error = result.expect_err("recovery must reject a different repair owner");
+        assert!(format!("{error:#}").contains("startup repair owner or kind mismatch"));
+        let saved: (String, String, String, String) = sqlx::query_as(
+            "SELECT s.run_id, s.repair_kind, s.notes, w.status FROM startup_repairs s
+             CROSS JOIN work_items w WHERE s.id = $1 AND w.id = $2",
+        )
+        .bind(&repair)
+        .bind(&item)
+        .fetch_one(&case.pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            saved,
+            (owner, kind.to_owned(), "{}".into(), "running".into())
+        );
+    }
+}
+
 /// Integration test: calls the production `requeue_running_invoke_agent_on_startup`
 /// and verifies that:
 /// - A startup_repairs row is created with the canonical idempotency key

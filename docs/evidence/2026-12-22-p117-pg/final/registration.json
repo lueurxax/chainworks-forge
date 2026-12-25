@@ -1,0 +1,448 @@
+{
+  "archives": {
+    "available": true,
+    "expected": {
+      "forge-acceptance-replay.zip": "304687fca5a750fe8e3359836c7411975f8840f85d02f1bb6ff49ec72e3be47a",
+      "forge-refinement-replay-2026-12-07.zip": "fac5b37b736a9c18b0e482d31ed4af7d6854a0949b0d928391d0c471fc5f5822"
+    },
+    "observed": {
+      "forge-acceptance-replay.zip": "304687fca5a750fe8e3359836c7411975f8840f85d02f1bb6ff49ec72e3be47a",
+      "forge-refinement-replay-2026-12-07.zip": "fac5b37b736a9c18b0e482d31ed4af7d6854a0949b0d928391d0c471fc5f5822"
+    }
+  },
+  "binary_sha256": "54197371815dfd37e2ddefd4c3e149fb89bb96e5f79a0f236b5c1176867d8125",
+  "filesystem_protocol": {
+    "forbidden": [
+      "legacy workflow path",
+      "renamed intermediate under executor scratch"
+    ],
+    "operations_required": [
+      "stat",
+      "read",
+      "create",
+      "write",
+      "rename",
+      "unlink"
+    ],
+    "purposes": {
+      "control_plane": [
+        "internal database, WAL and object store",
+        "workflow and catalog source",
+        "human publications"
+      ],
+      "provider": [
+        "project sources",
+        "build products",
+        "isolated provider runtime"
+      ],
+      "release": [
+        "project sources",
+        "build products",
+        "private receiver"
+      ]
+    },
+    "qualified_for_e1": false,
+    "scope": "private negative probes, separate from the stock daemon",
+    "uncovered": [
+      "unclassified paths",
+      "event losses",
+      "all descendants and restarts of the real daemon",
+      "writer-to-reader attribution across the entire run"
+    ]
+  },
+  "historical_checks": 136,
+  "historical_present": 52,
+  "load_comparison": "nearest-rank p95/p99 per command per window, maximum file percentile at same tier; p95 < 2000 ms; WAL < 128 MiB",
+  "load_protocol": {
+    "commands_per_kind": 20,
+    "db1": {
+      "alternating_command_interval_ms": 120,
+      "comparison": "per kind per tier each API window nearest-rank p95 and p99 <= max corresponding file percentile; p95 < 2000 ms",
+      "outcome": "first committed journal and bound domain state, 25ms monotonic polling",
+      "queue": "durable advance_run scheduled_at to started_at plus DbWriter queue/lock trace",
+      "reader_release_ms": 4000,
+      "start_ms": 1000
+    },
+    "db2": {
+      "agent_history": "after DB2 sampling, run-scoped agent searches the same marked generation",
+      "fixture_enabled": true,
+      "fixture_image": "postgres@sha256:742f40ea20b9ff2ff31db5458d127452988a2164df9e17441e191f3b72252193",
+      "interlocks": "hold the private search index through paired miss/exact/miss, hold four operator control_runs rows for simultaneous commands at reader release",
+      "limit_ms": 30000,
+      "operator_pairs": 2,
+      "placement": "postgresql_v1",
+      "publication_schedule": "P115 two real ACP peers per run at 1 + 2 * wave + .35 * run seconds",
+      "publication_waves": 6,
+      "reader_seconds": 4,
+      "scope": "additional API window per tier, separate from DB1",
+      "search": "review_history.search.v1 by accepted run, source name, producing generation and SHA256",
+      "version": "p117_marked_search_postgresql_v3",
+      "wal_warning_bytes": 134217728
+    },
+    "db3": "wait for imported startup jobs and retry command eligibility before first send, two arms with eight publications, four committed unread and four commands interlocked by native control_runs row locks, replay all eight, race one key against changed bytes",
+    "orders": {
+      "1": [
+        "FA",
+        "AF",
+        "FA"
+      ],
+      "10": [
+        "AF",
+        "FA",
+        "AF"
+      ]
+    },
+    "preparation": "both transports require completed startup read projections for all imported targets and the paused run before provider release",
+    "version": "p117_load_postgresql_v6",
+    "waves": 4
+  },
+  "original": {
+    "bytes": 268925,
+    "finished_utc": "2026-12-22T23:25:34.882164+00:00",
+    "sha256": "a04033819b6cb6e2dc2bac557f5532744069e53dc5cc3791ec5d27137cc602da"
+  },
+  "profiles": {
+    "inventory": "p117-profiles.json",
+    "sha256": "1d95a0471688c445348082c6f8119e1b26d6cbe17110b2ea0ecee87a1079a362",
+    "status": "unverified",
+    "supplier": "controlled ACP responses"
+  },
+  "python": "3.14.11 (main, Dec  8 2026, 12:24:15) [Clang 21.0.0 (clang-2100.4.1.1)]",
+  "schedule": [
+    {
+      "kind": "calibration",
+      "name": "filesystem-calibration",
+      "obligations": [
+        "E1"
+      ]
+    },
+    {
+      "arms": [
+        "files",
+        "api",
+        "api-recovery"
+      ],
+      "kind": "release",
+      "name": "release",
+      "obligations": [
+        "E4"
+      ]
+    },
+    {
+      "arms": [
+        "control",
+        "restart"
+      ],
+      "commands": 8,
+      "kind": "db3",
+      "name": "loaded-restart",
+      "obligations": [
+        "DB3"
+      ]
+    },
+    {
+      "arm": "F",
+      "kind": "load",
+      "name": "load-1-1-F",
+      "obligations": [
+        "DB1",
+        "DB2"
+      ],
+      "repetition": 1,
+      "tier": 1
+    },
+    {
+      "arm": "A",
+      "kind": "load",
+      "name": "load-1-1-A",
+      "obligations": [
+        "DB1",
+        "DB2"
+      ],
+      "repetition": 1,
+      "tier": 1
+    },
+    {
+      "arm": "A",
+      "kind": "load",
+      "name": "load-10-1-A",
+      "obligations": [
+        "DB1",
+        "DB2"
+      ],
+      "repetition": 1,
+      "tier": 10
+    },
+    {
+      "arm": "F",
+      "kind": "load",
+      "name": "load-10-1-F",
+      "obligations": [
+        "DB1",
+        "DB2"
+      ],
+      "repetition": 1,
+      "tier": 10
+    },
+    {
+      "arm": "A",
+      "kind": "load",
+      "name": "load-1-2-A",
+      "obligations": [
+        "DB1",
+        "DB2"
+      ],
+      "repetition": 2,
+      "tier": 1
+    },
+    {
+      "arm": "F",
+      "kind": "load",
+      "name": "load-1-2-F",
+      "obligations": [
+        "DB1",
+        "DB2"
+      ],
+      "repetition": 2,
+      "tier": 1
+    },
+    {
+      "arm": "F",
+      "kind": "load",
+      "name": "load-10-2-F",
+      "obligations": [
+        "DB1",
+        "DB2"
+      ],
+      "repetition": 2,
+      "tier": 10
+    },
+    {
+      "arm": "A",
+      "kind": "load",
+      "name": "load-10-2-A",
+      "obligations": [
+        "DB1",
+        "DB2"
+      ],
+      "repetition": 2,
+      "tier": 10
+    },
+    {
+      "arm": "F",
+      "kind": "load",
+      "name": "load-1-3-F",
+      "obligations": [
+        "DB1",
+        "DB2"
+      ],
+      "repetition": 3,
+      "tier": 1
+    },
+    {
+      "arm": "A",
+      "kind": "load",
+      "name": "load-1-3-A",
+      "obligations": [
+        "DB1",
+        "DB2"
+      ],
+      "repetition": 3,
+      "tier": 1
+    },
+    {
+      "arm": "A",
+      "kind": "load",
+      "name": "load-10-3-A",
+      "obligations": [
+        "DB1",
+        "DB2"
+      ],
+      "repetition": 3,
+      "tier": 10
+    },
+    {
+      "arm": "F",
+      "kind": "load",
+      "name": "load-10-3-F",
+      "obligations": [
+        "DB1",
+        "DB2"
+      ],
+      "repetition": 3,
+      "tier": 10
+    },
+    {
+      "kind": "verify-load",
+      "name": "verify-load-1",
+      "obligations": [
+        "DB1",
+        "DB2"
+      ],
+      "tier": 1
+    },
+    {
+      "kind": "verify-load",
+      "name": "verify-load-10",
+      "obligations": [
+        "DB1",
+        "DB2"
+      ],
+      "tier": 10
+    },
+    {
+      "case": "p070-r4",
+      "kind": "repair",
+      "name": "p070-r4-repair",
+      "obligations": [
+        "E2"
+      ],
+      "requires_original_archives": true
+    },
+    {
+      "case": "p070-r14",
+      "kind": "stock",
+      "name": "stock-p070-r14",
+      "obligations": [
+        "E2",
+        "E3",
+        "E4"
+      ],
+      "requires_original_archives": true
+    },
+    {
+      "case": "p070-r4",
+      "kind": "stock",
+      "name": "stock-p070-r4",
+      "obligations": [
+        "E2",
+        "E3",
+        "E4"
+      ],
+      "requires_original_archives": true
+    },
+    {
+      "case": "p106-r5",
+      "kind": "stock",
+      "name": "stock-p106-r5",
+      "obligations": [
+        "E2",
+        "E3",
+        "E4"
+      ],
+      "requires_original_archives": true
+    },
+    {
+      "case": "p106-r4",
+      "kind": "stock",
+      "name": "stock-p106-r4",
+      "obligations": [
+        "E2",
+        "E3",
+        "E4"
+      ],
+      "requires_original_archives": true
+    },
+    {
+      "case": "p070-r14",
+      "kind": "clean",
+      "modes": [
+        "files",
+        "api"
+      ],
+      "name": "p070-r14-clean-files-api",
+      "obligations": [
+        "E2",
+        "E3"
+      ],
+      "requires_original_archives": true
+    },
+    {
+      "case": "p070-r14",
+      "kind": "crash",
+      "modes": [
+        "files"
+      ],
+      "name": "p070-r14-crash-files",
+      "obligations": [
+        "E2",
+        "E3"
+      ],
+      "requires_original_archives": true
+    },
+    {
+      "case": "p070-r14",
+      "kind": "crash",
+      "modes": [
+        "api"
+      ],
+      "name": "p070-r14-crash-api",
+      "obligations": [
+        "E2",
+        "E3"
+      ],
+      "requires_original_archives": true
+    },
+    {
+      "case": "p070-r14",
+      "kind": "reply-loss",
+      "name": "p070-r14-reply-loss",
+      "obligations": [
+        "E3"
+      ],
+      "requires_original_archives": true
+    },
+    {
+      "case": "p106-r5",
+      "kind": "clean",
+      "modes": [
+        "files",
+        "api"
+      ],
+      "name": "p106-r5-clean-files-api",
+      "obligations": [
+        "E2",
+        "E3"
+      ],
+      "requires_original_archives": true
+    },
+    {
+      "case": "p106-r5",
+      "kind": "crash",
+      "modes": [
+        "files"
+      ],
+      "name": "p106-r5-crash-files",
+      "obligations": [
+        "E2",
+        "E3"
+      ],
+      "requires_original_archives": true
+    },
+    {
+      "case": "p106-r5",
+      "kind": "crash",
+      "modes": [
+        "api"
+      ],
+      "name": "p106-r5-crash-api",
+      "obligations": [
+        "E2",
+        "E3"
+      ],
+      "requires_original_archives": true
+    },
+    {
+      "case": "p106-r5",
+      "kind": "reply-loss",
+      "name": "p106-r5-reply-loss",
+      "obligations": [
+        "E3"
+      ],
+      "requires_original_archives": true
+    }
+  ],
+  "schema_version": "p117_trial_registration_v2",
+  "source_sha256": "7a88bb0633c35e726e35104ecedcd08e0637e03718ce51a47f3aa464e6af2b87",
+  "started_utc": "2026-12-22T23:25:34Z"
+}

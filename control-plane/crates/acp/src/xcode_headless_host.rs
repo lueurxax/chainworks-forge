@@ -457,10 +457,12 @@ fn confirm_generation(before: &ServiceGeneration, after: &ServiceGeneration) -> 
     Ok(())
 }
 
-fn tested_build(xcode: &str, bundle: &str, source: &str) -> Result<String> {
+fn observed_service_build(xcode: &str, bundle: &str, source: &str) -> Result<String> {
     ensure!(
-        xcode == "27A266a" && bundle == "1.0" && source == "25317000000000000",
-        "headless_unsupported_installation: update the tested contract before admission"
+        domain::xcode_contract::valid_xcode_build(xcode)
+            && domain::xcode_contract::valid_service_version(bundle)
+            && domain::xcode_contract::valid_service_version(source),
+        "headless_installation_metadata_unknown"
     );
     Ok(format!("{bundle}/{source}"))
 }
@@ -704,7 +706,7 @@ mod native {
             "ProductBuildVersion",
         )
         .await?;
-        let build = tested_build(&xcode_build, &bundle_version, &source)?;
+        let build = observed_service_build(&xcode_build, &bundle_version, &source)?;
         let executable = service.join("MacOS/Xcode Service").canonicalize()?;
         ensure!(executable.starts_with(developer) && executable.is_file(), "headless_service_executable");
         Ok(ServiceGeneration {
@@ -1164,13 +1166,27 @@ mod tests {
 
     #[test]
     fn observed_bundle_version_is_not_mcp_server_version() {
-        assert_eq!(tested_build("27A266a", "1.0", "25317000000000000").unwrap(), "1.0/25317000000000000");
+        for (xcode, bundle, source) in [
+            ("27A266a", "1.0", "25317000000000000"),
+            ("27B52", "1.0", "25464000000000000"),
+            ("35F201b", "8.3.2", "123456700000000"),
+        ] {
+            assert_eq!(
+                observed_service_build(xcode, bundle, source).unwrap(),
+                format!("{bundle}/{source}")
+            );
+        }
         for (xcode, bundle, source) in [
             ("future", "1.0", "25317000000000000"),
-            ("27A266a", "25317", "25317000000000000"),
-            ("27A266a", "1.0", "25318000000000000"),
+            ("", "1.0", "123"),
+            ("27B52 ", "1.0", "123"),
+            ("27B52", "", "123"),
+            ("27B52", "1/2", "123"),
+            ("27B52", "1.0", "unknown"),
+            ("27B52", "1.0", "12\n"),
+            ("27B52", "1.0", ""),
         ] {
-            assert!(tested_build(xcode, bundle, source).is_err());
+            assert!(observed_service_build(xcode, bundle, source).is_err());
         }
     }
 

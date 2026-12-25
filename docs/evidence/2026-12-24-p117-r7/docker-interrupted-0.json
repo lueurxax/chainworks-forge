@@ -1,0 +1,22 @@
+[
+  {
+    "window": "load-10-1-A",
+    "intent": "chainworks-review-storage-4bd626e0855f",
+    "label_sha256": "001e737b13bbaf87a23927a2da895bbaa8e1c134c4fba577d176bd0e0a2ff16f",
+    "removed_unstarted": "558fd6efd13612bec6fad9b3ad2b600086a8a0e26674fc7635ca6283f1dd38b1",
+    "auto_remove": true,
+    "started": false,
+    "owned_after": 0,
+    "utc": "2026-12-23T13:44:04.848026+00:00"
+  },
+  {
+    "window": "load-10-1-F",
+    "intent": "chainworks-review-storage-cf94f178b5ef",
+    "label_sha256": "3fd2f4fd03f5a0c341e05d5680bc630457d025807fad732eff8678e8c6eb721d",
+    "removed_unstarted": "b194860efb50ba9a769a5eaa39d1f287545c5ddda28fb6f4109123e4a3b83183",
+    "auto_remove": true,
+    "started": false,
+    "owned_after": 0,
+    "utc": "2026-12-23T13:44:05.156818+00:00"
+  }
+]

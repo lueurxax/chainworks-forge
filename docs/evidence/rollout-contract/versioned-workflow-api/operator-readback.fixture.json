@@ -1,0 +1,240 @@
+{
+  "schema_version": "operator_readback_v1",
+  "fixture_kind": "design_expectation",
+  "fixture_purpose": "Синтетический ожидаемый preflight валидной декларации P117; pass/release разрешает планирование. Полный переход остаётся hold. Это не наблюдённый результат.",
+  "proposal_id": "p117",
+  "status": "pass",
+  "backend_decision": "release",
+  "failure_reasons": [],
+  "waiver_state": "none",
+  "waiver_expires_at": null,
+  "enforcement_mode": "enforce",
+  "enforcement_mode_reason": null,
+  "hold_conditions": [],
+  "rollback_disposition": {
+    "mode": "stop_new_experimental_admissions_preserve_frozen_modes_and_versions",
+    "data_loss_risk": "none",
+    "steps": [
+      "Прекратить новые допуски затронутого эксперимента решением оператора.",
+      "Сохранить принятые поколения, приватные черновики, квитанции, публикации человеку и ссылки старых согласований.",
+      "Обслуживать существующие запуски совместимой сборкой в замороженном режиме; ошибку обязательного чтения удержать без автоматической файловой выгрузки.",
+      "Переносить существующий запуск только после сверки версий, истории и основания согласований; повторное включение требует устранения причины и проверки затронутых сценариев."
+    ]
+  },
+  "source_lane": "run_report",
+  "enabled_state": "enabled",
+  "disabled_reason_code": null,
+  "action_id": "rollout_contract_check:p117-design-valid",
+  "operator_message": "Валидная декларация допускает планирование реализации. Полный переход требует поведенческого gate, E1–E4, DB1–DB3 и всех поддерживаемых профилей. Текущий default и замороженные запуски сохраняются.",
+  "projection_integrity": "valid",
+  "cutover_policy_revision": "p117-versioned-workflow-api-v1",
+  "diagnostic_redaction": "none",
+  "next_steps": [
+    "register_and_implement_proposal_117_gate",
+    "prove_p117_full_cutover"
+  ],
+  "artifact_transport": "versioned_api",
+  "input_generation": 3,
+  "accepted_generation": 4,
+  "p117_behavioral_gate_status": "not_run",
+  "p117_full_cutover_status": "hold",
+  "p117_missing_proofs": [
+    "E1",
+    "E4",
+    "DB1_retry",
+    "DB2_search",
+    "P115_storage_search",
+    "P116_presentation",
+    "supported_profile_matrix"
+  ],
+  "parity_lanes": {
+    "run_report": {
+      "schema_version": "operator_readback_v1",
+      "status": "pass",
+      "backend_decision": "release",
+      "failure_reasons": [],
+      "waiver_state": "none",
+      "waiver_expires_at": null,
+      "enforcement_mode": "enforce",
+      "enforcement_mode_reason": null,
+      "hold_conditions": [],
+      "rollback_disposition": {
+        "mode": "stop_new_experimental_admissions_preserve_frozen_modes_and_versions",
+        "data_loss_risk": "none",
+        "steps": [
+          "Прекратить новые допуски затронутого эксперимента решением оператора.",
+          "Сохранить принятые поколения, приватные черновики, квитанции, публикации человеку и ссылки старых согласований.",
+          "Обслуживать существующие запуски совместимой сборкой в замороженном режиме; ошибку обязательного чтения удержать без автоматической файловой выгрузки.",
+          "Переносить существующий запуск только после сверки версий, истории и основания согласований; повторное включение требует устранения причины и проверки затронутых сценариев."
+        ]
+      },
+      "source_lane": "run_report",
+      "enabled_state": "enabled",
+      "disabled_reason_code": null,
+      "action_id": "rollout_contract_check:p117-design-valid",
+      "operator_message": "Валидная декларация допускает планирование реализации. Полный переход требует поведенческого gate, E1–E4, DB1–DB3 и всех поддерживаемых профилей. Текущий default и замороженные запуски сохраняются.",
+      "projection_integrity": "valid",
+      "cutover_policy_revision": "p117-versioned-workflow-api-v1",
+      "diagnostic_redaction": "none",
+      "next_steps": [
+        "register_and_implement_proposal_117_gate",
+        "prove_p117_full_cutover"
+      ],
+      "artifact_transport": "versioned_api",
+      "input_generation": 3,
+      "accepted_generation": 4,
+      "p117_behavioral_gate_status": "not_run",
+      "p117_full_cutover_status": "hold",
+      "p117_missing_proofs": [
+        "E1",
+        "E4",
+        "DB1_retry",
+        "DB2_search",
+        "P115_storage_search",
+        "P116_presentation",
+        "supported_profile_matrix"
+      ]
+    },
+    "mcp": {
+      "schema_version": "operator_readback_v1",
+      "status": "pass",
+      "backend_decision": "release",
+      "failure_reasons": [],
+      "waiver_state": "none",
+      "waiver_expires_at": null,
+      "enforcement_mode": "enforce",
+      "enforcement_mode_reason": null,
+      "hold_conditions": [],
+      "rollback_disposition": {
+        "mode": "stop_new_experimental_admissions_preserve_frozen_modes_and_versions",
+        "data_loss_risk": "none",
+        "steps": [
+          "Прекратить новые допуски затронутого эксперимента решением оператора.",
+          "Сохранить принятые поколения, приватные черновики, квитанции, публикации человеку и ссылки старых согласований.",
+          "Обслуживать существующие запуски совместимой сборкой в замороженном режиме; ошибку обязательного чтения удержать без автоматической файловой выгрузки.",
+          "Переносить существующий запуск только после сверки версий, истории и основания согласований; повторное включение требует устранения причины и проверки затронутых сценариев."
+        ]
+      },
+      "source_lane": "mcp",
+      "enabled_state": "enabled",
+      "disabled_reason_code": null,
+      "action_id": "rollout_contract_check:p117-design-valid",
+      "operator_message": "Валидная декларация допускает планирование реализации. Полный переход требует поведенческого gate, E1–E4, DB1–DB3 и всех поддерживаемых профилей. Текущий default и замороженные запуски сохраняются.",
+      "projection_integrity": "valid",
+      "cutover_policy_revision": "p117-versioned-workflow-api-v1",
+      "diagnostic_redaction": "none",
+      "next_steps": [
+        "register_and_implement_proposal_117_gate",
+        "prove_p117_full_cutover"
+      ],
+      "artifact_transport": "versioned_api",
+      "input_generation": 3,
+      "accepted_generation": 4,
+      "p117_behavioral_gate_status": "not_run",
+      "p117_full_cutover_status": "hold",
+      "p117_missing_proofs": [
+        "E1",
+        "E4",
+        "DB1_retry",
+        "DB2_search",
+        "P115_storage_search",
+        "P116_presentation",
+        "supported_profile_matrix"
+      ]
+    },
+    "release_receipt": {
+      "schema_version": "operator_readback_v1",
+      "status": "pass",
+      "backend_decision": "release",
+      "failure_reasons": [],
+      "waiver_state": "none",
+      "waiver_expires_at": null,
+      "enforcement_mode": "enforce",
+      "enforcement_mode_reason": null,
+      "hold_conditions": [],
+      "rollback_disposition": {
+        "mode": "stop_new_experimental_admissions_preserve_frozen_modes_and_versions",
+        "data_loss_risk": "none",
+        "steps": [
+          "Прекратить новые допуски затронутого эксперимента решением оператора.",
+          "Сохранить принятые поколения, приватные черновики, квитанции, публикации человеку и ссылки старых согласований.",
+          "Обслуживать существующие запуски совместимой сборкой в замороженном режиме; ошибку обязательного чтения удержать без автоматической файловой выгрузки.",
+          "Переносить существующий запуск только после сверки версий, истории и основания согласований; повторное включение требует устранения причины и проверки затронутых сценариев."
+        ]
+      },
+      "source_lane": "release_receipt",
+      "enabled_state": "enabled",
+      "disabled_reason_code": null,
+      "action_id": "rollout_contract_check:p117-design-valid",
+      "operator_message": "Валидная декларация допускает планирование реализации. Полный переход требует поведенческого gate, E1–E4, DB1–DB3 и всех поддерживаемых профилей. Текущий default и замороженные запуски сохраняются.",
+      "projection_integrity": "valid",
+      "cutover_policy_revision": "p117-versioned-workflow-api-v1",
+      "diagnostic_redaction": "none",
+      "next_steps": [
+        "register_and_implement_proposal_117_gate",
+        "prove_p117_full_cutover"
+      ],
+      "artifact_transport": "versioned_api",
+      "input_generation": 3,
+      "accepted_generation": 4,
+      "p117_behavioral_gate_status": "not_run",
+      "p117_full_cutover_status": "hold",
+      "p117_missing_proofs": [
+        "E1",
+        "E4",
+        "DB1_retry",
+        "DB2_search",
+        "P115_storage_search",
+        "P116_presentation",
+        "supported_profile_matrix"
+      ]
+    },
+    "graphql": {
+      "schemaVersion": "operator_readback_v1",
+      "status": "pass",
+      "backendDecision": "release",
+      "failureReasons": [],
+      "waiverState": "none",
+      "waiverExpiresAt": null,
+      "enforcementMode": "enforce",
+      "enforcementModeReason": null,
+      "holdConditions": [],
+      "rollbackDisposition": {
+        "mode": "stop_new_experimental_admissions_preserve_frozen_modes_and_versions",
+        "dataLossRisk": "none",
+        "steps": [
+          "Прекратить новые допуски затронутого эксперимента решением оператора.",
+          "Сохранить принятые поколения, приватные черновики, квитанции, публикации человеку и ссылки старых согласований.",
+          "Обслуживать существующие запуски совместимой сборкой в замороженном режиме; ошибку обязательного чтения удержать без автоматической файловой выгрузки.",
+          "Переносить существующий запуск только после сверки версий, истории и основания согласований; повторное включение требует устранения причины и проверки затронутых сценариев."
+        ]
+      },
+      "sourceLane": "graphql",
+      "enabledState": "enabled",
+      "disabledReasonCode": null,
+      "actionId": "rollout_contract_check:p117-design-valid",
+      "operatorMessage": "Валидная декларация допускает планирование реализации. Полный переход требует поведенческого gate, E1–E4, DB1–DB3 и всех поддерживаемых профилей. Текущий default и замороженные запуски сохраняются.",
+      "projectionIntegrity": "valid",
+      "cutoverPolicyRevision": "p117-versioned-workflow-api-v1",
+      "diagnosticRedaction": "none",
+      "nextSteps": [
+        "register_and_implement_proposal_117_gate",
+        "prove_p117_full_cutover"
+      ],
+      "artifactTransport": "versioned_api",
+      "inputGeneration": 3,
+      "acceptedGeneration": 4,
+      "p117BehavioralGateStatus": "not_run",
+      "p117FullCutoverStatus": "hold",
+      "p117MissingProofs": [
+        "E1",
+        "E4",
+        "DB1_retry",
+        "DB2_search",
+        "P115_storage_search",
+        "P116_presentation",
+        "supported_profile_matrix"
+      ]
+    }
+  }
+}

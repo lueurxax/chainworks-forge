@@ -2061,6 +2061,8 @@ agents:
 
       proposal_feedback_coverage.source_review_pass_id must match the current score_lift_backlog.review_pass_id, and every backlog item listed as addressed, unresolved, deferred, or disputed must come from that current score_lift_backlog.
 
+      Assign every current item ID exactly once across backlog_items_addressed, backlog_items_unresolved, backlog_items_deferred and backlog_items_disputed. Put each external_hold or external prerequisite wait in backlog_items_unresolved or backlog_items_deferred. Mentions in notes do not count. Preserve the external owner and condition. Check the four arrays against the current item list before submitting.
+
       proposal_revision_summary and proposal_current must not claim blocker IDs that are absent from the current score_lift_backlog.
 
       Resolve reviewer feedback explicitly; do not silently ignore disagreements.

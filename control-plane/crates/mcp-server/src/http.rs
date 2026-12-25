@@ -38,6 +38,8 @@ pub fn routes(mcp: Arc<McpServer>) -> Router {
             axum::routing::put(crate::server::workflow_proofs::upload))
         .route("/mcp/runs/{run}/workflow-outputs/{generation}/{name}/proofs/{digest}",
             axum::routing::get(crate::server::workflow_proofs::download))
+        .route("/mcp/runs/{run}/workflow-outputs/{generation}/{name}/proofs/{digest}/present",
+            post(crate::server::workflow_proofs::present))
         .with_state(mcp)
 }
 

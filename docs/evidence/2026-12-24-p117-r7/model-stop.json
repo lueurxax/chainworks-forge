@@ -1,0 +1,9 @@
+{
+  "observed_utc": "2026-12-24T01:07:55.328621+00:00",
+  "records": 3,
+  "status": "Stopping",
+  "expiry": "2026-12-24T02:11:08.599268+02:00",
+  "scope": "Only the P117 comparison client, no Ollama server or other jobs",
+  "reason": "Three complete 900 s request timeouts in three consecutive arms. No complete primary sample is possible. Stop this client and preserve all attempted rows.",
+  "signal": "SIGINT"
+}

@@ -68,7 +68,7 @@ impl ReaderFixture {
         runs::insert(&pool, &run).await?;
         let id = StageExecutionId::new();
         sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at) VALUES ($1,$2,'refine','Actual reader handoff','running',$3)")
-            .bind(id.to_string()).bind(run.id.to_string()).bind(Utc::now()).execute(&pool).await?;
+            .bind(id.to_string()).bind(run.id.to_string()).bind(Utc::now().to_rfc3339()).execute(&pool).await?;
         let stage = stages::find_by_id(&pool, id)
             .await?
             .context("reader stage missing")?;
@@ -247,7 +247,7 @@ async fn p114_condition_keeps_one_generation_across_concurrent_publication() -> 
     runs::insert(&pool, &run).await?;
     let stage = StageExecutionId::new().to_string();
     sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at) VALUES ($1,$2,'review','review','running',$3)")
-        .bind(&stage).bind(run.id.to_string()).bind(Utc::now()).execute(&pool).await?;
+        .bind(&stage).bind(run.id.to_string()).bind(Utc::now().to_rfc3339()).execute(&pool).await?;
     let bundle = |value: &str| {
         BTreeMap::from([
             (
@@ -458,9 +458,9 @@ async fn accept_native_cohort(
     let stage = StageExecutionId::new().to_string();
     let agent = domain::ids::AgentExecutionId::new().to_string();
     sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at) VALUES ($1,$2,'refine','refine','running',$3)")
-        .bind(&stage).bind(run.id.to_string()).bind(Utc::now()).execute(pool).await?;
+        .bind(&stage).bind(run.id.to_string()).bind(Utc::now().to_rfc3339()).execute(pool).await?;
     sqlx::query("INSERT INTO agent_executions(id,stage_execution_id,owner_id,agent_id,provider,status,started_at) VALUES ($1,$2,$3,'proposal_writer','fixture','running',$4)")
-        .bind(&agent).bind(&stage).bind(&stage).bind(Utc::now()).execute(pool).await?;
+        .bind(&agent).bind(&stage).bind(&stage).bind(Utc::now().to_rfc3339()).execute(pool).await?;
     let payload = serde_json::json!({
         "task_name":"refine_proposal","agent_id":"proposal_writer","stage_execution_id":stage,
         "task_inputs": [], "task_outputs":workflow_bundle::NAMES,
@@ -468,9 +468,9 @@ async fn accept_native_cohort(
         "workflow_data_plane":"forge_api_v1","p058_claimed":{"agent_execution_id":agent}
     });
     sqlx::query("INSERT INTO work_items(id,kind,payload_json,status,run_id,stage_id,created_at,scheduled_at) VALUES ($1,'invoke_agent',$2,'running',$3,'refine',$4,$4)")
-        .bind(&agent).bind(payload.to_string()).bind(run.id.to_string()).bind(Utc::now()).execute(pool).await?;
+        .bind(&agent).bind(payload.to_string()).bind(run.id.to_string()).bind(Utc::now().to_rfc3339()).execute(pool).await?;
     sqlx::query("INSERT INTO artifact_source_generation_claims(run_id,owner_id,stage_execution_id,agent_execution_id,source_work_item_id,created_at,updated_at) VALUES ($1,$2,$2,$3,$3,$4,$4)")
-        .bind(run.id.to_string()).bind(&stage).bind(&agent).bind(Utc::now()).execute(pool).await?;
+        .bind(run.id.to_string()).bind(&stage).bind(&agent).bind(Utc::now().to_rfc3339()).execute(pool).await?;
     let paths = workflow_bundle::private_attempt_outputs(run, agent.parse()?)?;
     for (name, path) in &paths {
         assert!(!path.starts_with(&run.workspace_root));
@@ -596,7 +596,7 @@ async fn p117_branch_uses_one_frontier_for_operator_override_and_accepted_record
     ];
     sqlx::query("INSERT INTO artifact_contract_overrides(override_id,run_id,contract_id,override_type,from_status,to_status,reason,owner,expires_at_stage,journal_id,created_at)
         VALUES ('frontier',$1,'blocker_boundary_status_v1','status','prior','first','test','operator','done','journal',$2)")
-        .bind(run.to_string()).bind(Utc::now()).execute(pool).await?;
+        .bind(run.to_string()).bind(Utc::now().to_rfc3339()).execute(pool).await?;
     let orchestrator = Orchestrator::new(
         pool.clone(),
         crate::event_bus::new_bus(8),
@@ -674,9 +674,9 @@ async fn p117_approval_rejection_and_new_grant_follow_their_own_gate_attempts() 
         let id = domain::ids::ApprovalId::new();
         ids.push(id);
         sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,stage_type,status,attempt_number,started_at) VALUES ($1,$2,$3,'Approval','manual_gate','waiting_approval',$4,$5)")
-            .bind(stage.to_string()).bind(run.to_string()).bind(gate).bind(attempt).bind(Utc::now()).execute(pool).await?;
+            .bind(stage.to_string()).bind(run.to_string()).bind(gate).bind(i64::from(attempt)).bind(Utc::now().to_rfc3339()).execute(pool).await?;
         sqlx::query("INSERT INTO approvals(id,run_id,stage_id,decision,requested_at,decided_at) VALUES ($1,$2,$3,$4,$5,$6)")
-            .bind(id.to_string()).bind(run.to_string()).bind(gate).bind(decision).bind(Utc::now()).bind(Utc::now()).execute(pool).await?;
+            .bind(id.to_string()).bind(run.to_string()).bind(gate).bind(decision).bind(Utc::now().to_rfc3339()).bind(Utc::now().to_rfc3339()).execute(pool).await?;
         let stages = stages::list_by_run(pool, run).await?;
         orchestrator
             .evaluate_and_transition(run, gate, &plan, &stages)
@@ -717,11 +717,11 @@ async fn p117_legacy_file_gate_requires_the_decision_of_its_own_attempt() -> any
         sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,stage_type,status,started_at,completed_at)
             VALUES ($1,$2,$3,'Approval','manual_gate','running',$4,$5)")
             .bind(id.to_string()).bind(f.run.id.to_string()).bind(gate)
-            .bind(started).bind(completed).execute(&f.pool).await?;
+            .bind(started.to_rfc3339()).bind(completed.map(|t| t.to_rfc3339())).execute(&f.pool).await?;
     }
     sqlx::query("INSERT INTO approvals(id,run_id,stage_id,decision,requested_at,decided_at) VALUES ($1,$2,$3,'granted',$4,$5)")
         .bind(domain::ids::ApprovalId::new().to_string()).bind(f.run.id.to_string()).bind(gate)
-        .bind(now - chrono::Duration::minutes(9)).bind(now - chrono::Duration::minutes(8)).execute(&f.pool).await?;
+        .bind((now - chrono::Duration::minutes(9)).to_rfc3339()).bind((now - chrono::Duration::minutes(8)).to_rfc3339()).execute(&f.pool).await?;
     let orchestrator = Orchestrator::new(
         f.pool.clone(),
         crate::event_bus::new_bus(8),

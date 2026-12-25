@@ -166,6 +166,7 @@ pub async fn authorized_snapshot_page(
 pub struct ArtifactAuthorization {
     pub(crate) receipt: AuthorizationReceipt,
     legacy_seed: Option<(auth::Principal, domain::ids::IdeaId)>,
+    diagnostic: Option<(auth::Principal, review_source_access::ideas::diagnostics::DiagnosticRead)>,
 }
 
 /// Generic artifact surfaces apply the same transitive source policy as the
@@ -181,6 +182,21 @@ pub async fn authorize_artifact(
 ) -> Result<ArtifactAuthorization> {
     auth::review_context::require_run(principal, run_id)
         .map_err(|_| review_source_access::AccessError::NotFound)?;
+    if file_path == format!("chainworks://runs/{run_id}/diagnostics/{artifact_id}") {
+        if principal.class != auth::PrincipalClass::Operator {
+            return Err(review_source_access::AccessError::NotFound.into());
+        }
+        let (read, receipt) = review_source_access::ideas::diagnostics::DiagnosticRead::capture_artifact(
+            pool, run_id, &principal.id,
+            |origin| auth::review_context::require_run(principal, origin).is_ok(),
+            artifact_id, name, sha256,
+        ).await?;
+        return Ok(ArtifactAuthorization {
+            receipt,
+            legacy_seed: None,
+            diagnostic: Some((principal.clone(), read)),
+        });
+    }
     let provenance = if file_path.starts_with("chainworks://") {
         review_source_access::workflow_reference_for_uri(pool, run_id, file_path)
             .await?
@@ -203,11 +219,16 @@ pub async fn authorize_artifact(
         None
     };
     let receipt = review_source_access::authorize_sources(pool, &recipient, &[provenance]).await?;
-    Ok(ArtifactAuthorization { receipt, legacy_seed })
+    Ok(ArtifactAuthorization { receipt, legacy_seed, diagnostic: None })
 }
 
 pub async fn admit_artifact(pool: &PgPool, authorization: &ArtifactAuthorization) -> Result<()> {
     let receipt = &authorization.receipt;
+    if let Some((principal, read)) = &authorization.diagnostic {
+        return read.admit_artifact(pool, receipt, |origin| {
+            auth::review_context::require_run(principal, origin).is_ok()
+        }).await;
+    }
     if let Some((principal, idea)) = &authorization.legacy_seed {
         return review_source_access::ideas::admit_legacy_artifact(pool, receipt, *idea, |origin| {
             auth::review_context::require_run(principal, origin).is_ok()

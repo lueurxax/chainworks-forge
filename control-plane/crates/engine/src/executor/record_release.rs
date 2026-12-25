@@ -703,7 +703,7 @@ impl Release<'_> {
                 grants.len() <= 1,
                 "requires_effect_reconciliation: historical approval is ambiguous"
             );
-            let manual: bool = sqlx::query_scalar("SELECT COALESCE(stage_type='manual_gate',0) FROM stage_executions WHERE id=$1 AND run_id=$2")
+            let manual: bool = sqlx::query_scalar("SELECT COALESCE(stage_type='manual_gate',false) FROM stage_executions WHERE id=$1 AND run_id=$2")
                         .bind(evidence.stage_execution_id.to_string()).bind(self.run.id.to_string()).fetch_one(&mut *conn).await?;
             ensure!(
                 !manual || !grants.is_empty(),

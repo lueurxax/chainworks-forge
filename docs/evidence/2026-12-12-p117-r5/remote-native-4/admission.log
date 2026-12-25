@@ -1,0 +1,69 @@
+   Compiling serde_core v1.0.229
+   Compiling syn v3.0.5
+   Compiling typenum v1.20.1
+   Compiling serde v1.0.229
+   Compiling serde_derive v1.0.229
+   Compiling generic-array v0.14.9
+   Compiling getrandom v0.4.3
+   Compiling num-traits v0.2.19
+   Compiling serde_json v1.0.151
+   Compiling crypto-common v0.1.6
+   Compiling block-buffer v0.10.4
+   Compiling memchr v2.8.3
+   Compiling digest v0.10.7
+   Compiling thiserror-impl v2.0.20
+   Compiling syn v2.0.119
+   Compiling smallvec v1.16.0
+   Compiling serde_json_canonicalizer v0.3.2
+   Compiling parking_lot_core v0.9.12
+   Compiling sha2 v0.10.9
+   Compiling thiserror v2.0.20
+   Compiling chrono v0.4.45
+   Compiling uuid v1.26.0
+   Compiling serde_yaml v0.9.34+deprecated
+   Compiling tracing-attributes v0.1.31
+   Compiling tracing v0.1.44
+   Compiling domain v0.1.0 (/Users/test/chainworks-p117-paPGc0B7/paired/control-plane/crates/domain)
+   Compiling parking_lot v0.12.5
+   Compiling tokio-macros v2.7.2
+   Compiling tokio v1.53.1
+   Compiling tempfile v3.27.0
+   Compiling workflow v0.1.0 (/Users/test/chainworks-p117-paPGc0B7/paired/control-plane/crates/workflow)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 22.45s
+     Running tests/p117_admission.rs (/Users/test/Library/Caches/Chainworks Forge/cargo-target/p117-r5-paPGc0B7-ui/debug/deps/p117_admission-43048c9dc6b33995)
+
+running 31 tests
+test p114_atomic_control_compiles_independently_of_strict_api_admission ... ok
+test p117_conditional_retry_input_is_checked ... ok
+test p117_both_executable_presets_admit_inline_idea_without_file_binding ... ok
+test p117_conditional_topology_rejects_a_dynamic_phase_with_a_sole_writer ... ok
+test p117_conditional_topology_allows_the_unopted_exact_edge_and_stock_p113_handoff ... ok
+test p117_conditional_topology_rejects_a_phase_zero_sibling ... ok
+test p117_conditional_topology_rejects_a_lone_then_writer ... ok
+test p117_conditional_topology_rejects_a_system_phase_with_a_sole_writer ... ok
+test p117_conditional_topology_rejects_an_ordinary_predecessor_producing_a_writer_input ... ok
+test p117_conditional_topology_rejects_two_edges_from_the_same_p113_source ... ok
+test p117_direct_file_reference_is_not_a_versioned_input ... ok
+test p117_file_snapshots_retain_legacy_binding_rules ... ok
+test p117_new_run_rejects_inherited_targeted_writer_without_enforced_permissions ... ok
+test p117_new_run_rejects_targeted_escalation_without_enforced_permissions ... ok
+test p117_ollama_preserves_frozen_file_bindings ... ok
+test p117_ollama_admits_only_bounded_targeted_repair ... ok
+test p117_ollama_rejects_dynamic_and_escalation_profiles ... ok
+test p117_ollama_rejects_non_writer_and_ordinary_writer ... ok
+test p117_production_repair_admission_preserves_ordinary_and_frozen_codex ... ok
+test p117_qwen4_new_run_and_frozen_writer_use_distinct_exact_pins ... ok
+test p117_ollama_rejects_unpinned_or_incompatible_repair ... ok
+test p117_stock_api_workflow_is_admissible ... ok
+test p117_unknown_exists_binding_is_rejected ... ok
+test p117_unknown_failure_handler_input_is_checked ... ok
+test p117_unknown_input_is_rejected_with_stage_name_and_reason ... ok
+test p117_unknown_output_is_rejected_before_provider_dispatch ... ok
+test rejects_a_dynamic_reviewer_with_an_incompatible_output_schema ... ok
+test rejects_known_conditional_input_on_ordinary_task ... ok
+test rejects_conditions_the_engine_cannot_evaluate ... ok
+test rejects_missing_native_inputs_and_outputs ... ok
+test rejects_unsupported_dynamic_contracts ... ok
+
+test result: ok. 31 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.42s
+

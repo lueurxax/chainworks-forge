@@ -1,0 +1,45 @@
+{
+  "input_sha256": "6e33213f2653cb86d57c74e201024f6eee8f1f2f1752d02a4fdbded4abf5d144",
+  "head": "3993a954a89efd725868b79cc08999b01711721b",
+  "input_count": 1305,
+  "swift": {
+    "guardrails": {
+      "exit_code": 0,
+      "log_sha256": "989dfc883562f879411e1cd3cc8760af6f50c5b0b31a53037a31da3f1345ad52",
+      "result": [
+        "Proposal-number hygiene guard passed",
+        "check-boundary-coverage: no in-scope boundary files changed; check passes"
+      ]
+    },
+    "fast": {
+      "exit_code": 0,
+      "log_sha256": "b4fcef387b95a9e7084d43beb1294651bd440d64996466f94371bf8c8816e7a4",
+      "result": [
+        "** BUILD SUCCEEDED **",
+        "􁁛 Test run with 157 tests in 13 suites passed after 6.582 seconds.",
+        "** TEST SUCCEEDED **",
+        "==> Result bundle: /private/tmp/p117-r5.DjqmwfWg/reports/gate-8ya2j3ta/fast-20261212-191128.xcresult"
+      ]
+    },
+    "proposal-117-swift": {
+      "exit_code": 0,
+      "log_sha256": "5e176a79a231b0c7c5d43125a77398049ca4cf38fa17ebcfe1253f133e626ace",
+      "result": [
+        "􁁛 Test run with 23 tests in 1 suite passed after 0.088 seconds.",
+        "** TEST SUCCEEDED **",
+        "==> Result bundle: /private/tmp/p117-r5.DjqmwfWg/reports/gate-qy8gnyqa/proposal-117-swift-20261212-191508.xcresult"
+      ]
+    }
+  },
+  "postgres_focused": 17,
+  "indexed_visits": [
+    2,
+    2,
+    2
+  ],
+  "native_passed": 207,
+  "python_passed": 40,
+  "native_case_groups": 12,
+  "native_predicates": 87,
+  "report_sha256": "7b3137e005e354bfc2fb31bf6f4527cb15b72dcd7077a5c8d6c1818a6dc088d7"
+}

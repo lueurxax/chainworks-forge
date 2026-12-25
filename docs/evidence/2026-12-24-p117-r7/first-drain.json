@@ -1,0 +1,35 @@
+{
+  "utc": "2026-12-23T12:34:14.104231+00:00",
+  "scope": "diagnostic, first saturated PostgreSQL API window at tier 10",
+  "elapsed": 693,
+  "events": [
+    [
+      "begin",
+      "wave_0",
+      20
+    ],
+    [
+      "finish",
+      "wave_0",
+      20
+    ],
+    [
+      "submit",
+      "wave_0",
+      20
+    ]
+  ],
+  "prefix_bytes": 993667,
+  "prefix_sha256": "655ae1081bca81af0ebbc4503ed1c5b27056c99ea052cf43c422a430780aa42b",
+  "errors": {
+    "ledger_readback_error": 10,
+    "advance_run_failure": 7,
+    "stale_invoke": 5,
+    "writer_deadline_in_queue": 13
+  },
+  "load": [
+    50.4580078125,
+    41.22021484375,
+    38.20068359375
+  ]
+}

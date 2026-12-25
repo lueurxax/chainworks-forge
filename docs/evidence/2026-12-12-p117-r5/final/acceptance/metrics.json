@@ -1,0 +1,1622 @@
+{
+  "totals": {
+    "publications": 528,
+    "verified": 528,
+    "outcomes": 480,
+    "excess": 13,
+    "commands": 480,
+    "writer_traced": 480,
+    "errors": 0,
+    "timeouts": 0,
+    "busy": 0,
+    "unverified": 0
+  },
+  "windows": [
+    {
+      "tier": 1,
+      "mode": "files",
+      "repeat": 1,
+      "command": "approve",
+      "file_ceiling": {
+        "p95": 10.672,
+        "p99": 13.838
+      },
+      "excess": [],
+      "response": {
+        "p95": 10.3,
+        "p99": 13.838,
+        "n": 20,
+        "verified": 20,
+        "errors": 0,
+        "timeouts": 0,
+        "busy": 0,
+        "unverified": 0,
+        "writer_traced": 20,
+        "queue_wait_p95_ms": 0,
+        "lock_wait_p95_ms": 0,
+        "followthrough_from_send_ms": {
+          "p50": 45.221,
+          "p95": 65.72,
+          "p99": 72.096
+        },
+        "below_2s_p95": true
+      },
+      "writer": {
+        "writer_queue_ms": {
+          "p50": 0,
+          "p95": 0,
+          "p99": 0
+        },
+        "write_lock_ms": {
+          "p50": 0,
+          "p95": 0,
+          "p99": 0
+        },
+        "send_to_writer_start_ms": {
+          "p50": 3.424,
+          "p95": 4.381,
+          "p99": 7.198
+        },
+        "writer_execution_ms": {
+          "p50": 3.529,
+          "p95": 5.539,
+          "p99": 5.56
+        },
+        "writer_commit_to_reply_ms": {
+          "p50": 0.836,
+          "p95": 1.089,
+          "p99": 1.101
+        },
+        "advance_1_scheduled_to_claim_ms": {
+          "p50": 5.665,
+          "p95": 7.429,
+          "p99": 8.911
+        },
+        "advance_2_scheduled_to_claim_ms": {
+          "p50": 4.467,
+          "p95": 8.322,
+          "p99": 9.026
+        }
+      },
+      "wal_peak": 17534752
+    },
+    {
+      "tier": 1,
+      "mode": "files",
+      "repeat": 1,
+      "command": "retry",
+      "file_ceiling": {
+        "p95": 9.514,
+        "p99": 10.139
+      },
+      "excess": [],
+      "response": {
+        "p95": 9.514,
+        "p99": 10.139,
+        "n": 20,
+        "verified": 20,
+        "errors": 0,
+        "timeouts": 0,
+        "busy": 0,
+        "unverified": 0,
+        "writer_traced": 20,
+        "queue_wait_p95_ms": 0,
+        "lock_wait_p95_ms": 0,
+        "followthrough_from_send_ms": {
+          "p50": 25.193,
+          "p95": 41.226,
+          "p99": 44.519
+        },
+        "below_2s_p95": true
+      },
+      "writer": {
+        "writer_queue_ms": {
+          "p50": 0,
+          "p95": 0,
+          "p99": 0
+        },
+        "write_lock_ms": {
+          "p50": 0,
+          "p95": 0,
+          "p99": 0
+        },
+        "send_to_writer_start_ms": {
+          "p50": 2.455,
+          "p95": 3.09,
+          "p99": 3.126
+        },
+        "writer_execution_ms": {
+          "p50": 3.997,
+          "p95": 6.279,
+          "p99": 6.396
+        },
+        "writer_commit_to_reply_ms": {
+          "p50": 0.713,
+          "p95": 0.845,
+          "p99": 0.876
+        },
+        "advance_1_scheduled_to_claim_ms": {
+          "p50": 5.236,
+          "p95": 7.571,
+          "p99": 7.801
+        }
+      },
+      "wal_peak": 17534752
+    },
+    {
+      "tier": 1,
+      "mode": "api",
+      "repeat": 1,
+      "command": "approve",
+      "file_ceiling": {
+        "p95": 10.672,
+        "p99": 13.838
+      },
+      "excess": [
+        "p95"
+      ],
+      "response": {
+        "p95": 11.514,
+        "p99": 13.601,
+        "n": 20,
+        "verified": 20,
+        "errors": 0,
+        "timeouts": 0,
+        "busy": 0,
+        "unverified": 0,
+        "writer_traced": 20,
+        "queue_wait_p95_ms": 0,
+        "lock_wait_p95_ms": 0,
+        "followthrough_from_send_ms": {
+          "p50": 45.08,
+          "p95": 65.445,
+          "p99": 72.947
+        },
+        "below_2s_p95": true,
+        "inside_file_percentiles": false
+      },
+      "writer": {
+        "writer_queue_ms": {
+          "p50": 0,
+          "p95": 0,
+          "p99": 1
+        },
+        "write_lock_ms": {
+          "p50": 0,
+          "p95": 0,
+          "p99": 0
+        },
+        "send_to_writer_start_ms": {
+          "p50": 3.265,
+          "p95": 4.903,
+          "p99": 5.697
+        },
+        "writer_execution_ms": {
+          "p50": 3.288,
+          "p95": 5.473,
+          "p99": 6.672
+        },
+        "writer_commit_to_reply_ms": {
+          "p50": 0.752,
+          "p95": 1.214,
+          "p99": 1.232
+        },
+        "advance_1_scheduled_to_claim_ms": {
+          "p50": 5.586,
+          "p95": 7.982,
+          "p99": 10.107
+        },
+        "advance_2_scheduled_to_claim_ms": {
+          "p50": 4.422,
+          "p95": 5.041,
+          "p99": 8.346
+        }
+      },
+      "wal_peak": 17093912
+    },
+    {
+      "tier": 1,
+      "mode": "api",
+      "repeat": 1,
+      "command": "retry",
+      "file_ceiling": {
+        "p95": 9.514,
+        "p99": 10.139
+      },
+      "excess": [
+        "p99"
+      ],
+      "response": {
+        "p95": 9.323,
+        "p99": 11.197,
+        "n": 20,
+        "verified": 20,
+        "errors": 0,
+        "timeouts": 0,
+        "busy": 0,
+        "unverified": 0,
+        "writer_traced": 20,
+        "queue_wait_p95_ms": 0,
+        "lock_wait_p95_ms": 0,
+        "followthrough_from_send_ms": {
+          "p50": 28.911,
+          "p95": 43.613,
+          "p99": 45.776
+        },
+        "below_2s_p95": true,
+        "inside_file_percentiles": false
+      },
+      "writer": {
+        "writer_queue_ms": {
+          "p50": 0,
+          "p95": 0,
+          "p99": 0
+        },
+        "write_lock_ms": {
+          "p50": 0,
+          "p95": 0,
+          "p99": 0
+        },
+        "send_to_writer_start_ms": {
+          "p50": 2.677,
+          "p95": 3.029,
+          "p99": 3.402
+        },
+        "writer_execution_ms": {
+          "p50": 4.268,
+          "p95": 5.508,
+          "p99": 7.701
+        },
+        "writer_commit_to_reply_ms": {
+          "p50": 0.732,
+          "p95": 0.997,
+          "p99": 1.081
+        },
+        "advance_1_scheduled_to_claim_ms": {
+          "p50": 5.992,
+          "p95": 7.795,
+          "p99": 8.959
+        }
+      },
+      "wal_peak": 17093912
+    },
+    {
+      "tier": 1,
+      "mode": "api",
+      "repeat": 2,
+      "command": "approve",
+      "file_ceiling": {
+        "p95": 10.672,
+        "p99": 13.838
+      },
+      "excess": [
+        "p95"
+      ],
+      "response": {
+        "p95": 11.13,
+        "p99": 11.885,
+        "n": 20,
+        "verified": 20,
+        "errors": 0,
+        "timeouts": 0,
+        "busy": 0,
+        "unverified": 0,
+        "writer_traced": 20,
+        "queue_wait_p95_ms": 1,
+        "lock_wait_p95_ms": 0,
+        "followthrough_from_send_ms": {
+          "p50": 40.586,
+          "p95": 62.106,
+          "p99": 81.906
+        },
+        "below_2s_p95": true,
+        "inside_file_percentiles": false
+      },
+      "writer": {
+        "writer_queue_ms": {
+          "p50": 0,
+          "p95": 1,
+          "p99": 3
+        },
+        "write_lock_ms": {
+          "p50": 0,
+          "p95": 0,
+          "p99": 0
+        },
+        "send_to_writer_start_ms": {
+          "p50": 3.211,
+          "p95": 5.631,
+          "p99": 5.708
+        },
+        "writer_execution_ms": {
+          "p50": 3.417,
+          "p95": 5.02,
+          "p99": 5.383
+        },
+        "writer_commit_to_reply_ms": {
+          "p50": 0.778,
+          "p95": 1.146,
+          "p99": 1.425
+        },
+        "advance_1_scheduled_to_claim_ms": {
+          "p50": 5.43,
+          "p95": 8.726,
+          "p99": 10.073
+        },
+        "advance_2_scheduled_to_claim_ms": {
+          "p50": 4.321,
+          "p95": 6.009,
+          "p99": 7.272
+        }
+      },
+      "wal_peak": 17345232
+    },
+    {
+      "tier": 1,
+      "mode": "api",
+      "repeat": 2,
+      "command": "retry",
+      "file_ceiling": {
+        "p95": 9.514,
+        "p99": 10.139
+      },
+      "excess": [],
+      "response": {
+        "p95": 9.19,
+        "p99": 10.083,
+        "n": 20,
+        "verified": 20,
+        "errors": 0,
+        "timeouts": 0,
+        "busy": 0,
+        "unverified": 0,
+        "writer_traced": 20,
+        "queue_wait_p95_ms": 0,
+        "lock_wait_p95_ms": 0,
+        "followthrough_from_send_ms": {
+          "p50": 31.258,
+          "p95": 43.842,
+          "p99": 44.691
+        },
+        "below_2s_p95": true,
+        "inside_file_percentiles": true
+      },
+      "writer": {
+        "writer_queue_ms": {
+          "p50": 0,
+          "p95": 0,
+          "p99": 0
+        },
+        "write_lock_ms": {
+          "p50": 0,
+          "p95": 0,
+          "p99": 0
+        },
+        "send_to_writer_start_ms": {
+          "p50": 2.453,
+          "p95": 3.257,
+          "p99": 3.447
+        },
+        "writer_execution_ms": {
+          "p50": 4.15,
+          "p95": 5.439,
+          "p99": 5.693
+        },
+        "writer_commit_to_reply_ms": {
+          "p50": 0.695,
+          "p95": 0.862,
+          "p99": 0.943
+        },
+        "advance_1_scheduled_to_claim_ms": {
+          "p50": 5.388,
+          "p95": 6.79,
+          "p99": 7.334
+        }
+      },
+      "wal_peak": 17345232
+    },
+    {
+      "tier": 1,
+      "mode": "files",
+      "repeat": 2,
+      "command": "approve",
+      "file_ceiling": {
+        "p95": 10.672,
+        "p99": 13.838
+      },
+      "excess": [],
+      "response": {
+        "p95": 8.822,
+        "p99": 9.195,
+        "n": 20,
+        "verified": 20,
+        "errors": 0,
+        "timeouts": 0,
+        "busy": 0,
+        "unverified": 0,
+        "writer_traced": 20,
+        "queue_wait_p95_ms": 0,
+        "lock_wait_p95_ms": 0,
+        "followthrough_from_send_ms": {
+          "p50": 42.337,
+          "p95": 61.911,
+          "p99": 67.604
+        },
+        "below_2s_p95": true
+      },
+      "writer": {
+        "writer_queue_ms": {
+          "p50": 0,
+          "p95": 0,
+          "p99": 0
+        },
+        "write_lock_ms": {
+          "p50": 0,
+          "p95": 0,
+          "p99": 0
+        },
+        "send_to_writer_start_ms": {
+          "p50": 3.136,
+          "p95": 3.866,
+          "p99": 3.96
+        },
+        "writer_execution_ms": {
+          "p50": 3.424,
+          "p95": 4.329,
+          "p99": 4.751
+        },
+        "writer_commit_to_reply_ms": {
+          "p50": 0.755,
+          "p95": 1.004,
+          "p99": 1.092
+        },
+        "advance_1_scheduled_to_claim_ms": {
+          "p50": 5.321,
+          "p95": 6.375,
+          "p99": 6.436
+        },
+        "advance_2_scheduled_to_claim_ms": {
+          "p50": 4.238,
+          "p95": 4.955,
+          "p99": 5.909
+        }
+      },
+      "wal_peak": 17534752
+    },
+    {
+      "tier": 1,
+      "mode": "files",
+      "repeat": 2,
+      "command": "retry",
+      "file_ceiling": {
+        "p95": 9.514,
+        "p99": 10.139
+      },
+      "excess": [],
+      "response": {
+        "p95": 8.263,
+        "p99": 8.615,
+        "n": 20,
+        "verified": 20,
+        "errors": 0,
+        "timeouts": 0,
+        "busy": 0,
+        "unverified": 0,
+        "writer_traced": 20,
+        "queue_wait_p95_ms": 0,
+        "lock_wait_p95_ms": 0,
+        "followthrough_from_send_ms": {
+          "p50": 30.914,
+          "p95": 42.091,
+          "p99": 43.144
+        },
+        "below_2s_p95": true
+      },
+      "writer": {
+        "writer_queue_ms": {
+          "p50": 0,
+          "p95": 0,
+          "p99": 0
+        },
+        "write_lock_ms": {
+          "p50": 0,
+          "p95": 0,
+          "p99": 0
+        },
+        "send_to_writer_start_ms": {
+          "p50": 2.415,
+          "p95": 2.897,
+          "p99": 3.006
+        },
+        "writer_execution_ms": {
+          "p50": 3.702,
+          "p95": 4.871,
+          "p99": 4.905
+        },
+        "writer_commit_to_reply_ms": {
+          "p50": 0.666,
+          "p95": 0.83,
+          "p99": 0.847
+        },
+        "advance_1_scheduled_to_claim_ms": {
+          "p50": 5.028,
+          "p95": 6.25,
+          "p99": 6.332
+        }
+      },
+      "wal_peak": 17534752
+    },
+    {
+      "tier": 1,
+      "mode": "files",
+      "repeat": 3,
+      "command": "approve",
+      "file_ceiling": {
+        "p95": 10.672,
+        "p99": 13.838
+      },
+      "excess": [],
+      "response": {
+        "p95": 10.672,
+        "p99": 12.539,
+        "n": 20,
+        "verified": 20,
+        "errors": 0,
+        "timeouts": 0,
+        "busy": 0,
+        "unverified": 0,
+        "writer_traced": 20,
+        "queue_wait_p95_ms": 0,
+        "lock_wait_p95_ms": 0,
+        "followthrough_from_send_ms": {
+          "p50": 44.356,
+          "p95": 61.148,
+          "p99": 62.325
+        },
+        "below_2s_p95": true
+      },
+      "writer": {
+        "writer_queue_ms": {
+          "p50": 0,
+          "p95": 0,
+          "p99": 0
+        },
+        "write_lock_ms": {
+          "p50": 0,
+          "p95": 0,
+          "p99": 0
+        },
+        "send_to_writer_start_ms": {
+          "p50": 2.919,
+          "p95": 4.794,
+          "p99": 6.128
+        },
+        "writer_execution_ms": {
+          "p50": 3.053,
+          "p95": 4.765,
+          "p99": 5.127
+        },
+        "writer_commit_to_reply_ms": {
+          "p50": 0.725,
+          "p95": 1.295,
+          "p99": 1.929
+        },
+        "advance_1_scheduled_to_claim_ms": {
+          "p50": 5.139,
+          "p95": 7.708,
+          "p99": 9.939
+        },
+        "advance_2_scheduled_to_claim_ms": {
+          "p50": 4.514,
+          "p95": 5.324,
+          "p99": 6.403
+        }
+      },
+      "wal_peak": 17703672
+    },
+    {
+      "tier": 1,
+      "mode": "files",
+      "repeat": 3,
+      "command": "retry",
+      "file_ceiling": {
+        "p95": 9.514,
+        "p99": 10.139
+      },
+      "excess": [],
+      "response": {
+        "p95": 8.939,
+        "p99": 9.0,
+        "n": 20,
+        "verified": 20,
+        "errors": 0,
+        "timeouts": 0,
+        "busy": 0,
+        "unverified": 0,
+        "writer_traced": 20,
+        "queue_wait_p95_ms": 0,
+        "lock_wait_p95_ms": 0,
+        "followthrough_from_send_ms": {
+          "p50": 36.351,
+          "p95": 45.38,
+          "p99": 49.817
+        },
+        "below_2s_p95": true
+      },
+      "writer": {
+        "writer_queue_ms": {
+          "p50": 0,
+          "p95": 0,
+          "p99": 0
+        },
+        "write_lock_ms": {
+          "p50": 0,
+          "p95": 0,
+          "p99": 0
+        },
+        "send_to_writer_start_ms": {
+          "p50": 2.588,
+          "p95": 2.993,
+          "p99": 3.774
+        },
+        "writer_execution_ms": {
+          "p50": 3.984,
+          "p95": 5.101,
+          "p99": 5.179
+        },
+        "writer_commit_to_reply_ms": {
+          "p50": 0.751,
+          "p95": 0.9,
+          "p99": 0.903
+        },
+        "advance_1_scheduled_to_claim_ms": {
+          "p50": 5.548,
+          "p95": 6.382,
+          "p99": 6.637
+        }
+      },
+      "wal_peak": 17703672
+    },
+    {
+      "tier": 1,
+      "mode": "api",
+      "repeat": 3,
+      "command": "approve",
+      "file_ceiling": {
+        "p95": 10.672,
+        "p99": 13.838
+      },
+      "excess": [
+        "p95",
+        "p99"
+      ],
+      "response": {
+        "p95": 15.853,
+        "p99": 39.968,
+        "n": 20,
+        "verified": 20,
+        "errors": 0,
+        "timeouts": 0,
+        "busy": 0,
+        "unverified": 0,
+        "writer_traced": 20,
+        "queue_wait_p95_ms": 0,
+        "lock_wait_p95_ms": 0,
+        "followthrough_from_send_ms": {
+          "p50": 43.194,
+          "p95": 68.998,
+          "p99": 234.217
+        },
+        "below_2s_p95": true,
+        "inside_file_percentiles": false
+      },
+      "writer": {
+        "writer_queue_ms": {
+          "p50": 0,
+          "p95": 0,
+          "p99": 0
+        },
+        "write_lock_ms": {
+          "p50": 0,
+          "p95": 0,
+          "p99": 0
+        },
+        "send_to_writer_start_ms": {
+          "p50": 2.622,
+          "p95": 3.951,
+          "p99": 7.116
+        },
+        "writer_execution_ms": {
+          "p50": 3.171,
+          "p95": 7.518,
+          "p99": 37.211
+        },
+        "writer_commit_to_reply_ms": {
+          "p50": 0.696,
+          "p95": 1.076,
+          "p99": 1.219
+        },
+        "advance_1_scheduled_to_claim_ms": {
+          "p50": 5.099,
+          "p95": 11.273,
+          "p99": 38.726
+        },
+        "advance_2_scheduled_to_claim_ms": {
+          "p50": 4.337,
+          "p95": 5.215,
+          "p99": 8.023
+        }
+      },
+      "wal_peak": 17139232
+    },
+    {
+      "tier": 1,
+      "mode": "api",
+      "repeat": 3,
+      "command": "retry",
+      "file_ceiling": {
+        "p95": 9.514,
+        "p99": 10.139
+      },
+      "excess": [
+        "p95",
+        "p99"
+      ],
+      "response": {
+        "p95": 10.061,
+        "p99": 92.797,
+        "n": 20,
+        "verified": 20,
+        "errors": 0,
+        "timeouts": 0,
+        "busy": 0,
+        "unverified": 0,
+        "writer_traced": 20,
+        "queue_wait_p95_ms": 1,
+        "lock_wait_p95_ms": 0,
+        "followthrough_from_send_ms": {
+          "p50": 35.221,
+          "p95": 50.026,
+          "p99": 107.328
+        },
+        "below_2s_p95": true,
+        "inside_file_percentiles": false
+      },
+      "writer": {
+        "writer_queue_ms": {
+          "p50": 0,
+          "p95": 1,
+          "p99": 44
+        },
+        "write_lock_ms": {
+          "p50": 0,
+          "p95": 0,
+          "p99": 0
+        },
+        "send_to_writer_start_ms": {
+          "p50": 2.307,
+          "p95": 3.372,
+          "p99": 89.062
+        },
+        "writer_execution_ms": {
+          "p50": 3.652,
+          "p95": 4.601,
+          "p99": 6.745
+        },
+        "writer_commit_to_reply_ms": {
+          "p50": 0.703,
+          "p95": 1.047,
+          "p99": 1.051
+        },
+        "advance_1_scheduled_to_claim_ms": {
+          "p50": 5.094,
+          "p95": 8.172,
+          "p99": 48.368
+        }
+      },
+      "wal_peak": 17139232
+    },
+    {
+      "tier": 10,
+      "mode": "api",
+      "repeat": 1,
+      "command": "approve",
+      "file_ceiling": {
+        "p95": 11.191,
+        "p99": 14.435
+      },
+      "excess": [],
+      "response": {
+        "p95": 9.905,
+        "p99": 13.451,
+        "n": 20,
+        "verified": 20,
+        "errors": 0,
+        "timeouts": 0,
+        "busy": 0,
+        "unverified": 0,
+        "writer_traced": 20,
+        "queue_wait_p95_ms": 3,
+        "lock_wait_p95_ms": 0,
+        "followthrough_from_send_ms": {
+          "p50": 45.3,
+          "p95": 71.785,
+          "p99": 72.462
+        },
+        "below_2s_p95": true,
+        "inside_file_percentiles": true
+      },
+      "writer": {
+        "writer_queue_ms": {
+          "p50": 0,
+          "p95": 3,
+          "p99": 3
+        },
+        "write_lock_ms": {
+          "p50": 0,
+          "p95": 0,
+          "p99": 0
+        },
+        "send_to_writer_start_ms": {
+          "p50": 2.88,
+          "p95": 5.598,
+          "p99": 5.624
+        },
+        "writer_execution_ms": {
+          "p50": 3.439,
+          "p95": 6.137,
+          "p99": 7.436
+        },
+        "writer_commit_to_reply_ms": {
+          "p50": 0.676,
+          "p95": 0.996,
+          "p99": 1.102
+        },
+        "advance_1_scheduled_to_claim_ms": {
+          "p50": 6.482,
+          "p95": 10.367,
+          "p99": 10.405
+        },
+        "advance_2_scheduled_to_claim_ms": {
+          "p50": 4.498,
+          "p95": 9.122,
+          "p99": 17.796
+        }
+      },
+      "wal_peak": 26932472
+    },
+    {
+      "tier": 10,
+      "mode": "api",
+      "repeat": 1,
+      "command": "retry",
+      "file_ceiling": {
+        "p95": 8.95,
+        "p99": 9.534
+      },
+      "excess": [
+        "p95",
+        "p99"
+      ],
+      "response": {
+        "p95": 9.66,
+        "p99": 9.991,
+        "n": 20,
+        "verified": 20,
+        "errors": 0,
+        "timeouts": 0,
+        "busy": 0,
+        "unverified": 0,
+        "writer_traced": 20,
+        "queue_wait_p95_ms": 0,
+        "lock_wait_p95_ms": 0,
+        "followthrough_from_send_ms": {
+          "p50": 31.797,
+          "p95": 46.082,
+          "p99": 47.414
+        },
+        "below_2s_p95": true,
+        "inside_file_percentiles": false
+      },
+      "writer": {
+        "writer_queue_ms": {
+          "p50": 0,
+          "p95": 0,
+          "p99": 0
+        },
+        "write_lock_ms": {
+          "p50": 0,
+          "p95": 0,
+          "p99": 0
+        },
+        "send_to_writer_start_ms": {
+          "p50": 2.022,
+          "p95": 2.879,
+          "p99": 2.934
+        },
+        "writer_execution_ms": {
+          "p50": 4.483,
+          "p95": 6.298,
+          "p99": 6.952
+        },
+        "writer_commit_to_reply_ms": {
+          "p50": 0.625,
+          "p95": 0.868,
+          "p99": 0.955
+        },
+        "advance_1_scheduled_to_claim_ms": {
+          "p50": 5.555,
+          "p95": 9.92,
+          "p99": 10.38
+        }
+      },
+      "wal_peak": 26932472
+    },
+    {
+      "tier": 10,
+      "mode": "files",
+      "repeat": 1,
+      "command": "approve",
+      "file_ceiling": {
+        "p95": 11.191,
+        "p99": 14.435
+      },
+      "excess": [],
+      "response": {
+        "p95": 9.712,
+        "p99": 11.639,
+        "n": 20,
+        "verified": 20,
+        "errors": 0,
+        "timeouts": 0,
+        "busy": 0,
+        "unverified": 0,
+        "writer_traced": 20,
+        "queue_wait_p95_ms": 0,
+        "lock_wait_p95_ms": 0,
+        "followthrough_from_send_ms": {
+          "p50": 50.647,
+          "p95": 62.147,
+          "p99": 66.097
+        },
+        "below_2s_p95": true
+      },
+      "writer": {
+        "writer_queue_ms": {
+          "p50": 0,
+          "p95": 0,
+          "p99": 0
+        },
+        "write_lock_ms": {
+          "p50": 0,
+          "p95": 0,
+          "p99": 0
+        },
+        "send_to_writer_start_ms": {
+          "p50": 2.387,
+          "p95": 3.501,
+          "p99": 5.049
+        },
+        "writer_execution_ms": {
+          "p50": 3.531,
+          "p95": 5.261,
+          "p99": 5.659
+        },
+        "writer_commit_to_reply_ms": {
+          "p50": 0.621,
+          "p95": 0.931,
+          "p99": 0.95
+        },
+        "advance_1_scheduled_to_claim_ms": {
+          "p50": 5.337,
+          "p95": 8.319,
+          "p99": 8.858
+        },
+        "advance_2_scheduled_to_claim_ms": {
+          "p50": 3.947,
+          "p95": 9.657,
+          "p99": 10.612
+        }
+      },
+      "wal_peak": 27838872
+    },
+    {
+      "tier": 10,
+      "mode": "files",
+      "repeat": 1,
+      "command": "retry",
+      "file_ceiling": {
+        "p95": 8.95,
+        "p99": 9.534
+      },
+      "excess": [],
+      "response": {
+        "p95": 8.643,
+        "p99": 9.021,
+        "n": 20,
+        "verified": 20,
+        "errors": 0,
+        "timeouts": 0,
+        "busy": 0,
+        "unverified": 0,
+        "writer_traced": 20,
+        "queue_wait_p95_ms": 0,
+        "lock_wait_p95_ms": 0,
+        "followthrough_from_send_ms": {
+          "p50": 27.696,
+          "p95": 41.763,
+          "p99": 44.901
+        },
+        "below_2s_p95": true
+      },
+      "writer": {
+        "writer_queue_ms": {
+          "p50": 0,
+          "p95": 0,
+          "p99": 0
+        },
+        "write_lock_ms": {
+          "p50": 0,
+          "p95": 0,
+          "p99": 0
+        },
+        "send_to_writer_start_ms": {
+          "p50": 2.24,
+          "p95": 2.596,
+          "p99": 2.601
+        },
+        "writer_execution_ms": {
+          "p50": 4.506,
+          "p95": 5.309,
+          "p99": 5.636
+        },
+        "writer_commit_to_reply_ms": {
+          "p50": 0.608,
+          "p95": 0.789,
+          "p99": 0.833
+        },
+        "advance_1_scheduled_to_claim_ms": {
+          "p50": 5.525,
+          "p95": 6.611,
+          "p99": 7.257
+        }
+      },
+      "wal_peak": 27838872
+    },
+    {
+      "tier": 10,
+      "mode": "files",
+      "repeat": 2,
+      "command": "approve",
+      "file_ceiling": {
+        "p95": 11.191,
+        "p99": 14.435
+      },
+      "excess": [],
+      "response": {
+        "p95": 11.191,
+        "p99": 13.926,
+        "n": 20,
+        "verified": 20,
+        "errors": 0,
+        "timeouts": 0,
+        "busy": 0,
+        "unverified": 0,
+        "writer_traced": 20,
+        "queue_wait_p95_ms": 0,
+        "lock_wait_p95_ms": 0,
+        "followthrough_from_send_ms": {
+          "p50": 41.9,
+          "p95": 58.941,
+          "p99": 64.818
+        },
+        "below_2s_p95": true
+      },
+      "writer": {
+        "writer_queue_ms": {
+          "p50": 0,
+          "p95": 0,
+          "p99": 1
+        },
+        "write_lock_ms": {
+          "p50": 0,
+          "p95": 0,
+          "p99": 0
+        },
+        "send_to_writer_start_ms": {
+          "p50": 2.764,
+          "p95": 3.814,
+          "p99": 5.535
+        },
+        "writer_execution_ms": {
+          "p50": 3.833,
+          "p95": 7.388,
+          "p99": 8.306
+        },
+        "writer_commit_to_reply_ms": {
+          "p50": 0.636,
+          "p95": 0.997,
+          "p99": 1.003
+        },
+        "advance_1_scheduled_to_claim_ms": {
+          "p50": 6.491,
+          "p95": 10.108,
+          "p99": 11.854
+        },
+        "advance_2_scheduled_to_claim_ms": {
+          "p50": 4.169,
+          "p95": 7.691,
+          "p99": 8.58
+        }
+      },
+      "wal_peak": 27365072
+    },
+    {
+      "tier": 10,
+      "mode": "files",
+      "repeat": 2,
+      "command": "retry",
+      "file_ceiling": {
+        "p95": 8.95,
+        "p99": 9.534
+      },
+      "excess": [],
+      "response": {
+        "p95": 8.95,
+        "p99": 9.534,
+        "n": 20,
+        "verified": 20,
+        "errors": 0,
+        "timeouts": 0,
+        "busy": 0,
+        "unverified": 0,
+        "writer_traced": 20,
+        "queue_wait_p95_ms": 0,
+        "lock_wait_p95_ms": 0,
+        "followthrough_from_send_ms": {
+          "p50": 32.345,
+          "p95": 44.773,
+          "p99": 45.107
+        },
+        "below_2s_p95": true
+      },
+      "writer": {
+        "writer_queue_ms": {
+          "p50": 0,
+          "p95": 0,
+          "p99": 0
+        },
+        "write_lock_ms": {
+          "p50": 0,
+          "p95": 0,
+          "p99": 0
+        },
+        "send_to_writer_start_ms": {
+          "p50": 2.302,
+          "p95": 2.684,
+          "p99": 2.74
+        },
+        "writer_execution_ms": {
+          "p50": 4.844,
+          "p95": 5.547,
+          "p99": 6.805
+        },
+        "writer_commit_to_reply_ms": {
+          "p50": 0.655,
+          "p95": 0.825,
+          "p99": 0.832
+        },
+        "advance_1_scheduled_to_claim_ms": {
+          "p50": 6.108,
+          "p95": 7.992,
+          "p99": 9.197
+        }
+      },
+      "wal_peak": 27365072
+    },
+    {
+      "tier": 10,
+      "mode": "api",
+      "repeat": 2,
+      "command": "approve",
+      "file_ceiling": {
+        "p95": 11.191,
+        "p99": 14.435
+      },
+      "excess": [
+        "p99"
+      ],
+      "response": {
+        "p95": 9.311,
+        "p99": 15.184,
+        "n": 20,
+        "verified": 20,
+        "errors": 0,
+        "timeouts": 0,
+        "busy": 0,
+        "unverified": 0,
+        "writer_traced": 20,
+        "queue_wait_p95_ms": 1,
+        "lock_wait_p95_ms": 0,
+        "followthrough_from_send_ms": {
+          "p50": 45.119,
+          "p95": 68.349,
+          "p99": 69.179
+        },
+        "below_2s_p95": true,
+        "inside_file_percentiles": false
+      },
+      "writer": {
+        "writer_queue_ms": {
+          "p50": 0,
+          "p95": 1,
+          "p99": 2
+        },
+        "write_lock_ms": {
+          "p50": 0,
+          "p95": 0,
+          "p99": 0
+        },
+        "send_to_writer_start_ms": {
+          "p50": 2.761,
+          "p95": 4.27,
+          "p99": 5.185
+        },
+        "writer_execution_ms": {
+          "p50": 3.737,
+          "p95": 5.315,
+          "p99": 8.772
+        },
+        "writer_commit_to_reply_ms": {
+          "p50": 0.658,
+          "p95": 0.905,
+          "p99": 1.227
+        },
+        "advance_1_scheduled_to_claim_ms": {
+          "p50": 6.504,
+          "p95": 10.06,
+          "p99": 11.742
+        },
+        "advance_2_scheduled_to_claim_ms": {
+          "p50": 4.8,
+          "p95": 16.706,
+          "p99": 28.553
+        }
+      },
+      "wal_peak": 26631712
+    },
+    {
+      "tier": 10,
+      "mode": "api",
+      "repeat": 2,
+      "command": "retry",
+      "file_ceiling": {
+        "p95": 8.95,
+        "p99": 9.534
+      },
+      "excess": [
+        "p95"
+      ],
+      "response": {
+        "p95": 9.055,
+        "p99": 9.08,
+        "n": 20,
+        "verified": 20,
+        "errors": 0,
+        "timeouts": 0,
+        "busy": 0,
+        "unverified": 0,
+        "writer_traced": 20,
+        "queue_wait_p95_ms": 0,
+        "lock_wait_p95_ms": 0,
+        "followthrough_from_send_ms": {
+          "p50": 25.975,
+          "p95": 43.882,
+          "p99": 49.3
+        },
+        "below_2s_p95": true,
+        "inside_file_percentiles": false
+      },
+      "writer": {
+        "writer_queue_ms": {
+          "p50": 0,
+          "p95": 0,
+          "p99": 0
+        },
+        "write_lock_ms": {
+          "p50": 0,
+          "p95": 0,
+          "p99": 0
+        },
+        "send_to_writer_start_ms": {
+          "p50": 1.988,
+          "p95": 2.709,
+          "p99": 2.844
+        },
+        "writer_execution_ms": {
+          "p50": 4.337,
+          "p95": 6.039,
+          "p99": 6.423
+        },
+        "writer_commit_to_reply_ms": {
+          "p50": 0.622,
+          "p95": 0.775,
+          "p99": 0.791
+        },
+        "advance_1_scheduled_to_claim_ms": {
+          "p50": 5.96,
+          "p95": 11.231,
+          "p99": 14.72
+        }
+      },
+      "wal_peak": 26631712
+    },
+    {
+      "tier": 10,
+      "mode": "api",
+      "repeat": 3,
+      "command": "approve",
+      "file_ceiling": {
+        "p95": 11.191,
+        "p99": 14.435
+      },
+      "excess": [],
+      "response": {
+        "p95": 10.259,
+        "p99": 12.826,
+        "n": 20,
+        "verified": 20,
+        "errors": 0,
+        "timeouts": 0,
+        "busy": 0,
+        "unverified": 0,
+        "writer_traced": 20,
+        "queue_wait_p95_ms": 0,
+        "lock_wait_p95_ms": 0,
+        "followthrough_from_send_ms": {
+          "p50": 45.352,
+          "p95": 60.435,
+          "p99": 71.226
+        },
+        "below_2s_p95": true,
+        "inside_file_percentiles": true
+      },
+      "writer": {
+        "writer_queue_ms": {
+          "p50": 0,
+          "p95": 0,
+          "p99": 0
+        },
+        "write_lock_ms": {
+          "p50": 0,
+          "p95": 0,
+          "p99": 0
+        },
+        "send_to_writer_start_ms": {
+          "p50": 2.494,
+          "p95": 4.708,
+          "p99": 5.66
+        },
+        "writer_execution_ms": {
+          "p50": 3.625,
+          "p95": 6.629,
+          "p99": 7.284
+        },
+        "writer_commit_to_reply_ms": {
+          "p50": 0.773,
+          "p95": 1.029,
+          "p99": 1.039
+        },
+        "advance_1_scheduled_to_claim_ms": {
+          "p50": 6.46,
+          "p95": 10.168,
+          "p99": 11.702
+        },
+        "advance_2_scheduled_to_claim_ms": {
+          "p50": 4.936,
+          "p95": 9.951,
+          "p99": 10.287
+        }
+      },
+      "wal_peak": 27109632
+    },
+    {
+      "tier": 10,
+      "mode": "api",
+      "repeat": 3,
+      "command": "retry",
+      "file_ceiling": {
+        "p95": 8.95,
+        "p99": 9.534
+      },
+      "excess": [
+        "p95",
+        "p99"
+      ],
+      "response": {
+        "p95": 9.283,
+        "p99": 10.644,
+        "n": 20,
+        "verified": 20,
+        "errors": 0,
+        "timeouts": 0,
+        "busy": 0,
+        "unverified": 0,
+        "writer_traced": 20,
+        "queue_wait_p95_ms": 0,
+        "lock_wait_p95_ms": 0,
+        "followthrough_from_send_ms": {
+          "p50": 26.48,
+          "p95": 43.918,
+          "p99": 48.338
+        },
+        "below_2s_p95": true,
+        "inside_file_percentiles": false
+      },
+      "writer": {
+        "writer_queue_ms": {
+          "p50": 0,
+          "p95": 0,
+          "p99": 0
+        },
+        "write_lock_ms": {
+          "p50": 0,
+          "p95": 0,
+          "p99": 0
+        },
+        "send_to_writer_start_ms": {
+          "p50": 2.032,
+          "p95": 2.778,
+          "p99": 2.812
+        },
+        "writer_execution_ms": {
+          "p50": 4.229,
+          "p95": 5.986,
+          "p99": 6.958
+        },
+        "writer_commit_to_reply_ms": {
+          "p50": 0.709,
+          "p95": 0.978,
+          "p99": 1.308
+        },
+        "advance_1_scheduled_to_claim_ms": {
+          "p50": 5.4,
+          "p95": 9.132,
+          "p99": 9.532
+        }
+      },
+      "wal_peak": 27109632
+    },
+    {
+      "tier": 10,
+      "mode": "files",
+      "repeat": 3,
+      "command": "approve",
+      "file_ceiling": {
+        "p95": 11.191,
+        "p99": 14.435
+      },
+      "excess": [],
+      "response": {
+        "p95": 9.718,
+        "p99": 14.435,
+        "n": 20,
+        "verified": 20,
+        "errors": 0,
+        "timeouts": 0,
+        "busy": 0,
+        "unverified": 0,
+        "writer_traced": 20,
+        "queue_wait_p95_ms": 0,
+        "lock_wait_p95_ms": 0,
+        "followthrough_from_send_ms": {
+          "p50": 45.398,
+          "p95": 66.538,
+          "p99": 72.076
+        },
+        "below_2s_p95": true
+      },
+      "writer": {
+        "writer_queue_ms": {
+          "p50": 0,
+          "p95": 0,
+          "p99": 0
+        },
+        "write_lock_ms": {
+          "p50": 0,
+          "p95": 0,
+          "p99": 0
+        },
+        "send_to_writer_start_ms": {
+          "p50": 2.611,
+          "p95": 3.588,
+          "p99": 6.099
+        },
+        "writer_execution_ms": {
+          "p50": 3.985,
+          "p95": 5.123,
+          "p99": 7.402
+        },
+        "writer_commit_to_reply_ms": {
+          "p50": 0.698,
+          "p95": 0.934,
+          "p99": 1.007
+        },
+        "advance_1_scheduled_to_claim_ms": {
+          "p50": 5.45,
+          "p95": 10.414,
+          "p99": 12.12
+        },
+        "advance_2_scheduled_to_claim_ms": {
+          "p50": 4.267,
+          "p95": 8.18,
+          "p99": 15.05
+        }
+      },
+      "wal_peak": 27838872
+    },
+    {
+      "tier": 10,
+      "mode": "files",
+      "repeat": 3,
+      "command": "retry",
+      "file_ceiling": {
+        "p95": 8.95,
+        "p99": 9.534
+      },
+      "excess": [],
+      "response": {
+        "p95": 8.673,
+        "p99": 8.71,
+        "n": 20,
+        "verified": 20,
+        "errors": 0,
+        "timeouts": 0,
+        "busy": 0,
+        "unverified": 0,
+        "writer_traced": 20,
+        "queue_wait_p95_ms": 0,
+        "lock_wait_p95_ms": 0,
+        "followthrough_from_send_ms": {
+          "p50": 26.32,
+          "p95": 41.238,
+          "p99": 42.737
+        },
+        "below_2s_p95": true
+      },
+      "writer": {
+        "writer_queue_ms": {
+          "p50": 0,
+          "p95": 0,
+          "p99": 1
+        },
+        "write_lock_ms": {
+          "p50": 0,
+          "p95": 0,
+          "p99": 0
+        },
+        "send_to_writer_start_ms": {
+          "p50": 2.093,
+          "p95": 2.622,
+          "p99": 2.647
+        },
+        "writer_execution_ms": {
+          "p50": 4.654,
+          "p95": 5.498,
+          "p99": 5.56
+        },
+        "writer_commit_to_reply_ms": {
+          "p50": 0.688,
+          "p95": 0.938,
+          "p99": 0.969
+        },
+        "advance_1_scheduled_to_claim_ms": {
+          "p50": 6.135,
+          "p95": 6.807,
+          "p99": 13.203
+        }
+      },
+      "wal_peak": 27838872
+    }
+  ]
+}

@@ -1,0 +1,2041 @@
+{
+  "cases": [
+    {
+      "case_id": "declaration-preflight-and-unproven-cutover",
+      "criteria": [
+        "rollout"
+      ],
+      "full_acceptance": "not_proven",
+      "native_regressions": "partial",
+      "predicates": [
+        {
+          "check": "declaration-owner",
+          "executed_test": "p117_real_sidecar_enforce_preflight_passes_without_attesting_cutover",
+          "expected_test": "p117_real_sidecar_enforce_preflight_passes_without_attesting_cutover",
+          "status": "passed"
+        },
+        {
+          "check": "frozen-transport",
+          "executed_test": "p117_transport_is_frozen_and_legacy_snapshots_keep_the_file_contract",
+          "expected_test": "p117_transport_is_frozen_and_legacy_snapshots_keep_the_file_contract",
+          "status": "passed"
+        }
+      ],
+      "remaining": "Stock route handoff and qualified cutover observation"
+    },
+    {
+      "case_id": "unsupported-binding-and-real-adapter-admission",
+      "criteria": [
+        "E1",
+        "supported_profile_matrix"
+      ],
+      "full_acceptance": "not_proven",
+      "native_regressions": "partial",
+      "predicates": [
+        {
+          "check": "admission",
+          "executed_test": "p117_both_executable_presets_admit_inline_idea_without_file_binding",
+          "expected_test": "p117_both_executable_presets_admit_inline_idea_without_file_binding",
+          "status": "passed"
+        },
+        {
+          "check": "admission",
+          "executed_test": "p117_unknown_input_is_rejected_with_stage_name_and_reason",
+          "expected_test": "p117_unknown_input_is_rejected_with_stage_name_and_reason",
+          "status": "passed"
+        },
+        {
+          "check": "admission",
+          "executed_test": "p117_unknown_output_is_rejected_before_provider_dispatch",
+          "expected_test": "p117_unknown_output_is_rejected_before_provider_dispatch",
+          "status": "passed"
+        },
+        {
+          "check": "admission",
+          "executed_test": "p117_unknown_exists_binding_is_rejected",
+          "expected_test": "p117_unknown_exists_binding_is_rejected",
+          "status": "passed"
+        },
+        {
+          "check": "admission",
+          "executed_test": "p117_conditional_retry_input_is_checked",
+          "expected_test": "p117_conditional_retry_input_is_checked",
+          "status": "passed"
+        },
+        {
+          "check": "admission",
+          "executed_test": "p117_ollama_rejects_non_writer_and_ordinary_writer",
+          "expected_test": "p117_ollama_rejects_non_writer_and_ordinary_writer",
+          "status": "passed"
+        },
+        {
+          "check": "admission",
+          "executed_test": "p117_ollama_rejects_dynamic_and_escalation_profiles",
+          "expected_test": "p117_ollama_rejects_dynamic_and_escalation_profiles",
+          "status": "passed"
+        },
+        {
+          "check": "admission",
+          "executed_test": "p117_ollama_rejects_unpinned_or_incompatible_repair",
+          "expected_test": "p117_ollama_rejects_unpinned_or_incompatible_repair",
+          "status": "passed"
+        },
+        {
+          "check": "admission",
+          "executed_test": "p117_ollama_admits_only_bounded_targeted_repair",
+          "expected_test": "p117_ollama_admits_only_bounded_targeted_repair",
+          "status": "passed"
+        },
+        {
+          "check": "admission",
+          "executed_test": "p117_ollama_preserves_frozen_file_bindings",
+          "expected_test": "p117_ollama_preserves_frozen_file_bindings",
+          "status": "passed"
+        },
+        {
+          "check": "admission",
+          "executed_test": "p117_qwen4_new_run_and_frozen_writer_use_distinct_exact_pins",
+          "expected_test": "p117_qwen4_new_run_and_frozen_writer_use_distinct_exact_pins",
+          "status": "passed"
+        },
+        {
+          "check": "bounded-writer",
+          "executed_test": "adapters::ollama_text::tests::exact_frozen_catalog_rejects_retagging_or_duplicate_descriptors",
+          "expected_test": "exact_frozen_catalog_rejects_retagging_or_duplicate_descriptors",
+          "status": "passed"
+        },
+        {
+          "check": "bounded-writer",
+          "executed_test": "adapters::ollama_text::tests::bounded_http_has_exact_admission_order_and_no_tool_authority",
+          "expected_test": "bounded_http_has_exact_admission_order_and_no_tool_authority",
+          "status": "passed"
+        },
+        {
+          "check": "bounded-writer",
+          "executed_test": "adapters::ollama_text::tests::bounded_http_does_not_dispatch_without_exact_model_catalog",
+          "expected_test": "bounded_http_does_not_dispatch_without_exact_model_catalog",
+          "status": "passed"
+        },
+        {
+          "check": "admission",
+          "executed_test": "p117_new_run_rejects_inherited_targeted_writer_without_enforced_permissions",
+          "expected_test": "p117_new_run_rejects_inherited_targeted_writer_without_enforced_permissions",
+          "status": "passed"
+        },
+        {
+          "check": "admission",
+          "executed_test": "p117_new_run_rejects_targeted_escalation_without_enforced_permissions",
+          "expected_test": "p117_new_run_rejects_targeted_escalation_without_enforced_permissions",
+          "status": "passed"
+        },
+        {
+          "check": "admission",
+          "executed_test": "p117_production_repair_admission_preserves_ordinary_and_frozen_codex",
+          "expected_test": "p117_production_repair_admission_preserves_ordinary_and_frozen_codex",
+          "status": "passed"
+        },
+        {
+          "check": "retained-draft-executor",
+          "executed_test": "unsupported_production_codex_fails_with_permission_diagnostic_before_dispatch",
+          "expected_test": "unsupported_production_codex_fails_with_permission_diagnostic_before_dispatch",
+          "status": "passed"
+        },
+        {
+          "check": "profile-inventory",
+          "executed_test": "p117_profile_matrix_covers_routes_and_real_adapters",
+          "expected_test": "p117_profile_matrix_covers_routes_and_real_adapters",
+          "status": "passed"
+        },
+        {
+          "check": "profile-adapters",
+          "executed_test": "p117_all_shipped_profiles_exchange_versioned_records_through_real_adapters",
+          "expected_test": "p117_all_shipped_profiles_exchange_versioned_records_through_real_adapters",
+          "status": "passed"
+        },
+        {
+          "check": "admission",
+          "executed_test": "rejects_known_conditional_input_on_ordinary_task",
+          "expected_test": "rejects_known_conditional_input_on_ordinary_task",
+          "status": "passed"
+        },
+        {
+          "check": "versioned-engine",
+          "executed_test": "orchestrator::tests::review_context::p117_unopted_stock_writer_receives_conditional_input_from_exact_transition",
+          "expected_test": "p117_unopted_stock_writer_receives_conditional_input_from_exact_transition",
+          "status": "passed"
+        },
+        {
+          "check": "input-preflight",
+          "executed_test": "orchestrator::tests::p049_input_preflight_failure_does_not_reuse_prior_escalation_trigger",
+          "expected_test": "p049_input_preflight_failure_does_not_reuse_prior_escalation_trigger",
+          "status": "passed"
+        },
+        {
+          "check": "escalation-authority",
+          "executed_test": "orchestrator::tests::p058_escalation_retry_uses_durable_current_backend_profile_tier",
+          "expected_test": "p058_escalation_retry_uses_durable_current_backend_profile_tier",
+          "status": "passed"
+        },
+        {
+          "check": "admission",
+          "executed_test": "p117_unknown_failure_handler_input_is_checked",
+          "expected_test": "p117_unknown_failure_handler_input_is_checked",
+          "status": "passed"
+        }
+      ],
+      "remaining": "Full installed adapter/profile matrix"
+    },
+    {
+      "case_id": "whole-process-file-observer-calibration",
+      "criteria": [
+        "E1"
+      ],
+      "full_acceptance": "not_proven",
+      "native_regressions": "partial",
+      "predicates": [
+        {
+          "check": "versioned-engine",
+          "executed_test": "orchestrator::tests::versioned_boundary_outputs::p117_boundary_missing_assessment_ignores_a_legacy_passing_file",
+          "expected_test": "p117_boundary_missing_assessment_ignores_a_legacy_passing_file",
+          "status": "passed"
+        }
+      ],
+      "remaining": "Lossless process-tree observation including absent stat and unclassified paths on the stock route"
+    },
+    {
+      "case_id": "atomic-triple-output-and-stale-competitor",
+      "criteria": [
+        "E2"
+      ],
+      "full_acceptance": "not_proven",
+      "native_regressions": "partial",
+      "predicates": [
+        {
+          "check": "versioned-engine",
+          "executed_test": "workflow_records::retry_diagnostics::tests::p117_only_frozen_missing_field_names_reach_the_retry_binding",
+          "expected_test": "p117_only_frozen_missing_field_names_reach_the_retry_binding",
+          "status": "passed"
+        },
+        {
+          "check": "workflow-output-store",
+          "executed_test": "proof_tests::p117_proof_stream_exceeds_text_limit_and_survives_atomic_replay",
+          "expected_test": "p117_proof_stream_exceeds_text_limit_and_survives_atomic_replay",
+          "status": "passed"
+        },
+        {
+          "check": "workflow-output-store",
+          "executed_test": "proof_tests::p117_proof_reclaimed_execution_transfers_only_submitted_bytes",
+          "expected_test": "p117_proof_reclaimed_execution_transfers_only_submitted_bytes",
+          "status": "passed"
+        },
+        {
+          "check": "proof-recovery",
+          "executed_test": "review_storage::recovery::proof_files_tests::cold_snapshot_proof_restore_reads_chunks_and_rechecks_revocation",
+          "expected_test": "cold_snapshot_proof_restore_reads_chunks_and_rechecks_revocation",
+          "status": "passed"
+        },
+        {
+          "check": "proof-recovery",
+          "executed_test": "review_storage::recovery::proof_files_tests::proof_only_b_archive_restores_from_sidecar_without_original_raw_source",
+          "expected_test": "proof_only_b_archive_restores_from_sidecar_without_original_raw_source",
+          "status": "passed"
+        },
+        {
+          "check": "proof-recovery",
+          "executed_test": "review_storage::recovery::proof_files_tests::b_proof_archive_missing_refs_metadata_corruption_and_wrong_identity_hold",
+          "expected_test": "b_proof_archive_missing_refs_metadata_corruption_and_wrong_identity_hold",
+          "status": "passed"
+        },
+        {
+          "check": "proof-recovery",
+          "executed_test": "review_storage::recovery::proof_files_tests::postgres_mixed_b_archive_recovers_actual_pg_rows_and_raw_proof_loss",
+          "expected_test": "postgres_mixed_b_archive_recovers_actual_pg_rows_and_raw_proof_loss",
+          "status": "passed"
+        },
+        {
+          "check": "proof-recovery",
+          "executed_test": "review_storage::recovery::proof_files_tests::postgres_proof_only_b_archive_restores_before_activation_and_missing_blob_holds",
+          "expected_test": "postgres_proof_only_b_archive_restores_before_activation_and_missing_blob_holds",
+          "status": "passed"
+        },
+        {
+          "check": "proof-recovery",
+          "executed_test": "review_storage::recovery::proof_files_tests::cancelled_proof_backup_retains_existing_lock_until_physical_copy_finishes",
+          "expected_test": "cancelled_proof_backup_retains_existing_lock_until_physical_copy_finishes",
+          "status": "passed"
+        },
+        {
+          "check": "workflow-output-store",
+          "executed_test": "proof_tests::p117_proof_headers_and_human_metadata_require_fresh_release",
+          "expected_test": "p117_proof_headers_and_human_metadata_require_fresh_release",
+          "status": "passed"
+        },
+        {
+          "check": "workflow-output-store",
+          "executed_test": "proof_tests::p117_proof_interrupt_retry_and_wrong_execution_never_link_by_hash",
+          "expected_test": "p117_proof_interrupt_retry_and_wrong_execution_never_link_by_hash",
+          "status": "passed"
+        },
+        {
+          "check": "proof-http-boundary",
+          "executed_test": "server::workflow_proofs::tests::p117_proof_http_requires_live_capabilities_and_pinned_source",
+          "expected_test": "p117_proof_http_requires_live_capabilities_and_pinned_source",
+          "status": "passed"
+        },
+        {
+          "check": "workflow-output-store",
+          "executed_test": "snapshot_bundle_cas_idempotency_scope_and_transaction_rollback",
+          "expected_test": "snapshot_bundle_cas_idempotency_scope_and_transaction_rollback",
+          "status": "passed"
+        },
+        {
+          "check": "retained-draft-executor",
+          "executed_test": "schema_valid_eight_of_nine_fails_while_corrected_nine_of_nine_is_accepted",
+          "expected_test": "schema_valid_eight_of_nine_fails_while_corrected_nine_of_nine_is_accepted",
+          "status": "passed"
+        },
+        {
+          "check": "retained-draft-executor",
+          "executed_test": "normal_executor_repairs_one_missing_field_without_regenerating_three_outputs",
+          "expected_test": "normal_executor_repairs_one_missing_field_without_regenerating_three_outputs",
+          "status": "passed"
+        }
+      ],
+      "remaining": "Matched archived 9-ID repair, external wait and competing submission in the same trial"
+    },
+    {
+      "case_id": "draft-and-accepted-response-crash-windows",
+      "criteria": [
+        "E3"
+      ],
+      "full_acceptance": "not_proven",
+      "native_regressions": "partial",
+      "predicates": [
+        {
+          "check": "mcp-versioned-read-write",
+          "executed_test": "server::tests::p114_workflow_outputs_mcp_stages_privately_and_reads_verified_run_scoped_version",
+          "expected_test": "p114_workflow_outputs_mcp_stages_privately_and_reads_verified_run_scoped_version",
+          "status": "passed"
+        },
+        {
+          "check": "retained-draft-executor",
+          "executed_test": "restart_after_real_writer_staging_accepts_original_root_without_second_provider_call",
+          "expected_test": "restart_after_real_writer_staging_accepts_original_root_without_second_provider_call",
+          "status": "passed"
+        },
+        {
+          "check": "retained-draft-executor",
+          "executed_test": "accepted_repaired_child_and_work_completion_commit_as_one_transaction",
+          "expected_test": "accepted_repaired_child_and_work_completion_commit_as_one_transaction",
+          "status": "passed"
+        }
+      ],
+      "remaining": "Two archive crash windows and uninterrupted routes"
+    },
+    {
+      "case_id": "approval-binding-and-external-reconciliation",
+      "criteria": [
+        "E4"
+      ],
+      "full_acceptance": "not_proven",
+      "native_regressions": "partial",
+      "predicates": [
+        {
+          "check": "versioned-engine",
+          "executed_test": "release::supervision::tests::p117_verified_sandbox_requires_explicit_frozen_configuration",
+          "expected_test": "p117_verified_sandbox_requires_explicit_frozen_configuration",
+          "status": "passed"
+        },
+        {
+          "check": "review-context-receipts",
+          "executed_test": "executor::review_context_receipt_tests::review_context_native_file_receipt_preserves_snapshot_and_original_source_authorization",
+          "expected_test": "review_context_native_file_receipt_preserves_snapshot_and_original_source_authorization",
+          "status": "passed"
+        },
+        {
+          "check": "review-context-receipts",
+          "executed_test": "executor::review_context_receipt_tests::review_context_native_receipt_partial_projection_failure_replays_accepted_bytes",
+          "expected_test": "review_context_native_receipt_partial_projection_failure_replays_accepted_bytes",
+          "status": "passed"
+        },
+        {
+          "check": "versioned-engine",
+          "executed_test": "release::process::tests::p117_dropped_release_future_kills_descendant_holding_pipe_after_leader_exit",
+          "expected_test": "p117_dropped_release_future_kills_descendant_holding_pipe_after_leader_exit",
+          "status": "passed"
+        },
+        {
+          "check": "release-recovery",
+          "executed_test": "p117_release_supervision::versioned_file_control_expired_dispatch_reaches_no_receiver",
+          "expected_test": "versioned_file_control_expired_dispatch_reaches_no_receiver",
+          "status": "passed"
+        },
+        {
+          "check": "release-recovery",
+          "executed_test": "p117_release_supervision::versioned_file_control_stale_settlement_rolls_back_both_outcomes",
+          "expected_test": "versioned_file_control_stale_settlement_rolls_back_both_outcomes",
+          "status": "passed"
+        },
+        {
+          "check": "release-recovery",
+          "executed_test": "p117_release_supervision::versioned_file_control_p113_stale_settlement_preserves_receipt_frontier",
+          "expected_test": "versioned_file_control_p113_stale_settlement_preserves_receipt_frontier",
+          "status": "passed"
+        },
+        {
+          "check": "release-recovery",
+          "executed_test": "p117_release_supervision::versioned_stalled_build_releases_capacity_and_reaps_process_group",
+          "expected_test": "versioned_stalled_build_releases_capacity_and_reaps_process_group",
+          "status": "passed"
+        },
+        {
+          "check": "release-recovery",
+          "executed_test": "p117_release_supervision::versioned_cancelled_build_releases_capacity_and_reaps_process_group",
+          "expected_test": "versioned_cancelled_build_releases_capacity_and_reaps_process_group",
+          "status": "passed"
+        },
+        {
+          "check": "release-recovery",
+          "executed_test": "p117_release_supervision::versioned_matched_file_control_requires_receiver_acknowledgement",
+          "expected_test": "versioned_matched_file_control_requires_receiver_acknowledgement",
+          "status": "passed"
+        },
+        {
+          "check": "versioned-engine",
+          "executed_test": "orchestrator::tests::versioned_boundary_outputs::p117_boundary_approval_uses_exact_versions_without_workflow_files",
+          "expected_test": "p117_boundary_approval_uses_exact_versions_without_workflow_files",
+          "status": "passed"
+        },
+        {
+          "check": "versioned-engine",
+          "executed_test": "command_handler::post_approval_preparation_tests::p117_resume_post_approval_tasks_only_after_the_last_wait",
+          "expected_test": "p117_resume_post_approval_tasks_only_after_the_last_wait",
+          "status": "passed"
+        },
+        {
+          "check": "run-state-owner",
+          "executed_test": "executor::run_state_output_tests::run_state_rebuild_replaces_forged_or_missing_export_without_importing_it",
+          "expected_test": "run_state_rebuild_replaces_forged_or_missing_export_without_importing_it",
+          "status": "passed"
+        },
+        {
+          "check": "postgres-approval",
+          "executed_test": "repos::workflow_conflicts::transition_tests::p117_pg_gate_blocker_waits_for_control_publication",
+          "expected_test": "p117_pg_gate_blocker_waits_for_control_publication",
+          "status": "passed"
+        },
+        {
+          "check": "postgres-approval",
+          "executed_test": "session_store::authority::native::transition::tests::p117_pg_gate_requires_approval_pin_after_proposal_publication",
+          "expected_test": "p117_pg_gate_requires_approval_pin_after_proposal_publication",
+          "status": "passed"
+        },
+        {
+          "check": "postgres-receipt",
+          "executed_test": "repos::workflow_outputs::native::tests::postgres_history_has_one_live_body_and_a_verified_independent_archive",
+          "expected_test": "postgres_history_has_one_live_body_and_a_verified_independent_archive",
+          "status": "passed"
+        },
+        {
+          "check": "versioned-engine",
+          "executed_test": "command_handler::tests::p117_post_approval_absence_is_bound_to_both_verified_snapshots_and_stage",
+          "expected_test": "p117_post_approval_absence_is_bound_to_both_verified_snapshots_and_stage",
+          "status": "passed"
+        },
+        {
+          "check": "versioned-engine",
+          "executed_test": "command_handler::tests::p117_post_approval_legacy_file_run_never_reuses_snapshot_absence",
+          "expected_test": "p117_post_approval_legacy_file_run_never_reuses_snapshot_absence",
+          "status": "passed"
+        },
+        {
+          "check": "versioned-engine",
+          "executed_test": "command_handler::tests::p117_post_approval_contention_and_eviction_use_the_compiler",
+          "expected_test": "p117_post_approval_contention_and_eviction_use_the_compiler",
+          "status": "passed"
+        },
+        {
+          "check": "frozen-plan-cache",
+          "executed_test": "compiler::snapshot_plan_cache_tests::repeated_frozen_plan_reuses_compilation_and_returns_independent_values",
+          "expected_test": "repeated_frozen_plan_reuses_compilation_and_returns_independent_values",
+          "status": "passed"
+        },
+        {
+          "check": "frozen-plan-cache",
+          "executed_test": "compiler::snapshot_plan_cache_tests::invalid_frozen_contract_still_fails_after_a_valid_plan_was_compiled",
+          "expected_test": "invalid_frozen_contract_still_fails_after_a_valid_plan_was_compiled",
+          "status": "passed"
+        },
+        {
+          "check": "frozen-plan-cache",
+          "executed_test": "compiler::snapshot_plan_cache_tests::concurrent_frozen_replays_return_equal_independent_plans",
+          "expected_test": "concurrent_frozen_replays_return_equal_independent_plans",
+          "status": "passed"
+        },
+        {
+          "check": "frozen-plan-cache",
+          "executed_test": "compiler::snapshot_cache::tests::encoded_budget_and_duplicate_keys_do_not_expand_retention",
+          "expected_test": "encoded_budget_and_duplicate_keys_do_not_expand_retention",
+          "status": "passed"
+        },
+        {
+          "check": "scheduler-refresh",
+          "executed_test": "p117_empty_queue_refresh_keeps_active_max_and_validates_running_work",
+          "expected_test": "p117_empty_queue_refresh_keeps_active_max_and_validates_running_work",
+          "status": "passed"
+        },
+        {
+          "check": "scheduler-refresh",
+          "executed_test": "command_handler_refreshes_scheduler_projection_with_configured_capacity",
+          "expected_test": "command_handler_refreshes_scheduler_projection_with_configured_capacity",
+          "status": "passed"
+        },
+        {
+          "check": "release-recovery",
+          "executed_test": "versioned_connect_lost_acknowledgement_holds_without_another_upload",
+          "expected_test": "versioned_connect_lost_acknowledgement_holds_without_another_upload",
+          "status": "passed"
+        },
+        {
+          "check": "versioned-engine",
+          "executed_test": "orchestrator::tests::p114_cohort::p117_approval_rejection_and_new_grant_follow_their_own_gate_attempts",
+          "expected_test": "p117_approval_rejection_and_new_grant_follow_their_own_gate_attempts",
+          "status": "passed"
+        },
+        {
+          "check": "release-recovery",
+          "executed_test": "p117_historical_upload::versioned_replay_rejects_republished_identical_git_or_connect_inputs",
+          "expected_test": "versioned_replay_rejects_republished_identical_git_or_connect_inputs",
+          "status": "passed"
+        },
+        {
+          "check": "release-recovery",
+          "executed_test": "versioned_settled_archive_is_available_for_first_upload_after_restart",
+          "expected_test": "versioned_settled_archive_is_available_for_first_upload_after_restart",
+          "status": "passed"
+        },
+        {
+          "check": "mcp-live-p117-readback",
+          "executed_test": "server::tests::p117_readback_public_start_and_receipt_generation_after_finalizer",
+          "expected_test": "p117_readback_public_start_and_receipt_generation_after_finalizer",
+          "status": "passed"
+        },
+        {
+          "check": "receiver-delivery",
+          "executed_test": "p117_connect_sends_real_bytes_and_requires_receiver_acknowledgement",
+          "expected_test": "p117_connect_sends_real_bytes_and_requires_receiver_acknowledgement",
+          "status": "passed"
+        },
+        {
+          "check": "mcp-force-reconcile",
+          "executed_test": "p117_connect_force_reconcile_preserves_original_effect",
+          "expected_test": "p117_connect_force_reconcile_preserves_original_effect",
+          "status": "passed"
+        },
+        {
+          "check": "graphql-force-reconcile",
+          "executed_test": "schema::tests::p117_force_reconcile_returns_the_verified_settlement_tool",
+          "expected_test": "p117_force_reconcile_returns_the_verified_settlement_tool",
+          "status": "passed"
+        }
+      ],
+      "remaining": "Complete stock route and pinned external receiver across two restarts"
+    },
+    {
+      "case_id": "human-files-lazy-authorization-and-old-links",
+      "criteria": [
+        "humanFiles",
+        "humanFile"
+      ],
+      "full_acceptance": "not_proven",
+      "native_regressions": "partial",
+      "predicates": [
+        {
+          "check": "publication-store",
+          "executed_test": "pinned_approval_survives_restart_and_machine_output_growth",
+          "expected_test": "pinned_approval_survives_restart_and_machine_output_growth",
+          "status": "passed"
+        },
+        {
+          "check": "publication-store",
+          "executed_test": "large_publication_list_reads_only_reachable_sources",
+          "expected_test": "large_publication_list_reads_only_reachable_sources",
+          "status": "passed"
+        },
+        {
+          "check": "publication-release",
+          "executed_test": "repos::human_files::release_tests::open_metadata_and_inline_text_hide_stale_read_snapshot",
+          "expected_test": "open_metadata_and_inline_text_hide_stale_read_snapshot",
+          "status": "passed"
+        },
+        {
+          "check": "human-http-boundary",
+          "executed_test": "server::tests::human_files::human_files_http_boundary_separates_reports_and_downloads_only_the_selected_part",
+          "expected_test": "human_files_http_boundary_separates_reports_and_downloads_only_the_selected_part",
+          "status": "passed"
+        },
+        {
+          "check": "human-http-boundary",
+          "executed_test": "server::tests::human_files::human_files_http_boundary_reports_hide_denials_and_surface_receipt_outage",
+          "expected_test": "human_files_http_boundary_reports_hide_denials_and_surface_receipt_outage",
+          "status": "passed"
+        },
+        {
+          "check": "human-http-boundary",
+          "executed_test": "server::tests::human_files::human_files_http_boundary_diagnostic_requires_bound_producer_and_fresh_policy",
+          "expected_test": "human_files_http_boundary_diagnostic_requires_bound_producer_and_fresh_policy",
+          "status": "passed"
+        },
+        {
+          "check": "human-daemon-revocation",
+          "executed_test": "human_files::human_file_http_observes_principal_reload_on_the_normal_daemon",
+          "expected_test": "human_file_http_observes_principal_reload_on_the_normal_daemon",
+          "status": "passed"
+        }
+      ],
+      "remaining": "Full UI and list read-cost measurements"
+    },
+    {
+      "case_id": "required-api-read-outage",
+      "criteria": [
+        "execution",
+        "rollback"
+      ],
+      "full_acceptance": "not_proven",
+      "native_regressions": "partial",
+      "predicates": [
+        {
+          "check": "versioned-engine",
+          "executed_test": "orchestrator::tests::versioned_boundary_outputs::p117_required_read_outage_preserves_exact_generation_and_blocks_boundary",
+          "expected_test": "p117_required_read_outage_preserves_exact_generation_and_blocks_boundary",
+          "status": "passed"
+        },
+        {
+          "check": "versioned-engine",
+          "executed_test": "orchestrator::tests::p114_cohort::p117_right_operand_requires_readable_record_and_field",
+          "expected_test": "p117_right_operand_requires_readable_record_and_field",
+          "status": "passed"
+        },
+        {
+          "check": "versioned-engine",
+          "executed_test": "orchestrator::tests::p114_cohort::p117_branch_uses_one_frontier_for_operator_override_and_accepted_records",
+          "expected_test": "p117_branch_uses_one_frontier_for_operator_override_and_accepted_records",
+          "status": "passed"
+        }
+      ],
+      "remaining": "Operator-visible reason and calibrated observation of attempted file operations"
+    },
+    {
+      "case_id": "relative-and-absolute-command-latency",
+      "criteria": [
+        "DB1"
+      ],
+      "full_acceptance": "not_proven",
+      "native_regressions": "not_proven",
+      "predicates": [],
+      "remaining": "Preregistered paired DB1 workload"
+    },
+    {
+      "case_id": "wal-search-catchup-and-exact-read",
+      "criteria": [
+        "DB2"
+      ],
+      "full_acceptance": "not_proven",
+      "native_regressions": "not_proven",
+      "predicates": [],
+      "remaining": "Marked command and authorized search catch-up"
+    },
+    {
+      "case_id": "load-restart-and-command-replay-integrity",
+      "criteria": [
+        "DB3"
+      ],
+      "full_acceptance": "not_proven",
+      "native_regressions": "partial",
+      "predicates": [
+        {
+          "check": "startup-replay",
+          "executed_test": "p082_r01_startup_requeue_crash_replay_requeues_same_generation",
+          "expected_test": "p082_r01_startup_requeue_crash_replay_requeues_same_generation",
+          "status": "passed"
+        },
+        {
+          "check": "startup-replay",
+          "executed_test": "p082_r16_startup_requeue_exhausted_non_replay_holds_without_duplicating_work",
+          "expected_test": "p082_r16_startup_requeue_exhausted_non_replay_holds_without_duplicating_work",
+          "status": "passed"
+        },
+        {
+          "check": "startup-replay",
+          "executed_test": "p082_r03_stage_recovery_snapshot_json_accessor_reads_readback",
+          "expected_test": "p082_r03_stage_recovery_snapshot_json_accessor_reads_readback",
+          "status": "passed"
+        },
+        {
+          "check": "startup-replay",
+          "executed_test": "p082_r05_xcode_payload_claude_default_not_standard_stale_within_grace",
+          "expected_test": "p082_r05_xcode_payload_claude_default_not_standard_stale_within_grace",
+          "status": "passed"
+        },
+        {
+          "check": "startup-replay",
+          "executed_test": "p082_readback_accessor_tolerates_malformed_mutable_json_columns",
+          "expected_test": "p082_readback_accessor_tolerates_malformed_mutable_json_columns",
+          "status": "passed"
+        },
+        {
+          "check": "startup-replay",
+          "executed_test": "p117_startup_requeue_rejects_an_unrelated_repair_without_overwriting_it",
+          "expected_test": "p117_startup_requeue_rejects_an_unrelated_repair_without_overwriting_it",
+          "status": "passed"
+        },
+        {
+          "check": "workflow-output-store",
+          "executed_test": "snapshot_bundle_cas_idempotency_scope_and_transaction_rollback",
+          "expected_test": "snapshot_bundle_cas_idempotency_scope_and_transaction_rollback",
+          "status": "passed"
+        }
+      ],
+      "remaining": "Loaded process restart, redelivery and pinned receipt comparison"
+    },
+    {
+      "case_id": "rollback-preserves-frozen-modes-and-history",
+      "criteria": [
+        "rollout",
+        "rollback",
+        "full_cutover"
+      ],
+      "full_acceptance": "not_proven",
+      "native_regressions": "partial",
+      "predicates": [
+        {
+          "check": "rollback",
+          "executed_test": "p117_rollback_stops_new_admission_and_preserves_both_snapshots",
+          "expected_test": "p117_rollback_stops_new_admission_and_preserves_both_snapshots",
+          "status": "passed"
+        },
+        {
+          "check": "legacy-transport-recovery",
+          "executed_test": "p117_snapshotless_run_keeps_file_transport_before_current_api_admission",
+          "expected_test": "p117_snapshotless_run_keeps_file_transport_before_current_api_admission",
+          "status": "passed"
+        },
+        {
+          "check": "versioned-engine",
+          "executed_test": "orchestrator::tests::p114_cohort::p117_legacy_file_gate_requires_the_decision_of_its_own_attempt",
+          "expected_test": "p117_legacy_file_gate_requires_the_decision_of_its_own_attempt",
+          "status": "passed"
+        },
+        {
+          "check": "admission",
+          "executed_test": "p114_atomic_control_compiles_independently_of_strict_api_admission",
+          "expected_test": "p114_atomic_control_compiles_independently_of_strict_api_admission",
+          "status": "passed"
+        },
+        {
+          "check": "frozen-transport",
+          "executed_test": "p117_transport_is_frozen_and_legacy_snapshots_keep_the_file_contract",
+          "expected_test": "p117_transport_is_frozen_and_legacy_snapshots_keep_the_file_contract",
+          "status": "passed"
+        }
+      ],
+      "remaining": "Close new experimental admissions while file and API runs coexist and recheck all history"
+    }
+  ],
+  "checks": [
+    {
+      "command": [
+        "scripts/lint-rollout-contract",
+        "docs/evidence/rollout-contract/versioned-workflow-api/rollout-contract.json"
+      ],
+      "elapsed_seconds": 0.033,
+      "executed_tests": 0,
+      "exit_code": 0,
+      "harness_pass_counts": [],
+      "id": "declaration",
+      "log": "declaration.log",
+      "log_sha256": "c26de83abdc9496cd1301470918ec39ecca1cf389ef0ae1c6504da1800d1c431",
+      "passed_tests": []
+    },
+    {
+      "command": [
+        "/opt/homebrew/opt/python@3.14/bin/python3.14",
+        "-E",
+        "-B",
+        "scripts/tests/p117-receiver-test.py"
+      ],
+      "elapsed_seconds": 0.3,
+      "executed_tests": 1,
+      "exit_code": 0,
+      "harness_pass_counts": [
+        1
+      ],
+      "id": "receiver-oracle",
+      "log": "receiver-oracle.log",
+      "log_sha256": "00ca9526b03491a72afe15b8af509f0b520e02d8cdb4bb10e01961da31b20a2f",
+      "passed_tests": []
+    },
+    {
+      "command": [
+        "/opt/homebrew/opt/python@3.14/bin/python3.14",
+        "-E",
+        "-B",
+        "scripts/tests/p117_gate_evidence_test.py"
+      ],
+      "elapsed_seconds": 1.706,
+      "executed_tests": 36,
+      "exit_code": 0,
+      "harness_pass_counts": [
+        36
+      ],
+      "id": "gate-evidence",
+      "log": "gate-evidence.log",
+      "log_sha256": "aef8a32bc30a00c4d5747b9ced532e93a7b06821450a0bb4fc39c33120ab5068",
+      "passed_tests": []
+    },
+    {
+      "command": [
+        "/opt/homebrew/opt/python@3.14/bin/python3.14",
+        "-E",
+        "-B",
+        "scripts/tests/p117_response_test.py"
+      ],
+      "elapsed_seconds": 0.054,
+      "executed_tests": 2,
+      "exit_code": 0,
+      "harness_pass_counts": [
+        2
+      ],
+      "id": "response-oracle",
+      "log": "response-oracle.log",
+      "log_sha256": "6f283ee6225d2cef4c0127d95456a6f954c45141c92b97dd89016cb1c630e8f4",
+      "passed_tests": []
+    },
+    {
+      "command": [
+        "/opt/homebrew/opt/python@3.14/bin/python3.14",
+        "-E",
+        "-B",
+        "scripts/tests/p117_load_test.py"
+      ],
+      "elapsed_seconds": 0.175,
+      "executed_tests": 19,
+      "exit_code": 0,
+      "harness_pass_counts": [
+        19
+      ],
+      "id": "load-oracle",
+      "log": "load-oracle.log",
+      "log_sha256": "be78514336c8b8222e1bded3cd239a6924bb4366da292ec39e146c1de0fcfdd8",
+      "passed_tests": []
+    },
+    {
+      "command": [
+        "scripts/cargo-managed",
+        "test",
+        "--locked",
+        "--offline",
+        "-p",
+        "engine",
+        "--test",
+        "p117_rollout_declaration",
+        "--",
+        "--test-threads=2"
+      ],
+      "elapsed_seconds": 1.787,
+      "executed_tests": 1,
+      "exit_code": 0,
+      "harness_pass_counts": [
+        1
+      ],
+      "id": "declaration-owner",
+      "log": "declaration-owner.log",
+      "log_sha256": "c4452ae214e7eb037133e8ff2f47d743f9f9d9b246d8ba9c50ab102c1b061614",
+      "passed_tests": [
+        "p117_real_sidecar_enforce_preflight_passes_without_attesting_cutover"
+      ]
+    },
+    {
+      "command": [
+        "scripts/cargo-managed",
+        "test",
+        "--locked",
+        "--offline",
+        "-p",
+        "workflow",
+        "--test",
+        "p117_admission",
+        "--",
+        "--test-threads=2"
+      ],
+      "elapsed_seconds": 1.774,
+      "executed_tests": 31,
+      "exit_code": 0,
+      "harness_pass_counts": [
+        31
+      ],
+      "id": "admission",
+      "log": "admission.log",
+      "log_sha256": "c1d9b47aeb33db3ccd925c015cf5dee2147501950e526d484d3b2817fe40e7b4",
+      "passed_tests": [
+        "p114_atomic_control_compiles_independently_of_strict_api_admission",
+        "p117_conditional_retry_input_is_checked",
+        "p117_both_executable_presets_admit_inline_idea_without_file_binding",
+        "p117_conditional_topology_allows_the_unopted_exact_edge_and_stock_p113_handoff",
+        "p117_conditional_topology_rejects_a_dynamic_phase_with_a_sole_writer",
+        "p117_conditional_topology_rejects_a_lone_then_writer",
+        "p117_conditional_topology_rejects_a_phase_zero_sibling",
+        "p117_conditional_topology_rejects_a_system_phase_with_a_sole_writer",
+        "p117_conditional_topology_rejects_an_ordinary_predecessor_producing_a_writer_input",
+        "p117_conditional_topology_rejects_two_edges_from_the_same_p113_source",
+        "p117_direct_file_reference_is_not_a_versioned_input",
+        "p117_file_snapshots_retain_legacy_binding_rules",
+        "p117_new_run_rejects_targeted_escalation_without_enforced_permissions",
+        "p117_new_run_rejects_inherited_targeted_writer_without_enforced_permissions",
+        "p117_ollama_preserves_frozen_file_bindings",
+        "p117_ollama_admits_only_bounded_targeted_repair",
+        "p117_ollama_rejects_dynamic_and_escalation_profiles",
+        "p117_ollama_rejects_non_writer_and_ordinary_writer",
+        "p117_production_repair_admission_preserves_ordinary_and_frozen_codex",
+        "p117_qwen4_new_run_and_frozen_writer_use_distinct_exact_pins",
+        "p117_stock_api_workflow_is_admissible",
+        "p117_ollama_rejects_unpinned_or_incompatible_repair",
+        "p117_unknown_exists_binding_is_rejected",
+        "p117_unknown_failure_handler_input_is_checked",
+        "p117_unknown_input_is_rejected_with_stage_name_and_reason",
+        "p117_unknown_output_is_rejected_before_provider_dispatch",
+        "rejects_a_dynamic_reviewer_with_an_incompatible_output_schema",
+        "rejects_known_conditional_input_on_ordinary_task",
+        "rejects_missing_native_inputs_and_outputs",
+        "rejects_conditions_the_engine_cannot_evaluate",
+        "rejects_unsupported_dynamic_contracts"
+      ]
+    },
+    {
+      "command": [
+        "scripts/cargo-managed",
+        "test",
+        "--locked",
+        "--offline",
+        "-p",
+        "workflow",
+        "--example",
+        "p117_profiles",
+        "--",
+        "--test-threads=2"
+      ],
+      "elapsed_seconds": 0.427,
+      "executed_tests": 1,
+      "exit_code": 0,
+      "harness_pass_counts": [
+        1
+      ],
+      "id": "profile-inventory",
+      "log": "profile-inventory.log",
+      "log_sha256": "45c9ee9655cb6adee5227698893ea8d99acb8eb9aa427591321d12aae29b016a",
+      "passed_tests": [
+        "p117_profile_matrix_covers_routes_and_real_adapters"
+      ]
+    },
+    {
+      "command": [
+        "scripts/cargo-managed",
+        "test",
+        "--locked",
+        "--offline",
+        "-p",
+        "acp",
+        "--lib",
+        "adapters::ollama_text::",
+        "--",
+        "--test-threads=2"
+      ],
+      "elapsed_seconds": 0.371,
+      "executed_tests": 6,
+      "exit_code": 0,
+      "harness_pass_counts": [
+        6
+      ],
+      "id": "bounded-writer",
+      "log": "bounded-writer.log",
+      "log_sha256": "9f8dde3e67d096eebc8f7d596f52579a70e51bc5f4b7d348ef7e9707b0ade203",
+      "passed_tests": [
+        "adapters::ollama_text::tests::bounded_http_has_exact_admission_order_and_no_tool_authority",
+        "adapters::ollama_text::tests::bounded_http_rejects_noncanonical_output_envelopes_after_one_send",
+        "adapters::ollama_text::tests::bounded_http_does_not_dispatch_without_exact_model_catalog",
+        "adapters::ollama_text::tests::exact_frozen_catalog_rejects_retagging_or_duplicate_descriptors",
+        "adapters::ollama_text::tests::strict_envelope_accepts_one_canonical_amendment",
+        "adapters::ollama_text::tests::bounded_http_writes_only_precreated_private_bundle_and_returns_strict_refs"
+      ]
+    },
+    {
+      "command": [
+        "scripts/cargo-managed",
+        "test",
+        "--locked",
+        "--offline",
+        "-p",
+        "engine",
+        "--test",
+        "p117_profile_adapters",
+        "--",
+        "--test-threads=2",
+        "--show-output"
+      ],
+      "elapsed_seconds": 3.638,
+      "executed_tests": 1,
+      "exit_code": 0,
+      "harness_pass_counts": [
+        1
+      ],
+      "id": "profile-adapters",
+      "log": "profile-adapters.log",
+      "log_sha256": "d7f1709a7b6c49be4f800e0401bc33143011f0d973742b612425b7ef2818398e",
+      "passed_tests": [
+        "p117_all_shipped_profiles_exchange_versioned_records_through_real_adapters"
+      ]
+    },
+    {
+      "command": [
+        "scripts/cargo-managed",
+        "test",
+        "--locked",
+        "--offline",
+        "-p",
+        "workflow",
+        "--test",
+        "integration",
+        "p117_transport",
+        "--",
+        "--test-threads=2"
+      ],
+      "elapsed_seconds": 0.333,
+      "executed_tests": 1,
+      "exit_code": 0,
+      "harness_pass_counts": [
+        1
+      ],
+      "id": "frozen-transport",
+      "log": "frozen-transport.log",
+      "log_sha256": "b33f384699683bf5f2d9fe2705c696a864f82359127893fc87894a75020f9cbe",
+      "passed_tests": [
+        "p117_transport_is_frozen_and_legacy_snapshots_keep_the_file_contract"
+      ]
+    },
+    {
+      "command": [
+        "scripts/cargo-managed",
+        "test",
+        "--locked",
+        "--offline",
+        "-p",
+        "db",
+        "--lib",
+        "human_files::release_tests::",
+        "--",
+        "--test-threads=2"
+      ],
+      "elapsed_seconds": 36.988,
+      "executed_tests": 7,
+      "exit_code": 0,
+      "harness_pass_counts": [
+        7
+      ],
+      "id": "publication-release",
+      "log": "publication-release.log",
+      "log_sha256": "f7e2b8608643206b47a97574ceb50ac9652d50a3b060bd02cf4aae50582a350c",
+      "passed_tests": [
+        "repos::human_files::release_tests::component_metadata_hides_stale_read_snapshot",
+        "repos::human_files::release_tests::empty_text_publication_preserves_empty_inline_content",
+        "repos::human_files::release_tests::human_stream_retains_original_receipt_for_first_and_later_chunks",
+        "repos::human_files::release_tests::list_release_covers_exact_union_empty_and_stale_snapshots",
+        "repos::human_files::release_tests::revoked_metadata_stays_hidden_and_new_allowing_reads_succeed",
+        "repos::human_files::release_tests::open_metadata_and_inline_text_hide_stale_read_snapshot",
+        "repos::human_files::release_tests::verified_human_stream_hides_stale_metadata_before_first_chunk"
+      ]
+    },
+    {
+      "command": [
+        "scripts/cargo-managed",
+        "test",
+        "--locked",
+        "--offline",
+        "-p",
+        "db",
+        "--test",
+        "human_files",
+        "--",
+        "--test-threads=2",
+        "--show-output"
+      ],
+      "elapsed_seconds": 26.485,
+      "executed_tests": 7,
+      "exit_code": 0,
+      "harness_pass_counts": [
+        7
+      ],
+      "id": "publication-store",
+      "log": "publication-store.log",
+      "log_sha256": "85d0f7a0f050fc0f0854e3af7b9bb807ee3b6f52b70d8acca5d920dea2d3df3d",
+      "passed_tests": [
+        "corrupt_inline_question_never_links_another_decision_on_upgrade_or_restore",
+        "historical_boundary_decisions_keep_exact_linked_questions_across_restart",
+        "pinned_approval_survives_restart_and_machine_output_growth",
+        "large_publication_list_reads_only_reachable_sources",
+        "shared_idea_and_historical_artifact_cannot_be_republished_as_run_local_sources",
+        "publication_replay_restrictions_and_streamed_integrity_follow_ownership",
+        "upgrade_exposes_only_verified_old_pins_without_reading_bodies_in_the_list"
+      ]
+    },
+    {
+      "command": [
+        "scripts/cargo-managed",
+        "test",
+        "--locked",
+        "--offline",
+        "-p",
+        "db",
+        "--test",
+        "workflow_outputs",
+        "--",
+        "--test-threads=2"
+      ],
+      "elapsed_seconds": 117.203,
+      "executed_tests": 11,
+      "exit_code": 0,
+      "harness_pass_counts": [
+        11
+      ],
+      "id": "workflow-output-store",
+      "log": "workflow-output-store.log",
+      "log_sha256": "188ac48fa16104b2430873462ff914c2c965761f365697751ee2e4686a60e5a5",
+      "passed_tests": [
+        "gate_binds_the_exact_live_attempt_and_never_reinterprets_an_older_request",
+        "native_release_prefix_on_provider_submit_remains_readable",
+        "p117_equal_review_and_ordinary_bytes_survive_a_cold_open",
+        "private_submission_is_fenced_to_claim_preserved_across_restart_and_hash_checked",
+        "proof_tests::p117_proof_interrupt_retry_and_wrong_execution_never_link_by_hash",
+        "proof_tests::p117_proof_headers_and_human_metadata_require_fresh_release",
+        "proof_tests::p117_proof_reclaimed_execution_transfers_only_submitted_bytes",
+        "publication_rechecks_claim_and_cancellation_and_versions_optional_absence",
+        "snapshot_bundle_cas_idempotency_scope_and_transaction_rollback",
+        "waiting_gate_requires_the_current_attempts_grant_at_dispatch_and_settlement",
+        "proof_tests::p117_proof_stream_exceeds_text_limit_and_survives_atomic_replay"
+      ]
+    },
+    {
+      "command": [
+        "scripts/cargo-managed",
+        "test",
+        "--locked",
+        "--offline",
+        "-p",
+        "db",
+        "--lib",
+        "review_storage::recovery::proof_",
+        "--",
+        "--test-threads=1",
+        "--include-ignored"
+      ],
+      "elapsed_seconds": 45.44,
+      "executed_tests": 19,
+      "exit_code": 0,
+      "harness_pass_counts": [
+        19
+      ],
+      "id": "proof-recovery",
+      "log": "proof-recovery.log",
+      "log_sha256": "0b8ae61fe002e99e317447e06bd9e4a6c43fdfe5b3a7b027c494dd2d793ae3d2",
+      "passed_tests": [
+        "review_storage::recovery::proof_files::fd_tests::proof_directory_descriptor_stays_anchored_after_parent_replacement",
+        "review_storage::recovery::proof_files::records::streamed_ancestors_match_existing_seals_and_reject_a_changed_tail",
+        "review_storage::recovery::proof_files_tests::b_proof_archive_missing_refs_metadata_corruption_and_wrong_identity_hold",
+        "review_storage::recovery::proof_files_tests::cancelled_b_archive_drains_physical_copy_before_retry_and_keeps_held_route",
+        "review_storage::recovery::proof_files_tests::cancelled_proof_backup_retains_existing_lock_until_physical_copy_finishes",
+        "review_storage::recovery::proof_files_tests::cold_snapshot_covers_private_external_draft_without_a_publication",
+        "review_storage::recovery::proof_files_tests::cold_snapshot_proof_restore_reads_chunks_and_rechecks_revocation",
+        "review_storage::recovery::proof_files_tests::draft_proof_metadata_conflicting_lengths_and_invalid_hash_hold",
+        "review_storage::recovery::proof_files_tests::empty_postgres_backup_retains_an_explicit_empty_proof_table",
+        "review_storage::recovery::proof_files_tests::failed_b_archive_keeps_prior_pointer_and_legacy_serialization_bytes",
+        "review_storage::recovery::proof_files_tests::missing_proof_backup_preserves_last_verified_and_retry_is_safe",
+        "review_storage::recovery::proof_files_tests::postgres_mixed_b_archive_recovers_actual_pg_rows_and_raw_proof_loss",
+        "review_storage::recovery::proof_files_tests::postgres_proof_only_b_archive_restores_before_activation_and_missing_blob_holds",
+        "review_storage::recovery::proof_files_tests::proof_backup_covers_accepted_and_unaccepted_raw_payloads",
+        "review_storage::recovery::proof_files_tests::proof_files_reject_fifo_symlinks_and_parent_redirection_without_blocking",
+        "review_storage::recovery::proof_files_tests::proof_manifest_requires_exact_keys_and_component_membership",
+        "review_storage::recovery::proof_files_tests::proof_only_b_archive_restores_from_sidecar_without_original_raw_source",
+        "review_storage::recovery::proof_files_tests::proof_raw_integrity_rejects_missing_corrupt_short_and_long_payloads",
+        "review_storage::recovery::proof_files_tests::snapshot_proof_metadata_requires_exact_descriptor_producer_and_length"
+      ]
+    },
+    {
+      "command": [
+        "scripts/cargo-managed",
+        "test",
+        "--locked",
+        "--offline",
+        "-p",
+        "db",
+        "--test",
+        "proposal_082_recovery_retry_matrix",
+        "--",
+        "--test-threads=1"
+      ],
+      "elapsed_seconds": 8.572,
+      "executed_tests": 61,
+      "exit_code": 0,
+      "harness_pass_counts": [
+        61
+      ],
+      "id": "startup-replay",
+      "log": "startup-replay.log",
+      "log_sha256": "2222c13f72cb1d2eb9a6e87683f936c82d5727c0591040847e4c2184b1eafb30",
+      "passed_tests": [
+        "p082_allowlist_strips_injected_keys_from_startup_repair_notes",
+        "p082_gate_harness_emits_gate_result_per_scenario_assertion",
+        "p082_generic_failed_command_journal_error_does_not_create_r02_readback",
+        "p082_legacy_plain_text_command_journal_error_is_safe",
+        "p082_legacy_plain_text_error_produces_unavailable_fallback_row",
+        "p082_malformed_typed_command_error_produces_tamper_fallback_row",
+        "p082_omitted_optional_subcontract_keys_do_not_reach_readback_lanes",
+        "p082_r01_production_startup_repair_with_summary_stores_p082_readback",
+        "p082_r01_production_startup_requeue_uses_command_journal_key",
+        "p082_r01_startup_repair_record_is_idempotent",
+        "p082_r01_startup_requeue_constants_are_defined",
+        "p082_r01_startup_requeue_crash_replay_requeues_same_generation",
+        "p082_r01_startup_requeue_integration_creates_idempotency_row",
+        "p082_r02_rejected_command_writes_typed_envelope_to_error_column",
+        "p082_r03_stage_recovery_snapshot_json_accessor_reads_readback",
+        "p082_r03_tampered_stage_recovery_snapshot_produces_valid_tamper_fallback",
+        "p082_r04_duplicate_session_owner_accessor_reads_repaired_event",
+        "p082_r05_durable_readback_persists_after_stale_startup_repair",
+        "p082_r05_pre_session_repair_uses_work_item_payload_owner",
+        "p082_r05_repair_writes_real_source_command_journal_id_and_requeue_generation_1",
+        "p082_r05_stale_xcode_startup_accessor_derives_operator_message",
+        "p082_r05_xcode_payload_claude_default_not_standard_stale_within_grace",
+        "p082_r06_stale_scheduler_owner_accessor_derives_repaired_readback_from_work_item_owner",
+        "p082_r06_stale_scheduler_owner_held_requires_unresolved_side_effect_evidence",
+        "p082_r06_stale_scheduler_without_side_effect_evidence_does_not_infer_hold",
+        "p082_r07_db_held_state_readback_has_non_null_blocking_status",
+        "p082_r08_identifier_guidance_stored_in_command_journal_error",
+        "p082_r09_pending_approval_accessor_derives_operator_action_readback",
+        "p082_r10_duplicate_mediation_accessor_derives_rejected_owner_readback",
+        "p082_r11_cancellation_settlement_log_accessor_reads_readback",
+        "p082_r11_cancellation_settlement_log_allows_parallel_entries_with_shared_action_id",
+        "p082_r11_cancellation_settlement_log_missing_or_duplicate_action_id_tampers",
+        "p082_r15_crash_after_cancellation_settlement_log_update_readback_accessible",
+        "p082_r15_crash_after_command_journal_error_settlement_readback_derives_correctly",
+        "p082_r15_crash_after_idempotency_row_insert_replays_idempotently",
+        "p082_r15_crash_after_readback_projection_write_no_duplicate_rows",
+        "p082_r15_crash_after_session_invalidation_before_idempotency_row_recovers",
+        "p082_r15_crash_after_side_effect_hold_recording_blocks_retry",
+        "p082_r15_crash_after_work_item_status_mutation_is_idempotent",
+        "p082_r15_crash_loop_replay_repeated_restarts_converge_on_single_owner",
+        "p082_r15_replayed_startup_repair_accessor_derives_crash_resume_readback",
+        "p082_r16_exhausted_hold_not_classified_as_r15_crash_resume",
+        "p082_r16_metric_emitted_on_startup_requeue_exhausted",
+        "p082_r16_startup_requeue_exhausted_held_state_readback_in_notes",
+        "p082_r16_startup_requeue_exhausted_non_replay_holds_without_duplicating_work",
+        "p082_r17_cancelled_provider_late_output_accessor_reads_readback",
+        "p082_readback_accessor_ignores_oversized_work_item_payload_json_claims",
+        "p082_readback_accessor_tolerates_malformed_mutable_json_columns",
+        "p082_required_matrix_metrics_are_emitted_from_readback_accessor",
+        "p082_sec_001_allowed_string_arrays_are_recursively_redacted",
+        "p082_sec_001_objects_inside_allowed_arrays_fail_closed",
+        "p082_sec_high1_nested_subcontract_injection_is_stripped",
+        "p082_sec_medium1_nested_allowed_strings_redact_token_query_params",
+        "p082_sec_medium1_tampered_startup_repair_readback_produces_tamper_detected_row",
+        "p082_sec_p082_001_oversized_string_field_is_capped",
+        "p082_stale_pre_session_requeue_uses_work_item_run_id_when_payload_run_id_is_tampered",
+        "p082_stale_startup_requeue_ignores_malformed_work_item_payload_json",
+        "p082_startup_repairs_notes_stores_readback_json",
+        "p082_startup_requeue_uses_work_item_run_id_when_payload_run_id_is_tampered",
+        "p082_tampered_stage_snapshot_fallback_row_validates_readback_shape",
+        "p117_startup_requeue_rejects_an_unrelated_repair_without_overwriting_it"
+      ]
+    },
+    {
+      "command": [
+        "scripts/cargo-managed",
+        "test",
+        "--locked",
+        "--offline",
+        "-p",
+        "db",
+        "--lib",
+        "p117_pg_gate",
+        "--",
+        "--test-threads=2",
+        "--include-ignored"
+      ],
+      "elapsed_seconds": 0.534,
+      "executed_tests": 2,
+      "exit_code": 0,
+      "harness_pass_counts": [
+        2
+      ],
+      "id": "postgres-approval",
+      "log": "postgres-approval.log",
+      "log_sha256": "907ab128490d6cdbbc3c26137771a6a82581a2d81b42ab32a66fafa36f3e4703",
+      "passed_tests": [
+        "session_store::authority::native::transition::tests::p117_pg_gate_requires_approval_pin_after_proposal_publication",
+        "repos::workflow_conflicts::transition_tests::p117_pg_gate_blocker_waits_for_control_publication"
+      ]
+    },
+    {
+      "command": [
+        "scripts/cargo-managed",
+        "test",
+        "--locked",
+        "--offline",
+        "-p",
+        "db",
+        "--lib",
+        "postgres_history_has_one_live_body_and_a_verified_independent_archive",
+        "--",
+        "--test-threads=2",
+        "--include-ignored"
+      ],
+      "elapsed_seconds": 3.006,
+      "executed_tests": 1,
+      "exit_code": 0,
+      "harness_pass_counts": [
+        1
+      ],
+      "id": "postgres-receipt",
+      "log": "postgres-receipt.log",
+      "log_sha256": "d57a394ac994eba323722050141fa1b13104f4a0110e943c47d72228c59acc47",
+      "passed_tests": [
+        "repos::workflow_outputs::native::tests::postgres_history_has_one_live_body_and_a_verified_independent_archive"
+      ]
+    },
+    {
+      "command": [
+        "scripts/cargo-managed",
+        "test",
+        "--locked",
+        "--offline",
+        "-p",
+        "workflow",
+        "--lib",
+        "compiler::snapshot_",
+        "--",
+        "--test-threads=2"
+      ],
+      "elapsed_seconds": 0.764,
+      "executed_tests": 17,
+      "exit_code": 0,
+      "harness_pass_counts": [
+        17
+      ],
+      "id": "frozen-plan-cache",
+      "log": "frozen-plan-cache.log",
+      "log_sha256": "40042c25a55d7859fd472c834274593932c4dfdf0d44e69dddae36a85844239b",
+      "passed_tests": [
+        "compiler::snapshot_cache::portable_tests::portable_concurrent_results_remain_independent_and_duplicates_bounded",
+        "compiler::snapshot_cache::portable_tests::portable_format2_full_plan_reuses_total_work_across_bases",
+        "compiler::snapshot_cache::portable_tests::portable_legacy_catalogs_preserve_exact_path_identity",
+        "compiler::snapshot_cache::portable_tests::portable_invalid_changed_and_unknown_snapshots_keep_canonical_results",
+        "compiler::snapshot_cache::portable_tests::portable_oversized_context_and_input_keep_uncached_fallback",
+        "compiler::snapshot_cache::portable_tests::portable_local_retention_and_unlearned_entries_obey_limits",
+        "compiler::snapshot_cache::portable_tests::portable_relative_cwd_and_root_only_contexts_remain_exact",
+        "compiler::snapshot_cache::tests::encoded_budget_and_duplicate_keys_do_not_expand_retention",
+        "compiler::snapshot_cache::tests::entry_limit_evicts_the_least_recently_used_compiled_plan",
+        "compiler::snapshot_cache::tests::relative_context_is_recorded_and_oversized_keys_are_not_retained",
+        "compiler::snapshot_plan_cache_tests::catalog_path_context_is_part_of_frozen_compilation_identity",
+        "compiler::snapshot_plan_cache_tests::changed_frozen_workflow_and_catalog_keep_their_own_compiled_behavior",
+        "compiler::snapshot_plan_cache_tests::concurrent_frozen_replays_return_equal_independent_plans",
+        "compiler::snapshot_plan_cache_tests::invalid_frozen_contract_still_fails_after_a_valid_plan_was_compiled",
+        "compiler::snapshot_cache::portable_tests::portable_oversized_encoded_plan_is_never_retained",
+        "compiler::snapshot_plan_cache_tests::repeated_frozen_plan_reuses_compilation_and_returns_independent_values",
+        "compiler::snapshot_plan_cache_tests::oversized_successful_plan_keeps_uncached_behavior"
+      ]
+    },
+    {
+      "command": [
+        "scripts/cargo-managed",
+        "test",
+        "--locked",
+        "--offline",
+        "-p",
+        "engine",
+        "--test",
+        "proposal_061_backpressure",
+        "refresh",
+        "--",
+        "--test-threads=2"
+      ],
+      "elapsed_seconds": 46.719,
+      "executed_tests": 9,
+      "exit_code": 0,
+      "harness_pass_counts": [
+        9
+      ],
+      "id": "scheduler-refresh",
+      "log": "scheduler-refresh.log",
+      "log_sha256": "a5a5dd519dc5a78472be756716bf9a4ac7680650777eac4ced0c51599a0dba0b",
+      "passed_tests": [
+        "cancel_run_closes_journal_with_cancellation_settlement_and_scheduler_refresh",
+        "command_handler_refreshes_scheduler_projection_with_configured_capacity",
+        "p117_empty_queue_refresh_keeps_active_max_and_validates_running_work",
+        "approve_and_reject_stage_close_journal_with_stage_mutation_and_scheduler_refresh",
+        "retry_stage_capacity_refresh_clears_superseded_invoke_backpressure",
+        "reset_session_closes_journal_with_repair_wake_and_scheduler_refresh",
+        "start_run_closes_journal_with_run_wake_and_scheduler_refresh",
+        "work_queue_refresh_publishes_scheduler_backpressure_domain_event_on_transition",
+        "startup_repair_blocks_stale_running_stage_enqueues_wake_and_scheduler_refresh"
+      ]
+    },
+    {
+      "command": [
+        "scripts/cargo-managed",
+        "test",
+        "--locked",
+        "--offline",
+        "-p",
+        "mcp-server",
+        "--lib",
+        "p117_proof_http",
+        "--",
+        "--test-threads=2"
+      ],
+      "elapsed_seconds": 58.893,
+      "executed_tests": 1,
+      "exit_code": 0,
+      "harness_pass_counts": [
+        1
+      ],
+      "id": "proof-http-boundary",
+      "log": "proof-http-boundary.log",
+      "log_sha256": "0a5573296e86d7db9fb66bbdca9abed536064569601d53beac5fa0042f9d2f4c",
+      "passed_tests": [
+        "server::workflow_proofs::tests::p117_proof_http_requires_live_capabilities_and_pinned_source"
+      ]
+    },
+    {
+      "command": [
+        "scripts/cargo-managed",
+        "test",
+        "--locked",
+        "--offline",
+        "-p",
+        "db",
+        "--test",
+        "p114_workflow_drafts",
+        "--",
+        "--test-threads=2"
+      ],
+      "elapsed_seconds": 6.46,
+      "executed_tests": 26,
+      "exit_code": 0,
+      "harness_pass_counts": [
+        26
+      ],
+      "id": "retained-draft-store",
+      "log": "retained-draft-store.log",
+      "log_sha256": "5e4c3dc68d0727ad97e8b2d0553a1926e179ecfbccea61441ac44fe6ab488706",
+      "passed_tests": [
+        "adding_an_absent_required_input_cannot_reuse_old_manifest",
+        "ambiguous_markdown_and_failed_test_operation_leave_private_tip_unchanged",
+        "competing_amendments_cas_and_replay_after_execution_completion",
+        "engine_retry_links_original_source_and_current_settling_execution",
+        "distinct_rejected_amendments_spend_per_defect_and_overall_budget",
+        "exact_source_identity_and_input_hashes_are_required_for_private_readback",
+        "json_patch_preserves_explicit_null_values_from_wire",
+        "invalid_second_operation_and_scope_escape_do_not_move_tip",
+        "json_test_compares_numbers_mathematically_without_large_integer_rounding",
+        "logical_item_is_resolved_again_after_array_shift_and_protected_fields_stay_unchanged",
+        "markdown_requires_one_exact_range_and_budget_is_reserved_at_grant_issue",
+        "original_submission_import_survives_repinning_the_same_work_item",
+        "new_stage_retry_requires_an_engine_bound_original_root",
+        "provider_send_fence_survives_restart_and_reports_redacted_attempts",
+        "recovered_dispatch_applies_durable_response_under_current_claim_without_resend",
+        "recovery_source_requires_current_claim_for_the_exact_work_item_and_inputs",
+        "rejected_provider_response_can_reconcile_and_reserve_second_grant_for_same_defect",
+        "rejected_response_diagnostics_survive_restart_and_require_current_exact_parent",
+        "retry_prompt_does_not_read_old_bytes_when_an_absent_input_is_added",
+        "second_restart_keeps_original_source_child_and_reserved_budget",
+        "sequential_array_ops_and_escaped_pointer_fields_preserve_other_outputs",
+        "settlement_rechecks_private_tip_inside_writer_transaction",
+        "stale_pass_generation_and_cancelled_claim_fail_before_disclosing_draft_bytes",
+        "transport_failure_keeps_original_send_unresolved_after_restart",
+        "two_immutable_edits_replay_after_restart_and_private_publication_boundary",
+        "unknown_original_dispatch_holds_new_execution_until_its_outcome_is_reconciled"
+      ]
+    },
+    {
+      "command": [
+        "scripts/cargo-managed",
+        "test",
+        "--locked",
+        "--offline",
+        "-p",
+        "engine",
+        "--test",
+        "p114_executor",
+        "--",
+        "--test-threads=2"
+      ],
+      "elapsed_seconds": 20.546,
+      "executed_tests": 27,
+      "exit_code": 0,
+      "harness_pass_counts": [
+        27
+      ],
+      "id": "retained-draft-executor",
+      "log": "retained-draft-executor.log",
+      "log_sha256": "e8046615ab04564ba4f04d7aba543b9b6ebb1142595fc5593b2e61fedae34852",
+      "passed_tests": [
+        "accepted_repaired_child_and_work_completion_commit_as_one_transaction",
+        "active_stock_escalation_policy_restores_only_accounted_staged_writer",
+        "active_stock_escalation_policy_still_holds_unaccounted_provider_process",
+        "actual_refinement_accepts_one_provider_call_and_registers_a_checked_durable_root",
+        "changed_readset_at_same_generation_never_delivers_prior_private_draft_bytes",
+        "double_restart_keeps_original_root_child_and_budget_after_intermediate_submission",
+        "changed_review_pass_never_delivers_prior_private_draft_bytes_to_retry",
+        "initial_draft_keeps_two_outputs_and_ordinary_writer_permissions",
+        "malformed_amendment_uuid_is_rejected_then_repaired_with_fenced_diagnostics",
+        "native_file_publication_failure_holds_advance_and_startup_repairs_accepted_manifest",
+        "native_file_writer_publishes_actual_private_files_manifest_index_and_cohort",
+        "native_file_staged_repaired_child_recovers_without_reopening_provider_files",
+        "normal_executor_repairs_one_missing_field_without_regenerating_three_outputs",
+        "old_writable_snapshot_is_held_for_write_reconciliation_after_interruption",
+        "ordinary_stage_retry_keeps_repaired_tip_and_spent_budget_without_new_author_call",
+        "native_file_writer_rejects_partial_files_and_bad_direct_ref_without_api_fallback",
+        "p114_unknown_coverage_id_stays_in_private_bytes_and_out_of_stage_failure",
+        "p114_ordinary_pass_repairs_existing_wrong_coverage_shape_and_keeps_other_hashes",
+        "restart_after_real_writer_staging_accepts_original_root_without_second_provider_call",
+        "restart_consumes_recorded_patch_response_without_another_provider_send",
+        "restart_holds_unknown_prior_send_without_refunding_budget_or_sending_again",
+        "schema_valid_eight_of_nine_fails_while_corrected_nine_of_nine_is_accepted",
+        "semantic_false_status_claim_remains_held_after_bounded_author_amendments",
+        "semantic_stderr_repair_updates_three_outputs_and_preserves_passing_status_check",
+        "sigkill_after_repaired_acceptance_preserves_completed_work_and_single_advance",
+        "sigkill_of_executor_test_process_preserves_root_and_avoids_second_author_call",
+        "unsupported_production_codex_fails_with_permission_diagnostic_before_dispatch"
+      ]
+    },
+    {
+      "command": [
+        "scripts/cargo-managed",
+        "test",
+        "--locked",
+        "--offline",
+        "-p",
+        "graphql-server",
+        "--lib",
+        "human_files_http_boundary",
+        "--",
+        "--test-threads=2"
+      ],
+      "elapsed_seconds": 16.82,
+      "executed_tests": 5,
+      "exit_code": 0,
+      "harness_pass_counts": [
+        5
+      ],
+      "id": "human-http-boundary",
+      "log": "human-http-boundary.log",
+      "log_sha256": "4dafce4372ca294293e9b7cf4c67a44ac23056c0fdceadb4fea40392e85244cd",
+      "passed_tests": [
+        "server::tests::human_files::human_files_http_boundary_lists_metadata_and_authenticates_known_part_routes",
+        "server::tests::human_files::human_files_http_boundary_diagnostic_requires_bound_producer_and_fresh_policy",
+        "server::tests::human_files::human_files_http_boundary_rechecks_live_principal_before_content_headers",
+        "server::tests::human_files::human_files_http_boundary_reports_hide_denials_and_surface_receipt_outage",
+        "server::tests::human_files::human_files_http_boundary_separates_reports_and_downloads_only_the_selected_part"
+      ]
+    },
+    {
+      "command": [
+        "scripts/cargo-managed",
+        "test",
+        "--locked",
+        "--offline",
+        "-p",
+        "daemon",
+        "--test",
+        "review_context_quarantine",
+        "human_file_http_observes_principal_reload",
+        "--",
+        "--test-threads=2"
+      ],
+      "elapsed_seconds": 117.16,
+      "executed_tests": 1,
+      "exit_code": 0,
+      "harness_pass_counts": [
+        1
+      ],
+      "id": "human-daemon-revocation",
+      "log": "human-daemon-revocation.log",
+      "log_sha256": "d4b8b79d55f5962ade9dffca6e781449849b51310614c1198b30d916efd84b06",
+      "passed_tests": [
+        "human_files::human_file_http_observes_principal_reload_on_the_normal_daemon"
+      ]
+    },
+    {
+      "command": [
+        "scripts/cargo-managed",
+        "test",
+        "--locked",
+        "--offline",
+        "-p",
+        "engine",
+        "--lib",
+        "p117",
+        "--",
+        "--test-threads=2"
+      ],
+      "elapsed_seconds": 60.284,
+      "executed_tests": 22,
+      "exit_code": 0,
+      "harness_pass_counts": [
+        1,
+        22
+      ],
+      "id": "versioned-engine",
+      "log": "versioned-engine.log",
+      "log_sha256": "3e03bc657239e27e116b2ef32de6a523f789e7c63fb48b8a644d80ddb57e764b",
+      "passed_tests": [
+        "command_handler::tests::p117_post_approval_absence_is_bound_to_both_verified_snapshots_and_stage",
+        "command_handler::post_approval_preparation_tests::p117_resume_post_approval_tasks_only_after_the_last_wait",
+        "command_handler::tests::p117_post_approval_legacy_file_run_never_reuses_snapshot_absence",
+        "orchestrator::tests::p114_cohort::p117_approval_rejection_and_new_grant_follow_their_own_gate_attempts",
+        "orchestrator::tests::p114_cohort::p117_branch_uses_one_frontier_for_operator_override_and_accepted_records",
+        "orchestrator::tests::p114_cohort::p117_legacy_file_gate_requires_the_decision_of_its_own_attempt",
+        "orchestrator::tests::p114_cohort::p117_right_operand_requires_readable_record_and_field",
+        "orchestrator::tests::p117_dynamic_review_claim_pins_selection_and_rejects_another_attempt",
+        "orchestrator::tests::review_context::p117_unopted_stock_writer_receives_conditional_input_from_exact_transition",
+        "command_handler::tests::p117_post_approval_contention_and_eviction_use_the_compiler",
+        "orchestrator::tests::versioned_boundary_outputs::p117_boundary_missing_assessment_ignores_a_legacy_passing_file",
+        "orchestrator::tests::versioned_boundary_outputs::p117_only_the_finalizer_run_report_is_published_for_humans",
+        "orchestrator::tests::versioned_boundary_outputs::p117_boundary_approval_uses_exact_versions_without_workflow_files",
+        "orchestrator::tests::versioned_boundary_outputs::p117_required_read_outage_preserves_exact_generation_and_blocks_boundary",
+        "release::process::tests::p117_dropped_release_future_kills_descendant_holding_pipe_after_leader_exit",
+        "release::supervision::tests::p117_verified_sandbox_requires_explicit_frozen_configuration",
+        "release::verified_build::tests::p117_build_snapshot_private_under_shared_tmp_with_permissive_umask",
+        "release::verified_build::tests::p117_build_snapshot_private_under_shared_tmp_with_permissive_umask",
+        "release::verified_build::tests::p117_build_snapshot_source_links_resolve_inside_the_pushed_checkout",
+        "release::verified_build::tests::p117_build_snapshot_stays_with_its_open_product_directory",
+        "orchestrator::tests::versioned_handoff::p117_repeat_approval_preserves_the_presented_proposal_and_survives_retry",
+        "workflow_records::retry_diagnostics::tests::p117_only_frozen_missing_field_names_reach_the_retry_binding",
+        "rollout_contract_preflight::tests::p117_readback_uses_saved_transport_and_one_accepted_generation"
+      ]
+    },
+    {
+      "command": [
+        "scripts/cargo-managed",
+        "test",
+        "--locked",
+        "--offline",
+        "-p",
+        "engine",
+        "--lib",
+        "run_state_output_tests::",
+        "--",
+        "--test-threads=2"
+      ],
+      "elapsed_seconds": 1.024,
+      "executed_tests": 11,
+      "exit_code": 0,
+      "harness_pass_counts": [
+        11
+      ],
+      "id": "run-state-owner",
+      "log": "run-state-owner.log",
+      "log_sha256": "8195356d55eaf311e77d8e61e469f43c827eb1e998376608848e7cb1fb51136b",
+      "passed_tests": [
+        "executor::run_state_output_tests::completion_receipt_never_promotes_generated_run_state_to_agent_output",
+        "executor::run_state_output_tests::generated_run_state_exclusion_covers_macos_canonical_path_alias",
+        "executor::run_state_output_tests::generated_run_state_failure_is_engine_failure_and_cannot_request_provider_repair",
+        "executor::run_state_output_tests::rejected_generated_run_state_is_not_imported_as_agent_evidence",
+        "executor::run_state_output_tests::repair_other_output_keeps_run_state_owned_by_control_plane",
+        "executor::run_state_output_tests::run_state_directory_cannot_bypass_failed_projection_export",
+        "executor::run_state_output_tests::run_state_relative_meta_root_resolves_against_run_workspace",
+        "executor::run_state_output_tests::run_state_rebuild_replaces_forged_or_missing_export_without_importing_it",
+        "executor::run_state_output_tests::run_state_requires_trusted_projection_even_when_disk_and_envelope_look_valid",
+        "executor::run_state_output_tests::unrelated_persistence_failures_keep_provider_contract_classification",
+        "executor::run_state_output_tests::unchanged_run_state_is_db_owned_across_codex_claude_and_no_manifest"
+      ]
+    },
+    {
+      "command": [
+        "scripts/cargo-managed",
+        "test",
+        "--locked",
+        "--offline",
+        "-p",
+        "engine",
+        "--lib",
+        "p049_input_preflight_failure_does_not_reuse_prior_escalation_trigger",
+        "--",
+        "--test-threads=2"
+      ],
+      "elapsed_seconds": 0.461,
+      "executed_tests": 1,
+      "exit_code": 0,
+      "harness_pass_counts": [
+        1
+      ],
+      "id": "input-preflight",
+      "log": "input-preflight.log",
+      "log_sha256": "bb19cff1d814be8e1e81e349a31440fb8bc6f365980b9062ed2fe7147e3bd7c4",
+      "passed_tests": [
+        "orchestrator::tests::p049_input_preflight_failure_does_not_reuse_prior_escalation_trigger"
+      ]
+    },
+    {
+      "command": [
+        "scripts/cargo-managed",
+        "test",
+        "--locked",
+        "--offline",
+        "-p",
+        "engine",
+        "--lib",
+        "p058_escalation_retry_uses_durable_current_backend_profile_tier",
+        "--",
+        "--test-threads=2"
+      ],
+      "elapsed_seconds": 0.482,
+      "executed_tests": 1,
+      "exit_code": 0,
+      "harness_pass_counts": [
+        1
+      ],
+      "id": "escalation-authority",
+      "log": "escalation-authority.log",
+      "log_sha256": "13af26f2b3467e3273f0c32813ca93c7f2209cb51684169b63ea01512ca2ea54",
+      "passed_tests": [
+        "orchestrator::tests::p058_escalation_retry_uses_durable_current_backend_profile_tier"
+      ]
+    },
+    {
+      "command": [
+        "scripts/cargo-managed",
+        "test",
+        "--locked",
+        "--offline",
+        "-p",
+        "engine",
+        "--lib",
+        "review_context_receipt_tests",
+        "--",
+        "--test-threads=2"
+      ],
+      "elapsed_seconds": 5.33,
+      "executed_tests": 5,
+      "exit_code": 0,
+      "harness_pass_counts": [
+        5
+      ],
+      "id": "review-context-receipts",
+      "log": "review-context-receipts.log",
+      "log_sha256": "91bb44070c9520ccc5a7aa85580d8ff23e8445a06d4a28f2083bff46f0ec64e5",
+      "passed_tests": [
+        "executor::review_context_receipt_tests::review_context_native_file_receipt_preserves_snapshot_and_original_source_authorization",
+        "executor::review_context_receipt_tests::review_context_native_receipt_builder_freezes_shared_readback",
+        "executor::review_context_receipt_tests::review_context_native_receipt_partial_projection_failure_replays_accepted_bytes",
+        "executor::review_context_receipt_tests::review_context_native_receipt_projection_uses_frozen_catalog_path_on_prepare_and_replay",
+        "executor::review_context_receipt_tests::review_context_large_and_accumulated_decisions_freeze_complete_native_receipts"
+      ]
+    },
+    {
+      "command": [
+        "scripts/cargo-managed",
+        "test",
+        "--locked",
+        "--offline",
+        "-p",
+        "engine",
+        "--test",
+        "integration",
+        "p117_dynamic_review",
+        "--",
+        "--test-threads=2"
+      ],
+      "elapsed_seconds": 28.138,
+      "executed_tests": 2,
+      "exit_code": 0,
+      "harness_pass_counts": [
+        2
+      ],
+      "id": "dynamic-review",
+      "log": "dynamic-review.log",
+      "log_sha256": "4cd1f1228a4194f808ac65619a162bd4d3dd0d261e8a0429bfd0a12e61594e54",
+      "passed_tests": [
+        "p117_dynamic_review_rejects_an_earlier_attempts_output",
+        "p117_dynamic_review_routes_and_aggregates_without_artifact_files"
+      ]
+    },
+    {
+      "command": [
+        "scripts/cargo-managed",
+        "test",
+        "--locked",
+        "--offline",
+        "-p",
+        "engine",
+        "--test",
+        "integration",
+        "test_invoke_agent_persists_declared_machine_artifact_under_normalized_name",
+        "--",
+        "--test-threads=2"
+      ],
+      "elapsed_seconds": 0.877,
+      "executed_tests": 1,
+      "exit_code": 0,
+      "harness_pass_counts": [
+        1
+      ],
+      "id": "declared-file-index",
+      "log": "declared-file-index.log",
+      "log_sha256": "ad872dd84b11308a6522959b03855efe06a5d957f596424c20ecfa88f9e36fbb",
+      "passed_tests": [
+        "test_invoke_agent_persists_declared_machine_artifact_under_normalized_name"
+      ]
+    },
+    {
+      "command": [
+        "scripts/cargo-managed",
+        "test",
+        "--locked",
+        "--offline",
+        "-p",
+        "engine",
+        "--test",
+        "integration",
+        "p117_snapshotless",
+        "--",
+        "--test-threads=2"
+      ],
+      "elapsed_seconds": 0.325,
+      "executed_tests": 1,
+      "exit_code": 0,
+      "harness_pass_counts": [
+        1
+      ],
+      "id": "legacy-transport-recovery",
+      "log": "legacy-transport-recovery.log",
+      "log_sha256": "7fef640800410627fd21b7d2d57fb4c867cade35ee1cd92c4de55524891879f9",
+      "passed_tests": [
+        "p117_snapshotless_run_keeps_file_transport_before_current_api_admission"
+      ]
+    },
+    {
+      "command": [
+        "scripts/cargo-managed",
+        "test",
+        "--locked",
+        "--offline",
+        "-p",
+        "engine",
+        "--test",
+        "integration",
+        "p117_rollback",
+        "--",
+        "--test-threads=2"
+      ],
+      "elapsed_seconds": 0.564,
+      "executed_tests": 1,
+      "exit_code": 0,
+      "harness_pass_counts": [
+        1
+      ],
+      "id": "rollback",
+      "log": "rollback.log",
+      "log_sha256": "9730154eae6b5995933b88c1eddabb7741d6c3a11e9cac5ac6b6a61dc97bfc3e",
+      "passed_tests": [
+        "p117_rollback_stops_new_admission_and_preserves_both_snapshots"
+      ]
+    },
+    {
+      "command": [
+        "scripts/cargo-managed",
+        "test",
+        "--locked",
+        "--offline",
+        "-p",
+        "engine",
+        "--test",
+        "p117_receiver",
+        "--",
+        "--test-threads=2"
+      ],
+      "elapsed_seconds": 1.97,
+      "executed_tests": 2,
+      "exit_code": 0,
+      "harness_pass_counts": [
+        2
+      ],
+      "id": "receiver-delivery",
+      "log": "receiver-delivery.log",
+      "log_sha256": "6b06995e398185cae54e6eafcc33cdf6eb60dc7068f15a2a0d63803d46e354d4",
+      "passed_tests": [
+        "p117_connect_sends_real_bytes_and_requires_receiver_acknowledgement",
+        "failed_current_build_with_a_preexisting_product_never_uploads"
+      ]
+    },
+    {
+      "command": [
+        "scripts/cargo-managed",
+        "test",
+        "--locked",
+        "--offline",
+        "-p",
+        "engine",
+        "--test",
+        "release",
+        "versioned_",
+        "--",
+        "--test-threads=2"
+      ],
+      "elapsed_seconds": 62.405,
+      "executed_tests": 18,
+      "exit_code": 0,
+      "harness_pass_counts": [
+        18
+      ],
+      "id": "release-recovery",
+      "log": "release-recovery.log",
+      "log_sha256": "e122953d6415c07389a088bd3e2877d72529467b36e0dc1740988b1153e60ebe",
+      "passed_tests": [
+        "p117_historical_upload::versioned_historical_private_receiver_replays_the_december_9_release_bytes",
+        "p117_historical_upload::versioned_historical_private_receiver_unknown_upload_keeps_its_hold",
+        "p117_historical_upload::versioned_historical_accepted_upload_replays_offline",
+        "p117_historical_upload::versioned_historical_unknown_upload_keeps_its_original_hold",
+        "p117_release_supervision::versioned_cancelled_build_releases_capacity_and_reaps_process_group",
+        "p117_historical_upload::versioned_replay_rejects_republished_identical_git_or_connect_inputs",
+        "p117_release_supervision::versioned_file_control_expired_dispatch_reaches_no_receiver",
+        "p117_release_supervision::versioned_file_control_p113_stale_settlement_preserves_receipt_frontier",
+        "p117_release_supervision::versioned_file_control_stale_settlement_rolls_back_both_outcomes",
+        "p117_release_supervision::versioned_matched_file_control_requires_receiver_acknowledgement",
+        "p117_release_supervision::versioned_stalled_build_releases_capacity_and_reaps_process_group",
+        "review_context_native_versioned_receipt_settles_with_immutable_system_snapshot",
+        "versioned_connect_builds_the_pushed_revision_after_the_checkout_changes",
+        "versioned_release_rejects_an_unsupported_target_before_git",
+        "versioned_connect_lost_acknowledgement_holds_without_another_upload",
+        "versioned_release_settles_receipts_and_native_bundle_with_one_local_receiver_update",
+        "versioned_split_release_rejects_an_unsupported_target_before_git",
+        "versioned_settled_archive_is_available_for_first_upload_after_restart"
+      ]
+    },
+    {
+      "command": [
+        "scripts/cargo-managed",
+        "test",
+        "--locked",
+        "--offline",
+        "-p",
+        "mcp-server",
+        "--lib",
+        "p114_workflow_outputs_mcp",
+        "--",
+        "--test-threads=2"
+      ],
+      "elapsed_seconds": 58.395,
+      "executed_tests": 1,
+      "exit_code": 0,
+      "harness_pass_counts": [
+        1
+      ],
+      "id": "mcp-versioned-read-write",
+      "log": "mcp-versioned-read-write.log",
+      "log_sha256": "e458850dd69110626e94aba6fcd0a2254993e100031aea9f811697b97ed663fe",
+      "passed_tests": [
+        "server::tests::p114_workflow_outputs_mcp_stages_privately_and_reads_verified_run_scoped_version"
+      ]
+    },
+    {
+      "command": [
+        "scripts/cargo-managed",
+        "test",
+        "--locked",
+        "--offline",
+        "-p",
+        "mcp-server",
+        "--lib",
+        "p117_readback",
+        "--",
+        "--test-threads=2"
+      ],
+      "elapsed_seconds": 1.815,
+      "executed_tests": 2,
+      "exit_code": 0,
+      "harness_pass_counts": [
+        2
+      ],
+      "id": "mcp-live-p117-readback",
+      "log": "mcp-live-p117-readback.log",
+      "log_sha256": "4af878304581dfcd28cd42716a09ce9927df71b9accbcc70376dca022a53b127",
+      "passed_tests": [
+        "server::tests::p117_readback_public_start_and_receipt_generation_after_finalizer",
+        "server::tests::p117_readback_resource_and_runs_get_enforce_operator_visibility"
+      ]
+    },
+    {
+      "command": [
+        "scripts/cargo-managed",
+        "test",
+        "--locked",
+        "--offline",
+        "-p",
+        "mcp-server",
+        "--test",
+        "proposal_078_effects_tools",
+        "p117_connect_force_reconcile",
+        "--",
+        "--test-threads=2"
+      ],
+      "elapsed_seconds": 6.901,
+      "executed_tests": 1,
+      "exit_code": 0,
+      "harness_pass_counts": [
+        1
+      ],
+      "id": "mcp-force-reconcile",
+      "log": "mcp-force-reconcile.log",
+      "log_sha256": "ee9f18b17b3dbac7d1e6c536780c824f0a008665d8dcbd5b13e902875e26e2de",
+      "passed_tests": [
+        "p117_connect_force_reconcile_preserves_original_effect"
+      ]
+    },
+    {
+      "command": [
+        "scripts/cargo-managed",
+        "test",
+        "--locked",
+        "--offline",
+        "-p",
+        "graphql-server",
+        "--lib",
+        "p117_force_reconcile",
+        "--",
+        "--test-threads=2"
+      ],
+      "elapsed_seconds": 15.343,
+      "executed_tests": 1,
+      "exit_code": 0,
+      "harness_pass_counts": [
+        1
+      ],
+      "id": "graphql-force-reconcile",
+      "log": "graphql-force-reconcile.log",
+      "log_sha256": "2d30432c9e6bada633b45a2159cda74abebfd05295cddd6cb5aac5404d2d2c2e",
+      "passed_tests": [
+        "schema::tests::p117_force_reconcile_returns_the_verified_settlement_tool"
+      ]
+    }
+  ],
+  "status": "pass",
+  "summary": {
+    "base": "4add0f6beba2d8d5a545974cf501766bd0feaafa",
+    "checks": 40,
+    "count": 1666,
+    "credited": 101,
+    "failures": [],
+    "predicates": 101,
+    "python": 58,
+    "rust": 305,
+    "source": "939b527c2ad905b4a7c5c8dee1c81b75951c780c3808ed2f552a74012ae4b14e"
+  }
+}

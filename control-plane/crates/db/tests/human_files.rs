@@ -7,11 +7,24 @@ use sqlx::PgPool;
 use std::{collections::BTreeMap, sync::Arc};
 
 async fn pool(url: &str) -> Result<PgPool> {
-    let pool = crate::pg_fixture::open(url).await?;
-    db::writer::register_shared_writer(&pool, Arc::new(db::writer::DbWriter::new(pool.clone())))
-        .await?;
+    let pool = crate::pg_fixture::registered(url).await?;
     db::repos::human_files::recover_historical_questions(&pool).await?;
     Ok(pool)
+}
+
+// Exercise the real snapshot admission step while the fixture keeps its
+// exclusive owner lease for repair. A second owner would only test contention.
+async fn expect_admission_error(pool: &PgPool, expected: &str) -> Result<()> {
+    use db::session_store::{connection, Execution};
+    let owner = connection::identity(&mut *pool.acquire().await?).await?.parse()?;
+    let objects = connection::objects(pool)?;
+    let server = crate::pg_fixture::server().await?;
+    crate::pg_fixture::require_owner(pool, server.clone()).await?;
+    let rejected = Execution::admit(server.clone(), owner, &objects).await;
+    server.close().await;
+    let error = rejected.err().expect("invalid snapshot admitted");
+    assert!(format!("{error:#}").contains(expected), "{error:#}");
+    Ok(())
 }
 
 async fn run(pool: &PgPool) -> Result<(RunId, String)> {
@@ -483,12 +496,6 @@ async fn historical_boundary_decisions_keep_exact_linked_questions_across_restar
     .await?;
     historical_questions(&old).await?;
     files::recover_historical_questions(&old).await?;
-    sqlx::query(
-        "INSERT INTO review_source_quarantine VALUES($1,'unconfined_provider_source_conflict')",
-    )
-    .bind(run.to_string())
-    .execute(&old)
-    .await?;
     old.close().await;
     let reader = Recipient::Principal {
         run_id: run,
@@ -524,6 +531,18 @@ async fn historical_boundary_decisions_keep_exact_linked_questions_across_restar
         }
         db.close().await;
     }
+    // Quarantine prevents all subsequent owner writes. Check it last, after
+    // both healthy reopens, and leave the quarantined store for fixture teardown.
+    let db = pool(&url).await?;
+    sqlx::query(
+        "INSERT INTO review_source_quarantine VALUES($1,'unconfined_provider_source_conflict')",
+    )
+    .bind(run.to_string())
+    .execute(&db)
+    .await?;
+    db.close().await;
+    let denied = pool(&url).await.unwrap_err();
+    assert!(format!("{denied:#}").contains("source_access_denied"), "{denied:#}");
     Ok(())
 }
 
@@ -591,13 +610,14 @@ async fn corrupt_inline_question_never_links_another_decision_on_upgrade_or_rest
             .rows_affected(),
         1
     );
-    old.close().await;
-
+    // Cold restore validates byte integrity before admitting a repository.
+    expect_admission_error(&old, "inline_body_mismatch").await?;
+    let db = old;
+    files::recover_historical_questions(&db).await?;
     let reader = Recipient::Principal {
         run_id: run,
         principal_id: "operator".into(),
     };
-    let db = pool(&url).await?;
     assert!(
         files::list(&db, &reader).await?.is_empty(),
         "Damaged bytes cannot establish an approval ID"
@@ -637,4 +657,72 @@ async fn corrupt_inline_question_never_links_another_decision_on_upgrade_or_rest
 #[cfg(test)]
 mod pg_fixture {
     include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
+}
+
+#[tokio::test]
+async fn large_publication_list_reads_only_reachable_sources() -> Result<()> {
+    use db::repos::{human_files as files, review_source_access::Recipient};
+    use domain::review_context::SourceReference;
+    let db = pool("").await?;
+    let (run, stage) = run(&db).await?;
+    let reader = Recipient::Principal {
+        run_id: run,
+        principal_id: "operator".into(),
+    };
+    let mut generation = 0;
+    for key in ["a", "b"] {
+        let batch: BTreeMap<_, _> = (0..513)
+            .map(|i| (format!("source-{key}-{i}"), "fixture".to_owned()))
+            .collect();
+        let names = batch.keys().cloned().collect::<Vec<_>>();
+        generation = accept(&db, run, &stage, generation, batch).await?;
+        let sources = names
+            .into_iter()
+            .map(|name| {
+                SourceReference {
+                    run_id: run,
+                    name,
+                    producing_generation: generation,
+                    source_sha256: db::evidence_spool::sha256_hex(b"fixture"),
+                }
+                .into()
+            })
+            .collect::<Vec<_>>();
+        let mut tx = db.begin().await?;
+        files::publish_tx(
+            &mut tx,
+            &files::Publication {
+                run_id: run,
+                key,
+                title: key,
+                approval_id: None,
+                audience_principal: Some("operator"),
+                sources: &sources,
+                parts: &[files::PartInput {
+                    title: key,
+                    mime_type: "text/plain",
+                    bytes: b"visible",
+                }],
+            },
+        )
+        .await?;
+        tx.commit().await?;
+    }
+    let mut baseline = None;
+    for range in [0..0, 0..100, 100..1000] {
+        let added = range.end;
+        if !range.is_empty() {
+            let batch = range
+                .map(|i| (format!("private-{i}"), "internal".to_owned()))
+                .collect();
+            generation = accept(&db, run, &stage, generation, batch).await?;
+        }
+        let visible = files::list(&db, &reader).await?;
+        assert_eq!(visible.len(), 2);
+        let visits = publication_cost(&db, run).await?;
+        println!("P117 full list rows=2 sources=1026 added={added} postgres_visits={visits}");
+        let measured = (visible.iter().map(|r| r.version_id.clone()).collect::<Vec<_>>(), visits);
+        assert_eq!(baseline.get_or_insert_with(|| measured.clone()), &measured);
+    }
+    Ok(())
 }

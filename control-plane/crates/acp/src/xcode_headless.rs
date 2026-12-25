@@ -571,6 +571,7 @@ impl Driver {
             "trust_policy_digest": contract::trust_policy_digest()?,
             "permission_policy_digest": self.request.permission_policy_digest,
             "manifest_digest": contract::manifest_digest()?,
+            "live_initialize_digest": contract::live_initialize_digest()?,
         });
         let generation = contract::canonical_digest(
             "cw.xcode.binding.v1",

@@ -1,0 +1,23 @@
+{
+  "local": [
+    "/Applications/Xcode.app/Contents/Developer",
+    "27B52",
+    "com.apple.dt.mcp-server",
+    "1.0",
+    "Xcode Service",
+    "25464000000000000",
+    "executable present",
+    "{'openWorkspaces': 'list', 'permission': {'enabled': True, 'unsafeAlwaysAllowAllAgents': False}, 'running': True}"
+  ],
+  "remote": [
+    "/Applications/Xcode.app/Contents/Developer",
+    "27B52",
+    "com.apple.dt.mcp-server",
+    "1.0",
+    "Xcode Service",
+    "25464000000000000",
+    "executable present",
+    "{'openWorkspaces': 'list', 'permission': {'enabled': False, 'unsafeAlwaysAllowAllAgents': False}, 'running': False}"
+  ],
+  "scope": "Selected installation, service metadata, enabled state and running state. Workspace identities excluded."
+}

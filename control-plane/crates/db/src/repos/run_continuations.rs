@@ -173,16 +173,16 @@ pub async fn ensure_quiescent_tx(tx: &mut Transaction<'_, Postgres>, source: &st
               OR lead_mediation_record_id IN (SELECT id FROM mediations)
               OR (owner_kind='lead_conflict_mediation' AND owner_id IN (SELECT id FROM mediations))
         ),
+        providers(id) AS (
+            SELECT provider_session_id FROM provider_sessions WHERE run_id IN (SELECT run_id FROM owners)
+              OR agent_execution_id IN (SELECT agent_execution_id FROM agent_owners WHERE run_id IN (SELECT run_id FROM owners))
+        ),
         continuations(id) AS (
             SELECT id FROM agent_work_continuations WHERE run_id IN (SELECT run_id FROM owners)
               OR stage_execution_id IN (SELECT id FROM stage_executions WHERE run_id IN (SELECT run_id FROM owners))
               OR agent_execution_id IN (SELECT agent_execution_id FROM agent_owners WHERE run_id IN (SELECT run_id FROM owners))
               OR session_generation_id IN (SELECT id FROM generations)
               OR provider_session_id IN (SELECT id FROM providers)
-        ),
-        providers(id) AS (
-            SELECT provider_session_id FROM provider_sessions WHERE run_id IN (SELECT run_id FROM owners)
-              OR agent_execution_id IN (SELECT agent_execution_id FROM agent_owners WHERE run_id IN (SELECT run_id FROM owners))
         ),
         effects(id) AS (
             SELECT id FROM side_effects WHERE run_id IN (SELECT run_id FROM owners)
@@ -789,7 +789,7 @@ pub async fn mark_prepared(
         chrono::DateTime::parse_from_rfc3339(&op.deadline_at)? > Utc::now(),
         "continuation_budget_exceeded"
     );
-    let (count,unverified): (i64,i64) = sqlx::query_as("SELECT COUNT(*),COALESCE(SUM(status<>'verified' OR generation<>$2),0) FROM run_continuation_steps WHERE operation_id=$1")
+    let (count,unverified): (i64,i64) = sqlx::query_as("SELECT COUNT(*),COUNT(*) FILTER (WHERE status IS DISTINCT FROM 'verified' OR generation IS DISTINCT FROM $2) FROM run_continuation_steps WHERE operation_id=$1")
         .bind(id).bind(generation).fetch_one(&mut **tx).await?;
     ensure!(count > 0 && unverified == 0, "effect_outcome_unknown");
     let now = Utc::now().to_rfc3339();
@@ -1039,7 +1039,7 @@ pub async fn reconcile_prepared_command(
         expected == std::path::Path::new(manifest_ref),
         "unsafe_path"
     );
-    let (count,unverified):(i64,i64)=sqlx::query_as("SELECT COUNT(*),COALESCE(SUM(status<>'verified' OR generation<>$2),0) FROM run_continuation_steps WHERE operation_id=$1")
+    let (count,unverified):(i64,i64)=sqlx::query_as("SELECT COUNT(*),COUNT(*) FILTER (WHERE status IS DISTINCT FROM 'verified' OR generation IS DISTINCT FROM $2) FROM run_continuation_steps WHERE operation_id=$1")
         .bind(id).bind(op.generation).fetch_one(&mut **tx).await?;
     ensure!(count > 0 && unverified == 0, "effect_outcome_unknown");
     let receipt:Option<String>=sqlx::query_scalar("SELECT receipt_sha256 FROM run_continuation_steps WHERE operation_id=$1 AND step_key='selected_inputs_and_target' AND status='verified'")

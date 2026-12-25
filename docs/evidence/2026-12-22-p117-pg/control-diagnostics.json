@@ -1,0 +1,107 @@
+[
+  {
+    "accepted": 8,
+    "attempt": "load-1-F-fixture",
+    "indexed": 6,
+    "missing_by_wave": {
+      "wave_3": 2
+    },
+    "original": {
+      "bytes": 1422,
+      "finished_utc": "2026-12-22T22:07:58.504502+00:00",
+      "sha256": "8268d3ab2bfa6c98b61064d789c1898b6aa1bb1420fedf149384cbf3ef524cff"
+    },
+    "tier": 1
+  },
+  {
+    "accepted": 8,
+    "attempt": "load-2-F-fixture",
+    "daemon_tail_source": {
+      "bytes": 262144,
+      "finished_utc": "2026-12-22T22:11:54.912983+00:00",
+      "sha256": "1b3a27bfb7f85c834d8e773c7c31a4ce58874000b2331d132a6279c228ed213a"
+    },
+    "indexed": 8,
+    "matched": 5,
+    "missing_by_wave": {},
+    "observed_commit_hashes_in_tail": 5,
+    "original": {
+      "bytes": 1420,
+      "finished_utc": "2026-12-22T22:11:54.913895+00:00",
+      "sha256": "77f851cb5d3dcdc5e09b429d72d200c57e6ead8f99ec223c0c63bac868d063b2"
+    },
+    "tier": 1
+  },
+  {
+    "accepted": 8,
+    "attempt": "load-3-F-fixture",
+    "daemon_tail_source": {
+      "bytes": 262144,
+      "finished_utc": "2026-12-22T22:14:53.717658+00:00",
+      "sha256": "cb147e80c9ce6c3b89210ca9e5f0af1292616de310479ac2c492b7be47a581a5"
+    },
+    "indexed": 8,
+    "matched": 5,
+    "missing_by_wave": {},
+    "observed_commit_hashes_in_tail": 5,
+    "original": {
+      "bytes": 1420,
+      "finished_utc": "2026-12-22T22:14:53.718631+00:00",
+      "sha256": "8d64f37ca500a7aacc182fc5afdaf59abbd6644f043f174270def721387f13b6"
+    },
+    "tier": 1
+  },
+  {
+    "accepted": 80,
+    "attempt": "load-1-F-fixture",
+    "indexed": 40,
+    "missing_by_wave": {
+      "wave_0": 6,
+      "wave_1": 6,
+      "wave_2": 12,
+      "wave_3": 16
+    },
+    "original": {
+      "bytes": 14240,
+      "finished_utc": "2026-12-22T22:10:27.696325+00:00",
+      "sha256": "8032f925c5d6204bbfc048e932521cdfda7ff74161548f3e3dda8ce99da5d48b"
+    },
+    "tier": 10
+  },
+  {
+    "accepted": 80,
+    "attempt": "load-2-F-fixture",
+    "daemon_tail_source": {
+      "bytes": 262144,
+      "finished_utc": "2026-12-22T22:13:15.059732+00:00",
+      "sha256": "a8779c0e5aa6c45847271b985e9ad50a4fe2f8ed6bae752bded278939a15e3e8"
+    },
+    "indexed": 80,
+    "matched": 0,
+    "missing_by_wave": {},
+    "observed_commit_hashes_in_tail": 0,
+    "original": {
+      "bytes": 14200,
+      "finished_utc": "2026-12-22T22:13:15.067448+00:00",
+      "sha256": "10d811997fc77776e2288143c9f25c49812cff44303b501031e18b80f1c12346"
+    },
+    "tier": 10
+  },
+  {
+    "accepted": 80,
+    "attempt": "load-3-F-fixture",
+    "indexed": 4,
+    "missing_by_wave": {
+      "wave_0": 18,
+      "wave_1": 18,
+      "wave_2": 20,
+      "wave_3": 20
+    },
+    "original": {
+      "bytes": 14276,
+      "finished_utc": "2026-12-22T22:17:18.323403+00:00",
+      "sha256": "2538bbc7c29bb7dc1e64fe827c9acf4ee3af963fd1a6c2e74c604734afb4d1e8"
+    },
+    "tier": 10
+  }
+]

@@ -1,0 +1,53 @@
+{
+  "boundary": {
+    "absent": 0,
+    "base": "4add0f6beba2d8d5a545974cf501766bd0feaafa",
+    "changed": 111,
+    "current": {
+      "exit_code": 0,
+      "output": ""
+    },
+    "guard": {
+      "exit_code": 0,
+      "output": "check-boundary-coverage: matrix_row citation found in changed source — PASS\n"
+    },
+    "path_hash": "ac7305accdd0d9a164ef127bcd915e527b11951b6353a41e11bc14e6788f4e7d",
+    "paths": 748,
+    "tree": "d65c821e9e6094c43f44bbd0cce5f28c819d6727",
+    "untracked": 637,
+    "whitespace": {
+      "exit_code": 2,
+      "output": "docs/evidence/2026-12-12-p117-r5/final/native/list-cost-2.log:42: new blank line at EOF.\ndocs/evidence/2026-12-12-p117-r5/final/native/proofPG-2.log:60: new blank line at EOF.\ndocs/evidence/2026-12-12-p117-r5/final/xcode/live.log:9: new blank line at EOF.\ndocs/evidence/2026-12-12-p117-r5/native/list-cost-1.log:41: new blank line at EOF.\ndocs/evidence/2026-12-12-p117-r5/native/proofPG-1.log:55: new blank line at EOF.\ndocs/evidence/2026-12-12-p117-r5/remote-native-4/admission.log:69: new blank line at EOF.\ndocs/evidence/2026-12-12-p117-r5/remote-native-4/bounded-writer.log:31: new blank line at EOF.\ndocs/evidence/2026-12-12-p117-r5/remote-native-4/declaration-owner.log:62: new blank line at EOF.\ndocs/evidence/2026-12-12-p117-r5/remote-native-4/dynamic-review.log:19: new blank line at EOF.\ndocs/evidence/2026-12-12-p117-r5/remote-native-4/escalation-authority.log:18: new blank line at EOF.\ndocs/evidence/2026-12-12-p117-r5/remote-native-4/frozen-plan-cache.log:17: new blank line at EOF.\ndocs/evidence/2026-12-12-p117-r5/remote-native-4/frozen-transport.log:9: new blank line at EOF.\ndocs/evidence/2026-12-12-p117-r5/remote-native-4/graphql-force-reconcile.log:28: new blank line at EOF.\ndocs/evidence/2026-12-12-p117-r5/remote-native-4/human-daemon-revocation.log:47: new blank line at EOF."
+    }
+  },
+  "guardrails": {
+    "exit_code": 0,
+    "observations": [
+      "cache lifecycle tests passed",
+      "build scratch tests passed",
+      "Proposal-number hygiene guard passed",
+      "check-boundary-coverage: no changed files relative to origin/main; skipping"
+    ],
+    "original": {
+      "bytes": 532,
+      "finished_utc": "2026-12-23T13:07:01.315016+00:00",
+      "sha256": "70d34f3f07879c07a2c4a52643fb389c93def4a169203a43c554bb73b60aa75d"
+    }
+  },
+  "source": "0f5818e888e375a17694afcb84faaaeb9ee9831d488d7a4e25c8ba465981cd4a",
+  "swift": {
+    "exit_code": 0,
+    "observations": [
+      "\t Executed 0 tests, with 0 failures (0 unexpected) in 0.000 (0.000) seconds",
+      "\t Executed 0 tests, with 0 failures (0 unexpected) in 0.000 (0.001) seconds",
+      "􁁛 Test run with 25 tests in 1 suite passed after 0.057 seconds.",
+      "** TEST SUCCEEDED **"
+    ],
+    "original": {
+      "bytes": 516425,
+      "finished_utc": "2026-12-23T13:19:56.354427+00:00",
+      "sha256": "2f9f3c4d6cbe280d32593ee44057de592792e9e81f7f5a69386078fa41ba567f"
+    }
+  },
+  "swift_source": "0f5818e888e375a17694afcb84faaaeb9ee9831d488d7a4e25c8ba465981cd4a"
+}

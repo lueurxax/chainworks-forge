@@ -10,13 +10,13 @@ workflow:
     proposal_repair_backend_profile: proposal_repair_local
 ```
 
-In the agent catalog, point that profile at the supported local model.
+For a new run, bind that profile to the exact Muse Glimmer model below. A frozen plan keeps the original Qwen4 or Qwen3.8 binding. If that model digest is missing, the adapter stops before dispatch. It never substitutes the new model on resume.
 
 ```yaml
 backend_profiles:
   proposal_repair_local:
     provider: ollama_text
-    model: "qwen3.8:27b-dflash2-nvfp4@sha256:101561134c0159bc01bccaa939fdea35c8e885bb16ad6654d3255fa0dd481c41"
+    model: "muse-glimmer-1.5:30b-nvfp4@sha256:4cf00de1d52460d18f0db1f3af41f2be666c46e95aa6b8f0120d923f9a6b63ab"
     temperature: 0
     max_turns: 1
     structured_output: json

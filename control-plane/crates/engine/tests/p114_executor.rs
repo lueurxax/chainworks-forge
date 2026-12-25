@@ -41,7 +41,7 @@ const OUTPUTS: [&str; 3] = [
 
 struct WriterAdapter {
     provider: &'static str,
-    pool: PgPool,
+    pool: Mutex<PgPool>,
     calls: Arc<AtomicUsize>,
     requests: Arc<Mutex<Vec<ExecutionRequest>>>,
     result: Arc<Mutex<BTreeMap<String, String>>>,
@@ -68,7 +68,7 @@ impl WriterAdapter {
     ) -> Self {
         Self {
             provider,
-            pool,
+            pool: Mutex::new(pool),
             calls: Arc::new(AtomicUsize::new(0)),
             requests: Arc::new(Mutex::new(Vec::new())),
             result: Arc::new(Mutex::new(result)),
@@ -99,6 +99,7 @@ impl acp::adapters::AcpAdapter for WriterAdapter {
     }
 
     async fn execute(&self, req: ExecutionRequest) -> Result<ExecutionResult> {
+        let pool = self.pool.lock().unwrap().clone();
         let call = self.calls.fetch_add(1, Ordering::SeqCst);
         self.requests.lock().unwrap().push(req.clone());
         let values = self.result.lock().unwrap().clone();
@@ -203,13 +204,13 @@ impl acp::adapters::AcpAdapter for WriterAdapter {
                         "SELECT count(*) FROM workflow_proposal_draft_revisions WHERE run_id=$1",
                     )
                     .bind(req.run_id.to_string())
-                    .fetch_one(&self.pool)
+                    .fetch_one(&pool)
                     .await?;
                     let receipts: i64 = sqlx::query_scalar(
                         "SELECT count(*) FROM workflow_proposal_draft_receipts WHERE run_id=$1",
                     )
                     .bind(req.run_id.to_string())
-                    .fetch_one(&self.pool)
+                    .fetch_one(&pool)
                     .await?;
                     assert_eq!(
                         private_revisions, 1,
@@ -231,7 +232,7 @@ impl acp::adapters::AcpAdapter for WriterAdapter {
                 if crash >= 2 {
                     // Seed the exact daemon-owned response-receipt crash window.
                     drafts::finish_provider_send(
-                        &self.pool,
+                        &pool,
                         &request.grant_id,
                         &json!({
                             "status":"completed","elapsed_ms":1,"usage":null,"cost_cents":null,
@@ -244,7 +245,7 @@ impl acp::adapters::AcpAdapter for WriterAdapter {
                     // This is a provider response with an existing send fence,
                     // not a fresh operator amendment. Reconcile its persisted
                     // envelope through the engine-owned response path.
-                    assert!(drafts::reconcile_provider_sends(&self.pool, &request.basis,
+                    assert!(drafts::reconcile_provider_sends(&pool, &request.basis,
                         &request.current_stage_execution_id, &request.current_agent_execution_id).await?);
                 }
                 self.staged.notify_one();
@@ -316,14 +317,14 @@ impl acp::adapters::AcpAdapter for WriterAdapter {
                 .and_then(|manifest| manifest.workflow_records())
                 .context("missing pinned records")?;
             let generation: i64 = sqlx::query_scalar("SELECT forge.field(payload_json,'$.workflow_output_generation')::bigint FROM work_items WHERE run_id=$1 AND forge.field(payload_json,'$.workflow_output_execution')=$2")
-                .bind(req.run_id.to_string()).bind(execution.to_string()).fetch_one(&self.pool).await?;
+                .bind(req.run_id.to_string()).bind(execution.to_string()).fetch_one(&pool).await?;
             let inputs: Vec<_> = records
                 .iter()
                 .filter(|input| !input.name.starts_with("retained_draft/"))
                 .map(|input| input.name.clone())
                 .collect();
             outputs::submit(
-                &self.pool,
+                &pool,
                 &CommitOutputs {
                     run_id: req.run_id,
                     stage_execution_id: stage,
@@ -344,7 +345,7 @@ impl acp::adapters::AcpAdapter for WriterAdapter {
             )?;
             if !req.worktree_write_enabled {
                 drafts::import_submission(
-                    &self.pool,
+                    &pool,
                     &drafts::DraftBasis {
                         run_id: req.run_id,
                         source_stage_execution_id: stage.to_owned(),
@@ -398,10 +399,7 @@ struct Harness {
 }
 
 async fn pool(url: &str) -> Result<PgPool> {
-    let pool = crate::pg_fixture::open(url).await?;
-    db::writer::register_shared_writer(&pool, Arc::new(db::writer::DbWriter::new(pool.clone())))
-        .await?;
-    Ok(pool)
+    crate::pg_fixture::registered(url).await
 }
 
 fn stock_catalog() -> PathBuf {
@@ -738,11 +736,23 @@ impl Harness {
         Ok(())
     }
 
-    async fn recover_and_invoke(&self) -> Result<()> {
-        let reopened = pool(&self.database_url).await?;
-        let (queue, executor) = Self::runtime(reopened.clone(), self.adapter.clone());
-        let recovery = RecoveryService::new(reopened, queue, event_bus::new_bus(64));
+    async fn restart(&mut self) -> Result<()> {
+        // The execution store has a single PostgreSQL owner. Drop the
+        // old lease before reopening and read all assertions via its successor.
+        self.pool.close().await;
+        self.pool = pool(&self.database_url).await?;
+        *self.adapter.pool.lock().unwrap() = self.pool.clone();
+        (self.queue, self.executor) = Self::runtime(self.pool.clone(), self.adapter.clone());
+        let recovery = RecoveryService::new(
+            self.pool.clone(), self.queue.clone(), event_bus::new_bus(64),
+        );
         Box::pin(recovery.run_startup_repair_and_drain()).await?;
+        Ok(())
+    }
+
+    async fn recover_and_invoke(&mut self) -> Result<()> {
+        self.restart().await?;
+        let executor = self.executor.clone();
         self.due().await?;
         for _ in 0..16 {
             self.due().await?;
@@ -768,11 +778,9 @@ impl Harness {
         anyhow::bail!("restart did not reach the recovered invocation within 16 queue items")
     }
 
-    async fn recover_and_interrupt_at(&self, signal: &Notify) -> Result<()> {
-        let reopened = pool(&self.database_url).await?;
-        let (queue, executor) = Self::runtime(reopened.clone(), self.adapter.clone());
-        let recovery = RecoveryService::new(reopened, queue, event_bus::new_bus(64));
-        Box::pin(recovery.run_startup_repair_and_drain()).await?;
+    async fn recover_and_interrupt_at(&mut self, signal: Arc<Notify>) -> Result<()> {
+        self.restart().await?;
+        let executor = self.executor.clone();
         let pool = self.pool.clone();
         let run = self.run;
         let mut invocation: tokio::task::JoinHandle<Result<()>> = tokio::spawn(async move {
@@ -1122,7 +1130,7 @@ async fn initial_draft_keeps_two_outputs_and_ordinary_writer_permissions() -> Re
 #[tokio::test]
 async fn restart_after_real_writer_staging_accepts_original_root_without_second_provider_call(
 ) -> Result<()> {
-    let h = Harness::new(REFINE, "fixture", 9, true, 1).await?;
+    let mut h = Harness::new(REFINE, "fixture", 9, true, 1).await?;
     h.interrupt_after_staging().await?;
     assert_eq!(h.adapter.calls.load(Ordering::SeqCst), 1);
     assert_eq!(outputs::current_generation(&h.pool, h.run).await?, 1);
@@ -1168,7 +1176,7 @@ async fn restart_after_real_writer_staging_accepts_original_root_without_second_
 
 #[tokio::test]
 async fn changed_review_pass_never_delivers_prior_private_draft_bytes_to_retry() -> Result<()> {
-    let h = Harness::new(REFINE, "fixture", 9, true, 2).await?;
+    let mut h = Harness::new(REFINE, "fixture", 9, true, 2).await?;
     *h.adapter.result.lock().unwrap() = reply("pass-A", 9, "DRAFT_A_SENTINEL");
     h.interrupt_after_staging().await?;
     assert_eq!(h.commit_inputs("pass-B").await?, 2);
@@ -1179,7 +1187,7 @@ async fn changed_review_pass_never_delivers_prior_private_draft_bytes_to_retry()
     h.adapter
         .stage_additional_on_call
         .store(2, Ordering::SeqCst);
-    h.recover_and_interrupt_at(&h.adapter.paused_before_staging)
+    h.recover_and_interrupt_at(h.adapter.paused_before_staging.clone())
         .await?;
     let first_b = h.adapter.requests.lock().unwrap()[1]
         .agent_execution_id
@@ -1191,7 +1199,7 @@ async fn changed_review_pass_never_delivers_prior_private_draft_bytes_to_retry()
         "the first pass-B request must be interrupted before staging"
     );
     assert_eq!(outputs::current_generation(&h.pool, h.run).await?, 2);
-    h.recover_and_interrupt_at(&h.adapter.staged).await?;
+    h.recover_and_interrupt_at(h.adapter.staged.clone()).await?;
     let staged_b = h.adapter.requests.lock().unwrap()[2]
         .agent_execution_id
         .unwrap();
@@ -1386,7 +1394,7 @@ async fn p114_ordinary_pass_repairs_existing_wrong_coverage_shape_and_keeps_othe
 
     let revisions: Vec<(String, Option<String>, String)> = sqlx::query_as(
         "SELECT draft_revision_id,parent_revision_id,output_hashes_json
-         FROM workflow_proposal_draft_revisions WHERE run_id=$1 ORDER BY rowid",
+         FROM workflow_proposal_draft_revisions WHERE run_id=$1 ORDER BY (parent_revision_id IS NOT NULL),created_at,draft_revision_id",
     ).bind(h.run.to_string()).fetch_all(&h.pool).await?;
     assert_eq!(revisions.len(), 2);
     assert_eq!(revisions[1].1.as_deref(), Some(revisions[0].0.as_str()));
@@ -1413,7 +1421,7 @@ async fn normal_executor_repairs_one_missing_field_without_regenerating_three_ou
     let settlement:String=sqlx::query_scalar("SELECT f.output_settlement FROM agent_execution_runtime_facts f JOIN agent_executions a ON a.id=f.agent_execution_id WHERE a.stage_execution_id=$1")
         .bind(h.stage.to_string()).fetch_one(&h.pool).await?;
     assert_eq!(settlement, "valid_outputs_from_repair");
-    let revisions:Vec<(String,Option<String>,String)>=sqlx::query_as("SELECT draft_revision_id,parent_revision_id,output_hashes_json FROM workflow_proposal_draft_revisions WHERE run_id=$1 ORDER BY rowid")
+    let revisions:Vec<(String,Option<String>,String)>=sqlx::query_as("SELECT draft_revision_id,parent_revision_id,output_hashes_json FROM workflow_proposal_draft_revisions WHERE run_id=$1 ORDER BY (parent_revision_id IS NOT NULL),created_at,draft_revision_id")
         .bind(h.run.to_string()).fetch_all(&h.pool).await?;
     assert_eq!(revisions.len(), 2);
     assert_eq!(revisions[0].1, None);
@@ -1571,7 +1579,7 @@ async fn native_file_writer_rejects_partial_files_and_bad_direct_ref_without_api
 
 #[tokio::test]
 async fn native_file_staged_repaired_child_recovers_without_reopening_provider_files() -> Result<()> {
-    let h = Harness::new(REFINE, "fixture", 9, false, 1).await?;
+    let mut h = Harness::new(REFINE, "fixture", 9, false, 1).await?;
     h.enable_file_control().await?;
     let expected = h.configure_notes_repair(3)?;
     h.interrupt_after_staging().await?;
@@ -1702,7 +1710,7 @@ async fn malformed_amendment_uuid_is_rejected_then_repaired_with_fenced_diagnost
     drop(requests);
 
     let sends: Vec<(String, String)> = sqlx::query_as(
-        "SELECT reconciliation_outcome,result_json FROM workflow_proposal_draft_dispatches WHERE run_id=$1 ORDER BY rowid",
+        "SELECT reconciliation_outcome,result_json FROM workflow_proposal_draft_dispatches WHERE run_id=$1 ORDER BY sent_at,grant_id",
     )
     .bind(h.run.to_string())
     .fetch_all(&h.pool)
@@ -1726,7 +1734,7 @@ async fn malformed_amendment_uuid_is_rejected_then_repaired_with_fenced_diagnost
         h.run.to_string()
     );
     let revisions: Vec<(String, Option<String>, String)> = sqlx::query_as(
-        "SELECT draft_revision_id,parent_revision_id,output_hashes_json FROM workflow_proposal_draft_revisions WHERE run_id=$1 ORDER BY rowid",
+        "SELECT draft_revision_id,parent_revision_id,output_hashes_json FROM workflow_proposal_draft_revisions WHERE run_id=$1 ORDER BY (parent_revision_id IS NOT NULL),created_at,draft_revision_id",
     )
     .bind(h.run.to_string())
     .fetch_all(&h.pool)
@@ -1768,7 +1776,7 @@ async fn malformed_amendment_uuid_is_rejected_then_repaired_with_fenced_diagnost
 
 #[tokio::test]
 async fn restart_consumes_recorded_patch_response_without_another_provider_send() -> Result<()> {
-    let h = Harness::new(REFINE, "fixture", 9, false, 1).await?;
+    let mut h = Harness::new(REFINE, "fixture", 9, false, 1).await?;
     let expected = h.configure_notes_repair(2)?;
     h.interrupt_after_staging().await?;
     assert_eq!(h.adapter.calls.load(Ordering::SeqCst), 2);
@@ -1797,7 +1805,7 @@ async fn restart_consumes_recorded_patch_response_without_another_provider_send(
 #[tokio::test]
 async fn restart_holds_unknown_prior_send_without_refunding_budget_or_sending_again() -> Result<()>
 {
-    let h = Harness::new(REFINE, "fixture", 9, false, 1).await?;
+    let mut h = Harness::new(REFINE, "fixture", 9, false, 1).await?;
     h.configure_notes_repair(1)?;
     h.interrupt_after_staging().await?;
     assert_eq!(h.adapter.calls.load(Ordering::SeqCst), 2);
@@ -1826,7 +1834,7 @@ async fn restart_holds_unknown_prior_send_without_refunding_budget_or_sending_ag
 #[tokio::test]
 async fn double_restart_keeps_original_root_child_and_budget_after_intermediate_submission(
 ) -> Result<()> {
-    let h = Harness::new(REFINE, "fixture", 9, false, 1).await?;
+    let mut h = Harness::new(REFINE, "fixture", 9, false, 1).await?;
     let expected = h.configure_notes_repair(3)?;
     h.interrupt_after_staging().await?;
     let original = h.adapter.requests.lock().unwrap()[0]
@@ -1980,7 +1988,7 @@ async fn semantic_stderr_repair_updates_three_outputs_and_preserves_passing_stat
         );
         assert_eq!(check["implementation_sha256"].as_str().unwrap().len(), 64);
     }
-    let hashes:Vec<String>=sqlx::query_scalar("SELECT output_hashes_json FROM workflow_proposal_draft_revisions WHERE run_id=$1 ORDER BY rowid")
+    let hashes:Vec<String>=sqlx::query_scalar("SELECT output_hashes_json FROM workflow_proposal_draft_revisions WHERE run_id=$1 ORDER BY (parent_revision_id IS NOT NULL),created_at,draft_revision_id")
         .bind(h.run.to_string()).fetch_all(&h.pool).await?;
     assert_eq!(hashes.len(), 2);
     let root: Value = serde_json::from_str(&hashes[0])?;
@@ -2050,7 +2058,7 @@ async fn semantic_false_status_claim_remains_held_after_bounded_author_amendment
 
 #[tokio::test]
 async fn old_writable_snapshot_is_held_for_write_reconciliation_after_interruption() -> Result<()> {
-    let h = Harness::new_with_mode(REFINE, "fixture", 9, true, 1, false).await?;
+    let mut h = Harness::new_with_mode(REFINE, "fixture", 9, true, 1, false).await?;
     assert!(h.task.agent.worktree_write_enabled);
     h.interrupt_after_staging().await?;
     let error = h
@@ -2068,7 +2076,7 @@ async fn old_writable_snapshot_is_held_for_write_reconciliation_after_interrupti
 
 #[tokio::test]
 async fn active_stock_escalation_policy_restores_only_accounted_staged_writer() -> Result<()> {
-    let h = Harness::new(REFINE, "fixture", 9, true, 1).await?;
+    let mut h = Harness::new(REFINE, "fixture", 9, true, 1).await?;
     h.enable_writer_escalation().await?;
     h.interrupt_after_staging().await?;
     h.recover_and_invoke().await?;
@@ -2080,7 +2088,7 @@ async fn active_stock_escalation_policy_restores_only_accounted_staged_writer() 
 
 #[tokio::test]
 async fn active_stock_escalation_policy_still_holds_unaccounted_provider_process() -> Result<()> {
-    let h = Harness::new(REFINE, "fixture", 9, true, 1).await?;
+    let mut h = Harness::new(REFINE, "fixture", 9, true, 1).await?;
     h.enable_writer_escalation().await?;
     h.interrupt_after_staging().await?;
     sqlx::query("DELETE FROM workflow_proposal_provider_processes WHERE run_id=$1")
@@ -2200,7 +2208,7 @@ async fn p114_native_owned_crash_cutpoints() -> Result<()> {
         let adapter = Arc::new(WriterAdapter::new(reopened.clone(), "fixture", expected.clone(), false));
         *adapter.call_log.lock().unwrap() = Some(root.join("provider-calls.jsonl"));
         let (queue, executor) = Harness::runtime(reopened.clone(), adapter.clone());
-        let h = Harness { _directory:None,database_url,pool:reopened,run,stage,state:REFINE,
+        let mut h = Harness { _directory:None,database_url,pool:reopened,run,stage,state:REFINE,
             task:plan.states[REFINE].tasks[0].clone(),invoke_id:setup["invoke_id"].as_str().unwrap().to_owned(),
             queue,executor,adapter };
         h.recover_and_invoke().await?;
@@ -2369,7 +2377,7 @@ async fn sigkill_of_executor_test_process_preserves_root_and_avoids_second_autho
     ));
     *adapter.call_log.lock().unwrap() = Some(root.join("provider-calls.jsonl"));
     let (queue, executor) = Harness::runtime(reopened.clone(), adapter.clone());
-    let h = Harness {
+    let mut h = Harness {
         _directory: None,
         database_url,
         pool: reopened,

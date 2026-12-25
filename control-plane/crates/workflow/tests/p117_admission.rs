@@ -23,6 +23,35 @@ fn changed(
 }
 
 #[test]
+fn p117_both_executable_presets_admit_inline_idea_without_file_binding() -> anyhow::Result<()> {
+    let catalog = root().join("examples/agents/agents.yaml");
+    for name in ["workflow.yaml", "full-mvp-live.yaml"] {
+        let path = root().join("examples/workflows").join(name);
+        let admitted =
+            compiler::compile_for_new_run_v1(path.to_str().unwrap(), catalog.to_str().unwrap())?;
+        let plan = admitted.plan();
+        assert!(plan.versioned_outputs);
+        let first = &plan.states["state_1_idea_received"].tasks[0];
+        assert_eq!(first.inputs, ["input.idea"], "{name}");
+        let recovered = compiler::compile_from_snapshot_json(
+            &plan.workflow_snapshot_json,
+            &plan.catalog_snapshot_json,
+            catalog.to_str().unwrap(),
+        )?;
+        assert!(recovered.versioned_outputs);
+        assert_eq!(
+            recovered.workflow_snapshot_hash,
+            plan.workflow_snapshot_hash
+        );
+        assert_eq!(
+            recovered.states["state_1_idea_received"].tasks[0].inputs,
+            first.inputs
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn p117_unknown_input_is_rejected_with_stage_name_and_reason() {
     let error = changed(|d| {
         d["states"]["state_2_proposal_drafted"]["run"]["sequence"][0]["inputs"]
@@ -475,6 +504,83 @@ fn p117_ollama_rejects_unpinned_or_incompatible_repair() {
 }
 
 #[test]
+fn p117_new_run_rejects_inherited_targeted_writer_without_enforced_permissions() {
+    for atomic_control in [false, true] {
+        let error = with_local_profile(|wf, _| {
+            let execution = &mut wf["workflow"]["execution"];
+            execution["proposal_repair"] = "targeted_v1".into();
+            if atomic_control {
+                execution["proposal_file_control"] = "atomic_v1".into();
+            }
+        })
+        .err()
+        .expect("an inherited Codex profile cannot enforce targeted repair")
+        .to_string();
+        assert!(
+            error.contains(&format!(
+                "unsupported_versioned_binding: stage={WRITER} kind=profile name=codex_writer_high reason=repair_permission_unavailable"
+            )),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn p117_new_run_rejects_targeted_escalation_without_enforced_permissions() {
+    let error = with_local_profile(|wf, cat| {
+        target_local(wf);
+        cat["escalation_policies"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|p| p["policy_id"] == "proposal_writer_quota_escalation")
+            .unwrap()["applies_to"]["backend_profile_id"] = LOCAL.into();
+    })
+    .err()
+    .expect("a bounded repair task cannot switch to an unrestricted fallback")
+    .to_string();
+    assert!(
+        error.contains(&format!(
+            "stage={WRITER} kind=profile name=codex_writer_high reason=repair_permission_unavailable"
+        )) && error.contains("escalation"),
+        "{error}"
+    );
+}
+
+#[test]
+fn p117_production_repair_admission_preserves_ordinary_and_frozen_codex() {
+    let ordinary = with_local_profile(|_, _| {}).unwrap();
+    let writer = &ordinary.states[WRITER].tasks[0].agent;
+    assert_eq!(writer.provider, "codex");
+    assert!(writer.worktree_write_enabled);
+
+    // In-process fixture compilation and previously frozen plans must retain
+    // the original read-only writer. The executor checks the concrete adapter.
+    let fixture = changed(|wf| {
+        wf["workflow"]["execution"]["proposal_repair"] = "targeted_v1".into();
+    })
+    .unwrap();
+    let resumed = compiler::compile_from_snapshot_json(
+        &fixture.workflow_snapshot_json,
+        &fixture.catalog_snapshot_json,
+        root().join("examples/agents/agents.yaml").to_str().unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        resumed.workflow_snapshot_hash,
+        fixture.workflow_snapshot_hash
+    );
+    assert_eq!(resumed.catalog_snapshot_hash, fixture.catalog_snapshot_hash);
+    let agent = &resumed.states[WRITER].tasks[0].agent;
+    assert_eq!(
+        agent.backend_profile_id.as_deref(),
+        Some("codex_writer_high")
+    );
+    assert_eq!(agent.provider, "codex");
+    assert!(!agent.worktree_write_enabled);
+}
+
+#[test]
 fn p117_ollama_admits_only_bounded_targeted_repair() {
     for atomic_control in [false, true] {
         let plan = with_local_profile(|wf, _| {
@@ -516,6 +622,58 @@ fn p117_ollama_admits_only_bounded_targeted_repair() {
             resumed.states[WRITER].tasks[0].agent.model,
             task.agent.model
         );
+    }
+}
+
+#[test]
+fn p117_muse_new_run_and_frozen_writer_use_distinct_exact_pins() {
+    use domain::provider::{
+        OLLAMA_TEXT_PINNED_MODEL as CURRENT, OLLAMA_TEXT_PREVIOUS_MODEL as ORIGINAL,
+    };
+
+    const QWEN4: &str = "qwen4:35b-a3b-nvfp4@sha256:3586b16b4539c00b95fe3314a68008c45077540e0b490edea14495a1c22dcfb0";
+    assert_eq!(CURRENT, "muse-glimmer-1.5:30b-nvfp4@sha256:4cf00de1d52460d18f0db1f3af41f2be666c46e95aa6b8f0120d923f9a6b63ab");
+    for atomic in [false, true] {
+        let bind = |wf: &mut Value| {
+            target_local(wf);
+            if atomic {
+                wf["workflow"]["execution"]["proposal_file_control"] = "atomic_v1".into();
+            }
+        };
+        let plan = with_local_profile(|wf, _| bind(wf)).unwrap();
+        assert_eq!(
+            plan.states[WRITER].tasks[0].agent.model.as_deref(),
+            Some(CURRENT)
+        );
+        let resume = |catalog: &str| {
+            compiler::compile_from_snapshot_json(
+                &plan.workflow_snapshot_json,
+                catalog,
+                "removed/catalog.yaml",
+            )
+        };
+        for old in [ORIGINAL, QWEN4] {
+            assert_rejected(WRITER, "model_pin_required", |wf, cat| {
+                bind(wf);
+                cat["backend_profiles"][LOCAL]["model"] = old.into();
+            });
+            let historical = plan.catalog_snapshot_json.replace(CURRENT, old);
+            assert_ne!(historical, plan.catalog_snapshot_json);
+            let resumed = resume(&historical).unwrap();
+            assert_eq!(
+                resumed.states[WRITER].tasks[0].agent.model.as_deref(),
+                Some(old)
+            );
+            assert_eq!(resumed.catalog_snapshot_json, historical);
+            for (name, hash) in [(old, CURRENT), (CURRENT, old)] {
+                let retagged = format!(
+                    "{}@{}",
+                    name.split_once('@').unwrap().0,
+                    hash.split_once('@').unwrap().1
+                );
+                assert!(resume(&historical.replace(old, &retagged)).is_err());
+            }
+        }
     }
 }
 

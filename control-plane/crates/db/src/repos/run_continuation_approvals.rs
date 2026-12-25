@@ -80,7 +80,7 @@ async fn create_checked(
     let mut tx =
         crate::writer::begin_repository_transaction(pool, "run_continuation_approvals.create")
             .await?;
-    let ownership:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM run_continuations c JOIN runs r ON r.id=c.successor_run_id JOIN stage_executions s ON s.run_id=r.id WHERE c.phase='activated' AND c.source_run_id=$1 AND c.successor_run_id=$2 AND c.manifest_sha256=$3 AND r.workflow_snapshot_hash=$4 AND r.catalog_snapshot_hash=$5 AND s.id=$6 AND s.stage_id=$7 AND s.status='waiting_approval')")
+    let ownership:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM run_continuations c JOIN runs r ON r.id=c.successor_run_id JOIN stage_executions s ON s.run_id=r.id WHERE c.phase='activated' AND c.source_run_id=$1 AND c.successor_run_id=$2 AND c.manifest_sha256=$3 AND r.workflow_snapshot_hash=$4 AND r.catalog_snapshot_hash=$5 AND s.id=$6 AND s.stage_id=$7 AND s.status='waiting_approval' AND r.current_state=s.stage_id AND r.cancellation_requested_at IS NULL AND r.status IN ('running','waiting_approval'))")
         .bind(evidence.source_run_id.to_string()).bind(evidence.successor_run_id.to_string()).bind(hex(&evidence.manifest_sha256))
         .bind(hex(&evidence.workflow_snapshot_hash)).bind(hex(&evidence.catalog_snapshot_hash)).bind(stage.to_string()).bind(&approval.stage_id).fetch_one(&mut **tx).await?;
     ensure!(ownership, "stale_approval_binding");
@@ -143,6 +143,18 @@ async fn create_checked(
     sqlx::query("INSERT INTO run_continuation_approval_bindings(approval_id,successor_run_id,stage_execution_id,logical_stage_id,evidence_json,evidence_sha256,generation,status) VALUES ($1,$2,$3,$4,$5,$6,$7,'current')")
         .bind(approval.id.to_string()).bind(approval.run_id.to_string()).bind(stage.to_string()).bind(&approval.stage_id)
         .bind(evidence_json).bind(hex(&digest)).bind(generation).execute(&mut **tx).await?;
+    // The versioned insert hook supplies this link for API snapshots.
+    // Bind file snapshots as well, including on recovery of a waiting stage.
+    sqlx::query("INSERT INTO workflow_gate_approval_attempts(approval_id,stage_execution_id)
+                 SELECT $1,$2 WHERE NOT EXISTS (SELECT 1 FROM workflow_gate_approval_attempts
+                   WHERE approval_id=$1 AND stage_execution_id=$2)")
+        .bind(approval.id.to_string()).bind(stage.to_string()).execute(&mut **tx).await?;
+    super::runs::update_status_tx(
+        &mut tx, approval.run_id, domain::run::RunStatus::WaitingApproval,
+    ).await?;
+    super::projections::refresh_approval_resolution_tx(
+        &mut tx, approval.run_id, &approval.stage_id, approval.requested_at,
+    ).await?;
     tx.commit().await?;
     Ok(true)
 }

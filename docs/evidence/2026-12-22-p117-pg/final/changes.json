@@ -1,0 +1,50 @@
+{
+  "current": "7a88bb0633c35e726e35104ecedcd08e0637e03718ce51a47f3aa464e6af2b87",
+  "delta": {
+    "control-plane/crates/db/src/repos/artifacts.rs": {
+      "now": "6ae37f0cc372637bc71cf658c8344ff30af031d6f4d1c5f4e6600dde1ba8290d",
+      "prior": "151901906d170600b253b024210946505e8a74a7851a29950d57370757d6ddab"
+    },
+    "control-plane/crates/db/src/repos/projections.rs": {
+      "now": "83968914b37ebef704337df7623db68a0c852f63d64ea9cf48f5e6b3bf4f6f81",
+      "prior": "f106b89596cb794117c2e0b6655f0b962f56353191d1e0ff0e464a9b1210e24f"
+    },
+    "control-plane/crates/engine/src/executor.rs": {
+      "now": "179b76fbd1875ff426d546340a8541c83e8ce7d6a9e1f53de623f97c641ea31e",
+      "prior": "d9dd3af6cd397309d4f30fef4b85790c8a971cbfc16b83328c2cdfa6ce7b85bc"
+    },
+    "control-plane/crates/engine/tests/integration/artifact_outputs.rs": {
+      "now": "afdfe2f91c1cdfacd5ca10bf182ba1f5b0d43f8b62d35fb655ccc1bfda755325",
+      "prior": "8cc61f879aca87bb89b9140cb500388ab0d16ba87e7baa0c5fcf481aabc69535"
+    },
+    "scripts/p117-gate.py": {
+      "now": "1042ddbc3b73d8b99f9c36263a3bf6b0514a234bd5e3e9557ba354e27b3b0f6f",
+      "prior": "804db32764943b9b13e20a9de00a990441357b89c72a68c294cb9c710b012ee1"
+    },
+    "scripts/p117_acceptance.py": {
+      "now": "a72cd7634d45899a73ae786e53931cc570b38833c033eb99fdbf7d7d6ced0754",
+      "prior": "395cd35744045ef58c21ca34b614534d870f470a559a7596935634821dec760a"
+    },
+    "scripts/p117_load_search.py": {
+      "now": "b1296cf79875366c3e742defd4be12f17d5ce38dbb360bba259ea6d93b5d3f5f",
+      "prior": "1486e3bd9b6ffc20a9e976284e52a317ad4e58c626559e159abcd73d957ea24f"
+    },
+    "scripts/p117_load_trace.py": {
+      "now": "2dbc1e79f35412f882f1167ecffbcbd184eb7878e4dc28cb246984e78cb5233f",
+      "prior": "57054b043e75d59ddc87a598eae425db1c463f0fa1055e8ec4fd51940f951adc"
+    },
+    "scripts/p117_workload.py": {
+      "now": "f27e5126d74bab20b3cabc935e0ab2cdef1130642a705b2432f657d80fd905ad",
+      "prior": "d4f6637bf7b48725356afabd10923baaa2281e5c9b11e1e6ac4481f5dcc5be34"
+    },
+    "scripts/tests/p117_gate_evidence_test.py": {
+      "now": "8a92e421eb7530be03c0decf0b67bd1ca00151ddd51be8b9a923322c05335047",
+      "prior": "2e1f5644f055afc24c15f2018bebc729a4649efc193310cfe2bcc7eef99b8e70"
+    },
+    "scripts/tests/p117_load_test.py": {
+      "now": "133fca270e54b8c92b02a7071c1f11450a2f08375cd7b6e2d7ca683c6acb6c20",
+      "prior": "f67a15de6534452419f64e2a3564a2012c28a546ff1f7581936091916a516fee"
+    }
+  },
+  "previous": "d6c34c6c45b9928fe64f421fc8546275413692c513778a14b7babd79708f611a"
+}

@@ -1,0 +1,83 @@
+{
+  "oracle": {
+    "exit_code": 0,
+    "sha256": "70cb5b07949bed66fdb35ce48d922f0d960ca0f521435253b893257e09beafad",
+    "results": [
+      "Ran 14 tests in 0.124s"
+    ]
+  },
+  "domain": {
+    "exit_code": 0,
+    "sha256": "ed2b79fb6828558a9d3c5ff24d9b62f726467696a04e97306b902e3a9bbc701c",
+    "results": [
+      "test result: ok. 20 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.13s"
+    ]
+  },
+  "acp": {
+    "exit_code": 0,
+    "sha256": "48367e422f316a54d044210889a0fd1cdf4f54967d2c128a48b8ad5703f94da0",
+    "results": [
+      "test result: ok. 33 passed; 0 failed; 1 ignored; 0 measured; 241 filtered out; finished in 5.04s"
+    ]
+  },
+  "live": {
+    "exit_code": 0,
+    "sha256": "9f31932613cad6ebb1d55db9fa00f50aa0ca1be136ce2ad4d8bf1ccaab5e02ae",
+    "results": [
+      "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 274 filtered out; finished in 1.27s"
+    ]
+  },
+  "i1": {
+    "exit_code": 0,
+    "sha256": "3733d41288068dd7992588c5a787180b860df7099b7986c7e3618e4dacf16026",
+    "results": [
+      "test result: ok. 37 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.34s"
+    ]
+  },
+  "engine": {
+    "exit_code": 0,
+    "sha256": "3b0de6edab241c48be55604ef17fac3e7eea2c882012f94d6e82a55da9cf148e",
+    "results": [
+      "test result: ok. 30 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 37.60s"
+    ]
+  },
+  "xcode-headless-host-startup": {
+    "exit_code": 0,
+    "sha256": "43c0460572e95086333c8fee137f8eb1043556e0a7ee3f88eb488c03ccbaca5a",
+    "results": [
+      "test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 267 filtered out; finished in 0.00s"
+    ]
+  },
+  "xcode-headless-project-trust": {
+    "exit_code": 0,
+    "sha256": "238f5fce3db3822afb546449b14c002e7d7ee3aa8f173a79806be67af14109c7",
+    "results": [
+      "test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.16s"
+    ]
+  },
+  "xcode-headless-catalog": {
+    "exit_code": 0,
+    "sha256": "b589a610be399d3c8ba792b0ed62418d0aaccc54cd43dab0183957b12d4737c9",
+    "results": [
+      "test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s",
+      "test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 48 filtered out; finished in 0.00s",
+      "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 15 filtered out; finished in 0.09s"
+    ]
+  },
+  "xcode-headless-shim": {
+    "exit_code": 0,
+    "sha256": "a8d8e6b03aa16d75468309ebcb629eabd72fe537b758858d0cb2e79596fe3c70",
+    "results": [
+      "test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.02s",
+      "test result: ok. 29 passed; 0 failed; 0 ignored; 0 measured; 246 filtered out; finished in 0.55s",
+      "test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 130 filtered out; finished in 0.35s",
+      "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 24 filtered out; finished in 0.00s",
+      "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.00s",
+      "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out; finished in 0.00s",
+      "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 9 filtered out; finished in 0.00s",
+      "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 8 filtered out; finished in 0.00s",
+      "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.00s",
+      "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.00s"
+    ]
+  }
+}

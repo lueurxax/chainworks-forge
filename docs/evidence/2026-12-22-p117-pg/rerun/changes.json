@@ -1,0 +1,38 @@
+{
+  "current": "939b527c2ad905b4a7c5c8dee1c81b75951c780c3808ed2f552a74012ae4b14e",
+  "delta": {
+    "control-plane/crates/db/src/repos/artifacts.rs": {
+      "now": "6ae37f0cc372637bc71cf658c8344ff30af031d6f4d1c5f4e6600dde1ba8290d",
+      "prior": "151901906d170600b253b024210946505e8a74a7851a29950d57370757d6ddab"
+    },
+    "control-plane/crates/engine/src/executor.rs": {
+      "now": "179b76fbd1875ff426d546340a8541c83e8ce7d6a9e1f53de623f97c641ea31e",
+      "prior": "d9dd3af6cd397309d4f30fef4b85790c8a971cbfc16b83328c2cdfa6ce7b85bc"
+    },
+    "control-plane/crates/engine/tests/integration/artifact_outputs.rs": {
+      "now": "afdfe2f91c1cdfacd5ca10bf182ba1f5b0d43f8b62d35fb655ccc1bfda755325",
+      "prior": "8cc61f879aca87bb89b9140cb500388ab0d16ba87e7baa0c5fcf481aabc69535"
+    },
+    "scripts/p117-gate.py": {
+      "now": "af89431c43f4a5d4c366f67d5e7ce9b6283854d5f3205b4d847632b86ab14dd0",
+      "prior": "804db32764943b9b13e20a9de00a990441357b89c72a68c294cb9c710b012ee1"
+    },
+    "scripts/p117_acceptance.py": {
+      "now": "a72cd7634d45899a73ae786e53931cc570b38833c033eb99fdbf7d7d6ced0754",
+      "prior": "395cd35744045ef58c21ca34b614534d870f470a559a7596935634821dec760a"
+    },
+    "scripts/p117_load_trace.py": {
+      "now": "2dbc1e79f35412f882f1167ecffbcbd184eb7878e4dc28cb246984e78cb5233f",
+      "prior": "57054b043e75d59ddc87a598eae425db1c463f0fa1055e8ec4fd51940f951adc"
+    },
+    "scripts/tests/p117_gate_evidence_test.py": {
+      "now": "8a92e421eb7530be03c0decf0b67bd1ca00151ddd51be8b9a923322c05335047",
+      "prior": "2e1f5644f055afc24c15f2018bebc729a4649efc193310cfe2bcc7eef99b8e70"
+    },
+    "scripts/tests/p117_load_test.py": {
+      "now": "c0cc4fd81025f05904ae7f2e7f1aa1dbd947a71e1890630eb436365d8bc36b34",
+      "prior": "f67a15de6534452419f64e2a3564a2012c28a546ff1f7581936091916a516fee"
+    }
+  },
+  "previous": "d6c34c6c45b9928fe64f421fc8546275413692c513778a14b7babd79708f611a"
+}

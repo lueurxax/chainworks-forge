@@ -1,0 +1,11 @@
+P117 UI run=ecd46359-c0d5-4f39-a657-53d94bb7ee64 machine_outputs=100 plan=SEARCH human_file_publications USING INDEX human_file_run_list (run_id=?) sqlite=3.51.3 index=human_file_run_list loops=1 visited=2 returned=2
+P117 UI request=0 operation=P117HumanFiles variables={"runId":"ecd46359-c0d5-4f39-a657-53d94bb7ee64"}
+P117 UI response=0 http=200 OK verified=true
+P117 UI request=1 operation=P117HumanFile variables={"versionId":"5181209b-c4d4-4bc6-8b34-5c0d0bf75278"}
+P117 UI response=1 http=200 OK verified=true
+P117 UI request=2 operation=P117HumanFile variables={"versionId":"400871fd-35d2-42d8-b791-4b0150549fd0"}
+P117 UI response=2 http=200 OK verified=true
+P117 UI run=ecd46359-c0d5-4f39-a657-53d94bb7ee64 listed=2 selected=5181209b-c4d4-4bc6-8b34-5c0d0bf75278 denied=400871fd-35d2-42d8-b791-4b0150549fd0
+P117 UI run=ecd46359-c0d5-4f39-a657-53d94bb7ee64 machine_outputs=1000 plan=SEARCH human_file_publications USING INDEX human_file_run_list (run_id=?) sqlite=3.51.3 index=human_file_run_list loops=1 visited=2 returned=2
+test server::tests::human_files::mixed_ui::p117_mixed_files_ui_session ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 190 filtered out; finished in 81.19s

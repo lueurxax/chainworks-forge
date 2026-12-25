@@ -1,0 +1,329 @@
+{
+  "schema_version": "p117_versioned_workflow_api_cases_v1",
+  "fixture_kind": "design_expectation",
+  "fixture_purpose": "Синтетические входы и ожидаемые исходы будущего нативного gate P117. Фактические ответы сравниваются при реализации; результаты испытаний здесь не записаны.",
+  "cases": [
+    {
+      "case_id": "declaration-preflight-and-unproven-cutover",
+      "proposal_criteria": [
+        "rollout"
+      ],
+      "hold_conditions": [
+        "cutover_proof_missing"
+      ],
+      "input": {
+        "declarations": [
+          "valid",
+          "missing"
+        ],
+        "enforcement_mode": "enforce",
+        "behavioral_gate_registered": false,
+        "behavioral_gate_executed": false
+      },
+      "expected": {
+        "valid_preflight": "pass/release",
+        "missing_preflight": "missing_contract/hold",
+        "full_cutover": "hold",
+        "shipped_default_unchanged": "versioned_api",
+        "fixtures_count_as_runtime_proof": false
+      }
+    },
+    {
+      "case_id": "unsupported-binding-and-real-adapter-admission",
+      "proposal_criteria": [
+        "E1",
+        "supported_profile_matrix"
+      ],
+      "hold_conditions": [
+        "unsupported_binding_or_profile",
+        "cutover_proof_missing"
+      ],
+      "input": {
+        "binding_locations": [
+          "input",
+          "output",
+          "transition",
+          "retry",
+          "failure_handler"
+        ],
+        "unsupported_profile": "fixture-profile",
+        "real_adapter_proof_present": false
+      },
+      "expected": {
+        "admission": "hold",
+        "diagnostic_fields": [
+          "stage",
+          "name",
+          "reason"
+        ],
+        "provider_dispatched": false,
+        "full_cutover": "hold"
+      }
+    },
+    {
+      "case_id": "whole-process-file-observer-calibration",
+      "proposal_criteria": [
+        "E1"
+      ],
+      "hold_conditions": [
+        "workflow_exchange_file_attempt",
+        "file_observation_incomplete"
+      ],
+      "input": {
+        "negative_probes": [
+          "stat_old_name",
+          "child_renamed_temporary_exchange_after_restart"
+        ],
+        "observation_gaps": [
+          false,
+          true
+        ],
+        "main_api_run_exchange_attempts": 0,
+        "old_file_present_without_accepted_record": true
+      },
+      "expected": {
+        "both_negative_probes_detected": true,
+        "negative_probes_separate_from_main_run": true,
+        "complete_observation_required": true,
+        "gap_result": "unproven/hold",
+        "old_file_authorizes_transition": false,
+        "passing_main_run_exchange_attempts": 0
+      }
+    },
+    {
+      "case_id": "atomic-triple-output-and-stale-competitor",
+      "proposal_criteria": [
+        "E2"
+      ],
+      "hold_conditions": [
+        "bundle_or_replay_mismatch"
+      ],
+      "input": {
+        "accepted_generation": 4,
+        "one_of_three_outputs_invalid": true,
+        "current_backlog_ids": 9,
+        "external_wait_present": true,
+        "stale_competitor_after_retry": true
+      },
+      "expected": {
+        "before_acceptance_visible_generation": 4,
+        "partial_bundle_visible": false,
+        "repaired_bundle_acceptances": 1,
+        "coverage_occurrences_per_current_id": 1,
+        "external_wait_preserved": true,
+        "stale_competitor_result": "conflict"
+      }
+    },
+    {
+      "case_id": "draft-and-accepted-response-crash-windows",
+      "proposal_criteria": [
+        "E3"
+      ],
+      "hold_conditions": [
+        "bundle_or_replay_mismatch"
+      ],
+      "input": {
+        "independent_cutpoints": [
+          "draft_saved_before_acceptance",
+          "accepted_before_response"
+        ],
+        "restart_with_original_data": true,
+        "redeliver_original_command": true
+      },
+      "expected": {
+        "private_draft_basis_and_resume_point_restored": true,
+        "same_accepted_ids_generation_bytes": true,
+        "route_and_hashes_equal_uninterrupted_control": true,
+        "acceptances_per_unique_command": 1,
+        "duplicate_advancement": false
+      }
+    },
+    {
+      "case_id": "approval-binding-and-external-reconciliation",
+      "proposal_criteria": [
+        "E4"
+      ],
+      "hold_conditions": [
+        "approved_version_mismatch",
+        "unknown_external_effect"
+      ],
+      "input": {
+        "substitute_approved_proposal_bytes": true,
+        "independent_release_probe": {
+          "lost_response_after_receiver_acceptance": true,
+          "second_restart": true,
+          "receiver_ref_and_commit_pinned": true
+        },
+        "unknown_receiver_outcome_probe": true,
+        "receiver_substitution_probe": true
+      },
+      "expected": {
+        "substituted_proposal_dispatch": false,
+        "verified_receiver_actions": 1,
+        "replayed_receipt_same_generation_and_sha256": true,
+        "unknown_outcome_state": "needs_reconciliation",
+        "automatic_unknown_effect_redispatch": false,
+        "substituted_receiver_state": "needs_reconciliation",
+        "local_connect_success_without_receiver_evidence_closes_E4": false
+      }
+    },
+    {
+      "case_id": "human-files-lazy-authorization-and-old-links",
+      "proposal_criteria": [
+        "humanFiles",
+        "humanFile"
+      ],
+      "hold_conditions": [
+        "authorization_mismatch"
+      ],
+      "input": {
+        "human_publications": 2,
+        "machine_outputs": [
+          100,
+          1000
+        ],
+        "same_body_hash_in_other_run": true,
+        "unauthorized_known_version_and_component_ids": true,
+        "old_approval_link_present": true
+      },
+      "expected": {
+        "list_rows_for_authorized_operator": 2,
+        "list_content_reads": 0,
+        "list_rows_read_unchanged_when_machine_outputs_grow": true,
+        "open_reads_only_selected_version_and_required_parts": true,
+        "unauthorized_rows_or_bytes": 0,
+        "old_approval_and_report_reads_preserved": true
+      }
+    },
+    {
+      "case_id": "required-api-read-outage",
+      "proposal_criteria": [
+        "execution",
+        "rollback"
+      ],
+      "hold_conditions": [
+        "api_required_read_failed"
+      ],
+      "input": {
+        "snapshot_transport": "versioned_api",
+        "required_read_available": false,
+        "accepted_generation": 4,
+        "old_exchange_file_present": true
+      },
+      "expected": {
+        "dependent_step": "held",
+        "accepted_generation": 4,
+        "reason_visible_to_operator": true,
+        "automatic_file_fallback_attempts": 0
+      }
+    },
+    {
+      "case_id": "relative-and-absolute-command-latency",
+      "proposal_criteria": [
+        "DB1"
+      ],
+      "hold_conditions": [
+        "db1_regression_or_timeout"
+      ],
+      "input": {
+        "measure_commands_separately": [
+          "retry",
+          "approve"
+        ],
+        "concurrency_profiles": [
+          1,
+          10
+        ],
+        "saturated_active_test_agents": 20,
+        "api_retry_p99_ms": 44.153,
+        "control_retry_max_p99_ms": 20.86,
+        "api_p95_response_below_2000_ms": true,
+        "additional_failure_probes": [
+          "operator_timeout",
+          "database_is_locked"
+        ]
+      },
+      "expected": {
+        "relative_retry_result": "hold",
+        "absolute_pass_overrides_relative_failure": false,
+        "each_additional_failure_probe": "hold",
+        "both_http_and_durable_outcome_intervals_reported": true,
+        "writer_queue_and_lock_wait_reported": true
+      }
+    },
+    {
+      "case_id": "wal-search-catchup-and-exact-read",
+      "proposal_criteria": [
+        "DB2"
+      ],
+      "hold_conditions": [
+        "db2_wal_or_search_lag"
+      ],
+      "input": {
+        "long_reader_released": true,
+        "writes_continue_at_same_rate": true,
+        "control_below_warning": true,
+        "sqlite_wal_warning_bytes": 134217728,
+        "marked_commands_and_generation": true,
+        "independent_failure_probes": [
+          "wal_at_or_above_warning",
+          "marked_queue_or_search_lag_above_30s"
+        ]
+      },
+      "expected": {
+        "each_failure_probe": "hold",
+        "passing_queue_and_search_catchup_max_ms": 30000,
+        "exact_accepted_version_readable_during_search_lag": true,
+        "postgresql_wal_and_dead_rows_reported_when_applicable": true
+      }
+    },
+    {
+      "case_id": "load-restart-and-command-replay-integrity",
+      "proposal_criteria": [
+        "DB3"
+      ],
+      "hold_conditions": [
+        "db3_integrity_mismatch"
+      ],
+      "input": {
+        "restart_with_inflight_requests": true,
+        "replay_original_requests": true,
+        "deterministic_control_and_receipt_comparison_rules": true,
+        "changed_payload_same_key_probe": true
+      },
+      "expected": {
+        "logical_record_sets_and_deterministic_hashes_match": true,
+        "one_generation_per_unique_accepted_publication": true,
+        "changed_payload_result": "conflict",
+        "conflicting_command_overwrites_accepted_data": false,
+        "receipts_preserve_pinned_identity": true
+      }
+    },
+    {
+      "case_id": "rollback-preserves-frozen-modes-and-history",
+      "proposal_criteria": [
+        "rollout",
+        "rollback",
+        "full_cutover"
+      ],
+      "hold_conditions": [
+        "historical_file_runs_active"
+      ],
+      "input": {
+        "operator_stops_new_experimental_admissions": true,
+        "active_snapshots": [
+          "files",
+          "versioned_api"
+        ],
+        "accepted_generations_and_human_publications_present": true
+      },
+      "expected": {
+        "new_experimental_admissions": "closed",
+        "existing_modes_rewritten": false,
+        "accepted_versions_drafts_receipts_and_old_approval_links_retained": true,
+        "compatible_reads_preserved": true,
+        "full_cutover_while_file_exchange_run_active": "hold"
+      }
+    }
+  ]
+}

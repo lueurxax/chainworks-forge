@@ -1,0 +1,396 @@
+{
+  "binary": "b3ce6ad0937b491c91949209a0bf8704a27209dac81787470aecaed4fb24a2b5",
+  "failed_trials": [
+    "load-1-1-F",
+    "load-10-1-F",
+    "load-10-2-F",
+    "load-1-3-F",
+    "load-10-3-A",
+    "load-10-3-F",
+    "verify-load-1",
+    "verify-load-10",
+    "stock-p070-r14",
+    "stock-p070-r4",
+    "stock-p106-r5",
+    "stock-p106-r4"
+  ],
+  "full_cutover_status": "hold",
+  "gate": {
+    "acceptance_trial_status": "failed",
+    "behavioral_failures": [],
+    "behavioral_status": "pass",
+    "trial_failures": [
+      "load-1-1-F",
+      "load-10-1-F",
+      "load-10-2-F",
+      "load-1-3-F",
+      "load-10-3-A",
+      "load-10-3-F",
+      "verify-load-1",
+      "verify-load-10",
+      "stock-p070-r14",
+      "stock-p070-r4",
+      "stock-p106-r5",
+      "stock-p106-r4",
+      "acceptance_trial_execution_failed"
+    ]
+  },
+  "missing": [
+    "E1",
+    "E2",
+    "E3",
+    "E4",
+    "DB1",
+    "DB2",
+    "profile_matrix",
+    "remote_ui"
+  ],
+  "obligations": {
+    "DB1": {
+      "observations": [
+        "load-1-1-F: wrong advance_run identity or status",
+        "load-1-1-A",
+        "load-10-1-A",
+        "load-10-1-F: wrong advance_run identity or status",
+        "load-1-2-A",
+        "load-1-2-F",
+        "load-10-2-F: wrong advance_run identity or status",
+        "load-10-2-A",
+        "load-1-3-F: wrong advance_run identity or status",
+        "load-1-3-A",
+        "load-10-3-A: private ACP fixture relay failed: observer closed",
+        "load-10-3-F: wrong advance_run identity or status",
+        "verify-load-1: [Errno 2] No such file or directory: '$QUAL/round5/acceptance/load-1/load-1-F.json'",
+        "verify-load-10: [Errno 2] No such file or directory: '$QUAL/round5/acceptance/load-10/load-1-F.json'"
+      ],
+      "requirement": "Verified operator windows at both tiers, absolute and relative command latency and durable outcome",
+      "status": "failed"
+    },
+    "DB2": {
+      "observations": [
+        "load-1-1-F: wrong advance_run identity or status",
+        "load-1-1-A",
+        "load-10-1-A",
+        "load-10-1-F: wrong advance_run identity or status",
+        "load-1-2-A",
+        "load-1-2-F",
+        "load-10-2-F: wrong advance_run identity or status",
+        "load-10-2-A",
+        "load-1-3-F: wrong advance_run identity or status",
+        "load-1-3-A",
+        "load-10-3-A: private ACP fixture relay failed: observer closed",
+        "load-10-3-F: wrong advance_run identity or status",
+        "verify-load-1: [Errno 2] No such file or directory: '$QUAL/round5/acceptance/load-1/load-1-F.json'",
+        "verify-load-10: [Errno 2] No such file or directory: '$QUAL/round5/acceptance/load-10/load-1-F.json'"
+      ],
+      "requirement": "WAL, pinned exact version and marked authorized search/queue catch-up during continued writes",
+      "status": "failed"
+    },
+    "DB3": {
+      "observations": [
+        "loaded-restart",
+        "PostgreSQL control and recovered release stores preserved commands, generations, exact receipts and receiver counts. P115 evidence is separate."
+      ],
+      "requirement": "Matched loaded restart, replay, accepted versions, conflict and pinned receipt identity",
+      "status": "passed"
+    },
+    "E1": {
+      "observations": [
+        "filesystem-calibration"
+      ],
+      "requirement": "Complete process-tree observation including both negative controls, restart and loss calibration",
+      "status": "partial"
+    },
+    "E2": {
+      "observations": [
+        "p070-r4-repair",
+        "stock-p070-r14: stock route or replay incomplete",
+        "stock-p070-r4: stock route or replay incomplete",
+        "stock-p106-r5: stock route or replay incomplete",
+        "stock-p106-r4: stock route or replay incomplete",
+        "p070-r14-clean-files-api",
+        "p070-r14-crash-files",
+        "p070-r14-crash-api",
+        "p106-r5-clean-files-api",
+        "p106-r5-crash-files",
+        "p106-r5-crash-api"
+      ],
+      "requirement": "Original archive repair/quality comparison, complete matched route and stale competitor",
+      "status": "failed"
+    },
+    "E3": {
+      "observations": [
+        "stock-p070-r14: stock route or replay incomplete",
+        "stock-p070-r4: stock route or replay incomplete",
+        "stock-p106-r5: stock route or replay incomplete",
+        "stock-p106-r4: stock route or replay incomplete",
+        "p070-r14-clean-files-api",
+        "p070-r14-crash-files",
+        "p070-r14-crash-api",
+        "p070-r14-reply-loss",
+        "p106-r5-clean-files-api",
+        "p106-r5-crash-files",
+        "p106-r5-crash-api",
+        "p106-r5-reply-loss"
+      ],
+      "requirement": "Original archive matched crash windows, replay and complete route comparison",
+      "status": "failed"
+    },
+    "E4": {
+      "observations": [
+        "release",
+        "stock-p070-r14: stock route or replay incomplete",
+        "stock-p070-r4: stock route or replay incomplete",
+        "stock-p106-r5: stock route or replay incomplete",
+        "stock-p106-r4: stock route or replay incomplete"
+      ],
+      "requirement": "Complete stock route, receiver reconciliation, identity and second restart",
+      "status": "failed"
+    },
+    "profile_matrix": {
+      "observations": [],
+      "requirement": "All supported workflows and installed real adapter profiles",
+      "status": "not_proven"
+    },
+    "remote_ui": {
+      "observations": [],
+      "requirement": "Approved remote UI execution",
+      "status": "not_proven"
+    }
+  },
+  "original_report": {
+    "bytes": 107562,
+    "finished_utc": "2026-12-22T22:57:22.109007+00:00",
+    "sha256": "50509ee995a4f34db749f63ad02e8f77bc5d74dc11e7deb26bdd6149cb1d8d8c"
+  },
+  "original_summary": {
+    "bytes": 10140,
+    "finished_utc": "2026-12-22T22:57:21.955171+00:00",
+    "sha256": "10c7785b7016e722e34620c74d5bdbc1e96cbf8f0792788c35df5c58531b6a96"
+  },
+  "registration_sha256": "a21933d5b31b82a8fe94de5987483f3b29c14e475e3ea0889ea7a7be35f8354d",
+  "schema_version": "p117_partial_acceptance_trials_v2",
+  "source": "939b527c2ad905b4a7c5c8dee1c81b75951c780c3808ed2f552a74012ae4b14e",
+  "trials": {
+    "filesystem-calibration": {
+      "obligations": [
+        "E1"
+      ],
+      "status": "observed"
+    },
+    "load-1-1-A": {
+      "obligations": [
+        "DB1",
+        "DB2"
+      ],
+      "status": "observed"
+    },
+    "load-1-1-F": {
+      "error": "ValueError: wrong advance_run identity or status",
+      "obligations": [
+        "DB1",
+        "DB2"
+      ],
+      "status": "failed"
+    },
+    "load-1-2-A": {
+      "obligations": [
+        "DB1",
+        "DB2"
+      ],
+      "status": "observed"
+    },
+    "load-1-2-F": {
+      "obligations": [
+        "DB1",
+        "DB2"
+      ],
+      "status": "observed"
+    },
+    "load-1-3-A": {
+      "obligations": [
+        "DB1",
+        "DB2"
+      ],
+      "status": "observed"
+    },
+    "load-1-3-F": {
+      "error": "ValueError: wrong advance_run identity or status",
+      "obligations": [
+        "DB1",
+        "DB2"
+      ],
+      "status": "failed"
+    },
+    "load-10-1-A": {
+      "obligations": [
+        "DB1",
+        "DB2"
+      ],
+      "status": "observed"
+    },
+    "load-10-1-F": {
+      "error": "ValueError: wrong advance_run identity or status",
+      "obligations": [
+        "DB1",
+        "DB2"
+      ],
+      "status": "failed"
+    },
+    "load-10-2-A": {
+      "obligations": [
+        "DB1",
+        "DB2"
+      ],
+      "status": "observed"
+    },
+    "load-10-2-F": {
+      "error": "ValueError: wrong advance_run identity or status",
+      "obligations": [
+        "DB1",
+        "DB2"
+      ],
+      "status": "failed"
+    },
+    "load-10-3-A": {
+      "error": "RuntimeError: private ACP fixture relay failed: observer closed",
+      "obligations": [
+        "DB1",
+        "DB2"
+      ],
+      "status": "failed"
+    },
+    "load-10-3-F": {
+      "error": "ValueError: wrong advance_run identity or status",
+      "obligations": [
+        "DB1",
+        "DB2"
+      ],
+      "status": "failed"
+    },
+    "loaded-restart": {
+      "obligations": [
+        "DB3"
+      ],
+      "status": "observed"
+    },
+    "p070-r14-clean-files-api": {
+      "obligations": [
+        "E2",
+        "E3"
+      ],
+      "status": "observed"
+    },
+    "p070-r14-crash-api": {
+      "obligations": [
+        "E2",
+        "E3"
+      ],
+      "status": "observed"
+    },
+    "p070-r14-crash-files": {
+      "obligations": [
+        "E2",
+        "E3"
+      ],
+      "status": "observed"
+    },
+    "p070-r14-reply-loss": {
+      "obligations": [
+        "E3"
+      ],
+      "status": "observed"
+    },
+    "p070-r4-repair": {
+      "obligations": [
+        "E2"
+      ],
+      "status": "observed"
+    },
+    "p106-r5-clean-files-api": {
+      "obligations": [
+        "E2",
+        "E3"
+      ],
+      "status": "observed"
+    },
+    "p106-r5-crash-api": {
+      "obligations": [
+        "E2",
+        "E3"
+      ],
+      "status": "observed"
+    },
+    "p106-r5-crash-files": {
+      "obligations": [
+        "E2",
+        "E3"
+      ],
+      "status": "observed"
+    },
+    "p106-r5-reply-loss": {
+      "obligations": [
+        "E3"
+      ],
+      "status": "observed"
+    },
+    "release": {
+      "obligations": [
+        "E4"
+      ],
+      "status": "observed"
+    },
+    "stock-p070-r14": {
+      "error": "ValueError: stock route or replay incomplete",
+      "obligations": [
+        "E2",
+        "E3",
+        "E4"
+      ],
+      "status": "failed"
+    },
+    "stock-p070-r4": {
+      "error": "ValueError: stock route or replay incomplete",
+      "obligations": [
+        "E2",
+        "E3",
+        "E4"
+      ],
+      "status": "failed"
+    },
+    "stock-p106-r4": {
+      "error": "ValueError: stock route or replay incomplete",
+      "obligations": [
+        "E2",
+        "E3",
+        "E4"
+      ],
+      "status": "failed"
+    },
+    "stock-p106-r5": {
+      "error": "ValueError: stock route or replay incomplete",
+      "obligations": [
+        "E2",
+        "E3",
+        "E4"
+      ],
+      "status": "failed"
+    },
+    "verify-load-1": {
+      "error": "FileNotFoundError: [Errno 2] No such file or directory: '$QUAL/round5/acceptance/load-1/load-1-F.json'",
+      "obligations": [
+        "DB1",
+        "DB2"
+      ],
+      "status": "failed"
+    },
+    "verify-load-10": {
+      "error": "FileNotFoundError: [Errno 2] No such file or directory: '$QUAL/round5/acceptance/load-10/load-1-F.json'",
+      "obligations": [
+        "DB1",
+        "DB2"
+      ],
+      "status": "failed"
+    }
+  }
+}

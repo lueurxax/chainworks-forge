@@ -1,0 +1,27 @@
+warning: function `content_for_uri_tx` is never used
+   --> crates/db/src/repos/workflow_outputs.rs:115:21
+    |
+115 | pub(super) async fn content_for_uri_tx(
+    |                     ^^^^^^^^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `db` (lib) generated 1 warning
+   Compiling db v0.1.0 (/Users/test/chainworks-p117-paPGc0B7/paired/control-plane/crates/db)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.36s
+     Running tests/workflow_outputs.rs (/Users/test/Library/Caches/Chainworks Forge/cargo-target/p117-r5-paPGc0B7-ui/debug/deps/workflow_outputs-99642f4cee95cd3b)
+
+running 10 tests
+test private_submission_is_fenced_to_claim_preserved_across_restart_and_hash_checked ... ok
+test native_release_prefix_on_provider_submit_remains_readable ... ok
+test proof_tests::p117_proof_headers_and_human_metadata_require_fresh_release ... ok
+test proof_tests::p117_proof_interrupt_retry_and_wrong_execution_never_link_by_hash ... ok
+test proof_tests::p117_proof_reclaimed_execution_transfers_only_submitted_bytes ... ok
+test publication_rechecks_claim_and_cancellation_and_versions_optional_absence ... ok
+test snapshot_bundle_cas_idempotency_scope_and_transaction_rollback ... ok
+test upgrade_binds_only_unambiguous_preexisting_gate_requests ... ok
+test waiting_gate_requires_the_current_attempts_grant_at_dispatch_and_settlement ... ok
+test proof_tests::p117_proof_stream_exceeds_text_limit_and_survives_atomic_replay ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 32.12s
+

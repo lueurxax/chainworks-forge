@@ -52,6 +52,9 @@ struct ContentView: View {
         case p093TimelineProof = "p093_timeline_proof"
         case p093TimelineSingleAgentProof = "p093_timeline_single_agent_proof"
         case p103TimelineProof = "p103_timeline_proof"
+        #if DEBUG
+        case p117FilesProof = "p117_files_proof"
+        #endif
     }
 
     init(notificationService: NotificationService) {
@@ -167,7 +170,13 @@ struct ContentView: View {
         case "ideas": selectTab(.ideas, result: "deep_link")
         case "definitions": selectTab(.definitions, result: "deep_link")
         case "settings": selectTab(.settings, result: "deep_link")
-        case "approvals": selectTab(.runs, result: "deep_link"); focusWaitingApprovalLane()
+        case "approvals":
+            selectTab(.runs, result: "deep_link")
+            if let material = P117HumanFileReference.approvalLink(url) {
+                runsModel.openIndependentHumanFile(material)
+            } else {
+                focusWaitingApprovalLane()
+            }
         default: break
         }
     }
@@ -216,6 +225,7 @@ struct ContentView: View {
         case .p093TimelineProof: P093TimelineProofSurface()
         case .p093TimelineSingleAgentProof: P093TimelineProofSurface(singleAgentOnly: true)
         case .p103TimelineProof: P103TimelineProofSurface()
+        case .p117FilesProof: P117FilesProofSurface()
         }
         #else
         RunsHomeView(workbench: workbench)

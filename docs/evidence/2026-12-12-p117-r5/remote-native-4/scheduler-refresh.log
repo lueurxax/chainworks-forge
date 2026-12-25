@@ -1,0 +1,26 @@
+   Compiling engine v0.1.0 (/Users/test/chainworks-p117-paPGc0B7/paired/control-plane/crates/engine)
+warning: function `content_for_uri_tx` is never used
+   --> crates/db/src/repos/workflow_outputs.rs:115:21
+    |
+115 | pub(super) async fn content_for_uri_tx(
+    |                     ^^^^^^^^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `db` (lib) generated 1 warning
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 36.85s
+     Running tests/proposal_061_backpressure.rs (/Users/test/Library/Caches/Chainworks Forge/cargo-target/p117-r5-paPGc0B7-ui/debug/deps/proposal_061_backpressure-8092615ec38ca546)
+
+running 9 tests
+test cancel_run_closes_journal_with_cancellation_settlement_and_scheduler_refresh ... ok
+test approve_and_reject_stage_close_journal_with_stage_mutation_and_scheduler_refresh ... ok
+test command_handler_refreshes_scheduler_projection_with_configured_capacity ... ok
+test p117_empty_queue_refresh_keeps_active_max_and_validates_running_work ... ok
+test reset_session_closes_journal_with_repair_wake_and_scheduler_refresh ... ok
+test retry_stage_capacity_refresh_clears_superseded_invoke_backpressure ... ok
+test startup_repair_blocks_stale_running_stage_enqueues_wake_and_scheduler_refresh ... ok
+test start_run_closes_journal_with_run_wake_and_scheduler_refresh ... ok
+test work_queue_refresh_publishes_scheduler_backpressure_domain_event_on_transition ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 20 filtered out; finished in 10.84s
+

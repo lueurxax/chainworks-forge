@@ -1,4 +1,5 @@
 //! The execution boundary for a workflow whose frozen plan selects Forge records.
+pub(crate) mod retry_diagnostics;
 use std::collections::BTreeMap;
 
 use anyhow::{ensure, Context, Result};

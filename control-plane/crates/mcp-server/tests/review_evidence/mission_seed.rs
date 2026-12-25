@@ -146,6 +146,9 @@ async fn p113_provider_mission_seed_survives_history_and_sources_file_and_record
     )?;
     assert!(legacy.mission_context_version.is_none());
     let mut optional_workflow: Value = serde_json::from_str(&current.workflow_snapshot_json)?;
+    // This historical worktree accepts a name absent from the versioned
+    // catalog. Preserve its file contract independently of shipped defaults.
+    optional_workflow["workflow"]["execution"]["artifact_transport"] = json!("files");
     let writer = &mut optional_workflow["states"]["state_2_proposal_drafted"]["run"]["sequence"][0];
     writer["inputs"] = json!(["public_reference"]);
     writer["outputs"] = json!(["memo"]);
@@ -267,7 +270,7 @@ async fn p113_provider_mission_seed_survives_history_and_sources_file_and_record
             prompt[start..start + marker.len()].to_owned()
         };
         let producer = domain::ids::AgentExecutionId::new().to_string();
-        sqlx::query("INSERT INTO agent_executions(id,stage_execution_id,agent_id,provider,status,started_at) VALUES($1,$2,$3,'codex_acp','running','2026-12-09T00:00:00Z')")
+        sqlx::query("INSERT INTO agent_executions(id,stage_execution_id,owner_id,agent_id,provider,status,started_at) VALUES($1,$2,$2,$3,'codex_acp','running','2026-12-09T00:00:00Z')")
             .bind(&producer).bind(&f.stage).bind(role).execute(&f.pool).await?;
         let recipient = Recipient::Agent {
             run_id: f.run,
@@ -275,7 +278,8 @@ async fn p113_provider_mission_seed_survives_history_and_sources_file_and_record
             role_id: role.clone(),
             agent_execution_id: producer.clone(),
         };
-        let base = f.publish(0, "public_reference", "public").await?;
+        let base = f.publish(0, "public_reference", "public").await
+            .map_err(|e| e.context(format!("mission reference in {profile}")))?;
         let inputs = if owner {
             vec![]
         } else {
@@ -319,7 +323,8 @@ async fn p113_provider_mission_seed_survives_history_and_sources_file_and_record
                 outputs: &outputs,
             },
         )
-        .await?;
+        .await
+        .map_err(|e| e.context(format!("mission memo in {profile}")))?;
         let artifact = domain::ids::ArtifactId::new().to_string();
         let file = uuid::Uuid::new_v4().to_string();
         let raw = f.root.path().join("memo.json");

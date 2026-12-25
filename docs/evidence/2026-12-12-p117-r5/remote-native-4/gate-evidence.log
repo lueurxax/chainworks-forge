@@ -1,0 +1,53 @@
+........P117 reports: /private/var/folders/hh/ztmrr5z96xnbxvlcxyf1vxsc0000gp/T/chainworks-build-2i3n2nu1/tmp/tmpehsxi0is/report
+P117 behavioral pass, acceptance trials not_run, full cutover hold. /private/var/folders/hh/ztmrr5z96xnbxvlcxyf1vxsc0000gp/T/chainworks-build-2i3n2nu1/tmp/tmpehsxi0is/report/report.json
+P117 reports: /private/var/folders/hh/ztmrr5z96xnbxvlcxyf1vxsc0000gp/T/chainworks-build-2i3n2nu1/tmp/tmpbijxzg0_/report
+P117 behavioral fail, acceptance trials not_run, full cutover hold. /private/var/folders/hh/ztmrr5z96xnbxvlcxyf1vxsc0000gp/T/chainworks-build-2i3n2nu1/tmp/tmpbijxzg0_/report/report.json
+..P117 reports: /private/var/folders/hh/ztmrr5z96xnbxvlcxyf1vxsc0000gp/T/chainworks-build-2i3n2nu1/tmp/tmpf_k34fi7/new-report
+P117 native check: declaration-owner
+P117 native check: admission
+P117 native check: profile-inventory
+P117 native check: bounded-writer
+P117 native check: profile-adapters
+P117 native check: frozen-transport
+P117 native check: publication-store
+P117 native check: workflow-output-store
+P117 native check: proof-recovery
+P117 native check: frozen-plan-cache
+P117 native check: scheduler-refresh
+P117 native check: proof-http-boundary
+P117 native check: retained-draft-store
+P117 native check: retained-draft-executor
+P117 native check: human-http-boundary
+P117 native check: human-daemon-revocation
+P117 native check: versioned-engine
+P117 native check: escalation-authority
+P117 native check: review-context-receipts
+P117 native check: dynamic-review
+P117 native check: legacy-transport-recovery
+P117 native check: rollback
+P117 native check: receiver-delivery
+P117 native check: release-recovery
+P117 native check: mcp-versioned-read-write
+P117 native check: mcp-live-p117-readback
+P117 native check: mcp-force-reconcile
+P117 native check: graphql-force-reconcile
+P117 behavioral pass, acceptance trials failed, full cutover hold. /private/var/folders/hh/ztmrr5z96xnbxvlcxyf1vxsc0000gp/T/chainworks-build-2i3n2nu1/tmp/tmpf_k34fi7/new-report/report.json
+.p070-r4 state_3_initial_proposal_approval waiting_approval
+p070-r4 state_12_workflow_complete completed
+p070-r4 state_3_initial_proposal_approval waiting_approval
+p070-r4 state_5_proposal_refined failed
+p070-r4 state_3_initial_proposal_approval waiting_approval
+p070-r4 state_12_workflow_complete completed
+p070-r4 state_3_initial_proposal_approval waiting_approval
+p070-r4 state_12_workflow_complete completed
+p070-r4 state_3_initial_proposal_approval waiting_approval
+p070-r4 state_12_workflow_complete completed
+.........test child ... ok
+test result: ok. 1 passed; 0 failed
+test parent ... ok
+test result: ok. 2 passed; 0 failed
+...
+----------------------------------------------------------------------
+Ran 23 tests in 1.987s
+
+OK
