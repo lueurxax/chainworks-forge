@@ -18,13 +18,11 @@ use crate::adapters::claude::ClaudeAgentAdapter;
 use crate::adapters::codex::CodexAdapter;
 use crate::adapters::ollama_text::OllamaTextAdapter;
 use crate::adapters::{
-    AcpAdapter, AcpLaunchObserver, AcpProviderLaunchGate, LaunchResourceGuard,
-    NoopAcpProviderLaunchGate, ProviderCapabilityCache, ProviderSessionResurrectionCapability,
-    XcodeShimLaunchRuntime,
+    archive_context_for_request, AcpAdapter, AcpLaunchObserver, AcpProviderLaunchGate,
+    LaunchResourceGuard, NoopAcpProviderLaunchGate, ProviderCapabilityCache,
+    ProviderSessionResurrectionCapability, XcodeShimLaunchRuntime,
 };
-use crate::session::{
-    AcpSessionCloseBehavior, AcpSessionHandle, ProviderSessionStoreArchiveContext,
-};
+use crate::session::{AcpSessionCloseBehavior, AcpSessionHandle};
 use crate::xcode_headless_runtime::{
     HeadlessPreparationInput, HeadlessRuntime, PreparedXcodeInvocation,
 };
@@ -351,7 +349,7 @@ impl AcpRuntimeManager {
         let provider_session_id = session.provider_session_id().await;
         let _ = session
             .close_with_behavior(AcpSessionCloseBehavior::ArchiveFailure(
-                archive_context_for_runtime_manager_request(
+                archive_context_for_request(
                     req,
                     generation_id,
                     Some(provider_session_id),
@@ -370,7 +368,7 @@ impl AcpRuntimeManager {
         result: &mut ExecutionResult,
         reused: bool,
     ) {
-        let capture_context = archive_context_for_runtime_manager_request(
+        let capture_context = archive_context_for_request(
             req,
             generation_id,
             result.provider_session_id.clone(),
@@ -840,15 +838,15 @@ impl AcpRuntimeManager {
         Ok(result)
     }
 
-    async fn take_session_for_close(&self, generation: &str) -> (bool, Option<AcpSessionHandle>) {
-        let mut sessions = self.live_sessions.lock().await;
-        let cancelled_source = self.generation_reservations.cancel(generation);
-        (cancelled_source, sessions.remove(generation))
-    }
-
-    /// Close and remove a live ACP session.
-    pub async fn close_session(&self, session_generation_id: &str) -> Result<()> {
-        let (cancelled_source, session) = self.take_session_for_close(session_generation_id).await;
+    async fn take_session_and_leases_for_close(
+        &self,
+        session_generation_id: &str,
+    ) -> Result<Option<(AcpSessionHandle, Option<BrokeredXcodeLeaseCleanup>)>> {
+        let (cancelled_source, session) = {
+            let mut sessions = self.live_sessions.lock().await;
+            let cancelled_source = self.generation_reservations.cancel(session_generation_id);
+            (cancelled_source, sessions.remove(session_generation_id))
+        };
         let lease_cleanup = self
             .live_xcode_leases
             .lock()
@@ -856,8 +854,21 @@ impl AcpRuntimeManager {
             .remove(session_generation_id);
         let Some(session) = session else {
             self.release_xcode_leases(lease_cleanup).await;
-            if cancelled_source { return Ok(()); }
+            if cancelled_source {
+                return Ok(None);
+            }
             bail!("No live ACP session registered for generation id '{session_generation_id}'");
+        };
+        Ok(Some((session, lease_cleanup)))
+    }
+
+    /// Close and remove a live ACP session.
+    pub async fn close_session(&self, session_generation_id: &str) -> Result<()> {
+        let Some((session, lease_cleanup)) = self
+            .take_session_and_leases_for_close(session_generation_id)
+            .await?
+        else {
+            return Ok(());
         };
         let close_result = session.close().await;
         self.release_xcode_leases(lease_cleanup).await;
@@ -868,16 +879,11 @@ impl AcpRuntimeManager {
     /// the prompt-held session lock. Host-interruption recovery must use this
     /// path so it can durably schedule the replacement after wake.
     pub async fn request_close_session(&self, session_generation_id: &str) -> Result<()> {
-        let (cancelled_source, session) = self.take_session_for_close(session_generation_id).await;
-        let lease_cleanup = self
-            .live_xcode_leases
-            .lock()
-            .await
-            .remove(session_generation_id);
-        let Some(session) = session else {
-            self.release_xcode_leases(lease_cleanup).await;
-            if cancelled_source { return Ok(()); }
-            bail!("No live ACP session registered for generation id '{session_generation_id}'");
+        let Some((session, lease_cleanup)) = self
+            .take_session_and_leases_for_close(session_generation_id)
+            .await?
+        else {
+            return Ok(());
         };
         session.request_close();
         self.release_xcode_leases(lease_cleanup).await;
@@ -1117,26 +1123,6 @@ impl Default for AcpRuntimeManager {
 
 fn should_keep_session_alive_after_prompt(requested: bool, status: &AgentStatus) -> bool {
     requested && matches!(status, AgentStatus::Completed | AgentStatus::Failed)
-}
-
-fn archive_context_for_runtime_manager_request(
-    req: &ExecutionRequest,
-    session_generation_id: Option<&str>,
-    provider_session_id: Option<String>,
-    failure_kind: &str,
-) -> ProviderSessionStoreArchiveContext {
-    ProviderSessionStoreArchiveContext {
-        provider: req.provider.clone(),
-        run_id: req.run_id.to_string(),
-        stage_id: req.stage_id.clone(),
-        agent_id: req.agent_id.clone(),
-        agent_execution_id: req.agent_execution_id.as_ref().map(ToString::to_string),
-        session_generation_id: session_generation_id
-            .map(ToString::to_string)
-            .or_else(|| req.session_generation_id.clone()),
-        provider_session_id: provider_session_id.or_else(|| req.provider_session_id.clone()),
-        failure_kind: failure_kind.to_string(),
-    }
 }
 
 #[cfg(test)]

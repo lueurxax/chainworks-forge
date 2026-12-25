@@ -3993,14 +3993,9 @@ impl AcpTransportSession {
         } else {
             request_summary.clone()
         };
-        record_prompt_progress_detail_for_session(
-            req,
-            progress_sink,
-            &self.session_id,
-            AcpPromptProgressKind::MeaningfulProgress,
-            Some("Permission requested".to_string()),
-            Some(safe_request_detail.clone()),
-            Some("permission_request".to_string()),
+        self.record_prompt_progress_detail(
+            req, progress_sink, AcpPromptProgressKind::MeaningfulProgress,
+            "Permission requested", Some(safe_request_detail.clone()), "permission_request",
         )
         .await;
         // P079-SEC-HIGH-001/002: evaluate repair posture & extract structured fields once.
@@ -4024,14 +4019,9 @@ impl AcpTransportSession {
                 denial.code, denial.matched_tool, TOOL_POLICY_VERSION, TOOL_GUARD_VERSION
             );
             runtime_receipt.push_event("tool_preflight_denied", Some(detail.clone()));
-            record_prompt_progress_detail_for_session(
-                req,
-                progress_sink,
-                &self.session_id,
-                AcpPromptProgressKind::MeaningfulProgress,
-                Some("Tool preflight denied".to_string()),
-                Some(detail),
-                Some("tool_preflight_denied".to_string()),
+            self.record_prompt_progress_detail(
+                req, progress_sink, AcpPromptProgressKind::MeaningfulProgress,
+                "Tool preflight denied", Some(detail), "tool_preflight_denied",
             )
             .await;
         }
@@ -4105,14 +4095,11 @@ impl AcpTransportSession {
                     &capped_req_id, Some(grant_summary.clone()), grant_payload,
                 );
                 let is_err = grant.get("error").is_some();
-                record_prompt_progress_detail_for_session(
-                    req,
-                    progress_sink,
-                    &self.session_id,
-                    AcpPromptProgressKind::MeaningfulProgress,
-                    Some(if is_err { "Permission preflight denied" } else { "Permission granted" }.to_string()),
+                self.record_prompt_progress_detail(
+                    req, progress_sink, AcpPromptProgressKind::MeaningfulProgress,
+                    if is_err { "Permission preflight denied" } else { "Permission granted" },
                     Some(grant_summary.clone()),
-                    Some(if is_err { "permission_preflight_denied" } else { "permission_grant" }.to_string()),
+                    if is_err { "permission_preflight_denied" } else { "permission_grant" },
                 )
                 .await;
                 debug!(session_id = %self.session_id, grant = %grant_summary, "ACP: permission grant sent");
