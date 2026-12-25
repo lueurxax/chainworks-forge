@@ -1,3 +1,4 @@
+// boundary-no-op: test harness deduplication only; boundary assertions and contract unchanged.
 use anyhow::Result;
 use auth::{Principal, PrincipalClass};
 use base64::{engine::general_purpose::STANDARD, Engine};
