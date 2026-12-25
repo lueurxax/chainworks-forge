@@ -148,6 +148,28 @@ impl SpanParser<'_> {
         serde_json::from_slice(&self.bytes[start..self.pos])
             .map_err(|_| EvidenceReadError::InvalidSelector.into())
     }
+    fn parse_delimited(
+        &mut self,
+        close: u8,
+        mut item: impl FnMut(&mut Self, usize) -> Result<()>,
+    ) -> Result<()> {
+        self.pos += 1;
+        self.whitespace();
+        let mut index = 0usize;
+        if self.bytes.get(self.pos) != Some(&close) {
+            loop {
+                self.whitespace();
+                item(self, index)?;
+                index += 1;
+                self.whitespace();
+                if self.bytes.get(self.pos) != Some(&b',') {
+                    break;
+                }
+                self.pos += 1;
+            }
+        }
+        self.take(close)
+    }
     fn value(&mut self, path: &[String], matching: bool, depth: usize) -> Result<()> {
         if depth > 128 {
             return Err(EvidenceReadError::InvalidSelector.into());
@@ -156,55 +178,32 @@ impl SpanParser<'_> {
         let start = self.pos;
         match self.bytes.get(self.pos) {
             Some(b'{') => {
-                self.pos += 1;
-                self.whitespace();
                 let mut keys = std::collections::BTreeSet::new();
-                if self.bytes.get(self.pos) != Some(&b'}') {
-                    loop {
-                        self.whitespace();
-                        let key = self.string()?;
-                        if !keys.insert(key.clone()) {
-                            return Err(EvidenceReadError::InvalidSelector.into());
-                        }
-                        self.whitespace();
-                        self.take(b':')?;
-                        let child_matches = matching && path.first() == Some(&key);
-                        self.value(
-                            if child_matches { &path[1..] } else { &[] },
-                            child_matches,
-                            depth + 1,
-                        )?;
-                        self.whitespace();
-                        if self.bytes.get(self.pos) != Some(&b',') {
-                            break;
-                        }
-                        self.pos += 1;
+                self.parse_delimited(b'}', |p, _| {
+                    let key = p.string()?;
+                    if !keys.insert(key.clone()) {
+                        return Err(EvidenceReadError::InvalidSelector.into());
                     }
-                }
-                self.take(b'}')?;
+                    p.whitespace();
+                    p.take(b':')?;
+                    let child_matches = matching && path.first() == Some(&key);
+                    p.value(
+                        if child_matches { &path[1..] } else { &[] },
+                        child_matches,
+                        depth + 1,
+                    )
+                })?;
             }
             Some(b'[') => {
-                self.pos += 1;
-                self.whitespace();
-                let mut index = 0usize;
-                if self.bytes.get(self.pos) != Some(&b']') {
-                    loop {
-                        let child_matches =
-                            matching && path.first().is_some_and(|p| p == &index.to_string());
-                        self.value(
-                            if child_matches { &path[1..] } else { &[] },
-                            child_matches,
-                            depth + 1,
-                        )?;
-                        index += 1;
-                        self.whitespace();
-                        if self.bytes.get(self.pos) != Some(&b',') {
-                            break;
-                        }
-                        self.pos += 1;
-                    }
-                }
-                self.take(b']')?;
+                self.parse_delimited(b']', |p, index| {
+                    let child_matches =
+                        matching && path.first().is_some_and(|seg| seg == &index.to_string());
+                    p.value(
+                        if child_matches { &path[1..] } else { &[] },
+                        child_matches,
+                        depth + 1,
+                    )
+                })?;
             }
             Some(b'"') => {
                 self.string()?;

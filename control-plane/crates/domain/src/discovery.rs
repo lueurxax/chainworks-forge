@@ -788,6 +788,27 @@ fn rec(recorder: &dyn DiscoveryOperationRecorder, kind: DiscoveryOperationKind, 
     recorder.record(DiscoveryOperation::path(kind, path));
 }
 
+fn classify_file_type(meta: &std::fs::Metadata) -> (DiscoveryPathKind, &'static str) {
+    if meta.file_type().is_symlink() {
+        (DiscoveryPathKind::Symlink, "symlink")
+    } else if meta.is_file() {
+        (DiscoveryPathKind::RegularFile, "regular")
+    } else if meta.is_dir() {
+        (DiscoveryPathKind::Directory, "directory")
+    } else {
+        (DiscoveryPathKind::Other, "other")
+    }
+}
+
+fn read_sorted_dir_entries(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
+    let mut entries: Vec<PathBuf> = std::fs::read_dir(dir)?
+        .flatten()
+        .map(|e| e.path())
+        .collect();
+    entries.sort();
+    Ok(entries)
+}
+
 #[derive(Debug, Clone, Copy, Default)]
 pub struct StdDiscoveryFilesystem;
 
@@ -799,15 +820,7 @@ impl DiscoveryFilesystem for StdDiscoveryFilesystem {
     ) -> Option<DiscoveryPathMetadata> {
         rec(recorder, DiscoveryOperationKind::SymlinkMetadata, path);
         let m = std::fs::symlink_metadata(path).ok()?;
-        let kind = if m.file_type().is_symlink() {
-            DiscoveryPathKind::Symlink
-        } else if m.is_file() {
-            DiscoveryPathKind::RegularFile
-        } else if m.is_dir() {
-            DiscoveryPathKind::Directory
-        } else {
-            DiscoveryPathKind::Other
-        };
+        let (kind, _) = classify_file_type(&m);
         Some(DiscoveryPathMetadata {
             kind,
             size_bytes: m.len(),
@@ -1344,16 +1357,7 @@ fn capture_pre_prompt_expected_output_metadata(
         return fail(m, S::MetadataTimeout);
     }
     m.existed = true;
-    m.file_type = if link.file_type().is_symlink() {
-        "symlink"
-    } else if link.is_file() {
-        "regular"
-    } else if link.is_dir() {
-        "directory"
-    } else {
-        "other"
-    }
-    .into();
+    m.file_type = classify_file_type(&link).1.into();
 
     rec(recorder, DiscoveryOperationKind::Canonicalize, target);
     let Ok(canonical) = std::fs::canonicalize(target) else {
@@ -1470,12 +1474,7 @@ fn capture_directory_manifest(
             return Err(S::MetadataTimeout);
         }
         rec(recorder, Op::ReadDir, &dir);
-        let mut entries: Vec<PathBuf> = std::fs::read_dir(&dir)
-            .map_err(|_| S::Unreadable)?
-            .flatten()
-            .map(|e| e.path())
-            .collect();
-        entries.sort();
+        let entries = read_sorted_dir_entries(&dir).map_err(|_| S::Unreadable)?;
         for path in entries {
             if expired(deadline) {
                 return Err(S::MetadataTimeout);
@@ -1576,21 +1575,19 @@ fn walk_bounded_directory(
     let mut stack = vec![canonical_root.clone()];
 
     while let Some(dir) = stack.pop() {
-        if deadline.is_some_and(|d| Instant::now() >= d) {
+        if expired(deadline) {
             out.timed_out = true;
             return Ok(out);
         }
         rec(recorder, DiscoveryOperationKind::ReadDir, &dir);
-        let Ok(entries) = std::fs::read_dir(&dir) else {
+        let Ok(entries) = read_sorted_dir_entries(&dir) else {
             out.warnings
                 .push(format!("unreadable_dir:{}", dir.display()));
             continue;
         };
-        let mut entries: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
-        entries.sort();
 
         for path in entries {
-            if deadline.is_some_and(|d| Instant::now() >= d) {
+            if expired(deadline) {
                 out.timed_out = true;
                 return Ok(out);
             }
