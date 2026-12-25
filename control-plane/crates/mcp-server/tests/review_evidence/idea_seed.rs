@@ -56,13 +56,7 @@ async fn check_idea_routes(
         "title-derived branch metadata for {}",
         principal.id
     );
-    let schema = async_graphql::Schema::build(
-        graphql_server::schema::QueryRoot,
-        async_graphql::EmptyMutation,
-        async_graphql::EmptySubscription,
-    )
-    .data(f.pool.clone())
-    .finish();
+    let schema = f.gql_schema();
     if auth::review_context::require_run(principal, f.run).is_ok() {
         let reply = schema
             .execute(

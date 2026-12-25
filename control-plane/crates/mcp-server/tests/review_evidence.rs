@@ -192,6 +192,14 @@ impl Fixture {
             .data(self.pool.clone())
             .finish()
     }
+    async fn share_idea_from(&self, origin: &Fixture) -> Result<()> {
+        sqlx::query("UPDATE runs SET idea_id=(SELECT idea_id FROM runs WHERE id=$1) WHERE id=$2")
+            .bind(origin.run.to_string())
+            .bind(self.run.to_string())
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
     fn gql_sub_schema(
         &self,
         bus: engine::event_bus::EventSender,

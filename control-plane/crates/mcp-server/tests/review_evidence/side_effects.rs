@@ -38,11 +38,7 @@ async fn check_side_effects(graphql: bool) -> Result<()> {
     .execute(&f.pool)
     .await?;
     let related = Fixture::on(f.pool.clone()).await?;
-    sqlx::query("UPDATE runs SET idea_id=(SELECT idea_id FROM runs WHERE id=$1) WHERE id=$2")
-        .bind(f.run.to_string())
-        .bind(related.run.to_string())
-        .execute(&f.pool)
-        .await?;
+    related.share_idea_from(&f).await?;
     seed(&related, secret, "2026-12-09T03:00:00Z").await?;
     let allowed = Principal::new("source-allowed", PrincipalClass::Operator);
     let denied = Principal::new("source-denied", PrincipalClass::Operator);
@@ -62,13 +58,7 @@ async fn check_side_effects(graphql: bool) -> Result<()> {
         }],
     )
     .await?;
-    let schema = async_graphql::Schema::build(
-        graphql_server::schema::QueryRoot,
-        async_graphql::EmptyMutation,
-        async_graphql::EmptySubscription,
-    )
-    .data(f.pool.clone())
-    .finish();
+    let schema = f.gql_schema();
     for (who, visible) in [(&denied, false), (&scoped, false), (&allowed, true)] {
         if graphql {
             let response = schema.execute(async_graphql::Request::new("{ unresolvedSideEffects(first:1) { id targetKey expectedEvidenceJson observedEvidenceSummaryJson reportPath } }").data(who.clone())).await;
