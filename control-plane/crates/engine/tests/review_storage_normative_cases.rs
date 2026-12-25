@@ -207,18 +207,7 @@ fn test_run(workspace_root: &Path) -> Run {
         workspace_root: workspace_root.to_string_lossy().to_string(),
         artifact_root: workspace_root.join(".chainworks").to_string_lossy().to_string(),
         started_at: Utc::now(),
-        completed_at: None,
-        cancellation_requested_at: None,
-        cancellation_settled_at: None,
-        cancellation_settlement_log: None,
         current_state: Some("state_7_implementation_started".to_string()),
-        workflow_yaml_path: None,
-        agent_catalog_yaml_path: None,
-        worktree_root: None,
-        base_branch: None,
-        base_revision: None,
-        target_branch: None,
-        delivery_configuration_json: None,
         delivery_preflight_json: Some(
             json!({
                 "rollout_contract_preflight": {
@@ -234,19 +223,7 @@ fn test_run(workspace_root: &Path) -> Run {
             })
             .to_string(),
         ),
-        workflow_family: None,
-        project_key: None,
-        risk_class: None,
-        stack: None,
-        workflow_snapshot_hash: None,
-        catalog_snapshot_hash: None,
-        workflow_snapshot_json: None,
-        catalog_snapshot_json: None,
-        drift_detected_at: None,
-        drift_details_json: None,
-        chainworks_meta_root: None,
-        review_routing_json: None,
-        closeout_readiness_mode: None,
+        ..test_records::run()
     }
 }
 
@@ -257,11 +234,9 @@ async fn insert_p115_idea_and_run(pool: &PgPool, run: &Run) -> Result<()> {
             id: run.idea_id,
             title: "P115".into(),
             body: "review-storage".into(),
-            workspace_root_path: None,
-            project_key: None,
             status: domain::idea::IdeaStatus::Active,
             created_at: Utc::now(),
-            archived_at: None,
+            ..test_records::idea()
         },
     )
     .await?;
@@ -1119,6 +1094,9 @@ async fn case_daemon_only_keychain_roles_and_process_canary_postgres() -> Result
     }
     Ok(())
 }
+
+#[path = "../../domain/test-support/records.rs"]
+mod test_records;
 
 #[cfg(test)]
 mod pg_fixture {

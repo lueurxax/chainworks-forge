@@ -8,7 +8,7 @@ use acp::{
     execution_root::resolve_execution_root,
     xcode_coordinator::{CoordinatorLimits, FixtureJournalAuthority, WorkspaceAccessCoordinator},
     xcode_headless::{HeadlessPeer, HeadlessPeerFactory, HeadlessWorkspaceController},
-    xcode_headless_host::{HeadlessHostInspector, HostSnapshot, ServiceGeneration, TrustedProject},
+    xcode_headless_host::{HeadlessHostInspector, HostSnapshot, TrustedProject},
     xcode_headless_runtime::{
         HeadlessPreparationInput, HeadlessProjectTrust, HeadlessRuntime,
         ProjectTrustAdmissionFailure,
@@ -531,24 +531,11 @@ struct FixtureHost {
 impl FixtureHost {
     fn new() -> Self {
         Self {
-            snapshot: Mutex::new(HostSnapshot {
-                generation: ServiceGeneration {
-                    uid: acp::current_process_uid(),
-                    pid: 42,
-                    start_sec: 10,
-                    start_usec: 1,
-                    boot_id: "fixture-boot".into(),
-                    developer_dir: "/fixture/Developer".into(),
-                    executable: "/fixture/Xcode Service".into(),
-                    bundle_id: "com.apple.dt.mcp-server".into(),
-                    build: "fixture".into(),
-                    xcode_build: "27A266a".into(),
-                },
-                operator_home: "/fixture/home".into(),
-                account_name: "fixture".into(),
-                darwin_tmpdir: "/fixture/tmp".into(),
-                open_projects: vec![],
-            }),
+            snapshot: Mutex::new(headless_host::fixture_host_snapshot(
+                "/fixture/home".into(),
+                "/fixture/tmp".into(),
+                vec![],
+            )),
             opens: AtomicUsize::new(0),
             inspections: AtomicUsize::new(0),
             fail_open: std::sync::atomic::AtomicBool::new(false),
@@ -622,6 +609,9 @@ impl HeadlessProjectTrust for CancelDuringTrustCheck {
         self.store.check(project).await
     }
 }
+
+#[path = "support/headless_host.rs"]
+mod headless_host;
 
 #[path = "../../domain/test-support/records.rs"]
 mod test_records;

@@ -1,3 +1,6 @@
+#[path = "support/headless_host.rs"]
+mod headless_host;
+
 use std::{sync::Arc, time::Duration};
 
 use acp::{
@@ -6,7 +9,7 @@ use acp::{
         HeadlessPeer, HeadlessPeerFactory, HeadlessPreparationFailure, HeadlessWorkspaceController,
         WorkspaceOpenRequest,
     },
-    xcode_headless_host::{HeadlessHostInspector, HostSnapshot, ServiceGeneration, TrustedProject},
+    xcode_headless_host::{HeadlessHostInspector, HostSnapshot, TrustedProject},
     XcodeDispatchDecision, XcodeEffectJournal, XcodeJournalError, XcodeJournalResult,
 };
 use anyhow::Result;
@@ -297,24 +300,11 @@ impl Fixture {
         };
         let journal = Arc::new(DbXcodeEffectJournal::new(pool.clone(), writer.clone(), request.run_id, request.owner_lineage.clone()));
         let apple = Arc::new(Apple {
-            host: Mutex::new(HostSnapshot {
-                generation: ServiceGeneration {
-                    uid: acp::current_process_uid(),
-                    pid: 42,
-                    start_sec: 10,
-                    start_usec: 1,
-                    boot_id: "fixture-boot".into(),
-                    developer_dir: "/fixture/Developer".into(),
-                    executable: "/fixture/Xcode Service".into(),
-                    bundle_id: "com.apple.dt.mcp-server".into(),
-                    build: "fixture".into(),
-                    xcode_build: "27A266a".into(),
-                },
-                operator_home: "/fixture/home".into(),
-                account_name: "fixture".into(),
-                darwin_tmpdir: "/fixture/tmp".into(),
-                open_projects: vec![],
-            }),
+            host: Mutex::new(headless_host::fixture_host_snapshot(
+                "/fixture/home".into(),
+                "/fixture/tmp".into(),
+                vec![],
+            )),
             calls: Mutex::new(Calls::default()),
             sent: Notify::new(),
             resume: Notify::new(),

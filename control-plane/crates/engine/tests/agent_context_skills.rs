@@ -371,30 +371,9 @@ struct SecurityPrepushGoldenPrompts {
 
 fn default_agent(id: &str, provider: &str) -> ResolvedAgent {
     ResolvedAgent {
-        agent_id: id.into(),
         backend_profile_id: Some(format!("{id}_profile")),
-        provider: provider.into(),
-        model: None,
-        effort: None,
         max_turns: Some(8),
-        temperature: None,
-        prompt: None,
-        permission_profile: None,
-        skill_ref: None,
-        skill_role: None,
-        skill_snapshot_hash: None,
-        requested_mcp_server_ids: Vec::new(),
-        resolved_skill: None,
-        output_contract: None,
-        worktree_write_enabled: false,
-        worktree_strategy: None,
-        session_reuse_scope: None,
-        session_family_id: None,
-        xcode_broker_required: false,
-        xcode_shim_injection_signal: false,
-        requires_xcode_host_execution: false,
-        xcode_prompt_lint_warnings: Vec::new(),
-        toolchain_cache_policy: None,
+        ..workflow_builders::resolved_agent(id, provider)
     }
 }
 
@@ -1828,6 +1807,9 @@ fn persisted_snapshot_quartet_matrix() {
 mod pg_fixture {
     include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
 }
+
+#[path = "support/workflow_builders.rs"]
+mod workflow_builders;
 
 #[path = "../../domain/test-support/records.rs"]
 mod test_records;

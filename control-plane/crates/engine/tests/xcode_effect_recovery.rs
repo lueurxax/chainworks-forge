@@ -87,6 +87,20 @@ impl Fixture {
         pg_test_support::scalar!(&self.pool, "SELECT count(*) FROM xcode_project_holds")
     }
 
+    async fn recover(&self) -> usize {
+        self.recovery
+            .recover_xcode_effects_before_admission()
+            .await
+            .unwrap()
+    }
+
+    async fn saved(&self, attempt: &StoredAttempt) -> StoredAttempt {
+        journal::get(&self.pool, &attempt.intent.owner_lineage, attempt.attempt_id)
+            .await
+            .unwrap()
+            .unwrap()
+    }
+
     async fn close(self) {
         self.writer.shutdown().await;
         self.pool.close().await;
@@ -96,13 +110,7 @@ impl Fixture {
 #[tokio::test]
 async fn startup_xcode_recovery_is_empty_without_attempts() {
     let f = Fixture::new().await;
-    assert_eq!(
-        f.recovery
-            .recover_xcode_effects_before_admission()
-            .await
-            .unwrap(),
-        0
-    );
+    assert_eq!(f.recover().await, 0);
     assert_eq!(f.holds().await, 0);
     f.close().await;
 }
@@ -111,31 +119,16 @@ async fn startup_xcode_recovery_is_empty_without_attempts() {
 async fn startup_xcode_recovery_batches_101_attempts_and_preserves_holds() {
     let f = Fixture::new().await;
     let attempts = f.seed(101).await;
-    assert_eq!(
-        f.recovery
-            .recover_xcode_effects_before_admission()
-            .await
-            .unwrap(),
-        101
-    );
+    assert_eq!(f.recover().await, 101);
     assert_eq!(f.holds().await, 101);
     for before in &attempts {
-        let saved = journal::get(&f.pool, &before.intent.owner_lineage, before.attempt_id)
-            .await
-            .unwrap()
-            .unwrap();
+        let saved = f.saved(before).await;
         assert_eq!(saved.state, AttemptState::Unknown);
         assert_eq!(saved.uncertainty_reason, Some(UncertaintyReason::Restart));
         assert_eq!(saved.revision, 2);
         assert_eq!(saved.nonce, before.nonce);
     }
-    assert_eq!(
-        f.recovery
-            .recover_xcode_effects_before_admission()
-            .await
-            .unwrap(),
-        0
-    );
+    assert_eq!(f.recover().await, 0);
     assert_eq!(f.holds().await, 101);
     f.close().await;
 }
@@ -156,11 +149,8 @@ async fn startup_xcode_recovery_stops_on_failed_batch_without_partial_transition
     .expect("failed recovery must not retry");
     assert!(format!("{:#}", recovered.unwrap_err()).contains("fixture recovery fault"));
     assert_eq!(f.holds().await, 2);
-    for before in attempts {
-        let saved = journal::get(&f.pool, &before.intent.owner_lineage, before.attempt_id)
-            .await
-            .unwrap()
-            .unwrap();
+    for before in &attempts {
+        let saved = f.saved(before).await;
         assert_eq!(saved.state, AttemptState::Dispatched);
         assert_eq!(saved.revision, 1);
     }
@@ -179,10 +169,7 @@ async fn startup_xcode_recovery_rejects_a_closed_writer_without_losing_holds() {
         .unwrap_err();
     assert!(error.to_string().contains("shutdown_admission_denied"));
     let before = &attempts[0];
-    let saved = journal::get(&f.pool, &before.intent.owner_lineage, before.attempt_id)
-        .await
-        .unwrap()
-        .unwrap();
+    let saved = f.saved(before).await;
     assert_eq!(saved.state, AttemptState::Dispatched);
     assert_eq!(saved.revision, 1);
     assert_eq!(f.holds().await, 1);
@@ -206,10 +193,7 @@ async fn startup_xcode_recovery_resumes_after_a_later_batch_failure_without_revi
     assert!(format!("{:#}", result.unwrap_err()).contains("fixture later batch fault"));
     assert_eq!(f.holds().await, 101);
     for (index, before) in attempts.iter().enumerate() {
-        let saved = journal::get(&f.pool, &before.intent.owner_lineage, before.attempt_id)
-            .await
-            .unwrap()
-            .unwrap();
+        let saved = f.saved(before).await;
         assert_eq!(
             saved.state,
             if index < 100 {
@@ -222,25 +206,10 @@ async fn startup_xcode_recovery_resumes_after_a_later_batch_failure_without_revi
     }
 
     later.remove().await.unwrap();
-    assert_eq!(
-        f.recovery
-            .recover_xcode_effects_before_admission()
-            .await
-            .unwrap(),
-        1
-    );
-    assert_eq!(
-        f.recovery
-            .recover_xcode_effects_before_admission()
-            .await
-            .unwrap(),
-        0
-    );
-    for before in attempts {
-        let saved = journal::get(&f.pool, &before.intent.owner_lineage, before.attempt_id)
-            .await
-            .unwrap()
-            .unwrap();
+    assert_eq!(f.recover().await, 1);
+    assert_eq!(f.recover().await, 0);
+    for before in &attempts {
+        let saved = f.saved(before).await;
         assert_eq!(saved.state, AttemptState::Unknown);
         assert_eq!(saved.revision, 2);
         assert_eq!(saved.nonce, before.nonce);
@@ -255,10 +224,7 @@ async fn live_startup_repair_leaves_dispatched_xcode_attempts_untouched() {
     let attempts = f.seed(1).await;
     f.recovery.run_startup_repair_and_drain().await.unwrap();
     let before = &attempts[0];
-    let saved = journal::get(&f.pool, &before.intent.owner_lineage, before.attempt_id)
-        .await
-        .unwrap()
-        .unwrap();
+    let saved = f.saved(before).await;
     assert_eq!(saved.state, AttemptState::Dispatched);
     assert_eq!(saved.revision, 1);
     assert_eq!(saved.uncertainty_reason, None);

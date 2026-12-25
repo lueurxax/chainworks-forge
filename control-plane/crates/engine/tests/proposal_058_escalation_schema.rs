@@ -32,11 +32,9 @@ async fn insert_minimal_run(pool: &sqlx::PgPool, run_id: RunId) {
             id: idea_id,
             title: "P058 escalation".into(),
             body: "schema test".into(),
-            workspace_root_path: None,
-            project_key: None,
             status: IdeaStatus::Active,
             created_at: Utc::now(),
-            archived_at: None,
+            ..test_records::idea()
         },
     )
     .await
@@ -52,32 +50,8 @@ async fn insert_minimal_run(pool: &sqlx::PgPool, run_id: RunId) {
             workspace_root: "/tmp".into(),
             artifact_root: "/tmp".into(),
             started_at: Utc::now(),
-            completed_at: None,
-            cancellation_requested_at: None,
-            cancellation_settled_at: None,
-            cancellation_settlement_log: None,
             current_state: Some("implementation".into()),
-            workflow_yaml_path: None,
-            agent_catalog_yaml_path: None,
-            worktree_root: None,
-            base_branch: None,
-            base_revision: None,
-            target_branch: None,
-            delivery_configuration_json: None,
-            delivery_preflight_json: None,
-            workflow_family: None,
-            project_key: None,
-            risk_class: None,
-            stack: None,
-            workflow_snapshot_hash: None,
-            catalog_snapshot_hash: None,
-            workflow_snapshot_json: None,
-            catalog_snapshot_json: None,
-            drift_detected_at: None,
-            drift_details_json: None,
-            chainworks_meta_root: None,
-            review_routing_json: None,
-            closeout_readiness_mode: None,
+            ..test_records::run()
         },
     )
     .await
@@ -102,20 +76,14 @@ fn base_ledger(
         id: id.into(),
         run_id,
         stage_id: "state_3".into(),
-        stage_execution_id: None,
         agent_id: "code_writer".into(),
         policy_id: policy_id.into(),
         policy_hash: policy_hash.into(),
         status_raw: "active".into(),
-        current_tier_id: None,
-        current_tier_kind_raw: None,
         chain_attempt_index: 0,
-        trigger_raw: None,
-        pause_reason_raw: None,
-        operator_action_hint: None,
-        runbook_anchor: None,
         created_at: now,
         updated_at: now,
+        ..test_records::escalation_ledger()
     }
 }
 
@@ -165,17 +133,8 @@ fn base_stage(id: StageExecutionId, run_id: RunId, now: DateTime<Utc>) -> StageE
         status: StageStatus::Running,
         iteration: 1,
         attempt_number: 1,
-        settlement_kind: None,
         started_at: now,
-        completed_at: None,
-        owner_agent: None,
-        provider: None,
-        model: None,
-        stage_type: None,
-        validation_failure_json: None,
-        evidence_packet_json: None,
-        recovery_snapshot_json: None,
-        retry_reason: None,
+        ..test_records::stage_execution()
     }
 }
 
@@ -191,45 +150,9 @@ fn base_exec(
         provider: "claude".into(),
         model: Some("sonnet".into()),
         started_at: now,
-        completed_at: None,
         status: AgentStatus::Running,
-        owner_execution_lineage_id: None,
-        session_lineage_id: None,
-        session_generation_id: None,
-        rehydrated_from_checkpoint_artifact_id: None,
         invocation_owner_key: Some("owner".into()),
-        session_reuse_scope: None,
-        session_family_id: None,
-        session_reuse_disposition: None,
-        session_reset_reason: None,
-        backend_profile_id: None,
-        requested_mcp_extensions_json: None,
-        predicted_mcp_extensions_json: None,
-        predicted_mcp_runtime_ids_json: None,
-        actual_mcp_extensions_json: None,
-        actual_mcp_runtime_ids_json: None,
-        denied_mcp_extensions_json: None,
-        mcp_blocking_issues_json: None,
-        actual_mcp_observation_json: None,
-        actual_xcode_runtime_observation_json: None,
-        mcp_session_startup_latency_ms: None,
-        owner_kind: None,
-        owner_id: None,
-        lead_mediation_record_id: None,
-        origin_stage_execution_id: None,
-        total_cost_cents: None,
-        input_tokens: None,
-        output_tokens: None,
-        cached_input_tokens: None,
-        transcript_artifact_id: None,
-        actual_toolchain_mapping_diagnostics_json: None,
-        escalation_policy_id: None,
-        escalation_policy_hash: None,
-        escalation_tier_id: None,
-        escalation_tier_kind_raw: None,
-        escalation_trigger_raw: None,
-        escalation_digest_version: None,
-        escalation_ledger_id: None,
+        ..test_records::agent_execution()
     }
 }
 
@@ -1165,6 +1088,9 @@ fn p058_validate_policy_structure_matrix() {
         assert!(err.to_string().contains(needle), "{label}: {err}");
     }
 }
+
+#[path = "../../domain/test-support/records.rs"]
+mod test_records;
 
 #[cfg(test)]
 mod pg_fixture {
