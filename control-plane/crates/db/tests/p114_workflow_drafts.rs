@@ -1,11 +1,9 @@
 use anyhow::Result;
 use db;
 use db::repos::workflow_outputs::{self as outputs, drafts::*};
-use db::writer::{register_shared_writer, DbWriter};
 use domain::ids::{AgentExecutionId, RunId, StageExecutionId};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
-use std::sync::Arc;
 
 #[path = "support/p114_fixture.rs"]
 mod p114_fixture;
@@ -39,9 +37,7 @@ macro_rules! assert_err_is {
 }
 
 async fn reopen_pool(url: &str) -> Result<sqlx::PgPool> {
-    let pool = crate::pg_fixture::open(url).await?;
-    register_shared_writer(&pool, Arc::new(DbWriter::new(pool.clone()))).await?;
-    Ok(pool)
+    crate::pg_fixture::registered(url).await
 }
 
 async fn seed_root(url: &str) -> Result<(Fixture, DraftRevision)> {

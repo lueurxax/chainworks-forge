@@ -10,12 +10,7 @@ use db::repos::review_context_admission as admission;
 #[ignore = "scripts/tests/review-context-deployment.sh builds and executes both configurations"]
 async fn exercise_deployment() -> Result<()> {
     let path = std::env::var("CHAINWORKS_DEPLOYMENT_FIXTURE_DB")?;
-    let pool = crate::pg_fixture::open(&format!("{path}")).await?;
-    db::writer::register_shared_writer(
-        &pool,
-        std::sync::Arc::new(db::writer::DbWriter::new(pool.clone())),
-    )
-    .await?;
+    let pool = crate::pg_fixture::registered(&format!("{path}")).await?;
     let phase = std::env::var("CHAINWORKS_DEPLOYMENT_FIXTURE_PHASE")?;
     eprintln!(
         "phase={phase} final_debug_assertions={} source={} process_image={}",

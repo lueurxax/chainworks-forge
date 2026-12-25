@@ -3,7 +3,6 @@ use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
 use db::{repos::work_items, session_store, writer};
 use sqlx::{PgPool};
-use std::sync::Arc;
 
 const AT: &str = "2020-01-01T10:00:00Z";
 const NOW: &str = "2020-01-01T10:00:00.000000001Z";
@@ -87,8 +86,7 @@ async fn postgres_holds_filter_both_lanes_before_fifo_limit_and_reject_stale_inv
         "{}",
         root.path().join("queue").display()
     );
-    let db = crate::pg_fixture::open(&url).await?;
-    writer::register_shared_writer(&db, Arc::new(writer::DbWriter::new(db.clone()))).await?;
+    let db = crate::pg_fixture::registered(&url).await?;
     let pg = crate::pg_fixture::server().await?;
     // More than one metadata page of bad timestamps must not consume the limit.
     sqlx::query(

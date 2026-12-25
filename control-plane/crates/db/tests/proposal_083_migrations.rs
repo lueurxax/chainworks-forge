@@ -4,14 +4,9 @@ mod pg_fixture {
 use sqlx::Row;
 
 async fn test_pool() -> sqlx::PgPool {
-    let pool = pg_fixture::open("")
+    pg_fixture::registered("")
         .await
-        .expect("disposable PostgreSQL required");
-    let writer = std::sync::Arc::new(db::writer::DbWriter::new(pool.clone()));
-    db::writer::register_shared_writer(&pool, writer)
-        .await
-        .expect("test shared DbWriter registration failed");
-    pool
+        .expect("disposable PostgreSQL required")
 }
 
 async fn exec_ok(pool: &sqlx::PgPool, sql: &'static str) {

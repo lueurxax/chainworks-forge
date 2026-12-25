@@ -23,12 +23,9 @@ use domain::run::Run;
 use domain::stage::{StageExecution, StageStatus};
 
 async fn test_pool() -> sqlx::PgPool {
-    let pool = crate::pg_fixture::open("").await.unwrap();
-    let writer = std::sync::Arc::new(db::writer::DbWriter::new(pool.clone()));
-    db::writer::register_shared_writer(&pool, writer)
+    crate::pg_fixture::registered("")
         .await
-        .expect("test shared DbWriter registration failed");
-    pool
+        .expect("test shared DbWriter registration failed")
 }
 
 fn make_run(run_id: RunId, idea_id: IdeaId) -> Run {
@@ -130,11 +127,9 @@ async fn seed_execution(pool: &sqlx::PgPool) -> (RunId, AgentExecutionId) {
     (run_id, agent_execution_id)
 }
 
-fn missing_decision(agent_execution_id: AgentExecutionId) -> OutputDiscoveryDecision {
+fn base_decision(agent_execution_id: AgentExecutionId) -> OutputDiscoveryDecision {
     OutputDiscoveryDecision {
-        output_name: "implementation_self_assessment".into(),
         status: OutputDiscoveryStatus::Missing,
-        reason: OutputDiscoveryReason::MissingAfterPrompt,
         max_bytes_applied: Some(10 * 1024 * 1024),
         diagnostics: BTreeMap::from([(
             "agent_execution_id".to_string(),
@@ -144,20 +139,43 @@ fn missing_decision(agent_execution_id: AgentExecutionId) -> OutputDiscoveryDeci
     }
 }
 
+fn missing_decision(agent_execution_id: AgentExecutionId) -> OutputDiscoveryDecision {
+    OutputDiscoveryDecision {
+        output_name: "implementation_self_assessment".into(),
+        reason: OutputDiscoveryReason::MissingAfterPrompt,
+        ..base_decision(agent_execution_id)
+    }
+}
+
 fn stale_decision(agent_execution_id: AgentExecutionId) -> OutputDiscoveryDecision {
     OutputDiscoveryDecision {
         target_path: "proposal_review.json".into(),
-        status: OutputDiscoveryStatus::Missing,
         provenance: Some(OutputDiscoveryProvenance::ExactPath),
         canonical_path: Some("/tmp/artifacts/proposal_review.json".into()),
         size_bytes: Some(128),
         content_digest: Some("sha256:stale".into()),
-        max_bytes_applied: Some(10 * 1024 * 1024),
-        diagnostics: BTreeMap::from([(
-            "agent_execution_id".to_string(),
-            agent_execution_id.to_string(),
-        )]),
-        ..crate::test_records::test_discovery_decision()
+        ..base_decision(agent_execution_id)
+    }
+}
+
+fn legacy_override_input(
+    run_id: RunId,
+    target_stage_execution_id: StageExecutionId,
+    approval_source: &str,
+    journal_id: String,
+) -> LegacyDiscoveryOverrideInput {
+    LegacyDiscoveryOverrideInput {
+        run_id,
+        stage_id: "state_1".into(),
+        workflow_id: "wf".into(),
+        target_stage_execution_id,
+        target_attempt_number: 2,
+        actor_id: "operator-1".into(),
+        reason: "legacy workflow lacks declared outputs".into(),
+        requested_policy: LegacyBroadDiscoveryPolicy::WorkflowOptIn,
+        from_policy: LegacyBroadDiscoveryPolicy::Disabled,
+        approval_source: approval_source.into(),
+        journal_id,
     }
 }
 
@@ -442,19 +460,7 @@ async fn proposal_053_discovery_diagnostics_legacy_override_binds_and_consumes_p
     let mut tx = pool.begin().await.unwrap();
     let created = legacy_discovery_overrides::create_for_pending_retry_tx(
         &mut tx,
-        &LegacyDiscoveryOverrideInput {
-            run_id,
-            stage_id: "state_1".into(),
-            workflow_id: "wf".into(),
-            target_stage_execution_id: stage_execution_id,
-            target_attempt_number: 2,
-            actor_id: "operator-1".into(),
-            reason: "legacy workflow lacks declared outputs".into(),
-            requested_policy: LegacyBroadDiscoveryPolicy::WorkflowOptIn,
-            from_policy: LegacyBroadDiscoveryPolicy::Disabled,
-            approval_source: "stages.retry".into(),
-            journal_id: journal_id.clone(),
-        },
+        &legacy_override_input(run_id, stage_execution_id, "stages.retry", journal_id.clone()),
     )
     .await
     .unwrap();
@@ -509,19 +515,12 @@ async fn proposal_053_discovery_diagnostics_legacy_override_rejects_duplicate_an
     .await;
 
     let mut tx = pool.begin().await.unwrap();
-    let input = LegacyDiscoveryOverrideInput {
+    let input = legacy_override_input(
         run_id,
-        stage_id: "state_1".into(),
-        workflow_id: "wf".into(),
-        target_stage_execution_id: pending_stage_execution_id,
-        target_attempt_number: 2,
-        actor_id: "operator-1".into(),
-        reason: "legacy workflow lacks declared outputs".into(),
-        requested_policy: LegacyBroadDiscoveryPolicy::WorkflowOptIn,
-        from_policy: LegacyBroadDiscoveryPolicy::Disabled,
-        approval_source: "legacy_discovery_override_create".into(),
+        pending_stage_execution_id,
+        "legacy_discovery_override_create",
         journal_id,
-    };
+    );
     legacy_discovery_overrides::create_for_pending_retry_tx(&mut tx, &input)
         .await
         .unwrap();

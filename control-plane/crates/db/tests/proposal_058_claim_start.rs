@@ -3,12 +3,9 @@ use db::repos::work_items;
 use db::work_item::{WorkItem, WorkItemKind, WorkItemStatus};
 
 async fn test_pool() -> sqlx::PgPool {
-    let pool = crate::pg_fixture::open("").await.unwrap();
-    let writer = std::sync::Arc::new(db::writer::DbWriter::new(pool.clone()));
-    db::writer::register_shared_writer(&pool, writer)
+    crate::pg_fixture::registered("")
         .await
-        .expect("test shared DbWriter registration failed");
-    pool
+        .expect("test shared DbWriter registration failed")
 }
 
 fn work_item(id: &str, kind: WorkItemKind) -> WorkItem {

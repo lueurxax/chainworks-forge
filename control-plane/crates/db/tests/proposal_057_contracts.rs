@@ -15,12 +15,9 @@ use domain::run::{Run, RunStatus};
 use serde_json::json;
 
 async fn test_pool() -> sqlx::PgPool {
-    let pool = crate::pg_fixture::open("").await.unwrap();
-    let writer = std::sync::Arc::new(db::writer::DbWriter::new(pool.clone()));
-    db::writer::register_shared_writer(&pool, writer)
+    crate::pg_fixture::registered("")
         .await
-        .expect("test shared DbWriter registration failed");
-    pool
+        .expect("test shared DbWriter registration failed")
 }
 
 async fn seed_run_with_meta(pool: &sqlx::PgPool, meta_root: Option<String>) -> (RunId, IdeaId) {

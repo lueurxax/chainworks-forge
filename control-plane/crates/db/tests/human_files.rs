@@ -7,7 +7,7 @@ use db::repos::{
 };
 use domain::ids::{ApprovalId, IdeaId, RunId, StageExecutionId};
 use sqlx::PgPool;
-use std::{collections::BTreeMap, sync::Arc};
+use std::collections::BTreeMap;
 
 fn principal(run_id: RunId, id: &str) -> Recipient {
     Recipient::Principal {
@@ -42,9 +42,7 @@ fn temp_url(name: &str) -> Result<(tempfile::TempDir, String)> {
 }
 
 async fn pool(url: &str) -> Result<PgPool> {
-    let pool = crate::pg_fixture::open(url).await?;
-    db::writer::register_shared_writer(&pool, Arc::new(db::writer::DbWriter::new(pool.clone())))
-        .await?;
+    let pool = crate::pg_fixture::registered(url).await?;
     db::repos::human_files::recover_historical_questions(&pool).await?;
     Ok(pool)
 }

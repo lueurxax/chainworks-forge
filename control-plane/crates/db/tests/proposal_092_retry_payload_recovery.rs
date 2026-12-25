@@ -4,34 +4,20 @@ mod test_records;
 mod workflow;
 
 use chrono::Utc;
-use db::repos::{ideas, retry_payload_recovery_events, runs};
-use domain::ids::{IdeaId, RunId, StageExecutionId};
+use db::repos::retry_payload_recovery_events;
+use domain::ids::{RunId, StageExecutionId};
 use domain::retry_authority::RetryPayloadRecoveryEvent;
 
 async fn setup_db() -> sqlx::PgPool {
-    let pool = crate::pg_fixture::open("")
+    crate::pg_fixture::registered("")
         .await
-        .expect("isolated PostgreSQL owner");
-    let writer = std::sync::Arc::new(db::writer::DbWriter::new(pool.clone()));
-    db::writer::register_shared_writer(&pool, writer)
-        .await
-        .expect("test shared DbWriter registration failed");
-    pool
+        .expect("isolated PostgreSQL owner")
 }
 
 async fn seed_run(pool: &sqlx::PgPool) -> RunId {
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    ideas::insert(pool, &workflow::active_idea(idea_id, "P092", Utc::now()))
+    workflow::seed_idea_and_run(pool, "P092", "wf-p092", "P092")
         .await
-        .unwrap();
-    runs::insert(
-        pool,
-        &workflow::running_run(run_id, idea_id, "wf-p092", "P092", Utc::now()),
-    )
-    .await
-    .unwrap();
-    run_id
+        .1
 }
 
 fn recovery_event(

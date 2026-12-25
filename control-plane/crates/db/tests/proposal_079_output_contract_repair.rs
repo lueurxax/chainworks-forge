@@ -4,41 +4,21 @@ mod test_records;
 mod workflow;
 
 use chrono::Utc;
-use db::repos::{ideas, output_contract_repair as ocr_repo, runs, stages};
-use domain::ids::{AgentExecutionId, IdeaId, RunId, StageExecutionId};
+use db::repos::{output_contract_repair as ocr_repo, stages};
+use domain::ids::{AgentExecutionId, RunId, StageExecutionId};
 use domain::output_contract_repair::{
     LeaseKind, LeaseState, OutputContractRepairEventRow, OutputContractRepairLeaseRow,
 };
 
 async fn setup_db() -> sqlx::PgPool {
-    let pool = crate::pg_fixture::open("")
+    crate::pg_fixture::registered("")
         .await
-        .expect("isolated PostgreSQL owner");
-    let writer = std::sync::Arc::new(db::writer::DbWriter::new(pool.clone()));
-    db::writer::register_shared_writer(&pool, writer)
-        .await
-        .expect("test shared DbWriter registration failed");
-    pool
+        .expect("isolated PostgreSQL owner")
 }
 
 async fn seed_run(pool: &sqlx::PgPool) -> (RunId, StageExecutionId) {
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
+    let (_, run_id) = workflow::seed_idea_and_run(pool, "P079 test", "wf-p079", "P079").await;
     let stage_id = StageExecutionId::new();
-
-    ideas::insert(
-        pool,
-        &workflow::active_idea(idea_id, "P079 test", Utc::now()),
-    )
-    .await
-    .unwrap();
-
-    runs::insert(
-        pool,
-        &workflow::running_run(run_id, idea_id, "wf-p079", "P079", Utc::now()),
-    )
-    .await
-    .unwrap();
 
     stages::insert(
         pool,

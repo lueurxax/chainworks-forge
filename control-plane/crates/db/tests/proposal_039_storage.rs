@@ -377,24 +377,17 @@ async fn explicit_reconciliation_records_a_hold_without_retry_or_releasing_unkno
     let request = uuid::Uuid::new_v4().to_string();
     let intent = "f".repeat(64);
     let identity = cmd_id(&request, "runs.continuation_reconcile", &intent);
-    let accepted = c::reconcile_command(
-        &pool,
-        &op.operation_id,
-        before.version,
-        Some(domain::run_carry_forward_api::ContinuationReasonCode::EffectOutcomeUnknown),
-        &identity,
-    )
-    .await
-    .unwrap();
-    let replay = c::reconcile_command(
-        &pool,
-        &op.operation_id,
-        before.version,
-        Some(domain::run_carry_forward_api::ContinuationReasonCode::EffectOutcomeUnknown),
-        &identity,
-    )
-    .await
-    .unwrap();
+    let reconcile = || {
+        c::reconcile_command(
+            &pool,
+            &op.operation_id,
+            before.version,
+            Some(domain::run_carry_forward_api::ContinuationReasonCode::EffectOutcomeUnknown),
+            &identity,
+        )
+    };
+    let accepted = reconcile().await.unwrap();
+    let replay = reconcile().await.unwrap();
     assert_replay_matches(&accepted, &replay, "reconcile replay");
     let after = c::find(&pool, &op.operation_id).await.unwrap().unwrap();
     assert_eq!(after.phase, "needs_reconciliation");
