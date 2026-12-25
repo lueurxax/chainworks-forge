@@ -396,12 +396,12 @@ impl<'a> Archive<'a> {
         Ok((seal, witness))
     }
 
-    pub(in crate::review_storage::recovery) async fn repair_source(
+    async fn verified_for_restore(
         &self,
         last: &Seal,
         current: &RecoveryWitness,
         objects: &Path,
-    ) -> Result<(sessions::Snapshot, Vec<super::CapturedCandidate>)> {
+    ) -> Result<(Arc<Locked>, Bundle)> {
         ensure!(
             objects.is_absolute()
                 && !objects.starts_with(self.path)
@@ -414,6 +414,16 @@ impl<'a> Archive<'a> {
             &RecoveryWitness::from_image(&image.execution)? == current,
             "cold_authority_reconciliation_required"
         );
+        Ok((folder, image))
+    }
+
+    pub(in crate::review_storage::recovery) async fn repair_source(
+        &self,
+        last: &Seal,
+        current: &RecoveryWitness,
+        objects: &Path,
+    ) -> Result<(sessions::Snapshot, Vec<super::CapturedCandidate>)> {
+        let (_folder, image) = self.verified_for_restore(last, current, objects).await?;
         super::objects::copy(
             &image.execution,
             &self.path.join("workflow-objects"),
@@ -432,18 +442,7 @@ impl<'a> Archive<'a> {
         last: &Seal,
         current: &RecoveryWitness,
     ) -> Result<()> {
-        ensure!(
-            objects.is_absolute()
-                && !objects.starts_with(self.path)
-                && !self.path.starts_with(objects),
-            "invalid_restore_destination"
-        );
-        let folder = self.lock(false, Some(last)).await?;
-        let image = self.verified(&folder, last).await?;
-        ensure!(
-            &RecoveryWitness::from_image(&image.execution)? == current,
-            "cold_authority_reconciliation_required"
-        );
+        let (_folder, image) = self.verified_for_restore(last, current, objects).await?;
         super::restore_verified(pg, self.owner, image, self.path, objects).await
     }
 }

@@ -156,6 +156,34 @@ async fn acknowledge_remote_stream(
     acknowledge_stream(pg, event, None).await
 }
 
+async fn acquire_advisory_lock(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    database: &str,
+) -> Result<()> {
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1)::bigint)")
+        .bind(database)
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}
+
+async fn record_and_advance_remote_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    database: &str,
+    event: i64,
+    basis: i64,
+    ids: &[i64],
+) -> Result<i64> {
+    sqlx::query(
+        "INSERT INTO review_storage_projection_events_v1 VALUES($1,$2) ON CONFLICT DO NOTHING",
+    )
+    .bind(database)
+    .bind(event)
+    .execute(&mut **tx)
+    .await?;
+    advance_remote_tx(tx, database, basis, ids).await
+}
+
 async fn acknowledge_stream(
     pg: &PgPool,
     (database, event, basis, ids): (String, i64, i64, Vec<i64>),
@@ -163,22 +191,12 @@ async fn acknowledge_stream(
 ) -> Result<()> {
     tokio::time::timeout(Duration::from_secs(2), async {
         let mut tx = pg.begin().await?;
-        sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1)::bigint)")
-            .bind(&database)
-            .execute(&mut *tx)
-            .await?;
+        acquire_advisory_lock(&mut tx, &database).await?;
         // A worker from before the reset cannot reinsert the old receipt.
         if let Some((fence, run, generation)) = comparison {
             fence.verify(&mut tx, run, generation).await?;
         }
-        sqlx::query(
-            "INSERT INTO review_storage_projection_events_v1 VALUES($1,$2) ON CONFLICT DO NOTHING",
-        )
-        .bind(&database)
-        .bind(event)
-        .execute(&mut *tx)
-        .await?;
-        advance_remote_tx(&mut tx, &database, basis, &ids).await?;
+        record_and_advance_remote_tx(&mut tx, &database, event, basis, &ids).await?;
         tx.commit().await?;
         Ok::<_, anyhow::Error>(())
     })
@@ -197,10 +215,7 @@ async fn advance_remote_checkpoint(pool: &PgPool, pg: &PgPool) -> Result<i64> {
     }
     tokio::time::timeout(Duration::from_secs(2), async {
         let mut tx = pg.begin().await?;
-        sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1)::bigint)")
-            .bind(&database)
-            .execute(&mut *tx)
-            .await?;
+        acquire_advisory_lock(&mut tx, &database).await?;
         let checkpoint = advance_remote_tx(&mut tx, &database, basis, &ids).await?;
         tx.commit().await?;
         Ok::<_, anyhow::Error>(checkpoint)
@@ -240,10 +255,7 @@ impl SearchIndex {
                 tokio::time::timeout(Duration::from_secs(2), async {
                     let mut tx = pg.begin().await?;
                     if let Some((database, _, _, _)) = &event {
-                        sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1)::bigint)")
-                            .bind(database)
-                            .execute(&mut *tx)
-                            .await?;
+                        acquire_advisory_lock(&mut tx, database).await?;
                     }
                     if let Some(fence) = fence {
                         fence.verify(&mut tx, run, generation).await?;
@@ -280,14 +292,7 @@ impl SearchIndex {
                     .execute(&mut *tx)
                     .await?;
                     let checkpoint = if let Some((database, event, basis, ids)) = event {
-                        sqlx::query(
-                            "INSERT INTO review_storage_projection_events_v1 VALUES($1,$2) ON CONFLICT DO NOTHING",
-                        )
-                        .bind(&database)
-                        .bind(event)
-                        .execute(&mut *tx)
-                        .await?;
-                        advance_remote_tx(&mut tx,&database,basis,&ids).await?
+                        record_and_advance_remote_tx(&mut tx, &database, event, basis, &ids).await?
                     } else { 0 };
                     tx.commit().await?;
                     Ok::<_, anyhow::Error>(checkpoint)

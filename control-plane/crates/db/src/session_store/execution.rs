@@ -90,11 +90,11 @@ impl Execution {
         .await
     }
 
-    pub async fn reconcile_approval(
+    async fn with_verified_operator_image<T>(
         &self,
         caller: &domain::commands::CallerContext,
-        command: &domain::commands::ResolveApprovalCmd,
-    ) -> Result<Option<crate::repos::command_journal::RestoredApproval>> {
+        reconcile: impl FnOnce(&backup::Snapshot) -> Result<T>,
+    ) -> Result<T> {
         ensure!(caller.principal_class == domain::commands::PrincipalClass::Operator
             && !caller.principal_id.is_empty(), "operator_required");
         let store = &self.store;
@@ -102,7 +102,18 @@ impl Execution {
         authority::native::require_confirmed(store)?;
         let owner = backup::native::Owner::new(&store.id, &store.digest)?;
         let image = Self::verified_image(&store.pg, &owner, None).await?;
-        backup::native::operator::reconcile(&image.tables["publication_guards"], caller, command)
+        reconcile(&image)
+    }
+
+    pub async fn reconcile_approval(
+        &self,
+        caller: &domain::commands::CallerContext,
+        command: &domain::commands::ResolveApprovalCmd,
+    ) -> Result<Option<crate::repos::command_journal::RestoredApproval>> {
+        self.with_verified_operator_image(caller, |image| {
+            backup::native::operator::reconcile(&image.tables["publication_guards"], caller, command)
+        })
+        .await
     }
 
     pub async fn reconcile_retry(
@@ -110,14 +121,10 @@ impl Execution {
         caller: &domain::commands::CallerContext,
         command: &domain::commands::RetryStageCmd,
     ) -> Result<Option<crate::repos::command_journal::RestoredRetry>> {
-        ensure!(caller.principal_class == domain::commands::PrincipalClass::Operator
-            && !caller.principal_id.is_empty(), "operator_required");
-        let store = &self.store;
-        let _admission = store.publication_read().await;
-        authority::native::require_confirmed(store)?;
-        let owner = backup::native::Owner::new(&store.id, &store.digest)?;
-        let image = Self::verified_image(&store.pg, &owner, None).await?;
-        backup::native::retries::reconcile(&image.tables["publication_guards"], caller, command)
+        self.with_verified_operator_image(caller, |image| {
+            backup::native::retries::reconcile(&image.tables["publication_guards"], caller, command)
+        })
+        .await
     }
 
     pub async fn retry_manual(&self,retry:&crate::repos::command_journal::ManualRetry<'_>)

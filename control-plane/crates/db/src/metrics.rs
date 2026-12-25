@@ -658,18 +658,27 @@ pub fn p089_metric_health_gauge() -> Option<u64> {
     get_gauge(P089_METRIC_HEALTH_GAUGE)
 }
 
+fn bounded_map_key<V>(map: &HashMap<String, V>, label: String, max_keys: usize) -> String {
+    if map.len() >= max_keys && !map.contains_key(&label) {
+        "unbounded_overflow".to_string()
+    } else {
+        label
+    }
+}
+
+fn record_hot_read_sample(m: &mut SystemMetrics, key: &str, value: u64) {
+    m.hot_read_latency
+        .entry(key.to_string())
+        .or_default()
+        .record(value);
+}
+
 pub fn record_projection_backlog(projection: &str, source: &str, rows: u64, bytes: u64) {
     let mut m = metrics().lock().unwrap();
     let label = format!("{}:{}", projection, source);
 
     // Bounded labels: avoid memory blow-up from unbounded projection/source names.
-    let key = if m.projection_backlog_rows.len() >= 256
-        && !m.projection_backlog_rows.contains_key(&label)
-    {
-        "unbounded_overflow".to_string()
-    } else {
-        label
-    };
+    let key = bounded_map_key(&m.projection_backlog_rows, label, 256);
 
     m.projection_backlog_rows.insert(key.clone(), rows);
     m.projection_backlog_bytes.insert(key, bytes);
@@ -958,10 +967,11 @@ pub fn record_p081_boundary_commit_transaction_latency(
 
 pub fn record_p081_audit_budget_cleanup_duration(duration: Duration) {
     let mut m = metrics().lock().unwrap();
-    m.hot_read_latency
-        .entry("audit_budget_cleanup_duration_ms".to_string())
-        .or_default()
-        .record(duration.as_millis() as u64);
+    record_hot_read_sample(
+        &mut m,
+        "audit_budget_cleanup_duration_ms",
+        duration.as_millis() as u64,
+    );
 }
 
 pub fn record_p081_operator_alert_clear_latency(
@@ -978,10 +988,11 @@ pub fn record_p081_operator_alert_clear_latency(
 
 pub fn record_p081_boundary_policy_enforcement_parity_percent(percent: u64) {
     let mut m = metrics().lock().unwrap();
-    m.hot_read_latency
-        .entry("p081_boundary_policy_enforcement_parity_percent".to_string())
-        .or_default()
-        .record(percent.min(100));
+    record_hot_read_sample(
+        &mut m,
+        "p081_boundary_policy_enforcement_parity_percent",
+        percent.min(100),
+    );
 }
 
 pub fn record_p081_boundary_policy_enforcement_parity(
@@ -1459,14 +1470,9 @@ pub fn p094_rollout_metric_values_json() -> serde_json::Value {
 /// Stored as milliseconds internally; the metric name uses _seconds per the proposal vocabulary.
 pub fn record_p046_query_duration(field: &str, millis: u64) {
     let mut m = metrics().lock().unwrap();
-    let key =
-        if m.p046_query_duration_ms.len() >= 32 && !m.p046_query_duration_ms.contains_key(field) {
-            "unbounded_overflow"
-        } else {
-            field
-        };
+    let key = bounded_map_key(&m.p046_query_duration_ms, field.to_string(), 32);
     m.p046_query_duration_ms
-        .entry(key.to_string())
+        .entry(key)
         .or_default()
         .record(millis);
     // Also increment success-rate adoption counter (session_graphql_observability_query_success_rate).
@@ -1490,43 +1496,27 @@ pub fn get_p046_emit_lag_p95() -> Option<u64> {
 pub fn record_hot_read_latency(tool: &str, duration: Duration) {
     let mut m = metrics().lock().unwrap();
     let ms = duration.as_millis() as u64;
-    m.hot_read_latency
-        .entry(tool.to_string())
-        .or_default()
-        .record(ms);
-    m.hot_read_latency
-        .entry("hot_read_latency_ms".to_string())
-        .or_default()
-        .record(ms);
+    record_hot_read_sample(&mut m, tool, ms);
+    record_hot_read_sample(&mut m, "hot_read_latency_ms", ms);
     if tool == "runs.list" {
-        m.hot_read_latency
-            .entry("runs_list_read_latency_ms".to_string())
-            .or_default()
-            .record(ms);
+        record_hot_read_sample(&mut m, "runs_list_read_latency_ms", ms);
     }
 }
 
 pub fn record_mcp_liveness_gate_duration(duration: Duration) {
     let mut m = metrics().lock().unwrap();
-    m.hot_read_latency
-        .entry("mcp_liveness_gate_duration_ms".to_string())
-        .or_default()
-        .record(duration.as_millis() as u64);
+    record_hot_read_sample(
+        &mut m,
+        "mcp_liveness_gate_duration_ms",
+        duration.as_millis() as u64,
+    );
     m.mcp_liveness_gate_last_recorded_at_ms = Some(chrono::Utc::now().timestamp_millis());
 }
 
 pub fn record_projection_rebuild(projection: &str, duration: Duration) {
     let mut m = metrics().lock().unwrap();
-    let label = projection.to_string();
-
     // Bounded labels: avoid memory blow-up from unbounded projection names.
-    let key = if m.projection_rebuild_duration.len() >= 256
-        && !m.projection_rebuild_duration.contains_key(&label)
-    {
-        "unbounded_overflow".to_string()
-    } else {
-        label
-    };
+    let key = bounded_map_key(&m.projection_rebuild_duration, projection.to_string(), 256);
 
     m.projection_rebuild_duration
         .entry(key)
@@ -1581,14 +1571,8 @@ pub fn get_projection_rebuild_p95(projection: &str) -> Option<u64> {
 
 pub fn record_projection_lag(projection: &str, lag: Duration) {
     let mut m = metrics().lock().unwrap();
-    let label = projection.to_string();
-
     // Bounded labels: avoid memory blow-up from unbounded projection names.
-    let key = if m.projection_lag.len() >= 256 && !m.projection_lag.contains_key(&label) {
-        "unbounded_overflow".to_string()
-    } else {
-        label
-    };
+    let key = bounded_map_key(&m.projection_lag, projection.to_string(), 256);
 
     m.projection_lag
         .entry(key)
@@ -1773,30 +1757,11 @@ const ROLLBACK_ACTION_DOMAIN: &[&str] = &[
 
 // Rollback execution status outcomes.
 // Per metric_labels_contract_v1.bounded_label_domains.status (shared status domain).
-const ROLLBACK_STATUS_DOMAIN: &[&str] = &[
-    "pass",
-    "fail",
-    "waived",
-    "not_applicable",
-    "timeout",
-    "cancelled",
-    "missing_contract",
-    "stale",
-    "tamper_detected",
-];
+const ROLLBACK_STATUS_DOMAIN: &[&str] = ROLLOUT_STATUS_DOMAIN;
 
 // Rollback execution reason codes — what rollout hold condition prompted the rollback.
 // Per metric_labels_contract_v1.bounded_label_domains.reason (shared reason domain).
-const ROLLBACK_REASON_DOMAIN: &[&str] = &[
-    "auth_dependency_missing",
-    "hold_condition_present",
-    "projection_not_fresh",
-    "migration_not_applied",
-    "rollback_ttl_expired",
-    "gate_failed",
-    "current_review_missing",
-    "identity_ambiguous",
-];
+const ROLLBACK_REASON_DOMAIN: &[&str] = BLOCK_REASON_DOMAIN;
 
 // Provider cancellation intent state machine values.
 // Per metric_labels_contract_v1.bounded_label_domains.intent_state.

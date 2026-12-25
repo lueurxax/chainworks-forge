@@ -83,23 +83,30 @@ fn capture(pin: Pin) {
         pins.borrow_mut().entry(pin.key.clone()).or_insert(pin);
     });
 }
-pub fn pin(root: &Path, reference: &BodyRef) -> Result<Pin> {
-    let key = key(root, reference)?;
-    let mut cache = CACHE
+fn lock_cache() -> Result<std::sync::MutexGuard<'static, Cache>> {
+    CACHE
         .get_or_init(Default::default)
         .lock()
-        .map_err(|_| StorageError::Unavailable)?;
-    pin_locked(&mut cache, key, reference)
+        .map_err(|_| StorageError::Unavailable.into())
 }
-fn pin_locked(cache: &mut Cache, key: Key, reference: &BodyRef) -> Result<Pin> {
+fn entry_mut<'a>(cache: &'a mut Cache, key: &Key, reference: &BodyRef) -> Result<&'a mut Entry> {
     let entry = cache
         .entries
-        .get_mut(&key)
+        .get_mut(key)
         .ok_or(StorageError::Unavailable)?;
     anyhow::ensure!(
         entry.bytes.len() as i64 == reference.size_bytes,
         StorageError::Integrity
     );
+    Ok(entry)
+}
+pub fn pin(root: &Path, reference: &BodyRef) -> Result<Pin> {
+    let key = key(root, reference)?;
+    let mut cache = lock_cache()?;
+    pin_locked(&mut cache, key, reference)
+}
+fn pin_locked(cache: &mut Cache, key: Key, reference: &BodyRef) -> Result<Pin> {
+    let entry = entry_mut(cache, &key, reference)?;
     entry.pins = entry.pins.checked_add(1).ok_or(StorageError::Unavailable)?;
     Ok(Pin { key })
 }
@@ -136,10 +143,7 @@ pub fn remember(root: &Path, reference: &BodyRef, bytes: &[u8]) -> Result<()> {
         bytes.len() as i64 == reference.size_bytes && sha256_hex(bytes) == reference.sha256,
         StorageError::Integrity
     );
-    let mut cache = CACHE
-        .get_or_init(Default::default)
-        .lock()
-        .map_err(|_| StorageError::Unavailable)?;
+    let mut cache = lock_cache()?;
     remember_locked(&mut cache, &key, bytes)?;
     if capturing() {
         // Do not allow eviction between installing a body and pinning it.
@@ -202,20 +206,10 @@ pub fn contains(root: &Path, reference: &BodyRef) -> bool {
 }
 pub fn read(root: &Path, reference: &BodyRef) -> Result<Arc<[u8]>> {
     let key = key(root, reference)?;
-    let mut cache = CACHE
-        .get_or_init(Default::default)
-        .lock()
-        .map_err(|_| StorageError::Unavailable)?;
+    let mut cache = lock_cache()?;
     cache.clock = cache.clock.wrapping_add(1);
     let clock = cache.clock;
-    let entry = cache
-        .entries
-        .get_mut(&key)
-        .ok_or(StorageError::Unavailable)?;
-    anyhow::ensure!(
-        entry.bytes.len() as i64 == reference.size_bytes,
-        StorageError::Integrity
-    );
+    let entry = entry_mut(&mut cache, &key, reference)?;
     entry.used = clock;
     Ok(entry.bytes.clone())
 }

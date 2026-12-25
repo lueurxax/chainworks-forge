@@ -503,10 +503,12 @@ impl QueuedTransaction {
         self.commit_with_notice(None).await
     }
 
-    pub(crate) async fn commit_with_notice(
-        mut self,
-        notice: Option<CommitNotice>,
-    ) -> anyhow::Result<()> {
+    fn take_parts(
+        &mut self,
+    ) -> anyhow::Result<(
+        Transaction<'static, Postgres>,
+        oneshot::Sender<QueuedTransactionFinish>,
+    )> {
         let tx = self
             .tx
             .take()
@@ -515,6 +517,14 @@ impl QueuedTransaction {
             .finish_tx
             .take()
             .ok_or_else(|| anyhow::anyhow!("queued transaction finish channel missing"))?;
+        Ok((tx, finish_tx))
+    }
+
+    pub(crate) async fn commit_with_notice(
+        mut self,
+        notice: Option<CommitNotice>,
+    ) -> anyhow::Result<()> {
+        let (tx, finish_tx) = self.take_parts()?;
         finish_tx
             .send(QueuedTransactionFinish::Commit(tx, notice, self.advance_actions.take().unwrap_or_default(), self.scheduler_report.take()))
             .map_err(|_| anyhow::anyhow!("queued transaction worker dropped before commit"))?;
@@ -543,14 +553,7 @@ impl QueuedTransaction {
     }
 
     pub async fn rollback(mut self) -> anyhow::Result<()> {
-        let tx = self
-            .tx
-            .take()
-            .ok_or_else(|| anyhow::anyhow!("queued transaction already finished"))?;
-        let finish_tx = self
-            .finish_tx
-            .take()
-            .ok_or_else(|| anyhow::anyhow!("queued transaction finish channel missing"))?;
+        let (tx, finish_tx) = self.take_parts()?;
         finish_tx
             .send(QueuedTransactionFinish::Rollback(tx))
             .map_err(|_| anyhow::anyhow!("queued transaction worker dropped before rollback"))?;
@@ -1215,25 +1218,17 @@ impl DbWriter {
         }
 
         // Shutdown admission filter (LIFT-REL-03).
-        if self.shutdown_in_progress.load(Ordering::Relaxed) {
-            let admitted = if op.class == WriteClass::A {
-                // Fail-closed: only operations in SHUTDOWN_ADMITTED_OPERATIONS are admitted.
-                SHUTDOWN_ADMITTED_OPERATIONS.contains(&op.operation_name)
-            } else {
-                false
+        if !self.is_admitted_during_shutdown(&op) {
+            trace_writer_diagnostic(&self.heartbeat, "writer_terminal", &op, diagnostic_turn.as_ref(),
+                diagnostic_owner.as_ref(), submitted_mono_us, "rejected");
+            return WriteResult::WriteRejected {
+                lane: op.lane.as_str(),
+                capacity: op.lane.capacity(),
+                queued_depth: 0,
+                oldest_queued_ms: None,
+                operation_name: op.operation_name,
+                reason: "shutdown_admission_denied",
             };
-            if !admitted {
-                trace_writer_diagnostic(&self.heartbeat, "writer_terminal", &op, diagnostic_turn.as_ref(),
-                    diagnostic_owner.as_ref(), submitted_mono_us, "rejected");
-                return WriteResult::WriteRejected {
-                    lane: op.lane.as_str(),
-                    capacity: op.lane.capacity(),
-                    queued_depth: 0,
-                    oldest_queued_ms: None,
-                    operation_name: op.operation_name,
-                    reason: "shutdown_admission_denied",
-                };
-            }
         }
 
         // Class B: route through coalescing buffer (last-writer-wins, LIFT-REL-08).
@@ -1329,17 +1324,10 @@ impl DbWriter {
                 // Track oldest-enqueued for WriteRejected.oldest_queued_ms observability.
                 // Increment pending count; if this is the first item (prev == 0), record the
                 // enqueue time as the start of the current busy period.
-                let prev_pending =
-                    self.heartbeat.lane_pending_count[lane_idx].fetch_add(1, Ordering::Relaxed);
-                if prev_pending == 0 {
-                    self.heartbeat.lane_oldest_enqueued_ns[lane_idx]
-                        .store(self.heartbeat.now_ns(), Ordering::Relaxed);
-                }
+                record_lane_enqueue(&self.heartbeat, lane_idx);
                 // Use remaining deadline for result wait (DEFECT-001 fix).
                 // This ensures total enqueue-to-commit time stays within op.deadline.
-                let remaining = deadline
-                    .checked_sub(submit_start.elapsed())
-                    .unwrap_or(Duration::ZERO);
+                let remaining = remaining_deadline(deadline, submit_start);
                 if remaining == Duration::ZERO {
                     trace_writer_diagnostic(&self.heartbeat, "writer_caller_return", &op, diagnostic_turn.as_ref(),
                     diagnostic_owner.as_ref(), submitted_mono_us, "deadline");
@@ -1381,15 +1369,20 @@ impl DbWriter {
         self.begin_ordered_transaction(op, context, cancel, None).await
     }
 
-    pub async fn record_network_migration(
+    fn is_admitted_during_shutdown(&self, op: &WriteOperation) -> bool {
+        !self.shutdown_in_progress.load(Ordering::Relaxed)
+            || (op.class == WriteClass::A
+                && SHUTDOWN_ADMITTED_OPERATIONS.contains(&op.operation_name))
+    }
+
+    async fn require_open_store(
         &self,
-        epoch: &crate::repos::scheduler::HostInterruptionEpoch,
-        capacity: &domain::provider::InvokeAgentCapacityConfig,
-    ) -> anyhow::Result<Option<crate::repos::scheduler::RefreshQueueSummariesResult>> {
+        error_msg: &'static str,
+    ) -> anyhow::Result<Option<Arc<crate::session_store::Store>>> {
         let Some(store) = crate::session_store::get(&self.pool) else {
             anyhow::ensure!(
                 !crate::session_store::bound(&self.pool).await?,
-                "scheduler_owner_required"
+                "{error_msg}"
             );
             return Ok(None);
         };
@@ -1397,6 +1390,17 @@ impl DbWriter {
             !self.shutdown_in_progress.load(Ordering::Acquire),
             "shutdown_admission_denied"
         );
+        Ok(Some(store))
+    }
+
+    pub async fn record_network_migration(
+        &self,
+        epoch: &crate::repos::scheduler::HostInterruptionEpoch,
+        capacity: &domain::provider::InvokeAgentCapacityConfig,
+    ) -> anyhow::Result<Option<crate::repos::scheduler::RefreshQueueSummariesResult>> {
+        let Some(store) = self.require_open_store("scheduler_owner_required").await? else {
+            return Ok(None);
+        };
         let cancel = owner::cancellation();
         let write =
             crate::session_store::authority::native::network::record(&store, epoch, Some(capacity));
@@ -1430,17 +1434,9 @@ impl DbWriter {
         &self,
         cmd: &crate::repos::ideas::Creation<'_>,
     ) -> anyhow::Result<bool> {
-        let Some(store) = crate::session_store::get(&self.pool) else {
-            anyhow::ensure!(
-                !crate::session_store::bound(&self.pool).await?,
-                "operator_store_required"
-            );
+        let Some(store) = self.require_open_store("operator_store_required").await? else {
             return Ok(false);
         };
-        anyhow::ensure!(
-            !self.shutdown_in_progress.load(Ordering::Acquire),
-            "shutdown_admission_denied"
-        );
         let cancel = owner::cancellation();
         let write = crate::session_store::authority::native::idea::create(&store, cmd);
         tokio::select! {
@@ -1456,11 +1452,9 @@ impl DbWriter {
         &self,
         grant: &crate::repos::command_journal::ApprovalGrant<'_>,
     ) -> anyhow::Result<Option<crate::repos::command_journal::Granted>> {
-        let Some(store) = crate::session_store::get(&self.pool) else {
-            anyhow::ensure!(!crate::session_store::bound(&self.pool).await?, "operator_store_required");
+        let Some(store) = self.require_open_store("operator_store_required").await? else {
             return Ok(None);
         };
-        anyhow::ensure!(!self.shutdown_in_progress.load(Ordering::Acquire), "shutdown_admission_denied");
         let cancel = owner::cancellation();
         let write = crate::session_store::authority::native::grant::execute(&store,grant,false);
         tokio::select! {
@@ -1477,11 +1471,9 @@ impl DbWriter {
         &self,
         retry: &crate::repos::command_journal::ManualRetry<'_>,
     ) -> anyhow::Result<Option<crate::repos::command_journal::Retried>> {
-        let Some(store) = crate::session_store::get(&self.pool) else {
-            anyhow::ensure!(!crate::session_store::bound(&self.pool).await?, "operator_store_required");
+        let Some(store) = self.require_open_store("operator_store_required").await? else {
             return Ok(None);
         };
-        anyhow::ensure!(!self.shutdown_in_progress.load(Ordering::Acquire), "shutdown_admission_denied");
         let cancel = owner::cancellation();
         let write = crate::session_store::authority::native::manual_retry::execute(&store, retry, false);
         tokio::select! {
@@ -1521,17 +1513,10 @@ impl DbWriter {
                 rejected.as_str()
             );
         }
-        if self.shutdown_in_progress.load(Ordering::Relaxed) {
-            let admitted = if op.class == WriteClass::A {
-                SHUTDOWN_ADMITTED_OPERATIONS.contains(&op.operation_name)
-            } else {
-                false
-            };
-            if !admitted {
-                trace_writer_diagnostic(&self.heartbeat, "writer_terminal", &op, diagnostic_turn.as_ref(),
-                    diagnostic_owner.as_ref(), submitted_mono_us, "rejected");
-                anyhow::bail!("DbWriter rejected {context}: shutdown_admission_denied");
-            }
+        if !self.is_admitted_during_shutdown(&op) {
+            trace_writer_diagnostic(&self.heartbeat, "writer_terminal", &op, diagnostic_turn.as_ref(),
+                diagnostic_owner.as_ref(), submitted_mono_us, "rejected");
+            anyhow::bail!("DbWriter rejected {context}: shutdown_admission_denied");
         }
 
         let store = if owner::needs_store_identity() {owner::pool_store_identity(&self.pool)} else {None};
@@ -1612,18 +1597,11 @@ impl DbWriter {
                 anyhow::bail!("DbWriter queued transaction {context} lane closed")
             }
             Ok(Ok(())) => {
-                let prev_pending =
-                    self.heartbeat.lane_pending_count[lane_idx].fetch_add(1, Ordering::Relaxed);
-                if prev_pending == 0 {
-                    self.heartbeat.lane_oldest_enqueued_ns[lane_idx]
-                        .store(self.heartbeat.now_ns(), Ordering::Relaxed);
-                }
+                record_lane_enqueue(&self.heartbeat, lane_idx);
             }
         }
 
-        let remaining = deadline
-            .checked_sub(submit_start.elapsed())
-            .unwrap_or(Duration::ZERO);
+        let remaining = remaining_deadline(deadline, submit_start);
         if remaining == Duration::ZERO {
             trace_writer_diagnostic(&self.heartbeat, "writer_caller_return", &op, diagnostic_turn.as_ref(),
                     diagnostic_owner.as_ref(), submitted_mono_us, "deadline");
@@ -1934,11 +1912,9 @@ impl DbWriter {
             }
         };
 
-        self.flush_entries_to_lane(flushed).await;
+        flush_coalesced_to_channel(flushed, &self.coalesced_projection_tx).await;
 
-        let remaining = deadline
-            .checked_sub(submit_start.elapsed())
-            .unwrap_or(Duration::ZERO);
+        let remaining = remaining_deadline(deadline, submit_start);
         if remaining == Duration::ZERO {
             return WriteResult::WriteTimeout;
         }
@@ -1957,34 +1933,7 @@ impl DbWriter {
             let mut buffer = self.coalescing.lock().unwrap();
             keys.iter().filter_map(|key| buffer.entries.remove(key)).collect()
         };
-        self.flush_entries_to_lane(ready).await;
-    }
-
-    /// Send a batch of coalesced entries to the CoalescedProjection lane.
-    ///
-    /// Each entry whose send fails (channel closed or full) receives
-    /// `WriteResult::WriteFailed` so the caller is notified rather than hung.
-    async fn flush_entries_to_lane(&self, entries: Vec<CoalescedEntry>) {
-        for entry in entries {
-            let msg = LaneMessage {
-                op: entry.op,
-                work: entry.work,
-                result_tx: entry.result_tx,
-                enqueued_at: entry.enqueued_at,
-                cancellation_token: entry.cancellation_token,
-                diagnostic_owner: entry.diagnostic_owner,
-                diagnostic_turn: entry.diagnostic_turn,
-                submitted_mono_us: entry.submitted_mono_us,
-            };
-            if let Err(e) = self.coalesced_projection_tx.try_send(msg) {
-                // Channel is either closed or temporarily full; send WriteFailed to the waiting caller.
-                let result_tx = match e {
-                    mpsc::error::TrySendError::Full(m) => m.result_tx,
-                    mpsc::error::TrySendError::Closed(m) => m.result_tx,
-                };
-                let _ = result_tx.send(WriteResult::WriteFailed);
-            }
-        }
+        flush_coalesced_to_channel(ready, &self.coalesced_projection_tx).await;
     }
 }
 
@@ -2076,6 +2025,26 @@ async fn flush_coalesced_to_channel(
 // Executor
 // ---------------------------------------------------------------------------
 
+fn remaining_deadline(deadline: Duration, submit_start: Instant) -> Duration {
+    deadline
+        .checked_sub(submit_start.elapsed())
+        .unwrap_or(Duration::ZERO)
+}
+
+fn record_lane_enqueue(heartbeat: &DbWriterHeartbeat, lane_idx: usize) {
+    let prev_pending = heartbeat.lane_pending_count[lane_idx].fetch_add(1, Ordering::Relaxed);
+    if prev_pending == 0 {
+        heartbeat.lane_oldest_enqueued_ns[lane_idx].store(heartbeat.now_ns(), Ordering::Relaxed);
+    }
+}
+
+fn record_lane_dequeue(heartbeat: &DbWriterHeartbeat, lane_idx: usize) {
+    let prev = heartbeat.lane_pending_count[lane_idx].fetch_sub(1, Ordering::Relaxed);
+    if prev == 1 {
+        heartbeat.lane_oldest_enqueued_ns[lane_idx].store(0, Ordering::Relaxed);
+    }
+}
+
 fn trace_writer_diagnostic(heartbeat: &DbWriterHeartbeat, event: &'static str,
     op: &WriteOperation, turn: Option<&owner::DiagnosticQueueTurn>,
     diagnostic_owner: Option<&owner::DiagnosticOwnerTrace>, submitted_mono_us: u64, outcome: &'static str) {
@@ -2137,10 +2106,7 @@ async fn execute_message(
         );
         let _ = msg.result_tx.send(WriteResult::WriteTimeout);
         // Decrement pending count; clear oldest_enqueued if lane is now empty.
-        let prev = heartbeat.lane_pending_count[lane_idx].fetch_sub(1, Ordering::Relaxed);
-        if prev == 1 {
-            heartbeat.lane_oldest_enqueued_ns[lane_idx].store(0, Ordering::Relaxed);
-        }
+        record_lane_dequeue(heartbeat, lane_idx);
         return;
     }
 
@@ -2241,10 +2207,7 @@ async fn execute_message(
     heartbeat.record_transaction_duration(tx_duration_ms);
 
     // Decrement pending count; clear oldest_enqueued_ns when lane empties.
-    let prev = heartbeat.lane_pending_count[lane_idx].fetch_sub(1, Ordering::Relaxed);
-    if prev == 1 {
-        heartbeat.lane_oldest_enqueued_ns[lane_idx].store(0, Ordering::Relaxed);
-    }
+    record_lane_dequeue(heartbeat, lane_idx);
 
     // A staged queue or publication write is not an acknowledged operation
     // until PostgreSQL has compared and committed the entire prefix. Leave

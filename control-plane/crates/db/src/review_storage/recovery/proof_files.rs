@@ -313,15 +313,17 @@ fn archive_root(path: &Path) -> Result<PathBuf> {
         .ok_or(StorageError::Integrity)?;
     let number: i64 = event.parse()?;
     ensure!(
-        number > 0
-            && number.to_string() == event
-            && hash.len() == 64
-            && hash
-                .bytes()
-                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
+        number > 0 && number.to_string() == event && is_sha256_hex(hash),
         StorageError::Integrity
     );
     Ok(path.with_file_name(format!("{name}.proofs")))
+}
+
+fn is_sha256_hex(hash: &str) -> bool {
+    hash.len() == 64
+        && hash
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 pub(super) async fn capture_archive(
@@ -453,13 +455,7 @@ impl Directory {
         Ok(directory)
     }
     fn file(&self, hash: &str) -> Result<File> {
-        ensure!(
-            hash.len() == 64
-                && hash
-                    .bytes()
-                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
-            StorageError::Integrity
-        );
+        ensure!(is_sha256_hex(hash), StorageError::Integrity);
         open_at(self.0.as_raw_fd(), hash, libc::O_RDONLY, 0)
     }
 }
