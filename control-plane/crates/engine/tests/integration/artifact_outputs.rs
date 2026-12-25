@@ -518,9 +518,7 @@ async fn malformed_implementation_self_assessment_import_persists_invalid_active
 #[tokio::test]
 async fn blocked_implementation_assessment_routes_back_to_refinement() {
     use domain::artifact_contracts::{
-        parse_implementation_self_assessment_v2, ContractParseContext,
-        ImplementationSelfAssessmentStatus, IMPLEMENTATION_SELF_ASSESSMENT_ARTIFACT_PATH,
-        IMPLEMENTATION_SELF_ASSESSMENT_V2_CONTRACT_ID,
+        ImplementationSelfAssessmentStatus, IMPLEMENTATION_SELF_ASSESSMENT_V2_CONTRACT_ID,
     };
 
     let pool = test_pool().await;
@@ -559,25 +557,7 @@ async fn blocked_implementation_assessment_routes_back_to_refinement() {
     let artifact =
         ao_insert_self_assessment_artifact(&pool, &artifact_root, run_id, &serde_json::to_vec_pretty(&raw).unwrap())
             .await;
-    let summary = parse_implementation_self_assessment_v2(
-        &raw,
-        ContractParseContext {
-            run_id: run_id.to_string(),
-            run_age: None,
-            declared_contract_id: Some(IMPLEMENTATION_SELF_ASSESSMENT_V2_CONTRACT_ID.into()),
-            canonical_artifact_path: IMPLEMENTATION_SELF_ASSESSMENT_ARTIFACT_PATH.into(),
-            raw_artifact_path: Some(artifact.file_path.clone()),
-            source_generation_id: None,
-            artifact_created_at: Some(artifact.created_at),
-            v2_generation_seen_for_run: true,
-            legacy_v1_generation_available: false,
-        },
-    );
-    artifact_contracts::persist_implementation_self_assessment_summary(
-        &pool, run_id, artifact.id, &artifact.contract_id, &summary, artifact.created_at,
-    )
-    .await
-    .unwrap();
+    activate_transition_assessment(&pool, &artifact, &raw).await;
     let active = artifact_contracts::find_active_implementation_self_assessment_summary(&pool, run_id)
         .await
         .unwrap()

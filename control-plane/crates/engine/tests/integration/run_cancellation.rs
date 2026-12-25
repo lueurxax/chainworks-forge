@@ -640,6 +640,25 @@ async fn p082_r14_begin_settlement_persists_startup_repair_summary() {
     );
 }
 
+async fn rc_seed_impl_run(
+    pool: &sqlx::PgPool,
+    workspace_root: &std::path::Path,
+    artifact_root: &std::path::Path,
+) -> (RunId, StageExecutionId) {
+    let idea_id = IdeaId::new();
+    ideas::insert(pool, &make_idea(idea_id)).await.expect("insert idea");
+    let run_id = RunId::new();
+    let mut run = make_run(run_id, idea_id, RunStatus::Running);
+    run.workspace_root = workspace_root.to_string_lossy().into_owned();
+    run.artifact_root = artifact_root.to_string_lossy().into_owned();
+    runs::insert(pool, &run).await.expect("insert run");
+    let stage_execution_id = StageExecutionId::new();
+    let mut stage = make_stage(stage_execution_id, run_id, StageStatus::Running);
+    stage.stage_id = "state_impl".into();
+    stages::insert(pool, &stage).await.expect("insert stage");
+    (run_id, stage_execution_id)
+}
+
 #[tokio::test]
 async fn p082_r17_cancelled_late_output_import_path_quarantines_without_active_mutation() {
     use domain::agent::ArtifactSourceClaimState;
@@ -651,19 +670,9 @@ async fn p082_r17_cancelled_late_output_import_path_quarantines_without_active_m
         rc_prepare_output_workspace("review/prepush.json", &output_bytes);
 
     let now = Utc::now();
-    let idea_id = IdeaId::new();
-    ideas::insert(&pool, &make_idea(idea_id)).await.expect("insert idea");
-    let run_id = RunId::new();
-    let mut run = make_run(run_id, idea_id, RunStatus::Running);
-    run.workspace_root = workspace_root.to_string_lossy().into_owned();
-    run.artifact_root = artifact_root.to_string_lossy().into_owned();
-    runs::insert(&pool, &run).await.expect("insert run");
+    let (run_id, stage_execution_id) =
+        rc_seed_impl_run(&pool, &workspace_root, &artifact_root).await;
     runs::mark_cancelling(&pool, run_id, now).await.expect("mark run cancelling");
-
-    let stage_execution_id = StageExecutionId::new();
-    let mut stage = make_stage(stage_execution_id, run_id, StageStatus::Running);
-    stage.stage_id = "state_impl".into();
-    stages::insert(&pool, &stage).await.expect("insert stage");
 
     let agent_execution_id = AgentExecutionId::new();
     sqlx::query(
@@ -945,18 +954,8 @@ async fn assert_successful_import_respects_host_fence(host_fenced: bool) {
         rc_prepare_output_workspace("implementation/self-assessment.json", &output_bytes);
 
     let now = Utc::now();
-    let idea_id = IdeaId::new();
-    ideas::insert(&pool, &make_idea(idea_id)).await.expect("insert idea");
-    let run_id = RunId::new();
-    let mut run = make_run(run_id, idea_id, RunStatus::Running);
-    run.workspace_root = workspace_root.to_string_lossy().into_owned();
-    run.artifact_root = artifact_root.to_string_lossy().into_owned();
-    runs::insert(&pool, &run).await.expect("insert run");
-
-    let stage_execution_id = StageExecutionId::new();
-    let mut stage = make_stage(stage_execution_id, run_id, StageStatus::Running);
-    stage.stage_id = "state_impl".into();
-    stages::insert(&pool, &stage).await.expect("insert stage");
+    let (run_id, stage_execution_id) =
+        rc_seed_impl_run(&pool, &workspace_root, &artifact_root).await;
 
     let agent_execution_id = AgentExecutionId::new();
     let mut agent_execution = make_agent_execution(stage_execution_id, AgentStatus::Running);

@@ -182,10 +182,7 @@ async fn p091_startup_orphan_repair_enforce_settles_retry_with_recovered_authori
 
 #[tokio::test]
 async fn targeted_blocked_review_synthesis_reuses_retry_stage() {
-    use domain::artifact_contracts::{
-        parse_implementation_self_assessment_v2, ContractParseContext,
-        IMPLEMENTATION_SELF_ASSESSMENT_ARTIFACT_PATH, IMPLEMENTATION_SELF_ASSESSMENT_V2_CONTRACT_ID,
-    };
+    use domain::artifact_contracts::IMPLEMENTATION_SELF_ASSESSMENT_V2_CONTRACT_ID;
 
     let pool = test_pool().await;
     let tmp = tempfile::tempdir().unwrap();
@@ -245,25 +242,7 @@ async fn targeted_blocked_review_synthesis_reuses_retry_stage() {
         ..crate::test_records::test_artifact(run_id)
     };
     artifacts::insert(&pool, &artifact).await.unwrap();
-    let summary = parse_implementation_self_assessment_v2(
-        &raw,
-        ContractParseContext {
-            run_id: run_id.to_string(),
-            run_age: None,
-            declared_contract_id: Some(IMPLEMENTATION_SELF_ASSESSMENT_V2_CONTRACT_ID.into()),
-            canonical_artifact_path: IMPLEMENTATION_SELF_ASSESSMENT_ARTIFACT_PATH.into(),
-            raw_artifact_path: Some(artifact.file_path.clone()),
-            source_generation_id: None,
-            artifact_created_at: Some(artifact.created_at),
-            v2_generation_seen_for_run: true,
-            legacy_v1_generation_available: false,
-        },
-    );
-    artifact_contracts::persist_implementation_self_assessment_summary(
-        &pool, run_id, artifact.id, &artifact.contract_id, &summary, artifact.created_at,
-    )
-    .await
-    .unwrap();
+    activate_transition_assessment(&pool, &artifact, &raw).await;
 
     let payload = p091_advance_payload(run_id, "state_9_implementation_reviewed", retry_stage_id, &authority_id);
     make_retry_orchestrator(pool.clone(), 16).advance_run_from_payload(&payload).await.unwrap();

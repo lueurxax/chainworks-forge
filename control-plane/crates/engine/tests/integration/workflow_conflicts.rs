@@ -213,25 +213,7 @@ async fn proposal_017_operator_can_select_loop_budget_candidate_transition() {
         seed_exhausted_impl_loop_conflict(&pool, Some("Implementation Continued")).await;
     let conflict_id = conflict.conflict_id.clone();
     let candidate_hash = conflict.candidate_transition_hash.clone();
-    workflow_conflicts::upsert_transition_cursor(
-        &pool,
-        &WorkflowTransitionCursorRecord {
-            schema_version: WorkflowTransitionCursorRecord::SCHEMA_VERSION.to_string(),
-            run_id: run_id.to_string(),
-            current_state_id: current_state_id.into(),
-            cursor_status: "awaiting_conflict_resolution".into(),
-            resume_policy: "await_conflict_resolution".into(),
-            selected_transition_id: None,
-            selected_next_state_id: None,
-            conflict_id: Some(conflict_id.clone()),
-            conflict_fingerprint: Some(conflict.conflict_fingerprint.clone()),
-            candidate_transition_hash: Some(candidate_hash.clone()),
-            terminal_failure_reason: None,
-            updated_at: Utc::now(),
-        },
-    )
-    .await
-    .unwrap();
+    upsert_awaiting_conflict_cursor(&pool, run_id, current_state_id, &conflict).await;
 
     let handler = make_command_handler(pool.clone());
     let commanded = handler

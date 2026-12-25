@@ -343,14 +343,7 @@ async fn test_approve_simple_manual_gate_settles_completed() {
 
 #[tokio::test]
 async fn test_post_approval_tasks_enqueued_after_approval() {
-    let pool = test_pool().await;
-    let (run_id, stage_exec_id) =
-        ar_seed_release_run(&pool, RunStatus::Running, Some("state_11_manual_release")).await;
-    seed_pending_approval(&pool, run_id, stage_exec_id, "state_11_manual_release", Some("manual_gate")).await;
-
-    let handler = make_command_handler(pool.clone());
-    approve_manual_release(&handler, run_id).await;
-    test_orchestrator(&pool).advance_run(run_id).await.unwrap();
+    let (pool, run_id, _, _) = advance_approved_release().await;
 
     let invoke_items = ar_invoke_items(&pool, run_id).await;
     assert!(

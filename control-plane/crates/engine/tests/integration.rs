@@ -348,17 +348,13 @@ async fn insert_steward_completed_run(
     lead_time_seconds: i64,
 ) -> RunId {
     let run_id = RunId::new();
-    let mut run = make_run(run_id, idea_id, RunStatus::Completed);
-    run.workflow_family = Some("mvp_live".into());
-    run.project_key = Some("crypto-savings".into());
-    run.risk_class = Some("high".into());
-    run.stack = Some("swiftui".into());
-    run.workflow_snapshot_hash = Some("a".repeat(64));
-    run.catalog_snapshot_hash = Some("b".repeat(64));
-    run.workflow_snapshot_json = Some(r#"{"workflow":{"id":"mvp_live"}}"#.into());
-    run.catalog_snapshot_json = Some(r#"{"agents":[]}"#.into());
+    let mut run = stw_completed_run(
+        run_id,
+        idea_id,
+        completed_at,
+        r#"{"workflow":{"id":"mvp_live"}}"#,
+    );
     run.started_at = completed_at - chrono::Duration::seconds(lead_time_seconds);
-    run.completed_at = Some(completed_at);
     runs::insert(pool, &run).await.unwrap();
     run_id
 }
@@ -655,6 +651,206 @@ fn make_agent_execution(
         model: crate::test_records::agent_execution().model,
         ..crate::test_records::test_execution(Some(stage_execution_id))
     }
+}
+
+#[cfg(unix)]
+fn build_steward_acp_executor(
+    pool: &sqlx::PgPool,
+    temp_root: &std::path::Path,
+) -> (WorkQueue, BackgroundExecutor) {
+    use std::os::unix::fs::PermissionsExt;
+
+    use acp::adapters::claude::ClaudeAgentAdapter;
+    use acp::AcpRuntimeManager;
+
+    let script = temp_root.join("steward_acp_fixture.py");
+    std::fs::write(
+        &script,
+        r#"#!/usr/bin/env python3
+import json, os, sys
+
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+def recv():
+    line = sys.stdin.readline()
+    if not line:
+        return None
+    return json.loads(line)
+
+msg = recv()
+send({"jsonrpc": "2.0", "id": msg["id"], "result": {"protocolVersion": 1}})
+msg = recv()
+cwd = msg.get("params", {}).get("cwd")
+send({"jsonrpc": "2.0", "id": msg["id"], "result": {"sessionId": "steward-fixture"}})
+msg = recv()
+reports = os.path.join(cwd, "steward", "reports")
+proposals = os.path.join(cwd, "steward", "proposals")
+os.makedirs(reports, exist_ok=True)
+os.makedirs(proposals, exist_ok=True)
+with open(os.path.join(reports, "health-report.json"), "w") as f:
+    f.write('{"status":"healthy"}')
+with open(os.path.join(reports, "audit-report.json"), "w") as f:
+    f.write('{"status":"audited"}')
+with open(os.path.join(proposals, "agent-tuning.json"), "w") as f:
+    f.write('{"status":"proposed"}')
+send({"jsonrpc": "2.0", "id": msg["id"], "result": {"stopReason": "end_turn", "sessionId": "steward-fixture"}})
+recv()
+"#,
+    )
+    .unwrap();
+    let mut permissions = std::fs::metadata(&script).unwrap().permissions();
+    permissions.set_mode(0o755);
+    std::fs::set_permissions(&script, permissions).unwrap();
+
+    let catalog_path = temp_root.join("agents.yaml");
+    std::fs::write(
+        &catalog_path,
+        r#"
+backend_profiles:
+  steward_profile:
+    provider: claude_acp
+    model: fixture
+    mcp: []
+artifacts:
+  metrics_window: ${CHAINWORKS_META_ROOT:-.chainworks}/steward/metrics-window.json
+  baseline_window: ${CHAINWORKS_META_ROOT:-.chainworks}/steward/baseline-window.json
+  sdlc_health_report: ${CHAINWORKS_META_ROOT:-.chainworks}/steward/reports/health-report.json
+  stewardship_audit_report: ${CHAINWORKS_META_ROOT:-.chainworks}/steward/reports/audit-report.json
+  agent_tuning_proposal: ${CHAINWORKS_META_ROOT:-.chainworks}/steward/proposals/agent-tuning.json
+skills:
+  steward_core:
+    type: inline_skill
+    description: Steward fixture skill.
+agents:
+  - id: system_steward
+    backend_profile: steward_profile
+    skill_ref: steward_core
+    inputs: [metrics_window, baseline_window]
+    outputs: [sdlc_health_report, agent_tuning_proposal]
+    prompt: "Run system steward."
+  - id: steward_auditor
+    backend_profile: steward_profile
+    skill_ref: steward_core
+    inputs: [sdlc_health_report]
+    outputs: [stewardship_audit_report]
+    prompt: "Run steward auditor."
+"#,
+    )
+    .unwrap();
+
+    let (catalog_json, catalog_hash) =
+        engine::steward::config::load_agent_catalog_json(&catalog_path).unwrap();
+    let mut runtime_inputs = steward_test_runtime_inputs();
+    runtime_inputs.agent_catalog_path = catalog_path;
+    runtime_inputs.agent_catalog_json = catalog_json;
+    runtime_inputs.agent_catalog_hash = catalog_hash;
+
+    let (events, work_queue, orchestrator) = runtime_parts(pool);
+    let adapter = Arc::new(ClaudeAgentAdapter::new_with_binary(
+        script.to_string_lossy().into_owned(),
+    )) as Arc<dyn acp::adapters::AcpAdapter>;
+    let executor = BackgroundExecutor::new_with_steward_runtime_inputs(
+        pool.clone(),
+        work_queue.clone(),
+        orchestrator,
+        Arc::new(AcpRuntimeManager::new_with_adapters(vec![adapter])),
+        events,
+        Arc::new(runtime_inputs),
+    );
+    (work_queue, executor)
+}
+
+async fn upsert_awaiting_conflict_cursor(
+    pool: &sqlx::PgPool,
+    run_id: RunId,
+    current_state_id: &str,
+    conflict: &WorkflowConflictRecord,
+) {
+    workflow_conflicts::upsert_transition_cursor(
+        pool,
+        &WorkflowTransitionCursorRecord {
+            schema_version: WorkflowTransitionCursorRecord::SCHEMA_VERSION.to_string(),
+            run_id: run_id.to_string(),
+            current_state_id: current_state_id.into(),
+            cursor_status: "awaiting_conflict_resolution".into(),
+            resume_policy: "await_conflict_resolution".into(),
+            selected_transition_id: None,
+            selected_next_state_id: None,
+            conflict_id: Some(conflict.conflict_id.clone()),
+            conflict_fingerprint: Some(conflict.conflict_fingerprint.clone()),
+            candidate_transition_hash: Some(conflict.candidate_transition_hash.clone()),
+            terminal_failure_reason: None,
+            updated_at: Utc::now(),
+        },
+    )
+    .await
+    .unwrap();
+}
+
+async fn assert_targeted_retry_stage(
+    pool: &sqlx::PgPool,
+    run_id: RunId,
+    old_stage_exec_id: StageExecutionId,
+    stage_id: &str,
+    attempt_number: i64,
+    reason: &str,
+    expect_label: &str,
+) -> StageExecution {
+    assert_eq!(stored_stage(pool, old_stage_exec_id).await.status, StageStatus::Skipped);
+    let retry_stage = stages::list_by_run(pool, run_id)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|s| s.stage_id == stage_id && s.attempt_number == attempt_number)
+        .expect(expect_label);
+    assert_eq!(retry_stage.status, StageStatus::Running);
+    assert_eq!(retry_stage.retry_reason.as_deref(), Some(reason));
+    retry_stage
+}
+
+async fn assert_review_targeted_retry(
+    pool: &sqlx::PgPool,
+    run_id: RunId,
+    old_stage_exec_id: StageExecutionId,
+    failed_auditor_id: AgentExecutionId,
+    source_work_item_id: &str,
+    kind_label: &str,
+) {
+    assert_targeted_retry_stage(
+        pool,
+        run_id,
+        old_stage_exec_id,
+        "state_9_implementation_reviewed",
+        4,
+        "operator_targeted_retry:proposal_implementation_auditor",
+        &format!("{kind_label} targeted retry should create the next implementation review attempt"),
+    )
+    .await;
+    let pending_items = pending_run_work_items(pool, run_id).await;
+    assert_eq!(pending_items.len(), 1, "targeted retry should enqueue only the failed review agent");
+    assert_eq!(pending_items[0].kind, WorkItemKind::InvokeAgent);
+    let payload: serde_json::Value = serde_json::from_str(&pending_items[0].payload_json).unwrap();
+    assert_eq!(payload["agent_id"], serde_json::json!("proposal_implementation_auditor"));
+    assert_eq!(
+        payload.pointer("/targeted_retry/source_agent_execution_id"),
+        Some(&serde_json::json!(failed_auditor_id.to_string()))
+    );
+    assert_eq!(
+        payload.pointer("/targeted_retry/source_work_item_id"),
+        Some(&serde_json::json!(source_work_item_id))
+    );
+    let authority = retry_stage_execution_authorities::find_active_by_run_stage(
+        pool,
+        run_id,
+        "state_9_implementation_reviewed",
+    )
+    .await
+    .unwrap()
+    .expect(&format!("{kind_label} targeted retry should create a targeted retry authority"));
+    assert_eq!(authority.entry_kind, RetryAuthorityEntryKind::TargetedAgentRetry);
+    assert_eq!(authority.source_agent_execution_id.as_deref(), Some(failed_auditor_id.to_string().as_str()));
 }
 
 // boundary-no-op: Shared ACP subprocess fixtures exercise the original caller and transport paths.
@@ -1559,34 +1755,15 @@ async fn test_retry_stage_on_blocked_implementation_review_targets_explicit_fail
         .await
         .unwrap();
 
-    assert_eq!(stages::find_by_id(&pool, old_stage_exec_id).await.unwrap().unwrap().status, StageStatus::Skipped);
-    let all_stages = stages::list_by_run(&pool, run_id).await.unwrap();
-    let retry_stage = all_stages
-        .iter()
-        .find(|s| s.stage_id == "state_9_implementation_reviewed" && s.attempt_number == 4)
-        .expect("explicit targeted retry should create the next implementation review attempt");
-    assert_eq!(retry_stage.status, StageStatus::Running);
-    assert_eq!(retry_stage.retry_reason.as_deref(), Some("operator_targeted_retry:proposal_implementation_auditor"));
-
-    let pending_items: Vec<_> = work_items::list_by_run(&pool, run_id)
-        .await
-        .unwrap()
-        .into_iter()
-        .filter(|i| i.status == WorkItemStatus::Pending)
-        .collect();
-    assert_eq!(pending_items.len(), 1, "targeted retry should enqueue only the failed review agent");
-    assert_eq!(pending_items[0].kind, WorkItemKind::InvokeAgent);
-    let payload: serde_json::Value = serde_json::from_str(&pending_items[0].payload_json).unwrap();
-    assert_eq!(payload["agent_id"], serde_json::json!("proposal_implementation_auditor"));
-    assert_eq!(payload.pointer("/targeted_retry/source_agent_execution_id"), Some(&serde_json::json!(failed_auditor_id.to_string())));
-    assert_eq!(payload.pointer("/targeted_retry/source_work_item_id"), Some(&serde_json::json!(source_work_item_id)));
-
-    let authority = retry_stage_execution_authorities::find_active_by_run_stage(&pool, run_id, "state_9_implementation_reviewed")
-        .await
-        .unwrap()
-        .expect("explicit targeted retry should create a targeted retry authority");
-    assert_eq!(authority.entry_kind, RetryAuthorityEntryKind::TargetedAgentRetry);
-    assert_eq!(authority.source_agent_execution_id.as_deref(), Some(failed_auditor_id.to_string().as_str()));
+    assert_review_targeted_retry(
+        &pool,
+        run_id,
+        old_stage_exec_id,
+        failed_auditor_id,
+        &source_work_item_id,
+        "explicit",
+    )
+    .await;
 }
 
 #[tokio::test]
@@ -1762,12 +1939,6 @@ async fn steward_executor_tests_unowned_provider_holds_for_foreign_projections()
 
 #[cfg(unix)]
 async fn steward_acp_dispatch(protected: bool) {
-    use std::os::unix::fs::PermissionsExt;
-
-    use acp::adapters::claude::ClaudeAgentAdapter;
-    use acp::AcpRuntimeManager;
-    use engine::executor::BackgroundExecutor;
-
     let pool = test_pool().await;
     let idea_id = IdeaId::new();
     ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
@@ -1792,102 +1963,7 @@ async fn steward_acp_dispatch(protected: bool) {
             .bind(root.to_str()).bind(root.to_str()).bind(r#"{"workflow":{"review_context_contract_version":"v1"}}"#)
             .execute(&pool).await.unwrap();
     }
-    let script = temp_root.join("steward_acp_fixture.py");
-    std::fs::write(
-        &script,
-        r#"#!/usr/bin/env python3
-import json, os, sys
-
-def send(obj):
-    sys.stdout.write(json.dumps(obj) + "\n")
-    sys.stdout.flush()
-
-def recv():
-    line = sys.stdin.readline()
-    if not line:
-        return None
-    return json.loads(line)
-
-msg = recv()
-send({"jsonrpc": "2.0", "id": msg["id"], "result": {"protocolVersion": 1}})
-msg = recv()
-cwd = msg.get("params", {}).get("cwd")
-send({"jsonrpc": "2.0", "id": msg["id"], "result": {"sessionId": "steward-fixture"}})
-msg = recv()
-reports = os.path.join(cwd, "steward", "reports")
-proposals = os.path.join(cwd, "steward", "proposals")
-os.makedirs(reports, exist_ok=True)
-os.makedirs(proposals, exist_ok=True)
-with open(os.path.join(reports, "health-report.json"), "w") as f:
-    f.write('{"status":"healthy"}')
-with open(os.path.join(reports, "audit-report.json"), "w") as f:
-    f.write('{"status":"audited"}')
-with open(os.path.join(proposals, "agent-tuning.json"), "w") as f:
-    f.write('{"status":"proposed"}')
-send({"jsonrpc": "2.0", "id": msg["id"], "result": {"stopReason": "end_turn", "sessionId": "steward-fixture"}})
-recv()
-"#,
-    )
-    .unwrap();
-    let mut permissions = std::fs::metadata(&script).unwrap().permissions();
-    permissions.set_mode(0o755);
-    std::fs::set_permissions(&script, permissions).unwrap();
-
-    let catalog_path = temp_root.join("agents.yaml");
-    std::fs::write(
-        &catalog_path,
-        r#"
-backend_profiles:
-  steward_profile:
-    provider: claude_acp
-    model: fixture
-    mcp: []
-artifacts:
-  metrics_window: ${CHAINWORKS_META_ROOT:-.chainworks}/steward/metrics-window.json
-  baseline_window: ${CHAINWORKS_META_ROOT:-.chainworks}/steward/baseline-window.json
-  sdlc_health_report: ${CHAINWORKS_META_ROOT:-.chainworks}/steward/reports/health-report.json
-  stewardship_audit_report: ${CHAINWORKS_META_ROOT:-.chainworks}/steward/reports/audit-report.json
-  agent_tuning_proposal: ${CHAINWORKS_META_ROOT:-.chainworks}/steward/proposals/agent-tuning.json
-skills:
-  steward_core:
-    type: inline_skill
-    description: Steward fixture skill.
-agents:
-  - id: system_steward
-    backend_profile: steward_profile
-    skill_ref: steward_core
-    inputs: [metrics_window, baseline_window]
-    outputs: [sdlc_health_report, agent_tuning_proposal]
-    prompt: "Run system steward."
-  - id: steward_auditor
-    backend_profile: steward_profile
-    skill_ref: steward_core
-    inputs: [sdlc_health_report]
-    outputs: [stewardship_audit_report]
-    prompt: "Run steward auditor."
-"#,
-    )
-    .unwrap();
-
-    let (catalog_json, catalog_hash) = engine::steward::config::load_agent_catalog_json(&catalog_path).unwrap();
-    let mut runtime_inputs = steward_test_runtime_inputs();
-    runtime_inputs.agent_catalog_path = catalog_path;
-    runtime_inputs.agent_catalog_json = catalog_json;
-    runtime_inputs.agent_catalog_hash = catalog_hash;
-
-    let events = event_bus::new_bus(64);
-    let work_queue = WorkQueue::new(pool.clone());
-    let orchestrator = Arc::new(Orchestrator::new(pool.clone(), events.clone(), work_queue.clone()));
-    let adapter = Arc::new(ClaudeAgentAdapter::new_with_binary(script.to_string_lossy().into_owned()))
-        as Arc<dyn acp::adapters::AcpAdapter>;
-    let executor = BackgroundExecutor::new_with_steward_runtime_inputs(
-        pool.clone(),
-        work_queue.clone(),
-        orchestrator,
-        Arc::new(AcpRuntimeManager::new_with_adapters(vec![adapter])),
-        events,
-        Arc::new(runtime_inputs),
-    );
+    let (work_queue, executor) = build_steward_acp_executor(&pool, &temp_root);
 
     let artifact_base = temp_root.join("artifacts");
     work_queue

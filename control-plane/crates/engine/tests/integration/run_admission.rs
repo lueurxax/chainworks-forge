@@ -102,6 +102,24 @@ fn base_start_run_cmd_admission(
     }
 }
 
+fn delivery_config_json(
+    repo_root: &std::path::Path,
+    worktrees_root: &std::path::Path,
+) -> Option<String> {
+    Some(format!(
+        r#"{{
+            "repo_identifier":"repo-1",
+            "repo_root":"{}",
+            "base_branch":"main",
+            "worktree_base_path":"{}",
+            "target_branch":"cw/release",
+            "release_target_id":"app-store"
+        }}"#,
+        repo_root.display(),
+        worktrees_root.display()
+    ))
+}
+
 #[tokio::test]
 async fn test_start_run_persists_delivery_configuration_json() {
     let pool = test_pool().await;
@@ -114,18 +132,7 @@ async fn test_start_run_persists_delivery_configuration_json() {
     let repo = tempfile::tempdir().unwrap();
     initialize_git_repo_with_main(repo.path());
     let worktrees = tempfile::tempdir().unwrap();
-    let delivery_configuration_json = Some(format!(
-        r#"{{
-            "repo_identifier":"repo-1",
-            "repo_root":"{}",
-            "base_branch":"main",
-            "worktree_base_path":"{}",
-            "target_branch":"cw/release",
-            "release_target_id":"app-store"
-        }}"#,
-        repo.path().display(),
-        worktrees.path().display()
-    ));
+    let delivery_configuration_json = delivery_config_json(repo.path(), worktrees.path());
 
     let commanded = fixture_command(
         &handler,
@@ -332,18 +339,7 @@ async fn delivery_preflight_success_persists_run_owned_result() {
     let repo = tempfile::tempdir().unwrap();
     initialize_git_repo_with_main(repo.path());
     let worktrees = tempfile::tempdir().unwrap();
-    let delivery_configuration_json = Some(format!(
-        r#"{{
-            "repo_identifier":"repo-1",
-            "repo_root":"{}",
-            "base_branch":"main",
-            "worktree_base_path":"{}",
-            "target_branch":"cw/release",
-            "release_target_id":"app-store"
-        }}"#,
-        repo.path().display(),
-        worktrees.path().display()
-    ));
+    let delivery_configuration_json = delivery_config_json(repo.path(), worktrees.path());
 
     let handler = make_command_handler(pool.clone());
     let commanded = fixture_command(
@@ -375,18 +371,7 @@ async fn delivery_preflight_failure_blocks_before_run_creation() {
 
     let missing_repo = tempfile::tempdir().unwrap().path().join("missing");
     let worktrees = tempfile::tempdir().unwrap();
-    let delivery_configuration_json = Some(format!(
-        r#"{{
-            "repo_identifier":"repo-1",
-            "repo_root":"{}",
-            "base_branch":"main",
-            "worktree_base_path":"{}",
-            "target_branch":"cw/release",
-            "release_target_id":"app-store"
-        }}"#,
-        missing_repo.display(),
-        worktrees.path().display()
-    ));
+    let delivery_configuration_json = delivery_config_json(&missing_repo, worktrees.path());
 
     let handler = make_command_handler(pool.clone());
     let commanded = fixture_command(

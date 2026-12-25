@@ -416,12 +416,9 @@ async fn proposal_017_startup_repair_requeues_abandoned_steward_analysis() {
     assert_eq!(row.3.as_deref(), Some("startup_repair_abandoned_steward_analysis"));
 }
 
-#[tokio::test]
-async fn proposal_017_startup_repair_respects_conflict_cursor_resume_policy() {
-    let pool = test_pool().await;
-    let run_id = seed_completed_stage_run(&pool, RunStatus::Blocked, "stage_test").await;
+async fn upsert_startup_conflict_cursor(pool: &sqlx::PgPool, run_id: RunId) {
     workflow_conflicts::upsert_transition_cursor(
-        &pool,
+        pool,
         &WorkflowTransitionCursorRecord {
             conflict_id: Some("conflict-startup".into()),
             conflict_fingerprint: Some("sha256:startup-conflict".into()),
@@ -430,6 +427,13 @@ async fn proposal_017_startup_repair_respects_conflict_cursor_resume_policy() {
     )
     .await
     .unwrap();
+}
+
+#[tokio::test]
+async fn proposal_017_startup_repair_respects_conflict_cursor_resume_policy() {
+    let pool = test_pool().await;
+    let run_id = seed_completed_stage_run(&pool, RunStatus::Blocked, "stage_test").await;
+    upsert_startup_conflict_cursor(&pool, run_id).await;
     let summary = test_recovery_service(&pool, 64).run_startup_repair().await.unwrap();
     assert_eq!((summary.runs_inspected, summary.runs_repaired, summary.work_items_requeued), (1, 0, 0));
     assert!(work_items::list_by_run(&pool, run_id).await.unwrap().is_empty());
@@ -445,16 +449,7 @@ async fn proposal_017_startup_repair_respects_conflict_cursor_resume_policy() {
 async fn proposal_017_startup_repair_cancels_stale_advance_for_conflict_cursor() {
     let pool = test_pool().await;
     let run_id = seed_completed_stage_run(&pool, RunStatus::Blocked, "stage_test").await;
-    workflow_conflicts::upsert_transition_cursor(
-        &pool,
-        &WorkflowTransitionCursorRecord {
-            conflict_id: Some("conflict-startup".into()),
-            conflict_fingerprint: Some("sha256:startup-conflict".into()),
-            ..base_cursor(run_id.to_string(), "stage_test".into(), Utc::now())
-        },
-    )
-    .await
-    .unwrap();
+    upsert_startup_conflict_cursor(&pool, run_id).await;
     enqueue_running_advance_item(&pool, "stale-advance-cursor", run_id).await;
     assert_eq!(test_recovery_service(&pool, 64).run_startup_repair().await.unwrap().work_items_requeued, 0);
     let items = work_items::list_by_run(&pool, run_id).await.unwrap();

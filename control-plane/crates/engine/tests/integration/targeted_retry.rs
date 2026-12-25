@@ -346,25 +346,7 @@ async fn test_retry_stage_supersedes_workflow_conflict_cursor() {
     let conflict = make_workflow_conflict(run_id, current_state_id, candidate, WorkflowConflictStatus::Unresolved);
     let conflict_id = conflict.conflict_id.clone();
     workflow_conflicts::upsert_conflict_by_fingerprint(&pool, &conflict).await.unwrap();
-    workflow_conflicts::upsert_transition_cursor(
-        &pool,
-        &WorkflowTransitionCursorRecord {
-            schema_version: WorkflowTransitionCursorRecord::SCHEMA_VERSION.to_string(),
-            run_id: run_id.to_string(),
-            current_state_id: current_state_id.into(),
-            cursor_status: "awaiting_conflict_resolution".into(),
-            resume_policy: "await_conflict_resolution".into(),
-            selected_transition_id: None,
-            selected_next_state_id: None,
-            conflict_id: Some(conflict_id.clone()),
-            conflict_fingerprint: Some(conflict.conflict_fingerprint),
-            candidate_transition_hash: Some(conflict.candidate_transition_hash),
-            terminal_failure_reason: None,
-            updated_at: Utc::now(),
-        },
-    )
-    .await
-    .unwrap();
+    upsert_awaiting_conflict_cursor(&pool, run_id, current_state_id, &conflict).await;
 
     fixture_command(&make_command_handler(pool.clone()), Command::RetryStage(retry_stage_command(run_id, current_state_id.into())))
         .await
@@ -458,14 +440,16 @@ async fn test_retry_stage_with_agent_execution_id_schedules_single_invoke_attemp
     )
     .await
     .unwrap();
-    assert_eq!(stored_stage(&pool, old_stage_exec_id).await.status, StageStatus::Skipped);
-    let all_stages = stages::list_by_run(&pool, run_id).await.unwrap();
-    let retry_stage = all_stages
-        .iter()
-        .find(|s| s.stage_id == "review" && s.attempt_number == 2)
-        .expect("targeted retry stage should be created");
-    assert_eq!(retry_stage.status, StageStatus::Running);
-    assert_eq!(retry_stage.retry_reason.as_deref(), Some("operator_targeted_retry:lead_orchestrator"));
+    let retry_stage = assert_targeted_retry_stage(
+        &pool,
+        run_id,
+        old_stage_exec_id,
+        "review",
+        2,
+        "operator_targeted_retry:lead_orchestrator",
+        "targeted retry stage should be created",
+    )
+    .await;
     assert_eq!(runs::find_by_id(&pool, run_id).await.unwrap().unwrap().status, RunStatus::Running);
 
     let retry_invokes: Vec<_> = pending_run_work_items(&pool, run_id)
@@ -563,29 +547,15 @@ async fn test_retry_stage_on_blocked_implementation_review_targets_single_failed
         None,
     )
     .await;
-    assert_eq!(stored_stage(&pool, old_stage_exec_id).await.status, StageStatus::Skipped);
-    let all_stages = stages::list_by_run(&pool, run_id).await.unwrap();
-    let retry_stage = all_stages
-        .iter()
-        .find(|s| s.stage_id == "state_9_implementation_reviewed" && s.attempt_number == 4)
-        .expect("implicit targeted retry should create the next implementation review attempt");
-    assert_eq!(retry_stage.status, StageStatus::Running);
-    assert_eq!(retry_stage.retry_reason.as_deref(), Some("operator_targeted_retry:proposal_implementation_auditor"));
-
-    let pending_items = pending_run_work_items(&pool, run_id).await;
-    assert_eq!(pending_items.len(), 1, "default retry should enqueue only the failed review agent");
-    assert_eq!(pending_items[0].kind, WorkItemKind::InvokeAgent);
-    let payload: serde_json::Value = serde_json::from_str(&pending_items[0].payload_json).unwrap();
-    assert_eq!(payload["agent_id"], serde_json::json!("proposal_implementation_auditor"));
-    assert_eq!(payload.pointer("/targeted_retry/source_agent_execution_id"), Some(&serde_json::json!(failed_auditor_id.to_string())));
-    assert_eq!(payload.pointer("/targeted_retry/source_work_item_id"), Some(&serde_json::json!(source_work_item_id)));
-
-    let authority = retry_stage_execution_authorities::find_active_by_run_stage(&pool, run_id, "state_9_implementation_reviewed")
-        .await
-        .unwrap()
-        .expect("implicit targeted retry should create a targeted retry authority");
-    assert_eq!(authority.entry_kind, RetryAuthorityEntryKind::TargetedAgentRetry);
-    assert_eq!(authority.source_agent_execution_id.as_deref(), Some(failed_auditor_id.to_string().as_str()));
+    assert_review_targeted_retry(
+        &pool,
+        run_id,
+        old_stage_exec_id,
+        failed_auditor_id,
+        &source_work_item_id,
+        "implicit",
+    )
+    .await;
 }
 
 #[tokio::test]
@@ -661,14 +631,16 @@ async fn test_retry_stage_with_dead_target_generation_keeps_targeted_retry() {
     )
     .await
     .unwrap();
-    assert_eq!(stored_stage(&pool, old_stage_exec_id).await.status, StageStatus::Skipped);
-    let all_stages = stages::list_by_run(&pool, run_id).await.unwrap();
-    let retry_stage = all_stages
-        .iter()
-        .find(|s| s.stage_id == "review" && s.attempt_number == 2)
-        .expect("targeted retry stage should be created");
-    assert_eq!(retry_stage.status, StageStatus::Running);
-    assert_eq!(retry_stage.retry_reason.as_deref(), Some("operator_targeted_retry:lead_orchestrator"));
+    assert_targeted_retry_stage(
+        &pool,
+        run_id,
+        old_stage_exec_id,
+        "review",
+        2,
+        "operator_targeted_retry:lead_orchestrator",
+        "targeted retry stage should be created",
+    )
+    .await;
 
     let pending_items = pending_run_work_items(&pool, run_id).await;
     assert_eq!(pending_items.len(), 1);

@@ -367,112 +367,12 @@ async fn steward_pipeline_tests_runs_optional_catalog_lanes_after_inputs_exist()
 #[cfg(unix)]
 #[tokio::test]
 async fn steward_executor_tests_work_item_runs_active_catalog_agents_through_acp() {
-    use std::os::unix::fs::PermissionsExt;
-
-    use acp::adapters::claude::ClaudeAgentAdapter;
-    use acp::AcpRuntimeManager;
-
     let pool = test_pool().await;
     let _idea_id = stw_seed_ten_runs(&pool, 120).await;
 
     let temp = tempfile::tempdir().unwrap();
     let temp_root = std::fs::canonicalize(temp.path()).unwrap();
-    let script = temp_root.join("steward_acp_fixture.py");
-    std::fs::write(
-        &script,
-        r#"#!/usr/bin/env python3
-import json, os, sys
-
-def send(obj):
-    sys.stdout.write(json.dumps(obj) + "\n")
-    sys.stdout.flush()
-
-def recv():
-    line = sys.stdin.readline()
-    if not line:
-        return None
-    return json.loads(line)
-
-msg = recv()
-send({"jsonrpc": "2.0", "id": msg["id"], "result": {"protocolVersion": 1}})
-msg = recv()
-cwd = msg.get("params", {}).get("cwd")
-send({"jsonrpc": "2.0", "id": msg["id"], "result": {"sessionId": "steward-fixture"}})
-msg = recv()
-reports = os.path.join(cwd, "steward", "reports")
-proposals = os.path.join(cwd, "steward", "proposals")
-os.makedirs(reports, exist_ok=True)
-os.makedirs(proposals, exist_ok=True)
-with open(os.path.join(reports, "health-report.json"), "w") as f:
-    f.write('{"status":"healthy"}')
-with open(os.path.join(reports, "audit-report.json"), "w") as f:
-    f.write('{"status":"audited"}')
-with open(os.path.join(proposals, "agent-tuning.json"), "w") as f:
-    f.write('{"status":"proposed"}')
-send({"jsonrpc": "2.0", "id": msg["id"], "result": {"stopReason": "end_turn", "sessionId": "steward-fixture"}})
-recv()
-"#,
-    )
-    .unwrap();
-    let mut permissions = std::fs::metadata(&script).unwrap().permissions();
-    permissions.set_mode(0o755);
-    std::fs::set_permissions(&script, permissions).unwrap();
-
-    let catalog_path = temp_root.join("agents.yaml");
-    std::fs::write(
-        &catalog_path,
-        r#"
-backend_profiles:
-  steward_profile:
-    provider: claude_acp
-    model: fixture
-    mcp: []
-artifacts:
-  metrics_window: ${CHAINWORKS_META_ROOT:-.chainworks}/steward/metrics-window.json
-  baseline_window: ${CHAINWORKS_META_ROOT:-.chainworks}/steward/baseline-window.json
-  sdlc_health_report: ${CHAINWORKS_META_ROOT:-.chainworks}/steward/reports/health-report.json
-  stewardship_audit_report: ${CHAINWORKS_META_ROOT:-.chainworks}/steward/reports/audit-report.json
-  agent_tuning_proposal: ${CHAINWORKS_META_ROOT:-.chainworks}/steward/proposals/agent-tuning.json
-skills:
-  steward_core:
-    type: inline_skill
-    description: Steward fixture skill.
-agents:
-  - id: system_steward
-    backend_profile: steward_profile
-    skill_ref: steward_core
-    inputs: [metrics_window, baseline_window]
-    outputs: [sdlc_health_report, agent_tuning_proposal]
-    prompt: "Run system steward."
-  - id: steward_auditor
-    backend_profile: steward_profile
-    skill_ref: steward_core
-    inputs: [sdlc_health_report]
-    outputs: [stewardship_audit_report]
-    prompt: "Run steward auditor."
-"#,
-    )
-    .unwrap();
-
-    let (catalog_json, catalog_hash) =
-        engine::steward::config::load_agent_catalog_json(&catalog_path).unwrap();
-    let mut runtime_inputs = steward_test_runtime_inputs();
-    runtime_inputs.agent_catalog_path = catalog_path;
-    runtime_inputs.agent_catalog_json = catalog_json;
-    runtime_inputs.agent_catalog_hash = catalog_hash;
-
-    let (events, work_queue, orchestrator) = runtime_parts(&pool);
-    let adapter = Arc::new(ClaudeAgentAdapter::new_with_binary(
-        script.to_string_lossy().into_owned(),
-    )) as Arc<dyn acp::adapters::AcpAdapter>;
-    let executor = BackgroundExecutor::new_with_steward_runtime_inputs(
-        pool.clone(),
-        work_queue.clone(),
-        orchestrator,
-        Arc::new(AcpRuntimeManager::new_with_adapters(vec![adapter])),
-        events,
-        Arc::new(runtime_inputs),
-    );
+    let (work_queue, executor) = build_steward_acp_executor(&pool, &temp_root);
     let artifact_base = temp_root.join("artifacts");
     work_queue
         .enqueue(
