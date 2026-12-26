@@ -55,6 +55,17 @@ struct StartRunScreen {
         return false
     }
 
+    private func waitForAny(_ signals: [XCUIElement], timeout: TimeInterval) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if signals.contains(where: \.exists) {
+                return true
+            }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+        }
+        return signals.contains(where: \.exists)
+    }
+
     private func waitForLiveWorkflowChoices(timeout: TimeInterval = 5) -> Bool {
         let signals = [
             app.buttons["workflow-preset-button-proposalLoopLive"].firstMatch,
@@ -69,14 +80,7 @@ struct StartRunScreen {
             app.staticTexts["Full MVP (Live)"].firstMatch,
             app.staticTexts["Proposal Loop (Live)"].firstMatch
         ]
-        let deadline = Date().addingTimeInterval(timeout)
-        while Date() < deadline {
-            if signals.contains(where: \.exists) {
-                return true
-            }
-            RunLoop.current.run(until: Date().addingTimeInterval(0.2))
-        }
-        return signals.contains(where: \.exists)
+        return waitForAny(signals, timeout: timeout)
     }
 
     private func waitForMissingRuntimeGuidance(timeout: TimeInterval = 5) -> Bool {
@@ -91,14 +95,7 @@ struct StartRunScreen {
                 .matching(NSPredicate(format: "identifier == %@", "live-runtime-unavailable-guidance"))
                 .firstMatch
         ]
-        let deadline = Date().addingTimeInterval(timeout)
-        while Date() < deadline {
-            if signals.contains(where: \.exists) {
-                return true
-            }
-            RunLoop.current.run(until: Date().addingTimeInterval(0.2))
-        }
-        return signals.contains(where: \.exists)
+        return waitForAny(signals, timeout: timeout)
     }
 
     /// Selects Live execution mode. Returns true if Live mode was found and selected.
@@ -332,8 +329,7 @@ struct StartRunScreen {
             notificationCenterApp.buttons["action-button-1"].firstMatch
         ]
 
-        for button in candidates where button.exists {
-            button.click()
+        let waitForDisappearance: () -> Bool = {
             let disappeared = XCTNSPredicateExpectation(
                 predicate: NSPredicate(format: "exists == false"),
                 object: target
@@ -341,12 +337,13 @@ struct StartRunScreen {
             return XCTWaiter().wait(for: [disappeared], timeout: timeout) == .completed
         }
 
+        for button in candidates where button.exists {
+            button.click()
+            return waitForDisappearance()
+        }
+
         app.typeKey(.escape, modifierFlags: [])
-        let disappeared = XCTNSPredicateExpectation(
-            predicate: NSPredicate(format: "exists == false"),
-            object: target
-        )
-        return XCTWaiter().wait(for: [disappeared], timeout: timeout) == .completed
+        return waitForDisappearance()
     }
 
     @discardableResult

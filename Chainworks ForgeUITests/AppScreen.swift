@@ -155,8 +155,8 @@ struct AppScreen {
 
     private func expectedRootVisible(for label: String) -> Bool {
         switch label {
-        // P036 consolidated tabs
-        case "Runs":
+        // P036 consolidated & legacy tabs
+        case "Runs", "Runs Home":
             return identifiedAny("runs-home-owner-view").exists
                 || identifiedAny("runs-home-list").exists
                 || identifiedAny("runs-home-section-waiting-approval").exists
@@ -166,13 +166,6 @@ struct AppScreen {
             return identifiedAny("definitions-view").exists
                 || identifiedAny("agent-catalog-view").exists
                 || identifiedAny("workflow-state-list").exists
-        // Legacy tabs
-        case "Runs Home":
-            return identifiedAny("runs-home-owner-view").exists
-                || identifiedAny("runs-home-list").exists
-                || identifiedAny("runs-home-section-waiting-approval").exists
-                || identifiedAny("run-detail-panel").exists
-                || primaryWindow.staticTexts["Waiting Approval"].exists
         case "Ideas":
             return identifiedAny("ideas-root-view").exists
                 || identifiedAny("idea-list").exists

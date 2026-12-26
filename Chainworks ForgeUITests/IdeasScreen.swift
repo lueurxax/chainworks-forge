@@ -19,22 +19,22 @@ struct IdeasScreen {
         RunLoop.current.run(until: Date().addingTimeInterval(0.2))
     }
 
+    private func firstExisting(_ candidates: [XCUIElement]) -> XCUIElement {
+        candidates.first(where: \.exists) ?? candidates[0]
+    }
+
     private func newIdeaTitleField() -> XCUIElement {
-        let candidates = [
+        firstExisting([
             app.textFields["new-idea-title-field"].firstMatch,
             app.textFields["Title"].firstMatch,
             app.descendants(matching: .any)
                 .matching(NSPredicate(format: "identifier == %@", "new-idea-title-field"))
                 .firstMatch
-        ]
-        for candidate in candidates where candidate.exists {
-            return candidate
-        }
-        return candidates[0]
+        ])
     }
 
     private func newIdeaSaveButton() -> XCUIElement {
-        let candidates = [
+        firstExisting([
             app.descendants(matching: .button)
                 .matching(NSPredicate(format: "identifier == %@", "new-idea-save-button"))
                 .firstMatch,
@@ -42,11 +42,7 @@ struct IdeasScreen {
             app.descendants(matching: .button)
                 .matching(NSPredicate(format: "label == %@", "Save Idea"))
                 .firstMatch
-        ]
-        for candidate in candidates where candidate.exists {
-            return candidate
-        }
-        return candidates[0]
+        ])
     }
 
     private func newIdeaSheet() -> XCUIElement {
@@ -260,23 +256,18 @@ struct IdeasScreen {
         return app.buttons.matching(predicate).firstMatch
     }
 
+    private func tryOpenIdeaRow(_ ideaRow: XCUIElement, detailTimeout: TimeInterval = 5) -> Bool {
+        guard ideaRow.waitForExistence(timeout: 10) else { return false }
+        ideaRow.click()
+        return detailSurfaceReady(timeout: detailTimeout)
+    }
+
     @discardableResult
     func openIdea(named ideaTitle: String) -> Bool {
         let ideaRow = findRow(ideaTitle)
-        if ideaRow.waitForExistence(timeout: 10) {
-            ideaRow.click()
-            if detailSurfaceReady(timeout: 5) {
-                return true
-            }
-        }
-
+        if tryOpenIdeaRow(ideaRow) { return true }
         _ = revealSidebarIfNeeded()
-        if ideaRow.waitForExistence(timeout: 10) {
-            ideaRow.click()
-            if detailSurfaceReady(timeout: 5) {
-                return true
-            }
-        }
+        if tryOpenIdeaRow(ideaRow) { return true }
 
         let screen = AppScreen(app: app)
         if !onIdeasRoot() && !screen.selectTab("Ideas") {

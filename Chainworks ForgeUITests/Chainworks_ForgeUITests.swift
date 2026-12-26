@@ -605,6 +605,14 @@ final class Chainworks_ForgeUITests: XCTestCase {
         return String(describing: value)
     }
 
+    private func waitForFirst(in candidates: [XCUIElement], timeout: TimeInterval) -> XCUIElement? {
+        let slice = max(timeout / Double(max(candidates.count, 1)), 0.5)
+        for candidate in candidates where candidate.waitForExistence(timeout: slice) {
+            return candidate
+        }
+        return candidates.first(where: \.exists)
+    }
+
     @discardableResult
     private func waitForLabeledSurface(
         _ app: XCUIApplication,
@@ -620,13 +628,7 @@ final class Chainworks_ForgeUITests: XCTestCase {
             app.descendants(matching: .button).matching(NSPredicate(format: "label == %@", label)).firstMatch,
             app.descendants(matching: .radioButton).matching(NSPredicate(format: "label == %@", label)).firstMatch
         ]
-
-        let slice = max(timeout / Double(max(candidates.count, 1)), 0.5)
-        for candidate in candidates where candidate.waitForExistence(timeout: slice) {
-            return candidate
-        }
-
-        return candidates.first(where: \.exists)
+        return waitForFirst(in: candidates, timeout: timeout)
     }
 
     @discardableResult
@@ -642,13 +644,7 @@ final class Chainworks_ForgeUITests: XCTestCase {
             app.descendants(matching: .radioButton).matching(beginsWith).firstMatch,
             app.descendants(matching: .any).matching(beginsWith).firstMatch
         ]
-
-        let slice = max(timeout / Double(max(candidates.count, 1)), 0.5)
-        for candidate in candidates where candidate.waitForExistence(timeout: slice) {
-            return candidate
-        }
-
-        return candidates.first(where: \.exists)
+        return waitForFirst(in: candidates, timeout: timeout)
     }
 
     @discardableResult
@@ -830,33 +826,52 @@ final class Chainworks_ForgeUITests: XCTestCase {
             return nil
         }
 
+        func currentInlineApproveButton() -> XCUIElement {
+            app.buttons["approval-approve-button"].firstMatch.exists
+                ? app.buttons["approval-approve-button"].firstMatch
+                : app.buttons["Approve"].firstMatch
+        }
+
+        func waitForApprovalOrTerminal(_ inlineButton: XCUIElement, _ timeout: TimeInterval) {
+            let completedEl = anyElement(app, identifier: "run-status-completed")
+            let blockedEl = anyElement(app, identifier: "run-status-blocked")
+            let failedEl = anyElement(app, identifier: "run-status-failed")
+            let changePredicate = NSPredicate { _, _ in
+                completedEl.exists
+                    || blockedEl.exists
+                    || failedEl.exists
+                    || (inlineButton.exists && inlineButton.isEnabled)
+                    || (inbox.approveButton.exists && inbox.approveButton.isEnabled)
+            }
+            let changeExpectation = XCTNSPredicateExpectation(predicate: changePredicate, object: nil)
+            _ = XCTWaiter().wait(for: [changeExpectation], timeout: timeout)
+        }
+
+        func waitForApprovalTransition(_ button: XCUIElement) -> String? {
+            let transitionDeadline = Date().addingTimeInterval(10)
+            while Date() < transitionDeadline {
+                if let terminal = terminalState() {
+                    return terminal
+                }
+                if !button.exists || !button.isEnabled {
+                    break
+                }
+                RunLoop.current.run(until: Date().addingTimeInterval(0.3))
+            }
+            return nil
+        }
+
         while Date() < deadline {
             if let terminal = terminalState() {
                 return (terminal, approvalCount)
             }
 
             if Date().timeIntervalSince(lastApprovalAt) < 12 {
-                let completedEl = anyElement(app, identifier: "run-status-completed")
-                let blockedEl = anyElement(app, identifier: "run-status-blocked")
-                let failedEl = anyElement(app, identifier: "run-status-failed")
-                let inlineApproveButton = app.buttons["approval-approve-button"].firstMatch.exists
-                    ? app.buttons["approval-approve-button"].firstMatch
-                    : app.buttons["Approve"].firstMatch
-                let changePredicate = NSPredicate { _, _ in
-                    completedEl.exists
-                        || blockedEl.exists
-                        || failedEl.exists
-                        || (inlineApproveButton.exists && inlineApproveButton.isEnabled)
-                        || (inbox.approveButton.exists && inbox.approveButton.isEnabled)
-                }
-                let changeExpectation = XCTNSPredicateExpectation(predicate: changePredicate, object: nil)
-                _ = XCTWaiter().wait(for: [changeExpectation], timeout: 2)
+                waitForApprovalOrTerminal(currentInlineApproveButton(), 2)
                 continue
             }
 
-            let inlineApproveButton = app.buttons["approval-approve-button"].firstMatch.exists
-                ? app.buttons["approval-approve-button"].firstMatch
-                : app.buttons["Approve"].firstMatch
+            let inlineApproveButton = currentInlineApproveButton()
 
             if progress.revealApprovalButton(timeout: 4),
                inlineApproveButton.exists,
@@ -865,15 +880,8 @@ final class Chainworks_ForgeUITests: XCTestCase {
                 inlineApproveButton.click()
                 approvalCount += 1
                 lastApprovalAt = Date()
-                let transitionDeadline = Date().addingTimeInterval(10)
-                while Date() < transitionDeadline {
-                    if let terminal = terminalState() {
-                        return (terminal, approvalCount)
-                    }
-                    if !inlineApproveButton.exists || !inlineApproveButton.isEnabled {
-                        break
-                    }
-                    RunLoop.current.run(until: Date().addingTimeInterval(0.3))
+                if let terminal = waitForApprovalTransition(inlineApproveButton) {
+                    return (terminal, approvalCount)
                 }
                 continue
             }
@@ -890,15 +898,8 @@ final class Chainworks_ForgeUITests: XCTestCase {
                 approvalCount += 1
                 lastApprovalAt = Date()
                 lastFallbackNavigation = Date()
-                let transitionDeadline = Date().addingTimeInterval(10)
-                while Date() < transitionDeadline {
-                    if let terminal = terminalState() {
-                        return (terminal, approvalCount)
-                    }
-                    if !inbox.approveButton.exists || !inbox.approveButton.isEnabled {
-                        break
-                    }
-                    RunLoop.current.run(until: Date().addingTimeInterval(0.3))
+                if let terminal = waitForApprovalTransition(inbox.approveButton) {
+                    return (terminal, approvalCount)
                 }
                 _ = shell.selectTab("Ideas", timeout: 2)
                 continue
@@ -908,18 +909,7 @@ final class Chainworks_ForgeUITests: XCTestCase {
                 return (terminal, approvalCount)
             }
 
-            let completedEl = anyElement(app, identifier: "run-status-completed")
-            let blockedEl = anyElement(app, identifier: "run-status-blocked")
-            let failedEl = anyElement(app, identifier: "run-status-failed")
-            let changePredicate = NSPredicate { _, _ in
-                completedEl.exists
-                    || blockedEl.exists
-                    || failedEl.exists
-                    || (inlineApproveButton.exists && inlineApproveButton.isEnabled)
-                    || (inbox.approveButton.exists && inbox.approveButton.isEnabled)
-            }
-            let changeExpectation = XCTNSPredicateExpectation(predicate: changePredicate, object: nil)
-            _ = XCTWaiter().wait(for: [changeExpectation], timeout: 3)
+            waitForApprovalOrTerminal(inlineApproveButton, 3)
         }
 
         XCTAssertGreaterThanOrEqual(approvalCount, approvalsExpectedAtLeast)
@@ -1018,12 +1008,9 @@ final class Chainworks_ForgeUITests: XCTestCase {
         let app = makeApp()
         launchClean(app)
 
-        let screen = AppScreen(app: app)
-
         // Guard: if the environment doesn't support XCUITest tab discovery, skip
         // (known macOS SwiftUI + xcodebuild headless limitation)
-        try XCTSkipUnless(screen.waitForTabs(timeout: 30),
-                           "Skipping: macOS SwiftUI tabs not discoverable in this environment")
+        let screen = try requireTabs(app)
 
         XCTAssertTrue(screen.selectTab("Ideas"), "Ideas tab")
 
@@ -1064,13 +1051,11 @@ final class Chainworks_ForgeUITests: XCTestCase {
         let app = makeApp(seededIdeaTitle: "Execution Test", liveFixture: true)
         launchClean(app)
 
-        let screen = AppScreen(app: app)
         let ideas = IdeasScreen(app: app)
         let startRun = StartRunScreen(app: app)
         let progress = RunProgressScreen(app: app)
 
-        try XCTSkipUnless(screen.waitForTabs(timeout: 30),
-                           "Skipping: macOS SwiftUI tabs not discoverable in this environment")
+        let screen = try requireTabs(app)
 
         screenshot(app, name: "PA002_01_Created")
 
@@ -1113,13 +1098,11 @@ final class Chainworks_ForgeUITests: XCTestCase {
         let app = makeApp(seededIdeaTitle: "Live Proposal Proof", liveFixture: true)
         launchClean(app)
 
-        let screen = AppScreen(app: app)
         let ideas = IdeasScreen(app: app)
         let startRun = StartRunScreen(app: app)
         let progress = RunProgressScreen(app: app)
 
-        try XCTSkipUnless(screen.waitForTabs(timeout: 30),
-                           "Skipping: macOS SwiftUI tabs not discoverable in this environment")
+        _ = try requireTabs(app)
 
         XCTAssertTrue(ideas.openStartRunSheet(for: "Live Proposal Proof"),
                       "Start Run sheet must be reachable for seeded idea")
@@ -1156,11 +1139,9 @@ final class Chainworks_ForgeUITests: XCTestCase {
         let app = makeApp(initialTab: "Approvals")
         launchClean(app)
 
-        let screen = AppScreen(app: app)
         let approvals = ApprovalInboxScreen(app: app)
 
-        try XCTSkipUnless(screen.waitForTabs(timeout: 30),
-                           "Skipping: macOS SwiftUI tabs not discoverable in this environment")
+        let screen = try requireTabs(app)
 
         XCTAssertTrue(screen.selectTab("Approvals"))
         XCTAssertTrue(approvals.waitForRendered(), "Approval inbox must render in the Approvals tab")
@@ -1171,9 +1152,7 @@ final class Chainworks_ForgeUITests: XCTestCase {
         let app = makeApp(initialTab: "Settings")
         launchClean(app)
 
-        let screen = AppScreen(app: app)
-        try XCTSkipUnless(screen.waitForTabs(timeout: 30),
-                          "Skipping: macOS SwiftUI tabs not discoverable in this environment")
+        let screen = try requireTabs(app)
 
         XCTAssertTrue(screen.selectTab("Settings"))
         let providerSettingsRoot = app.otherElements["provider-settings-view"].firstMatch
@@ -1190,9 +1169,7 @@ final class Chainworks_ForgeUITests: XCTestCase {
         let app = makeApp(initialTab: "Pilot Readiness")
         launchClean(app)
 
-        let screen = AppScreen(app: app)
-        try XCTSkipUnless(screen.waitForTabs(timeout: 30),
-                          "Skipping: macOS SwiftUI tabs not discoverable in this environment")
+        let screen = try requireTabs(app)
 
         XCTAssertTrue(screen.selectTab("Pilot Readiness"))
         let readinessRoot = app.otherElements["pilot-readiness-view"].firstMatch
@@ -2023,18 +2000,15 @@ final class Chainworks_ForgeUITests: XCTestCase {
         defer { terminateIfRunning(runsApp) }
         launchClean(runsApp)
 
-        try XCTSkipUnless(
-            waitForOwnerSurface(
-                runsApp,
-                identifiers: [
-                    "runs-home-owner-ready",
-                    "runs-home-adopter-slice-summary-text",
-                    "runs-home-adopter-slice-summary",
-                    "runs-home-section-waiting-approval"
-                ],
-                timeout: 15
-            ) != nil,
-                          "Skipping: macOS SwiftUI tabs not discoverable in this environment")
+        try requireRunsHomeOwner(
+            runsApp,
+            identifiers: [
+                "runs-home-owner-ready",
+                "runs-home-adopter-slice-summary-text",
+                "runs-home-adopter-slice-summary",
+                "runs-home-section-waiting-approval"
+            ]
+        )
         XCTAssertTrue(
             anyElement(runsApp, identifier: "ui-test-window-size-1024x768").waitForExistence(timeout: 10),
             "RunsHome proving path must expose the 1024x768 window-size marker"
@@ -2343,6 +2317,54 @@ final class Chainworks_ForgeUITests: XCTestCase {
 
     // MARK: - REQ-011: Start Run Sheet UI
 
+    private func requireRunsHomeOwner(
+        _ app: XCUIApplication,
+        identifiers: [String] = [
+            "runs-home-owner-ready",
+            "runs-home-adopter-slice-summary",
+            "runs-home-section-waiting-approval"
+        ],
+        timeout: TimeInterval = 15
+    ) throws {
+        try XCTSkipUnless(
+            waitForOwnerSurface(app, identifiers: identifiers, timeout: timeout) != nil,
+            "Skipping: macOS SwiftUI tabs not discoverable in this environment"
+        )
+    }
+
+    private func requireTabs(_ app: XCUIApplication, timeout: TimeInterval = 30) throws -> AppScreen {
+        let screen = AppScreen(app: app)
+        try XCTSkipUnless(
+            screen.waitForTabs(timeout: timeout),
+            "Skipping: macOS SwiftUI tabs not discoverable in this environment"
+        )
+        return screen
+    }
+
+    private func assertIdeasOwnerReachable(
+        _ app: XCUIApplication,
+        screen: AppScreen,
+        ideas: IdeasScreen,
+        ideaTitle: String,
+        finalTimeout: TimeInterval,
+        _ message: String
+    ) {
+        let ideasRoot = anyElement(app, identifier: "ideas-root-view")
+        let ideasArchiveButton = app.buttons["ideas-open-archive"].firstMatch
+        let seededIdeaRow = ideas.findRow(ideaTitle)
+        if !(ideasRoot.waitForExistence(timeout: 10)
+            || ideasArchiveButton.waitForExistence(timeout: 10)
+            || seededIdeaRow.waitForExistence(timeout: 10)) {
+            _ = screen.selectTab("Ideas", timeout: 10)
+        }
+        XCTAssertTrue(
+            ideasRoot.waitForExistence(timeout: finalTimeout)
+                || ideasArchiveButton.waitForExistence(timeout: finalTimeout)
+                || seededIdeaRow.waitForExistence(timeout: finalTimeout),
+            message
+        )
+    }
+
     func testStartRunSheetUI() throws {
         let app = makeApp(seededIdeaTitle: "Sheet Test", liveFixture: true)
         defer { terminateIfRunning(app) }
@@ -2351,18 +2373,12 @@ final class Chainworks_ForgeUITests: XCTestCase {
         let screen = AppScreen(app: app)
         let ideas = IdeasScreen(app: app)
         let startRun = StartRunScreen(app: app)
-        let ideasRoot = anyElement(app, identifier: "ideas-root-view")
-        let ideasArchiveButton = app.buttons["ideas-open-archive"].firstMatch
-        let seededIdeaRow = ideas.findRow("Sheet Test")
-        if !(ideasRoot.waitForExistence(timeout: 10)
-             || ideasArchiveButton.waitForExistence(timeout: 10)
-             || seededIdeaRow.waitForExistence(timeout: 10)) {
-            _ = screen.selectTab("Ideas", timeout: 10)
-        }
-        XCTAssertTrue(
-            ideasRoot.waitForExistence(timeout: 10)
-                || ideasArchiveButton.waitForExistence(timeout: 10)
-                || seededIdeaRow.waitForExistence(timeout: 10),
+        assertIdeasOwnerReachable(
+            app,
+            screen: screen,
+            ideas: ideas,
+            ideaTitle: "Sheet Test",
+            finalTimeout: 10,
             "Ideas owner path must be reachable for seeded launches"
         )
 
@@ -2484,11 +2500,9 @@ final class Chainworks_ForgeUITests: XCTestCase {
         let app = makeApp(initialTab: "Approvals")
         launchClean(app)
 
-        let screen = AppScreen(app: app)
         let approvals = ApprovalInboxScreen(app: app)
 
-        try XCTSkipUnless(screen.waitForTabs(timeout: 30),
-                           "Skipping: macOS SwiftUI tabs not discoverable in this environment")
+        let screen = try requireTabs(app)
 
         // Navigate to Approvals tab
         XCTAssertTrue(screen.selectTab("Approvals"), "Approvals tab exists")
@@ -2511,11 +2525,9 @@ final class Chainworks_ForgeUITests: XCTestCase {
         )
         launchClean(app)
 
-        let screen = AppScreen(app: app)
         let approvals = ApprovalInboxScreen(app: app)
 
-        try XCTSkipUnless(screen.waitForTabs(timeout: 30),
-                           "Skipping: macOS SwiftUI tabs not discoverable in this environment")
+        let screen = try requireTabs(app)
 
         XCTAssertTrue(screen.selectTab("Approvals"))
         XCTAssertTrue(approvals.approveButton.waitForExistence(timeout: 10),
@@ -2587,12 +2599,10 @@ final class Chainworks_ForgeUITests: XCTestCase {
         let app = makeApp()
         launchClean(app)
 
-        let screen = AppScreen(app: app)
         let ideas = IdeasScreen(app: app)
         let startRun = StartRunScreen(app: app)
 
-        try XCTSkipUnless(screen.waitForTabs(timeout: 30),
-                           "Skipping: macOS SwiftUI tabs not discoverable in this environment")
+        _ = try requireTabs(app)
 
         try XCTSkipUnless(ideas.createIdea(title: "StageDetailTest"), "Skipping: cannot create idea in headless xcodebuild (toolbar not accessible)")
         try XCTSkipUnless(ideas.openStartRunSheet(for: "StageDetailTest"), "Sheet opened")
@@ -2712,18 +2722,12 @@ final class Chainworks_ForgeUITests: XCTestCase {
         // Ensure the Ideas owner path is reachable, then wait for the seeded idea to
         // appear in the list. On remote approved hosts the NavigationSplitView list
         // can lag behind the root-view signals by several seconds.
-        let ideasRoot = anyElement(app, identifier: "ideas-root-view")
-        let ideasArchiveButton = app.buttons["ideas-open-archive"].firstMatch
-        let seededIdeaRow = ideas.findRow(ideaTitle)
-        if !(ideasRoot.waitForExistence(timeout: 10)
-             || ideasArchiveButton.waitForExistence(timeout: 10)
-             || seededIdeaRow.waitForExistence(timeout: 10)) {
-            _ = screen.selectTab("Ideas", timeout: 10)
-        }
-        XCTAssertTrue(
-            ideasRoot.waitForExistence(timeout: 15)
-                || ideasArchiveButton.waitForExistence(timeout: 15)
-                || seededIdeaRow.waitForExistence(timeout: 15),
+        assertIdeasOwnerReachable(
+            app,
+            screen: screen,
+            ideas: ideas,
+            ideaTitle: ideaTitle,
+            finalTimeout: 15,
             "Ideas owner path must be reachable for canonical full product checkpoint"
         )
 
@@ -2811,18 +2815,12 @@ final class Chainworks_ForgeUITests: XCTestCase {
         let ideas = IdeasScreen(app: app)
         let startRun = StartRunScreen(app: app)
 
-        let ideasRoot = anyElement(app, identifier: "ideas-root-view")
-        let ideasArchiveButton = app.buttons["ideas-open-archive"].firstMatch
-        let seededIdeaRow = ideas.findRow(ideaTitle)
-        if !(ideasRoot.waitForExistence(timeout: 10)
-             || ideasArchiveButton.waitForExistence(timeout: 10)
-             || seededIdeaRow.waitForExistence(timeout: 10)) {
-            _ = screen.selectTab("Ideas", timeout: 10)
-        }
-        XCTAssertTrue(
-            ideasRoot.waitForExistence(timeout: 15)
-                || ideasArchiveButton.waitForExistence(timeout: 15)
-                || seededIdeaRow.waitForExistence(timeout: 15),
+        assertIdeasOwnerReachable(
+            app,
+            screen: screen,
+            ideas: ideas,
+            ideaTitle: ideaTitle,
+            finalTimeout: 15,
             "Ideas owner path must be reachable for canonical non-happy-path checkpoint"
         )
         XCTAssertTrue(
@@ -2881,18 +2879,7 @@ final class Chainworks_ForgeUITests: XCTestCase {
         defer { terminateIfRunning(app) }
         launchClean(app)
 
-        try XCTSkipUnless(
-            waitForOwnerSurface(
-                app,
-                identifiers: [
-                    "runs-home-owner-ready",
-                    "runs-home-adopter-slice-summary",
-                    "runs-home-section-waiting-approval"
-                ],
-                timeout: 15
-            ) != nil,
-            "Skipping: macOS SwiftUI tabs not discoverable in this environment"
-        )
+        try requireRunsHomeOwner(app)
 
         let brandHeader = anyElement(app, identifier: "shell-brand-header")
         XCTAssertTrue(
@@ -2915,18 +2902,7 @@ final class Chainworks_ForgeUITests: XCTestCase {
         defer { terminateIfRunning(app) }
         launchClean(app)
 
-        try XCTSkipUnless(
-            waitForOwnerSurface(
-                app,
-                identifiers: [
-                    "runs-home-owner-ready",
-                    "runs-home-adopter-slice-summary",
-                    "runs-home-section-waiting-approval"
-                ],
-                timeout: 15
-            ) != nil,
-            "Skipping: macOS SwiftUI tabs not discoverable in this environment"
-        )
+        try requireRunsHomeOwner(app)
 
         let banner = anyElement(app, identifier: "foreground-attention-banner")
         XCTAssertTrue(
@@ -2941,12 +2917,7 @@ final class Chainworks_ForgeUITests: XCTestCase {
         defer { terminateIfRunning(app) }
         launchClean(app)
 
-        let screen = AppScreen(app: app)
-
-        try XCTSkipUnless(
-            screen.waitForTabs(timeout: 20),
-            "Skipping: macOS SwiftUI tabs not discoverable in this environment"
-        )
+        let screen = try requireTabs(app, timeout: 20)
 
         // P036 Phase 2c: exactly four visible top-level tabs.
         let runsTab = screen.tab("Runs")
@@ -2984,12 +2955,7 @@ final class Chainworks_ForgeUITests: XCTestCase {
         defer { terminateIfRunning(app) }
         launchClean(app)
 
-        let screen = AppScreen(app: app)
-
-        try XCTSkipUnless(
-            screen.waitForTabs(timeout: 20),
-            "Skipping: macOS SwiftUI tabs not discoverable in this environment"
-        )
+        let screen = try requireTabs(app, timeout: 20)
 
         // Navigate to Definitions.
         XCTAssertTrue(screen.selectTab("Definitions", timeout: 10), "P036: can navigate to Definitions tab")
@@ -3042,12 +3008,7 @@ final class Chainworks_ForgeUITests: XCTestCase {
         defer { terminateIfRunning(app) }
         launchClean(app)
 
-        let screen = AppScreen(app: app)
-
-        try XCTSkipUnless(
-            screen.waitForTabs(timeout: 20),
-            "Skipping: macOS SwiftUI tabs not discoverable in this environment"
-        )
+        let screen = try requireTabs(app, timeout: 20)
         XCTAssertTrue(screen.selectTab("Runs", timeout: 10), "P036: Runs tab must be reachable")
 
         let runsSurface = waitForAnyIdentifier(
@@ -3264,12 +3225,7 @@ final class Chainworks_ForgeUITests: XCTestCase {
         defer { terminateIfRunning(app) }
         launchClean(app)
 
-        let screen = AppScreen(app: app)
-
-        try XCTSkipUnless(
-            screen.waitForTabs(timeout: 20),
-            "Skipping: macOS SwiftUI tabs not discoverable in this environment"
-        )
+        let screen = try requireTabs(app, timeout: 20)
         XCTAssertTrue(screen.selectTab("Ideas", timeout: 10), "P036: Ideas tab must be reachable")
         XCTAssertTrue(
             anyElement(app, identifier: "ideas-root-view").waitForExistence(timeout: 10)
