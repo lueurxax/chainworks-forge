@@ -89,6 +89,35 @@ def require_fields(prefix: str, label: str, obj: dict, fields: list[str] | tuple
         fail(prefix, f"{label} missing required fields: {missing}")
 
 
+def require_files(
+    prefix: str,
+    root: Path,
+    rel_paths: list[str] | tuple[str, ...],
+    label: str = "required artifact",
+) -> None:
+    for rel in rel_paths:
+        if not (root / rel).is_file():
+            fail(prefix, f"missing {label} {rel}")
+
+
+def require_eq(prefix: str, actual: object, expected: object, msg: str) -> None:
+    if actual != expected:
+        fail(prefix, msg)
+
+
+def require_file_terms(prefix: str, root: Path, mapping: dict[str, list[str] | tuple[str, ...]]) -> None:
+    for rel, terms in mapping.items():
+        require_terms(prefix, read_text(prefix, root / rel, rel), terms, rel)
+
+
+def require_migrations(prefix: str, root: Path, names: list[str] | tuple[str, ...]) -> Path:
+    mig_dir = root / "control-plane/crates/db/migrations"
+    for name in names:
+        if not (mig_dir / name).is_file():
+            fail(prefix, f"missing migration {name}")
+    return mig_dir
+
+
 def check_closed_shape(
     prefix: str,
     label: str,
@@ -165,80 +194,40 @@ def check_guard_portability_paths(root: Path, _args: list[str]) -> None:
 
 
 def check_guard_xcode_cargo_cache_policy(root: Path, _args: list[str]) -> None:
-    helper = root / "scripts" / "cargo-cache-env.sh"
-    embed = root / "scripts" / "embed-control-plane-daemon.sh"
     violations: list[str] = []
-    if not helper.exists():
-        violations.append("missing scripts/cargo-cache-env.sh")
-    else:
-        helper_text = helper.read_text(encoding="utf-8")
-        for frag in (
-            "Library/Caches/Chainworks Forge/cargo-target",
-            "CHAINWORKS_XCODE_CARGO_TARGET_DIR",
-            "CHAINWORKS_SHARED_CARGO_TARGET_DIR",
-            "SCCACHE_DIR",
-            "SCCACHE_CACHE_SIZE",
-            "RUSTC_WRAPPER",
-            "sccache",
-            "chainworks_gate_cargo_target_dir",
-            "CHAINWORKS_GATE_CARGO_TARGET_ROOT",
-            "CHAINWORKS_ALLOW_LOCAL_CARGO_TARGET_DIR",
-            "CHAINWORKS_CARGO_WRAPPER_DIR",
-            "CHAINWORKS_REAL_CARGO",
-            "CARGO_INCREMENTAL",
+    file_term_specs = (
+        ("scripts/cargo-cache-env.sh", "cargo-cache-env.sh", (
+            "Library/Caches/Chainworks Forge/cargo-target", "CHAINWORKS_XCODE_CARGO_TARGET_DIR",
+            "CHAINWORKS_SHARED_CARGO_TARGET_DIR", "SCCACHE_DIR", "SCCACHE_CACHE_SIZE",
+            "RUSTC_WRAPPER", "sccache", "chainworks_gate_cargo_target_dir",
+            "CHAINWORKS_GATE_CARGO_TARGET_ROOT", "CHAINWORKS_ALLOW_LOCAL_CARGO_TARGET_DIR",
+            "CHAINWORKS_CARGO_WRAPPER_DIR", "CHAINWORKS_REAL_CARGO", "CARGO_INCREMENTAL",
             "maybe-clean-build-caches.sh",
-        ):
-            if frag not in helper_text:
-                violations.append(f"cargo-cache-env.sh missing {frag!r}")
-    auto_clean = root / "scripts" / "maybe-clean-build-caches.sh"
-    if not auto_clean.exists():
-        violations.append("missing scripts/maybe-clean-build-caches.sh")
-    else:
-        auto_clean_text = auto_clean.read_text(encoding="utf-8")
-        for frag in (
-            "CHAINWORKS_AUTO_CACHE_CLEANUP_INTERVAL_SECONDS",
-            "CHAINWORKS_CACHE_MAINTENANCE_DIR",
-            "cleanup.lock",
-            "last-success",
-            "clean-build-caches.sh",
-        ):
-            if frag not in auto_clean_text:
-                violations.append(f"maybe-clean-build-caches.sh missing {frag!r}")
-    cargo_managed = root / "scripts" / "cargo-managed"
-    if not cargo_managed.exists():
-        violations.append("missing scripts/cargo-managed")
-    elif "maybe-clean-build-caches.sh" not in cargo_managed.read_text(encoding="utf-8"):
-        violations.append("cargo-managed does not service automatic cache cleanup")
-    if not embed.exists():
-        violations.append("missing scripts/embed-control-plane-daemon.sh")
-    else:
-        embed_text = embed.read_text(encoding="utf-8")
-        if 'source "${SRCROOT}/scripts/cargo-cache-env.sh"' not in embed_text:
-            violations.append("embed-control-plane-daemon.sh does not source cargo-cache-env.sh")
-        if "${TARGET_TEMP_DIR}/cargo-target" in embed_text:
-            violations.append("embed-control-plane-daemon.sh still defaults Cargo target to TARGET_TEMP_DIR")
-        if "${CARGO_TARGET_DIR}/${PROFILE_DIR}/control-plane" not in embed_text:
-            violations.append("embed-control-plane-daemon.sh does not copy from CARGO_TARGET_DIR profile output")
-    clean = root / "scripts" / "clean-build-caches.sh"
-    if not clean.exists():
-        violations.append("missing scripts/clean-build-caches.sh")
-    else:
-        clean_text = clean.read_text(encoding="utf-8")
-        for frag in (
-            ".chainworks/worktrees",
-            "control-plane/target",
-            "CHAINWORKS_CLEAN_PROTECTED_WORKTREES",
-            "CHAINWORKS_SHARED_CARGO_TARGET_MAX_GB",
-            "CHAINWORKS_WORKTREE_CARGO_TARGET_MAX_GB",
-            "clean_target_pressure",
-            "debug/incremental",
-            "--protect-worktree",
-            "ps -axo pid=,command=",
-            "clean_worktree_adhoc_target_dirs",
-            "prune_child_dirs_until_budget",
-        ):
-            if frag not in clean_text:
-                violations.append(f"clean-build-caches.sh missing {frag!r}")
+        ), ()),
+        ("scripts/maybe-clean-build-caches.sh", "maybe-clean-build-caches.sh", (
+            "CHAINWORKS_AUTO_CACHE_CLEANUP_INTERVAL_SECONDS", "CHAINWORKS_CACHE_MAINTENANCE_DIR",
+            "cleanup.lock", "last-success", "clean-build-caches.sh",
+        ), ()),
+        ("scripts/cargo-managed", "cargo-managed", ("maybe-clean-build-caches.sh",), ()),
+        ("scripts/embed-control-plane-daemon.sh", "embed-control-plane-daemon.sh", (
+            'source "${SRCROOT}/scripts/cargo-cache-env.sh"',
+            "${CARGO_TARGET_DIR}/${PROFILE_DIR}/control-plane",
+        ), ("${TARGET_TEMP_DIR}/cargo-target",)),
+        ("scripts/clean-build-caches.sh", "clean-build-caches.sh", (
+            ".chainworks/worktrees", "control-plane/target", "CHAINWORKS_CLEAN_PROTECTED_WORKTREES",
+            "CHAINWORKS_SHARED_CARGO_TARGET_MAX_GB", "CHAINWORKS_WORKTREE_CARGO_TARGET_MAX_GB",
+            "clean_target_pressure", "debug/incremental", "--protect-worktree",
+            "ps -axo pid=,command=", "clean_worktree_adhoc_target_dirs", "prune_child_dirs_until_budget",
+        ), ()),
+    )
+    for rel, label, required, forbidden in file_term_specs:
+        path = root / rel
+        if not path.exists():
+            violations.append(f"missing {rel}")
+            continue
+        text = path.read_text(encoding="utf-8")
+        violations.extend(f"{label} missing {frag!r}" for frag in required if frag not in text)
+        violations.extend(f"{label} still contains forbidden policy fragment {frag!r}" for frag in forbidden if frag in text)
     gate_text = (root / "scripts" / "test-gate.sh").read_text(encoding="utf-8")
     if ("CARGO_TARGET_DIR=target/" + "proposal-082-gate") in gate_text:
         violations.append("proposal-082 gate still creates a dedicated target/proposal-082-gate cache")
@@ -251,16 +240,14 @@ def check_guard_xcode_cargo_cache_policy(root: Path, _args: list[str]) -> None:
     ):
         if forbidden in gate_text:
             violations.append(f"proposal-079 gate bypasses managed Cargo policy via {forbidden!r}")
-    for frag in (
-        "chainworks_test_gate_cargo_target_dir",
-        "CHAINWORKS_TEST_GATE_REMAP_CARGO_TARGET_DIR",
-        'CARGO_TARGET_DIR="$remapped_target" command cargo',
+    for msg, frags in (
+        ("test-gate.sh missing Cargo target remap guard", (
+            "chainworks_test_gate_cargo_target_dir", "CHAINWORKS_TEST_GATE_REMAP_CARGO_TARGET_DIR",
+            'CARGO_TARGET_DIR="$remapped_target" command cargo',
+        )),
+        ("test-gate.sh missing cache lifecycle integration", ("maybe-clean-build-caches.sh", "scripts/tests/cache-lifecycle-test.sh")),
     ):
-        if frag not in gate_text:
-            violations.append(f"test-gate.sh missing Cargo target remap guard {frag!r}")
-    for frag in ("maybe-clean-build-caches.sh", "scripts/tests/cache-lifecycle-test.sh"):
-        if frag not in gate_text:
-            violations.append(f"test-gate.sh missing cache lifecycle integration {frag!r}")
+        violations.extend(f"{msg} {frag!r}" for frag in frags if frag not in gate_text)
     if violations:
         print("Xcode Cargo cache policy violations:", file=sys.stderr)
         for v in violations:
@@ -416,7 +403,7 @@ def check_p017(root: Path, args: list[str]) -> None:
     arch_doc = root / "docs/reference/workflow-conflict-evidence/phase-b-mediation-execution-fields-equivalence.md"
     if not arch_doc.is_file():
         fail("P017 ARCH-001", f"missing equivalence record at {arch_doc.relative_to(root)}")
-    file_checks = {
+    require_file_terms("P017", root, {
         "control-plane/crates/mcp-server/src/tools/reports.rs": [
             "proposal_017_workflow_conflict_lead_mediation_execution_attempts",
             "execution_attempts", "record_report_readback_completeness_tx",
@@ -460,9 +447,7 @@ def check_p017(root: Path, args: list[str]) -> None:
             "p017_advisory_rejection_metrics_emit", "p017_workflow_conflict_current_metric_emits",
             "p017_terminal_unverifiable_metric_emits",
         ],
-    }
-    for rel, terms in file_checks.items():
-        require_terms("P017", read_text("P017", root / rel, rel), terms, rel)
+    })
 
 
 def check_p041_post_publish(root: Path, _args: list[str]) -> None:
@@ -527,6 +512,13 @@ def check_p041_post_publish(root: Path, _args: list[str]) -> None:
         else:
             other_blocked_gens.append(gid)
 
+    def rmtree_quiet(path: Path, label: str) -> None:
+        if path.is_dir():
+            try:
+                shutil.rmtree(path)
+            except OSError as exc:
+                print(f"[WARN] proposal-041: unable to prune {label}{path}: {exc}")
+
     pruned = []
     for bucket in (ready_gens, other_blocked_gens):
         for gid in (sorted(bucket)[:-1] if len(bucket) > 1 else []):
@@ -539,16 +531,8 @@ def check_p041_post_publish(root: Path, _args: list[str]) -> None:
                                 (sq.parent / (sq.name + suf)).unlink()
                             except FileNotFoundError:
                                 pass
-                    try:
-                        shutil.rmtree(gdir)
-                    except OSError as exc:
-                        print(f"[WARN] proposal-041: unable to prune {gdir}: {exc}")
-            gp = generations_root / gid
-            if gp.is_dir():
-                try:
-                    shutil.rmtree(gp)
-                except OSError as exc:
-                    print(f"[WARN] proposal-041: unable to prune publication dir {gp}: {exc}")
+                    rmtree_quiet(gdir, "")
+            rmtree_quiet(generations_root / gid, "publication dir ")
             pruned.append(gid)
     if pruned:
         print(f"[INFO] proposal-041: pruned {len(pruned)} eligible abandoned generation(s): {pruned}")
@@ -584,28 +568,25 @@ def check_p041_post_publish(root: Path, _args: list[str]) -> None:
                 fail("proposal-041", err_msg)
         report = json.loads(report_path.read_text())
         replay = json.loads(replay_path.read_text())
-        if report.get("schema_version") != "behavioral-diff-report.v1":
-            fail("proposal-041", f"bad schema_version in {report_path}")
-        if replay.get("schema_version") != "server-replay.v1":
-            fail("proposal-041", f"bad schema_version in {replay_path}")
-        if report.get("run_fixture_id") != fid:
-            fail("proposal-041", f"fixture mismatch in {report_path}")
-        if replay.get("fixture_id") != fid:
-            fail("proposal-041", f"fixture mismatch in {replay_path}")
-        if report.get("server_replay_ref") != f"control-plane/target/parity/work/{generation_id}/{fid}/server-replay.json":
-            fail("proposal-041", f"bad server_replay_ref in {report_path}")
-        if report.get("verdict") != "ready":
-            fail("proposal-041", f"non-ready verdict in {report_path}")
-        if report.get("summary", {}).get("blocking_count") != 0:
-            fail("proposal-041", f"blocking divergences in {report_path}")
+        for actual, expected, msg in (
+            (report.get("schema_version"), "behavioral-diff-report.v1", f"bad schema_version in {report_path}"),
+            (replay.get("schema_version"), "server-replay.v1", f"bad schema_version in {replay_path}"),
+            (report.get("run_fixture_id"), fid, f"fixture mismatch in {report_path}"),
+            (replay.get("fixture_id"), fid, f"fixture mismatch in {replay_path}"),
+            (report.get("server_replay_ref"), f"control-plane/target/parity/work/{generation_id}/{fid}/server-replay.json", f"bad server_replay_ref in {report_path}"),
+            (report.get("verdict"), "ready", f"non-ready verdict in {report_path}"),
+            (report.get("summary", {}).get("blocking_count"), 0, f"blocking divergences in {report_path}"),
+        ):
+            require_eq("proposal-041", actual, expected, msg)
         compared = {item.get("surface") for item in report.get("surface_comparisons", []) if item.get("status") == "matched"}
-        if compared != set(surfaces):
-            fail("proposal-041", f"fixture-bound surface comparisons incomplete in {report_path}: {sorted(compared)}")
+        require_eq("proposal-041", compared, set(surfaces), f"fixture-bound surface comparisons incomplete in {report_path}: {sorted(compared)}")
         by_surf = {item.get("surface"): item for item in report.get("surface_comparisons", [])}
-        if "graphql-server::schema::build_schema" not in json.dumps(by_surf["graphql_readback"].get("actual", {})):
-            fail("proposal-041", f"graphql_readback was not collected through GraphQL owner in {report_path}")
-        if "mcp-server::tools::reports::execute" not in json.dumps(by_surf["mcp_report_readback"].get("actual", {})):
-            fail("proposal-041", f"mcp_report_readback was not collected through MCP owner in {report_path}")
+        for surf, marker, msg in (
+            ("graphql_readback", "graphql-server::schema::build_schema", "graphql_readback was not collected through GraphQL owner"),
+            ("mcp_report_readback", "mcp-server::tools::reports::execute", "mcp_report_readback was not collected through MCP owner"),
+        ):
+            if marker not in json.dumps(by_surf[surf].get("actual", {})):
+                fail("proposal-041", f"{msg} in {report_path}")
         exec_in = report.get("executable_inputs", {})
         for k in ("frozen_workflow_snapshot_ref", "frozen_agent_catalog_snapshot_ref", "provider_profile_ref", "runtime_events_ref", "operator_decisions_ref"):
             if not exec_in.get(k):
@@ -622,8 +603,7 @@ def check_p041_post_publish(root: Path, _args: list[str]) -> None:
         for k in ("source_run_id", "shadow_run_id", "fixture_or_capture_id", "idempotency_key"):
             if not sc.get(k):
                 fail("proposal-041", f"shadow report missing correlation key {k} in {shadow_path}")
-        if sc.get("fixture_or_capture_id") != fid:
-            fail("proposal-041", f"shadow report fixture correlation mismatch in {shadow_path}")
+        require_eq("proposal-041", sc.get("fixture_or_capture_id"), fid, f"shadow report fixture correlation mismatch in {shadow_path}")
         print(f"[PASS] [{idx}/7] parity {fid}")
 
     tok_map = {"matched": "PASS", "diverged": "FAIL", "timed_out": "TIMEOUT", "missing_evidence": "MISS"}
@@ -658,20 +638,16 @@ def check_p041_post_publish(root: Path, _args: list[str]) -> None:
     detail_path = parity_root / "publication/current/p031-p041-parity-evidence.json"
     row = load_json("proposal-041", row_path, "runtime row")
     detail = load_json("proposal-041", detail_path, "runtime detail")
-    if row.get("schema_version") != "p031-phase-0-runtime-manifest-row.v1":
-        fail("proposal-041", f"bad row schema_version: {row.get('schema_version')}")
-    if detail.get("schema_version") != "p031-p041-parity-evidence.v1":
-        fail("proposal-041", f"bad detail schema_version: {detail.get('schema_version')}")
-    if row.get("id") != "p041_parity_evidence":
-        fail("proposal-041", f"row.id must be p041_parity_evidence, got {row.get('id')}")
-    if row.get("detail_schema_version") != detail.get("schema_version"):
-        fail("proposal-041", f"row.detail_schema_version {row.get('detail_schema_version')} != detail.schema_version {detail.get('schema_version')}")
-    if row.get("validation_status") != detail.get("overall_status"):
-        fail("proposal-041", f"row.validation_status {row.get('validation_status')} != detail.overall_status {detail.get('overall_status')}")
-    if row.get("publication_state") != detail.get("publication_state"):
-        fail("proposal-041", "row.publication_state != detail.publication_state")
-    if row.get("publication_generation_id") != detail.get("publication_generation_id"):
-        fail("proposal-041", "row.publication_generation_id != detail.publication_generation_id")
+    for actual, expected, msg in (
+        (row.get("schema_version"), "p031-phase-0-runtime-manifest-row.v1", f"bad row schema_version: {row.get('schema_version')}"),
+        (detail.get("schema_version"), "p031-p041-parity-evidence.v1", f"bad detail schema_version: {detail.get('schema_version')}"),
+        (row.get("id"), "p041_parity_evidence", f"row.id must be p041_parity_evidence, got {row.get('id')}"),
+        (row.get("detail_schema_version"), detail.get("schema_version"), f"row.detail_schema_version {row.get('detail_schema_version')} != detail.schema_version {detail.get('schema_version')}"),
+        (row.get("validation_status"), detail.get("overall_status"), f"row.validation_status {row.get('validation_status')} != detail.overall_status {detail.get('overall_status')}"),
+        (row.get("publication_state"), detail.get("publication_state"), "row.publication_state != detail.publication_state"),
+        (row.get("publication_generation_id"), detail.get("publication_generation_id"), "row.publication_generation_id != detail.publication_generation_id"),
+    ):
+        require_eq("proposal-041", actual, expected, msg)
     if detail.get("required_fixtures") != fixtures or detail.get("required_surfaces") != surfaces:
         fail("proposal-041", "detail.required_fixtures or required_surfaces mismatch")
 
@@ -800,18 +776,14 @@ def check_p043(root: Path, _args: list[str]) -> None:
 
 
 def check_p031(root: Path, _args: list[str]) -> None:
-    req = [
+    manifest_rel = "docs/reference/p031-phase-0-artifact-manifest.json"
+    require_files("proposal-031", root, (
         "docs/reference/p031-thin-ui-inventory.json",
         "docs/reference/p031-operator-write-path-guide.json",
-        "docs/reference/p031-phase-0-artifact-manifest.json",
-    ]
-    for p in req:
-        if not (root / p).is_file():
-            fail("proposal-031", f"missing required artifact {p}")
-    manifest = load_json("proposal-031", root / "docs/reference/p031-phase-0-artifact-manifest.json")
-    for entry in manifest.get("entries", []):
-        if not (root / entry["path"]).is_file():
-            fail("proposal-031", f"missing required artifact {entry['path']}")
+        manifest_rel,
+    ))
+    manifest = load_json("proposal-031", root / manifest_rel)
+    require_files("proposal-031", root, [entry["path"] for entry in manifest.get("entries", [])])
 
 
 def check_p072(root: Path, _args: list[str]) -> None:
@@ -972,10 +944,12 @@ def check_p051_scaffold(root: Path, _args: list[str]) -> None:
 
 
 def check_p053(root: Path, _args: list[str]) -> None:
-    ev = root / "docs/evidence/053-bounded-acp-artifact-discovery-and-startup-latency"
-    for fname in ("cap-validation.json", "security-checklist.md", "manual-latency-spot-check.md", "operator-clarity-evidence.md", "phase-1-retrospective.md"):
+    ev_rel = "docs/evidence/053-bounded-acp-artifact-discovery-and-startup-latency"
+    ev = root / ev_rel
+    fnames = ("cap-validation.json", "security-checklist.md", "manual-latency-spot-check.md", "operator-clarity-evidence.md", "phase-1-retrospective.md")
+    for fname in fnames:
         if not (ev / fname).exists():
-            fail("proposal-053", f"missing docs/evidence/053-bounded-acp-artifact-discovery-and-startup-latency/{fname}")
+            fail("proposal-053", f"missing {ev_rel}/{fname}")
     data = json.loads((ev / "cap-validation.json").read_text())
     req = {
         "schema_version", "proposal_revision_id", "sampled_execution_ids", "source_query_or_extraction_method",
@@ -1256,31 +1230,50 @@ def check_p076(root: Path, _args: list[str]) -> None:
     def is_abs(v): return isinstance(v, str) and v.startswith("/")
     def is_obs_id(v): return isinstance(v, str) and bool(re.match(r"^ar_obs_\d{8}T\d{6}Z_[0-9a-f]{12}$", v))
 
+    def check_str_fields(obj: dict, fields: tuple[str, ...], label: str) -> None:
+        for f in fields:
+            if not isinstance(obj.get(f), str):
+                fail(pfx, f"{label} {f} must be string")
+
+    def check_opt_str_fields(obj: dict, fields: tuple[str, ...], label: str) -> None:
+        for f in fields:
+            if obj.get(f) is not None and not isinstance(obj.get(f), str):
+                fail(pfx, f"{label} {f} must be string|null")
+
+    def check_domain_fields(obj: dict, pairs: tuple[tuple[str, set[str]], ...], label: str, allow_none: bool = False) -> None:
+        for f, dom in pairs:
+            val = obj.get(f)
+            if (val is not None if allow_none else True) and val not in dom:
+                fail(pfx, f"{label} invalid {f}: {val!r}")
+
+    def check_nonneg_int_fields(obj: dict, fields: tuple[str, ...], label: str, allow_none: bool = False) -> None:
+        for f in fields:
+            val = obj.get(f)
+            if (val is not None if allow_none else True) and (not isinstance(val, int) or val < 0):
+                fail(pfx, f"{label} {f} must be non-negative {'int|null' if allow_none else 'int'}")
+
     def validate_obs_summary(obs: dict, label: str, allow_meta: bool = False) -> None:
-        check_closed_shape(pfx, f"{label} observation_summary_v1", obs, obs_sum_req, obs_sum_known | ({"fixture_note"} if allow_meta else set()))
-        for f in ("run_id", "stage_id", "blocker_signature_id"):
-            if not isinstance(obs.get(f), str):
-                fail(pfx, f"{label} observation_summary_v1 {f} must be string")
-        for f, dom in (("blocker_class", blocker_enum), ("policy_decision", decision_enum), ("retry_action", retry_action_enum), ("retry_result", retry_result_enum), ("known_issue_status", ki_enum)):
-            if obs.get(f) not in dom:
-                fail(pfx, f"{label} observation_summary_v1 invalid {f}: {obs.get(f)!r}")
+        obs_label = f"{label} observation_summary_v1"
+        check_closed_shape(pfx, obs_label, obs, obs_sum_req, obs_sum_known | ({"fixture_note"} if allow_meta else set()))
+        check_str_fields(obs, ("run_id", "stage_id", "blocker_signature_id"), obs_label)
+        check_domain_fields(obs, (
+            ("blocker_class", blocker_enum), ("policy_decision", decision_enum),
+            ("retry_action", retry_action_enum), ("retry_result", retry_result_enum),
+            ("known_issue_status", ki_enum),
+        ), obs_label)
         if not is_obs_id(obs.get("observation_id", "")):
-            fail(pfx, f"{label} observation_summary_v1 invalid observation_id: {obs.get('observation_id')!r}")
+            fail(pfx, f"{obs_label} invalid observation_id: {obs.get('observation_id')!r}")
         if not is_rfc3339(obs.get("observed_at")):
-            fail(pfx, f"{label} observation_summary_v1 observed_at must be RFC3339")
+            fail(pfx, f"{obs_label} observed_at must be RFC3339")
         if not is_abs(obs.get("observation_path")):
-            fail(pfx, f"{label} observation_summary_v1 observation_path must be absolute path")
-        for nf in ("stage_execution_id", "failure_summary", "next_systemic_action", "evidence_report_id"):
-            if obs.get(nf) is not None and not isinstance(obs.get(nf), str):
-                fail(pfx, f"{label} observation_summary_v1 {nf} must be string|null")
+            fail(pfx, f"{obs_label} observation_path must be absolute path")
+        check_opt_str_fields(obs, ("stage_execution_id", "failure_summary", "next_systemic_action", "evidence_report_id"), obs_label)
 
     def validate_diag(d: dict, label: str) -> None:
-        check_closed_shape(pfx, f"{label} common_diagnostic_v1", d, diag_req, diag_known)
-        if d.get("severity") not in {"info", "warning", "error"}:
-            fail(pfx, f"{label} common_diagnostic_v1 invalid severity: {d.get('severity')!r}")
-        for nf in ("path", "run_id", "blocker_signature_id", "observation_id"):
-            if d.get(nf) is not None and not isinstance(d.get(nf), str):
-                fail(pfx, f"{label} common_diagnostic_v1 {nf} must be string|null")
+        diag_label = f"{label} common_diagnostic_v1"
+        check_closed_shape(pfx, diag_label, d, diag_req, diag_known)
+        check_domain_fields(d, (("severity", {"info", "warning", "error"}),), diag_label)
+        check_opt_str_fields(d, ("path", "run_id", "blocker_signature_id", "observation_id"), diag_label)
 
     def validate_arb(payload: dict, label: str) -> dict:
         arb = payload.get("auto_retry_readback")
@@ -1306,20 +1299,17 @@ def check_p076(root: Path, _args: list[str]) -> None:
                 fail(pfx, f"{label} non-P076 retry_result: {obs.get('retry_result')!r}")
         for rs in arb["latest_by_run"]:
             check_closed_shape(pfx, f"{label} run_summary", rs, run_sum_req, set(run_sum_req))
-            for int_f in ("auto_retry_human_gate_retry_attempt_total", "auto_retry_backpressure_skip_count"):
-                if not isinstance(rs.get(int_f), int) or rs[int_f] < 0:
-                    fail(pfx, f"{label} {int_f} must be non-negative int")
+            check_nonneg_int_fields(rs, ("auto_retry_human_gate_retry_attempt_total", "auto_retry_backpressure_skip_count"), label)
             if rs.get("auto_retry_policy_status") not in readback_status_enum:
                 fail(pfx, f"{label} invalid auto_retry_policy_status")
-            for nf, dom in (("auto_retry_policy_decision", decision_enum), ("auto_retry_blocker_class", blocker_enum), ("auto_retry_retry_budget_state", budget_status_enum), ("auto_retry_last_retry_result", retry_result_enum), ("auto_retry_known_issue_status", ki_enum)):
-                if rs.get(nf) is not None and rs.get(nf) not in dom:
-                    fail(pfx, f"{label} invalid {nf}: {rs.get(nf)!r}")
+            check_domain_fields(rs, (
+                ("auto_retry_policy_decision", decision_enum), ("auto_retry_blocker_class", blocker_enum),
+                ("auto_retry_retry_budget_state", budget_status_enum), ("auto_retry_last_retry_result", retry_result_enum),
+                ("auto_retry_known_issue_status", ki_enum),
+            ), label, allow_none=True)
             if rs.get("oldest_planned_attempt_at") is not None and not is_rfc3339(rs.get("oldest_planned_attempt_at")):
                 fail(pfx, f"{label} invalid oldest_planned_attempt_at")
-            for nni in ("planned_attempt_age_seconds", "unknown_attempt_count"):
-                v = rs.get(nni)
-                if v is not None and (not isinstance(v, int) or v < 0):
-                    fail(pfx, f"{label} {nni} must be non-negative int|null")
+            check_nonneg_int_fields(rs, ("planned_attempt_age_seconds", "unknown_attempt_count"), label, allow_none=True)
         return arb
 
     fixture = load_json(pfx, root / "docs/evidence/rollout-contract/operator-readback/p076-full-surface.fixture.json", "P076 operator-readback fixture")
@@ -1564,7 +1554,7 @@ def check_p079(root: Path, _args: list[str]) -> None:
         fail(pfx, "missing control-plane/crates/db/migrations/095_p079_output_contract_repair.sql")
     if (root / "control-plane/crates/db/migrations/079_p079_output_contract_repair.sql").exists():
         fail(pfx, "stale duplicate migration version 079_p079_output_contract_repair.sql must not exist")
-    for rel, terms in {
+    require_file_terms(pfx, root, {
         "docs/reference/p079-repair-prompt-template.md": ["p079_repair_v1", "<<<UNTRUSTED_VALIDATOR_ERROR>>>", "[redacted:injection_marker]", "Production providers remain fail-closed"],
         "docs/reference/p079-recovery-attribution.md": ["Transcript recovery is always enabled", "DiscoveredArtifactSourceKind::ProviderEnvelope", "oversized_payload", "attribution_not_verified"],
         "docs/reference/p079-adapter-idempotency.md": ["output_contract_repair_leases", "output_contract_repair_fallback_parent_links", "reserved -> prompt_sent", "advisory posture cannot"],
@@ -1579,8 +1569,7 @@ def check_p079(root: Path, _args: list[str]) -> None:
         "control-plane/crates/db/src/metrics.rs": ["P079_REQUIRED_METRICS", "p079_output_repair_attempt_total", "p079_repair_transport_outcome_total", "p079_transcript_recovery_total", "p079_provider_fallback_attempt_total", "p079_eligible_output_failures_recovered_percent", "proposal_079_required_metric_names_are_declared_and_recordable", "record_p079_output_repair_attempt(", "record_p079_repair_terminal(", "record_p079_transcript_recovery("],
         "control-plane/crates/db/src/repos/output_contract_repair.rs": ["record_p079_output_repair_attempt(", "record_p079_repair_terminal(", "record_p079_repair_lease(", "record_p079_transcript_recovery(", "proposal_079_repair_repo_emits_operational_metrics"],
         "Chainworks Forge/Views/RunInspectorView.swift": ['GroupBox("Status")', 'GroupBox("Evidence")', 'GroupBox("Authority")', 'Button("Copy Path")', 'Button("Reveal in Finder")', "activateFileViewerSelecting"],
-    }.items():
-        require_terms(pfx, read_text(pfx, root / rel, rel), terms, rel)
+    })
     if (root / "docs/proposals/079-contract-aware-output-repair-and-provider-fallback.md").exists():
         fail(pfx, "retired P079 proposal file must not be the gate's operational source of truth")
     if (root / "docs/evidence/rollout-contract/p079/migration" / ("p079_v1-feature-" + "disabled-rowset.fixture.json")).exists():
@@ -1746,9 +1735,12 @@ def check_p081(root: Path, args: list[str]) -> None:
             ], "NotificationService.swift")
             print("P081: rollout metric labels and native-delivery semantics valid")
         if sub in ("post", "migrations"):
-            for m in ("068_p081_audit_log.sql", "069_p081_audit_log_checkpoints.sql", "070_p081_caller_class.sql", "071_p081_approval_idempotency.sql", "072_p081_fix_payload_length_check.sql", "073_p081_approval_idempotency_request_hash.sql", "074_p081_mcp_command_idempotency.sql", "075_p081_command_journal_idempotency.sql"):
-                if not (root / "control-plane/crates/db/migrations" / m).is_file():
-                    fail(pfx, f"missing migration {m}")
+            require_migrations(pfx, root, (
+                "068_p081_audit_log.sql", "069_p081_audit_log_checkpoints.sql", "070_p081_caller_class.sql",
+                "071_p081_approval_idempotency.sql", "072_p081_fix_payload_length_check.sql",
+                "073_p081_approval_idempotency_request_hash.sql", "074_p081_mcp_command_idempotency.sql",
+                "075_p081_command_journal_idempotency.sql",
+            ))
         if sub in ("post", "daemon"):
             main_rs = read_text(pfx, root / "control-plane/crates/daemon/src/main.rs")
             if "McpServer::new_with_storage_writer_and_boundary_policy" not in main_rs or ("graphql_server::schema::build_schema_with_storage_writer_and_boundary_policy" not in main_rs and "graphql_server::schema::build_schema_with_storage_writer_boundary_policy_and_handle" not in main_rs):
@@ -1956,10 +1948,7 @@ def check_p083(root: Path, args: list[str]) -> None:
         "091_p083_005_enforcement_and_rollback.sql", "092_p083_006_durable_monotonic_clock.sql",
         "093_p083_007_provider_cancellation_intent_and_process_fate.sql", "094_p083_008_signal_dispatching_state.sql",
     ]
-    mig_dir = root / "control-plane/crates/db/migrations"
-    for f in migs:
-        if not (mig_dir / f).exists():
-            fail(pfx, f"missing migration {f}")
+    mig_dir = require_migrations(pfx, root, migs)
     require_terms(pfx, read_text(pfx, root / "control-plane/crates/db/src/repos/rollout_contract_checks.rs"), migs, "P083_MIGRATIONS")
     gql_types = read_text(pfx, root / "control-plane/crates/graphql-server/src/types/p083.rs")
     require_terms(pfx, gql_types, [
@@ -1988,17 +1977,18 @@ def check_p083(root: Path, args: list[str]) -> None:
     runs_rs = read_text(pfx, root / "control-plane/crates/mcp-server/src/tools/runs.rs")
     stages_rs = read_text(pfx, root / "control-plane/crates/mcp-server/src/tools/stages.rs")
     approvals_rs = read_text(pfx, root / "control-plane/crates/mcp-server/src/tools/approvals.rs")
-    for fn in (
-        "runs.cancel.input", "runs.cancel.output", "runs.retry.input", "runs.retry.output",
-        "stages.retry.input", "stages.retry.output", "approvals.resolve.input", "approvals.resolve.output",
-        "side_effects.force_reconcile.input", "side_effects.force_reconcile.output",
-        "provider_session.shutdown.input", "provider_session.shutdown.output",
-        "provider_session.mark_process_absent.input", "provider_session.mark_process_absent.output",
-        "p083.rollback_execution.input", "p083.rollback_execution.output",
-        "p083.set_enforcement_mode.input", "p083.set_enforcement_mode.output",
-    ):
-        if not (root / f"docs/reference/mcp/p083/{fn}.schema.json").exists():
-            fail(pfx, f"MCP lifecycle schema missing {fn}.schema.json")
+    require_files(pfx, root, [
+        f"docs/reference/mcp/p083/{fn}.schema.json"
+        for fn in (
+            "runs.cancel.input", "runs.cancel.output", "runs.retry.input", "runs.retry.output",
+            "stages.retry.input", "stages.retry.output", "approvals.resolve.input", "approvals.resolve.output",
+            "side_effects.force_reconcile.input", "side_effects.force_reconcile.output",
+            "provider_session.shutdown.input", "provider_session.shutdown.output",
+            "provider_session.mark_process_absent.input", "provider_session.mark_process_absent.output",
+            "p083.rollback_execution.input", "p083.rollback_execution.output",
+            "p083.set_enforcement_mode.input", "p083.set_enforcement_mode.output",
+        )
+    ], "MCP lifecycle schema")
     stable_txt = "\n".join((root / p).read_text() for p in ("docs/reference/execution-truth-and-recovery.md", "docs/reference/mcp-northbound-control-plane-server.md", "docs/reference/rust-control-plane.md", "docs/reference/query-projections-and-client-consumption-contract.md", "docs/evidence/083/README.md") if (root / p).exists())
     if "provider_session.mark_process_absent" not in stable_txt or 'name: "provider_session.mark_process_absent"' not in runs_rs:
         fail(pfx, "provider_session.mark_process_absent missing from docs or runs.rs")
@@ -2020,21 +2010,16 @@ def check_p083(root: Path, args: list[str]) -> None:
     def arg_lines(start_fn: str, end_fn: str) -> set[str]:
         body = gql_schema.split(start_fn, 1)[1].split(end_fn, 1)[0].split(") -> Result", 1)[0]
         return {l.strip().rstrip(",") for l in body.splitlines()}
-    ps_args = arg_lines("async fn provider_session_shutdown", "async fn p083_rollback_execution")
-    rr_args = arg_lines("async fn runs_retry", "async fn stages_retry")
-    sr_args = arg_lines("async fn stages_retry", "async fn side_effects_force_reconcile")
-    se_args = arg_lines("async fn side_effects_force_reconcile", "async fn p083_mark_provider_session_process_absent")
-    ma_args = arg_lines("async fn p083_mark_provider_session_process_absent", ") -> Result")
-    if "caller_request_id: CallerRequestId" not in ps_args or "reason: String" in ps_args or "request_id: String" in ps_args:
-        fail(pfx, "providerSessionShutdown GraphQL args invalid")
-    if "caller_request_id: CallerRequestId" not in rr_args or "request_id: String" in rr_args:
-        fail(pfx, "runsRetry GraphQL args invalid")
-    if not {"stage_execution_id: ID", "caller_request_id: CallerRequestId"}.issubset(sr_args):
-        fail(pfx, "stagesRetry GraphQL args invalid")
-    if not {"side_effect_id: ID", "caller_request_id: CallerRequestId", "decision_json: String"}.issubset(se_args):
-        fail(pfx, "sideEffectsForceReconcile GraphQL args invalid")
-    if "caller_request_id: CallerRequestId" not in ma_args:
-        fail(pfx, "mark-process-absent GraphQL args invalid")
+    for start_fn, end_fn, required, forbidden, msg in (
+        ("async fn provider_session_shutdown", "async fn p083_rollback_execution", {"caller_request_id: CallerRequestId"}, {"reason: String", "request_id: String"}, "providerSessionShutdown GraphQL args invalid"),
+        ("async fn runs_retry", "async fn stages_retry", {"caller_request_id: CallerRequestId"}, {"request_id: String"}, "runsRetry GraphQL args invalid"),
+        ("async fn stages_retry", "async fn side_effects_force_reconcile", {"stage_execution_id: ID", "caller_request_id: CallerRequestId"}, set(), "stagesRetry GraphQL args invalid"),
+        ("async fn side_effects_force_reconcile", "async fn p083_mark_provider_session_process_absent", {"side_effect_id: ID", "caller_request_id: CallerRequestId", "decision_json: String"}, set(), "sideEffectsForceReconcile GraphQL args invalid"),
+        ("async fn p083_mark_provider_session_process_absent", ") -> Result", {"caller_request_id: CallerRequestId"}, set(), "mark-process-absent GraphQL args invalid"),
+    ):
+        args_set = arg_lines(start_fn, end_fn)
+        if not required.issubset(args_set) or (forbidden & args_set):
+            fail(pfx, msg)
 
     rb_h = handler.split("async fn handle_p083_rollback_execution", 1)[1].split("async fn handle_p083_set_enforcement_mode", 1)[0]
     sm_h = handler.split("async fn handle_p083_set_enforcement_mode", 1)[1].split("async fn handle_retry_run", 1)[0]
@@ -2132,15 +2117,11 @@ def check_p084(root: Path, _args: list[str]) -> None:
     lanes = fixture.get("parity_lanes")
     if not isinstance(lanes, dict):
         fail(pfx, "p084-full-surface.fixture.json missing parity_lanes object")
-    for lane in ("mcp", "release_receipt"):
+    for lane, fields in (("mcp", ROLLOUT_FIELDS_SNAKE), ("release_receipt", ROLLOUT_FIELDS_SNAKE), ("graphql", ROLLOUT_FIELDS_CAMEL)):
         lp = lanes.get(lane)
         if not isinstance(lp, dict):
             fail(pfx, f"parity_lanes.{lane} must be an object")
-        require_fields(pfx, f"parity_lanes.{lane}", lp, ROLLOUT_FIELDS_SNAKE)
-    gql = lanes.get("graphql")
-    if not isinstance(gql, dict):
-        fail(pfx, "parity_lanes.graphql must be an object")
-    require_fields(pfx, "parity_lanes.graphql", gql, ROLLOUT_FIELDS_CAMEL)
+        require_fields(pfx, f"parity_lanes.{lane}", lp, fields)
     orch = read_text(pfx, root / "control-plane/crates/engine/src/orchestrator.rs")
     require_terms(pfx, orch, [
         "implementation_run_start_rollout_contract_preflight", "block_implementation_run_start_if_rollout_contract_hold",
@@ -2338,7 +2319,7 @@ def check_p086(root: Path, args: list[str]) -> None:
             "provider_session_resurrection_prompt_sent_total", "rejected_lead_auto_agent_limit",
             "rejected_lead_auto_stage_limit", "phase: ResurrectionPhase", ".bind(&phase)",
         ], "agent_work_continuations.rs")
-        for rel, terms in {
+        require_file_terms(pfx, root, {
             "control-plane/crates/acp/src/manager.rs": ["attach_provider_session_for_resurrection", "provider_session_resurrection_identity_mismatch"],
             "examples/agents/agents.yaml": ["continuation_capability:", "allowed_triggers:", "live_handle_continuation:", "provider_session_resurrection:", "enabled: true", "require_no_unresolved_side_effects: true"],
             "control-plane/crates/mcp-server/src/server.rs": ["with_acp_runtime", "self.acp_runtime.as_deref()"],
@@ -2374,8 +2355,7 @@ def check_p086(root: Path, args: list[str]) -> None:
                 "providerSessionResurrectionPromptSentTotal",
             ],
             "Chainworks Forge/Views/RunsHomeView.swift": ["P086ContinuationReadbackCard", "p086-continuation-readback-card"],
-        }.items():
-            require_terms(pfx, read_text(pfx, root / rel, rel), terms, rel)
+        })
         if not (root / "control-plane/crates/graphql-server/tests/proposal_086_continuation_readback.rs").exists():
             fail(pfx, "missing GraphQL P086 continuation readback test")
 
@@ -2472,11 +2452,13 @@ def check_p087(root: Path, args: list[str]) -> None:
     env_fwd = test_gate[test_gate.index("emit_forwarded_chainworks_env()"):test_gate.index("run_gate_in_terminal_gui_session()")]
     if "CHAINWORKS_CODESIGN_KEYCHAIN_PASSWORD" in env_fwd:
         raise SystemExit("FAILED: GUI gate env forwarder must not write keychain passwords into .command files")
-    require_terms("FAILED", read_text("FAILED", root / "Chainworks Forge/Views/RunsHomeView.swift"), ["case .projectionLag:", "Projection lag"], "RunsHomeView.swift")
-    require_terms("FAILED", read_text("FAILED", root / "Chainworks Forge/Support/DaemonLifecycleClient.swift"), ["projectionFreshness", "hotReadGuards", "maintenanceOperations", "wouldOpen", "backlogRows", "throttledUntilMs"], "DaemonLifecycleClient.swift")
-    require_terms("FAILED", read_text("FAILED", root / "control-plane/crates/db/write-operation-registry.toml"), [f'operation_name = "{op}"' for op in ("maintenance.reaper", "maintenance.repair_slot_poisoned", "projection.invalidation.mark_consumed", "projection.invalidation.reap")], "write-operation-registry.toml")
-    require_terms("FAILED", read_text("FAILED", root / "control-plane/crates/graphql-server/src/types/storage.rs"), ["#[graphql(default)] projection_name: Option<String>", "pub would_open: bool", "pub rollout: serde_json::Value", "pub throttled_until_ms: Option<i64>"], "types/storage.rs")
-    require_terms("FAILED", read_text("FAILED", root / "control-plane/crates/graphql-server/src/types/artifact.rs"), ["artifact_metadata_pointer", "artifact_metadata_pointer.v1"], "types/artifact.rs")
+    require_file_terms("FAILED", root, {
+        "Chainworks Forge/Views/RunsHomeView.swift": ["case .projectionLag:", "Projection lag"],
+        "Chainworks Forge/Support/DaemonLifecycleClient.swift": ["projectionFreshness", "hotReadGuards", "maintenanceOperations", "wouldOpen", "backlogRows", "throttledUntilMs"],
+        "control-plane/crates/db/write-operation-registry.toml": [f'operation_name = "{op}"' for op in ("maintenance.reaper", "maintenance.repair_slot_poisoned", "projection.invalidation.mark_consumed", "projection.invalidation.reap")],
+        "control-plane/crates/graphql-server/src/types/storage.rs": ["#[graphql(default)] projection_name: Option<String>", "pub would_open: bool", "pub rollout: serde_json::Value", "pub throttled_until_ms: Option<i64>"],
+        "control-plane/crates/graphql-server/src/types/artifact.rs": ["artifact_metadata_pointer", "artifact_metadata_pointer.v1"],
+    })
     mcp_srv = read_text("FAILED", root / "control-plane/crates/mcp-server/src/server.rs")
     if '"artifact_metadata_pointer"' not in mcp_srv or '"file_path": art.file_path' in mcp_srv:
         raise SystemExit("FAILED: MCP artifact resource metadata leaks file_path or misses pointer contract")
@@ -2561,11 +2543,13 @@ def check_p087(root: Path, args: list[str]) -> None:
         if "placeholder" in txt.lower():
             raise SystemExit(f"FAILED: P087 negative fixture contains placeholder: {neg.name}")
         require_fields("FAILED", neg.name, json.loads(txt), ("proposal_id", "negative_case", "input", "expected_decision", "expected_failure_code"))
-    require_terms("FAILED", read_text("FAILED", root / "control-plane/crates/db/src/repos/runs.rs"), ["invalidate_projections_terminal"], "runs.rs")
-    require_terms("FAILED", read_text("FAILED", root / "control-plane/crates/db/src/repos/projections.rs"), ["mark_consumed_entity_tx", "mark_consumed_tx"], "projections.rs")
-    require_terms("FAILED", read_text("FAILED", root / "control-plane/crates/mcp-server/src/tools/reports.rs"), ["p087_rollout_readback_fields"], "reports.rs")
-    require_terms("FAILED", read_text("FAILED", root / "control-plane/crates/engine/src/executor.rs"), ["p087_rollout_readback_fields"], "executor.rs")
-    require_terms("FAILED", read_text("FAILED", root / "control-plane/crates/db/src/repos/storage_health.rs"), ["CANONICAL_HOT_READ_SURFACES"], "storage_health.rs")
+    require_file_terms("FAILED", root, {
+        "control-plane/crates/db/src/repos/runs.rs": ["invalidate_projections_terminal"],
+        "control-plane/crates/db/src/repos/projections.rs": ["mark_consumed_entity_tx", "mark_consumed_tx"],
+        "control-plane/crates/mcp-server/src/tools/reports.rs": ["p087_rollout_readback_fields"],
+        "control-plane/crates/engine/src/executor.rs": ["p087_rollout_readback_fields"],
+        "control-plane/crates/db/src/repos/storage_health.rs": ["CANONICAL_HOT_READ_SURFACES"],
+    })
     print("P087 UI, schema, and evidence verified")
 
 
@@ -2602,7 +2586,7 @@ def check_p088(root: Path, args: list[str]) -> None:
         fail(pfx, "provider independence fixture must cover claude/codex/junie")
 
     sess_terms = ["CodeWriterCompletionStarted", "CodeWriterCompletionSucceeded", "CodeWriterCompletionFailed", "code_writer_completion_started", "code_writer_completion_succeeded", "code_writer_completion_failed"]
-    for rel, terms in {
+    require_file_terms(pfx, root, {
         "docs/reference/output-contracts-failure-evidence-and-recovery.md": ["code_writer_completion_repair_v1", "worktree_fingerprint_v1", "terminal_response_capture_truncated_before_output", "extraction_input_truncated", "current_attempt_diff", "preexisting_dirty_work"],
         "docs/reference/test-gates.md": ["### `proposal-088|p088`", "worktree_fingerprint_v1", "70c9", "implementationCompletion", "closed vocabularies", "prompt-level runtime receipt persistence"],
         "control-plane/crates/db/src/repos/code_writer_completion_receipts.rs": ["upsert_with_runtime_receipts", "list_canonical_by_run", "completion_receipt_conflict", "code_writer_completion_receipt_links"],
@@ -2610,8 +2594,7 @@ def check_p088(root: Path, args: list[str]) -> None:
         "control-plane/crates/engine/src/executor/output_repair.rs": ["skipped_no_live_session", "CodeWriterCompletionStarted", "CodeWriterCompletionSucceeded", "CodeWriterCompletionFailed"],
         "control-plane/crates/domain/src/session.rs": sess_terms,
         "control-plane/crates/db/src/repos/sessions.rs": sess_terms,
-    }.items():
-        require_terms(pfx, read_text(pfx, root / rel, rel), terms, rel)
+    })
     require_terms(pfx, engine_integration_text(root, args[0] if args else None), [
         "proposal_088_code_writer_stale_implementation_active_enters_receipt_path_not_auto_requeue",
         "p088_stale_implementation_active", "acp_active_prompt_recovery",
@@ -2649,16 +2632,14 @@ def check_p089_temp_inventory(root: Path, _args: list[str]) -> None:
     contracts_dir = root / "docs/evidence/089/temp-inventory/contracts"
     if not contracts_dir.is_dir():
         fail(pfx, f"Missing contracts evidence directory: {contracts_dir}")
-    for fname in (
+    require_files(pfx, contracts_dir, (
         "graphql-sdl.fixture.graphql", "mcp-tool-request-schema.fixture.json", "mcp-result-schema.fixture.json",
         "run-report-inventory-schema.fixture.json", "release-receipt-inventory-schema.fixture.json",
         "enum-value-projection-matrix.fixture.json", "status-by-field-matrix.fixture.json",
         "datetime-nullability-parity.fixture.json", "byte-count-string-over-2gb.fixture.json",
-    ):
-        if not (contracts_dir / fname).exists():
-            fail(pfx, f"Missing contract fixture: {fname}")
+    ), "contract fixture")
 
-    for rel, terms in {
+    require_file_terms(pfx, root, {
         "control-plane/crates/domain/src/lib.rs": ["pub mod temp_artifact_inventory"],
         "control-plane/crates/domain/src/temp_artifact_inventory.rs": ["InventoryMode", "InventoryStatus", "ByteCountString", "validate_inventory_limit", "CHAINWORKS_TEMP_ARTIFACT_INVENTORY_MODE"],
         "control-plane/crates/domain/src/capabilities.rs": ["TempArtifactsInventoryPreview"],
@@ -2672,8 +2653,7 @@ def check_p089_temp_inventory(root: Path, _args: list[str]) -> None:
         "Chainworks Forge/Views/RunsHomeView.swift": ["TempArtifactInventoryView(runID: runID)"],
         "Chainworks Forge/Chainworks_ForgeApp.swift": ["TempArtifactInventoryCommands()"],
         "Chainworks Forge/Support/TempArtifactRowPasteboardWriter.swift": ["NSPasteboard.general.clearContents()", "NSPasteboard.general.setString(payload, forType: .string)"],
-    }.items():
-        require_terms(pfx, read_text(pfx, root / rel, rel), terms, rel)
+    })
 
     parity_lanes = readback.get("parity_lanes", {})
     if not parity_lanes:
@@ -2690,6 +2670,14 @@ def check_p089_temp_inventory(root: Path, _args: list[str]) -> None:
 
 def check_p090(root: Path, _args: list[str]) -> None:
     pfx = "proposal-090"
+
+    def load_hashed_fixture(row: dict, path_key: str, sha_key: str, schema: str, err_msg: str) -> dict:
+        fp = root / (row.get(path_key) or "")
+        fx = load_json(pfx, fp)
+        if row.get(sha_key) != sha256_file(fp) or fx.get("schema_version") != schema:
+            fail(pfx, err_msg)
+        return fx
+
     idx = load_json(pfx, root / "docs/evidence/090/junie-runtime-hardening/evidence-index.json")
     if idx.get("schema_version") != "p090_completion_fixture_index_v1" or idx.get("proposal_id") != "090" or idx.get("gate") != "./scripts/test-gate.sh proposal-090":
         fail(pfx, "invalid evidence-index metadata")
@@ -2713,9 +2701,9 @@ def check_p090(root: Path, _args: list[str]) -> None:
     if {r.get("subtype") for r in cov} != req_subtypes:
         fail(pfx, "subtype coverage mismatch")
     for r in cov:
-        st, fp = r.get("subtype"), root / (r.get("fixture_path") or "")
-        fx = load_json(pfx, fp)
-        if r.get("evidence_source") not in {"historical", "synthetic"} or r.get("fixture_sha256") != sha256_file(fp) or fx.get("schema_version") != "p090_subtype_fixture_v1" or fx.get("subtype") != st or fx.get("status") != "accepted_for_proposal_readiness" or "subtype_coverage" not in set(fx.get("proves") or []):
+        st = r.get("subtype")
+        fx = load_hashed_fixture(r, "fixture_path", "fixture_sha256", "p090_subtype_fixture_v1", f"{st}: subtype fixture validation failed")
+        if r.get("evidence_source") not in {"historical", "synthetic"} or fx.get("subtype") != st or fx.get("status") != "accepted_for_proposal_readiness" or "subtype_coverage" not in set(fx.get("proves") or []):
             fail(pfx, f"{st}: subtype fixture validation failed")
 
     req_neg = {"provider_authored_engine_failure_spoof_rejected", "provider_envelope_identity_mismatch_rejected", "unknown_provider_envelope_schema_rejected", "malformed_repair_sibling_does_not_overwrite_canonical_truth", "permission_denied_preflight_does_not_launch_provider"}
@@ -2723,9 +2711,9 @@ def check_p090(root: Path, _args: list[str]) -> None:
     if not req_neg.issubset(set(idx.get("required_negative_fixture_classes") or [])) or {r.get("fixture_class") for r in negs} != req_neg:
         fail(pfx, "negative fixture coverage mismatch")
     for r in negs:
-        fc, fp = r.get("fixture_class"), root / (r.get("path") or "")
-        fx = load_json(pfx, fp)
-        if r.get("sha256") != sha256_file(fp) or fx.get("schema_version") != "p090_negative_fixture_v1" or fx.get("fixture_class") != fc or fx.get("status") != "accepted_for_proposal_readiness":
+        fc = r.get("fixture_class")
+        fx = load_hashed_fixture(r, "path", "sha256", "p090_negative_fixture_v1", f"{fc}: negative fixture validation failed")
+        if fx.get("fixture_class") != fc or fx.get("status") != "accepted_for_proposal_readiness":
             fail(pfx, f"{fc}: negative fixture validation failed")
         exp = fx.get("expected") or {}
         if fc == "malformed_repair_sibling_does_not_overwrite_canonical_truth":
@@ -2738,12 +2726,13 @@ def check_p090(root: Path, _args: list[str]) -> None:
     if {r.get("fixture_class") for r in envs} != {"valid_code_writer_engine_failure_v1", "valid_code_writer_repair_failure_v1"}:
         fail(pfx, "valid failure envelope fixture coverage mismatch")
     for r in envs:
-        fc, fp = r.get("fixture_class"), root / (r.get("path") or "")
-        fx = load_json(pfx, fp)
+        fc = r.get("fixture_class")
+        fx = load_hashed_fixture(r, "path", "sha256", "p090_valid_failure_envelope_fixture_v1", f"{fc}: valid failure envelope validation failed")
         env = fx.get("envelope") or {}
-        exp_schema = "code_writer_repair_failure.v1" if fc == "valid_code_writer_repair_failure_v1" else "code_writer_engine_failure.v1"
-        exp_test = "proposal_088_persistence::proposal_090_historical_failure_envelopes_remain_readable" if fc == "valid_code_writer_repair_failure_v1" else "executor::tests::proposal_090_engine_owned_failure_envelope_sections_are_versioned_json"
-        if r.get("sha256") != sha256_file(fp) or fx.get("schema_version") != "p090_valid_failure_envelope_fixture_v1" or fx.get("fixture_class") != fc or env.get("schema_version") != exp_schema or env.get("source") != "engine_synthesized" or r.get("executable_test") != exp_test or (fc == "valid_code_writer_repair_failure_v1" and env.get("repair_attempt") != 1):
+        is_repair = fc == "valid_code_writer_repair_failure_v1"
+        exp_schema = "code_writer_repair_failure.v1" if is_repair else "code_writer_engine_failure.v1"
+        exp_test = "proposal_088_persistence::proposal_090_historical_failure_envelopes_remain_readable" if is_repair else "executor::tests::proposal_090_engine_owned_failure_envelope_sections_are_versioned_json"
+        if fx.get("fixture_class") != fc or env.get("schema_version") != exp_schema or env.get("source") != "engine_synthesized" or r.get("executable_test") != exp_test or (is_repair and env.get("repair_attempt") != 1):
             fail(pfx, f"{fc}: valid failure envelope validation failed")
 
     stable = "\n".join(read_text(pfx, root / p, p) for p in ("docs/reference/output-contracts-failure-evidence-and-recovery.md", "docs/reference/acp-runtime-transport.md", "docs/reference/rust-control-plane.md", "docs/reference/test-gates.md"))
@@ -2900,8 +2889,10 @@ def check_p094(root: Path, args: list[str]) -> None:
 
 
 def check_p096(root: Path, _args: list[str]) -> None:
-    require_terms("proposal-096", read_text("proposal-096", root / "scripts/test-gate.sh"), ["proposal-096|p096", "bounded tool output", "safe-search guard", "Proposal 082"], "test-gate.sh")
-    require_terms("proposal-096", read_text("proposal-096", root / "docs/reference/test-gates.md"), ["proposal-096|p096", "bounded tool output", "safe-search guard"], "docs/reference/test-gates.md")
+    require_file_terms("proposal-096", root, {
+        "scripts/test-gate.sh": ["proposal-096|p096", "bounded tool output", "safe-search guard", "Proposal 082"],
+        "docs/reference/test-gates.md": ["proposal-096|p096", "bounded tool output", "safe-search guard"],
+    })
     print("proposal-096 retained alias static checks passed")
 
 

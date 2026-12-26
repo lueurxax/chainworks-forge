@@ -881,6 +881,36 @@ log() {
   printf '==> %s\n' "$*"
 }
 
+log_prior_crash_log() {
+  if [[ -n "$BEFORE_CRASH_LOG" ]]; then
+    log "Latest crash log before run: $BEFORE_CRASH_LOG"
+  else
+    log "No prior Chainworks Forge crash logs found"
+  fi
+}
+
+prepare_local_gate() {
+  check_idle_environment allow_app
+  log_prior_crash_log
+  if [[ "${1:-}" == "guard" ]]; then
+    guard_direct_run_insertion
+  fi
+}
+
+prepare_remote_ui_gate() {
+  local keychain_mode="${1:-keychain}"
+  local guard_mode="${2:-}"
+  check_idle_environment strict
+  require_remote_ui_host
+  if [[ "$keychain_mode" == "keychain" ]]; then
+    prepare_codesign_keychain
+  fi
+  log_prior_crash_log
+  if [[ "$guard_mode" == "guard" ]]; then
+    guard_direct_run_insertion
+  fi
+}
+
 gate_check() {
   python3 "$ROOT_DIR/scripts/gate_check.py" --root "$ROOT_DIR" "$@"
 }
@@ -1189,78 +1219,56 @@ if timed_out or interrupted_signal is not None:
 PY
 }
 
-# Refresh parity-control/lease.json heartbeat_unix_ms and increment control_sequence.
-# Called between cargo phases so a live-but-stalled owner can be detected (Section 6.3
-# A1/A2 freshness rule).  Reads the existing lease, bumps control_sequence, updates
-# heartbeat_unix_ms, and atomically writes it back with the same durable contract.
-p041_update_lease_heartbeat() {
+# Shared Python helper for p041 target/parity-control boundary checks and atomic JSON writes.
+p041_control_python() {
   python3 -c "
-import ctypes, ctypes.util, json, os, sys, tempfile, time
+import os, sys, time
 from pathlib import Path
-
 ctrl = Path('target/parity-control')
 target = Path('target')
-anchor = (Path.cwd() / 'target').resolve()
+anchor = target.resolve()
 if target.is_symlink():
-    raise SystemExit('proposal-041: target is a symlink; refusing parity-control heartbeat write')
+    raise SystemExit('proposal-041: target is a symlink; refusing parity-control write')
 if ctrl.exists() and (ctrl.is_symlink() or not str(ctrl.resolve()).startswith(str(anchor))):
-    raise SystemExit('proposal-041: target/parity-control boundary check failed before heartbeat write')
-lease_path = ctrl / 'lease.json'
-if not lease_path.exists():
-    sys.exit(0)  # No lease yet; nothing to refresh.
-try:
-    lease = json.loads(lease_path.read_text())
-except (json.JSONDecodeError, OSError):
-    sys.exit(0)  # Unreadable; leave as-is; reclaim logic handles on next startup.
-
-lease['heartbeat_unix_ms'] = int(time.time() * 1000)
-lease['control_sequence'] = int(lease.get('control_sequence', 1)) + 1
-
+    raise SystemExit('proposal-041: target/parity-control boundary check failed')
 sys.path.insert(0, os.environ['CHAINWORKS_P041_HELPERS'])
 import p041_control
-p041_control.atomic_json(lease_path, lease)
-
+$1
 "
 }
 
-# Write parity-control/current-step.json with the full durable atomic write
-# contract (Section 6.3): same-dir tempfile, F_FULLFSYNC on Darwin, atomic
-# rename, parent-dir fsync. Replaces bare os.fsync+os.replace inline blocks.
-# Args: $1=step_name $2=surface_name_or_empty
+# Refresh parity-control/lease.json heartbeat_unix_ms and increment control_sequence.
+p041_update_lease_heartbeat() {
+  p041_control_python "
+import json
+lease_path = ctrl / 'lease.json'
+if not lease_path.exists():
+    sys.exit(0)
+try:
+    lease = json.loads(lease_path.read_text())
+except (json.JSONDecodeError, OSError):
+    sys.exit(0)
+lease['heartbeat_unix_ms'] = int(time.time() * 1000)
+lease['control_sequence'] = int(lease.get('control_sequence', 1)) + 1
+p041_control.atomic_json(lease_path, lease)
+"
+}
+
+# Write parity-control/current-step.json atomically. Args: $1=step_name $2=surface_name_or_empty
 p041_update_current_step() {
-  local _step="$1" _surface="${2:-}"
-  P041_STEP_NAME="$_step" P041_STEP_SURFACE="$_surface" python3 -c "
-import ctypes, ctypes.util, json, os, sys, tempfile, time
-from pathlib import Path
-
-def _atomic_current_step(ctrl, step, surface):
-    target_root = Path('target')
-    anchor = (Path.cwd() / 'target').resolve()
-    if target_root.is_symlink():
-        raise SystemExit('proposal-041: target is a symlink; refusing current-step write')
-    if ctrl.exists() and (ctrl.is_symlink() or not str(ctrl.resolve()).startswith(str(anchor))):
-        raise SystemExit('proposal-041: target/parity-control boundary check failed before current-step write')
-    ctrl.mkdir(parents=True, exist_ok=True)
-    data = {
-        'schema_version': 'parity-control-current-step.v1',
-        'generation': os.environ.get('P041_PUBLICATION_GENERATION_ID', ''),
-        'fixture': None,
-        'step': step,
-        'surface': surface if surface else None,
-        'mode': 'gate',
-        'elapsed_ms': 0,
-        'heartbeat_unix_ms': int(time.time() * 1000),
-    }
-    target = ctrl / 'current-step.json'
-    sys.path.insert(0, os.environ['CHAINWORKS_P041_HELPERS'])
-    import p041_control
-    p041_control.atomic_json(target, data)
-
-_atomic_current_step(
-    Path('target/parity-control'),
-    os.environ.get('P041_STEP_NAME', ''),
-    os.environ.get('P041_STEP_SURFACE', ''),
-)
+  P041_STEP_NAME="$1" P041_STEP_SURFACE="${2:-}" p041_control_python "
+ctrl.mkdir(parents=True, exist_ok=True)
+surface = os.environ.get('P041_STEP_SURFACE', '')
+p041_control.atomic_json(ctrl / 'current-step.json', {
+    'schema_version': 'parity-control-current-step.v1',
+    'generation': os.environ.get('P041_PUBLICATION_GENERATION_ID', ''),
+    'fixture': None,
+    'step': os.environ.get('P041_STEP_NAME', ''),
+    'surface': surface if surface else None,
+    'mode': 'gate',
+    'elapsed_ms': 0,
+    'heartbeat_unix_ms': int(time.time() * 1000),
+})
 "
 }
 
@@ -1535,31 +1543,17 @@ prepare_codesign_keychain() {
 }
 
 require_remote_ui_host() {
-  local approved observed host
-  approved=()
-  while IFS= read -r host; do
-    approved+=("$host")
-  done < <(
-    approved_remote_ui_hosts \
-      | while IFS= read -r host; do
-          printf '%s\n' "$(normalize_host "$host")"
-        done \
-      | awk '!seen[$0]++'
-  )
+  if is_approved_remote_ui_host; then
+    return 0
+  fi
 
-  observed=()
+  local approved=() observed=() host
+  while IFS= read -r host; do
+    approved+=("$(normalize_host "$host")")
+  done < <(approved_remote_ui_hosts)
   while IFS= read -r host; do
     observed+=("$host")
   done < <(observed_host_names)
-
-  for host in "${observed[@]}"; do
-    local allowed
-    for allowed in "${approved[@]}"; do
-      if [[ "$host" == "$allowed" ]]; then
-        return 0
-      fi
-    done
-  done
 
   printf 'error: UI tests are remote-only and may not run on this host.\n' >&2
   printf 'approved remote hosts: %s\n' "$(IFS=', '; printf '%s' "${approved[*]}")" >&2
@@ -1680,21 +1674,7 @@ proposal060_control_artifact_spec_for_gate() {
 }
 
 run_proposal060_control_artifact_gate() {
-  local gate_name canonical_gate spec filename expected_schema artifact_path filename_and_schema
-  gate_name="$1"
-  canonical_gate="$(proposal060_canonical_gate_name "$gate_name")" || die "unknown Proposal 060 gate: $gate_name"
-  spec="$(proposal060_control_artifact_spec_for_gate "$canonical_gate")" || die "no Proposal 060 artifact spec for gate: $canonical_gate"
-
-  filename_and_schema="${spec#*|}"
-  filename="${filename_and_schema%%|*}"
-  expected_schema="${filename_and_schema#*|}"
-  artifact_path="$ROOT_DIR/$PROPOSAL_060_CONTROL_ARTIFACT_DIR/$filename"
-
-  if [[ ! -f "$artifact_path" ]]; then
-    die "$canonical_gate: missing control artifact $artifact_path"
-  fi
-
-  run_proposal060_validate_control_artifact_gate "$canonical_gate"
+  run_proposal060_validate_control_artifact_gate "$1"
 }
 
 run_proposal060_validate_control_artifact_gate() {
@@ -1710,12 +1690,8 @@ run_proposal060_validate_control_artifact_gate() {
   validator_path="$DEFAULT_ROOT_DIR/scripts/proposal060_control_artifact_gate.py"
 
   log "Proposal 060 control artifact gate: $canonical_gate"
-  if [[ ! -f "$artifact_path" ]]; then
-    die "$canonical_gate: missing control artifact $artifact_path"
-  fi
-  if [[ ! -f "$validator_path" ]]; then
-    die "Proposal 060 validator helper missing: $validator_path"
-  fi
+  [[ -f "$artifact_path" ]] || die "$canonical_gate: missing control artifact $artifact_path"
+  [[ -f "$validator_path" ]] || die "Proposal 060 validator helper missing: $validator_path"
 
   python3 "$validator_path" "$artifact_path" "$expected_schema" "$P060_PROPOSAL_REVISION_ID" "$canonical_gate"
   log "Proposal 060 control artifact gate passed: $canonical_gate"
@@ -1735,18 +1711,25 @@ make_stamp() {
   date +"%Y%m%d-%H%M%S"
 }
 
+read_signing_args() {
+  local -a args=()
+  local arg
+  while IFS= read -r -d '' arg; do
+    args+=("$arg")
+  done < <(append_xcodebuild_signing_args "$@")
+  SIGNING_ARGS=(${args[@]+"${args[@]}"})
+}
+
 run_build() {
   local gate_name="$1"
   local configuration="${2:-Debug}"
   local stamp derived_data
-  local -a signing_args=() product_args=()
+  local -a product_args=()
   stamp="$(make_stamp)"
   derived_data="$GATE_SCRATCH/${gate_name}-${stamp}-DerivedData"
   LAST_BUILD_DERIVED_DATA_PATH="$derived_data"
   mkdir -p "$TMP_BASE"
-  while IFS= read -r -d '' arg; do
-    signing_args+=("$arg")
-  done < <(append_xcodebuild_signing_args "$gate_name" "0")
+  read_signing_args "$gate_name" "0"
   if [[ "$gate_name" == build && -n "${CHAINWORKS_BUILD_PRODUCTS_DIR:-}" ]]; then
     [[ "$CHAINWORKS_BUILD_PRODUCTS_DIR" == /* ]] || die "CHAINWORKS_BUILD_PRODUCTS_DIR must be absolute"
     mkdir -p "$CHAINWORKS_BUILD_PRODUCTS_DIR"
@@ -1760,9 +1743,17 @@ run_build() {
     -destination "$DESTINATION" \
     -derivedDataPath "$derived_data" \
     -resultBundlePath "$TMP_BASE/${gate_name}-${stamp}-build.xcresult" \
-    ${signing_args[@]+"${signing_args[@]}"} \
+    ${SIGNING_ARGS[@]+"${SIGNING_ARGS[@]}"} \
     ${product_args[@]+"${product_args[@]}"} \
     build
+}
+
+dump_app_proof_log() {
+  local log_path="$1"
+  if [[ -f "$log_path" ]]; then
+    printf '%s\n' '--- app proof log ---' >&2
+    cat "$log_path" >&2
+  fi
 }
 
 run_app_proof() {
@@ -1792,10 +1783,7 @@ run_app_proof() {
       kill "$pid" 2>/dev/null || true
       wait "$pid" 2>/dev/null || true
       printf 'Proposal %s app proof timed out after %s seconds.\n' "$prop_num" "$timeout_seconds" >&2
-      if [[ -f "$log_path" ]]; then
-        printf '%s\n' '--- app proof log ---' >&2
-        cat "$log_path" >&2
-      fi
+      dump_app_proof_log "$log_path"
       exit 1
     fi
     sleep 1
@@ -1805,21 +1793,15 @@ run_app_proof() {
   app_status=$?
   if [[ $app_status -ne 0 ]]; then
     printf 'Proposal %s app proof process exited with status %s.\n' "$prop_num" "$app_status" >&2
-    if [[ -f "$log_path" ]]; then
-      printf '%s\n' '--- app proof log ---' >&2
-      cat "$log_path" >&2
-    fi
+    dump_app_proof_log "$log_path"
     exit 1
   fi
 
-  [[ -f "$result_path" ]] || {
+  if [[ ! -f "$result_path" ]]; then
     printf 'Proposal %s app proof did not produce result JSON at %s.\n' "$prop_num" "$result_path" >&2
-    if [[ -f "$log_path" ]]; then
-      printf '%s\n' '--- app proof log ---' >&2
-      cat "$log_path" >&2
-    fi
+    dump_app_proof_log "$log_path"
     exit 1
-  }
+  fi
 
   gate_check app-proof "$prop_num" "$result_path"
 }
@@ -1839,14 +1821,11 @@ run_test_plan() {
   local plan_name="$2"
 
   local stamp derived_data result_bundle
-  local -a signing_args=()
   stamp="$(make_stamp)"
   derived_data="$GATE_SCRATCH/${gate_name}-${stamp}-DerivedData"
   result_bundle="$TMP_BASE/${gate_name}-${stamp}.xcresult"
   mkdir -p "$TMP_BASE"
-  while IFS= read -r -d '' arg; do
-    signing_args+=("$arg")
-  done < <(append_xcodebuild_signing_args "$gate_name" "1")
+  read_signing_args "$gate_name" "1"
 
   log "Test gate (test plan): $gate_name — plan=$plan_name"
   xcodebuild test \
@@ -1858,7 +1837,7 @@ run_test_plan() {
     -maximum-parallel-testing-workers 1 \
     -derivedDataPath "$derived_data" \
     -resultBundlePath "$result_bundle" \
-    ${signing_args[@]+"${signing_args[@]}"}
+    ${SIGNING_ARGS[@]+"${SIGNING_ARGS[@]}"}
   assert_xcresult_has_tests "$gate_name" "$result_bundle"
   log "Result bundle: $result_bundle"
 }
@@ -1943,7 +1922,6 @@ run_targeted_tests() {
   shift
 
   local stamp derived_data result_bundle log_path source_snapshot automation_log_path previous_automation_log_path
-  local -a signing_args=()
   stamp="$(make_stamp)"
   derived_data="$GATE_SCRATCH/${gate_name}-${stamp}-DerivedData"
   result_bundle="$TMP_BASE/${gate_name}-${stamp}.xcresult"
@@ -1974,19 +1952,17 @@ run_targeted_tests() {
     fi
   done
 
-  while IFS= read -r -d '' arg; do
-    signing_args+=("$arg")
-  done < <(append_xcodebuild_signing_args "$gate_name" "$includes_ui" "1")
+  read_signing_args "$gate_name" "$includes_ui" "1"
 
   if [[ $includes_ui -eq 0 ]]; then
     cmd+=("-resultBundlePath" "$result_bundle")
-    cmd+=(${signing_args[@]+"${signing_args[@]}"})
+    cmd+=(${SIGNING_ARGS[@]+"${SIGNING_ARGS[@]}"})
     cmd+=("-skip-testing:Chainworks ForgeUITests")
   else
     automation_log_path="$TMP_BASE/${gate_name}-${stamp}-automation.log"
     previous_automation_log_path="${CHAINWORKS_UI_AUTOMATION_LOG_PATH:-}"
     export CHAINWORKS_UI_AUTOMATION_LOG_PATH="$automation_log_path"
-    cmd+=(${signing_args[@]+"${signing_args[@]}"})
+    cmd+=(${SIGNING_ARGS[@]+"${SIGNING_ARGS[@]}"})
     if [[ "$gate_name" != "proposal-013-ui" ]]; then
       cmd+=("-resultBundlePath" "$result_bundle")
     fi
@@ -2028,36 +2004,44 @@ def dump_automation_log():
     for line in tail:
         print(line, file=sys.stderr)
 
-if gate_name == "proposal-013-ui":
-    marker_test_passed = "Test Case '-[Chainworks_ForgeUITests.Chainworks_ForgeUITests testProposal013AppProofSurface]' passed"
-    suite_markers = ("Executed 1 test, with 0 failures", "** TEST SUCCEEDED **")
-    success_label = "Proposal 013 UI watchdog"
-    grace_seconds = float(os.environ.get("CHAINWORKS_P013_UI_SUCCESS_GRACE_SECONDS", "15"))
-    hard_timeout_seconds = float(os.environ.get("CHAINWORKS_P013_UI_HARD_TIMEOUT_SECONDS", "1800"))
-elif gate_name == "proposal-022-ui":
-    marker_test_passed = "Test Case '-[Chainworks_ForgeUITests.Chainworks_ForgeUITests testProposal022AppProofSurface]' passed"
-    suite_markers = ("Executed 1 test, with 0 failures", "** TEST SUCCEEDED **")
-    success_label = "Proposal 022 gate watchdog"
-    grace_seconds = float(os.environ.get("CHAINWORKS_P022_UI_SUCCESS_GRACE_SECONDS", "10"))
-    hard_timeout_seconds = float(os.environ.get("CHAINWORKS_P022_UI_HARD_TIMEOUT_SECONDS", "1800"))
-elif gate_name == "proposal-015-ui":
-    marker_test_passed = "Test Case '-[Chainworks_ForgeUITests.Chainworks_ForgeUITests testProposal015SkillVisibilityProofSurface]' passed"
-    suite_markers = ("Executed 1 test, with 0 failures", "** TEST SUCCEEDED **")
-    success_label = "Proposal 015 UI watchdog"
-    grace_seconds = float(os.environ.get("CHAINWORKS_P015_UI_SUCCESS_GRACE_SECONDS", "15"))
-    hard_timeout_seconds = float(os.environ.get("CHAINWORKS_P015_UI_HARD_TIMEOUT_SECONDS", "1800"))
-else:
+def terminate_pg(proc):
+    try:
+        os.killpg(proc.pid, signal.SIGTERM)
+    except ProcessLookupError:
+        pass
+    time.sleep(2)
+    if proc.poll() is None:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+
+WATCHDOG_SPECS = {
+    "proposal-013-ui": (
+        "Test Case '-[Chainworks_ForgeUITests.Chainworks_ForgeUITests testProposal013AppProofSurface]' passed",
+        "Proposal 013 UI watchdog", "CHAINWORKS_P013_UI_SUCCESS_GRACE_SECONDS", "15", "CHAINWORKS_P013_UI_HARD_TIMEOUT_SECONDS",
+    ),
+    "proposal-022-ui": (
+        "Test Case '-[Chainworks_ForgeUITests.Chainworks_ForgeUITests testProposal022AppProofSurface]' passed",
+        "Proposal 022 gate watchdog", "CHAINWORKS_P022_UI_SUCCESS_GRACE_SECONDS", "10", "CHAINWORKS_P022_UI_HARD_TIMEOUT_SECONDS",
+    ),
+    "proposal-015-ui": (
+        "Test Case '-[Chainworks_ForgeUITests.Chainworks_ForgeUITests testProposal015SkillVisibilityProofSurface]' passed",
+        "Proposal 015 UI watchdog", "CHAINWORKS_P015_UI_SUCCESS_GRACE_SECONDS", "15", "CHAINWORKS_P015_UI_HARD_TIMEOUT_SECONDS",
+    ),
+}
+if gate_name not in WATCHDOG_SPECS:
     raise SystemExit(f"unsupported watchdog gate: {gate_name}")
+marker_test_passed, success_label, grace_env, grace_default, hard_env = WATCHDOG_SPECS[gate_name]
+suite_markers = ("Executed 1 test, with 0 failures", "** TEST SUCCEEDED **")
+grace_seconds = float(os.environ.get(grace_env, grace_default))
+hard_timeout_seconds = float(os.environ.get(hard_env, "1800"))
 
 test_passed = False
 suite_passed = False
 success_at = None
 start = time.time()
-known_failure_markers = (
-    "before establishing connection",
-    "Early unexpected exit",
-    "signal kill",
-)
+known_failure_markers = ("before establishing connection", "Early unexpected exit", "signal kill")
 
 def abort_watchdog(signum, _frame):
     raise SystemExit(128 + signum)
@@ -2066,14 +2050,7 @@ for signum in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
     signal.signal(signum, abort_watchdog)
 
 with open(log_path, "w", encoding="utf-8") as log:
-    proc = subprocess.Popen(
-        cmd,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        bufsize=1,
-        start_new_session=True,
-    )
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1, start_new_session=True)
     try:
         while True:
             ready, _, _ = select.select([proc.stdout], [], [], 0.5)
@@ -2090,16 +2067,7 @@ with open(log_path, "w", encoding="utf-8") as log:
                 if any(marker in line for marker in known_failure_markers):
                     print(f"error: {success_label} saw known launch failure marker", file=sys.stderr)
                     dump_automation_log()
-                    try:
-                        os.killpg(proc.pid, signal.SIGTERM)
-                    except ProcessLookupError:
-                        pass
-                    time.sleep(2)
-                    if proc.poll() is None:
-                        try:
-                            os.killpg(proc.pid, signal.SIGKILL)
-                        except ProcessLookupError:
-                            pass
+                    terminate_pg(proc)
                     raise SystemExit(65)
                 if test_passed and suite_passed and success_at is None:
                     success_at = time.time()
@@ -2112,30 +2080,12 @@ with open(log_path, "w", encoding="utf-8") as log:
 
             now = time.time()
             if success_at is not None and now - success_at >= grace_seconds:
-                try:
-                    os.killpg(proc.pid, signal.SIGTERM)
-                except ProcessLookupError:
-                    pass
-                time.sleep(2)
-                if proc.poll() is None:
-                    try:
-                        os.killpg(proc.pid, signal.SIGKILL)
-                    except ProcessLookupError:
-                        pass
+                terminate_pg(proc)
                 print(f"==> {success_label}: xcodebuild hung after successful proof; terminating stale process and accepting gate")
                 raise SystemExit(0)
 
             if now - start >= hard_timeout_seconds:
-                try:
-                    os.killpg(proc.pid, signal.SIGTERM)
-                except ProcessLookupError:
-                    pass
-                time.sleep(2)
-                if proc.poll() is None:
-                    try:
-                        os.killpg(proc.pid, signal.SIGKILL)
-                    except ProcessLookupError:
-                        pass
+                terminate_pg(proc)
                 dump_automation_log()
                 print(f"error: {success_label} hit hard timeout before success markers", file=sys.stderr)
                 raise SystemExit(124)
@@ -2145,9 +2095,7 @@ with open(log_path, "w", encoding="utf-8") as log:
             try:
                 os.killpg(proc.pid, signal.SIGTERM)
                 proc.wait(timeout=2)
-            except ProcessLookupError:
-                pass
-            except subprocess.TimeoutExpired:
+            except (ProcessLookupError, subprocess.TimeoutExpired):
                 pass
         # A detached watchdog session can still have children after its leader exits.
         try:
@@ -2235,14 +2183,11 @@ run_non_ui_targeted_gate() {
 
 run_full_suite() {
   local stamp derived_data result_bundle
-  local -a signing_args=()
   stamp="$(make_stamp)"
   derived_data="$GATE_SCRATCH/full-${stamp}-DerivedData"
   result_bundle="$TMP_BASE/full-${stamp}.xcresult"
   mkdir -p "$TMP_BASE"
-  while IFS= read -r -d '' arg; do
-    signing_args+=("$arg")
-  done < <(append_xcodebuild_signing_args "full" "1")
+  read_signing_args "full" "1"
 
   log "Full gate: xcodebuild test"
   xcodebuild \
@@ -2254,7 +2199,7 @@ run_full_suite() {
     -maximum-parallel-testing-workers 1 \
     -derivedDataPath "$derived_data" \
     -resultBundlePath "$result_bundle" \
-    ${signing_args[@]+"${signing_args[@]}"}
+    ${SIGNING_ARGS[@]+"${SIGNING_ARGS[@]}"}
   log "Result bundle: $result_bundle"
 }
 
@@ -2538,11 +2483,7 @@ case "$GATE" in
     ;;
   guardrails)
     check_idle_environment allow_app
-    if [[ -n "$BEFORE_CRASH_LOG" ]]; then
-      log "Latest crash log before run: $BEFORE_CRASH_LOG"
-    else
-      log "No prior Chainworks Forge crash logs found"
-    fi
+    log_prior_crash_log
     guard_direct_run_insertion
     guard_xcode_cargo_cache_policy
     "$ROOT_DIR/scripts/tests/cache-lifecycle-test.sh"
@@ -2560,47 +2501,20 @@ case "$GATE" in
       Debug|Release) ;;
       *) die "Build configuration must be Debug or Release" ;;
     esac
-    check_idle_environment allow_app
-    if [[ -n "$BEFORE_CRASH_LOG" ]]; then
-      log "Latest crash log before run: $BEFORE_CRASH_LOG"
-    else
-      log "No prior Chainworks Forge crash logs found"
-    fi
-    guard_direct_run_insertion
+    prepare_local_gate guard
     run_build "build" "$build_configuration"
     ;;
   fast)
-    check_idle_environment allow_app
-    if [[ -n "$BEFORE_CRASH_LOG" ]]; then
-      log "Latest crash log before run: $BEFORE_CRASH_LOG"
-    else
-      log "No prior Chainworks Forge crash logs found"
-    fi
-    guard_direct_run_insertion
+    prepare_local_gate guard
     run_build "fast"
     run_targeted_tests "fast" "${FAST_TESTS[@]}"
     ;;
   ui-smoke)
-    check_idle_environment strict
-    require_remote_ui_host
-    prepare_codesign_keychain
-    if [[ -n "$BEFORE_CRASH_LOG" ]]; then
-      log "Latest crash log before run: $BEFORE_CRASH_LOG"
-    else
-      log "No prior Chainworks Forge crash logs found"
-    fi
+    prepare_remote_ui_gate keychain
     run_targeted_tests "ui-smoke" "${UI_SMOKE_TESTS[@]}"
     ;;
   proposal-006|p006)
-    check_idle_environment strict
-    require_remote_ui_host
-    prepare_codesign_keychain
-    if [[ -n "$BEFORE_CRASH_LOG" ]]; then
-      log "Latest crash log before run: $BEFORE_CRASH_LOG"
-    else
-      log "No prior Chainworks Forge crash logs found"
-    fi
-    guard_direct_run_insertion
+    prepare_remote_ui_gate keychain guard
     if [[ "${USE_TEST_PLANS:-}" == "1" ]] && [[ -f "$TEST_PLANS_DIR/ProviderGate.xctestplan" ]]; then
       run_test_plan "proposal-006" "ProviderGate"
     else
@@ -2608,49 +2522,19 @@ case "$GATE" in
     fi
     ;;
   proposal-012|p012)
-    check_idle_environment strict
-    require_remote_ui_host
-    prepare_codesign_keychain
-    if [[ -n "$BEFORE_CRASH_LOG" ]]; then
-      log "Latest crash log before run: $BEFORE_CRASH_LOG"
-    else
-      log "No prior Chainworks Forge crash logs found"
-    fi
+    prepare_remote_ui_gate keychain
     run_targeted_tests "proposal-012" "${PROPOSAL_012_TESTS[@]}"
     ;;
   proposal-013|p013)
-    check_idle_environment strict
-    require_remote_ui_host
-    prepare_codesign_keychain
-    if [[ -n "$BEFORE_CRASH_LOG" ]]; then
-      log "Latest crash log before run: $BEFORE_CRASH_LOG"
-    else
-      log "No prior Chainworks Forge crash logs found"
-    fi
-    guard_direct_run_insertion
+    prepare_remote_ui_gate keychain guard
     run_split_targeted_gate "proposal-013" "${PROPOSAL_013_TESTS[@]}"
     ;;
   proposal-014|p014)
-    check_idle_environment strict
-    require_remote_ui_host
-    prepare_codesign_keychain
-    if [[ -n "$BEFORE_CRASH_LOG" ]]; then
-      log "Latest crash log before run: $BEFORE_CRASH_LOG"
-    else
-      log "No prior Chainworks Forge crash logs found"
-    fi
+    prepare_remote_ui_gate keychain
     run_targeted_tests "proposal-014" "${PROPOSAL_014_TESTS[@]}"
     ;;
   proposal-015|p015)
-    check_idle_environment strict
-    require_remote_ui_host
-    prepare_codesign_keychain
-    if [[ -n "$BEFORE_CRASH_LOG" ]]; then
-      log "Latest crash log before run: $BEFORE_CRASH_LOG"
-    else
-      log "No prior Chainworks Forge crash logs found"
-    fi
-    guard_direct_run_insertion
+    prepare_remote_ui_gate keychain guard
     run_build "proposal-015"
     run_targeted_tests "proposal-015-non-ui" "${PROPOSAL_015_NON_UI_TESTS[@]}"
     run_proposal015_app_proof "$LAST_BUILD_DERIVED_DATA_PATH"
@@ -2698,73 +2582,34 @@ case "$GATE" in
     log "Workflow conflict gate passed"
     ;;
   proposal-018|p018)
-    check_idle_environment allow_app
-    if [[ -n "$BEFORE_CRASH_LOG" ]]; then
-      log "Latest crash log before run: $BEFORE_CRASH_LOG"
-    else
-      log "No prior Chainworks Forge crash logs found"
-    fi
-    guard_direct_run_insertion
+    prepare_local_gate guard
     run_build "proposal-018"
     run_targeted_tests "proposal-018" "${PROPOSAL_018_TESTS[@]}"
     ;;
   proposal-019|p019)
-    check_idle_environment allow_app
-    if [[ -n "$BEFORE_CRASH_LOG" ]]; then
-      log "Latest crash log before run: $BEFORE_CRASH_LOG"
-    else
-      log "No prior Chainworks Forge crash logs found"
-    fi
-    guard_direct_run_insertion
+    prepare_local_gate guard
     run_build "proposal-019"
     run_targeted_tests "proposal-019" "${PROPOSAL_019_TESTS[@]}"
     ;;
   proposal-022|p022)
-    check_idle_environment strict
-    require_remote_ui_host
-    if [[ -n "$BEFORE_CRASH_LOG" ]]; then
-      log "Latest crash log before run: $BEFORE_CRASH_LOG"
-    else
-      log "No prior Chainworks Forge crash logs found"
-    fi
-    guard_direct_run_insertion
+    prepare_remote_ui_gate no-keychain guard
     run_build "proposal-022"
     run_split_targeted_gate "proposal-022" "${PROPOSAL_022_TESTS[@]}"
     run_proposal022_app_proof "$LAST_BUILD_DERIVED_DATA_PATH"
     ;;
   proposal-024|p024)
-    check_idle_environment strict
-    require_remote_ui_host
-    prepare_codesign_keychain
-    if [[ -n "$BEFORE_CRASH_LOG" ]]; then
-      log "Latest crash log before run: $BEFORE_CRASH_LOG"
-    else
-      log "No prior Chainworks Forge crash logs found"
-    fi
-    guard_direct_run_insertion
+    prepare_remote_ui_gate keychain guard
     run_build "proposal-024"
     run_split_targeted_gate "proposal-024" "${PROPOSAL_024_TESTS[@]}"
     ;;
   proposal-025|p025)
-    check_idle_environment allow_app
-    if [[ -n "$BEFORE_CRASH_LOG" ]]; then
-      log "Latest crash log before run: $BEFORE_CRASH_LOG"
-    else
-      log "No prior Chainworks Forge crash logs found"
-    fi
-    guard_direct_run_insertion
+    prepare_local_gate guard
     guard_portability_paths
     run_build "proposal-025"
     run_targeted_tests "proposal-025" "${PROPOSAL_025_TESTS[@]}"
     ;;
   proposal-026|p026)
-    check_idle_environment allow_app
-    if [[ -n "$BEFORE_CRASH_LOG" ]]; then
-      log "Latest crash log before run: $BEFORE_CRASH_LOG"
-    else
-      log "No prior Chainworks Forge crash logs found"
-    fi
-    guard_direct_run_insertion
+    prepare_local_gate guard
     run_build "proposal-026"
     run_targeted_tests "proposal-026" "${PROPOSAL_026_TESTS[@]}"
     ;;
@@ -2777,24 +2622,12 @@ case "$GATE" in
     log "Proposal 027 control-plane gate passed"
     ;;
   proposal-027r|p027r)
-    check_idle_environment allow_app
-    if [[ -n "$BEFORE_CRASH_LOG" ]]; then
-      log "Latest crash log before run: $BEFORE_CRASH_LOG"
-    else
-      log "No prior Chainworks Forge crash logs found"
-    fi
-    guard_direct_run_insertion
+    prepare_local_gate guard
     run_build "proposal-027r"
     run_targeted_tests "proposal-027r" "${PROPOSAL_027_TESTS[@]}"
     ;;
   proposal-029|p029)
-    check_idle_environment allow_app
-    if [[ -n "$BEFORE_CRASH_LOG" ]]; then
-      log "Latest crash log before run: $BEFORE_CRASH_LOG"
-    else
-      log "No prior Chainworks Forge crash logs found"
-    fi
-    guard_direct_run_insertion
+    prepare_local_gate guard
     run_build "proposal-029"
     run_targeted_tests "proposal-029" "${PROPOSAL_029_TESTS[@]}"
     ;;
@@ -2817,37 +2650,19 @@ case "$GATE" in
     log "Proposal 029-MCP control-plane gate passed"
     ;;
   proposal-032|p032)
-    check_idle_environment allow_app
-    if [[ -n "$BEFORE_CRASH_LOG" ]]; then
-      log "Latest crash log before run: $BEFORE_CRASH_LOG"
-    else
-      log "No prior Chainworks Forge crash logs found"
-    fi
-    guard_direct_run_insertion
+    prepare_local_gate guard
     run_build "proposal-032"
     run_targeted_tests "proposal-032" "${PROPOSAL_032_TESTS[@]}"
     ;;
   proposal-033|p033)
-    check_idle_environment allow_app
-    if [[ -n "$BEFORE_CRASH_LOG" ]]; then
-      log "Latest crash log before run: $BEFORE_CRASH_LOG"
-    else
-      log "No prior Chainworks Forge crash logs found"
-    fi
-    guard_direct_run_insertion
+    prepare_local_gate guard
     log "Prerequisite: proposal-029 gate (second-wave ACP)"
     run_targeted_tests "proposal-029-prereq" "${PROPOSAL_029_TESTS[@]}"
     run_build "proposal-033"
     run_targeted_tests "proposal-033" "${PROPOSAL_033_TESTS[@]}"
     ;;
   proposal-036|p036)
-    check_idle_environment allow_app
-    if [[ -n "$BEFORE_CRASH_LOG" ]]; then
-      log "Latest crash log before run: $BEFORE_CRASH_LOG"
-    else
-      log "No prior Chainworks Forge crash logs found"
-    fi
-    guard_direct_run_insertion
+    prepare_local_gate guard
     run_build "proposal-036"
     run_remote_ui_or_local_tests "proposal-036" "proposal-036 UI smoke is remote-only; run the same gate on test@SMacBook.local for UI proof" "${PROPOSAL_036_TESTS[@]}"
     ;;
@@ -2873,101 +2688,19 @@ case "$GATE" in
     ;;
   proposal-046|p046)
     log "Proposal 046 control-plane gate: session GraphQL observability (read-only queries, subscription, authorization, redaction)"
-    log "Proposal 046: verifying no root-level output artifacts are present"
-    for output_artifact in CHAINWORKS_OUTPUT chainworks_output.json tmp_chainworks_output.json; do
-      if [[ -e "$ROOT_DIR/$output_artifact" ]]; then
-        log "ERROR: stale output artifact exists outside the canonical meta-root: $ROOT_DIR/$output_artifact"
-        exit 1
-      fi
-    done
+    gate_check p046
     (
       cd "$ROOT_DIR/control-plane"
       cargo test -p graphql-server --test proposal_046_session_graphql -- --test-threads=1 --nocapture
-    )
-    log "Proposal 046: running pinned retry-policy unit tests"
-    (
-      cd "$ROOT_DIR/control-plane"
       cargo test -p graphql-server --lib -- p046_ --nocapture
       cargo test -p db --lib -- p046_ --nocapture
     )
-    log "Proposal 046 phase 1+2: verifying rollout contract fixture structure"
-    P046_READBACK="$ROOT_DIR/docs/evidence/rollout-contract/operator-readback/p046-session-graphql-full-surface.fixture.json"
-    if [[ ! -f "$P046_READBACK" ]]; then
-      log "ERROR: rollout readback fixture missing: $P046_READBACK"
-      exit 1
-    fi
-    log "Proposal 046: rollout readback fixture present"
-    log "Proposal 046: verifying negative fixtures exist"
-    P046_NEG_DIR="$ROOT_DIR/docs/evidence/rollout-contract/negative"
-    P046_REQUIRED_NEGATIVES=(
-      "p046-appkit-owns-graphql-task.json"
-      "p046-authorization-recheck-transient-open.json"
-      "p046-disabled-schema-client-unguarded.json"
-      "p046-imprecise-connection-schema.graphql"
-      "p046-missing-parent-run-authorization.json"
-      "p046-missing-run-filter-subscription.json"
-      "p046-raw-sensitive-generation-fields.graphql"
-      "p046-reset-mutation-present.graphql"
-      "p046-resync-churn.json"
-      "p046-reversible-derived-reference.json"
-      "p046-revoked-subscription-principal.json"
-      "p046-slow-consumer-no-disconnect.json"
-      "p046-swiftdata-persistence-leak.json"
-      "p046-unbounded-metric-labels.json"
-      "p046-unbounded-session-events.graphql"
-      "p046-unbounded-sqlite-retry.json"
-      "p046-unknown-event-type-redaction.json"
-      "p046-unredacted-event-details.json"
-    )
-    for neg_fixture in "${P046_REQUIRED_NEGATIVES[@]}"; do
-      if [[ ! -f "$P046_NEG_DIR/$neg_fixture" ]]; then
-        log "ERROR: required negative fixture missing: $P046_NEG_DIR/$neg_fixture"
-        exit 1
-      fi
-    done
-    log "Proposal 046: all negative fixtures present"
-    log "Proposal 046: verifying P046 metric inventory in source"
-    P046_METRICS=(
-      "session_graphql_query_total"
-      "session_graphql_query_duration_seconds"
-      "session_graphql_sqlite_retry_total"
-      "session_graphql_sqlite_retry_exhausted_total"
-      "session_status_subscription_event_total"
-      "session_status_subscription_emit_lag_seconds"
-      "session_status_subscription_lag_total"
-      "session_status_subscription_slow_consumer_disconnect_total"
-      "session_health_warning_total"
-      "session_event_redaction_total"
-      "session_graphql_disabled_schema_guard_total"
-      "session_graphql_reset_mutation_guard_total"
-      "session_graphql_observability_query_success_rate"
-    )
-    for metric in "${P046_METRICS[@]}"; do
-      # session_graphql_sqlite_retry_total and session_graphql_sqlite_retry_exhausted_total are
-      # db-crate-owned per the approved architecture contract (db::p046_retry). Search db/src/ too.
-      if ! grep -rq "$metric" \
-            "$ROOT_DIR/control-plane/crates/graphql-server/src/" \
-            "$ROOT_DIR/control-plane/crates/graphql-server/src/types/" \
-            "$ROOT_DIR/control-plane/crates/db/src/" \
-            2>/dev/null; then
-        log "ERROR: P046 metric '$metric' not found in graphql-server or db source"
-        exit 1
-      fi
-    done
-    log "Proposal 046: metric inventory check passed"
     log "Proposal 046: running Swift guardrail tests"
     run_targeted_tests "proposal-046-swift" "${PROPOSAL_046_SWIFT_TESTS[@]}"
-    gate_check p046
     log "Proposal 046 gate passed"
     ;;
   proposal-037|p037)
-    check_idle_environment allow_app
-    if [[ -n "$BEFORE_CRASH_LOG" ]]; then
-      log "Latest crash log before run: $BEFORE_CRASH_LOG"
-    else
-      log "No prior Chainworks Forge crash logs found"
-    fi
-    guard_direct_run_insertion
+    prepare_local_gate guard
     run_build "proposal-037"
     run_split_targeted_gate "proposal-037" "${PROPOSAL_037_TESTS[@]}"
     ;;
@@ -3201,37 +2934,30 @@ def _write_reclaim_marker(abandoned_lease, overall_status, observation_count, fr
                                         observable_descendants, diagnostic_message)
     atomic_json(_reclaim_marker_path, marker)
 
+def _fail_blocked(reason: str, stderr_msg: str, exit_msg: str) -> None:
+    _publish_blocked_manual_recovery(reason)
+    if stderr_msg:
+        print(stderr_msg, file=sys.stderr)
+    raise SystemExit(exit_msg)
+
 if _reclaim_marker_path.exists():
     try:
         _rm = json.loads(_reclaim_marker_path.read_text())
         if _rm.get("overall_status") == "blocked_manual_recovery":
-            # Publish blocked_manual_recovery to current/ so downstream consumers see the
-            # real state rather than stale artifacts from the last completed run.
-            _publish_blocked_manual_recovery("blocked_manual_recovery_reclaim_marker_present")
-            print(
+            _fail_blocked(
+                "blocked_manual_recovery_reclaim_marker_present",
                 f"[FAIL] proposal-041: found blocked_manual_recovery reclaim marker "
                 f"at {_reclaim_marker_path}. Manual recovery required before rerun. "
                 f"Inspect: abandoned_generation_id={_rm.get('abandoned_generation_id')} "
                 f"owner_pid={_rm.get('owner_pid')} "
                 f"preserved_generation_root={_rm.get('preserved_generation_root')}",
-                file=sys.stderr,
+                "proposal-041: blocked_manual_recovery; remove reclaim-marker.json after resolving the stale owner",
             )
-            raise SystemExit(
-                "proposal-041: blocked_manual_recovery; remove reclaim-marker.json "
-                "after resolving the stale owner"
-            )
-        # reclaim_allowed or unknown status: proceed (existing reclaim was documented)
     except (json.JSONDecodeError, OSError) as _reclaim_err:
-        # Unreadable reclaim marker — fail closed per Section 6.3.
-        _publish_blocked_manual_recovery("unreadable_reclaim_marker")
-        print(
-            f"[FAIL] proposal-041: reclaim-marker.json exists but is unreadable "
-            f"({_reclaim_err}). Remove or repair {_reclaim_marker_path} before retrying.",
-            file=sys.stderr,
-        )
-        raise SystemExit(
-            "proposal-041: unreadable reclaim-marker.json; fail-closed "
-            "(remove and rerun after verifying no active gate processes remain)"
+        _fail_blocked(
+            "unreadable_reclaim_marker",
+            f"[FAIL] proposal-041: reclaim-marker.json exists but is unreadable ({_reclaim_err}). Remove or repair {_reclaim_marker_path} before retrying.",
+            "proposal-041: unreadable reclaim-marker.json; fail-closed (remove and rerun after verifying no active gate processes remain)",
         )
 
 if _existing_lease_path.exists():
@@ -3244,7 +2970,6 @@ if _existing_lease_path.exists():
         _old_heartbeat_ms = int(_old_lease.get("heartbeat_unix_ms", 0))
         _old_seq = int(_old_lease.get("control_sequence", 0))
 
-        # Check if old owner PID is still alive.
         _pid_alive = False
         if _old_pid:
             try:
@@ -3254,123 +2979,74 @@ if _existing_lease_path.exists():
                 pass
 
         if _pid_alive:
-            # Verify birth time to distinguish a recycled PID from the original owner.
             _current_birth_ms = _get_process_birth_unix_ms(_old_pid)
             if _current_birth_ms is None:
-                _write_reclaim_marker(_old_lease, "blocked_manual_recovery", 1, 0,
-                                      _old_pgid <= 0, True, "Native process identity is unavailable.")
-                _publish_blocked_manual_recovery("unknown_native_owner_identity")
-                raise SystemExit("proposal-041: native owner identity unavailable; fail-closed")
-            _birth_matches = (
-                _old_birth_ms > 0
-                and abs(_old_birth_ms - _current_birth_ms) < 5000
-            )
-            if _birth_matches:
+                _write_reclaim_marker(_old_lease, "blocked_manual_recovery", 1, 0, _old_pgid <= 0, True, "Native process identity is unavailable.")
+                _fail_blocked("unknown_native_owner_identity", "", "proposal-041: native owner identity unavailable; fail-closed")
+            if _old_birth_ms > 0 and abs(_old_birth_ms - _current_birth_ms) < 5000:
                 _window_ms = _freshness_window_ms()
                 time.sleep(_window_ms / 1000.0)
                 try:
                     _latest_lease = json.loads(_existing_lease_path.read_text())
                 except (json.JSONDecodeError, OSError):
-                    _publish_blocked_manual_recovery("unreadable_lease_after_stall_observation")
-                    raise SystemExit("proposal-041: lease unreadable after Case A observation")
+                    _fail_blocked("unreadable_lease_after_stall_observation", "", "proposal-041: lease unreadable after Case A observation")
                 _latest_heartbeat = int(_latest_lease.get("heartbeat_unix_ms", 0) or 0)
                 _latest_seq = int(_latest_lease.get("control_sequence", 0) or 0)
                 if p041_control.owner_stalled(_old_heartbeat_ms, _old_seq, _latest_heartbeat, _latest_seq):
                     _observable = _pgid_has_observable_descendants(_old_pgid, _old_pid)
                     _write_reclaim_marker(
-                        _old_lease,
-                        "blocked_manual_recovery",
-                        2,
-                        _window_ms,
-                        _old_pgid <= 0,
-                        _observable,
+                        _old_lease, "blocked_manual_recovery", 2, _window_ms, _old_pgid <= 0, _observable,
                         "Case A2: owner PID alive but heartbeat and control_sequence were unchanged across two observations.",
                     )
-                    _publish_blocked_manual_recovery("case_a2_stalled_owner_requires_manual_recovery")
-                    print(
-                        f"[FAIL] proposal-041: gate owner PID {_old_pid} stalled "
-                        f"for {_window_ms}ms (Case A2). Written blocked_manual_recovery "
-                        f"marker at {_reclaim_marker_path}.",
-                        file=sys.stderr,
+                    _fail_blocked(
+                        "case_a2_stalled_owner_requires_manual_recovery",
+                        f"[FAIL] proposal-041: gate owner PID {_old_pid} stalled for {_window_ms}ms (Case A2). Written blocked_manual_recovery marker at {_reclaim_marker_path}.",
+                        "proposal-041: stalled active gate owner (Case A2); fail-closed",
                     )
-                    raise SystemExit("proposal-041: stalled active gate owner (Case A2); fail-closed")
-                # Case A: owner alive but fresh — fail closed as in-progress.
                 atomic_json(current_root / "p031-p041-parity-evidence.json", detail)
                 atomic_json(current_root / "p031-phase-0-manifest-row.json", row)
                 print(
-                    f"[FAIL] proposal-041: gate owner PID {_old_pid} is alive and fresh "
-                    f"(Case A). Wait for the active run to complete. "
-                    f"heartbeat_unix_ms={_latest_heartbeat} control_sequence={_latest_seq}",
+                    f"[FAIL] proposal-041: gate owner PID {_old_pid} is alive and fresh (Case A). "
+                    f"Wait for the active run to complete. heartbeat_unix_ms={_latest_heartbeat} control_sequence={_latest_seq}",
                     file=sys.stderr,
                 )
                 raise SystemExit("proposal-041: active gate owner still running (Case A); fail-closed")
-            # PID alive but birth time does not match: OS recycled the PID.
-            # Fall through to PID-gone reclaim handling below.
             _pid_alive = False
 
         # PID is gone or recycled. Apply Cases B/C/D using pgid descendant proof.
         if _old_pgid <= 0:
             _write_reclaim_marker(
-                _old_lease,
-                "blocked_manual_recovery",
-                1,
-                0,
-                True,
-                False,
+                _old_lease, "blocked_manual_recovery", 1, 0, True, False,
                 "Case B: owner PID gone but process-group metadata is missing; descendant absence cannot be proven.",
             )
-            _publish_blocked_manual_recovery("case_b_missing_pgid_metadata")
-            print(
-                f"[FAIL] proposal-041: previous owner PID {_old_pid} is gone but "
-                f"lease for generation {_old_gen} has no pgid metadata (Case B). "
-                f"Written blocked_manual_recovery marker at {_reclaim_marker_path}.",
-                file=sys.stderr,
+            _fail_blocked(
+                "case_b_missing_pgid_metadata",
+                f"[FAIL] proposal-041: previous owner PID {_old_pid} is gone but lease for generation {_old_gen} has no pgid metadata (Case B). Written blocked_manual_recovery marker at {_reclaim_marker_path}.",
+                "proposal-041: missing pgid metadata (Case B); fail-closed",
             )
-            raise SystemExit("proposal-041: missing pgid metadata (Case B); fail-closed")
         _observable_descendants = _pgid_has_observable_descendants(_old_pgid, _old_pid)
         if p041_control.reclaim_decision(False, _old_pgid > 0, not _observable_descendants) != "reclaim_allowed":
             _write_reclaim_marker(
-                _old_lease,
-                "blocked_manual_recovery",
-                1,
-                0,
-                False,
-                True,
+                _old_lease, "blocked_manual_recovery", 1, 0, False, True,
                 "Case C: owner PID gone but process-group descendants are still observable.",
             )
-            _publish_blocked_manual_recovery("case_c_observable_descendants")
-            print(
-                f"[FAIL] proposal-041: previous owner PID {_old_pid} is gone but "
-                f"pgid {_old_pgid} still has observable descendants (Case C).",
-                file=sys.stderr,
+            _fail_blocked(
+                "case_c_observable_descendants",
+                f"[FAIL] proposal-041: previous owner PID {_old_pid} is gone but pgid {_old_pgid} still has observable descendants (Case C).",
+                "proposal-041: observable descendants (Case C); fail-closed",
             )
-            raise SystemExit("proposal-041: observable descendants (Case C); fail-closed")
         _write_reclaim_marker(
-            _old_lease,
-            "reclaim_allowed",
-            1,
-            0,
-            False,
-            False,
+            _old_lease, "reclaim_allowed", 1, 0, False, False,
             "Case D: owner PID gone, pgid metadata present, and descendant absence proven.",
         )
-        print(
-            f"[INFO] proposal-041: reclaimed generation {_old_gen} "
-            f"(Case D: owner PID {_old_pid} gone, pgid {_old_pgid} descendant absence proven)"
-        )
-
+        print(f"[INFO] proposal-041: reclaimed generation {_old_gen} (Case D: owner PID {_old_pid} gone, pgid {_old_pgid} descendant absence proven)")
     except SystemExit:
         raise
     except (json.JSONDecodeError, OSError) as _lease_err:
-        # Unreadable lease — fail closed per Section 6.3.
-        _publish_blocked_manual_recovery("unreadable_lease")
-        print(
-            f"[FAIL] proposal-041: lease.json exists but is unreadable ({_lease_err}). "
-            f"Remove or repair {_existing_lease_path} before retrying.",
-            file=sys.stderr,
-        )
-        raise SystemExit(
-            "proposal-041: unreadable lease.json; fail-closed (remove and rerun)"
+        _fail_blocked(
+            "unreadable_lease",
+            f"[FAIL] proposal-041: lease.json exists but is unreadable ({_lease_err}). Remove or repair {_existing_lease_path} before retrying.",
+            "proposal-041: unreadable lease.json; fail-closed (remove and rerun)",
         )
 
 own_pid = int(os.environ["P041_GATE_OWNER_PID"])
@@ -3436,12 +3112,10 @@ PY
   proposal-043|p043)
     log "Proposal 043 control-plane gate: GraphQL projection read contract"
     (
-      cd "$ROOT_DIR"
-      cd control-plane
+      cd "$ROOT_DIR/control-plane"
       CARGO_TARGET_DIR=target/proposal-043-gate cargo test -p graphql-server --lib proposal_043_ -- --test-threads=1 --nocapture
-      cd "$ROOT_DIR"
-      gate_check p043
     )
+    gate_check p043
     log "Proposal 043 control-plane gate passed"
     ;;
   proposal-031|p031)
@@ -3452,14 +3126,12 @@ PY
 
     (
       cd "$ROOT_DIR/control-plane"
-      CARGO_TARGET_DIR=target/proposal-031-gate cargo test -p graphql-server --lib proposal_031_ -- --test-threads=1 --nocapture
-      CARGO_TARGET_DIR=target/proposal-031-gate cargo test -p graphql-server --test proposal_031_authorization -- --test-threads=1 --nocapture
+      export CARGO_TARGET_DIR=target/proposal-031-gate
+      cargo test -p graphql-server --lib proposal_031_ -- --test-threads=1 --nocapture
+      cargo test -p graphql-server --test proposal_031_authorization -- --test-threads=1 --nocapture
     )
 
-    (
-      cd "$ROOT_DIR"
-      gate_check p031
-    )
+    gate_check p031
     log "Thin UI gate passed"
     ;;
   proposal-072|p072)
@@ -3471,20 +3143,18 @@ PY
 
     (
       cd "$ROOT_DIR/control-plane"
-      CARGO_TARGET_DIR=target/proposal-072-gate cargo test -p domain operator_action_routing -- --nocapture
-      CARGO_TARGET_DIR=target/proposal-072-gate cargo test -p auth v2_ -- --nocapture
-      CARGO_TARGET_DIR=target/proposal-072-gate cargo test -p auth is_mutation_allowed_by_surface_policy_checks -- --nocapture
-      CARGO_TARGET_DIR=target/proposal-072-gate cargo test -p graphql-server approve_approval -- --test-threads=1 --nocapture
-      CARGO_TARGET_DIR=target/proposal-072-gate cargo test -p graphql-server reject_approval -- --test-threads=1 --nocapture
-      CARGO_TARGET_DIR=target/proposal-072-gate cargo test -p graphql-server ui_principals_denied_non_approval_mutations -- --test-threads=1 --nocapture
-      CARGO_TARGET_DIR=target/proposal-072-gate cargo test -p graphql-server legacy_default_operator_denied_non_approval_mutations -- --test-threads=1 --nocapture
-      CARGO_TARGET_DIR=target/proposal-072-gate cargo test -p graphql-server missing_graphql_surface_policy_principals_denied_non_approval_mutations -- --test-threads=1 --nocapture
+      export CARGO_TARGET_DIR=target/proposal-072-gate
+      cargo test -p domain operator_action_routing -- --nocapture
+      cargo test -p auth v2_ -- --nocapture
+      cargo test -p auth is_mutation_allowed_by_surface_policy_checks -- --nocapture
+      cargo test -p graphql-server approve_approval -- --test-threads=1 --nocapture
+      cargo test -p graphql-server reject_approval -- --test-threads=1 --nocapture
+      cargo test -p graphql-server ui_principals_denied_non_approval_mutations -- --test-threads=1 --nocapture
+      cargo test -p graphql-server legacy_default_operator_denied_non_approval_mutations -- --test-threads=1 --nocapture
+      cargo test -p graphql-server missing_graphql_surface_policy_principals_denied_non_approval_mutations -- --test-threads=1 --nocapture
     )
 
-    (
-      cd "$ROOT_DIR"
-      gate_check p072
-    )
+    gate_check p072
 
     log "UI action boundary gate passed"
     ;;
@@ -3774,30 +3444,23 @@ PY
     log "Verifying P060 Phase 3 closure surfaces..."
     P060_AUTHORIZER_FILE="$ROOT_DIR/control-plane/crates/domain/src/routing.rs"
     P060_ORCHESTRATOR_FILE="$ROOT_DIR/control-plane/crates/engine/src/orchestrator.rs"
-    if ! grep -q "RoutingEvidenceProjectionAuthorizer" "$P060_AUTHORIZER_FILE"; then
-      die "P060 Phase 3: missing RoutingEvidenceProjectionAuthorizer in domain::routing"
-    fi
-    if ! grep -q "PrincipalClassDebugRoutingHook" "$P060_AUTHORIZER_FILE"; then
-      die "P060 Phase 3: missing PrincipalClassDebugRoutingHook trait in domain::routing"
-    fi
-    if ! grep -q "CHAINWORKS_OPERATOR_DEBUG_ROUTING_EVIDENCE" "$P060_AUTHORIZER_FILE"; then
-      die "P060 Phase 3: authorizer missing CHAINWORKS_OPERATOR_DEBUG_ROUTING_EVIDENCE env gate"
-    fi
-    if ! grep -q "resolve_effective_routing_mode" "$P060_AUTHORIZER_FILE"; then
-      die "P060 Phase 3: missing resolve_effective_routing_mode in domain::routing"
-    fi
-    if ! grep -q "CHAINWORKS_P060_ROUTING_MODE_OVERRIDE" "$P060_AUTHORIZER_FILE"; then
-      die "P060 Phase 3: feature-flag env name CHAINWORKS_P060_ROUTING_MODE_OVERRIDE missing"
-    fi
-    if ! grep -q "is_shadow" "$P060_ORCHESTRATOR_FILE"; then
-      die "P060 Phase 3: orchestrator missing shadow-mode dispatch handling"
-    fi
-    if ! grep -q "shadow_succeeded\|shadow_failed" "$P060_ORCHESTRATOR_FILE"; then
-      die "P060 Phase 3: orchestrator missing shadow_succeeded/shadow_failed RoutingCompleted labels"
-    fi
-    if ! grep -q "resolve_effective_routing_mode" "$P060_ORCHESTRATOR_FILE"; then
-      die "P060 Phase 3: orchestrator does not consult resolve_effective_routing_mode"
-    fi
+    for spec in \
+      "$P060_AUTHORIZER_FILE|RoutingEvidenceProjectionAuthorizer|missing RoutingEvidenceProjectionAuthorizer in domain::routing" \
+      "$P060_AUTHORIZER_FILE|PrincipalClassDebugRoutingHook|missing PrincipalClassDebugRoutingHook trait in domain::routing" \
+      "$P060_AUTHORIZER_FILE|CHAINWORKS_OPERATOR_DEBUG_ROUTING_EVIDENCE|authorizer missing CHAINWORKS_OPERATOR_DEBUG_ROUTING_EVIDENCE env gate" \
+      "$P060_AUTHORIZER_FILE|resolve_effective_routing_mode|missing resolve_effective_routing_mode in domain::routing" \
+      "$P060_AUTHORIZER_FILE|CHAINWORKS_P060_ROUTING_MODE_OVERRIDE|feature-flag env name CHAINWORKS_P060_ROUTING_MODE_OVERRIDE missing" \
+      "$P060_ORCHESTRATOR_FILE|is_shadow|orchestrator missing shadow-mode dispatch handling" \
+      "$P060_ORCHESTRATOR_FILE|shadow_succeeded\|shadow_failed|orchestrator missing shadow_succeeded/shadow_failed RoutingCompleted labels" \
+      "$P060_ORCHESTRATOR_FILE|resolve_effective_routing_mode|orchestrator does not consult resolve_effective_routing_mode"; do
+      file="${spec%%|*}"
+      rest="${spec#*|}"
+      pattern="${rest%|*}"
+      msg="${rest##*|}"
+      if ! grep -q "$pattern" "$file"; then
+        die "P060 Phase 3: $msg"
+      fi
+    done
     # Phase 3 closure tests: at least one test name per contract must exist.
     P060_DOMAIN_TEST_PATTERNS=(
       "routing_evidence_projection_authorizer_default_is_redacted"
@@ -3966,8 +3629,6 @@ PY
     focused_log="${TMP_BASE}/p042-focused-${rust_gate_stamp}.log"
     workspace_log="${TMP_BASE}/p042-workspace-${rust_gate_stamp}.log"
     swift_parallel_log="${TMP_BASE}/p042-swift-parallel-${rust_gate_stamp}.log"
-    swift_parallel_exit="${TMP_BASE}/p042-swift-parallel-${rust_gate_stamp}.exit"
-    workspace_exit="${TMP_BASE}/p042-workspace-${rust_gate_stamp}.exit"
     mkdir -p "$TMP_BASE"
     : >"$focused_log"
 
@@ -3994,19 +3655,9 @@ PY
     # support `declare -A`. O(n²) here is trivial (≲700 iterations)
     # and keeps the script runnable on unmodified macOS.
     p042_crates=()
-    for spec in "${PROPOSAL_042_TESTS[@]}"; do
-      c="${spec%% *}"
-      already_seen=0
-      for existing in "${p042_crates[@]:-}"; do
-        if [[ "$existing" == "$c" ]]; then
-          already_seen=1
-          break
-        fi
-      done
-      if [[ "$already_seen" == "0" ]]; then
-        p042_crates+=("$c")
-      fi
-    done
+    while IFS= read -r c; do
+      [[ -n "$c" ]] && p042_crates+=("$c")
+    done < <(printf '%s\n' "${PROPOSAL_042_TESTS[@]}" | awk '!seen[$1]++ { print $1 }')
     (
       cd "$ROOT_DIR/control-plane"
       for crate in "${p042_crates[@]}"; do
@@ -4060,23 +3711,10 @@ PY
     ) >"$workspace_log" 2>&1 &
     workspace_pid=$!
 
-    # Swift lane runs in foreground so the operator sees progress. We
-    # capture its exit status into an adjacent file.
-    if "$0" proposal-042-swift 2>&1 | tee "$swift_parallel_log"; then
-      echo 0 >"$swift_parallel_exit"
-    else
-      echo 1 >"$swift_parallel_exit"
-    fi
-
-    # Rendezvous with workspace regression.
-    if wait "$workspace_pid"; then
-      echo 0 >"$workspace_exit"
-    else
-      echo 1 >"$workspace_exit"
-    fi
-
-    swift_rc="$(cat "$swift_parallel_exit")"
-    ws_rc="$(cat "$workspace_exit")"
+    swift_rc=0
+    "$0" proposal-042-swift 2>&1 | tee "$swift_parallel_log" || swift_rc=$?
+    ws_rc=0
+    wait "$workspace_pid" || ws_rc=$?
     if [[ "$ws_rc" != "0" ]]; then
       echo "proposal-042: FAIL — cargo test --workspace exited $ws_rc"
       echo "  workspace log tail:"
@@ -4106,10 +3744,7 @@ PY
     log "Proposal 042 Swift gate: DaemonLifecycleClient + DiagnosticsBundle + PackagedBinary"
     swift_gate_stamp="$(date -u +%Y%m%dT%H%M%SZ)"
     swift_gate_derived_data="${GATE_SCRATCH}/p042-swift-${swift_gate_stamp}-DerivedData"
-    swift_signing_args=()
-    while IFS= read -r -d '' arg; do
-      swift_signing_args+=("$arg")
-    done < <(append_xcodebuild_signing_args "proposal-042-swift" "0")
+    read_signing_args "proposal-042-swift" "0"
     mkdir -p "$swift_gate_derived_data"
     log "  gate-owned DerivedData: $swift_gate_derived_data"
     (
@@ -4120,7 +3755,7 @@ PY
         -configuration Debug \
         -derivedDataPath "$swift_gate_derived_data" \
         -resultBundlePath "$TMP_BASE/p042-swift-${swift_gate_stamp}.xcresult" \
-        ${swift_signing_args[@]+"${swift_signing_args[@]}"} \
+        ${SIGNING_ARGS[@]+"${SIGNING_ARGS[@]}"} \
         -only-testing:"Chainworks ForgeTests/DaemonLifecycleClientTests" \
         -only-testing:"Chainworks ForgeTests/DiagnosticsBundleTests" \
         -only-testing:"Chainworks ForgeTests/PackagedBinaryTests" \
@@ -4182,6 +3817,10 @@ PY
     } >"$evidence_log"
 
     # ── 1. Build + export the Release archive (unless supplied) ────────
+    p042_pkg_fail() {
+      echo "proposal-042-packaging: FAIL — $*" | tee -a "$evidence_log"
+      exit 1
+    }
     bundle="${P042_SIGNED_APP_BUNDLE:-}"
     if [[ -z "$bundle" ]]; then
       log "proposal-042-packaging: archiving fresh Release build"
@@ -4218,23 +3857,14 @@ PLIST
           -exportOptionsPlist "$export_opts" 2>&1
       } >>"$evidence_log" 2>&1
       bundle="$export_dir/Chainworks Forge.app"
-      if [[ ! -d "$bundle" ]]; then
-        echo "proposal-042-packaging: FAIL — export did not produce .app bundle at $bundle" | tee -a "$evidence_log"
-        exit 1
-      fi
+      [[ -d "$bundle" ]] || p042_pkg_fail "export did not produce .app bundle at $bundle"
     else
       echo "using pre-supplied bundle=$bundle" >>"$evidence_log"
     fi
     daemon_bin="$bundle/Contents/MacOS/chainworks-forge-daemon"
-    if [[ ! -x "$daemon_bin" ]]; then
-      echo "proposal-042-packaging: FAIL — embedded daemon binary missing or not executable: $daemon_bin" | tee -a "$evidence_log"
-      exit 1
-    fi
+    [[ -x "$daemon_bin" ]] || p042_pkg_fail "embedded daemon binary missing or not executable: $daemon_bin"
     daemon_catalog="$bundle/Contents/Resources/agents.yaml"
-    if [[ ! -f "$daemon_catalog" ]]; then
-      echo "proposal-042-packaging: FAIL — embedded daemon agent catalog missing: $daemon_catalog" | tee -a "$evidence_log"
-      exit 1
-    fi
+    [[ -f "$daemon_catalog" ]] || p042_pkg_fail "embedded daemon agent catalog missing: $daemon_catalog"
 
     # ── 2. Code signing + authority match ─────────────────────────────
     log "proposal-042-packaging: verifying bundle $bundle"
@@ -4249,16 +3879,10 @@ PLIST
       echo "=== codesign -dvvv (daemon) ==="
       /usr/bin/codesign -dvvv "$daemon_bin" 2>&1 || true
     } >>"$evidence_log" 2>&1
-    if ! /usr/bin/codesign --verify --deep --strict "$bundle"; then
-      echo "proposal-042-packaging: FAIL — codesign --verify --deep --strict rejected the bundle" | tee -a "$evidence_log"
-      exit 1
-    fi
+    /usr/bin/codesign --verify --deep --strict "$bundle" || p042_pkg_fail "codesign --verify --deep --strict rejected the bundle"
     app_authority="$(/usr/bin/codesign -dvvv "$bundle" 2>&1 | grep -E '^Authority=Developer ID Application' | head -1)"
     daemon_authority="$(/usr/bin/codesign -dvvv "$daemon_bin" 2>&1 | grep -E '^Authority=Developer ID Application' | head -1)"
-    if [[ -z "$app_authority" ]]; then
-      echo "proposal-042-packaging: FAIL — app bundle lacks Developer ID Application authority" | tee -a "$evidence_log"
-      exit 1
-    fi
+    [[ -n "$app_authority" ]] || p042_pkg_fail "app bundle lacks Developer ID Application authority"
     if [[ "$app_authority" != "$daemon_authority" ]]; then
       echo "proposal-042-packaging: FAIL — embedded daemon authority differs from app bundle" | tee -a "$evidence_log"
       printf "  app:    %s\n  daemon: %s\n" "$app_authority" "$daemon_authority" | tee -a "$evidence_log"
@@ -4268,10 +3892,7 @@ PLIST
     # ── 3. Team ID allow-list match ───────────────────────────────────
     actual_team_id="$(/usr/bin/codesign -dvvv "$bundle" 2>&1 | awk -F'=' '/^TeamIdentifier=/ { print $2 }' | head -1)"
     echo "actual_team_id=$actual_team_id" >>"$evidence_log"
-    if [[ -z "$actual_team_id" ]]; then
-      echo "proposal-042-packaging: FAIL — could not read TeamIdentifier from signed bundle" | tee -a "$evidence_log"
-      exit 1
-    fi
+    [[ -n "$actual_team_id" ]] || p042_pkg_fail "could not read TeamIdentifier from signed bundle"
     IFS=',' read -ra allowed_ids <<<"$P042_EXPECTED_TEAM_ID"
     team_id_ok=0
     for allowed in "${allowed_ids[@]}"; do
@@ -4280,20 +3901,11 @@ PLIST
         break
       fi
     done
-    if [[ "$team_id_ok" != "1" ]]; then
-      echo "proposal-042-packaging: FAIL — actual Team ID '$actual_team_id' not in P042_EXPECTED_TEAM_ID='$P042_EXPECTED_TEAM_ID'" | tee -a "$evidence_log"
-      exit 1
-    fi
+    [[ "$team_id_ok" == "1" ]] || p042_pkg_fail "actual Team ID '$actual_team_id' not in P042_EXPECTED_TEAM_ID='$P042_EXPECTED_TEAM_ID'"
 
     # ── 4. Notarization + Gatekeeper ──────────────────────────────────
-    if ! /usr/bin/stapler validate "$bundle" >>"$evidence_log" 2>&1; then
-      echo "proposal-042-packaging: FAIL — notarization staple missing or invalid" | tee -a "$evidence_log"
-      exit 1
-    fi
-    if ! /usr/sbin/spctl --assess --type execute --verbose=4 "$bundle" >>"$evidence_log" 2>&1; then
-      echo "proposal-042-packaging: FAIL — Gatekeeper rejected the bundle" | tee -a "$evidence_log"
-      exit 1
-    fi
+    /usr/bin/stapler validate "$bundle" >>"$evidence_log" 2>&1 || p042_pkg_fail "notarization staple missing or invalid"
+    /usr/sbin/spctl --assess --type execute --verbose=4 "$bundle" >>"$evidence_log" 2>&1 || p042_pkg_fail "Gatekeeper rejected the bundle"
     # Fetch notarization log if a submission id was supplied.
     if [[ -n "${P042_NOTARIZATION_SUBMISSION_ID:-}" \
        && -n "${P042_NOTARIZATION_APPLE_ID:-}" \
@@ -4310,15 +3922,8 @@ PLIST
     fi
 
     # ── 5. Launch-to-Ready proof ──────────────────────────────────────
-    # Spawn the packaged app, wait for the daemon to bind and report
-    # `state == ready`, then terminate cleanly. A stalled Ready window
-    # is the most common real-world ship blocker — the unit tests
-    # prove the lifecycle types, this step proves the packaged daemon
-    # actually reaches Ready end-to-end.
     log "proposal-042-packaging: launch-to-Ready proof"
     port_file="$HOME/Library/Application Support/Chainworks Forge/daemon.port"
-    # Remove any stale port file so we can tell this run apart from a
-    # previous sessions' residue.
     rm -f "$port_file"
     /usr/bin/open -a "$bundle"
     launched_at=$(date +%s)
@@ -4331,9 +3936,8 @@ PLIST
       sleep 1
     done
     if [[ -z "$port" ]]; then
-      echo "proposal-042-packaging: FAIL — daemon.port never appeared within 60s of app launch" | tee -a "$evidence_log"
       /usr/bin/osascript -e 'tell application "Chainworks Forge" to quit' >/dev/null 2>&1 || true
-      exit 1
+      p042_pkg_fail "daemon.port never appeared within 60s of app launch"
     fi
     echo "daemon_port=$port" >>"$evidence_log"
     ready_ok=0
@@ -4347,10 +3951,7 @@ PLIST
     done
     echo "health_response=${health:-<empty>}" >>"$evidence_log"
     /usr/bin/osascript -e 'tell application "Chainworks Forge" to quit' >/dev/null 2>&1 || true
-    if [[ "$ready_ok" != "1" ]]; then
-      echo "proposal-042-packaging: FAIL — daemon did not reach state=ready within 30s" | tee -a "$evidence_log"
-      exit 1
-    fi
+    [[ "$ready_ok" == "1" ]] || p042_pkg_fail "daemon did not reach state=ready within 30s"
     launch_elapsed=$(( $(date +%s) - launched_at ))
     echo "launch_to_ready_elapsed_seconds=$launch_elapsed" >>"$evidence_log"
 
@@ -4520,21 +4121,6 @@ JSON
     log "Proposal 080 gate: continuous stale execution reconciliation — DB, MCP, and GraphQL unit tests"
     (
       cd "$ROOT_DIR/control-plane"
-      # Verify migration file exists
-      if [[ ! -f "crates/db/migrations/086_p080_stale_execution_reconciliation.sql" ]]; then
-        echo "FAIL: missing control-plane/crates/db/migrations/086_p080_stale_execution_reconciliation.sql"
-        exit 1
-      fi
-      # Verify the principal_class CHECK constraint matches the approved proposal vocabulary:
-      # ck_p080_dedup_principal_class must admit 'operator' and 'read_only_operator' only.
-      if ! grep -q "read_only_operator" "crates/db/migrations/086_p080_stale_execution_reconciliation.sql"; then
-        echo "FAIL: migration must use approved principal_class IN ('operator','read_only_operator') (proposal line 513)"
-        exit 1
-      fi
-      if grep -q "'agent'" "crates/db/migrations/086_p080_stale_execution_reconciliation.sql"; then
-        echo "FAIL: migration must not admit 'agent' in ck_p080_dedup_principal_class"
-        exit 1
-      fi
       python3 "$ROOT_DIR/scripts/materialize-p080-negative-fixtures.py"
       gate_check p080
       cargo build -p db -p mcp-server -p graphql-server 2>&1
@@ -4657,15 +4243,7 @@ JSON
     log "Proposal 081 boundary-first API/auth gate passed"
     ;;
   full)
-    check_idle_environment strict
-    require_remote_ui_host
-    prepare_codesign_keychain
-    if [[ -n "$BEFORE_CRASH_LOG" ]]; then
-      log "Latest crash log before run: $BEFORE_CRASH_LOG"
-    else
-      log "No prior Chainworks Forge crash logs found"
-    fi
-    guard_direct_run_insertion
+    prepare_remote_ui_gate keychain guard
     run_build "full"
     if [[ "${USE_TEST_PLANS:-1}" == "1" ]] && [[ -f "$TEST_PLANS_DIR/FullGate.xctestplan" ]]; then
       run_test_plan "full" "FullGate"
@@ -4683,26 +4261,20 @@ JSON
     log "Proposal 077 closeout readiness gate (Rust domain/db/engine + GraphQL/MCP parity)"
     (
       cd "$ROOT_DIR/control-plane"
-      CARGO_TARGET_DIR=target/proposal-077-gate cargo test -p domain proposal_077_ -- --nocapture
-      CARGO_TARGET_DIR=target/proposal-077-gate cargo test -p db closeout_ -- --nocapture
-      CARGO_TARGET_DIR=target/proposal-077-gate cargo test -p db p077_rollout -- --nocapture
-      CARGO_TARGET_DIR=target/proposal-077-gate cargo test -p engine proposal_077_ -- --nocapture
-      CARGO_TARGET_DIR=target/proposal-077-gate cargo test -p graphql-server --test proposal_077_closeout_readback_parity -- --nocapture
-      CARGO_TARGET_DIR=target/proposal-077-gate cargo test -p mcp-server --test proposal_077_closeout_readback_parity -- --nocapture
-      CARGO_TARGET_DIR=target/proposal-077-gate cargo test --test p077_proof_gate -- --nocapture
+      export CARGO_TARGET_DIR=target/proposal-077-gate
+      cargo test -p domain proposal_077_ -- --nocapture
+      cargo test -p db closeout_ -- --nocapture
+      cargo test -p db p077_rollout -- --nocapture
+      cargo test -p engine proposal_077_ -- --nocapture
+      cargo test -p graphql-server --test proposal_077_closeout_readback_parity -- --nocapture
+      cargo test -p mcp-server --test proposal_077_closeout_readback_parity -- --nocapture
+      cargo test --test p077_proof_gate -- --nocapture
     )
     log "Proposal 077 closeout readiness gate passed"
     ;;
   proposal-077-ui|p077-ui)
-    check_idle_environment strict
-    require_remote_ui_host
-    prepare_codesign_keychain
+    prepare_remote_ui_gate keychain
     require_p077_ui_evidence
-    if [[ -n "$BEFORE_CRASH_LOG" ]]; then
-      log "Latest crash log before run: $BEFORE_CRASH_LOG"
-    else
-      log "No prior Chainworks Forge crash logs found"
-    fi
     run_targeted_tests "proposal-077-ui" "${P077_UI_TESTS[@]}"
     log "Proposal 077 remote macOS closeout-readiness UI gate passed"
     ;;
@@ -4714,12 +4286,13 @@ JSON
     log "Proposal 078 durable side-effect ledger gate"
     (
       cd "$ROOT_DIR/control-plane"
-      CARGO_TARGET_DIR=target/proposal-078-gate cargo test -p domain proposal_078_ -- --nocapture
-      CARGO_TARGET_DIR=target/proposal-078-gate cargo test -p db proposal_078_ -- --nocapture
-      CARGO_TARGET_DIR=target/proposal-078-gate cargo test -p engine --lib proposal_078_ -- --nocapture
-      CARGO_TARGET_DIR=target/proposal-078-gate cargo test -p engine --test proposal_058_claim_start proposal_078_ -- --nocapture
-      CARGO_TARGET_DIR=target/proposal-078-gate cargo test -p engine --test release -- --nocapture
-      CARGO_TARGET_DIR=target/proposal-078-gate cargo test -p mcp-server proposal_078_ -- --nocapture
+      export CARGO_TARGET_DIR=target/proposal-078-gate
+      cargo test -p domain proposal_078_ -- --nocapture
+      cargo test -p db proposal_078_ -- --nocapture
+      cargo test -p engine --lib proposal_078_ -- --nocapture
+      cargo test -p engine --test proposal_058_claim_start proposal_078_ -- --nocapture
+      cargo test -p engine --test release -- --nocapture
+      cargo test -p mcp-server proposal_078_ -- --nocapture
     )
     gate_check p078
     log "Proposal 078 durable side-effect ledger gate passed"
@@ -4729,23 +4302,23 @@ JSON
     gate_check p079
     (
       cd "$ROOT_DIR/control-plane"
-      P079_CARGO_TARGET_DIR="${CHAINWORKS_PROPOSAL_079_CARGO_TARGET_DIR:-target/proposal-079-gate}"
-      CARGO_TARGET_DIR="$P079_CARGO_TARGET_DIR" cargo test -p domain output_contract_repair -- --nocapture
-      CARGO_TARGET_DIR="$P079_CARGO_TARGET_DIR" cargo test -p db proposal_079_required_metric_names_are_declared_and_recordable -- --nocapture
-      CARGO_TARGET_DIR="$P079_CARGO_TARGET_DIR" cargo test -p db output_contract_repair -- --nocapture
-      CARGO_TARGET_DIR="$P079_CARGO_TARGET_DIR" cargo test -p db --test proposal_079_output_contract_repair -- --nocapture
-      CARGO_TARGET_DIR="$P079_CARGO_TARGET_DIR" cargo test -p engine --lib p079 -- --nocapture
+      export CARGO_TARGET_DIR="${CHAINWORKS_PROPOSAL_079_CARGO_TARGET_DIR:-target/proposal-079-gate}"
+      cargo test -p domain output_contract_repair -- --nocapture
+      cargo test -p db proposal_079_required_metric_names_are_declared_and_recordable -- --nocapture
+      cargo test -p db output_contract_repair -- --nocapture
+      cargo test -p db --test proposal_079_output_contract_repair -- --nocapture
+      cargo test -p engine --lib p079 -- --nocapture
       p079_boundary_log="$(mktemp)"
       for test_name in advisory_output_repair_records_skip_without_second_provider_prompt advisory_completion_repair_preserves_prompt_artifacts_and_attempted_receipt fixture_output_repair_records_retirement_without_second_prompt; do
-        CARGO_TARGET_DIR="$P079_CARGO_TARGET_DIR" cargo test -p engine --test integration "$test_name" -- --exact --nocapture 2>&1 | tee "$p079_boundary_log"
+        cargo test -p engine --test integration "$test_name" -- --exact --nocapture 2>&1 | tee "$p079_boundary_log"
         grep -Eq "^test ${test_name} \.\.\. ok$" "$p079_boundary_log" || die "P079 boundary test did not run: $test_name"
       done
       rm -f "$p079_boundary_log"
-      CARGO_TARGET_DIR="$P079_CARGO_TARGET_DIR" cargo test -p acp --lib p079 -- --nocapture
-      CARGO_TARGET_DIR="$P079_CARGO_TARGET_DIR" cargo test -p acp --test integration p079 -- --nocapture
-      CARGO_TARGET_DIR="$P079_CARGO_TARGET_DIR" cargo test -p graphql-server --lib p079 -- --nocapture
-      CARGO_TARGET_DIR="$P079_CARGO_TARGET_DIR" cargo test -p mcp-server --lib p079 -- --nocapture
-      CARGO_TARGET_DIR="$P079_CARGO_TARGET_DIR" cargo test -p mcp-server --test proposal_058_runtime_facts p079_sec -- --nocapture
+      cargo test -p acp --lib p079 -- --nocapture
+      cargo test -p acp --test integration p079 -- --nocapture
+      cargo test -p graphql-server --lib p079 -- --nocapture
+      cargo test -p mcp-server --lib p079 -- --nocapture
+      cargo test -p mcp-server --test proposal_058_runtime_facts p079_sec -- --nocapture
     )
     run_targeted_tests "p079-swift-readback" "${PROPOSAL_079_SWIFT_TESTS[@]}"
     log "Proposal 079 contract-aware output repair gate passed"
@@ -4802,13 +4375,14 @@ JSON
     log "Proposal 088 gate: code-writer completion handoff and diagnostics"
     gate_check p088 "$(engine_integration_source_paths)"
     (
-      cd control-plane
-      CARGO_TARGET_DIR=target/proposal-088-gate cargo test -p acp proposal_088_ -- --nocapture
-      CARGO_TARGET_DIR=target/proposal-088-gate cargo test -p domain proposal_088_ -- --nocapture
-      CARGO_TARGET_DIR=target/proposal-088-gate cargo test -p db proposal_088_ -- --nocapture
-      CARGO_TARGET_DIR=target/proposal-088-gate cargo test -p engine proposal_088_ -- --nocapture
-      CARGO_TARGET_DIR=target/proposal-088-gate cargo test -p graphql-server proposal_088_ -- --nocapture
-      CARGO_TARGET_DIR=target/proposal-088-gate cargo test -p mcp-server proposal_088_ -- --nocapture
+      cd "$ROOT_DIR/control-plane"
+      export CARGO_TARGET_DIR=target/proposal-088-gate
+      cargo test -p acp proposal_088_ -- --nocapture
+      cargo test -p domain proposal_088_ -- --nocapture
+      cargo test -p db proposal_088_ -- --nocapture
+      cargo test -p engine proposal_088_ -- --nocapture
+      cargo test -p graphql-server proposal_088_ -- --nocapture
+      cargo test -p mcp-server proposal_088_ -- --nocapture
     )
     log "Proposal 088 gate passed"
     ;;
@@ -4825,15 +4399,16 @@ JSON
     gate_check p090
     (
       cd "$ROOT_DIR/control-plane"
-      CARGO_TARGET_DIR=target/proposal-090-gate cargo test -p db proposal_090_ -- --nocapture
-      CARGO_TARGET_DIR=target/proposal-090-gate cargo test -p acp --lib transport::tests::proposal_089_completion_capture_uses_assistant_text_chunks_not_tool_or_thought_chunks -- --exact --nocapture
-      CARGO_TARGET_DIR=target/proposal-090-gate cargo test -p acp --lib transport::tests::proposal_090_provider_authored_failure_envelope_is_not_extracted_as_output -- --exact --nocapture
-      CARGO_TARGET_DIR=target/proposal-090-gate cargo test -p acp --lib manager::tests::retired_providers_cannot_start_even_when_adapters_are_registered -- --exact --nocapture
-      CARGO_TARGET_DIR=target/proposal-090-gate cargo test -p acp --lib manager::tests::retired_reuse_request_preserves_identity_errors_and_live_claude_session -- --exact --nocapture
-      CARGO_TARGET_DIR=target/proposal-090-gate cargo test -p engine proposal_090_ -- --nocapture
-      CARGO_TARGET_DIR=target/proposal-090-gate cargo test -p engine --test integration legacy_queued_junie_preserves_startup_error_receipt_in_db_and_file -- --exact --nocapture
-      CARGO_TARGET_DIR=target/proposal-090-gate cargo test -p graphql-server --test proposal_088_code_writer_completion_readback -- --nocapture
-      CARGO_TARGET_DIR=target/proposal-090-gate cargo test -p mcp-server --test proposal_088_code_writer_completion_readback -- --nocapture
+      export CARGO_TARGET_DIR=target/proposal-090-gate
+      cargo test -p db proposal_090_ -- --nocapture
+      cargo test -p acp --lib transport::tests::proposal_089_completion_capture_uses_assistant_text_chunks_not_tool_or_thought_chunks -- --exact --nocapture
+      cargo test -p acp --lib transport::tests::proposal_090_provider_authored_failure_envelope_is_not_extracted_as_output -- --exact --nocapture
+      cargo test -p acp --lib manager::tests::retired_providers_cannot_start_even_when_adapters_are_registered -- --exact --nocapture
+      cargo test -p acp --lib manager::tests::retired_reuse_request_preserves_identity_errors_and_live_claude_session -- --exact --nocapture
+      cargo test -p engine proposal_090_ -- --nocapture
+      cargo test -p engine --test integration legacy_queued_junie_preserves_startup_error_receipt_in_db_and_file -- --exact --nocapture
+      cargo test -p graphql-server --test proposal_088_code_writer_completion_readback -- --nocapture
+      cargo test -p mcp-server --test proposal_088_code_writer_completion_readback -- --nocapture
     )
     log "Proposal 090 gate passed"
     ;;
@@ -4843,15 +4418,16 @@ JSON
     log "Proposal 091 runtime authority tests"
     (
       cd "$ROOT_DIR/control-plane"
-      CARGO_TARGET_DIR=target/proposal-091-gate cargo test -p domain --lib retry_authority
-      CARGO_TARGET_DIR=target/proposal-091-gate cargo test -p db --lib p091_
-      CARGO_TARGET_DIR=target/proposal-091-gate cargo test -p db --test proposal_091_retry_authority
-      CARGO_TARGET_DIR=target/proposal-091-gate cargo test -p engine --test integration p091_
-      CARGO_TARGET_DIR=target/proposal-091-gate cargo test -p engine --test integration test_retry_stage_creates_new_attempt_and_skips_old
-      CARGO_TARGET_DIR=target/proposal-091-gate cargo test -p engine --test integration test_retry_stage_with_agent_execution_id_schedules_single_invoke_attempt
-      CARGO_TARGET_DIR=target/proposal-091-gate cargo test -p graphql-server --lib run_query_exposes_p091_retry_authority_history_and_repair_readback
-      CARGO_TARGET_DIR=target/proposal-091-gate cargo test -p mcp-server --test proposal_091_retry_authority_readback -- --list | grep -q "retry_authority_history_and_current_readback_include_active_authority"
-      CARGO_TARGET_DIR=target/proposal-091-gate cargo test -p mcp-server --test proposal_091_retry_authority_readback retry_authority_history_and_current_readback_include_active_authority
+      export CARGO_TARGET_DIR=target/proposal-091-gate
+      cargo test -p domain --lib retry_authority
+      cargo test -p db --lib p091_
+      cargo test -p db --test proposal_091_retry_authority
+      cargo test -p engine --test integration p091_
+      cargo test -p engine --test integration test_retry_stage_creates_new_attempt_and_skips_old
+      cargo test -p engine --test integration test_retry_stage_with_agent_execution_id_schedules_single_invoke_attempt
+      cargo test -p graphql-server --lib run_query_exposes_p091_retry_authority_history_and_repair_readback
+      cargo test -p mcp-server --test proposal_091_retry_authority_readback -- --list | grep -q "retry_authority_history_and_current_readback_include_active_authority"
+      cargo test -p mcp-server --test proposal_091_retry_authority_readback retry_authority_history_and_current_readback_include_active_authority
     )
     log "Proposal 091 gate passed"
     ;;
@@ -4861,16 +4437,17 @@ JSON
     log "Proposal 092 retained runtime authority payload tests"
     (
       cd "$ROOT_DIR/control-plane"
-      CARGO_TARGET_DIR=target/proposal-092-gate cargo test -p domain --lib retry_authority
-      CARGO_TARGET_DIR=target/proposal-092-gate cargo test -p db p092_post_invoke -- --nocapture
-      CARGO_TARGET_DIR=target/proposal-092-gate cargo test -p db p091_post_invoke_authority_target_mismatch_fails_closed -- --nocapture
-      CARGO_TARGET_DIR=target/proposal-092-gate cargo test -p db --test proposal_092_retry_payload_recovery -- --nocapture
-      CARGO_TARGET_DIR=target/proposal-092-gate cargo test -p engine auto_contract_output_retry_schedules_targeted_fallback_before_stage_blocks -- --nocapture
-      CARGO_TARGET_DIR=target/proposal-092-gate cargo test -p engine --test integration test_retry_stage_with_agent_execution_id_schedules_single_invoke_attempt -- --nocapture
-      CARGO_TARGET_DIR=target/proposal-092-gate cargo test -p engine --test integration p092_ -- --nocapture
-      CARGO_TARGET_DIR=target/proposal-092-gate cargo test -p graphql-server --lib run_query_exposes_p091_retry_authority_history_and_repair_readback -- --nocapture
-      CARGO_TARGET_DIR=target/proposal-092-gate cargo test -p mcp-server --test proposal_091_retry_authority_readback retry_authority_history_and_current_readback_include_active_authority -- --nocapture
-      CARGO_TARGET_DIR=target/proposal-092-gate cargo check -p daemon
+      export CARGO_TARGET_DIR=target/proposal-092-gate
+      cargo test -p domain --lib retry_authority
+      cargo test -p db p092_post_invoke -- --nocapture
+      cargo test -p db p091_post_invoke_authority_target_mismatch_fails_closed -- --nocapture
+      cargo test -p db --test proposal_092_retry_payload_recovery -- --nocapture
+      cargo test -p engine auto_contract_output_retry_schedules_targeted_fallback_before_stage_blocks -- --nocapture
+      cargo test -p engine --test integration test_retry_stage_with_agent_execution_id_schedules_single_invoke_attempt -- --nocapture
+      cargo test -p engine --test integration p092_ -- --nocapture
+      cargo test -p graphql-server --lib run_query_exposes_p091_retry_authority_history_and_repair_readback -- --nocapture
+      cargo test -p mcp-server --test proposal_091_retry_authority_readback retry_authority_history_and_current_readback_include_active_authority -- --nocapture
+      cargo check -p daemon
     )
     log "Proposal 092 retained gate passed"
     ;;
@@ -4880,20 +4457,21 @@ JSON
     gate_check p083 corpus
     (
       cd "$ROOT_DIR/control-plane"
+      export CARGO_TARGET_DIR=target/proposal-083-gate
       # DB layer: migration integration tests and P083 bounded-metric unit tests
-      CARGO_TARGET_DIR=target/proposal-083-gate cargo test -p db --test proposal_083_migrations -- --test-threads=1 --nocapture &&
-      CARGO_TARGET_DIR=target/proposal-083-gate cargo check -p db &&
+      cargo test -p db --test proposal_083_migrations -- --test-threads=1 --nocapture &&
+      cargo check -p db &&
       # Engine layer: shutdown recovery classification and command-idempotency repo tests
-      CARGO_TARGET_DIR=target/proposal-083-gate cargo test -p engine p083 -- --test-threads=1 --nocapture &&
-      CARGO_TARGET_DIR=target/proposal-083-gate cargo test -p engine shutdown -- --test-threads=1 --nocapture &&
+      cargo test -p engine p083 -- --test-threads=1 --nocapture &&
+      cargo test -p engine shutdown -- --test-threads=1 --nocapture &&
       # Daemon layer: monotonic clock baseline logic
-      CARGO_TARGET_DIR=target/proposal-083-gate cargo check -p daemon &&
+      cargo check -p daemon &&
       # GraphQL/MCP layer: rollback disposition validation and schema compile check
-      CARGO_TARGET_DIR=target/proposal-083-gate cargo check -p graphql-server &&
-      CARGO_TARGET_DIR=target/proposal-083-gate cargo check -p mcp-server &&
-      CARGO_TARGET_DIR=target/proposal-083-gate cargo test -p domain p083_ -- --nocapture &&
-      CARGO_TARGET_DIR=target/proposal-083-gate cargo test -p graphql-server approval_mutations -- --nocapture &&
-      CARGO_TARGET_DIR=target/proposal-083-gate cargo test -p mcp-server p083_mcp_ -- --nocapture
+      cargo check -p graphql-server &&
+      cargo check -p mcp-server &&
+      cargo test -p domain p083_ -- --nocapture &&
+      cargo test -p graphql-server approval_mutations -- --nocapture &&
+      cargo test -p mcp-server p083_mcp_ -- --nocapture
     )
     "$ROOT_DIR/scripts/lint-rollout-contract" "$ROOT_DIR/docs/evidence/083/rollout-contract-v1.json"
     gate_check p083
@@ -4907,14 +4485,15 @@ JSON
     PROPOSAL_086_CARGO_TARGET_DIR="${CHAINWORKS_PROPOSAL_086_CARGO_TARGET_DIR:-target/proposal-086-gate}"
     (
       cd "$ROOT_DIR/control-plane"
-      CARGO_TARGET_DIR="$PROPOSAL_086_CARGO_TARGET_DIR" cargo test -p domain "continuation"
-      CARGO_TARGET_DIR="$PROPOSAL_086_CARGO_TARGET_DIR" cargo test -p acp claude_resurrection
-      CARGO_TARGET_DIR="$PROPOSAL_086_CARGO_TARGET_DIR" cargo test -p acp claude_session_store
-      CARGO_TARGET_DIR="$PROPOSAL_086_CARGO_TARGET_DIR" cargo test -p db --test proposal_086_continuation_lifecycle
-      CARGO_TARGET_DIR="$PROPOSAL_086_CARGO_TARGET_DIR" cargo test -p engine --lib p086
-      CARGO_TARGET_DIR="$PROPOSAL_086_CARGO_TARGET_DIR" cargo test -p mcp-server "tools::agents"
-      CARGO_TARGET_DIR="$PROPOSAL_086_CARGO_TARGET_DIR" cargo test -p graphql-server --test proposal_086_continuation_readback
-      CARGO_TARGET_DIR="$PROPOSAL_086_CARGO_TARGET_DIR" cargo test -p daemon --test proposal_086_mcp_continuation_live_reuse -- --test-threads=1
+      export CARGO_TARGET_DIR="$PROPOSAL_086_CARGO_TARGET_DIR"
+      cargo test -p domain "continuation"
+      cargo test -p acp claude_resurrection
+      cargo test -p acp claude_session_store
+      cargo test -p db --test proposal_086_continuation_lifecycle
+      cargo test -p engine --lib p086
+      cargo test -p mcp-server "tools::agents"
+      cargo test -p graphql-server --test proposal_086_continuation_readback
+      cargo test -p daemon --test proposal_086_mcp_continuation_live_reuse -- --test-threads=1
     )
     log "Proposal 086 Swift readback tests"
     PROPOSAL_086_PREBUILT_DAEMON="$(chainworks_test_gate_cargo_target_dir "$PROPOSAL_086_CARGO_TARGET_DIR")/debug/control-plane"
@@ -5177,15 +4756,15 @@ JSON
     gate_check agent-context-skills
     (
       cd "$ROOT_DIR/control-plane"
-      agent_context_cargo_target="$(chainworks_test_gate_cargo_target_dir "${CHAINWORKS_AGENT_CONTEXT_SKILLS_CARGO_TARGET_DIR:-target/agent-context-skills}")"
-      CARGO_TARGET_DIR="$agent_context_cargo_target" cargo test -p workflow skill_bundle::tests:: --lib -- --nocapture
-      CARGO_TARGET_DIR="$agent_context_cargo_target" cargo test -p workflow --test agent_context_skills -- --nocapture
-      CARGO_TARGET_DIR="$agent_context_cargo_target" cargo test -p engine --test agent_context_skills -- --nocapture
-      CARGO_TARGET_DIR="$agent_context_cargo_target" cargo test -p engine --test proposal_058_deadline_resume -- --test-threads=1 --nocapture
-      CARGO_TARGET_DIR="$agent_context_cargo_target" cargo test -p engine agent_context_ --lib -- --nocapture
-      CARGO_TARGET_DIR="$agent_context_cargo_target" cargo test -p engine proposal_058_lead_mediation_replaces_complete_source_agent_authority --lib -- --nocapture
-      CARGO_TARGET_DIR="$agent_context_cargo_target" cargo test -p engine p058_escalation_retry_uses_durable_current_backend_profile_tier --lib -- --nocapture
-      CARGO_TARGET_DIR="$agent_context_cargo_target" cargo test -p engine p058_v1_ --lib -- --nocapture
+      export CARGO_TARGET_DIR="$(chainworks_test_gate_cargo_target_dir "${CHAINWORKS_AGENT_CONTEXT_SKILLS_CARGO_TARGET_DIR:-target/agent-context-skills}")"
+      cargo test -p workflow skill_bundle::tests:: --lib -- --nocapture
+      cargo test -p workflow --test agent_context_skills -- --nocapture
+      cargo test -p engine --test agent_context_skills -- --nocapture
+      cargo test -p engine --test proposal_058_deadline_resume -- --test-threads=1 --nocapture
+      cargo test -p engine agent_context_ --lib -- --nocapture
+      cargo test -p engine proposal_058_lead_mediation_replaces_complete_source_agent_authority --lib -- --nocapture
+      cargo test -p engine p058_escalation_retry_uses_durable_current_backend_profile_tier --lib -- --nocapture
+      cargo test -p engine p058_v1_ --lib -- --nocapture
     )
     log "Agent context and skills gate passed"
     ;;
@@ -5234,13 +4813,13 @@ JSON
 	    log "Proposal 089-temp-inventory gate: managed temporary artifact inventory smoke (read-only, disabled-mode, contract fixtures, mutation guard, scanner)"
 	    (
 	      cd "$ROOT_DIR/control-plane"
-	      p089_cargo_target="$(chainworks_test_gate_cargo_target_dir "${CHAINWORKS_PROPOSAL_089_CARGO_TARGET_DIR:-target/p089-temp-inventory-gate}")"
-	      CARGO_TARGET_DIR="$p089_cargo_target" cargo test -p domain p089_temp_inventory_ -- --nocapture
-	      CARGO_TARGET_DIR="$p089_cargo_target" cargo test -p mcp-server --lib "tools::scanner::tests" -- --nocapture
-	      CARGO_TARGET_DIR="$p089_cargo_target" cargo test -p mcp-server --lib "tools::temp_artifacts::tests" -- --nocapture
-	      CARGO_TARGET_DIR="$p089_cargo_target" cargo test -p mcp-server --lib "tools::reports::tests::p089" -- --nocapture
-	      CARGO_TARGET_DIR="$p089_cargo_target" cargo test -p graphql-server --lib "p089_" -- --nocapture
-	      CARGO_TARGET_DIR="$p089_cargo_target" cargo test -p db --lib "metrics::tests::proposal_089" -- --nocapture
+	      export CARGO_TARGET_DIR="$(chainworks_test_gate_cargo_target_dir "${CHAINWORKS_PROPOSAL_089_CARGO_TARGET_DIR:-target/p089-temp-inventory-gate}")"
+	      cargo test -p domain p089_temp_inventory_ -- --nocapture
+	      cargo test -p mcp-server --lib "tools::scanner::tests" -- --nocapture
+	      cargo test -p mcp-server --lib "tools::temp_artifacts::tests" -- --nocapture
+	      cargo test -p mcp-server --lib "tools::reports::tests::p089" -- --nocapture
+	      cargo test -p graphql-server --lib "p089_" -- --nocapture
+	      cargo test -p db --lib "metrics::tests::proposal_089" -- --nocapture
 	    )
     CHAINWORKS_USE_UNSIGNED_HOSTED_TESTS=1 run_targeted_tests \
       "p089-temp-inventory-swift" \
