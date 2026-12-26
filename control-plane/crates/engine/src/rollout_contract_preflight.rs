@@ -1,4 +1,5 @@
 // boundary-no-op: intra-file structural deduplication only; preflight policy and contract checks unchanged
+// boundary-no-op: wavey-y3 prod internal deduplication
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
 use db::repos::rollout_contract_checks::{
@@ -1049,6 +1050,46 @@ struct RunContractCheckSpec {
     artifact_fallback: bool,
 }
 
+impl RunContractCheckSpec {
+    fn new(
+        status: RolloutContractStatus,
+        decision: RolloutContractDecision,
+        enforcement_mode: RolloutContractEnforcementMode,
+        failure_reasons: Vec<String>,
+        diagnostics: Vec<String>,
+        retry_count: i64,
+    ) -> Self {
+        Self {
+            status,
+            decision,
+            enforcement_mode,
+            failure_reasons,
+            diagnostics,
+            waiver: None,
+            projection_integrity: ProjectionIntegrity::Valid,
+            retry_count,
+            artifact_fallback: false,
+        }
+    }
+
+    fn hold(
+        status: RolloutContractStatus,
+        enforcement_mode: RolloutContractEnforcementMode,
+        failure_reasons: Vec<String>,
+        diagnostics: Vec<String>,
+        retry_count: i64,
+    ) -> Self {
+        Self::new(
+            status,
+            RolloutContractDecision::Hold,
+            enforcement_mode,
+            failure_reasons,
+            diagnostics,
+            retry_count,
+        )
+    }
+}
+
 async fn upsert_run_contract_check(
     pool: &PgPool,
     run: &Run,
@@ -1112,23 +1153,15 @@ async fn upsert_disabled_contract_check(
     policy: &EffectivePreflightPolicy,
     retry_count: i64,
 ) -> Result<StoredRolloutContractCheck> {
-    upsert_run_contract_check(
-        pool,
-        run,
-        approved_proposal,
-        RunContractCheckSpec {
-            status: RolloutContractStatus::NotApplicable,
-            decision: RolloutContractDecision::NotApplicable,
-            enforcement_mode: RolloutContractEnforcementMode::Disabled,
-            failure_reasons: Vec::new(),
-            diagnostics: disabled_policy_diagnostics(policy),
-            waiver: None,
-            projection_integrity: ProjectionIntegrity::Valid,
-            retry_count,
-            artifact_fallback: false,
-        },
-    )
-    .await
+    let spec = RunContractCheckSpec::new(
+        RolloutContractStatus::NotApplicable,
+        RolloutContractDecision::NotApplicable,
+        RolloutContractEnforcementMode::Disabled,
+        Vec::new(),
+        disabled_policy_diagnostics(policy),
+        retry_count,
+    );
+    upsert_run_contract_check(pool, run, approved_proposal, spec).await
 }
 
 fn disabled_policy_diagnostics(policy: &EffectivePreflightPolicy) -> Vec<String> {
@@ -1153,23 +1186,16 @@ async fn upsert_waived_contract_check(
     waiver: serde_json::Value,
     retry_count: i64,
 ) -> Result<StoredRolloutContractCheck> {
-    upsert_run_contract_check(
-        pool,
-        run,
-        approved_proposal,
-        RunContractCheckSpec {
-            status: RolloutContractStatus::Waived,
-            decision: RolloutContractDecision::Waive,
-            enforcement_mode,
-            failure_reasons: Vec::new(),
-            diagnostics: vec!["scheduling-time rollout contract waiver accepted".to_string()],
-            waiver: Some(waiver),
-            projection_integrity: ProjectionIntegrity::Valid,
-            retry_count,
-            artifact_fallback: false,
-        },
-    )
-    .await
+    let mut spec = RunContractCheckSpec::new(
+        RolloutContractStatus::Waived,
+        RolloutContractDecision::Waive,
+        enforcement_mode,
+        Vec::new(),
+        vec!["scheduling-time rollout contract waiver accepted".to_string()],
+        retry_count,
+    );
+    spec.waiver = Some(waiver);
+    upsert_run_contract_check(pool, run, approved_proposal, spec).await
 }
 
 async fn upsert_policy_failure_contract_check(
@@ -1185,23 +1211,14 @@ async fn upsert_policy_failure_contract_check(
     } else {
         policy.diagnostics.clone()
     };
-    upsert_run_contract_check(
-        pool,
-        run,
-        approved_proposal,
-        RunContractCheckSpec {
-            status: RolloutContractStatus::Fail,
-            decision: RolloutContractDecision::Hold,
-            enforcement_mode,
-            failure_reasons: policy.failures.clone(),
-            diagnostics,
-            waiver: None,
-            projection_integrity: ProjectionIntegrity::Valid,
-            retry_count,
-            artifact_fallback: false,
-        },
-    )
-    .await
+    let spec = RunContractCheckSpec::hold(
+        RolloutContractStatus::Fail,
+        enforcement_mode,
+        policy.failures.clone(),
+        diagnostics,
+        retry_count,
+    );
+    upsert_run_contract_check(pool, run, approved_proposal, spec).await
 }
 
 async fn upsert_missing_contract_check(
@@ -1211,26 +1228,18 @@ async fn upsert_missing_contract_check(
     enforcement_mode: RolloutContractEnforcementMode,
     retry_count: i64,
 ) -> Result<StoredRolloutContractCheck> {
-    upsert_run_contract_check(
-        pool,
-        run,
-        approved_proposal,
-        RunContractCheckSpec {
-            status: RolloutContractStatus::MissingContract,
-            decision: RolloutContractDecision::Hold,
-            enforcement_mode,
-            failure_reasons: vec!["missing_rollout_contract_check".to_string()],
-            diagnostics: vec![
-                "implementation_run_start_rollout_contract_preflight did not find a terminal rollout_contract_check_v1 record"
-                    .to_string(),
-            ],
-            waiver: None,
-            projection_integrity: ProjectionIntegrity::Stale,
-            retry_count,
-            artifact_fallback: false,
-        },
-    )
-    .await
+    let mut spec = RunContractCheckSpec::hold(
+        RolloutContractStatus::MissingContract,
+        enforcement_mode,
+        vec!["missing_rollout_contract_check".to_string()],
+        vec![
+            "implementation_run_start_rollout_contract_preflight did not find a terminal rollout_contract_check_v1 record"
+                .to_string(),
+        ],
+        retry_count,
+    );
+    spec.projection_integrity = ProjectionIntegrity::Stale;
+    upsert_run_contract_check(pool, run, approved_proposal, spec).await
 }
 
 async fn upsert_invalid_rollout_contract_check_from_artifact(
@@ -1242,23 +1251,15 @@ async fn upsert_invalid_rollout_contract_check_from_artifact(
     failure_reasons: Vec<String>,
     diagnostics: Vec<String>,
 ) -> Result<StoredRolloutContractCheck> {
-    upsert_run_contract_check(
-        pool,
-        run,
-        Some(proposal_artifact),
-        RunContractCheckSpec {
-            status: RolloutContractStatus::Fail,
-            decision: RolloutContractDecision::Hold,
-            enforcement_mode,
-            failure_reasons,
-            diagnostics,
-            waiver: None,
-            projection_integrity: ProjectionIntegrity::Valid,
-            retry_count,
-            artifact_fallback: true,
-        },
-    )
-    .await
+    let mut spec = RunContractCheckSpec::hold(
+        RolloutContractStatus::Fail,
+        enforcement_mode,
+        failure_reasons,
+        diagnostics,
+        retry_count,
+    );
+    spec.artifact_fallback = true;
+    upsert_run_contract_check(pool, run, Some(proposal_artifact), spec).await
 }
 
 async fn record_invalid_artifact_check(
@@ -1344,25 +1345,16 @@ async fn upsert_timeout_contract_check(
     approved_proposal: Option<&Artifact>,
     enforcement_mode: RolloutContractEnforcementMode,
 ) -> Result<StoredRolloutContractCheck> {
-    upsert_run_contract_check(
-        pool,
-        run,
-        approved_proposal,
-        RunContractCheckSpec {
-            status: RolloutContractStatus::Timeout,
-            decision: RolloutContractDecision::Hold,
-            enforcement_mode,
-            failure_reasons: vec!["rollout_contract_preflight_timeout".to_string()],
-            diagnostics: vec![format!(
-                "implementation_run_start_rollout_contract_preflight exceeded {PREFLIGHT_TIMEOUT_SECONDS}s"
-            )],
-            waiver: None,
-            projection_integrity: ProjectionIntegrity::Valid,
-            retry_count: 0,
-            artifact_fallback: false,
-        },
-    )
-    .await
+    let spec = RunContractCheckSpec::hold(
+        RolloutContractStatus::Timeout,
+        enforcement_mode,
+        vec!["rollout_contract_preflight_timeout".to_string()],
+        vec![format!(
+            "implementation_run_start_rollout_contract_preflight exceeded {PREFLIGHT_TIMEOUT_SECONDS}s"
+        )],
+        0,
+    );
+    upsert_run_contract_check(pool, run, approved_proposal, spec).await
 }
 
 async fn upsert_retry_exhausted_contract_check(
@@ -1373,25 +1365,16 @@ async fn upsert_retry_exhausted_contract_check(
     retry_count: i64,
     last_error: &anyhow::Error,
 ) -> Result<StoredRolloutContractCheck> {
-    upsert_run_contract_check(
-        pool,
-        run,
-        approved_proposal,
-        RunContractCheckSpec {
-            status: RolloutContractStatus::Fail,
-            decision: RolloutContractDecision::Hold,
-            enforcement_mode,
-            failure_reasons: vec!["rollout_contract_preflight_retry_exhausted".to_string()],
-            diagnostics: vec![format!(
-                "implementation_run_start_rollout_contract_preflight exhausted {retry_count} infrastructure retries: {last_error}"
-            )],
-            waiver: None,
-            projection_integrity: ProjectionIntegrity::Valid,
-            retry_count,
-            artifact_fallback: false,
-        },
-    )
-    .await
+    let spec = RunContractCheckSpec::hold(
+        RolloutContractStatus::Fail,
+        enforcement_mode,
+        vec!["rollout_contract_preflight_retry_exhausted".to_string()],
+        vec![format!(
+            "implementation_run_start_rollout_contract_preflight exhausted {retry_count} infrastructure retries: {last_error}"
+        )],
+        retry_count,
+    );
+    upsert_run_contract_check(pool, run, approved_proposal, spec).await
 }
 
 async fn upsert_cancelled_contract_check(
@@ -1401,28 +1384,19 @@ async fn upsert_cancelled_contract_check(
     enforcement_mode: RolloutContractEnforcementMode,
     retry_count: i64,
 ) -> Result<StoredRolloutContractCheck> {
-    upsert_run_contract_check(
-        pool,
-        run,
-        approved_proposal,
-        RunContractCheckSpec {
-            status: RolloutContractStatus::Cancelled,
-            decision: RolloutContractDecision::Hold,
-            enforcement_mode,
-            failure_reasons: vec!["rollout_contract_preflight_cancelled".to_string()],
-            diagnostics: vec![format!(
-                "implementation_run_start_rollout_contract_preflight observed cancellation_requested_at={}",
-                run.cancellation_requested_at
-                    .map(|timestamp| timestamp.to_rfc3339())
-                    .unwrap_or_else(|| "unknown".to_string())
-            )],
-            waiver: None,
-            projection_integrity: ProjectionIntegrity::Valid,
-            retry_count,
-            artifact_fallback: false,
-        },
-    )
-    .await
+    let spec = RunContractCheckSpec::hold(
+        RolloutContractStatus::Cancelled,
+        enforcement_mode,
+        vec!["rollout_contract_preflight_cancelled".to_string()],
+        vec![format!(
+            "implementation_run_start_rollout_contract_preflight observed cancellation_requested_at={}",
+            run.cancellation_requested_at
+                .map(|timestamp| timestamp.to_rfc3339())
+                .unwrap_or_else(|| "unknown".to_string())
+        )],
+        retry_count,
+    );
+    upsert_run_contract_check(pool, run, approved_proposal, spec).await
 }
 
 #[derive(Clone, Debug)]

@@ -1,4 +1,5 @@
 // boundary-no-op: intra-file structural deduplication only; authorization and command semantics unchanged
+// boundary-no-op: wavey-y3 prod internal deduplication
 use acp::AcpRuntimeManager;
 use anyhow::{anyhow, Context, Result};
 use auth;
@@ -2580,6 +2581,23 @@ impl CommandHandler {
         &self.pool
     }
 
+    fn emit_run_status(&self, run_id: RunId, status: RunStatus) {
+        let _ = self.events.send(DomainEvent::RunStatusChanged { run_id, status });
+    }
+
+    fn emit_stage_status(
+        &self,
+        run_id: RunId,
+        stage_execution_id: StageExecutionId,
+        status: StageStatus,
+    ) {
+        let _ = self.events.send(DomainEvent::StageStatusChanged {
+            run_id,
+            stage_execution_id,
+            status,
+        });
+    }
+
     pub fn new(pool: PgPool, events: EventSender, work_queue: WorkQueue) -> Self {
         Self::new_with_capacity(
             pool,
@@ -2702,6 +2720,40 @@ impl CommandHandler {
                 run,
             )
             .await
+    }
+
+    async fn begin_command_transaction_with_journal(
+        &self,
+        operation_name: &'static str,
+        journal: &CommandJournalEntry,
+    ) -> Result<db::writer::QueuedTransaction> {
+        let mut tx = self
+            .begin_command_transaction(operation_name, journal.id.clone())
+            .await?;
+        record_command_journal_tx(&mut tx, journal).await?;
+        Ok(tx)
+    }
+
+    async fn begin_run_command_with_journal(
+        &self,
+        operation: &'static str,
+        journal: &CommandJournalEntry,
+        run: RunId,
+    ) -> Result<db::writer::QueuedTransaction> {
+        let mut tx = self.begin_run_command(operation, journal, run).await?;
+        record_command_journal_tx(&mut tx, journal).await?;
+        Ok(tx)
+    }
+
+    async fn fail_command_and_return<T>(
+        &self,
+        journal: &CommandJournalEntry,
+        context: &'static str,
+        error: anyhow::Error,
+    ) -> Result<T> {
+        self.record_failed_command_transaction(journal, context, &error.to_string())
+            .await?;
+        Err(error)
     }
 
     pub fn db_writer(&self) -> Arc<DbWriter> {
@@ -3293,9 +3345,8 @@ impl CommandHandler {
                     return Ok(CommandResult::IdeaCreated { idea });
                 }
                 let mut tx = self
-                    .begin_command_transaction("command.CreateIdea", journal.id.clone())
+                    .begin_command_transaction_with_journal("command.CreateIdea", journal)
                     .await?;
-                record_command_journal_tx(&mut tx, journal).await?;
                 ideas::insert_tx(&mut tx, &idea).await?;
                 command_journal::complete_entry_tx(&mut tx, &journal.id, Utc::now()).await?;
                 tx.commit().await.context("commit create idea command")?;
@@ -3342,23 +3393,18 @@ impl CommandHandler {
                 let mission_idea = match ideas::find_by_id(&self.pool, c.idea_id).await {
                     Ok(Some(idea)) => idea,
                     Ok(None) => {
-                        let error = anyhow!("Idea {} not found", c.idea_id);
-                        self.record_failed_command_transaction(
-                            journal,
-                            "command.StartRun",
-                            &error.to_string(),
-                        )
-                        .await?;
-                        return Err(error);
+                        return self
+                            .fail_command_and_return(
+                                journal,
+                                "command.StartRun",
+                                anyhow!("Idea {} not found", c.idea_id),
+                            )
+                            .await;
                     }
                     Err(error) => {
-                        self.record_failed_command_transaction(
-                            journal,
-                            "command.StartRun",
-                            &error.to_string(),
-                        )
-                        .await?;
-                        return Err(error);
+                        return self
+                            .fail_command_and_return(journal, "command.StartRun", error)
+                            .await;
                     }
                 };
                 if let Err(error) = crate::agent_mission_context::preflight_run_mission_context(
@@ -3366,13 +3412,9 @@ impl CommandHandler {
                     run_id,
                     &mission_idea,
                 ) {
-                    self.record_failed_command_transaction(
-                        journal,
-                        "command.StartRun",
-                        &error.to_string(),
-                    )
-                    .await?;
-                    return Err(error);
+                    return self
+                        .fail_command_and_return(journal, "command.StartRun", error)
+                        .await;
                 }
 
                 let mut delivery_preflight_json =
@@ -3381,14 +3423,13 @@ impl CommandHandler {
                             match serde_json::from_str(delivery_configuration_json) {
                                 Ok(config) => config,
                                 Err(error) => {
-                                    let message = error.to_string();
-                                    self.record_failed_command_transaction(
-                                        journal,
-                                        "command.StartRun",
-                                        &message,
-                                    )
-                                    .await?;
-                                    return Err(error.into());
+                                    return self
+                                        .fail_command_and_return(
+                                            journal,
+                                            "command.StartRun",
+                                            error.into(),
+                                        )
+                                        .await;
                                 }
                             };
                         let preflight = run_plan_delivery_preflight(&delivery_config, &plan);
@@ -3404,14 +3445,13 @@ impl CommandHandler {
                         match serde_json::to_string(&preflight) {
                             Ok(json) => Some(json),
                             Err(error) => {
-                                let message = error.to_string();
-                                self.record_failed_command_transaction(
-                                    journal,
-                                    "command.StartRun",
-                                    &message,
-                                )
-                                .await?;
-                                return Err(error.into());
+                                return self
+                                    .fail_command_and_return(
+                                        journal,
+                                        "command.StartRun",
+                                        error.into(),
+                                    )
+                                    .await;
                             }
                         }
                     } else if plan_requires_delivery_configuration(&plan) {
@@ -3449,9 +3489,8 @@ impl CommandHandler {
                     (None, mission_idea)
                 } else {
                     let mut tx = self
-                        .begin_command_transaction("command.StartRun", journal.id.clone())
+                        .begin_command_transaction_with_journal("command.StartRun", journal)
                         .await?;
-                    record_command_journal_tx(&mut tx, journal).await?;
                     if crate::review_context_handoff::enabled(&plan) {
                         let admission = async {
                             db::repos::review_context_admission::check_admission_tx(
@@ -3696,9 +3735,8 @@ impl CommandHandler {
                 let now = Utc::now();
                 let tx_started = Instant::now();
                 let mut tx = self
-                    .begin_run_command("command.ResumeEscalationDeadline", journal, c.run_id)
+                    .begin_run_command_with_journal("command.ResumeEscalationDeadline", journal, c.run_id)
                     .await?;
-                record_command_journal_tx(&mut tx, journal).await?;
                 let outcome = crate::p058_deadline_resume::resume_escalation_deadline_tx(
                     &mut tx,
                     &c,
@@ -3736,9 +3774,8 @@ impl CommandHandler {
                 let now = Utc::now();
                 let tx_started = Instant::now();
                 let mut tx = self
-                    .begin_run_command("command.ResumeEscalationChain", journal, c.run_id)
+                    .begin_run_command_with_journal("command.ResumeEscalationChain", journal, c.run_id)
                     .await?;
-                record_command_journal_tx(&mut tx, journal).await?;
                 let outcome = crate::p058_deadline_resume::resume_escalation_chain_tx(
                     &mut tx,
                     &c,
@@ -3809,34 +3846,24 @@ impl CommandHandler {
                     .await;
                 let tx_started = Instant::now();
                 let mut tx = self
-                    .begin_run_command("command.ApproveStage", journal, c.run_id)
+                    .begin_run_command_with_journal("command.ApproveStage", journal, c.run_id)
                     .await?;
-                record_command_journal_tx(&mut tx, journal).await?;
-                let pending = approvals::list_by_run_tx(&mut tx, c.run_id).await?;
-                let approval = if let Some(approval) = pending.into_iter().find(|a| {
-                    a.stage_id == c.stage_id
-                        && p039.as_ref().is_none_or(|fresh| fresh.approval_id == a.id)
-                        && matches!(
-                            a.decision,
-                            ApprovalDecision::Pending | ApprovalDecision::Requested
-                        )
-                }) {
-                    approval
-                } else {
-                    let error = anyhow!("No pending approval for stage {}", c.stage_id);
-                    fail_journal_and_commit_tx(tx, &journal.id, &error.to_string(), "command.ApproveStage", tx_started).await?;
-                    return Err(error);
+                let approval = match find_pending_stage_approval_tx(
+                    &mut tx,
+                    c.run_id,
+                    &c.stage_id,
+                    p039.as_ref(),
+                )
+                .await?
+                {
+                    Some(approval) => approval,
+                    None => {
+                        let error = anyhow!("No pending approval for stage {}", c.stage_id);
+                        fail_journal_and_commit_tx(tx, &journal.id, &error.to_string(), "command.ApproveStage", tx_started).await?;
+                        return Err(error);
+                    }
                 };
-
-                if let Some(ref p039) = p039 {
-                    db::repos::run_continuation_approvals::validate_resolution_tx(
-                        &mut tx,
-                        approval.id,
-                        p039.stage,
-                        &p039.evidence,
-                    )
-                    .await?;
-                }
+                validate_p039_resolution_tx(&mut tx, approval.id, p039.as_ref()).await?;
                 approvals::resolve_tx(
                     &mut tx,
                     approval.id,
@@ -3846,47 +3873,16 @@ impl CommandHandler {
                 )
                 .await?;
 
-                let mut stage_status_event = None;
-                let mut resumed_run = false;
-                let run_stages = stages::list_by_run_tx(&mut tx, c.run_id).await?;
-                if let Some(stage) = run_stages.iter().find(|s| {
-                    s.stage_id == c.stage_id
-                        && s.status == StageStatus::WaitingApproval
-                        && p039.as_ref().is_none_or(|fresh| fresh.stage == s.id)
-                }) {
-                    if stage.stage_type.as_deref() == Some("manual_gate") {
-                        // P044 §3d: If post-approval tasks exist, set stage to Running
-                        // so the orchestrator can enqueue them. Otherwise settle as Completed.
-                        let has_post_tasks = Self::current_post_approval_tasks_tx(
-                            &mut tx,
-                            &post_approval,
-                            c.run_id,
-                            &stage.stage_id,
-                        )
-                        .await;
-                        if has_post_tasks {
-                            stages::update_status_tx(&mut tx, stage.id, StageStatus::Running)
-                                .await?;
-                            stage_status_event = Some((stage.id, StageStatus::Running));
-                        } else {
-                            stages::settle_tx(
-                                &mut tx,
-                                stage.id,
-                                StageSettlementKind::Completed,
-                                now,
-                            )
-                            .await?;
-                            resumed_run = runs::resume_granted_gate_tx(
-                                &mut tx, c.run_id, stage.id, approval.id,
-                            )
-                            .await?;
-                            stage_status_event = Some((stage.id, StageStatus::Completed));
-                        }
-                    } else {
-                        stages::update_status_tx(&mut tx, stage.id, StageStatus::Running).await?;
-                        stage_status_event = Some((stage.id, StageStatus::Running));
-                    }
-                }
+                let (stage_status_event, resumed_run) = settle_granted_stage_after_approval_tx(
+                    &mut tx,
+                    c.run_id,
+                    &c.stage_id,
+                    approval.id,
+                    p039.as_ref(),
+                    &post_approval,
+                    now,
+                )
+                .await?;
 
                 let advance_work_item_id = uuid::Uuid::new_v4().to_string();
                 let advance_requested_mono_us = db::writer::owner::trace_mono_us();
@@ -3922,17 +3918,10 @@ impl CommandHandler {
                 self.work_queue
                     .publish_scheduler_notification(scheduler_refresh);
                 if let Some((stage_execution_id, status)) = stage_status_event {
-                    let _ = self.events.send(DomainEvent::StageStatusChanged {
-                        run_id: c.run_id,
-                        stage_execution_id,
-                        status,
-                    });
+                    self.emit_stage_status(c.run_id, stage_execution_id, status);
                 }
                 if resumed_run {
-                    let _ = self.events.send(DomainEvent::RunStatusChanged {
-                        run_id: c.run_id,
-                        status: RunStatus::Running,
-                    });
+                    self.emit_run_status(c.run_id, RunStatus::Running);
                 }
                 let _ = self.events.send(DomainEvent::ApprovalResolved {
                     approval_id: approval.id,
@@ -3955,34 +3944,24 @@ impl CommandHandler {
                 let now = Utc::now();
                 let tx_started = Instant::now();
                 let mut tx = self
-                    .begin_run_command("command.RejectStage", journal, c.run_id)
+                    .begin_run_command_with_journal("command.RejectStage", journal, c.run_id)
                     .await?;
-                record_command_journal_tx(&mut tx, journal).await?;
-                let pending = approvals::list_by_run_tx(&mut tx, c.run_id).await?;
-                let approval = if let Some(approval) = pending.into_iter().find(|a| {
-                    a.stage_id == c.stage_id
-                        && p039.as_ref().is_none_or(|fresh| fresh.approval_id == a.id)
-                        && matches!(
-                            a.decision,
-                            ApprovalDecision::Pending | ApprovalDecision::Requested
-                        )
-                }) {
-                    approval
-                } else {
-                    let error = anyhow!("No pending approval for stage {}", c.stage_id);
-                    fail_journal_and_commit_tx(tx, &journal.id, &error.to_string(), "command.RejectStage", tx_started).await?;
-                    return Err(error);
+                let approval = match find_pending_stage_approval_tx(
+                    &mut tx,
+                    c.run_id,
+                    &c.stage_id,
+                    p039.as_ref(),
+                )
+                .await?
+                {
+                    Some(approval) => approval,
+                    None => {
+                        let error = anyhow!("No pending approval for stage {}", c.stage_id);
+                        fail_journal_and_commit_tx(tx, &journal.id, &error.to_string(), "command.RejectStage", tx_started).await?;
+                        return Err(error);
+                    }
                 };
-
-                if let Some(ref p039) = p039 {
-                    db::repos::run_continuation_approvals::validate_resolution_tx(
-                        &mut tx,
-                        approval.id,
-                        p039.stage,
-                        &p039.evidence,
-                    )
-                    .await?;
-                }
+                validate_p039_resolution_tx(&mut tx, approval.id, p039.as_ref()).await?;
                 approvals::resolve_tx(
                     &mut tx,
                     approval.id,
@@ -4042,11 +4021,7 @@ impl CommandHandler {
                 self.work_queue
                     .publish_scheduler_notification(scheduler_refresh);
                 if let Some((stage_execution_id, status)) = stage_status_event {
-                    let _ = self.events.send(DomainEvent::StageStatusChanged {
-                        run_id: c.run_id,
-                        stage_execution_id,
-                        status,
-                    });
+                    self.emit_stage_status(c.run_id, stage_execution_id, status);
                 }
                 let _ = self.events.send(DomainEvent::ApprovalResolved {
                     approval_id: approval.id,
@@ -4320,9 +4295,8 @@ impl CommandHandler {
                     }
                 }
                 let mut retry_tx = self
-                    .begin_run_command("command.RetryStage", journal, c.run_id)
+                    .begin_run_command_with_journal("command.RetryStage", journal, c.run_id)
                     .await?;
-                record_command_journal_tx(&mut retry_tx, journal).await?;
                 self.maybe_inject_retry_stage_failure("record_journal")?;
 
                 if let Ok(provided_uuid) = uuid::Uuid::parse_str(&c.stage_id) {
@@ -4750,9 +4724,8 @@ impl CommandHandler {
                 let now = Utc::now();
                 let tx_started = Instant::now();
                 let mut tx = self
-                    .begin_run_command("command.ResolveWorkflowConflictTransition", journal, c.run_id)
+                    .begin_run_command_with_journal("command.ResolveWorkflowConflictTransition", journal, c.run_id)
                     .await?;
-                record_command_journal_tx(&mut tx, journal).await?;
 
                 let run = runs::find_by_id_tx(&mut tx, c.run_id)
                     .await?
@@ -5012,9 +4985,8 @@ impl CommandHandler {
                 let now = Utc::now();
                 let tx_started = Instant::now();
                 let mut tx = self
-                    .begin_run_command("command.ExtendWorkflowLoopBudget", journal, run_id)
+                    .begin_run_command_with_journal("command.ExtendWorkflowLoopBudget", journal, run_id)
                     .await?;
-                record_command_journal_tx(&mut tx, journal).await?;
 
                 let run = runs::find_by_id_tx(&mut tx, run_id)
                     .await?
@@ -5394,9 +5366,8 @@ impl CommandHandler {
 
                 let tx_started = Instant::now();
                 let mut tx = self
-                    .begin_run_command("command.CancelRun", journal, c.run_id)
+                    .begin_run_command_with_journal("command.CancelRun", journal, c.run_id)
                     .await?;
-                record_command_journal_tx(&mut tx, journal).await?;
 
                 // Acquire P083 idempotency lease inside transaction (atomic with cancel).
                 // Try reacquire first (handles expired-pending recovery); fall back to fresh acquire.
@@ -5525,10 +5496,7 @@ impl CommandHandler {
                 self.work_queue
                     .publish_scheduler_notification(settlement.scheduler_refresh);
 
-                let _ = self.events.send(DomainEvent::RunStatusChanged {
-                    run_id: c.run_id,
-                    status: RunStatus::Cancelling,
-                });
+                self.emit_run_status(c.run_id, RunStatus::Cancelling);
 
                 cancellation::spawn_finalize_settlement(
                     self.pool.clone(),
@@ -5562,9 +5530,8 @@ impl CommandHandler {
                 let now = Utc::now();
                 let tx_started = Instant::now();
                 let mut tx = self
-                    .begin_command_transaction("command.RunStewardAnalysis", journal.id.clone())
+                    .begin_command_transaction_with_journal("command.RunStewardAnalysis", journal)
                     .await?;
-                record_command_journal_tx(&mut tx, journal).await?;
                 work_items::enqueue_tx(
                     &mut tx,
                     &new_pending_work_item(
@@ -5808,9 +5775,8 @@ impl CommandHandler {
                 let now = Utc::now();
                 let tx_started = Instant::now();
                 let mut tx = self
-                    .begin_command_transaction("command.ResetSession", journal.id.clone())
+                    .begin_command_transaction_with_journal("command.ResetSession", journal)
                     .await?;
-                record_command_journal_tx(&mut tx, journal).await?;
 
                 let mut generation_ids_to_close = Vec::new();
 
@@ -6058,12 +6024,8 @@ impl CommandHandler {
                                 "graphql_mutation", action_name, "committed", tx_started.elapsed(),
                             );
                             self.work_queue.publish_scheduler_notification(saved.scheduler);
-                            let _ = self.events.send(DomainEvent::StageStatusChanged {
-                                run_id: c.run_id, stage_execution_id:saved.stage, status: StageStatus::Completed,
-                            });
-                            let _ = self.events.send(DomainEvent::RunStatusChanged {
-                                run_id: c.run_id, status: RunStatus::Running,
-                            });
+                            self.emit_stage_status(c.run_id, saved.stage, StageStatus::Completed);
+                            self.emit_run_status(c.run_id, RunStatus::Running);
                             let _ = self.events.send(DomainEvent::ApprovalResolved {
                                 approval_id: c.approval_id, decision,
                             });
@@ -6231,15 +6193,7 @@ impl CommandHandler {
                 let authoritative_stage_id = approval.stage_id.clone();
 
                 // Approval is actionable: record in command_journal inside the transaction.
-                if let Some(ref p039) = p039 {
-                    db::repos::run_continuation_approvals::validate_resolution_tx(
-                        &mut tx,
-                        approval.id,
-                        p039.stage,
-                        &p039.evidence,
-                    )
-                    .await?;
-                }
+                validate_p039_resolution_tx(&mut tx, approval.id, p039.as_ref()).await?;
                 record_command_journal_tx(&mut tx, journal).await?;
 
                 approvals::resolve_tx(&mut tx, approval.id, decision.clone(), now, c.rationale)
@@ -6249,48 +6203,21 @@ impl CommandHandler {
                 let mut resumed_run = false;
                 let mut export_loopback_state = false;
                 let mut should_enqueue_advance = decision == ApprovalDecision::Granted;
-                let run_stages = stages::list_by_run_tx(&mut tx, authoritative_run_id).await?;
 
                 if decision == ApprovalDecision::Granted {
-                    if let Some(stage) = run_stages.iter().find(|s| {
-                        s.stage_id == authoritative_stage_id
-                            && s.status == StageStatus::WaitingApproval
-                            && p039.as_ref().is_none_or(|fresh| fresh.stage == s.id)
-                    }) {
-                        if stage.stage_type.as_deref() == Some("manual_gate") {
-                            let has_post_tasks = Self::current_post_approval_tasks_tx(
-                                &mut tx,
-                                &post_approval,
-                                authoritative_run_id,
-                                &stage.stage_id,
-                            )
-                            .await;
-                            if has_post_tasks {
-                                stages::update_status_tx(&mut tx, stage.id, StageStatus::Running)
-                                    .await?;
-                                stage_status_event = Some((stage.id, StageStatus::Running));
-                            } else {
-                                stages::settle_tx(
-                                    &mut tx,
-                                    stage.id,
-                                    StageSettlementKind::Completed,
-                                    now,
-                                )
-                                .await?;
-                                resumed_run = runs::resume_granted_gate_tx(
-                                    &mut tx, authoritative_run_id, stage.id, approval.id,
-                                )
-                                .await?;
-                                stage_status_event = Some((stage.id, StageStatus::Completed));
-                            }
-                        } else {
-                            stages::update_status_tx(&mut tx, stage.id, StageStatus::Running)
-                                .await?;
-                            stage_status_event = Some((stage.id, StageStatus::Running));
-                        }
-                    }
+                    (stage_status_event, resumed_run) = settle_granted_stage_after_approval_tx(
+                        &mut tx,
+                        authoritative_run_id,
+                        &authoritative_stage_id,
+                        approval.id,
+                        p039.as_ref(),
+                        &post_approval,
+                        now,
+                    )
+                    .await?;
                 } else {
                     // Rejection path — mirrors RejectStage logic.
+                    let run_stages = stages::list_by_run_tx(&mut tx, authoritative_run_id).await?;
                     if let Some(stage) = run_stages.iter().find(|s| {
                         s.stage_id == authoritative_stage_id
                             && s.status == StageStatus::WaitingApproval
@@ -6512,17 +6439,10 @@ impl CommandHandler {
                 self.work_queue
                     .publish_scheduler_notification(scheduler_refresh);
                 if let Some((stage_execution_id, status)) = stage_status_event {
-                    let _ = self.events.send(DomainEvent::StageStatusChanged {
-                        run_id: authoritative_run_id,
-                        stage_execution_id,
-                        status,
-                    });
+                    self.emit_stage_status(authoritative_run_id, stage_execution_id, status);
                 }
                 if resumed_run {
-                    let _ = self.events.send(DomainEvent::RunStatusChanged {
-                        run_id: authoritative_run_id,
-                        status: RunStatus::Running,
-                    });
+                    self.emit_run_status(authoritative_run_id, RunStatus::Running);
                 }
                 let _ = self.events.send(DomainEvent::ApprovalResolved {
                     approval_id: approval.id,
@@ -6626,10 +6546,9 @@ impl CommandHandler {
                 )?;
 
                 let tx_started = Instant::now();
-                let mut tx = self
-                    .begin_command_transaction("command.SettleProposalGate", journal.id.clone())
+                let tx = self
+                    .begin_command_transaction_with_journal("command.SettleProposalGate", journal)
                     .await?;
-                record_command_journal_tx(&mut tx, journal).await?;
                 complete_journal_and_commit_tx(
                     tx,
                     &journal.id,
@@ -6802,9 +6721,8 @@ impl CommandHandler {
         let now = Utc::now();
         let tx_started = Instant::now();
         let mut tx = self
-            .begin_command_transaction("command.ConsumeProviderQuotaHold", journal.id.clone())
+            .begin_command_transaction_with_journal("command.ConsumeProviderQuotaHold", journal)
             .await?;
-        record_command_journal_tx(&mut tx, journal).await?;
 
         let run = runs::find_by_id_tx(&mut tx, c.run_id)
             .await?
@@ -7014,9 +6932,8 @@ impl CommandHandler {
         let retry_authority_id = format!("p091-retry-authority:{}", new_stage.id);
         let retry_tx_started = Instant::now();
         let mut retry_tx = self
-            .begin_run_command("command.RetryStage", journal, run_id)
+            .begin_run_command_with_journal("command.RetryStage", journal, run_id)
             .await?;
-        record_command_journal_tx(&mut retry_tx, journal).await?;
         apply_quota_retry_budget_for_stage_tx(
             &mut retry_tx,
             run_id,
@@ -7597,9 +7514,8 @@ impl CommandHandler {
 
         let retry_tx_started = Instant::now();
         let mut retry_tx = self
-            .begin_run_command("command.RetryAgentExecution", journal, run_id)
+            .begin_run_command_with_journal("command.RetryAgentExecution", journal, run_id)
             .await?;
-        record_command_journal_tx(&mut retry_tx, journal).await?;
         // P083: narrow-path idempotency — acquire or reacquire inside the retry transaction
         // so that the idempotency lease and the retry side effects are atomic.
         let mut narrow_active_gen: i64 = 1;
@@ -7771,20 +7687,9 @@ impl CommandHandler {
         self.work_queue
             .publish_scheduler_notification(scheduler_refresh);
 
-        let _ = self.events.send(DomainEvent::StageStatusChanged {
-            run_id,
-            stage_execution_id: old_stage.id,
-            status: StageStatus::Skipped,
-        });
-        let _ = self.events.send(DomainEvent::StageStatusChanged {
-            run_id,
-            stage_execution_id: new_stage.id,
-            status: StageStatus::Running,
-        });
-        let _ = self.events.send(DomainEvent::RunStatusChanged {
-            run_id,
-            status: RunStatus::Running,
-        });
+        self.emit_stage_status(run_id, old_stage.id, StageStatus::Skipped);
+        self.emit_stage_status(run_id, new_stage.id, StageStatus::Running);
+        self.emit_run_status(run_id, RunStatus::Running);
 
         Ok(CommandResult::StageRetryScheduled {
             run_id,
@@ -7815,15 +7720,12 @@ impl CommandHandler {
         self.work_queue
             .publish_scheduler_notification(scheduler_refresh);
         if !outcome.replayed {
-            let _ = self.events.send(DomainEvent::StageStatusChanged {
-                run_id: outcome.run_id,
-                stage_execution_id: outcome.retry_stage_execution_id,
-                status: StageStatus::Running,
-            });
-            let _ = self.events.send(DomainEvent::RunStatusChanged {
-                run_id: outcome.run_id,
-                status: RunStatus::Running,
-            });
+            self.emit_stage_status(
+                outcome.run_id,
+                outcome.retry_stage_execution_id,
+                StageStatus::Running,
+            );
+            self.emit_run_status(outcome.run_id, RunStatus::Running);
         }
         Ok(outcome)
     }
@@ -7859,10 +7761,9 @@ impl CommandHandler {
         lease_expires_at: &str,
         in_flight_label: &str,
     ) -> Result<(db::writer::QueuedTransaction, i64)> {
-        let mut tx = self
-            .begin_command_transaction(operation_name, journal.id.clone())
+        let tx = self
+            .begin_command_transaction_with_journal(operation_name, journal)
             .await?;
-        record_command_journal_tx(&mut tx, journal).await?;
         acquire_idempotency_lease_tx(
             tx,
             principal_id,
@@ -7881,10 +7782,9 @@ impl CommandHandler {
         context: &'static str,
     ) -> Result<()> {
         let tx_started = Instant::now();
-        let mut tx = self
-            .begin_command_transaction(context, journal.id.clone())
+        let tx = self
+            .begin_command_transaction_with_journal(context, journal)
             .await?;
-        record_command_journal_tx(&mut tx, journal).await?;
         complete_journal_and_commit_tx(tx, &journal.id, context, tx_started).await
     }
 
@@ -7896,9 +7796,8 @@ impl CommandHandler {
     ) -> Result<()> {
         let tx_started = Instant::now();
         let mut tx = self
-            .begin_command_transaction(context, journal.id.clone())
+            .begin_command_transaction_with_journal(context, journal)
             .await?;
-        record_command_journal_tx(&mut tx, journal).await?;
         command_journal::fail_entry_tx(&mut tx, &journal.id, Utc::now(), error).await?;
         tx.commit().await?;
         db::pool::log_write_transaction(context, tx_started);
@@ -8141,10 +8040,9 @@ impl CommandHandler {
         // The baseline is immutable and is installed once, before serving.
         // Resolve it from the admitted owner before reserving the command lane.
         let baseline_sample_id = db::session_store::clock::current(&self.pool).await?;
-        let mut tx = self
-            .begin_command_transaction("command.ShutdownProviderSession", journal.id.clone())
+        let tx = self
+            .begin_command_transaction_with_journal("command.ShutdownProviderSession", journal)
             .await?;
-        record_command_journal_tx(&mut tx, journal).await?;
 
         // Acquire idempotency lease inside the transaction (atomic with side effects).
         let (mut tx, p083_active_gen) = acquire_idempotency_lease_tx(
@@ -8758,10 +8656,9 @@ INSERT INTO shutdown_signal_side_effects (signal_effect_id,provider_session_id,s
         let tx_started = Instant::now();
         let lease_expires_at = (now + chrono::Duration::seconds(120)).to_rfc3339();
 
-        let mut tx = self
-            .begin_run_command("command.RetryRun", journal, c.run_id)
+        let tx = self
+            .begin_run_command_with_journal("command.RetryRun", journal, c.run_id)
             .await?;
-        record_command_journal_tx(&mut tx, journal).await?;
 
         let (mut tx, active_gen) = acquire_idempotency_lease_tx(
             tx,
@@ -9609,47 +9506,113 @@ fn yaml_lookup_string_list(value: &serde_yaml::Value, path: &[&str]) -> Vec<Stri
         .unwrap_or_default()
 }
 
-async fn supersede_current_workflow_conflict_for_stage_retry_tx(
+async fn find_pending_stage_approval_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    run_id: RunId,
+    stage_id: &str,
+    p039: Option<&crate::run_carry_forward::approval::ResolutionEvidence>,
+) -> Result<Option<domain::approval::Approval>> {
+    let pending = approvals::list_by_run_tx(tx, run_id).await?;
+    Ok(pending.into_iter().find(|a| {
+        a.stage_id == stage_id
+            && p039.is_none_or(|fresh| fresh.approval_id == a.id)
+            && matches!(
+                a.decision,
+                ApprovalDecision::Pending | ApprovalDecision::Requested
+            )
+    }))
+}
+
+async fn validate_p039_resolution_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    approval_id: domain::ids::ApprovalId,
+    p039: Option<&crate::run_carry_forward::approval::ResolutionEvidence>,
+) -> Result<()> {
+    if let Some(p039) = p039 {
+        db::repos::run_continuation_approvals::validate_resolution_tx(
+            tx,
+            approval_id,
+            p039.stage,
+            &p039.evidence,
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+async fn settle_granted_stage_after_approval_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    run_id: RunId,
+    stage_id: &str,
+    approval_id: domain::ids::ApprovalId,
+    p039: Option<&crate::run_carry_forward::approval::ResolutionEvidence>,
+    post_approval: &PostApprovalInspection,
+    now: DateTime<Utc>,
+) -> Result<(Option<(StageExecutionId, StageStatus)>, bool)> {
+    let run_stages = stages::list_by_run_tx(tx, run_id).await?;
+    let Some(stage) = run_stages.iter().find(|s| {
+        s.stage_id == stage_id
+            && s.status == StageStatus::WaitingApproval
+            && p039.is_none_or(|fresh| fresh.stage == s.id)
+    }) else {
+        return Ok((None, false));
+    };
+    if stage.stage_type.as_deref() == Some("manual_gate") {
+        // P044 §3d: If post-approval tasks exist, set stage to Running
+        // so the orchestrator can enqueue them. Otherwise settle as Completed.
+        let has_post_tasks = CommandHandler::current_post_approval_tasks_tx(
+            tx,
+            post_approval,
+            run_id,
+            &stage.stage_id,
+        )
+        .await;
+        if !has_post_tasks {
+            stages::settle_tx(tx, stage.id, StageSettlementKind::Completed, now).await?;
+            let resumed = runs::resume_granted_gate_tx(tx, run_id, stage.id, approval_id).await?;
+            return Ok((Some((stage.id, StageStatus::Completed)), resumed));
+        }
+    }
+    stages::update_status_tx(tx, stage.id, StageStatus::Running).await?;
+    Ok((Some((stage.id, StageStatus::Running)), false))
+}
+
+async fn supersede_current_workflow_conflict_tx(
     tx: &mut Transaction<'_, Postgres>,
     run_id: RunId,
     stage_id: &str,
     now: DateTime<Utc>,
-    journal_id: &str,
+    resolution_json: serde_json::Value,
+    cursor_status: &str,
+    selected_next_state_id: &str,
 ) -> Result<()> {
     let Some(conflict) = workflow_conflicts::get_current_blocking_conflict_tx(tx, run_id).await?
     else {
         return Ok(());
     };
-
     if conflict.current_state_id != stage_id {
         return Ok(());
     }
-
     workflow_conflicts::transition_conflict_status_tx(
         tx,
         &conflict.conflict_id,
         WorkflowConflictStatus::Superseded,
         now,
-        Some(serde_json::json!({
-            "resolution_kind": "operator_stage_retry",
-            "stage_id": stage_id,
-            "journal_id": journal_id,
-        })),
+        Some(resolution_json),
         None,
         None,
     )
     .await?;
-
     workflow_conflicts::upsert_transition_cursor_tx(
         tx,
         &WorkflowTransitionCursorRecord {
             schema_version: WorkflowTransitionCursorRecord::SCHEMA_VERSION.to_string(),
             run_id: run_id.to_string(),
             current_state_id: stage_id.to_string(),
-            cursor_status: "stage_retry_scheduled".to_string(),
+            cursor_status: cursor_status.to_string(),
             resume_policy: "continue_from_selected_transition".to_string(),
             selected_transition_id: None,
-            selected_next_state_id: Some(stage_id.to_string()),
+            selected_next_state_id: Some(selected_next_state_id.to_string()),
             conflict_id: Some(conflict.conflict_id),
             conflict_fingerprint: Some(conflict.conflict_fingerprint),
             candidate_transition_hash: Some(conflict.candidate_transition_hash),
@@ -9658,8 +9621,30 @@ async fn supersede_current_workflow_conflict_for_stage_retry_tx(
         },
     )
     .await?;
-
     Ok(())
+}
+
+async fn supersede_current_workflow_conflict_for_stage_retry_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    run_id: RunId,
+    stage_id: &str,
+    now: DateTime<Utc>,
+    journal_id: &str,
+) -> Result<()> {
+    supersede_current_workflow_conflict_tx(
+        tx,
+        run_id,
+        stage_id,
+        now,
+        serde_json::json!({
+            "resolution_kind": "operator_stage_retry",
+            "stage_id": stage_id,
+            "journal_id": journal_id,
+        }),
+        "stage_retry_scheduled",
+        stage_id,
+    )
+    .await
 }
 
 async fn supersede_current_workflow_conflict_for_manual_release_rejection_tx(
@@ -9669,51 +9654,21 @@ async fn supersede_current_workflow_conflict_for_manual_release_rejection_tx(
     now: DateTime<Utc>,
     journal_id: &str,
 ) -> Result<()> {
-    let Some(conflict) = workflow_conflicts::get_current_blocking_conflict_tx(tx, run_id).await?
-    else {
-        return Ok(());
-    };
-
-    if conflict.current_state_id != stage_id {
-        return Ok(());
-    }
-
-    workflow_conflicts::transition_conflict_status_tx(
+    supersede_current_workflow_conflict_tx(
         tx,
-        &conflict.conflict_id,
-        WorkflowConflictStatus::Superseded,
+        run_id,
+        stage_id,
         now,
-        Some(serde_json::json!({
+        serde_json::json!({
             "resolution_kind": "manual_release_rejection_loopback",
             "from_stage_id": stage_id,
             "selected_next_state_id": "state_10_implementation_refined",
             "journal_id": journal_id,
-        })),
-        None,
-        None,
+        }),
+        "manual_release_rejection_loopback",
+        "state_10_implementation_refined",
     )
-    .await?;
-
-    workflow_conflicts::upsert_transition_cursor_tx(
-        tx,
-        &WorkflowTransitionCursorRecord {
-            schema_version: WorkflowTransitionCursorRecord::SCHEMA_VERSION.to_string(),
-            run_id: run_id.to_string(),
-            current_state_id: stage_id.to_string(),
-            cursor_status: "manual_release_rejection_loopback".to_string(),
-            resume_policy: "continue_from_selected_transition".to_string(),
-            selected_transition_id: None,
-            selected_next_state_id: Some("state_10_implementation_refined".to_string()),
-            conflict_id: Some(conflict.conflict_id),
-            conflict_fingerprint: Some(conflict.conflict_fingerprint),
-            candidate_transition_hash: Some(conflict.candidate_transition_hash),
-            terminal_failure_reason: None,
-            updated_at: now,
-        },
-    )
-    .await?;
-
-    Ok(())
+    .await
 }
 
 /// P077 BLK-010: Validate that the caller-supplied capability matches the canonical

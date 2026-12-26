@@ -1,4 +1,5 @@
 // boundary-no-op: deduplicate orchestrator test builders and helper logic; no auth or policy change.
+// boundary-no-op: wavey-y3 prod internal deduplication
 use anyhow::{Context, Result};
 use chrono::Utc;
 use md5::Md5;
@@ -501,20 +502,11 @@ impl Orchestrator {
                     | StageStatus::Skipped
             )
         ) {
-            let mut tx = self
-                .begin_orchestrator_transaction(
-                    "retry_authority.terminalize_after_advance",
-                    format!("retry-authority-terminalize:{retry_authority_id}"),
-                )
-                .await?;
-            retry_stage_execution_authorities::mark_terminalized_tx(
-                &mut tx,
+            self.terminalize_retry_authority_for_terminal_target(
                 retry_authority_id,
-                Utc::now(),
                 "target_stage_terminal",
             )
             .await?;
-            tx.commit().await?;
             // The retry decision changed after any workflow checkpoint.
             return Ok(AdvanceProgress::Required);
         }
@@ -578,11 +570,12 @@ impl Orchestrator {
         if cleanup_worktree {
             self.cleanup_worktree_if_needed(run).await;
         }
-        let _ = self.events.send(DomainEvent::RunStatusChanged {
-            run_id: run.id,
-            status: RunStatus::Completed,
-        });
+        self.emit_run_status(run.id, RunStatus::Completed);
         Ok(AdvanceProgress::completed(run, now))
+    }
+
+    fn emit_run_status(&self, run_id: RunId, status: RunStatus) {
+        let _ = self.events.send(DomainEvent::RunStatusChanged { run_id, status });
     }
 
     fn emit_stage_status(
@@ -643,7 +636,7 @@ impl Orchestrator {
 
     async fn set_run_status_and_emit(&self, run_id: RunId, status: RunStatus) -> Result<()> {
         runs::update_status(&self.pool, run_id, status.clone()).await?;
-        let _ = self.events.send(DomainEvent::RunStatusChanged { run_id, status });
+        self.emit_run_status(run_id, status);
         Ok(())
     }
 
@@ -1397,10 +1390,7 @@ impl Orchestrator {
                             if run.status != RunStatus::WaitingApproval {
                                 runs::update_status(&self.pool, run_id, RunStatus::WaitingApproval)
                                     .await?;
-                                let _ = self.events.send(DomainEvent::RunStatusChanged {
-                                    run_id,
-                                    status: RunStatus::WaitingApproval,
-                                });
+                                self.emit_run_status(run_id, RunStatus::WaitingApproval);
                             }
                             projections::rebuild_run_summary(&self.pool, run_id).await?;
                             projections::rebuild_stage_summaries(&self.pool, run_id).await?;
@@ -1652,10 +1642,7 @@ impl Orchestrator {
 
         if !matches!(run.status, RunStatus::Running) {
             runs::update_status(&self.pool, run_id, RunStatus::Running).await?;
-            let _ = self.events.send(DomainEvent::RunStatusChanged {
-                run_id,
-                status: RunStatus::Running,
-            });
+            self.emit_run_status(run_id, RunStatus::Running);
         }
 
         if needs_git_worktree && run.worktree_root.is_none() {
@@ -1957,9 +1944,7 @@ impl Orchestrator {
         }
         self.emit_stage_status(run_id, stage.id, StageStatus::Running);
         if run.status != RunStatus::Running {
-            let _ = self.events.send(DomainEvent::RunStatusChanged {
-                run_id, status: RunStatus::Running,
-            });
+            self.emit_run_status(run_id, RunStatus::Running);
         }
         for (index,task) in state.tasks.iter().enumerate() {
             info!(%run_id,task=%task.task_name,agent=%task.agent.agent_id,provider=%task.agent.provider,
@@ -2442,10 +2427,7 @@ impl Orchestrator {
         }
         artifact_contracts::rebuild_projection_and_exports(&self.pool, run_id).await?;
         self.emit_stage_status(run_id, stage.id, StageStatus::Blocked);
-        let _ = self.events.send(DomainEvent::RunStatusChanged {
-            run_id,
-            status: RunStatus::Blocked,
-        });
+        self.emit_run_status(run_id, RunStatus::Blocked);
         warn!(
             run_id = %run_id,
             state = current_state_id,
@@ -2587,10 +2569,7 @@ impl Orchestrator {
             runs::update_status(&self.pool, run_id, RunStatus::Blocked).await?;
         }
         self.emit_stage_status(run_id, stage.id, StageStatus::Blocked);
-        let _ = self.events.send(DomainEvent::RunStatusChanged {
-            run_id,
-            status: RunStatus::Blocked,
-        });
+        self.emit_run_status(run_id, RunStatus::Blocked);
         warn!(
             run_id = %run_id,
             state = current_state_id,
@@ -3565,10 +3544,7 @@ impl Orchestrator {
                 }
                 tx.commit().await?;
                 self.emit_stage_status(run_id, stage.id, StageStatus::Failed);
-                let _ = self.events.send(DomainEvent::RunStatusChanged {
-                    run_id,
-                    status: RunStatus::Blocked,
-                });
+                self.emit_run_status(run_id, RunStatus::Blocked);
                 projections::rebuild_all_for_run(&self.pool, run_id).await?;
                 Ok(true)
             }
@@ -3582,6 +3558,71 @@ impl Orchestrator {
         facts.supervision_classification.as_deref() == Some("input_context_preflight_failed")
             || crate::shadow_escalation::is_headless_prelaunch_failure(facts)
             || crate::executor::is_control_plane_run_state_failure(facts)
+    }
+
+    fn retry_reason_already_scheduled(
+        stage: &StageExecution,
+        matching_stages: &[StageExecution],
+        retry_reason: &str,
+    ) -> bool {
+        stage.retry_reason.as_deref() == Some(retry_reason)
+            || matching_stages.iter().any(|candidate| {
+                candidate.stage_id == stage.stage_id
+                    && candidate.iteration == stage.iteration
+                    && candidate.retry_reason.as_deref() == Some(retry_reason)
+            })
+    }
+
+    async fn parse_and_validate_retry_payload(
+        &self,
+        plan: Option<&workflow::plan::RunPlan>,
+        run: &domain::run::Run,
+        stage: &StageExecution,
+        execution: &domain::agent::AgentExecution,
+        source_item: &WorkItem,
+        invalid_warning: &'static str,
+    ) -> Result<Option<serde_json::Value>> {
+        let retry_payload: serde_json::Value = match serde_json::from_str(&source_item.payload_json)
+        {
+            Ok(payload) => payload,
+            Err(error) => {
+                warn!(
+                    run_id = %run.id,
+                    stage_id = %stage.stage_id,
+                    agent_id = %execution.agent_id,
+                    source_work_item_id = %source_item.id,
+                    error = %error,
+                    "{invalid_warning}"
+                );
+                return Ok(None);
+            }
+        };
+        if let Some(plan) = plan {
+            if plan.mission_context_version.as_deref() == Some("agent_mission_context_v1") {
+                let idea = ideas::find_by_id(&self.pool, run.idea_id)
+                    .await?
+                    .ok_or_else(|| {
+                        anyhow::anyhow!("mission_context_source_missing: Idea {}", run.idea_id)
+                    })?;
+                let mediation_truth =
+                    crate::agent_mission_context::load_mediation_copy_truth_for_execution(
+                        &self.pool,
+                        plan,
+                        run,
+                        execution,
+                        &retry_payload,
+                    )
+                    .await?;
+                crate::agent_mission_context::validate_persisted_v1_payload_prompt_with_copy_truth(
+                    plan,
+                    run,
+                    &idea,
+                    &retry_payload,
+                    mediation_truth.as_ref(),
+                )?;
+            }
+        }
+        Ok(Some(retry_payload))
     }
 
     async fn schedule_auto_contract_output_retry_for_stage(
@@ -3618,13 +3659,7 @@ impl Orchestrator {
             }
 
             let retry_reason = auto_contract_output_retry_reason(&execution.agent_id);
-            if stage.retry_reason.as_deref() == Some(retry_reason.as_str())
-                || matching_stages.iter().any(|candidate| {
-                    candidate.stage_id == stage.stage_id
-                        && candidate.iteration == stage.iteration
-                        && candidate.retry_reason.as_deref() == Some(retry_reason.as_str())
-                })
-            {
+            if Self::retry_reason_already_scheduled(stage, &matching_stages, &retry_reason) {
                 continue;
             }
 
@@ -3653,46 +3688,19 @@ impl Orchestrator {
                 continue;
             };
 
-            let mut retry_payload: serde_json::Value =
-                match serde_json::from_str(&source_item.payload_json) {
-                    Ok(payload) => payload,
-                    Err(error) => {
-                        warn!(
-                            run_id = %run_id,
-                            stage_id = %stage.stage_id,
-                            agent_id = %execution.agent_id,
-                            source_work_item_id = %source_item.id,
-                            error = %error,
-                            "Auto contract output retry skipped because source payload is invalid"
-                        );
-                        continue;
-                    }
-                };
-            if let Some(plan) = frozen_plan.as_ref() {
-                if plan.mission_context_version.as_deref() == Some("agent_mission_context_v1") {
-                    let idea = ideas::find_by_id(&self.pool, run.idea_id)
-                        .await?
-                        .ok_or_else(|| {
-                            anyhow::anyhow!("mission_context_source_missing: Idea {}", run.idea_id)
-                        })?;
-                    let mediation_truth =
-                        crate::agent_mission_context::load_mediation_copy_truth_for_execution(
-                            &self.pool,
-                            plan,
-                            run,
-                            execution,
-                            &retry_payload,
-                        )
-                        .await?;
-                    crate::agent_mission_context::validate_persisted_v1_payload_prompt_with_copy_truth(
-                        plan,
-                        run,
-                        &idea,
-                        &retry_payload,
-                        mediation_truth.as_ref(),
-                    )?;
-                }
-            }
+            let Some(mut retry_payload) = self
+                .parse_and_validate_retry_payload(
+                    frozen_plan.as_ref(),
+                    run,
+                    stage,
+                    execution,
+                    source_item,
+                    "Auto contract output retry skipped because source payload is invalid",
+                )
+                .await?
+            else {
+                continue;
+            };
             let source_provider = retry_payload
                 .get("provider")
                 .and_then(serde_json::Value::as_str)
@@ -4091,45 +4099,19 @@ impl Orchestrator {
                 continue;
             };
 
-            let mut retry_payload: serde_json::Value =
-                match serde_json::from_str(&source_item.payload_json) {
-                    Ok(payload) => payload,
-                    Err(error) => {
-                        warn!(
-                            run_id = %run_id,
-                            stage_id = %stage.stage_id,
-                            agent_id = %execution.agent_id,
-                            source_work_item_id = %source_item.id,
-                            error = %error,
-                            "P058 escalation retry skipped because source payload is invalid"
-                        );
-                        continue;
-                    }
-                };
-
-            if plan.mission_context_version.as_deref() == Some("agent_mission_context_v1") {
-                let idea = ideas::find_by_id(&self.pool, run.idea_id)
-                    .await?
-                    .ok_or_else(|| {
-                        anyhow::anyhow!("mission_context_source_missing: Idea {}", run.idea_id)
-                    })?;
-                let mediation_truth =
-                    crate::agent_mission_context::load_mediation_copy_truth_for_execution(
-                        &self.pool,
-                        &plan,
-                        run,
-                        execution,
-                        &retry_payload,
-                    )
-                    .await?;
-                crate::agent_mission_context::validate_persisted_v1_payload_prompt_with_copy_truth(
-                    &plan,
+            let Some(mut retry_payload) = self
+                .parse_and_validate_retry_payload(
+                    Some(&plan),
                     run,
-                    &idea,
-                    &retry_payload,
-                    mediation_truth.as_ref(),
-                )?;
-            }
+                    stage,
+                    execution,
+                    source_item,
+                    "P058 escalation retry skipped because source payload is invalid",
+                )
+                .await?
+            else {
+                continue;
+            };
 
             let Some(mut fallback) =
                 p058_escalation_tier_provider_fallback(run, current_tier, &retry_payload)
@@ -4186,13 +4168,7 @@ impl Orchestrator {
                 "p058_escalation_retry:{}:{}:{}",
                 execution.agent_id, current_tier.tier_id, ledger.id
             );
-            if stage.retry_reason.as_deref() == Some(retry_reason.as_str())
-                || matching_stages.iter().any(|candidate| {
-                    candidate.stage_id == stage.stage_id
-                        && candidate.iteration == stage.iteration
-                        && candidate.retry_reason.as_deref() == Some(retry_reason.as_str())
-                })
-            {
+            if Self::retry_reason_already_scheduled(stage, &matching_stages, &retry_reason) {
                 continue;
             }
 
@@ -4492,10 +4468,7 @@ impl Orchestrator {
     ) -> Result<()> {
         self.emit_stage_status(run_id, source_stage_id, StageStatus::Skipped);
         self.emit_stage_status(run_id, retry_stage_id, StageStatus::Running);
-        let _ = self.events.send(DomainEvent::RunStatusChanged {
-            run_id,
-            status: RunStatus::Running,
-        });
+        self.emit_run_status(run_id, RunStatus::Running);
         projections::publish_run_progress(&self.pool, run_id).await?;
         Ok(())
     }
@@ -4567,10 +4540,7 @@ impl Orchestrator {
         tx.commit().await?;
         db::pool::log_write_transaction(operation_name, tx_started);
         self.emit_stage_status(run_id, stage.id, StageStatus::Failed);
-        let _ = self.events.send(DomainEvent::RunStatusChanged {
-            run_id,
-            status: RunStatus::Blocked,
-        });
+        self.emit_run_status(run_id, RunStatus::Blocked);
         projections::publish_run_progress(&self.pool, run_id).await?;
         Ok(())
     }
@@ -5591,7 +5561,7 @@ impl Orchestrator {
             run_id, approval_id: approval.id, stage_id: stage.stage_id.clone(),
         });
         if run.status != RunStatus::WaitingApproval {
-            let _ = self.events.send(DomainEvent::RunStatusChanged { run_id, status: RunStatus::WaitingApproval });
+            self.emit_run_status(run_id, RunStatus::WaitingApproval);
         }
         if published {
             AdvanceProgress::Published {
@@ -6290,10 +6260,7 @@ impl Orchestrator {
             tx_started,
         );
         self.emit_stage_status(run_id, stage.id, StageStatus::Blocked);
-        let _ = self.events.send(DomainEvent::RunStatusChanged {
-            run_id,
-            status: RunStatus::Blocked,
-        });
+        self.emit_run_status(run_id, RunStatus::Blocked);
         Ok(())
     }
 
@@ -8472,10 +8439,7 @@ impl Orchestrator {
                 if run.status == RunStatus::Cancelling {
                     let now = Utc::now();
                     runs::mark_cancelled(&self.pool, run_id, now).await?;
-                    let _ = self.events.send(DomainEvent::RunStatusChanged {
-                        run_id,
-                        status: RunStatus::Cancelled,
-                    });
+                    self.emit_run_status(run_id, RunStatus::Cancelled);
                 } else if run.status != RunStatus::Blocked {
                     self.set_run_status_and_emit(run_id, RunStatus::Blocked).await?;
                 }
@@ -8492,10 +8456,7 @@ impl Orchestrator {
 
                     if !matches!(run.status, RunStatus::Running) {
                         runs::update_status(&self.pool, run_id, RunStatus::Running).await?;
-                        let _ = self.events.send(DomainEvent::RunStatusChanged {
-                            run_id,
-                            status: RunStatus::Running,
-                        });
+                        self.emit_run_status(run_id, RunStatus::Running);
                     }
 
                     // Use per-stage provider if available, else env default.
