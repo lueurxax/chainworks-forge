@@ -8468,7 +8468,7 @@ impl BackgroundExecutor {
                 continuation,
                 result_name,
                 result_contract,
-                created_at,
+                created_at.clone(),
                 result_payload,
             )
             .await?;
