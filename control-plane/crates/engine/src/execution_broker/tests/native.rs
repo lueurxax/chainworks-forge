@@ -16,6 +16,7 @@ use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+// boundary-no-op: wavex-x1 test-only consolidation
 struct Fixture {
     _temp: tempfile::TempDir,
     pool: PgPool,
@@ -290,12 +291,7 @@ async fn actual_confined_peer_stages_reads_and_rechecks_agent_policy_after_fetch
     )?;
     assert!(result(&state, 4).await?.contains("operation_unavailable"));
 
-    let recipient = Recipient::Agent {
-        run_id: f.req.run_id,
-        stage_execution_id: f.req.stage_execution_id.clone().unwrap(),
-        role_id: f.req.agent_id.clone(),
-        agent_execution_id: f.req.agent_execution_id.unwrap().to_string(),
-    };
+    let recipient = agent_recipient(&f);
     // Deny the implicit Idea provenance while leaving the requested source name allowed.
     let rules = [PolicyRule {
         recipient,
@@ -421,6 +417,19 @@ async fn actual_confined_peer_stages_reads_and_rechecks_agent_policy_after_fetch
     Ok(())
 }
 
+fn send_read(path: &Path, f: &Fixture) -> Result<()> {
+    send(path, 0, b'R', call(protocol::READ, json!({"source": f.source})))
+}
+
+fn agent_recipient(f: &Fixture) -> Recipient {
+    Recipient::Agent {
+        run_id: f.req.run_id,
+        stage_execution_id: f.req.stage_execution_id.clone().unwrap(),
+        role_id: f.req.agent_id.clone(),
+        agent_execution_id: f.req.agent_execution_id.unwrap().to_string(),
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
 async fn denial_committed_after_final_admission_prevents_any_response_byte() -> Result<()> {
     let mut f = Fixture::create().await?;
@@ -430,19 +439,9 @@ async fn denial_committed_after_final_admission_prevents_any_response_byte() -> 
         .after_admission
         .enabled
         .store(true, std::sync::atomic::Ordering::Release);
-    send(
-        &state,
-        0,
-        b'R',
-        call(protocol::READ, json!({"source":f.source})),
-    )?;
+    send_read(&state, &f)?;
     tokio::time::timeout(IDLE, scope.hooks.after_admission.reached.notified()).await?;
-    let recipient = Recipient::Agent {
-        run_id: f.req.run_id,
-        stage_execution_id: f.req.stage_execution_id.clone().unwrap(),
-        role_id: f.req.agent_id.clone(),
-        agent_execution_id: f.req.agent_execution_id.unwrap().to_string(),
-    };
+    let recipient = agent_recipient(&f);
     review_source_access::configure(
         &f.pool,
         f.req.run_id,
@@ -518,12 +517,7 @@ async fn revoke_closes_accepted_stream_and_cancels_pending_pool_fetch() -> Resul
     let wait = crate::pg_fixture::configured("",1,|p|p).await?;
     let hold = wait.acquire().await?;
     *scope.hooks.fetch_wait.lock().unwrap() = Some(wait);
-    send(
-        &state,
-        0,
-        b'R',
-        call(protocol::READ, json!({"source":f.source})),
-    )?;
+    send_read(&state, &f)?;
     tokio::time::timeout(IDLE, scope.hooks.fetch_started.notified()).await?;
     scope.revoke().await?;
     let live = scope
@@ -550,19 +544,9 @@ async fn incomplete_prefix_needs_fresh_authorization_before_body() -> Result<()>
         .prefix_only
         .enabled
         .store(true, std::sync::atomic::Ordering::Release);
-    send(
-        &state,
-        0,
-        b'R',
-        call(protocol::READ, json!({"source":f.source})),
-    )?;
+    send_read(&state, &f)?;
     tokio::time::timeout(IDLE, scope.hooks.prefix_only.reached.notified()).await?;
-    let recipient = Recipient::Agent {
-        run_id: f.req.run_id,
-        stage_execution_id: f.req.stage_execution_id.clone().unwrap(),
-        role_id: f.req.agent_id.clone(),
-        agent_execution_id: f.req.agent_execution_id.unwrap().to_string(),
-    };
+    let recipient = agent_recipient(&f);
     review_source_access::configure(
         &f.pool,
         f.req.run_id,
@@ -593,12 +577,7 @@ async fn revoke_waits_for_physical_read_after_socket_close() -> Result<()> {
     std::fs::write(&path, "owned body")?;
     let (release, hold) = std::sync::mpsc::channel();
     *scope.hooks.file_gate.lock().unwrap() = Some((path, hold));
-    send(
-        &state,
-        0,
-        b'R',
-        call(protocol::READ, json!({"source":f.source})),
-    )?;
+    send_read(&state, &f)?;
     tokio::time::timeout(IDLE, scope.hooks.fetch_started.notified()).await?;
     let closing = tokio::spawn({
         let scope = scope.clone();

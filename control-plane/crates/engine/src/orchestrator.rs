@@ -11153,6 +11153,7 @@ fn base_orchestrator_artifact(
 }
 #[cfg(test)]
 mod tests {
+    // boundary-no-op: wavex-x1 test-only consolidation
     mod versioned_boundary_outputs;
     mod versioned_handoff;
     mod p114_cohort;
@@ -11247,40 +11248,9 @@ mod tests {
             owner_execution_lineage_id: Some(stage_execution_id.to_string()),
             session_lineage_id: Some("lineage-1".into()),
             session_generation_id: Some("generation-1".into()),
-            rehydrated_from_checkpoint_artifact_id: None,
             invocation_owner_key: Some("owner-key".into()),
             session_reuse_scope: Some("none".into()),
-            session_family_id: None,
-            session_reuse_disposition: None,
-            session_reset_reason: None,
-            backend_profile_id: None,
-            requested_mcp_extensions_json: None,
-            predicted_mcp_extensions_json: None,
-            predicted_mcp_runtime_ids_json: None,
-            actual_mcp_extensions_json: None,
-            actual_mcp_runtime_ids_json: None,
-            denied_mcp_extensions_json: None,
-            mcp_blocking_issues_json: None,
-            actual_mcp_observation_json: None,
-            actual_xcode_runtime_observation_json: None,
-            mcp_session_startup_latency_ms: None,
-            owner_kind: None,
-            owner_id: None,
-            lead_mediation_record_id: None,
-            origin_stage_execution_id: None,
-            total_cost_cents: None,
-            input_tokens: None,
-            output_tokens: None,
-            cached_input_tokens: None,
-            transcript_artifact_id: None,
-            actual_toolchain_mapping_diagnostics_json: None,
-            escalation_policy_id: None,
-            escalation_policy_hash: None,
-            escalation_tier_id: None,
-            escalation_tier_kind_raw: None,
-            escalation_trigger_raw: None,
-            escalation_digest_version: None,
-            escalation_ledger_id: None,
+            ..crate::test_records::agent_execution()
         }
     }
 
@@ -11330,12 +11300,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn approved_proposal_snapshot_requires_valid_rollout_contract() {
         let pool = test_pool().await;
-        let events = crate::event_bus::new_bus(16);
-        let orchestrator = Orchestrator::new(
-            pool.clone(),
-            events,
-            crate::work_queue::WorkQueue::new(pool.clone()),
-        );
+        let orchestrator = test_orchestrator(&pool);
         let tmp = tempfile::tempdir().unwrap();
         let run_id = RunId::new();
         let mut run = test_run(run_id);
@@ -11373,15 +11338,9 @@ mod tests {
             contract_id: "proposal_current".into(),
             format: ArtifactFormat::Json,
             file_path: source_rel,
-            checksum_sha256: None,
-            size_bytes: None,
             provider: "test".into(),
-            model: None,
             created_at: Utc::now(),
-            is_pinned: false,
-            report_kind: None,
-            report_version: None,
-            agent_execution_id: None,
+            ..crate::test_records::artifact()
         };
 
         let snapshot = orchestrator
@@ -11406,12 +11365,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn approved_proposal_registration_requires_valid_rollout_contract() {
         let pool = test_pool().await;
-        let events = crate::event_bus::new_bus(16);
-        let orchestrator = Orchestrator::new(
-            pool.clone(),
-            events,
-            crate::work_queue::WorkQueue::new(pool.clone()),
-        );
+        let orchestrator = test_orchestrator(&pool);
         let tmp = tempfile::tempdir().unwrap();
         let run_id = RunId::new();
         let mut run = test_run(run_id);
@@ -11461,32 +11415,9 @@ mod tests {
             workspace_root: "/workspace".into(),
             artifact_root: "/artifact-root".into(),
             started_at: Utc::now(),
-            completed_at: None,
-            cancellation_requested_at: None,
-            cancellation_settled_at: None,
-            cancellation_settlement_log: None,
             current_state: Some("review".into()),
-            workflow_yaml_path: None,
-            agent_catalog_yaml_path: None,
-            worktree_root: None,
-            base_branch: None,
-            base_revision: None,
-            target_branch: None,
-            delivery_configuration_json: None,
-            delivery_preflight_json: None,
-            workflow_family: None,
-            project_key: None,
-            risk_class: None,
-            stack: None,
-            workflow_snapshot_hash: None,
-            catalog_snapshot_hash: None,
-            workflow_snapshot_json: None,
-            catalog_snapshot_json: None,
-            drift_detected_at: None,
-            drift_details_json: None,
             chainworks_meta_root: Some(format!(".chainworks/runs/{run_id}")),
-            review_routing_json: None,
-            closeout_readiness_mode: None,
+            ..crate::test_records::run()
         }
     }
 
@@ -11536,11 +11467,7 @@ mod tests {
     #[tokio::test]
     async fn proposal_094_links_boundary_approval_request_to_created_approval() {
         let pool = test_pool().await;
-        let orchestrator = Orchestrator::new(
-            pool.clone(),
-            crate::event_bus::new_bus(16),
-            WorkQueue::new(pool.clone()),
-        );
+        let orchestrator = test_orchestrator(&pool);
         let tmp = tempfile::tempdir().unwrap();
         let run_id = RunId::new();
         let mut run = test_run(run_id);
@@ -11578,14 +11505,8 @@ mod tests {
                 raw_path: request_path.to_string_lossy().into_owned(),
                 raw_status: "requested".into(),
                 generation_id: "request-before-approval".into(),
-                source_agent_execution_id: None,
                 source_stage_execution_id: Some("boundary-evaluator-stage".into()),
-                source_session_generation_id: None,
-                source_work_item_id: None,
-                supersedes_generation_id: None,
-                output_settlement: AgentOutputSettlement::ValidOutputsFromCompletedExecution,
-                partial: false,
-                warnings: vec![],
+                ..crate::test_records::artifact_generation()
             },
         )
         .await
@@ -11636,11 +11557,7 @@ mod tests {
     #[tokio::test]
     async fn proposal_094_no_progress_verification_is_server_owned_from_prior_boundary_truth() {
         let pool = test_pool().await;
-        let orchestrator = Orchestrator::new(
-            pool.clone(),
-            crate::event_bus::new_bus(16),
-            WorkQueue::new(pool.clone()),
-        );
+        let orchestrator = test_orchestrator(&pool);
         let tmp = tempfile::tempdir().unwrap();
         let run_id = RunId::new();
         let run = test_run(run_id);
@@ -11712,14 +11629,8 @@ mod tests {
                 raw_path: status_path.to_string_lossy().into_owned(),
                 raw_status: "awaiting_human_boundary_approval".into(),
                 generation_id: "prior-boundary-status".into(),
-                source_agent_execution_id: None,
                 source_stage_execution_id: Some("stage-prior".into()),
-                source_session_generation_id: None,
-                source_work_item_id: None,
-                supersedes_generation_id: None,
-                output_settlement: AgentOutputSettlement::ValidOutputsFromCompletedExecution,
-                partial: false,
-                warnings: vec![],
+                ..crate::test_records::artifact_generation()
             },
         )
         .await
@@ -11825,11 +11736,9 @@ mod tests {
             id,
             title: "Test idea".into(),
             body: "body".into(),
-            workspace_root_path: None,
-            project_key: None,
             status: IdeaStatus::Active,
             created_at: Utc::now(),
-            archived_at: None,
+            ..crate::test_records::idea()
         }
     }
 
@@ -11949,17 +11858,9 @@ mod tests {
             status,
             iteration: 1,
             attempt_number: 1,
-            settlement_kind: None,
             started_at: Utc::now(),
             completed_at,
-            owner_agent: None,
-            provider: None,
-            model: None,
-            stage_type: None,
-            validation_failure_json: None,
-            evidence_packet_json: None,
-            recovery_snapshot_json: None,
-            retry_reason: None,
+            ..crate::test_records::stage_execution()
         }
     }
 
@@ -13489,11 +13390,7 @@ mod tests {
     #[tokio::test]
     async fn agent_context_owner_validation_failure_enqueues_zero_provider_work() {
         let pool = test_pool().await;
-        let orchestrator = Orchestrator::new(
-            pool.clone(),
-            crate::event_bus::new_bus(16),
-            WorkQueue::new(pool.clone()),
-        );
+        let orchestrator = test_orchestrator(&pool);
         let plan = compile_full_mvp_live_plan();
         let state = plan
             .states
@@ -13530,11 +13427,7 @@ mod tests {
     #[tokio::test]
     async fn agent_context_corrupted_frozen_snapshot_enqueues_zero_provider_work() {
         let pool = test_pool().await;
-        let orchestrator = Orchestrator::new(
-            pool.clone(),
-            crate::event_bus::new_bus(16),
-            WorkQueue::new(pool.clone()),
-        );
+        let orchestrator = test_orchestrator(&pool);
         let plan = compile_full_mvp_live_plan();
         let run_id = RunId::new();
         let mut run = test_run(run_id);
@@ -14830,12 +14723,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn resolve_base_branch_prefers_frozen_snapshot_over_live_catalog_path() {
         let pool = test_pool().await;
-        let events = crate::event_bus::new_bus(16);
-        let orchestrator = Orchestrator::new(
-            pool.clone(),
-            events,
-            crate::work_queue::WorkQueue::new(pool.clone()),
-        );
+        let orchestrator = test_orchestrator(&pool);
         let mut run = test_run(RunId::new());
         run.agent_catalog_yaml_path = Some("/path/that/must/not/be/read/agents.yaml".to_string());
         run.catalog_snapshot_json = Some(
@@ -14863,12 +14751,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn proposal_057_controlled_artifact_does_not_fall_back_to_raw_file_truth() {
         let pool = test_pool().await;
-        let events = crate::event_bus::new_bus(16);
-        let orchestrator = Orchestrator::new(
-            pool.clone(),
-            events,
-            crate::work_queue::WorkQueue::new(pool.clone()),
-        );
+        let orchestrator = test_orchestrator(&pool);
         let tmp = tempfile::tempdir().unwrap();
         let run_id = RunId::new();
         let idea_id = IdeaId::new();
@@ -14878,11 +14761,9 @@ mod tests {
                 id: idea_id,
                 title: "Idea".into(),
                 body: "Body".into(),
-                workspace_root_path: None,
-                project_key: None,
                 status: domain::idea::IdeaStatus::Active,
                 created_at: Utc::now(),
-                archived_at: None,
+                ..crate::test_records::idea()
             },
         )
         .await
@@ -14913,14 +14794,8 @@ mod tests {
                 raw_path: "review/prepush.json".into(),
                 raw_status: "PASS_WITH_NOTES".into(),
                 generation_id: "gen-1".into(),
-                source_agent_execution_id: None,
-                source_stage_execution_id: None,
-                source_session_generation_id: None,
-                source_work_item_id: None,
-                supersedes_generation_id: None,
                 output_settlement: domain::agent::AgentOutputSettlement::None,
-                partial: false,
-                warnings: vec![],
+                ..crate::test_records::artifact_generation()
             },
         )
         .await
@@ -14934,11 +14809,7 @@ mod tests {
     #[tokio::test]
     async fn p039_seed_files_do_not_satisfy_exists_or_output_fields() {
         let pool = test_pool().await;
-        let orchestrator = Orchestrator::new(
-            pool.clone(),
-            crate::event_bus::new_bus(16),
-            crate::work_queue::WorkQueue::new(pool.clone()),
-        );
+        let orchestrator = test_orchestrator(&pool);
         let tmp = tempfile::tempdir().unwrap();
         let root = std::fs::canonicalize(tmp.path()).unwrap();
         let mut run = test_run(RunId::new());
@@ -14950,11 +14821,9 @@ mod tests {
                 id: run.idea_id,
                 title: "Fixture".into(),
                 body: "Fixture".into(),
-                workspace_root_path: None,
-                project_key: None,
                 status: domain::idea::IdeaStatus::Active,
                 created_at: Utc::now(),
-                archived_at: None,
+                ..crate::test_records::idea()
             },
         )
         .await
@@ -15007,12 +14876,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn proposal_057_controlled_exists_uses_active_contract_truth_not_raw_files() {
         let pool = test_pool().await;
-        let events = crate::event_bus::new_bus(16);
-        let orchestrator = Orchestrator::new(
-            pool.clone(),
-            events,
-            crate::work_queue::WorkQueue::new(pool.clone()),
-        );
+        let orchestrator = test_orchestrator(&pool);
         let tmp = tempfile::tempdir().unwrap();
         let run_id = RunId::new();
         let idea_id = IdeaId::new();
@@ -15022,11 +14886,9 @@ mod tests {
                 id: idea_id,
                 title: "Idea".into(),
                 body: "Body".into(),
-                workspace_root_path: None,
-                project_key: None,
                 status: domain::idea::IdeaStatus::Active,
                 created_at: Utc::now(),
-                archived_at: None,
+                ..crate::test_records::idea()
             },
         )
         .await
@@ -15063,14 +14925,8 @@ mod tests {
                 raw_path: "review/prepush.json".into(),
                 raw_status: "PASS_WITH_NOTES".into(),
                 generation_id: "gen-exists".into(),
-                source_agent_execution_id: None,
-                source_stage_execution_id: None,
-                source_session_generation_id: None,
-                source_work_item_id: None,
-                supersedes_generation_id: None,
                 output_settlement: domain::agent::AgentOutputSettlement::None,
-                partial: false,
-                warnings: vec![],
+                ..crate::test_records::artifact_generation()
             },
         )
         .await
@@ -15094,12 +14950,7 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn proposal_057_controlled_artifact_fails_closed_without_async_lookup() {
         let pool = test_pool().await;
-        let events = crate::event_bus::new_bus(16);
-        let orchestrator = Orchestrator::new(
-            pool.clone(),
-            events,
-            crate::work_queue::WorkQueue::new(pool),
-        );
+        let orchestrator = test_orchestrator(&pool);
         let tmp = tempfile::tempdir().unwrap();
         let mut run = test_run(RunId::new());
         run.workspace_root = tmp.path().to_string_lossy().into_owned();
@@ -15118,12 +14969,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn proposal_017_exists_unknown_artifact_fails_closed() {
         let pool = test_pool().await;
-        let events = crate::event_bus::new_bus(16);
-        let orchestrator = Orchestrator::new(
-            pool.clone(),
-            events,
-            crate::work_queue::WorkQueue::new(pool),
-        );
+        let orchestrator = test_orchestrator(&pool);
         let run = test_run(RunId::new());
         let plan = test_plan();
 
@@ -15371,12 +15217,8 @@ mod tests {
                 generation_id: "advisory-run-state".into(),
                 source_agent_execution_id: Some("agent-exec-review".into()),
                 source_stage_execution_id: Some(stage.id.to_string()),
-                source_session_generation_id: None,
-                source_work_item_id: None,
-                supersedes_generation_id: None,
                 output_settlement: AgentOutputSettlement::None,
-                partial: false,
-                warnings: vec![],
+                ..crate::test_records::artifact_generation()
             },
         )
         .await
@@ -15570,11 +15412,7 @@ mod tests {
     // selector reproduce the live Codex -> Claude -> Astra failure sequence.
     async fn check_p058_v1_retry_settlement(tamper: Option<&str>) {
         let pool = test_pool().await;
-        let orchestrator = Orchestrator::new(
-            pool.clone(),
-            crate::event_bus::new_bus(64),
-            WorkQueue::new(pool.clone()),
-        );
+        let orchestrator = test_orchestrator(&pool);
         let plan = compile_full_mvp_live_plan();
         let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..");
         let state = &plan.states["state_7_implementation_started"];

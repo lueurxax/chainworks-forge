@@ -23122,6 +23122,7 @@ mod run_state_output_tests;
 #[cfg(test)]
 mod tests {
     // boundary-no-op: Wave M test-only compression
+    // boundary-no-op: wavex-x1 test-only consolidation
     use super::*;
 
     #[tokio::test]
@@ -24315,14 +24316,7 @@ plain progress line without gate evidence";
     }
 
     fn approved_proposal_declared_output(target_path: &str) -> DeclaredOutput {
-        DeclaredOutput {
-            output_name: APPROVED_PROPOSAL_OUTPUT_NAME.to_string(),
-            target_path: target_path.to_string(),
-            schema: None,
-            reuse_policy: None,
-            companion_output_name: None,
-            companion_path: None,
-        }
+        test_declared_output(APPROVED_PROPOSAL_OUTPUT_NAME, target_path, None)
     }
 
     #[test]
@@ -24331,14 +24325,11 @@ plain progress line without gate evidence";
             approved_proposal_declared_output(
                 "/workspace/.chainworks/runs/run-1/proposals/approved/proposal.md",
             ),
-            DeclaredOutput {
-                output_name: "implementation_plan".to_string(),
-                target_path: "/workspace/.chainworks/runs/run-1/implementation-plan.md".to_string(),
-                schema: None,
-                reuse_policy: None,
-                companion_output_name: None,
-                companion_path: None,
-            },
+            test_declared_output(
+                "implementation_plan",
+                "/workspace/.chainworks/runs/run-1/implementation-plan.md",
+                None,
+            ),
         ];
         let mut prompt = "Freeze proposal and provision worktree".to_string();
 
@@ -24524,14 +24515,11 @@ plain progress line without gate evidence";
         let run_id = RunId::new();
         let stage_execution_id = domain::ids::StageExecutionId::new();
         let agent_execution_id = domain::ids::AgentExecutionId::new();
-        let declared_outputs = vec![DeclaredOutput {
-            output_name: "proposal_current".to_string(),
-            target_path: "/workspace/.chainworks/runs/run-1/proposals/current.md".to_string(),
-            schema: None,
-            reuse_policy: None,
-            companion_output_name: None,
-            companion_path: None,
-        }];
+        let declared_outputs = vec![test_declared_output(
+            "proposal_current",
+            "/workspace/.chainworks/runs/run-1/proposals/current.md",
+            None,
+        )];
 
         let prompt = prompt_with_runtime_invocation_contract(
             "Base stable prompt".to_string(),
@@ -24580,30 +24568,17 @@ plain progress line without gate evidence";
     #[test]
     fn runtime_invocation_contract_keeps_canonical_run_state_read_only_on_reused_turn() {
         let declared_outputs = vec![
-            DeclaredOutput {
-                output_name: "implementation_plan".into(),
-                target_path: "/workspace/.chainworks/runs/run-1/implementation/plan.md".into(),
-                schema: None,
-                reuse_policy: None,
-                companion_output_name: None,
-                companion_path: None,
-            },
-            DeclaredOutput {
-                output_name: "implementation_backlog".into(),
-                target_path: "/workspace/.chainworks/runs/run-1/implementation/backlog.yaml".into(),
-                schema: None,
-                reuse_policy: None,
-                companion_output_name: None,
-                companion_path: None,
-            },
-            DeclaredOutput {
-                output_name: "run_state".into(),
-                target_path: "/workspace/.chainworks/runs/run-1/state/run-state.json".into(),
-                schema: None,
-                reuse_policy: None,
-                companion_output_name: None,
-                companion_path: None,
-            },
+            test_declared_output(
+                "implementation_plan",
+                "/workspace/.chainworks/runs/run-1/implementation/plan.md",
+                None,
+            ),
+            test_declared_output(
+                "implementation_backlog",
+                "/workspace/.chainworks/runs/run-1/implementation/backlog.yaml",
+                None,
+            ),
+            test_declared_output("run_state", "/workspace/.chainworks/runs/run-1/state/run-state.json", None),
         ];
         let before = serde_json::to_value(&declared_outputs).unwrap();
         let specs = build_expected_output_specs(
@@ -24670,14 +24645,11 @@ plain progress line without gate evidence";
 
     #[test]
     fn runtime_invocation_contract_only_run_state_requires_no_provider_output() {
-        let declared_outputs = vec![DeclaredOutput {
-            output_name: "run_state".into(),
-            target_path: "/workspace/.chainworks/runs/run-1/state/run-state.json".into(),
-            schema: None,
-            reuse_policy: None,
-            companion_output_name: None,
-            companion_path: None,
-        }];
+        let declared_outputs = vec![test_declared_output(
+            "run_state",
+            "/workspace/.chainworks/runs/run-1/state/run-state.json",
+            None,
+        )];
         let prompt = prompt_with_runtime_invocation_contract(
             String::new(),
             RuntimeInvocationContractInput {
@@ -24700,14 +24672,7 @@ plain progress line without gate evidence";
 
     #[test]
     fn runtime_invocation_contract_does_not_exempt_noncanonical_run_state() {
-        let declared_outputs = vec![DeclaredOutput {
-            output_name: "run_state".into(),
-            target_path: "/workspace/custom/run-state.json".into(),
-            schema: None,
-            reuse_policy: None,
-            companion_output_name: None,
-            companion_path: None,
-        }];
+        let declared_outputs = vec![test_declared_output("run_state", "/workspace/custom/run-state.json", None)];
         let specs = build_expected_output_specs(
             &declared_outputs,
             "/workspace",
@@ -24740,14 +24705,11 @@ plain progress line without gate evidence";
 
     #[test]
     fn runtime_invocation_contract_lists_rollout_nested_schema_rules() {
-        let declared_outputs = vec![DeclaredOutput {
-            output_name: "proposal_current".to_string(),
-            target_path: "/workspace/.chainworks/runs/run-1/proposals/current.md".to_string(),
-            schema: None,
-            reuse_policy: None,
-            companion_output_name: None,
-            companion_path: None,
-        }];
+        let declared_outputs = vec![test_declared_output(
+            "proposal_current",
+            "/workspace/.chainworks/runs/run-1/proposals/current.md",
+            None,
+        )];
 
         let prompt = prompt_with_runtime_invocation_contract(
             "Refine proposal".to_string(),
@@ -24773,15 +24735,11 @@ plain progress line without gate evidence";
 
     #[test]
     fn runtime_invocation_contract_treats_directory_outputs_as_filesystem_outputs() {
-        let declared_outputs = vec![DeclaredOutput {
-            output_name: "system_articles".to_string(),
-            target_path: "/workspace/.playground/intent-demo/2-context/3-system/articles/"
-                .to_string(),
-            schema: None,
-            reuse_policy: None,
-            companion_output_name: None,
-            companion_path: None,
-        }];
+        let declared_outputs = vec![test_declared_output(
+            "system_articles",
+            "/workspace/.playground/intent-demo/2-context/3-system/articles/",
+            None,
+        )];
 
         let prompt = prompt_with_runtime_invocation_contract(
             "Collect system context".to_string(),
@@ -24807,22 +24765,8 @@ plain progress line without gate evidence";
     #[test]
     fn runtime_invocation_contract_spells_out_docs_noop_outputs() {
         let declared_outputs = vec![
-            DeclaredOutput {
-                output_name: "docs_report".to_string(),
-                target_path: "/workspace/.chainworks/docs/report.json".to_string(),
-                schema: None,
-                reuse_policy: None,
-                companion_output_name: None,
-                companion_path: None,
-            },
-            DeclaredOutput {
-                output_name: "docs_delta".to_string(),
-                target_path: "/workspace/.chainworks/docs/changed-files.json".to_string(),
-                schema: None,
-                reuse_policy: None,
-                companion_output_name: None,
-                companion_path: None,
-            },
+            test_declared_output("docs_report", "/workspace/.chainworks/docs/report.json", None),
+            test_declared_output("docs_delta", "/workspace/.chainworks/docs/changed-files.json", None),
         ];
 
         let prompt = prompt_with_runtime_invocation_contract(
@@ -24851,29 +24795,11 @@ plain progress line without gate evidence";
 
     #[test]
     fn runtime_invocation_contract_includes_contract_complete_skeletons() {
-        let declared_outputs = vec![DeclaredOutput {
-            output_name: "implementation_progress".to_string(),
-            target_path: "/workspace/.chainworks/implementation/progress.json".to_string(),
-            schema: Some(workflow::plan::OutputSchema {
-                contract_id: "implementation_progress".to_string(),
-                format: "json".to_string(),
-                human_format: None,
-                machine_format: Some("json".to_string()),
-                validation_mode: Some("strict_structured".to_string()),
-                normalized_artifact_name: None,
-                raw_artifact_name: None,
-                required_fields: vec![
-                    "status".to_string(),
-                    "current_phase".to_string(),
-                    "completed_items".to_string(),
-                    "deferred_items".to_string(),
-                    "notes".to_string(),
-                ],
-            }),
-            reuse_policy: None,
-            companion_output_name: None,
-            companion_path: None,
-        }];
+        let declared_outputs = vec![test_declared_output(
+            "implementation_progress",
+            "/workspace/.chainworks/implementation/progress.json",
+            Some(("implementation_progress", &["status", "current_phase", "completed_items", "deferred_items", "notes"])),
+        )];
 
         let prompt = prompt_with_runtime_invocation_contract(
             "Implement".to_string(),
@@ -24900,14 +24826,11 @@ plain progress line without gate evidence";
 
     #[test]
     fn output_contract_repair_prompt_names_missing_outputs_and_exact_envelopes() {
-        let declared_outputs = vec![DeclaredOutput {
-            output_name: "implementation_review_summary".to_string(),
-            target_path: "/workspace/.chainworks/review/implementation-summary.json".to_string(),
-            schema: None,
-            reuse_policy: None,
-            companion_output_name: None,
-            companion_path: None,
-        }];
+        let declared_outputs = vec![test_declared_output(
+            "implementation_review_summary",
+            "/workspace/.chainworks/review/implementation-summary.json",
+            None,
+        )];
         let validation = TaskValidationSummary {
             output_results: vec![domain::validation::OutputValidationResult {
                 output_name: "implementation_review_summary".to_string(),
@@ -24967,23 +24890,11 @@ plain progress line without gate evidence";
 
     #[test]
     fn malformed_chainworks_output_diagnostic_identifies_canonical_path_output() {
-        let declared_outputs = vec![DeclaredOutput {
-            output_name: "proposal_review_summary".to_string(),
-            target_path: "/workspace/.chainworks/runs/run-1/reviews/proposal/ui.json".to_string(),
-            schema: Some(workflow::plan::OutputSchema {
-                contract_id: "proposal_review_v1".to_string(),
-                format: "json".to_string(),
-                human_format: None,
-                machine_format: Some("json".to_string()),
-                validation_mode: Some("strict_structured".to_string()),
-                normalized_artifact_name: None,
-                raw_artifact_name: None,
-                required_fields: vec!["decision".to_string(), "score".to_string()],
-            }),
-            reuse_policy: None,
-            companion_output_name: None,
-            companion_path: None,
-        }];
+        let declared_outputs = vec![test_declared_output(
+            "proposal_review_summary",
+            "/workspace/.chainworks/runs/run-1/reviews/proposal/ui.json",
+            Some(("proposal_review_v1", &["decision", "score"])),
+        )];
         let malformed = r#"{"CHAINWORKS_OUTPUT":{"/workspace/.chainworks/runs/run-1/reviews/proposal/ui.json":{"decision":"request_changes","score":7.0,"assumptions":["a"}}}"#;
 
         let diagnostic =
@@ -25021,6 +24932,50 @@ plain progress line without gate evidence";
             reuse_policy: None,
             companion_output_name: None,
             companion_path: None,
+        }
+    }
+
+    fn test_discovered_artifact(
+        name: impl Into<String>,
+        content: Vec<u8>,
+        source_path: Option<String>,
+        source_kind: acp::DiscoveredArtifactSourceKind,
+    ) -> acp::DiscoveredArtifact {
+        acp::DiscoveredArtifact {
+            name: name.into(),
+            content,
+            source_path,
+            source_kind,
+        }
+    }
+
+    fn test_captured_output(
+        declared: DeclaredOutput,
+        machine_bytes: Vec<u8>,
+    ) -> CapturedOutput {
+        CapturedOutput {
+            declared,
+            machine_bytes: Some(machine_bytes),
+            companion_bytes: None,
+        }
+    }
+
+    fn test_captured_completion(
+        capture_source: acp::AcpCompletionCaptureSource,
+        captured_text: impl Into<String>,
+        raw_byte_limit: u64,
+    ) -> acp::AcpCompletionTextCaptureMetadata {
+        let text = captured_text.into();
+        acp::AcpCompletionTextCaptureMetadata {
+            capture_status: acp::AcpCompletionCaptureStatus::Captured,
+            capture_source: Some(capture_source),
+            captured_byte_count: text.len() as u64,
+            captured_text: Some(text),
+            raw_byte_limit,
+            completion_text_truncated: false,
+            extraction_input_truncated: false,
+            extraction_input_sha256: None,
+            absence_reason: None,
         }
     }
 
@@ -25080,18 +25035,18 @@ plain progress line without gate evidence";
         ];
         let specs = build_expected_output_specs(&declared, tmp.path().to_str().unwrap(), None, None, false);
         let discovered = vec![
-            acp::DiscoveredArtifact {
-                name: "implementation_progress".to_string(),
-                content: b"new progress".to_vec(),
-                source_path: None,
-                source_kind: acp::DiscoveredArtifactSourceKind::ChainworksOutput,
-            },
-            acp::DiscoveredArtifact {
-                name: "implementation_self_assessment".to_string(),
-                content: b"{ malformed".to_vec(),
-                source_path: None,
-                source_kind: acp::DiscoveredArtifactSourceKind::ChainworksOutput,
-            },
+            test_discovered_artifact(
+                "implementation_progress",
+                b"new progress".to_vec(),
+                None,
+                acp::DiscoveredArtifactSourceKind::ChainworksOutput,
+            ),
+            test_discovered_artifact(
+                "implementation_self_assessment",
+                b"{ malformed".to_vec(),
+                None,
+                acp::DiscoveredArtifactSourceKind::ChainworksOutput,
+            ),
         ];
         let settlement = build_declared_output_discovery_settlement(&specs, &discovered, &[]);
         let validation = validation_summary(
@@ -25142,17 +25097,7 @@ plain progress line without gate evidence";
             Some(domain::validation::ValidationFailureClass::NoOutputProduced),
             Some("proposal_review_summary: required output was not produced"),
         );
-        let capture = acp::AcpCompletionTextCaptureMetadata {
-            capture_status: acp::AcpCompletionCaptureStatus::Captured,
-            capture_source: Some(acp::AcpCompletionCaptureSource::TerminalFinalResponse),
-            captured_text: Some(malformed.to_string()),
-            raw_byte_limit: 1024,
-            captured_byte_count: malformed.len() as u64,
-            completion_text_truncated: false,
-            extraction_input_truncated: false,
-            extraction_input_sha256: None,
-            absence_reason: None,
-        };
+        let capture = test_captured_completion(acp::AcpCompletionCaptureSource::TerminalFinalResponse, malformed.to_string(), 1024);
         classify_malformed_chainworks_output_when_capture_exists(&mut validation, &capture, None, &[], &declared_outputs);
         assert_eq!(validation.failure_class, Some(domain::validation::ValidationFailureClass::InvalidRequiredOutputs));
         assert!(validation.raw_output_exists);
@@ -25488,21 +25433,16 @@ plain progress line without gate evidence";
             selected_next_state_id: Some("state_5_proposal_refined".to_string()),
             resolution_reason: "perform one more refine with the operator instruction".to_string(),
         };
-        let declared = DeclaredOutput {
-            output_name: "proposal_revision_summary".to_string(),
-            target_path: "/workspace/.chainworks/proposals/current/revision-summary.json"
-                .to_string(),
-            schema: None,
-            reuse_policy: None,
-            companion_output_name: None,
-            companion_path: None,
-        };
+        let declared = test_declared_output(
+            "proposal_revision_summary",
+            "/workspace/.chainworks/proposals/current/revision-summary.json",
+            None,
+        );
 
-        let stale_summary = CapturedOutput {
-            declared: declared.clone(),
-            machine_bytes: Some(br#"{"proposal_revision_id":"P041-r10"}"#.to_vec()),
-            companion_bytes: None,
-        };
+        let stale_summary = test_captured_output(
+            declared.clone(),
+            br#"{"proposal_revision_id":"P041-r10"}"#.to_vec(),
+        );
         assert!(
             !proposal_writer_conflict_resolution_is_acknowledged(&[stale_summary], &required),
             "a formally valid but stale proposal summary must not satisfy the conflict resolution gate"
@@ -25552,19 +25492,17 @@ plain progress line without gate evidence";
             .as_bytes(),
         )
         .expect("backlog context");
-        let declared = |output_name: &str| DeclaredOutput {
-            output_name: output_name.to_string(),
-            target_path: format!("/workspace/.chainworks/{output_name}.json"),
-            schema: None,
-            reuse_policy: None,
-            companion_output_name: None,
-            companion_path: None,
+        let declared = |output_name: &str| {
+            test_declared_output(
+                output_name,
+                format!("/workspace/.chainworks/{output_name}.json"),
+                None,
+            )
         };
         let captured = vec![
-            CapturedOutput {
-                declared: declared("proposal_revision_summary"),
-                machine_bytes: Some(
-                    serde_json::json!({
+            test_captured_output(
+                declared("proposal_revision_summary"),
+                serde_json::json!({
                         "proposal_revision_id": "p086-v19",
                         "source_review_pass_id": "pass-2",
                         "blocking_changes_resolved": [
@@ -25574,13 +25512,10 @@ plain progress line without gate evidence";
                     })
                     .to_string()
                     .into_bytes(),
-                ),
-                companion_bytes: None,
-            },
-            CapturedOutput {
-                declared: declared("proposal_current"),
-                machine_bytes: Some(
-                    serde_json::json!({
+            ),
+            test_captured_output(
+                declared("proposal_current"),
+                serde_json::json!({
                         "reviewer_feedback_resolution": {
                             "addressed_blockers": [
                                 "API-BLOCK-002: current",
@@ -25590,9 +25525,7 @@ plain progress line without gate evidence";
                     })
                     .to_string()
                     .into_bytes(),
-                ),
-                companion_bytes: None,
-            },
+            ),
         ];
 
         let issues = proposal_writer_backlog_alignment_issues_from_outputs(&captured, &backlog);
@@ -25622,17 +25555,13 @@ plain progress line without gate evidence";
             .as_bytes(),
         )
         .expect("backlog context");
-        let captured = vec![CapturedOutput {
-            declared: DeclaredOutput {
-                output_name: "proposal_feedback_coverage".to_string(),
-                target_path: "/workspace/.chainworks/feedback-coverage.json".to_string(),
-                schema: None,
-                reuse_policy: None,
-                companion_output_name: None,
-                companion_path: None,
-            },
-            machine_bytes: Some(
-                serde_json::json!({
+        let captured = vec![test_captured_output(
+            test_declared_output(
+                "proposal_feedback_coverage",
+                "/workspace/.chainworks/feedback-coverage.json",
+                None,
+            ),
+            serde_json::json!({
                     "proposal_revision_id": "p086-v19",
                     "source_review_pass_id": "pass-6",
                     "backlog_items_addressed": ["API-BLOCK-003"],
@@ -25645,9 +25574,7 @@ plain progress line without gate evidence";
                 })
                 .to_string()
                 .into_bytes(),
-            ),
-            companion_bytes: None,
-        }];
+        )];
 
         let issues = proposal_writer_backlog_alignment_issues_from_outputs(&captured, &backlog);
 
@@ -25680,19 +25607,17 @@ plain progress line without gate evidence";
             .as_bytes(),
         )
         .expect("backlog context");
-        let declared = |output_name: &str| DeclaredOutput {
-            output_name: output_name.to_string(),
-            target_path: format!("/workspace/.chainworks/{output_name}.json"),
-            schema: None,
-            reuse_policy: None,
-            companion_output_name: None,
-            companion_path: None,
+        let declared = |output_name: &str| {
+            test_declared_output(
+                output_name,
+                format!("/workspace/.chainworks/{output_name}.json"),
+                None,
+            )
         };
         let captured = vec![
-            CapturedOutput {
-                declared: declared("proposal_feedback_coverage"),
-                machine_bytes: Some(
-                    serde_json::json!({
+            test_captured_output(
+                declared("proposal_feedback_coverage"),
+                serde_json::json!({
                         "proposal_revision_id": "p086-v19",
                         "source_review_pass_id": "pass-9",
                         "backlog_items_addressed": ["API-BLOCK-001", "API-BLOCK-002"],
@@ -25705,13 +25630,10 @@ plain progress line without gate evidence";
                     })
                     .to_string()
                     .into_bytes(),
-                ),
-                companion_bytes: None,
-            },
-            CapturedOutput {
-                declared: declared("proposal_revision_summary"),
-                machine_bytes: Some(
-                    serde_json::json!({
+            ),
+            test_captured_output(
+                declared("proposal_revision_summary"),
+                serde_json::json!({
                         "proposal_revision_id": "p086-v19",
                         "source_review_pass_id": "pass-9",
                         "blocking_changes_resolved": [
@@ -25721,13 +25643,10 @@ plain progress line without gate evidence";
                     })
                     .to_string()
                     .into_bytes(),
-                ),
-                companion_bytes: None,
-            },
-            CapturedOutput {
-                declared: declared("proposal_current"),
-                machine_bytes: Some(
-                    serde_json::json!({
+            ),
+            test_captured_output(
+                declared("proposal_current"),
+                serde_json::json!({
                         "reviewer_feedback_resolution": {
                             "addressed_blockers": [
                                 "API-BLOCK-001: closed",
@@ -25737,9 +25656,7 @@ plain progress line without gate evidence";
                     })
                     .to_string()
                     .into_bytes(),
-                ),
-                companion_bytes: None,
-            },
+            ),
         ];
 
         assert!(
@@ -25750,22 +25667,17 @@ plain progress line without gate evidence";
     #[test]
     fn proposal_current_freeze_readiness_rejects_invalid_json() {
         let temp = tempfile::tempdir().unwrap();
-        let captured = vec![CapturedOutput {
-            declared: DeclaredOutput {
-                output_name: "proposal_current".to_string(),
-                target_path: temp
-                    .path()
+        let captured = vec![test_captured_output(
+            test_declared_output(
+                "proposal_current",
+                temp.path()
                     .join(".chainworks/proposals/current/proposal.json")
                     .to_string_lossy()
                     .into_owned(),
-                schema: None,
-                reuse_policy: None,
-                companion_output_name: None,
-                companion_path: None,
-            },
-            machine_bytes: Some(br#"{"proposal_id":"087"},"rollout":{}"#.to_vec()),
-            companion_bytes: None,
-        }];
+                None,
+            ),
+            br#"{"proposal_id":"087"},"rollout":{}"#.to_vec(),
+        )];
 
         let issue = proposal_current_freeze_readiness_issue(
             &captured,
@@ -25782,30 +25694,23 @@ plain progress line without gate evidence";
     #[test]
     fn proposal_current_freeze_readiness_rejects_missing_rollout_contract() {
         let temp = tempfile::tempdir().unwrap();
-        let captured = vec![CapturedOutput {
-            declared: DeclaredOutput {
-                output_name: "proposal_current".to_string(),
-                target_path: temp
-                    .path()
+        let captured = vec![test_captured_output(
+            test_declared_output(
+                "proposal_current",
+                temp.path()
                     .join(".chainworks/proposals/current/proposal.json")
                     .to_string_lossy()
                     .into_owned(),
-                schema: None,
-                reuse_policy: None,
-                companion_output_name: None,
-                companion_path: None,
-            },
-            machine_bytes: Some(
-                serde_json::json!({
+                None,
+            ),
+            serde_json::json!({
                     "schema_version": "proposal_document_v1",
                     "proposal_id": "087",
                     "proposal_revision_id": "p087-r6"
                 })
                 .to_string()
                 .into_bytes(),
-            ),
-            companion_bytes: None,
-        }];
+        )];
 
         let issue = proposal_current_freeze_readiness_issue(
             &captured,
@@ -25902,25 +25807,14 @@ plain progress line without gate evidence";
 
     #[test]
     fn quality_gate_runtime_contract_prompt_includes_validator_enums() {
-        let declared_outputs = vec![DeclaredOutput {
-            output_name: "quality_gate_blocker_assessment".to_string(),
-            target_path: "/workspace/.chainworks/quality-gate/blocker-assessment.json".to_string(),
-            schema: Some(workflow::plan::OutputSchema {
-                contract_id:
-                    crate::quality_gate_boundary::QUALITY_GATE_BLOCKER_ASSESSMENT_V1_CONTRACT_ID
-                        .to_string(),
-                format: "json".to_string(),
-                human_format: None,
-                machine_format: Some("json".to_string()),
-                validation_mode: Some("strict_structured".to_string()),
-                normalized_artifact_name: None,
-                raw_artifact_name: None,
-                required_fields: vec!["schema_version".to_string(), "blockers".to_string()],
-            }),
-            reuse_policy: None,
-            companion_output_name: None,
-            companion_path: None,
-        }];
+        let declared_outputs = vec![test_declared_output(
+            "quality_gate_blocker_assessment",
+            "/workspace/.chainworks/quality-gate/blocker-assessment.json",
+            Some((
+                crate::quality_gate_boundary::QUALITY_GATE_BLOCKER_ASSESSMENT_V1_CONTRACT_ID,
+                &["schema_version", "blockers"],
+            )),
+        )];
         let prompt = prompt_with_runtime_invocation_contract(
             "Assess blockers.".to_string(),
             RuntimeInvocationContractInput {
@@ -26050,14 +25944,7 @@ plain progress line without gate evidence";
     fn proposal_053_engine_settlement_uses_discovery_filesystem_fake_for_exact_path() {
         let target_path = "/workspace/run/proposal_review.json";
         let root_path = "/workspace/run";
-        let declared = DeclaredOutput {
-            output_name: "proposal_review".to_string(),
-            target_path: target_path.to_string(),
-            schema: None,
-            reuse_policy: None,
-            companion_output_name: None,
-            companion_path: None,
-        };
+        let declared = test_declared_output("proposal_review", target_path.to_string(), None);
         let mut specs = build_expected_output_specs(&[declared], root_path, None, None, false);
         specs[0].authorized_roots = vec![domain::discovery::AuthorizedRoot {
             root_class: OutputRootClass::Worktree,
@@ -26073,12 +25960,12 @@ plain progress line without gate evidence";
                     size_bytes: 34,
                 },
             );
-        let discovered = vec![acp::DiscoveredArtifact {
-            name: "proposal_review".to_string(),
-            content: br#"{"summary":"new","status":"green"}"#.to_vec(),
-            source_path: Some(target_path.to_string()),
-            source_kind: acp::DiscoveredArtifactSourceKind::ExactPath,
-        }];
+        let discovered = vec![test_discovered_artifact(
+            "proposal_review",
+            br#"{"summary":"new","status":"green"}"#.to_vec(),
+            Some(target_path.to_string()),
+            acp::DiscoveredArtifactSourceKind::ExactPath,
+        )];
 
         let settlement = build_declared_output_discovery_settlement_with_filesystem(
             &specs,
@@ -26102,14 +25989,7 @@ plain progress line without gate evidence";
         let target_path = "/workspace/run/proposal_review.json";
         let root_path = "/workspace/run";
         let bytes = br#"{"summary":"stale","status":"green"}"#.to_vec();
-        let declared = DeclaredOutput {
-            output_name: "proposal_review".to_string(),
-            target_path: target_path.to_string(),
-            schema: None,
-            reuse_policy: None,
-            companion_output_name: None,
-            companion_path: None,
-        };
+        let declared = test_declared_output("proposal_review", target_path.to_string(), None);
         let mut specs = build_expected_output_specs(&[declared], root_path, None, None, false);
         specs[0].authorized_roots = vec![domain::discovery::AuthorizedRoot {
             root_class: OutputRootClass::Worktree,
@@ -26385,42 +26265,22 @@ plain progress line without gate evidence";
             failure_class: Some(domain::validation::ValidationFailureClass::NoOutputProduced),
             failure_summary: Some("proposal_review_ui: required output was not produced".into()),
         };
-        let capture = acp::AcpCompletionTextCaptureMetadata {
-            capture_status: acp::AcpCompletionCaptureStatus::Captured,
-            capture_source: Some(acp::AcpCompletionCaptureSource::StreamedUpdateTail),
-            captured_text: Some(
-                r#"{"CHAINWORKS_OUTPUT":{"/tmp/ui.json":{"decision":"approve"}}"#.into(),
-            ),
-            raw_byte_limit: 1024,
-            captured_byte_count: 64,
-            completion_text_truncated: false,
-            extraction_input_truncated: false,
-            extraction_input_sha256: None,
-            absence_reason: None,
-        };
+        let capture = test_captured_completion(
+            acp::AcpCompletionCaptureSource::StreamedUpdateTail,
+            r#"{"CHAINWORKS_OUTPUT":{"/tmp/ui.json":{"decision":"approve"}}"#,
+            1024,
+        );
 
         classify_malformed_chainworks_output_when_capture_exists(
             &mut validation,
             &capture,
             None,
             &[],
-            &[DeclaredOutput {
-                output_name: "proposal_review_ui".into(),
-                target_path: "/tmp/ui.json".into(),
-                schema: Some(workflow::plan::OutputSchema {
-                    contract_id: "proposal_review_v1".into(),
-                    format: "json".into(),
-                    human_format: None,
-                    machine_format: Some("json".into()),
-                    validation_mode: Some("strict_structured".into()),
-                    normalized_artifact_name: None,
-                    raw_artifact_name: None,
-                    required_fields: vec!["decision".into()],
-                }),
-                reuse_policy: None,
-                companion_output_name: None,
-                companion_path: None,
-            }],
+            &[test_declared_output(
+                "proposal_review_ui",
+                "/tmp/ui.json",
+                Some(("proposal_review_v1", &["decision"])),
+            )],
         );
 
         assert_eq!(
@@ -27426,17 +27286,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added")
 
     #[test]
     fn proposal_088_completion_capture_status_uses_proposal_vocabulary() {
-        let captured = acp::AcpCompletionTextCaptureMetadata {
-            capture_status: acp::AcpCompletionCaptureStatus::Captured,
-            capture_source: Some(acp::AcpCompletionCaptureSource::TerminalFinalResponse),
-            captured_text: Some("done".to_string()),
-            raw_byte_limit: 4096,
-            captured_byte_count: 4,
-            completion_text_truncated: false,
-            extraction_input_truncated: false,
-            extraction_input_sha256: None,
-            absence_reason: None,
-        };
+        let captured = test_captured_completion(acp::AcpCompletionCaptureSource::TerminalFinalResponse, "done".to_string(), 4096);
         let absent = acp::AcpCompletionTextCaptureMetadata::default();
         let storage_failed = acp::AcpCompletionTextCaptureMetadata {
             captured_text: Some("redacted text persisted".to_string()),
@@ -27669,20 +27519,13 @@ SELECT * FROM changed UNION ALL SELECT * FROM added")
     fn p039_report_writer_materializes_only_accepted_output_with_canonical_lineage() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("run-report.json");
-        let declared = DeclaredOutput {
-            output_name: "run_report".into(),
-            target_path: path.to_string_lossy().into_owned(),
-            schema: None,
-            reuse_policy: None,
-            companion_output_name: None,
-            companion_path: None,
-        };
-        let discovered = vec![acp::DiscoveredArtifact {
-            name: "run_report".into(),
-            content: br#"{"summary":"actual report","continued_as_run_id":"forged"}"#.to_vec(),
-            source_path: None,
-            source_kind: acp::DiscoveredArtifactSourceKind::ProviderEnvelope,
-        }];
+        let declared = test_declared_output("run_report", path.to_string_lossy().into_owned(), None);
+        let discovered = vec![test_discovered_artifact(
+            "run_report",
+            br#"{"summary":"actual report","continued_as_run_id":"forged"}"#.to_vec(),
+            None,
+            acp::DiscoveredArtifactSourceKind::ProviderEnvelope,
+        )];
         let specs = build_expected_output_specs(
             &[declared.clone()],
             tmp.path().to_str().unwrap(),
@@ -27761,18 +27604,18 @@ SELECT * FROM changed UNION ALL SELECT * FROM added")
             companion_path: Some(companion_path.to_string_lossy().into_owned()),
         };
         let discovered = vec![
-            acp::DiscoveredArtifact {
-                name: "proposal_review".to_string(),
-                content: br#"{"status":"green"}"#.to_vec(),
-                source_path: None,
-                source_kind: acp::DiscoveredArtifactSourceKind::ProviderEnvelope,
-            },
-            acp::DiscoveredArtifact {
-                name: "proposal_review_raw".to_string(),
-                content: b"# Review\n".to_vec(),
-                source_path: None,
-                source_kind: acp::DiscoveredArtifactSourceKind::ProviderEnvelope,
-            },
+            test_discovered_artifact(
+                "proposal_review",
+                br#"{"status":"green"}"#.to_vec(),
+                None,
+                acp::DiscoveredArtifactSourceKind::ProviderEnvelope,
+            ),
+            test_discovered_artifact(
+                "proposal_review_raw",
+                b"# Review\n".to_vec(),
+                None,
+                acp::DiscoveredArtifactSourceKind::ProviderEnvelope,
+            ),
         ];
         let specs = build_expected_output_specs(
             &[declared.clone()],
@@ -28026,20 +27869,17 @@ SELECT * FROM changed UNION ALL SELECT * FROM added")
     fn materialize_declared_outputs_accepts_target_path_keys_from_json_envelope() {
         let tmp = tempfile::tempdir().unwrap();
         let machine_path = tmp.path().join("implementation/self-assessment.json");
-        let declared = DeclaredOutput {
-            output_name: "implementation_self_assessment".to_string(),
-            target_path: machine_path.to_string_lossy().into_owned(),
-            schema: None,
-            reuse_policy: None,
-            companion_output_name: None,
-            companion_path: None,
-        };
-        let discovered = vec![acp::DiscoveredArtifact {
-            name: machine_path.to_string_lossy().into_owned(),
-            content: br#"{"seemingly_complete":true}"#.to_vec(),
-            source_path: None,
-            source_kind: acp::DiscoveredArtifactSourceKind::ProviderEnvelope,
-        }];
+        let declared = test_declared_output(
+            "implementation_self_assessment",
+            machine_path.to_string_lossy().into_owned(),
+            None,
+        );
+        let discovered = vec![test_discovered_artifact(
+            machine_path.to_string_lossy().into_owned(),
+            br#"{"seemingly_complete":true}"#.to_vec(),
+            None,
+            acp::DiscoveredArtifactSourceKind::ProviderEnvelope,
+        )];
         let specs = build_expected_output_specs(
             &[declared.clone()],
             tmp.path().to_str().unwrap(),
@@ -28111,12 +27951,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added")
     }
 
     fn direct_file_discovered(name: String, manifest: serde_json::Value) -> Vec<acp::DiscoveredArtifact> {
-        vec![acp::DiscoveredArtifact {
-            name,
-            content: serde_json::to_vec(&manifest).unwrap(),
-            source_path: None,
-            source_kind: acp::DiscoveredArtifactSourceKind::ChainworksOutput,
-        }]
+        vec![test_discovered_artifact(name, serde_json::to_vec(&manifest).unwrap(), None, acp::DiscoveredArtifactSourceKind::ChainworksOutput)]
     }
 
     fn run_direct_file_settlement(
@@ -28331,14 +28166,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added")
         let tmp = tempfile::tempdir().unwrap();
         let articles_dir = tmp.path().join("articles");
         let target_path = format!("{}/", articles_dir.to_string_lossy());
-        let declared = DeclaredOutput {
-            output_name: "system_articles".to_string(),
-            target_path: target_path.clone(),
-            schema: None,
-            reuse_policy: None,
-            companion_output_name: None,
-            companion_path: None,
-        };
+        let declared = test_declared_output("system_articles", target_path.clone(), None);
         let specs = build_expected_output_specs(
             &[declared.clone()],
             tmp.path().to_str().unwrap(),
@@ -28411,12 +28239,12 @@ SELECT * FROM changed UNION ALL SELECT * FROM added")
         let machine_path = tmp.path().join("proposal_review.json");
         let declared = test_declared_output("proposal_review", machine_path.to_string_lossy().into_owned(), None);
         let specs = build_expected_output_specs(std::slice::from_ref(&declared), tmp.path().to_str().unwrap(), None, None, false);
-        let discovered = vec![acp::DiscoveredArtifact {
-            name: "proposal_review".to_string(),
-            content: br#"{"status":"green"}"#.to_vec(),
-            source_path: None,
-            source_kind: acp::DiscoveredArtifactSourceKind::ProviderEnvelope,
-        }];
+        let discovered = vec![test_discovered_artifact(
+            "proposal_review",
+            br#"{"status":"green"}"#.to_vec(),
+            None,
+            acp::DiscoveredArtifactSourceKind::ProviderEnvelope,
+        )];
         let mut pre = PrePromptExpectedOutputMetadata::absent(&specs[0], &p053_metadata_ctx());
         pre.attempt_number = 2;
         pre.session_generation_id = "session-gen-1".to_string();
@@ -28448,12 +28276,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added")
             let mut specs = build_expected_output_specs(std::slice::from_ref(&declared), tmp.path().to_str().unwrap(), None, None, false);
             specs[0].max_bytes = 8;
             specs[0].aggregate_acceptance_cap_bytes = 64;
-            let discovered = vec![acp::DiscoveredArtifact {
-                name: "proposal_review".to_string(),
-                content: br#"{"summary":"new","status":"green"}"#.to_vec(),
-                source_path: None,
-                source_kind,
-            }];
+            let discovered = vec![test_discovered_artifact("proposal_review", br#"{"summary":"new","status":"green"}"#.to_vec(), None, source_kind)];
             let settlement = build_declared_output_discovery_settlement(&specs, &discovered, &[]);
             assert_eq!(settlement.decisions[0].status, OutputDiscoveryStatus::Rejected);
             assert_eq!(settlement.decisions[0].reason, expected_reason);
@@ -28537,12 +28360,12 @@ SELECT * FROM changed UNION ALL SELECT * FROM added")
                 root_class: OutputRootClass::Worktree,
                 root_path: allowed_root.to_string_lossy().into_owned(),
             }];
-            let discovered = vec![acp::DiscoveredArtifact {
-                name: "proposal_review".to_string(),
-                content: br#"{"summary":"new","status":"green"}"#.to_vec(),
-                source_path: Some(target.to_string_lossy().into_owned()),
-                source_kind: acp::DiscoveredArtifactSourceKind::ExactPath,
-            }];
+            let discovered = vec![test_discovered_artifact(
+                "proposal_review",
+                br#"{"summary":"new","status":"green"}"#.to_vec(),
+                Some(target.to_string_lossy().into_owned()),
+                acp::DiscoveredArtifactSourceKind::ExactPath,
+            )];
             let settlement = build_declared_output_discovery_settlement(&specs, &discovered, &[]);
             assert_eq!(settlement.decisions[0].status, OutputDiscoveryStatus::Rejected);
             assert_eq!(settlement.decisions[0].reason, expected);
@@ -29415,14 +29238,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added")
     fn sec_p079_settlement_001_materialize_bails_on_missing_payload() {
         let tmp = tempfile::tempdir().unwrap();
         let target = tmp.path().join("output.json");
-        let declared = DeclaredOutput {
-            output_name: "out".to_string(),
-            target_path: target.to_string_lossy().into_owned(),
-            schema: None,
-            reuse_policy: None,
-            companion_output_name: None,
-            companion_path: None,
-        };
+        let declared = test_declared_output("out", target.to_string_lossy().into_owned(), None);
         let validation = TaskValidationSummary {
             output_results: vec![domain::validation::OutputValidationResult {
                 output_name: "out".to_string(),
