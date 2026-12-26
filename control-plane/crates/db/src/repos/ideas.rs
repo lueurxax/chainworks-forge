@@ -27,30 +27,9 @@ pub(crate) async fn owned(
 }
 
 pub async fn insert(pool: &PgPool, idea: &Idea) -> Result<()> {
-    let id = idea.id.to_string();
-    let status = idea.status.to_string();
-    let created_at = idea.created_at.to_rfc3339();
-    let archived_at = idea.archived_at.map(|t| t.to_rfc3339());
-
-    crate::execute_repository_write!(
-        pool,
-        "ideas.insert",
-        sqlx::query(
-        r#"
-        INSERT INTO ideas (id, title, body, workspace_root_path, project_key, status, created_at, archived_at)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-        "#,
-    )
-        .bind(id)
-        .bind(&idea.title)
-        .bind(&idea.body)
-        .bind(&idea.workspace_root_path)
-        .bind(&idea.project_key)
-        .bind(status)
-        .bind(created_at)
-        .bind(archived_at)
-    )
-    .context("insert idea")?;
+    let mut tx = crate::writer::begin_repository_transaction(pool, "ideas.insert").await?;
+    insert_tx(&mut tx, idea).await?;
+    tx.commit().await?;
     Ok(())
 }
 
@@ -80,6 +59,22 @@ pub async fn insert_tx(tx: &mut Transaction<'_, Postgres>, idea: &Idea) -> Resul
     Ok(())
 }
 
+async fn find_by_id_exec<'e>(
+    executor: impl sqlx::Executor<'e, Database = Postgres>,
+    id: IdeaId,
+) -> Result<Option<Idea>> {
+    let row = sqlx::query(
+        r#"SELECT id, title, body, workspace_root_path, project_key, status, created_at, archived_at
+           FROM ideas WHERE id = $1"#,
+    )
+    .bind(id.to_string())
+    .fetch_optional(executor)
+    .await
+    .context("find idea by id")?;
+
+    row.map(parse_idea_row).transpose()
+}
+
 pub async fn find_by_id(pool: &PgPool, id: IdeaId) -> Result<Option<Idea>> {
     if let Some(store) = super::command_journal::postgres::owner(pool).await? {
         let row: Option<Idea> =
@@ -90,31 +85,11 @@ pub async fn find_by_id(pool: &PgPool, id: IdeaId) -> Result<Option<Idea>> {
         );
         return Ok(row);
     }
-    let id_str = id.to_string();
-    let row = sqlx::query(
-        r#"SELECT id, title, body, workspace_root_path, project_key, status, created_at, archived_at
-           FROM ideas WHERE id = $1"#,
-    )
-    .bind(id_str)
-    .fetch_optional(pool)
-    .await
-    .context("find idea by id")?;
-
-    row.map(parse_idea_row).transpose()
+    find_by_id_exec(pool, id).await
 }
 
 pub async fn find_by_id_tx(tx: &mut Transaction<'_, Postgres>, id: IdeaId) -> Result<Option<Idea>> {
-    let id_str = id.to_string();
-    let row = sqlx::query(
-        r#"SELECT id, title, body, workspace_root_path, project_key, status, created_at, archived_at
-           FROM ideas WHERE id = $1"#,
-    )
-    .bind(id_str)
-    .fetch_optional(&mut **tx)
-    .await
-    .context("find idea by id")?;
-
-    row.map(parse_idea_row).transpose()
+    find_by_id_exec(&mut **tx, id).await
 }
 
 pub async fn list(pool: &PgPool, include_archived: bool) -> Result<Vec<Idea>> {

@@ -205,28 +205,26 @@ pub async fn record(
     mcp_idempotency_key: Option<&str>,
     boundary_row_id: Option<&str>,
 ) -> Result<()> {
-    crate::execute_repository_write!(
-        pool,
-        "command_journal.record",
-        sqlx::query(
-        r#"INSERT INTO command_journal (id, command_type, payload_json, result_status, run_id, created_at, caller_surface, caller_principal_id, caller_principal_class, caller_tool, request_id, caller_class, mcp_idempotency_key, boundary_row_id)
-           VALUES ($1, $2, $3, 'pending', $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)"#,
+    let mut tx =
+        crate::writer::begin_repository_transaction(pool, "command_journal.record").await?;
+    record_tx(
+        &mut tx,
+        id,
+        command_type,
+        payload_json,
+        run_id,
+        created_at,
+        caller_surface,
+        caller_principal_id,
+        caller_principal_class,
+        caller_tool,
+        request_id,
+        caller_class,
+        mcp_idempotency_key,
+        boundary_row_id,
     )
-        .bind(id)
-        .bind(command_type)
-        .bind(payload_json)
-        .bind(run_id)
-        .bind(created_at.to_rfc3339())
-        .bind(caller_surface)
-        .bind(caller_principal_id)
-        .bind(caller_principal_class)
-        .bind(caller_tool)
-        .bind(request_id)
-        .bind(caller_class)
-        .bind(mcp_idempotency_key)
-        .bind(boundary_row_id)
-    )
-    .context("record command journal entry")?;
+    .await?;
+    tx.commit().await?;
     Ok(())
 }
 
@@ -317,16 +315,10 @@ pub async fn complete_entry(
     id: &str,
     completed_at: DateTime<Utc>,
 ) -> Result<()> {
-    crate::execute_repository_write!(
-        pool,
-        "command_journal.complete_entry",
-        sqlx::query(
-        "UPDATE command_journal SET result_status = 'completed', completed_at = $1 WHERE id = $2",
-    )
-        .bind(completed_at.to_rfc3339())
-        .bind(id)
-    )
-    .context("complete command journal entry")?;
+    let mut tx =
+        crate::writer::begin_repository_transaction(pool, "command_journal.complete_entry").await?;
+    complete_entry_tx(&mut tx, id, completed_at).await?;
+    tx.commit().await?;
     Ok(())
 }
 
@@ -353,17 +345,10 @@ pub async fn fail_entry(
     completed_at: DateTime<Utc>,
     error: &str,
 ) -> Result<()> {
-    crate::execute_repository_write!(
-        pool,
-        "command_journal.fail_entry",
-        sqlx::query(
-        "UPDATE command_journal SET result_status = 'failed', completed_at = $1, error = $2 WHERE id = $3",
-    )
-        .bind(completed_at.to_rfc3339())
-        .bind(error)
-        .bind(id)
-    )
-    .context("fail command journal entry")?;
+    let mut tx =
+        crate::writer::begin_repository_transaction(pool, "command_journal.fail_entry").await?;
+    fail_entry_tx(&mut tx, id, completed_at, error).await?;
+    tx.commit().await?;
     Ok(())
 }
 

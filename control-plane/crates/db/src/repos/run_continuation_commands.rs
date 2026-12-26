@@ -38,25 +38,24 @@ fn decode(
     }
 }
 
-pub async fn find(
-    pool: &PgPool,
+async fn find_exec<'e>(
+    executor: impl sqlx::Executor<'e, Database = Postgres>,
     caller: &str,
     request: &str,
     command: &str,
     intent: &str,
 ) -> Result<Option<RunContinuationCommandResultV1>> {
-    let row=sqlx::query_as("SELECT command,intent_sha256,result_json FROM run_continuation_commands WHERE caller_fingerprint=$1 AND caller_request_id=$2")
-        .bind(caller).bind(request).fetch_optional(pool).await?;
+    let row = sqlx::query_as("SELECT command,intent_sha256,result_json FROM run_continuation_commands WHERE caller_fingerprint=$1 AND caller_request_id=$2")
+        .bind(caller).bind(request).fetch_optional(executor).await?;
     decode(row, command, intent)
 }
 
-pub async fn find_tx(
-    tx: &mut Transaction<'_, Postgres>,
-    id: &CommandIdentity<'_>,
-) -> Result<Option<RunContinuationCommandResultV1>> {
-    let row=sqlx::query_as("SELECT command,intent_sha256,result_json FROM run_continuation_commands WHERE caller_fingerprint=$1 AND caller_request_id=$2")
-        .bind(id.caller_fingerprint).bind(id.caller_request_id).fetch_optional(&mut **tx).await?;
-    decode(row, id.command, id.intent_sha256)
+pub async fn find(pool: &PgPool, caller: &str, request: &str, command: &str, intent: &str) -> Result<Option<RunContinuationCommandResultV1>> {
+    find_exec(pool, caller, request, command, intent).await
+}
+
+pub async fn find_tx(tx: &mut Transaction<'_, Postgres>, id: &CommandIdentity<'_>) -> Result<Option<RunContinuationCommandResultV1>> {
+    find_exec(&mut **tx, id.caller_fingerprint, id.caller_request_id, id.command, id.intent_sha256).await
 }
 
 pub async fn record_tx(

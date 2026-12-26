@@ -405,8 +405,58 @@ pub fn latest_readback_from_readbacks(readbacks: &[serde_json::Value]) -> serde_
         .unwrap_or(serde_json::Value::Null)
 }
 
+fn parse_json_readback(
+    raw: Option<String>,
+    pointer: &str,
+) -> Option<serde_json::Value> {
+    let raw = raw?;
+    if raw.len() > MAX_READBACK_ROW_BYTES {
+        return None;
+    }
+    let json = serde_json::from_str::<serde_json::Value>(&raw).ok()?;
+    json.pointer(pointer).filter(|v| !v.is_null()).cloned()
+}
+
+fn push_validated_or_tamper(
+    readbacks: &mut Vec<serde_json::Value>,
+    readback: &serde_json::Value,
+    on_tamper: impl FnOnce(&mut Vec<serde_json::Value>),
+) {
+    if domain::recovery_matrix::validate_readback_v1_shape(readback) {
+        if let Some(obj) = readback.as_object().cloned() {
+            readbacks.push(allowlist_project(obj));
+        }
+    } else {
+        on_tamper(readbacks);
+    }
+}
+
+async fn fetch_readback_rows(
+    pool: &PgPool,
+    run_id: domain::ids::RunId,
+    sql: &'static str,
+    readbacks: &[serde_json::Value],
+    with_max_bytes: bool,
+) -> Result<Vec<sqlx::postgres::PgRow>> {
+    let remaining = remaining_readback_limit(readbacks);
+    if remaining <= 0 {
+        return Ok(Vec::new());
+    }
+    let mut query = sqlx::query(sql).bind(run_id.to_string());
+    if with_max_bytes {
+        query = query.bind(MAX_READBACK_ROW_BYTES as i64);
+    }
+    Ok(query.bind(remaining).fetch_all(pool).await?)
+}
+
 fn remaining_readback_limit(readbacks: &[serde_json::Value]) -> i64 {
     MAX_READBACK_ROWS.saturating_sub(readbacks.len()) as i64
+}
+
+macro_rules! unresolved_side_effect_statuses {
+    () => {
+        "'prepared','executing','externally_observed','needs_reconciliation','conflict','unrecoverable'"
+    };
 }
 
 fn parse_utc_rfc3339(value: &str) -> Option<DateTime<Utc>> {
@@ -440,18 +490,18 @@ pub async fn readbacks_for_run(
     // Source 1: startup_repairs.notes.p082_recovery_matrix_readback
     // SQL-side LENGTH guard prevents oversized rows from being fully loaded into memory
     // before the in-memory size check (SEC-P082-MEDIUM-2 fix).
-    let repairs = sqlx::query(
+    let repairs = fetch_readback_rows(
+        pool,
+        run_id,
         r#"SELECT notes, repaired_at
            FROM startup_repairs
            WHERE run_id = $1
              AND (notes IS NULL OR LENGTH(notes) <= $2)
            ORDER BY repaired_at ASC
            LIMIT $3"#,
+        &readbacks,
+        true,
     )
-    .bind(run_id.to_string())
-    .bind(MAX_READBACK_ROW_BYTES as i64)
-    .bind(remaining_readback_limit(&readbacks))
-    .fetch_all(pool)
     .await?;
 
     for row in repairs {
@@ -460,63 +510,50 @@ pub async fn readbacks_for_run(
         }
         let notes_raw: Option<String> = row.try_get("notes").unwrap_or(None);
         let repaired_at: String = row.try_get("repaired_at").unwrap_or_default();
-        if let Some(notes_str) = notes_raw {
-            if let Ok(notes_json) = serde_json::from_str::<serde_json::Value>(&notes_str) {
-                if let Some(readback) = notes_json.get("p082_recovery_matrix_readback") {
-                    if readback.is_null() {
-                        continue;
-                    }
-                    // Full shape validation before exposing to callers (SEC-P082-MEDIUM-1 fix).
-                    // Rows that fail validation emit a tamper_detected fallback instead of
-                    // passing potentially malformed data through operator-facing lanes.
-                    if recovery_matrix::validate_readback_v1_shape(readback) {
-                        if let Some(obj) = readback.as_object().cloned() {
-                            readbacks.push(allowlist_project(obj));
-                        }
-                    } else {
-                        push_tamper_startup_repair_fallback(&mut readbacks, run_id, &repaired_at);
-                    }
-                }
-            }
+        if let Some(readback) = parse_json_readback(notes_raw, "/p082_recovery_matrix_readback") {
+            // Full shape validation before exposing to callers (SEC-P082-MEDIUM-1 fix).
+            // Rows that fail validation emit a tamper_detected fallback instead of
+            // passing potentially malformed data through operator-facing lanes.
+            push_validated_or_tamper(&mut readbacks, &readback, |rbs| {
+                push_tamper_startup_repair_fallback(rbs, run_id, &repaired_at);
+            });
         }
     }
 
     // Source 1b: work_items.payload_json.p061_startup_recovery carries the
     // approved P082-R05/R06 owner for explicit startup/stale scheduler repair.
-    let startup_recovery_items = sqlx::query(
-		r#"SELECT id, payload_json, COALESCE(started_at, scheduled_at, created_at) AS updated_at
-		           FROM work_items
-		           WHERE run_id = $1
-		             AND (
-		               CASE
-		                 WHEN payload_json IS NOT NULL
-		                   AND LENGTH(payload_json) <= $2
-		                   AND forge.valid_json(payload_json)
-		                 THEN forge.field(payload_json,'$.p061_startup_recovery.p082_recovery_matrix_readback.scenario_id')
-		                 ELSE NULL
-		               END
-		             ) IN ('P082-R05', 'P082-R06')
-	           ORDER BY updated_at ASC, id ASC
-	           LIMIT $3"#,
+    let startup_recovery_items = fetch_readback_rows(
+        pool,
+        run_id,
+        r#"SELECT id, payload_json, COALESCE(started_at, scheduled_at, created_at) AS updated_at
+           FROM work_items
+           WHERE run_id = $1
+             AND (
+               CASE
+                 WHEN payload_json IS NOT NULL
+                   AND LENGTH(payload_json) <= $2
+                   AND forge.valid_json(payload_json)
+                 THEN forge.field(payload_json,'$.p061_startup_recovery.p082_recovery_matrix_readback.scenario_id')
+                 ELSE NULL
+               END
+             ) IN ('P082-R05', 'P082-R06')
+           ORDER BY updated_at ASC, id ASC
+           LIMIT $3"#,
+        &readbacks,
+        true,
     )
-    .bind(run_id.to_string())
-    .bind(MAX_READBACK_ROW_BYTES as i64)
-    .bind(remaining_readback_limit(&readbacks))
-    .fetch_all(pool)
     .await?;
 
     for row in startup_recovery_items {
         if readbacks.len() >= MAX_READBACK_ROWS {
             break;
         }
-        let payload_raw: String = row.try_get("payload_json").unwrap_or_default();
-        let Ok(payload_json) = serde_json::from_str::<serde_json::Value>(&payload_raw) else {
-            continue;
-        };
-        if let Some(readback) =
-            payload_json.pointer("/p061_startup_recovery/p082_recovery_matrix_readback")
-        {
-            push_valid_projected_readback(&mut readbacks, readback.clone());
+        let payload_raw: Option<String> = row.try_get("payload_json").ok();
+        if let Some(readback) = parse_json_readback(
+            payload_raw,
+            "/p061_startup_recovery/p082_recovery_matrix_readback",
+        ) {
+            push_valid_projected_readback(&mut readbacks, readback);
         }
     }
 
@@ -524,7 +561,9 @@ pub async fn readbacks_for_run(
     // Also emits a safe fallback row (recovery_projection_integrity=unavailable)
     // for legacy plain-text or non-P082 JSON errors, per P082 backward-compat rule.
     // SQL-side LENGTH guard (SEC-P082-MEDIUM-2 fix).
-    let rejected = sqlx::query(
+    let rejected = fetch_readback_rows(
+        pool,
+        run_id,
         r#"SELECT id, command_type, caller_tool, error, created_at
            FROM command_journal
            WHERE run_id = $1
@@ -533,11 +572,9 @@ pub async fn readbacks_for_run(
              AND LENGTH(error) <= $2
            ORDER BY created_at ASC
            LIMIT $3"#,
+        &readbacks,
+        true,
     )
-    .bind(run_id.to_string())
-    .bind(MAX_READBACK_ROW_BYTES as i64)
-    .bind(remaining_readback_limit(&readbacks))
-    .fetch_all(pool)
     .await?;
 
     for row in rejected {
@@ -589,18 +626,18 @@ pub async fn readbacks_for_run(
     // Source 3: runs.cancellation_settlement_log (R11/R12/R13/R14)
     // Each entry in the JSON array may carry p082_recovery_matrix_readback.
     // SQL-side LENGTH guard prevents loading oversized columns.
-    let cancel_rows = sqlx::query(
+    let cancel_rows = fetch_readback_rows(
+        pool,
+        run_id,
         r#"SELECT cancellation_settlement_log, cancellation_requested_at
            FROM runs
            WHERE id = $1
              AND cancellation_settlement_log IS NOT NULL
              AND LENGTH(cancellation_settlement_log) <= $2
            LIMIT $3"#,
+        &readbacks,
+        true,
     )
-    .bind(run_id.to_string())
-    .bind(MAX_READBACK_ROW_BYTES as i64)
-    .bind(remaining_readback_limit(&readbacks))
-    .fetch_all(pool)
     .await?;
 
     for row in cancel_rows {
@@ -661,7 +698,9 @@ pub async fn readbacks_for_run(
     // Source 4: stage_executions.recovery_snapshot_json (R03/R09/R17)
     // Each stage execution may carry p082_recovery_matrix_readback in its snapshot.
     // SQL-side LENGTH guard prevents loading oversized columns.
-    let snapshot_rows = sqlx::query(
+    let snapshot_rows = fetch_readback_rows(
+        pool,
+        run_id,
         r#"SELECT id, recovery_snapshot_json, started_at
            FROM stage_executions
            WHERE run_id = $1
@@ -669,11 +708,9 @@ pub async fn readbacks_for_run(
              AND LENGTH(recovery_snapshot_json) <= $2
            ORDER BY started_at ASC
            LIMIT $3"#,
+        &readbacks,
+        true,
     )
-    .bind(run_id.to_string())
-    .bind(MAX_READBACK_ROW_BYTES as i64)
-    .bind(remaining_readback_limit(&readbacks))
-    .fetch_all(pool)
     .await?;
 
     for row in snapshot_rows {
@@ -683,24 +720,10 @@ pub async fn readbacks_for_run(
         let snapshot_raw: Option<String> = row.try_get("recovery_snapshot_json").unwrap_or(None);
         let stage_id: String = row.try_get("id").unwrap_or_default();
         let started_at: String = row.try_get("started_at").unwrap_or_default();
-        if let Some(snap_str) = snapshot_raw {
-            if snap_str.len() > MAX_READBACK_ROW_BYTES {
-                continue;
-            }
-            if let Ok(snap_json) = serde_json::from_str::<serde_json::Value>(&snap_str) {
-                if let Some(rb) = snap_json.get("p082_recovery_matrix_readback") {
-                    if rb.is_null() {
-                        continue;
-                    }
-                    if recovery_matrix::validate_readback_v1_shape(rb) {
-                        if let Some(obj) = rb.as_object().cloned() {
-                            readbacks.push(allowlist_project(obj));
-                        }
-                    } else {
-                        push_stage_snapshot_tamper_fallback(&mut readbacks, &stage_id, &started_at);
-                    }
-                }
-            }
+        if let Some(rb) = parse_json_readback(snapshot_raw, "/p082_recovery_matrix_readback") {
+            push_validated_or_tamper(&mut readbacks, &rb, |rbs| {
+                push_stage_snapshot_tamper_fallback(rbs, &stage_id, &started_at);
+            });
         }
     }
 
@@ -710,17 +733,18 @@ pub async fn readbacks_for_run(
     // diagnostic row from that owner so restart readback can show that the approval
     // was preserved and still requires the existing human approval path. This is
     // read-only and does not synthesize an approval decision.
-    let approval_rows = sqlx::query(
+    let approval_rows = fetch_readback_rows(
+        pool,
+        run_id,
         r#"SELECT id, stage_id, requested_at
            FROM approvals
            WHERE run_id = $1
              AND decision IN ('pending', 'requested')
            ORDER BY requested_at ASC
            LIMIT $2"#,
+        &readbacks,
+        false,
     )
-    .bind(run_id.to_string())
-    .bind(remaining_readback_limit(&readbacks))
-    .fetch_all(pool)
     .await?;
 
     for row in approval_rows {
@@ -751,7 +775,9 @@ pub async fn readbacks_for_run(
     // durable duplicate evidence appears as a second row that has been superseded,
     // canceled, or otherwise terminalized. A grouped readback makes that evidence
     // visible without relaxing the unique-owner invariant.
-    let mediation_rows = sqlx::query(
+    let mediation_rows = fetch_readback_rows(
+        pool,
+        run_id,
         r#"SELECT conflict_fingerprint,
                   MIN(id) AS source_id,
                   COUNT(*) AS mediation_count,
@@ -762,10 +788,9 @@ pub async fn readbacks_for_run(
            HAVING COUNT(*) > 1
            ORDER BY updated_at ASC
            LIMIT $2"#,
+        &readbacks,
+        false,
     )
-    .bind(run_id.to_string())
-    .bind(remaining_readback_limit(&readbacks))
-    .fetch_all(pool)
     .await?;
 
     for row in mediation_rows {
@@ -791,22 +816,22 @@ pub async fn readbacks_for_run(
     }
 
     // Source 7: session_events.details_json.p082_recovery_matrix_readback (R04 repaired / R17 late-output settlement).
-    let repaired_session_owner_rows = sqlx::query(
+    let repaired_session_owner_rows = fetch_readback_rows(
+        pool,
+        run_id,
         r#"SELECT se.details_json, se.recorded_at
            FROM session_events se
            INNER JOIN session_lineages sl ON sl.id = se.lineage_id
-		           WHERE sl.run_id = $1
-		             AND se.details_json IS NOT NULL
-		             AND LENGTH(se.details_json) <= $2
-		             AND forge.valid_json(se.details_json)
-		             AND forge.field(se.details_json,'$.p082_recovery_matrix_readback.scenario_id') IN ('P082-R04', 'P082-R17')
+           WHERE sl.run_id = $1
+             AND se.details_json IS NOT NULL
+             AND LENGTH(se.details_json) <= $2
+             AND forge.valid_json(se.details_json)
+             AND forge.field(se.details_json,'$.p082_recovery_matrix_readback.scenario_id') IN ('P082-R04', 'P082-R17')
            ORDER BY se.recorded_at ASC
            LIMIT $3"#,
+        &readbacks,
+        true,
     )
-    .bind(run_id.to_string())
-    .bind(MAX_READBACK_ROW_BYTES as i64)
-    .bind(remaining_readback_limit(&readbacks))
-    .fetch_all(pool)
     .await?;
 
     for row in repaired_session_owner_rows {
@@ -814,12 +839,8 @@ pub async fn readbacks_for_run(
             break;
         }
         let details_raw: Option<String> = row.try_get("details_json").unwrap_or(None);
-        if let Some(details_str) = details_raw {
-            if let Ok(details_json) = serde_json::from_str::<serde_json::Value>(&details_str) {
-                if let Some(readback) = details_json.get("p082_recovery_matrix_readback") {
-                    push_valid_projected_readback(&mut readbacks, readback.clone());
-                }
-            }
+        if let Some(readback) = parse_json_readback(details_raw, "/p082_recovery_matrix_readback") {
+            push_valid_projected_readback(&mut readbacks, readback);
         }
     }
 
@@ -829,7 +850,9 @@ pub async fn readbacks_for_run(
     // generation claims the same owner. Startup recovery should invalidate the
     // duplicate generation and write the repaired session_event source above;
     // this fallback exposes any residue as a held stale diagnostic.
-    let duplicate_session_rows = sqlx::query(
+    let duplicate_session_rows = fetch_readback_rows(
+        pool,
+        run_id,
         r#"SELECT sg.invocation_owner_key,
                   MIN(sg.id) AS source_id,
                   COUNT(*) AS generation_count,
@@ -842,10 +865,9 @@ pub async fn readbacks_for_run(
            HAVING COUNT(*) > 1
            ORDER BY updated_at ASC
            LIMIT $2"#,
+        &readbacks,
+        false,
     )
-    .bind(run_id.to_string())
-    .bind(remaining_readback_limit(&readbacks))
-    .fetch_all(pool)
     .await?;
 
     for row in duplicate_session_rows {
@@ -878,51 +900,51 @@ pub async fn readbacks_for_run(
     // xcode detection matches the production repair path (xcode_broker_required /
     // requested_mcp_server_ids), which is more reliable than runtime_provider/model
     // for sessions where a Claude Code agent requests Xcode without an xcode runtime.
-    let startup_rows = sqlx::query(
+    let startup_rows = fetch_readback_rows(
+        pool,
+        run_id,
         r#"SELECT sg.id, sg.invocation_owner_key, sg.runtime_provider, sg.runtime_model,
-		                  sg.created_at,
-		                  wi.id AS work_item_id,
-		                  CASE
-		                    WHEN wi.payload_json IS NOT NULL
-		                      AND LENGTH(wi.payload_json) <= $2
-		                      AND forge.valid_json(wi.payload_json)
-		                    THEN CASE forge.field(wi.payload_json,'$.xcode_broker_required') WHEN 'true' THEN 1::bigint WHEN 'false' THEN 0::bigint ELSE forge.field(wi.payload_json,'$.xcode_broker_required')::bigint END
-	                    ELSE NULL
-	                  END AS payload_xcode_broker_required,
-	                  CASE
-	                    WHEN wi.payload_json IS NOT NULL
-	                      AND LENGTH(wi.payload_json) <= $2
-	                      AND forge.valid_json(wi.payload_json)
-	                    THEN forge.field(wi.payload_json,'$.requested_mcp_server_ids')
-	                    ELSE NULL
-	                  END AS payload_requested_mcp_server_ids
+                  sg.created_at,
+                  wi.id AS work_item_id,
+                  CASE
+                    WHEN wi.payload_json IS NOT NULL
+                      AND LENGTH(wi.payload_json) <= $2
+                      AND forge.valid_json(wi.payload_json)
+                    THEN CASE forge.field(wi.payload_json,'$.xcode_broker_required') WHEN 'true' THEN 1::bigint WHEN 'false' THEN 0::bigint ELSE forge.field(wi.payload_json,'$.xcode_broker_required')::bigint END
+                    ELSE NULL
+                  END AS payload_xcode_broker_required,
+                  CASE
+                    WHEN wi.payload_json IS NOT NULL
+                      AND LENGTH(wi.payload_json) <= $2
+                      AND forge.valid_json(wi.payload_json)
+                    THEN forge.field(wi.payload_json,'$.requested_mcp_server_ids')
+                    ELSE NULL
+                  END AS payload_requested_mcp_server_ids
            FROM session_generations sg
            INNER JOIN session_lineages sl ON sl.id = sg.lineage_id
            LEFT JOIN agent_executions ae
              ON ae.session_generation_id = sg.id AND ae.status = 'running'
-	           LEFT JOIN work_items wi
-	             ON wi.kind = 'invoke_agent' AND wi.status = 'running'
-	             AND ae.id = (
-	               CASE
-	                 WHEN wi.payload_json IS NOT NULL
-	                   AND LENGTH(wi.payload_json) <= $2
-	                   AND forge.valid_json(wi.payload_json)
-	                 THEN forge.field(wi.payload_json,'$.p058_claimed.agent_execution_id')
-	                 ELSE NULL
-	               END
-	             )
-	           WHERE sl.run_id = $1
-	             AND sg.status = 'active'
-	             AND sg.provider_session_id IS NULL
-	             AND sg.last_activity_at IS NULL
-	             AND wi.id IS NOT NULL
-	           ORDER BY sg.created_at ASC
-	           LIMIT $3"#,
+           LEFT JOIN work_items wi
+             ON wi.kind = 'invoke_agent' AND wi.status = 'running'
+             AND ae.id = (
+               CASE
+                 WHEN wi.payload_json IS NOT NULL
+                   AND LENGTH(wi.payload_json) <= $2
+                   AND forge.valid_json(wi.payload_json)
+                 THEN forge.field(wi.payload_json,'$.p058_claimed.agent_execution_id')
+                 ELSE NULL
+               END
+             )
+           WHERE sl.run_id = $1
+             AND sg.status = 'active'
+             AND sg.provider_session_id IS NULL
+             AND sg.last_activity_at IS NULL
+             AND wi.id IS NOT NULL
+           ORDER BY sg.created_at ASC
+           LIMIT $3"#,
+        &readbacks,
+        true,
     )
-    .bind(run_id.to_string())
-    .bind(MAX_READBACK_ROW_BYTES as i64)
-    .bind(remaining_readback_limit(&readbacks))
-    .fetch_all(pool)
     .await?;
 
     let now = Utc::now();
@@ -1021,46 +1043,27 @@ pub async fn readbacks_for_run(
     // side-effect row exists. Repaired R06 rows must come from Source 1b's
     // p061_startup_recovery owner; do not infer a generic hold from stale work
     // alone.
-    let stale_work_rows = sqlx::query(
-        r#"SELECT wi.id,
-                  wi.created_at,
-                  wi.started_at,
-                  (SELECT se.id
-                     FROM side_effects se
-                    WHERE se.run_id = wi.run_id
-                      AND se.status IN (
-                        'prepared','executing','externally_observed',
-                        'needs_reconciliation','conflict','unrecoverable'
-                      )
-                    ORDER BY se.created_at ASC
-                    LIMIT 1) AS side_effect_id
-	           FROM work_items wi
-	           WHERE wi.run_id = $1
-		             AND wi.kind = 'invoke_agent'
-		             AND wi.status = 'running'
-		             AND (CASE
-		                    WHEN wi.payload_json IS NOT NULL
-		                      AND LENGTH(wi.payload_json) <= $2
-		                      AND forge.valid_json(wi.payload_json)
-		                    THEN forge.field(wi.payload_json,'$.p058_claimed.agent_execution_id')
-		                    ELSE NULL
-		                  END) IS NULL
-                 AND EXISTS (
-                   SELECT 1
-                     FROM side_effects se
-                    WHERE se.run_id = wi.run_id
-                      AND se.status IN (
-                        'prepared','executing','externally_observed',
-                        'needs_reconciliation','conflict','unrecoverable'
-                      )
-                 )
-	           ORDER BY COALESCE(wi.started_at, wi.created_at) ASC
-	           LIMIT $3"#,
+    let stale_work_rows = fetch_readback_rows(
+        pool,
+        run_id,
+        concat!(
+            "SELECT wi.id, wi.created_at, wi.started_at, ",
+            "(SELECT se.id FROM side_effects se WHERE se.run_id = wi.run_id AND se.status IN (",
+            unresolved_side_effect_statuses!(),
+            ") ORDER BY se.created_at ASC LIMIT 1) AS side_effect_id ",
+            "FROM work_items wi ",
+            "WHERE wi.run_id = $1 AND wi.kind = 'invoke_agent' AND wi.status = 'running' ",
+            "AND (CASE WHEN wi.payload_json IS NOT NULL AND LENGTH(wi.payload_json) <= $2 ",
+            "AND forge.valid_json(wi.payload_json) ",
+            "THEN forge.field(wi.payload_json,'$.p058_claimed.agent_execution_id') ",
+            "ELSE NULL END) IS NULL ",
+            "AND EXISTS (SELECT 1 FROM side_effects se WHERE se.run_id = wi.run_id AND se.status IN (",
+            unresolved_side_effect_statuses!(),
+            ")) ORDER BY COALESCE(wi.started_at, wi.created_at) ASC LIMIT $3"
+        ),
+        &readbacks,
+        true,
     )
-    .bind(run_id.to_string())
-    .bind(MAX_READBACK_ROW_BYTES as i64)
-    .bind(remaining_readback_limit(&readbacks))
-    .fetch_all(pool)
     .await?;
 
     for row in stale_work_rows {
@@ -1095,7 +1098,9 @@ pub async fn readbacks_for_run(
 
     // Source 10: startup repair summaries that explicitly replayed an existing
     // idempotency key (R15 crash-resume proof).
-    let replay_rows = sqlx::query(
+    let replay_rows = fetch_readback_rows(
+        pool,
+        run_id,
         r#"SELECT id, notes, repaired_at
            FROM startup_repairs
            WHERE run_id = $1
@@ -1103,11 +1108,9 @@ pub async fn readbacks_for_run(
              AND LENGTH(notes) <= $2
            ORDER BY repaired_at ASC
            LIMIT $3"#,
+        &readbacks,
+        true,
     )
-    .bind(run_id.to_string())
-    .bind(MAX_READBACK_ROW_BYTES as i64)
-    .bind(remaining_readback_limit(&readbacks))
-    .fetch_all(pool)
     .await?;
 
     for row in replay_rows {
@@ -1240,40 +1243,36 @@ fn command_journal_error_is_p082_retry_scope(
     )
 }
 
+fn is_cancellation_scenario(readback: &serde_json::Value) -> bool {
+    matches!(
+        readback.get("scenario_id").and_then(|v| v.as_str()),
+        Some("P082-R11" | "P082-R12" | "P082-R13" | "P082-R14")
+    )
+}
+
+fn non_empty_str<'a>(value: &'a serde_json::Value, key: &str) -> Option<&'a str> {
+    value
+        .get(key)
+        .and_then(|v| v.as_str())
+        .filter(|v| !v.trim().is_empty())
+}
+
 fn p082_cancellation_action_identity_valid(
     entry: &serde_json::Value,
     readback: &serde_json::Value,
     source_identifier_counts: &HashMap<String, usize>,
 ) -> bool {
-    let scenario_id = readback.get("scenario_id").and_then(|value| value.as_str());
-    if !matches!(
-        scenario_id,
-        Some("P082-R11" | "P082-R12" | "P082-R13" | "P082-R14")
-    ) {
+    if !is_cancellation_scenario(readback) {
         return true;
     }
-
-    let Some(action_id) = entry
-        .get("action_id")
-        .and_then(|value| value.as_str())
-        .filter(|value| !value.trim().is_empty())
-    else {
+    let Some(action_id) = non_empty_str(entry, "action_id") else {
         return false;
     };
-
-    let Some(source_identifier) = readback
-        .get("source_identifier")
-        .and_then(|value| value.as_str())
-        .filter(|value| !value.trim().is_empty())
-    else {
+    let Some(source_identifier) = non_empty_str(readback, "source_identifier") else {
         return false;
     };
-
+    let source_count = source_identifier_counts.get(source_identifier).copied().unwrap_or(0);
     if source_identifier == action_id {
-        let source_count = source_identifier_counts
-            .get(source_identifier)
-            .copied()
-            .unwrap_or(0);
         if source_count <= 1 {
             return true;
         }
@@ -1281,27 +1280,12 @@ fn p082_cancellation_action_identity_valid(
             .get("session_close_attempted")
             .and_then(|value| value.as_bool())
             .unwrap_or(false);
-        let has_agent_execution_id = entry
-            .get("agent_execution_id")
-            .and_then(|value| value.as_str())
-            .is_some_and(|value| !value.trim().is_empty());
-        return session_close_attempted && has_agent_execution_id;
+        return session_close_attempted && non_empty_str(entry, "agent_execution_id").is_some();
     }
-
-    if source_identifier_counts
-        .get(source_identifier)
-        .copied()
-        .unwrap_or(0)
-        != 1
-    {
+    if source_count != 1 {
         return false;
     }
-
-    let Some(agent_execution_id) = entry
-        .get("agent_execution_id")
-        .and_then(|value| value.as_str())
-        .filter(|value| !value.trim().is_empty())
-    else {
+    let Some(agent_execution_id) = non_empty_str(entry, "agent_execution_id") else {
         return false;
     };
     source_identifier
@@ -1314,21 +1298,13 @@ fn p082_cancellation_source_identifier_counts(
 ) -> HashMap<String, usize> {
     let mut counts = HashMap::new();
     for entry in entries {
-        let Some(readback) = entry.get("p082_recovery_matrix_readback") else {
+        let Some(readback) = entry
+            .get("p082_recovery_matrix_readback")
+            .filter(|rb| is_cancellation_scenario(rb))
+        else {
             continue;
         };
-        let scenario_id = readback.get("scenario_id").and_then(|value| value.as_str());
-        if !matches!(
-            scenario_id,
-            Some("P082-R11" | "P082-R12" | "P082-R13" | "P082-R14")
-        ) {
-            continue;
-        }
-        if let Some(source_identifier) = readback
-            .get("source_identifier")
-            .and_then(|value| value.as_str())
-            .filter(|value| !value.trim().is_empty())
-        {
+        if let Some(source_identifier) = non_empty_str(readback, "source_identifier") {
             *counts.entry(source_identifier.to_string()).or_insert(0) += 1;
         }
     }

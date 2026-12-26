@@ -87,21 +87,28 @@ pub async fn decision_for_attempt(
         .bind(legacy_files).fetch_optional(conn).await?)
 }
 
-pub async fn find_by_id(pool: &PgPool, id: ApprovalId) -> Result<Option<Approval>> {
-    if let Some(store) = super::command_journal::postgres::owner(pool).await? {
-        return postgres::find(&store, id).await;
-    }
-    let id_str = id.to_string();
+async fn find_by_id_exec<'e>(
+    executor: impl sqlx::Executor<'e, Database = Postgres>,
+    id: ApprovalId,
+    context: &'static str,
+) -> Result<Option<Approval>> {
     let row = sqlx::query(
         r#"SELECT id, run_id, stage_id, decision, requested_at, decided_at, comment, expires_at
            FROM approvals WHERE id = $1"#,
     )
-    .bind(id_str)
-    .fetch_optional(pool)
+    .bind(id.to_string())
+    .fetch_optional(executor)
     .await
-    .context("find approval by id")?;
+    .context(context)?;
 
     row.map(parse_approval_row).transpose()
+}
+
+pub async fn find_by_id(pool: &PgPool, id: ApprovalId) -> Result<Option<Approval>> {
+    if let Some(store) = super::command_journal::postgres::owner(pool).await? {
+        return postgres::find(&store, id).await;
+    }
+    find_by_id_exec(pool, id, "find approval by id").await
 }
 
 /// P072: Transaction-scoped lookup by approval_id for ResolveApproval.
@@ -109,17 +116,7 @@ pub async fn find_by_id_tx(
     tx: &mut Transaction<'_, Postgres>,
     id: ApprovalId,
 ) -> Result<Option<Approval>> {
-    let id_str = id.to_string();
-    let row = sqlx::query(
-        r#"SELECT id, run_id, stage_id, decision, requested_at, decided_at, comment, expires_at
-           FROM approvals WHERE id = $1"#,
-    )
-    .bind(id_str)
-    .fetch_optional(&mut **tx)
-    .await
-    .context("find approval by id (tx)")?;
-
-    row.map(parse_approval_row).transpose()
+    find_by_id_exec(&mut **tx, id, "find approval by id (tx)").await
 }
 
 /// Find the pending approval for a given run_id and stage_id.
@@ -171,38 +168,34 @@ pub async fn list_pending(pool: &PgPool) -> Result<Vec<Approval>> {
     rows.into_iter().map(parse_approval_row).collect()
 }
 
-pub async fn list_by_run(pool: &PgPool, run_id: RunId) -> Result<Vec<Approval>> {
-    if let Some(store) = super::command_journal::postgres::owner(pool).await? {
-        return postgres::by_run(&store, run_id).await;
-    }
-    let run_id_str = run_id.to_string();
+async fn list_by_run_exec<'e>(
+    executor: impl sqlx::Executor<'e, Database = Postgres>,
+    run_id: RunId,
+) -> Result<Vec<Approval>> {
     let rows = sqlx::query(
         r#"SELECT id, run_id, stage_id, decision, requested_at, decided_at, comment, expires_at
            FROM approvals WHERE run_id = $1 ORDER BY requested_at ASC"#,
     )
-    .bind(run_id_str)
-    .fetch_all(pool)
+    .bind(run_id.to_string())
+    .fetch_all(executor)
     .await
     .context("list approvals by run")?;
 
     rows.into_iter().map(parse_approval_row).collect()
 }
 
+pub async fn list_by_run(pool: &PgPool, run_id: RunId) -> Result<Vec<Approval>> {
+    if let Some(store) = super::command_journal::postgres::owner(pool).await? {
+        return postgres::by_run(&store, run_id).await;
+    }
+    list_by_run_exec(pool, run_id).await
+}
+
 pub async fn list_by_run_tx(
     tx: &mut Transaction<'_, Postgres>,
     run_id: RunId,
 ) -> Result<Vec<Approval>> {
-    let run_id_str = run_id.to_string();
-    let rows = sqlx::query(
-        r#"SELECT id, run_id, stage_id, decision, requested_at, decided_at, comment, expires_at
-           FROM approvals WHERE run_id = $1 ORDER BY requested_at ASC"#,
-    )
-    .bind(run_id_str)
-    .fetch_all(&mut **tx)
-    .await
-    .context("list approvals by run")?;
-
-    rows.into_iter().map(parse_approval_row).collect()
+    list_by_run_exec(&mut **tx, run_id).await
 }
 
 pub async fn resolve(
@@ -212,18 +205,9 @@ pub async fn resolve(
     decided_at: DateTime<Utc>,
     comment: Option<String>,
 ) -> Result<()> {
-    let id_str = id.to_string();
-    let decision_str = decision.to_string();
-    let decided_at_str = decided_at.to_rfc3339();
-
-    crate::execute_repository_write!(pool, "approvals.resolve", sqlx::query(
-        r#"UPDATE approvals SET decision = $1, decided_at = $2, comment = COALESCE($3, comment) WHERE id = $4"#,
-    )
-    .bind(decision_str)
-    .bind(decided_at_str)
-    .bind(comment)
-    .bind(id_str))
-    .context("resolve approval")?;
+    let mut tx = crate::writer::begin_repository_transaction(pool, "approvals.resolve").await?;
+    resolve_tx(&mut tx, id, decision, decided_at, comment).await?;
+    tx.commit().await?;
     Ok(())
 }
 

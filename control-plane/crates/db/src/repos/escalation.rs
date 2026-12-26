@@ -48,10 +48,13 @@ macro_rules! select_execution_metadata {
     };
 }
 
+fn parse_dt_col(row: &sqlx::postgres::PgRow, col: &str) -> Result<DateTime<Utc>> {
+    let raw: String = row.try_get(col)?;
+    raw.parse().map_err(|e| anyhow!("bad {col}: {e}"))
+}
+
 fn parse_ledger_row(row: sqlx::postgres::PgRow) -> Result<EscalationLedger> {
     let run_id: String = row.try_get("run_id")?;
-    let created_at: String = row.try_get("created_at")?;
-    let updated_at: String = row.try_get("updated_at")?;
     Ok(EscalationLedger {
         id: row.try_get("id")?,
         run_id: run_id.parse().map_err(|e| anyhow!("bad run_id: {e}"))?,
@@ -68,12 +71,8 @@ fn parse_ledger_row(row: sqlx::postgres::PgRow) -> Result<EscalationLedger> {
         pause_reason_raw: row.try_get("pause_reason_raw")?,
         operator_action_hint: row.try_get("operator_action_hint")?,
         runbook_anchor: row.try_get("runbook_anchor")?,
-        created_at: created_at
-            .parse()
-            .map_err(|e| anyhow!("bad created_at: {e}"))?,
-        updated_at: updated_at
-            .parse()
-            .map_err(|e| anyhow!("bad updated_at: {e}"))?,
+        created_at: parse_dt_col(&row, "created_at")?,
+        updated_at: parse_dt_col(&row, "updated_at")?,
     })
 }
 
@@ -81,8 +80,6 @@ fn parse_execution_metadata_row(
     row: sqlx::postgres::PgRow,
 ) -> Result<EscalationExecutionMetadata> {
     let agent_execution_id: String = row.try_get("agent_execution_id")?;
-    let created_at: String = row.try_get("created_at")?;
-    let updated_at: String = row.try_get("updated_at")?;
     Ok(EscalationExecutionMetadata {
         agent_execution_id: agent_execution_id
             .parse::<domain::ids::AgentExecutionId>()
@@ -94,12 +91,8 @@ fn parse_execution_metadata_row(
         trigger_raw: row.try_get("trigger_raw")?,
         digest_version: row.try_get("digest_version")?,
         capacity_probe_counter: row.try_get("capacity_probe_counter")?,
-        created_at: created_at
-            .parse()
-            .map_err(|e| anyhow!("bad created_at: {e}"))?,
-        updated_at: updated_at
-            .parse()
-            .map_err(|e| anyhow!("bad updated_at: {e}"))?,
+        created_at: parse_dt_col(&row, "created_at")?,
+        updated_at: parse_dt_col(&row, "updated_at")?,
         would_select_tier_id: row.try_get("would_select_tier_id")?,
         would_select_trigger_raw: row.try_get("would_select_trigger_raw")?,
         would_select_decision_json: row.try_get("would_select_decision_json")?,
@@ -271,6 +264,60 @@ fn is_safe_identifier_value(s: &str) -> bool {
     !s.is_empty() && !s.chars().any(|c| c.is_whitespace() || c.is_control())
 }
 
+fn check_string_cap(label: &str, value: &str, max: usize, tag: &str) -> Result<()> {
+    if value.len() > max {
+        bail!("{label} exceeds maximum {max} bytes ({tag})");
+    }
+    Ok(())
+}
+
+fn check_bounded_identifier(
+    label: &str,
+    value: &str,
+    max: usize,
+    check_credentials: bool,
+    tag: &str,
+) -> Result<()> {
+    check_string_cap(label, value, max, tag)?;
+    if !is_safe_identifier_value(value) {
+        bail!(
+            "{label} must be a safe identifier with no whitespace or control \
+             characters; raw messages and credentials are rejected ({tag})"
+        );
+    }
+    if check_credentials && has_credential_pattern(value) {
+        bail!(
+            "{label} contains a credential-shaped, path, or URL value; only bounded \
+             identifier values are permitted ({tag})"
+        );
+    }
+    Ok(())
+}
+
+fn check_ref_value_field(
+    label: &str,
+    value: &str,
+    max: usize,
+    prefixes: &[&str],
+    kind_desc: &str,
+    tag: &str,
+) -> Result<()> {
+    check_string_cap(label, value, max, tag)?;
+    if !is_safe_ref_value(value, prefixes) {
+        bail!(
+            "{label} must be an approved {kind_desc} starting with a known prefix; \
+             raw evidence, URL schemes, absolute paths, path traversal, and bare \
+             credentials are rejected ({tag})"
+        );
+    }
+    Ok(())
+}
+
+fn require_json_string<'a>(label: &str, val: &'a serde_json::Value, tag: &str) -> Result<&'a str> {
+    val.as_str()
+        .ok_or_else(|| anyhow!("{label} must be a string, got {} ({tag})", json_type_name(val)))
+}
+
 /// Per-value byte caps for string fields inside payload_json (P058-SEC-01).
 /// Tight caps prevent oversized raw evidence, prompts, or credentials from being persisted
 /// under permitted key names and surfaced verbatim through GraphQL/MCP readback.
@@ -338,14 +385,7 @@ fn canonicalize_and_validate_payload_json(json_str: &str) -> Result<String> {
         serde_json::Value::Object(o) => o,
         other => bail!(
             "payload_json top level must be a JSON object, got {} (P058-SEC-L1)",
-            match other {
-                serde_json::Value::Array(_) => "array",
-                serde_json::Value::String(_) => "string",
-                serde_json::Value::Number(_) => "number",
-                serde_json::Value::Bool(_) => "bool",
-                serde_json::Value::Null => "null",
-                serde_json::Value::Object(_) => unreachable!(),
-            }
+            json_type_name(other)
         ),
     };
 
@@ -370,23 +410,18 @@ fn canonicalize_and_validate_payload_json(json_str: &str) -> Result<String> {
                 if !val.is_string() && !val.is_null() {
                     bail!(
                         "payload_json key 'pause_reason_raw' must be a string or null, \
-                         got {kind} (P058-SEC-L1)",
-                        kind = json_type_name(val)
+                         got {} (P058-SEC-L1)",
+                        json_type_name(val)
                     );
                 }
                 if let Some(s) = val.as_str() {
-                    if s.len() > PAYLOAD_STRING_VALUE_MAX {
-                        bail!(
-                            "payload_json key 'pause_reason_raw' value exceeds maximum \
-                             {PAYLOAD_STRING_VALUE_MAX} bytes (P058-SEC-02)"
-                        );
-                    }
-                    if !is_safe_identifier_value(s) {
-                        bail!(
-                            "payload_json key 'pause_reason_raw' must be a bounded identifier \
-                             with no whitespace or control characters (P058-SEC-02)"
-                        );
-                    }
+                    check_bounded_identifier(
+                        "payload_json key 'pause_reason_raw'",
+                        s,
+                        PAYLOAD_STRING_VALUE_MAX,
+                        false,
+                        "P058-SEC-02",
+                    )?;
                 }
             }
             "chain_attempt_index"
@@ -395,76 +430,28 @@ fn canonicalize_and_validate_payload_json(json_str: &str) -> Result<String> {
             | "metric_denominator" => {
                 if !val.is_number() {
                     bail!(
-                        "payload_json key '{key}' must be a number, \
-                         got {kind} (P058-SEC-L1)",
-                        kind = json_type_name(val)
+                        "payload_json key '{key}' must be a number, got {} (P058-SEC-L1)",
+                        json_type_name(val)
                     );
                 }
             }
             "redacted_evidence_ref" => {
                 // Must be a string with an approved hash/ref prefix (e.g. sha256:abc, ref/path).
-                // P058-SEC-02: rejects bare credentials, URL schemes, absolute paths, traversal.
-                if !val.is_string() {
-                    bail!(
-                        "payload_json key 'redacted_evidence_ref' must be a string, \
-                         got {kind} (P058-SEC-L1)",
-                        kind = json_type_name(val)
-                    );
-                }
-                let s = val.as_str().unwrap();
-                if s.len() > PAYLOAD_EVIDENCE_REF_MAX {
-                    bail!(
-                        "payload_json key 'redacted_evidence_ref' exceeds maximum \
-                         {PAYLOAD_EVIDENCE_REF_MAX} bytes; must be a hash or reference \
-                         identifier, not raw evidence (P058-SEC-02)"
-                    );
-                }
-                if !is_safe_ref_value(s, APPROVED_REF_PREFIXES) {
-                    bail!(
-                        "payload_json key 'redacted_evidence_ref' must be an approved hash/ref \
-                         identifier starting with a known prefix (sha256:, hmac-sha256:, ref/, \
-                         etc.); URL schemes, absolute paths, path traversal, and bare credentials \
-                         are rejected (P058-SEC-02)"
-                    );
-                }
+                let s = require_json_string("payload_json key 'redacted_evidence_ref'", val, "P058-SEC-L1")?;
+                check_ref_value_field(
+                    "payload_json key 'redacted_evidence_ref'",
+                    s,
+                    PAYLOAD_EVIDENCE_REF_MAX,
+                    APPROVED_REF_PREFIXES,
+                    "hash/ref identifier",
+                    "P058-SEC-02",
+                )?;
             }
             _ => {
-                if !val.is_string() {
-                    bail!(
-                        "payload_json key '{key}' must be a string, \
-                         got {kind} (P058-SEC-L1)",
-                        kind = json_type_name(val)
-                    );
-                }
-                let s = val.as_str().unwrap();
-                // Per-value byte cap: prevents oversized strings from reaching readback.
-                if s.len() > PAYLOAD_STRING_VALUE_MAX {
-                    bail!(
-                        "payload_json key '{key}' value exceeds maximum \
-                         {PAYLOAD_STRING_VALUE_MAX} bytes; values must be bounded identifiers, \
-                         not raw evidence or credential blobs (P058-SEC-02)"
-                    );
-                }
-                // Identifier/enum fields must not contain whitespace or control characters
-                // to prevent raw prose, transcripts, or credentials from persisting under
-                // allowed key names. P058-SEC-02.
-                if !is_safe_identifier_value(s) {
-                    bail!(
-                        "payload_json key '{key}' must be a bounded identifier with no \
-                         whitespace or control characters; raw messages and credentials \
-                         are rejected (P058-SEC-02)"
-                    );
-                }
-                // SEC-P058-003: apply the same credential/path/URL pattern rejection used by
-                // shadow decision validation to all identifier fields in payload_json (tier_id,
-                // policy_id, event_kind_raw, trigger_raw, digest_version, etc.).
-                if has_credential_pattern(s) {
-                    bail!(
-                        "payload_json key '{key}' contains a credential-shaped, path, or URL \
-                         value; only bounded tier/policy identifier values are permitted \
-                         (P058-SEC-03)"
-                    );
-                }
+                let label = format!("payload_json key '{key}'");
+                let s = require_json_string(&label, val, "P058-SEC-L1")?;
+                // SEC-P058-003: apply credential/path/URL rejection to all identifier fields.
+                check_bounded_identifier(&label, s, PAYLOAD_STRING_VALUE_MAX, true, "P058-SEC-03")?;
             }
         }
     }
@@ -484,58 +471,26 @@ fn canonicalize_and_validate_payload_json(json_str: &str) -> Result<String> {
                     key
                 );
             }
-            if !val.is_string() {
-                bail!(
-                    "payload_json digest_inputs key '{key}' must be a string, \
-                     got {kind} (P058-SEC-L1)",
-                    kind = json_type_name(val)
-                );
-            }
-            let s = val.as_str().unwrap();
-            // P058-SEC-02: redacted_message_fragment_hash requires an approved hash prefix.
-            // Rejects raw evidence, bare credentials, URL schemes, and absolute paths.
+            let label = format!("payload_json digest_inputs key '{key}'");
+            let s = require_json_string(&label, val, "P058-SEC-L1")?;
             if key == "redacted_message_fragment_hash" {
-                if s.len() > PAYLOAD_FRAGMENT_HASH_MAX {
-                    bail!(
-                        "payload_json digest_inputs.redacted_message_fragment_hash exceeds \
-                         maximum {PAYLOAD_FRAGMENT_HASH_MAX} bytes; must be a bounded hash \
-                         identifier, not raw evidence (P058-SEC-02)"
-                    );
-                }
-                if !is_safe_ref_value(s, APPROVED_HASH_PREFIXES) {
-                    bail!(
-                        "payload_json digest_inputs.redacted_message_fragment_hash must be an \
-                         approved hash identifier starting with a known hash prefix (sha256:, \
-                         hmac-sha256:, etc.); raw evidence, URL schemes, absolute paths, and \
-                         bare credentials are rejected (P058-SEC-02)"
-                    );
-                }
+                check_ref_value_field(
+                    "payload_json digest_inputs.redacted_message_fragment_hash",
+                    s,
+                    PAYLOAD_FRAGMENT_HASH_MAX,
+                    APPROVED_HASH_PREFIXES,
+                    "hash identifier",
+                    "P058-SEC-02",
+                )?;
             } else {
-                if s.len() > PAYLOAD_STRING_VALUE_MAX {
-                    bail!(
-                        "payload_json digest_inputs key '{key}' value exceeds maximum \
-                         {PAYLOAD_STRING_VALUE_MAX} bytes (P058-SEC-02)"
-                    );
-                }
-                // digest_inputs identifier fields must not carry raw prose or credentials.
-                if !is_safe_identifier_value(s) {
-                    bail!(
-                        "payload_json digest_inputs key '{key}' must be a bounded identifier \
-                         with no whitespace or control characters (P058-SEC-02)"
-                    );
-                }
-                // MEDIUM-001: apply credential/path/URL pattern rejection to the typed
-                // digest_inputs identifier fields (failure_kind, output_settlement_state,
-                // validation_evidence_kind). A no-whitespace identifier check alone is
-                // insufficient — credential-shaped tokens like sk-..., /Users/..., https://...
-                // pass the identifier check but must not reach readback.
-                if has_credential_pattern(s) {
-                    bail!(
-                        "payload_json digest_inputs key '{key}' contains a credential-shaped, \
-                         path, or URL value; only bounded typed identifier values are permitted \
-                         (P058-SEC-M1/MEDIUM-001)"
-                    );
-                }
+                // MEDIUM-001: reject credential/path/URL tokens in digest_inputs identifiers.
+                check_bounded_identifier(
+                    &label,
+                    s,
+                    PAYLOAD_STRING_VALUE_MAX,
+                    true,
+                    "P058-SEC-M1/MEDIUM-001",
+                )?;
             }
         }
     }
@@ -697,18 +652,18 @@ fn check_opt_field_len(field: &str, value: &Option<String>, max: usize) -> Resul
 /// and does not contain credential-shaped, path, or URL patterns. Applied to ID/enum columns
 /// exposed through GraphQL/MCP readback (policy_id, tier_id, trigger_raw, event_kind_raw, etc.).
 fn check_identifier_field(field: &str, value: &str) -> Result<()> {
-    check_field_len(field, value, FIELD_ENUM_RAW_MAX)?;
-    if !is_safe_identifier_value(value) {
-        bail!(
-            "field '{field}' must be a safe identifier with no whitespace or control \
-             characters; raw messages and credentials are not permitted (P058-SEC-MEDIUM-002)"
-        );
-    }
-    if has_credential_pattern(value) {
-        bail!(
-            "field '{field}' contains a credential-shaped, path, or URL value; only bounded \
-             identifier values are permitted (P058-SEC-MEDIUM-002)"
-        );
+    check_bounded_identifier(
+        &format!("field '{field}'"),
+        value,
+        FIELD_ENUM_RAW_MAX,
+        true,
+        "P058-SEC-MEDIUM-002",
+    )
+}
+
+fn check_identifier_fields(fields: &[(&str, &str)]) -> Result<()> {
+    for &(field, value) in fields {
+        check_identifier_field(field, value)?;
     }
     Ok(())
 }
@@ -931,17 +886,15 @@ pub async fn insert_deadline_window_tx(
     tx: &mut Transaction<'_, Postgres>,
     window: &EscalationDeadlineWindow,
 ) -> Result<()> {
-    for (field, value) in [
+    check_identifier_fields(&[
         ("deadline_window.id", &window.id),
         ("deadline_window.escalation_ledger_id", &window.escalation_ledger_id),
-    ] {
-        check_identifier_field(field, value)?;
-    }
+    ])?;
     check_opt_identifier_field(
         "deadline_window.previous_window_id",
         &window.previous_window_id,
     )?;
-    for (field, value) in [
+    check_identifier_fields(&[
         ("deadline_window.tier_id", &window.tier_id),
         ("deadline_window.tier_kind_raw", &window.tier_kind_raw),
         (
@@ -957,15 +910,13 @@ pub async fn insert_deadline_window_tx(
             "deadline_window.resume_idempotency_key",
             &window.resume_idempotency_key,
         ),
-    ] {
-        check_identifier_field(field, value)?;
-    }
+    ])?;
     check_field_len(
         "deadline_window.resume_request_hash",
         &window.resume_request_hash,
         FIELD_ID_MAX,
     )?;
-    for (field, value) in [
+    check_identifier_fields(&[
         (
             "deadline_window.source_stage_execution_id",
             &window.source_stage_execution_id,
@@ -984,9 +935,7 @@ pub async fn insert_deadline_window_tx(
             &window.target_backend_profile_id,
         ),
         ("deadline_window.target_provider", &window.target_provider),
-    ] {
-        check_identifier_field(field, value)?;
-    }
+    ])?;
     check_field_len(
         "deadline_window.policy_hash",
         &window.policy_hash,
@@ -1052,8 +1001,8 @@ pub async fn find_deadline_window_by_idempotency_key_tx(
     row.map(parse_deadline_window_row).transpose()
 }
 
-pub async fn find_latest_deadline_window_by_ledger(
-    pool: &PgPool,
+async fn find_latest_deadline_window_by_ledger_exec<'e>(
+    executor: impl sqlx::Executor<'e, Database = Postgres>,
     escalation_ledger_id: &str,
 ) -> Result<Option<EscalationDeadlineWindow>> {
     let row = sqlx::query(select_deadline_window!(
@@ -1062,24 +1011,23 @@ pub async fn find_latest_deadline_window_by_ledger(
          LIMIT 1"
     ))
     .bind(escalation_ledger_id)
-    .fetch_optional(pool)
+    .fetch_optional(executor)
     .await?;
     row.map(parse_deadline_window_row).transpose()
+}
+
+pub async fn find_latest_deadline_window_by_ledger(
+    pool: &PgPool,
+    escalation_ledger_id: &str,
+) -> Result<Option<EscalationDeadlineWindow>> {
+    find_latest_deadline_window_by_ledger_exec(pool, escalation_ledger_id).await
 }
 
 pub async fn find_latest_deadline_window_by_ledger_tx(
     tx: &mut Transaction<'_, Postgres>,
     escalation_ledger_id: &str,
 ) -> Result<Option<EscalationDeadlineWindow>> {
-    let row = sqlx::query(select_deadline_window!(
-        "WHERE escalation_ledger_id = $1 \
-         ORDER BY created_at DESC, id DESC \
-         LIMIT 1"
-    ))
-    .bind(escalation_ledger_id)
-    .fetch_optional(&mut **tx)
-    .await?;
-    row.map(parse_deadline_window_row).transpose()
+    find_latest_deadline_window_by_ledger_exec(&mut **tx, escalation_ledger_id).await
 }
 
 pub async fn find_deadline_windows_by_ledger(
@@ -1098,10 +1046,6 @@ pub async fn find_deadline_windows_by_ledger(
 }
 
 fn parse_deadline_window_row(row: sqlx::postgres::PgRow) -> Result<EscalationDeadlineWindow> {
-    let source_deadline_at: String = row.try_get("source_deadline_at")?;
-    let starts_at: String = row.try_get("starts_at")?;
-    let expires_at: String = row.try_get("expires_at")?;
-    let created_at: String = row.try_get("created_at")?;
     Ok(EscalationDeadlineWindow {
         id: row.try_get("id")?,
         escalation_ledger_id: row.try_get("escalation_ledger_id")?,
@@ -1110,9 +1054,7 @@ fn parse_deadline_window_row(row: sqlx::postgres::PgRow) -> Result<EscalationDea
         tier_kind_raw: row.try_get("tier_kind_raw")?,
         policy_hash: row.try_get("policy_hash")?,
         source_pause_reason_raw: row.try_get("source_pause_reason_raw")?,
-        source_deadline_at: source_deadline_at
-            .parse()
-            .map_err(|e| anyhow!("bad source_deadline_at: {e}"))?,
+        source_deadline_at: parse_dt_col(&row, "source_deadline_at")?,
         opened_by_principal_id: row.try_get("opened_by_principal_id")?,
         command_journal_id: row.try_get("command_journal_id")?,
         resume_idempotency_key: row.try_get("resume_idempotency_key")?,
@@ -1123,15 +1065,9 @@ fn parse_deadline_window_row(row: sqlx::postgres::PgRow) -> Result<EscalationDea
         work_item_id: row.try_get("work_item_id")?,
         target_backend_profile_id: row.try_get("target_backend_profile_id")?,
         target_provider: row.try_get("target_provider")?,
-        starts_at: starts_at
-            .parse()
-            .map_err(|e| anyhow!("bad starts_at: {e}"))?,
-        expires_at: expires_at
-            .parse()
-            .map_err(|e| anyhow!("bad expires_at: {e}"))?,
-        created_at: created_at
-            .parse()
-            .map_err(|e| anyhow!("bad created_at: {e}"))?,
+        starts_at: parse_dt_col(&row, "starts_at")?,
+        expires_at: parse_dt_col(&row, "expires_at")?,
+        created_at: parse_dt_col(&row, "created_at")?,
     })
 }
 
@@ -1288,28 +1224,30 @@ pub async fn count_recent_metas_by_ledger(
     Ok(row.try_get::<i64, _>("c")?)
 }
 
+async fn find_ledger_by_id_exec<'e>(
+    executor: impl sqlx::Executor<'e, Database = Postgres>,
+    ledger_id: &str,
+) -> Result<Option<EscalationLedger>> {
+    let row = sqlx::query(select_ledger!("WHERE id = $1"))
+        .bind(ledger_id)
+        .fetch_optional(executor)
+        .await?;
+
+    row.map(parse_ledger_row).transpose()
+}
+
 pub async fn find_ledger_by_id(
     pool: &PgPool,
     ledger_id: &str,
 ) -> Result<Option<EscalationLedger>> {
-    let row = sqlx::query(select_ledger!("WHERE id = $1"))
-    .bind(ledger_id)
-    .fetch_optional(pool)
-    .await?;
-
-    row.map(parse_ledger_row).transpose()
+    find_ledger_by_id_exec(pool, ledger_id).await
 }
 
 pub async fn find_ledger_by_id_tx(
     tx: &mut Transaction<'_, Postgres>,
     ledger_id: &str,
 ) -> Result<Option<EscalationLedger>> {
-    let row = sqlx::query(select_ledger!("WHERE id = $1"))
-    .bind(ledger_id)
-    .fetch_optional(&mut **tx)
-    .await?;
-
-    row.map(parse_ledger_row).transpose()
+    find_ledger_by_id_exec(&mut **tx, ledger_id).await
 }
 
 /// Look up an escalation ledger by its chain key:
@@ -1477,6 +1415,20 @@ pub async fn next_tier_attempt_index_tx(
     Ok(max_idx + 1)
 }
 
+async fn find_execution_metadata_for_agent_exec<'e>(
+    executor: impl sqlx::Executor<'e, Database = Postgres>,
+    agent_execution_id_str: &str,
+) -> Result<Option<EscalationExecutionMetadata>> {
+    let row = sqlx::query(select_execution_metadata!(
+        "WHERE em.agent_execution_id = $1 LIMIT 1"
+    ))
+    .bind(agent_execution_id_str)
+    .fetch_optional(executor)
+    .await?;
+
+    row.map(parse_execution_metadata_row).transpose()
+}
+
 /// P058 Phase 1b: Look up escalation execution metadata for a single agent execution.
 /// Returns None when no escalation coverage exists for this execution (the agent ran without
 /// an active escalation policy, or the execution pre-dates escalation schema rollout).
@@ -1484,24 +1436,14 @@ pub async fn find_execution_metadata_for_agent(
     pool: &PgPool,
     agent_execution_id_str: &str,
 ) -> Result<Option<EscalationExecutionMetadata>> {
-    let row = sqlx::query(select_execution_metadata!("WHERE em.agent_execution_id = $1 LIMIT 1"))
-    .bind(agent_execution_id_str)
-    .fetch_optional(pool)
-    .await?;
-
-    row.map(parse_execution_metadata_row).transpose()
+    find_execution_metadata_for_agent_exec(pool, agent_execution_id_str).await
 }
 
 pub async fn find_execution_metadata_for_agent_tx(
     tx: &mut Transaction<'_, Postgres>,
     agent_execution_id_str: &str,
 ) -> Result<Option<EscalationExecutionMetadata>> {
-    let row = sqlx::query(select_execution_metadata!("WHERE em.agent_execution_id = $1 LIMIT 1"))
-    .bind(agent_execution_id_str)
-    .fetch_optional(&mut **tx)
-    .await?;
-
-    row.map(parse_execution_metadata_row).transpose()
+    find_execution_metadata_for_agent_exec(&mut **tx, agent_execution_id_str).await
 }
 
 pub async fn find_execution_metadata_by_ledger(
@@ -1632,7 +1574,6 @@ pub async fn find_events_by_ledger(
 
     rows.into_iter()
         .map(|row| {
-            let created_at_str: String = row.try_get("created_at")?;
             Ok(EscalationEvent {
                 id: row.try_get("id")?,
                 escalation_ledger_id: row.try_get("escalation_ledger_id")?,
@@ -1643,9 +1584,7 @@ pub async fn find_events_by_ledger(
                 pause_reason_raw: row.try_get("pause_reason_raw")?,
                 payload_json: row.try_get("payload_json")?,
                 redaction_version: row.try_get("redaction_version")?,
-                created_at: created_at_str
-                    .parse()
-                    .map_err(|e| anyhow!("bad created_at: {e}"))?,
+                created_at: parse_dt_col(&row, "created_at")?,
             })
         })
         .collect()
@@ -1797,22 +1736,13 @@ fn validate_shadow_json_string_value(key: &str, s: &str) -> Result<()> {
         }
         // tier_id, trigger_raw, tier_kind_raw, digest_version, decision_reason, policy_id:
         // safe identifier + credential-pattern rejection.
-        _ => {
-            if !is_safe_identifier_value(s) {
-                bail!(
-                    "would_select_decision_json '{key}' must be a safe identifier with no \
-                     whitespace or control characters; raw messages and credentials are \
-                     rejected (P058-SEC-M1)"
-                );
-            }
-            if has_credential_pattern(s) {
-                bail!(
-                    "would_select_decision_json '{key}' contains a credential-shaped or \
-                     path value; only tier-selection identifier values are permitted \
-                     (P058-SEC-M1)"
-                );
-            }
-        }
+        _ => check_bounded_identifier(
+            &format!("would_select_decision_json '{key}'"),
+            s,
+            PAYLOAD_STRING_VALUE_MAX,
+            true,
+            "P058-SEC-M1",
+        )?,
     }
     Ok(())
 }
@@ -1856,14 +1786,7 @@ fn canonicalize_and_validate_shadow_decision_json(json_str: &str) -> Result<Stri
                     bail!(
                         "would_select_decision_json chain_attempt_index must be a number, \
                          got {} (P058-SEC-M1)",
-                        match val {
-                            serde_json::Value::String(_) => "string",
-                            serde_json::Value::Bool(_) => "bool",
-                            serde_json::Value::Array(_) => "array",
-                            serde_json::Value::Object(_) => "object",
-                            serde_json::Value::Null => "null",
-                            serde_json::Value::Number(_) => unreachable!(),
-                        }
+                        json_type_name(val)
                     );
                 }
             }
@@ -1886,22 +1809,13 @@ fn canonicalize_and_validate_shadow_decision_json(json_str: &str) -> Result<Stri
 /// Validate a would_select_* column input (not inside JSON): must be a bounded safe
 /// identifier with no credential patterns (P058-SEC-M1).
 fn validate_shadow_column_input(field: &str, value: &str) -> Result<()> {
-    if value.len() > SHADOW_COLUMN_VALUE_MAX {
-        bail!("would_select_{field} exceeds maximum {SHADOW_COLUMN_VALUE_MAX} bytes (P058-SEC-M1)");
-    }
-    if !is_safe_identifier_value(value) {
-        bail!(
-            "would_select_{field} must be a safe identifier with no whitespace or control \
-             characters; raw messages and credentials are rejected (P058-SEC-M1)"
-        );
-    }
-    if has_credential_pattern(value) {
-        bail!(
-            "would_select_{field} contains a credential-shaped or path value; only \
-             tier-selection identifier values are permitted (P058-SEC-M1)"
-        );
-    }
-    Ok(())
+    check_bounded_identifier(
+        &format!("would_select_{field}"),
+        value,
+        SHADOW_COLUMN_VALUE_MAX,
+        true,
+        "P058-SEC-M1",
+    )
 }
 
 pub async fn update_shadow_escalation_columns_tx(

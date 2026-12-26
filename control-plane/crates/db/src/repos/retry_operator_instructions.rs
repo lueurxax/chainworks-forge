@@ -13,6 +13,31 @@ use domain::retry_instruction::{
 
 // ── Parent binding ────────────────────────────────────────────────────
 
+macro_rules! select_binding {
+    ($tail:literal) => {
+        concat!(
+            "SELECT binding_id, journal_id, run_id, stage_id, ",
+            "source_stage_execution_id, retry_stage_execution_id, ",
+            "retry_attempt_number, target_agent_execution_id, ",
+            "scope_kind, instruction_text, instruction_sha256, ",
+            "created_by_principal_id, created_by_principal_class, created_at ",
+            "FROM retry_operator_instruction_bindings ",
+            $tail
+        )
+    };
+}
+
+macro_rules! select_delivery {
+    ($tail:literal) => {
+        concat!(
+            "SELECT delivery_id, binding_id, work_item_id, agent_execution_id, ",
+            "status, failure_reason, created_at, updated_at, delivered_at ",
+            "FROM retry_operator_instruction_deliveries ",
+            $tail
+        )
+    };
+}
+
 /// Create a parent binding row atomically within the caller's transaction.
 pub async fn create_for_retry_attempt_tx(
     tx: &mut Transaction<'_, Postgres>,
@@ -71,16 +96,9 @@ pub async fn list_by_retry_stage_execution_id_tx(
     tx: &mut Transaction<'_, Postgres>,
     retry_stage_execution_id: StageExecutionId,
 ) -> Result<Vec<RetryOperatorInstructionBinding>> {
-    let rows = sqlx::query(
-        r#"SELECT binding_id, journal_id, run_id, stage_id,
-                  source_stage_execution_id, retry_stage_execution_id,
-                  retry_attempt_number, target_agent_execution_id,
-                  scope_kind, instruction_text, instruction_sha256,
-                  created_by_principal_id, created_by_principal_class, created_at
-           FROM retry_operator_instruction_bindings
-           WHERE retry_stage_execution_id = $1
-           ORDER BY created_at ASC"#,
-    )
+    let rows = sqlx::query(select_binding!(
+        "WHERE retry_stage_execution_id = $1 ORDER BY created_at ASC"
+    ))
     .bind(retry_stage_execution_id.to_string())
     .fetch_all(&mut **tx)
     .await?;
@@ -212,20 +230,26 @@ pub async fn list_by_run(
     pool: &PgPool,
     run_id: RunId,
 ) -> Result<Vec<RetryOperatorInstructionBinding>> {
-    let rows = sqlx::query(
-        r#"SELECT binding_id, journal_id, run_id, stage_id,
-                  source_stage_execution_id, retry_stage_execution_id,
-                  retry_attempt_number, target_agent_execution_id,
-                  scope_kind, instruction_text, instruction_sha256,
-                  created_by_principal_id, created_by_principal_class, created_at
-           FROM retry_operator_instruction_bindings
-           WHERE run_id = $1
-           ORDER BY created_at ASC"#,
-    )
+    let rows = sqlx::query(select_binding!(
+        "WHERE run_id = $1 ORDER BY created_at ASC"
+    ))
     .bind(run_id.to_string())
     .fetch_all(pool)
     .await?;
     rows.iter().map(parse_binding_row).collect()
+}
+
+async fn list_deliveries_by_binding_exec<'e>(
+    executor: impl sqlx::Executor<'e, Database = Postgres>,
+    binding_id: &str,
+) -> Result<Vec<RetryOperatorInstructionDelivery>> {
+    let rows = sqlx::query(select_delivery!(
+        "WHERE binding_id = $1 ORDER BY created_at ASC"
+    ))
+    .bind(binding_id)
+    .fetch_all(executor)
+    .await?;
+    rows.iter().map(parse_delivery_row).collect()
 }
 
 /// List all deliveries for a binding.
@@ -233,17 +257,7 @@ pub async fn list_deliveries_by_binding(
     pool: &PgPool,
     binding_id: &str,
 ) -> Result<Vec<RetryOperatorInstructionDelivery>> {
-    let rows = sqlx::query(
-        r#"SELECT delivery_id, binding_id, work_item_id, agent_execution_id,
-                  status, failure_reason, created_at, updated_at, delivered_at
-           FROM retry_operator_instruction_deliveries
-           WHERE binding_id = $1
-           ORDER BY created_at ASC"#,
-    )
-    .bind(binding_id)
-    .fetch_all(pool)
-    .await?;
-    rows.iter().map(parse_delivery_row).collect()
+    list_deliveries_by_binding_exec(pool, binding_id).await
 }
 
 /// List all deliveries for a binding within a transaction.
@@ -251,17 +265,7 @@ pub async fn list_deliveries_by_binding_tx(
     tx: &mut Transaction<'_, Postgres>,
     binding_id: &str,
 ) -> Result<Vec<RetryOperatorInstructionDelivery>> {
-    let rows = sqlx::query(
-        r#"SELECT delivery_id, binding_id, work_item_id, agent_execution_id,
-                  status, failure_reason, created_at, updated_at, delivered_at
-           FROM retry_operator_instruction_deliveries
-           WHERE binding_id = $1
-           ORDER BY created_at ASC"#,
-    )
-    .bind(binding_id)
-    .fetch_all(&mut **tx)
-    .await?;
-    rows.iter().map(parse_delivery_row).collect()
+    list_deliveries_by_binding_exec(&mut **tx, binding_id).await
 }
 
 /// Find the pending delivery for a given work item (used by executor to locate
@@ -270,13 +274,9 @@ pub async fn find_pending_delivery_for_work_item_tx(
     tx: &mut Transaction<'_, Postgres>,
     work_item_id: &str,
 ) -> Result<Option<RetryOperatorInstructionDelivery>> {
-    let row = sqlx::query(
-        r#"SELECT d.delivery_id, d.binding_id, d.work_item_id, d.agent_execution_id,
-                  d.status, d.failure_reason, d.created_at, d.updated_at, d.delivered_at
-           FROM retry_operator_instruction_deliveries d
-           WHERE d.work_item_id = $1 AND d.status = 'pending'
-           LIMIT 1"#,
-    )
+    let row = sqlx::query(select_delivery!(
+        "WHERE work_item_id = $1 AND status = 'pending' LIMIT 1"
+    ))
     .bind(work_item_id)
     .fetch_optional(&mut **tx)
     .await?;
@@ -333,16 +333,10 @@ pub async fn find_delivery_for_work_item_tx(
     tx: &mut Transaction<'_, Postgres>,
     work_item_id: &str,
 ) -> Result<Option<RetryOperatorInstructionDelivery>> {
-    let row = sqlx::query(
-        r#"SELECT d.delivery_id, d.binding_id, d.work_item_id, d.agent_execution_id,
-                  d.status, d.failure_reason, d.created_at, d.updated_at, d.delivered_at
-           FROM retry_operator_instruction_deliveries d
-           WHERE d.work_item_id = $1
-           LIMIT 1"#,
-    )
-    .bind(work_item_id)
-    .fetch_optional(&mut **tx)
-    .await?;
+    let row = sqlx::query(select_delivery!("WHERE work_item_id = $1 LIMIT 1"))
+        .bind(work_item_id)
+        .fetch_optional(&mut **tx)
+        .await?;
     row.as_ref().map(parse_delivery_row).transpose()
 }
 
@@ -351,18 +345,10 @@ pub async fn find_binding_by_id_tx(
     tx: &mut Transaction<'_, Postgres>,
     binding_id: &str,
 ) -> Result<Option<RetryOperatorInstructionBinding>> {
-    let row = sqlx::query(
-        r#"SELECT binding_id, journal_id, run_id, stage_id,
-                  source_stage_execution_id, retry_stage_execution_id,
-                  retry_attempt_number, target_agent_execution_id,
-                  scope_kind, instruction_text, instruction_sha256,
-                  created_by_principal_id, created_by_principal_class, created_at
-           FROM retry_operator_instruction_bindings
-           WHERE binding_id = $1"#,
-    )
-    .bind(binding_id)
-    .fetch_optional(&mut **tx)
-    .await?;
+    let row = sqlx::query(select_binding!("WHERE binding_id = $1"))
+        .bind(binding_id)
+        .fetch_optional(&mut **tx)
+        .await?;
     row.as_ref().map(parse_binding_row).transpose()
 }
 

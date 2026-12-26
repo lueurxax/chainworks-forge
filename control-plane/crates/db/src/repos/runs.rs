@@ -88,31 +88,29 @@ pub async fn insert_tx(tx: &mut Transaction<'_, Postgres>, run: &Run) -> Result<
     Ok(())
 }
 
-pub async fn find_by_id(pool: &PgPool, id: RunId) -> Result<Option<Run>> {
-    if let Some(owner) = postgres::owner(pool).await? {
-        return postgres::find_by_id(&owner, id).await;
-    }
-    let id_str = id.to_string();
+async fn find_by_id_exec<'e>(
+    executor: impl sqlx::Executor<'e, Database = Postgres>,
+    id: RunId,
+) -> Result<Option<Run>> {
     let query = format!("SELECT {SELECT_COLS} FROM runs WHERE id = $1");
     let row = sqlx::query(sqlx::AssertSqlSafe(query.as_str()))
-        .bind(id_str)
-        .fetch_optional(pool)
+        .bind(id.to_string())
+        .fetch_optional(executor)
         .await
         .context("find run by id")?;
 
     row.map(|r| parse_run_row(&r)).transpose()
 }
 
-pub async fn find_by_id_tx(tx: &mut Transaction<'_, Postgres>, id: RunId) -> Result<Option<Run>> {
-    let id_str = id.to_string();
-    let query = format!("SELECT {SELECT_COLS} FROM runs WHERE id = $1");
-    let row = sqlx::query(sqlx::AssertSqlSafe(query.as_str()))
-        .bind(id_str)
-        .fetch_optional(&mut **tx)
-        .await
-        .context("find run by id")?;
+pub async fn find_by_id(pool: &PgPool, id: RunId) -> Result<Option<Run>> {
+    if let Some(owner) = postgres::owner(pool).await? {
+        return postgres::find_by_id(&owner, id).await;
+    }
+    find_by_id_exec(pool, id).await
+}
 
-    row.map(|r| parse_run_row(&r)).transpose()
+pub async fn find_by_id_tx(tx: &mut Transaction<'_, Postgres>, id: RunId) -> Result<Option<Run>> {
+    find_by_id_exec(&mut **tx, id).await
 }
 
 pub async fn list_by_idea(pool: &PgPool, idea_id: IdeaId) -> Result<Vec<Run>> {

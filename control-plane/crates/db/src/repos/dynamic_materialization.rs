@@ -14,31 +14,14 @@ pub async fn insert_idempotent(
     pool: &PgPool,
     record: &DynamicMaterializationRecord,
 ) -> Result<bool> {
-    let result = crate::execute_repository_write!(
+    let mut tx = crate::writer::begin_repository_transaction(
         pool,
         "dynamic_materialization.insert_idempotent",
-        sqlx::query(
-            r#"WITH proposed AS MATERIALIZED (
-    SELECT ($1)::text AS id, ($2)::text AS run_id, ($3)::text AS stage_id, ($4)::bigint AS attempt_id, ($5)::text AS phase_id, ($6)::text AS plan_hash, ($7)::text AS binding_id, ($8)::text AS agent_execution_id, ($9)::text AS idempotency_key, ($10)::text AS created_at
-)
-INSERT INTO dynamic_materialization_records (id,run_id,stage_id,attempt_id,phase_id,plan_hash,binding_id,agent_execution_id,idempotency_key,created_at)
-    SELECT excluded.id,excluded.run_id,excluded.stage_id,excluded.attempt_id,excluded.phase_id,excluded.plan_hash,excluded.binding_id,excluded.agent_execution_id,excluded.idempotency_key,excluded.created_at FROM proposed excluded
-    WHERE NOT EXISTS (SELECT 1 FROM dynamic_materialization_records WHERE (dynamic_materialization_records.id=excluded.id) OR (dynamic_materialization_records.run_id=excluded.run_id AND dynamic_materialization_records.stage_id=excluded.stage_id AND dynamic_materialization_records.attempt_id=excluded.attempt_id AND dynamic_materialization_records.phase_id=excluded.phase_id AND dynamic_materialization_records.plan_hash=excluded.plan_hash AND dynamic_materialization_records.binding_id=excluded.binding_id))"#,
-        )
-        .bind(record.id.to_string())
-        .bind(record.run_id.to_string())
-        .bind(&record.stage_id)
-        .bind(record.attempt_id)
-        .bind(&record.phase_id)
-        .bind(&record.plan_hash)
-        .bind(&record.binding_id)
-        .bind(&record.agent_execution_id)
-        .bind(&record.idempotency_key)
-        .bind(record.created_at.to_rfc3339())
     )
-    .context("insert dynamic_materialization_record")?;
-
-    Ok(result.rows_affected() > 0)
+    .await?;
+    let inserted = insert_idempotent_tx(&mut tx, record).await?;
+    tx.commit().await?;
+    Ok(inserted)
 }
 
 pub async fn insert_idempotent_tx(
