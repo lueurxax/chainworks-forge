@@ -267,70 +267,37 @@ pub fn canonicalize_summary_json(summary: &str) -> Result<String> {
 /// cannot write arbitrarily large metadata strings.
 /// P075-SEC-001: check summary_json byte length BEFORE serde_json::from_str to avoid
 /// unnecessary allocation and parsing of oversized producer-controlled strings.
+fn check_max_len(val: &str, max: usize, field: &'static str) -> Result<()> {
+    if val.len() > max {
+        bail!("{field} exceeds maximum length of {max} bytes");
+    }
+    Ok(())
+}
+
 /// P075-LOW-002: validate summary_json as a JSON object, not merely length-bounded.
 /// P075-SEC-MED-004: reject control characters in all metadata string fields; enforce
 /// sha256 checksum format and registry-style producer_operation token.
 pub fn validate_spool_ref_fields(spool_ref: &EvidenceSpoolRef) -> Result<()> {
-    if spool_ref.id.len() > MAX_ID_LEN {
-        bail!("id exceeds maximum length of {} bytes", MAX_ID_LEN);
-    }
-    if spool_ref.checksum.len() > MAX_CHECKSUM_LEN {
-        bail!(
-            "checksum exceeds maximum length of {} bytes",
-            MAX_CHECKSUM_LEN
-        );
-    }
+    check_max_len(&spool_ref.id, MAX_ID_LEN, "id")?;
+    check_max_len(&spool_ref.checksum, MAX_CHECKSUM_LEN, "checksum")?;
     if let Some(ref ct) = spool_ref.content_type {
-        if ct.len() > MAX_CONTENT_TYPE_LEN {
-            bail!(
-                "content_type exceeds maximum length of {} bytes",
-                MAX_CONTENT_TYPE_LEN
-            );
-        }
+        check_max_len(ct, MAX_CONTENT_TYPE_LEN, "content_type")?;
     }
-    if spool_ref.producer_operation.len() > MAX_PRODUCER_OPERATION_LEN {
-        bail!(
-            "producer_operation exceeds maximum length of {} bytes",
-            MAX_PRODUCER_OPERATION_LEN
-        );
-    }
+    check_max_len(
+        &spool_ref.producer_operation,
+        MAX_PRODUCER_OPERATION_LEN,
+        "producer_operation",
+    )?;
     // P075-SEC-001: check byte length of producer-supplied identity fields.
-    if spool_ref.run_id.len() > MAX_IDENTITY_FIELD_LEN {
-        bail!(
-            "run_id exceeds maximum length of {} bytes",
-            MAX_IDENTITY_FIELD_LEN
-        );
-    }
-    if let Some(ref v) = spool_ref.stage_execution_id {
-        if v.len() > MAX_IDENTITY_FIELD_LEN {
-            bail!(
-                "stage_execution_id exceeds maximum length of {} bytes",
-                MAX_IDENTITY_FIELD_LEN
-            );
-        }
-    }
-    if let Some(ref v) = spool_ref.stage_id {
-        if v.len() > MAX_IDENTITY_FIELD_LEN {
-            bail!(
-                "stage_id exceeds maximum length of {} bytes",
-                MAX_IDENTITY_FIELD_LEN
-            );
-        }
-    }
-    if let Some(ref v) = spool_ref.agent_execution_id {
-        if v.len() > MAX_IDENTITY_FIELD_LEN {
-            bail!(
-                "agent_execution_id exceeds maximum length of {} bytes",
-                MAX_IDENTITY_FIELD_LEN
-            );
-        }
-    }
-    if let Some(ref v) = spool_ref.agent_id {
-        if v.len() > MAX_IDENTITY_FIELD_LEN {
-            bail!(
-                "agent_id exceeds maximum length of {} bytes",
-                MAX_IDENTITY_FIELD_LEN
-            );
+    check_max_len(&spool_ref.run_id, MAX_IDENTITY_FIELD_LEN, "run_id")?;
+    for (field, value) in [
+        ("stage_execution_id", spool_ref.stage_execution_id.as_deref()),
+        ("stage_id", spool_ref.stage_id.as_deref()),
+        ("agent_execution_id", spool_ref.agent_execution_id.as_deref()),
+        ("agent_id", spool_ref.agent_id.as_deref()),
+    ] {
+        if let Some(v) = value {
+            check_max_len(v, MAX_IDENTITY_FIELD_LEN, field)?;
         }
     }
 
@@ -343,20 +310,16 @@ pub fn validate_spool_ref_fields(spool_ref: &EvidenceSpoolRef) -> Result<()> {
     // P075-SEC-MED-004: reject NUL and ASCII control characters in all metadata strings.
     validate_no_control_chars(&spool_ref.id, "id")?;
     validate_no_control_chars(&spool_ref.run_id, "run_id")?;
-    if let Some(ref v) = spool_ref.stage_execution_id {
-        validate_no_control_chars(v, "stage_execution_id")?;
-    }
-    if let Some(ref v) = spool_ref.stage_id {
-        validate_no_control_chars(v, "stage_id")?;
-    }
-    if let Some(ref v) = spool_ref.agent_execution_id {
-        validate_no_control_chars(v, "agent_execution_id")?;
-    }
-    if let Some(ref v) = spool_ref.agent_id {
-        validate_no_control_chars(v, "agent_id")?;
-    }
-    if let Some(ref v) = spool_ref.content_type {
-        validate_no_control_chars(v, "content_type")?;
+    for (field, value) in [
+        ("stage_execution_id", spool_ref.stage_execution_id.as_deref()),
+        ("stage_id", spool_ref.stage_id.as_deref()),
+        ("agent_execution_id", spool_ref.agent_execution_id.as_deref()),
+        ("agent_id", spool_ref.agent_id.as_deref()),
+        ("content_type", spool_ref.content_type.as_deref()),
+    ] {
+        if let Some(v) = value {
+            validate_no_control_chars(v, field)?;
+        }
     }
 
     // P075-SEC-MED-004: enforce sha256 checksum format (64 lowercase hex chars).
@@ -868,29 +831,32 @@ pub async fn update_status(
 
 // ─── DbWriter routing (Phase 3, retires bypass-006) ─────────────────────────
 
-/// Submit a Class C evidence spool metadata insert through [`DbWriter`].
+/// Submit an idempotent Class C evidence spool metadata insert through [`DbWriter`].
 ///
 /// File-before-metadata ordering: callers must have completed
 /// `write_spool_file()` (fsync + rename) before calling this function.
-/// Failure here leaves an orphan-safe fsynced file; the startup sweep recovers it.
-///
-/// Returns [`WriteResult::Committed`] on success. Validation failures return
-/// [`WriteResult::WriteFailed`] without entering the DbWriter queue.
-fn build_insert_spool_ref_op(
-    spool_ref: &EvidenceSpoolRef,
-    operation_name: &'static str,
-) -> Option<WriteOperation> {
-    validate_relative_path(&spool_ref.relative_path).ok()?;
-    validate_spool_ref_fields(spool_ref).ok()?;
+/// Uses INSERT WHERE NOT EXISTS on (run_id, relative_path). Returns
+/// [`WriteResult::Committed`] regardless of whether the row was newly inserted
+/// or already existed with a matching checksum. Returns [`WriteResult::WriteFailed`]
+/// on checksum/size mismatch or validation error.
+pub async fn insert_idempotent_via_dbwriter(
+    writer: &DbWriter,
+    spool_ref: EvidenceSpoolRef,
+) -> WriteResult {
+    if validate_relative_path(&spool_ref.relative_path).is_err()
+        || validate_spool_ref_fields(&spool_ref).is_err()
+    {
+        return WriteResult::WriteFailed;
+    }
     let idempotency_key = format!(
         "{}/{}",
         spool_ref.run_id,
         normalize_path(&spool_ref.relative_path)
     );
-    Some(WriteOperation {
+    let op = WriteOperation {
         class: WriteClass::C,
         lane: WriteLane::EvidenceMetadata,
-        operation_name,
+        operation_name: "p075_evidence_spool_ref_insert_idempotent",
         expected_rows: 1,
         batchable: false,
         barrier: false,
@@ -899,14 +865,14 @@ fn build_insert_spool_ref_op(
         idempotency_key,
         replay_policy: ReplayPolicy::ChecksumIdempotent,
         observed_at: None,
-    })
-}
-
-async fn finish_dbwriter_tx<T>(
-    tx: crate::writer::QueuedTransaction,
-    result: Result<T>,
-) -> WriteResult {
-    match result {
+    };
+    let Ok(mut tx) = writer
+        .begin_immediate_transaction(op, "p075_evidence_spool_ref_insert_idempotent")
+        .await
+    else {
+        return WriteResult::WriteFailed;
+    };
+    match insert_idempotent_tx(&mut tx, &spool_ref).await {
         Ok(_) => match tx.commit().await {
             Ok(()) => WriteResult::Committed,
             Err(_) => WriteResult::WriteFailed,
@@ -916,86 +882,6 @@ async fn finish_dbwriter_tx<T>(
             WriteResult::WriteFailed
         }
     }
-}
-
-pub async fn insert_via_dbwriter(writer: &DbWriter, spool_ref: EvidenceSpoolRef) -> WriteResult {
-    let Some(op) = build_insert_spool_ref_op(&spool_ref, "p075_evidence_spool_ref_insert") else {
-        return WriteResult::WriteFailed;
-    };
-    let Ok(mut tx) = writer
-        .begin_immediate_transaction(op, "p075_evidence_spool_ref_insert")
-        .await
-    else {
-        return WriteResult::WriteFailed;
-    };
-    let result = insert_tx(&mut tx, &spool_ref).await;
-    finish_dbwriter_tx(tx, result).await
-}
-
-/// Submit an idempotent Class C evidence spool metadata insert through [`DbWriter`].
-///
-/// Uses INSERT OR IGNORE on (run_id, relative_path). Returns
-/// [`WriteResult::Committed`] regardless of whether the row was newly inserted
-/// or already existed with a matching checksum. Returns [`WriteResult::WriteFailed`]
-/// on checksum/size mismatch or validation error.
-pub async fn insert_idempotent_via_dbwriter(
-    writer: &DbWriter,
-    spool_ref: EvidenceSpoolRef,
-) -> WriteResult {
-    let Some(op) =
-        build_insert_spool_ref_op(&spool_ref, "p075_evidence_spool_ref_insert_idempotent")
-    else {
-        return WriteResult::WriteFailed;
-    };
-    let Ok(mut tx) = writer
-        .begin_immediate_transaction(op, "p075_evidence_spool_ref_insert_idempotent")
-        .await
-    else {
-        return WriteResult::WriteFailed;
-    };
-    let result = insert_idempotent_tx(&mut tx, &spool_ref).await;
-    finish_dbwriter_tx(tx, result).await
-}
-
-/// Submit a Class A status update for an evidence spool ref through [`DbWriter`].
-///
-/// Status transitions (e.g. `available → recovered_orphan`, `available → pending_delete`)
-/// are canonical decisions that must be barrier-committed. Uses the spool ref's `id`
-/// primary key as the natural idempotency key; applying the same status twice is a no-op.
-pub async fn update_status_via_dbwriter(
-    writer: &DbWriter,
-    id: &str,
-    status: EvidenceSpoolRefStatus,
-) -> WriteResult {
-    let id_owned = id.to_string();
-    let status_str = status.as_str();
-    let idempotency_key = format!("evsp_status/{}/{}", id, status_str);
-    let op = WriteOperation {
-        class: WriteClass::A,
-        lane: WriteLane::CriticalBarrier,
-        operation_name: "p075_evidence_spool_ref_update_status",
-        expected_rows: 1,
-        batchable: false,
-        barrier: true,
-        deadline: WriteClass::A.default_deadline(),
-        deadline_reason: None,
-        idempotency_key,
-        replay_policy: ReplayPolicy::NaturalKey,
-        observed_at: None,
-    };
-    let Ok(mut tx) = writer
-        .begin_immediate_transaction(op, "p075_evidence_spool_ref_update_status")
-        .await
-    else {
-        return WriteResult::WriteFailed;
-    };
-    let result = sqlx::query("UPDATE evidence_spool_refs SET status = $1 WHERE id = $2")
-        .bind(status.as_str())
-        .bind(&id_owned)
-        .execute(&mut **tx)
-        .await
-        .context("update evidence_spool_ref status");
-    finish_dbwriter_tx(tx, result).await
 }
 
 fn parse_row(row: sqlx::postgres::PgRow) -> Result<EvidenceSpoolRef> {
