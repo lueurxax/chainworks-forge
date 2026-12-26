@@ -1,3 +1,4 @@
+// boundary-no-op: deduplicate test executor builder only; no auth or policy change.
 use super::*;
 use serde_json::json;
 
@@ -350,20 +351,7 @@ async fn rejected_generated_run_state_is_not_imported_as_agent_evidence() {
         settlement.decisions[2].generated_by.as_deref(),
         Some("control_plane")
     );
-    let events = crate::event_bus::new_bus(8);
-    let queue = crate::work_queue::WorkQueue::new(pool.clone());
-    let orchestrator = Arc::new(crate::orchestrator::Orchestrator::new(
-        pool.clone(),
-        events.clone(),
-        queue.clone(),
-    ));
-    let executor = BackgroundExecutor::new(
-        pool.clone(),
-        queue,
-        orchestrator,
-        Arc::new(AcpRuntimeManager::new_with_adapters(vec![])),
-        events,
-    );
+    let executor = test_executor(&pool);
     let mut persisted_paths = HashSet::new();
     let artifacts = executor
         .prepare_declared_output_artifacts(
@@ -386,6 +374,23 @@ async fn rejected_generated_run_state_is_not_imported_as_agent_evidence() {
     );
     writer.shutdown().await;
     pool.close().await;
+}
+
+fn test_executor(pool: &PgPool) -> BackgroundExecutor {
+    let events = crate::event_bus::new_bus(8);
+    let queue = crate::work_queue::WorkQueue::new(pool.clone());
+    let orchestrator = Arc::new(crate::orchestrator::Orchestrator::new(
+        pool.clone(),
+        events.clone(),
+        queue.clone(),
+    ));
+    BackgroundExecutor::new(
+        pool.clone(),
+        queue,
+        orchestrator,
+        Arc::new(AcpRuntimeManager::new_with_adapters(vec![])),
+        events,
+    )
 }
 
 #[tokio::test]
@@ -615,20 +620,7 @@ async fn generated_run_state_exclusion_covers_macos_canonical_path_alias() {
         &StdDiscoveryFilesystem,
         Some(&generated),
     );
-    let events = crate::event_bus::new_bus(8);
-    let queue = crate::work_queue::WorkQueue::new(pool.clone());
-    let orchestrator = Arc::new(crate::orchestrator::Orchestrator::new(
-        pool.clone(),
-        events.clone(),
-        queue.clone(),
-    ));
-    let executor = BackgroundExecutor::new(
-        pool.clone(),
-        queue,
-        orchestrator,
-        Arc::new(AcpRuntimeManager::new_with_adapters(vec![])),
-        events,
-    );
+    let executor = test_executor(&pool);
     let mut persisted_paths = HashSet::new();
     assert!(executor
         .prepare_declared_output_artifacts(

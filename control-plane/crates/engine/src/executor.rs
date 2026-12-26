@@ -1,3 +1,4 @@
+// boundary-no-op: deduplicate executor runtime, fingerprint, and test fixture helpers; no auth or policy change.
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::future::Future;
@@ -769,6 +770,151 @@ async fn resolve_escalation_chain_candidate(
 
 /// Targeted P058 retries keep a single durable escalation ledger across new
 /// stage executions. The fallback profile may not match the policy's original
+fn ensure_targeted_retry_ledger_identity(
+    ledger: &domain::escalation::EscalationLedger,
+    run_id: RunId,
+    stage_id: &str,
+    agent_id: &str,
+) -> Result<()> {
+    if ledger.run_id != run_id || ledger.stage_id != stage_id || ledger.agent_id != agent_id {
+        anyhow::bail!(
+            "targeted P058 retry ledger identity mismatch: ledger {} belongs to run {} stage {} agent {}, not run {} stage {} agent {}",
+            ledger.id,
+            ledger.run_id,
+            ledger.stage_id,
+            ledger.agent_id,
+            run_id,
+            stage_id,
+            agent_id,
+        );
+    }
+    Ok(())
+}
+
+fn log_transient_completion_requeue(
+    item_id: &str,
+    kind: &impl fmt::Display,
+    message: &str,
+    result: Result<bool>,
+) {
+    match result {
+        Ok(true) => {
+            warn!(item_id = %item_id, kind = %kind, error = %message, "Work item requeued after transient storage contention during completion");
+        }
+        Ok(false) => {
+            error!(item_id = %item_id, error = %message, "Transient PostgreSQL contention during completion but work item was no longer running");
+        }
+        Err(e2) => {
+            error!(item_id = %item_id, error = %e2, "Failed to requeue work item after transient storage contention during completion");
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn capture_and_persist_p088_fingerprint(
+    artifact_root: &str,
+    effective_working_directory: &str,
+    run_id: RunId,
+    stage_execution_id: Option<domain::ids::StageExecutionId>,
+    stage_id: &str,
+    agent_id: &str,
+    agent_exec_id: domain::ids::AgentExecutionId,
+    session_generation_id: Option<&str>,
+    capture_phase: CapturePhase,
+    baseline: Option<&WorktreeFingerprintV1>,
+    warn_message: &'static str,
+) -> (Option<WorktreeFingerprintV1>, Option<String>) {
+    match capture_worktree_fingerprint_v1(WorktreeFingerprintInput {
+        worktree_root: PathBuf::from(effective_working_directory),
+        run_id: run_id.to_string(),
+        stage_execution_id: stage_execution_id
+            .map(|id| id.to_string())
+            .unwrap_or_else(|| stage_id.to_string()),
+        agent_execution_id: agent_exec_id.to_string(),
+        session_generation_id: session_generation_id.unwrap_or("none").to_string(),
+        capture_phase,
+        active_proposal_id: Some("088".to_string()),
+        baseline,
+    })
+    .await
+    {
+        Ok(fingerprint) => {
+            let path = persist_p088_worktree_fingerprint(artifact_root, agent_exec_id, &fingerprint)
+                .await
+                .ok();
+            (Some(fingerprint), path)
+        }
+        Err(error) => {
+            warn!(
+                run_id = %run_id,
+                stage_id = %stage_id,
+                agent_id = %agent_id,
+                agent_execution_id = %agent_exec_id,
+                error = %error,
+                "{warn_message}"
+            );
+            (None, None)
+        }
+    }
+}
+
+fn blank_agent_execution(
+    id: domain::ids::AgentExecutionId,
+    stage_execution_id: Option<domain::ids::StageExecutionId>,
+    agent_id: String,
+    provider: String,
+    model: Option<String>,
+    started_at: chrono::DateTime<chrono::Utc>,
+) -> domain::agent::AgentExecution {
+    domain::agent::AgentExecution {
+        id,
+        stage_execution_id,
+        agent_id,
+        provider,
+        model,
+        status: AgentStatus::Running,
+        started_at,
+        completed_at: None,
+        owner_execution_lineage_id: None,
+        session_lineage_id: None,
+        session_generation_id: None,
+        rehydrated_from_checkpoint_artifact_id: None,
+        invocation_owner_key: None,
+        session_reuse_scope: None,
+        session_family_id: None,
+        session_reuse_disposition: None,
+        session_reset_reason: None,
+        backend_profile_id: None,
+        requested_mcp_extensions_json: None,
+        predicted_mcp_extensions_json: None,
+        predicted_mcp_runtime_ids_json: None,
+        actual_mcp_extensions_json: None,
+        actual_mcp_runtime_ids_json: None,
+        denied_mcp_extensions_json: None,
+        mcp_blocking_issues_json: None,
+        actual_mcp_observation_json: None,
+        actual_xcode_runtime_observation_json: None,
+        mcp_session_startup_latency_ms: None,
+        owner_kind: None,
+        owner_id: None,
+        lead_mediation_record_id: None,
+        origin_stage_execution_id: None,
+        total_cost_cents: None,
+        input_tokens: None,
+        output_tokens: None,
+        cached_input_tokens: None,
+        transcript_artifact_id: None,
+        actual_toolchain_mapping_diagnostics_json: None,
+        escalation_policy_id: None,
+        escalation_policy_hash: None,
+        escalation_tier_id: None,
+        escalation_tier_kind_raw: None,
+        escalation_trigger_raw: None,
+        escalation_digest_version: None,
+        escalation_ledger_id: None,
+    }
+}
+
 /// `applies_to` profile, so resolving only from the current payload would start
 /// an unrelated chain and lose the next-tier transition after a retry failure.
 async fn resolve_targeted_p058_retry_candidate(
@@ -797,18 +943,7 @@ async fn resolve_targeted_p058_retry_candidate(
     let ledger = escalation_repo::find_ledger_by_id(pool, ledger_id)
         .await?
         .with_context(|| format!("targeted P058 retry ledger {ledger_id} is missing"))?;
-    if ledger.run_id != run_id || ledger.stage_id != stage_id || ledger.agent_id != agent_id {
-        anyhow::bail!(
-            "targeted P058 retry ledger identity mismatch: ledger {} belongs to run {} stage {} agent {}, not run {} stage {} agent {}",
-            ledger.id,
-            ledger.run_id,
-            ledger.stage_id,
-            ledger.agent_id,
-            run_id,
-            stage_id,
-            agent_id,
-        );
-    }
+    ensure_targeted_retry_ledger_identity(&ledger, run_id, stage_id, agent_id)?;
     if ledger.status_raw != "active" {
         if is_operator_targeted_retry
             && matches!(ledger.status_raw.as_str(), "paused" | "exhausted")
@@ -938,18 +1073,7 @@ async fn refresh_targeted_p058_retry_escalation_context(
     let Some(ledger) = escalation_repo::find_ledger_by_id(pool, &ledger_id).await? else {
         return Ok(false);
     };
-    if ledger.run_id != run_id || ledger.stage_id != stage_id || ledger.agent_id != agent_id {
-        anyhow::bail!(
-            "targeted P058 retry ledger identity mismatch: ledger {} belongs to run {} stage {} agent {}, not run {} stage {} agent {}",
-            ledger.id,
-            ledger.run_id,
-            ledger.stage_id,
-            ledger.agent_id,
-            run_id,
-            stage_id,
-            agent_id,
-        );
-    }
+    ensure_targeted_retry_ledger_identity(&ledger, run_id, stage_id, agent_id)?;
     if ledger.status_raw != "active" {
         return Ok(false);
     }
@@ -1956,18 +2080,9 @@ async fn claim_invoke_agent_work_item_with_start(
     let payload_json = serde_json::to_string(&payload)?;
 
     let execution = domain::agent::AgentExecution {
-        id: agent_execution_id,
-        stage_execution_id: Some(stage_execution_id),
-        agent_id,
-        provider: provider.clone(),
-        model,
-        status: AgentStatus::Running,
-        started_at: now,
-        completed_at: None,
         owner_execution_lineage_id: Some(owner_execution_lineage_id),
         session_lineage_id: claimed.session_generation_id.clone(),
         session_generation_id: claimed.session_generation_id.clone(),
-        rehydrated_from_checkpoint_artifact_id: None,
         invocation_owner_key: Some(invocation_owner_key),
         session_reuse_scope,
         session_family_id,
@@ -1975,35 +2090,17 @@ async fn claim_invoke_agent_work_item_with_start(
             .session_generation_id
             .as_ref()
             .map(|_| "fresh".into()),
-        session_reset_reason: None,
         backend_profile_id: payload_backend_profile_id,
-        requested_mcp_extensions_json: None,
-        predicted_mcp_extensions_json: None,
-        predicted_mcp_runtime_ids_json: None,
-        actual_mcp_extensions_json: None,
-        actual_mcp_runtime_ids_json: None,
-        denied_mcp_extensions_json: None,
-        mcp_blocking_issues_json: None,
-        actual_mcp_observation_json: None,
-        actual_xcode_runtime_observation_json: None,
-        mcp_session_startup_latency_ms: None,
         owner_kind: Some("stage_execution".to_string()),
         owner_id: Some(stage_execution_id.to_string()),
-        lead_mediation_record_id: None,
-        origin_stage_execution_id: None,
-        total_cost_cents: None,
-        input_tokens: None,
-        output_tokens: None,
-        cached_input_tokens: None,
-        transcript_artifact_id: None,
-        actual_toolchain_mapping_diagnostics_json: None,
-        escalation_policy_id: None,
-        escalation_policy_hash: None,
-        escalation_tier_id: None,
-        escalation_tier_kind_raw: None,
-        escalation_trigger_raw: None,
-        escalation_digest_version: None,
-        escalation_ledger_id: None,
+        ..blank_agent_execution(
+            agent_execution_id,
+            Some(stage_execution_id),
+            agent_id,
+            provider.clone(),
+            model,
+            now,
+        )
     };
     let mut facts =
         domain::agent::AgentExecutionRuntimeFacts::defaults_for(agent_execution_id, now);
@@ -11801,23 +11898,13 @@ impl BackgroundExecutor {
                                         }
                                         if is_transient_persistence_contention_error(&e) {
                                             let message = e.to_string();
-                                            match executor
+                                            let requeue = executor
                                                 .work_queue
                                                 .requeue_attempt_after_transient_persistence_contention(
                                                     &item_id, &message, claimed_agent_execution_id,
                                                 )
-                                                .await
-                                            {
-                                                Ok(true) => {
-                                                    warn!(item_id = %item_id, kind = %kind, error = %message, "Work item requeued after transient storage contention during completion");
-                                                }
-                                                Ok(false) => {
-                                                    error!(item_id = %item_id, error = %message, "Transient PostgreSQL contention during completion but work item was no longer running");
-                                                }
-                                                Err(e2) => {
-                                                    error!(item_id = %item_id, error = %e2, "Failed to requeue work item after transient storage contention during completion");
-                                                }
-                                            }
+                                                .await;
+                                            log_transient_completion_requeue(&item_id, &kind, &message, requeue);
                                         } else {
                                             error!(item_id = %item_id, error = %e, "Failed to mark work item complete");
                                             if let Err(e2) = executor
@@ -11936,23 +12023,13 @@ impl BackgroundExecutor {
                                 if let Err(e) = self.work_queue.complete(&item_id).await {
                                     if is_transient_persistence_contention_error(&e) {
                                         let message = e.to_string();
-                                        match self
+                                        let requeue = self
                                             .work_queue
                                             .requeue_after_transient_persistence_contention(
                                                 &item_id, &message,
                                             )
-                                            .await
-                                        {
-                                            Ok(true) => {
-                                                warn!(item_id = %item_id, kind = %kind, error = %message, "Work item requeued after transient storage contention during completion");
-                                            }
-                                            Ok(false) => {
-                                                error!(item_id = %item_id, error = %message, "Transient PostgreSQL contention during completion but work item was no longer running");
-                                            }
-                                            Err(e2) => {
-                                                error!(item_id = %item_id, error = %e2, "Failed to requeue work item after transient storage contention during completion");
-                                            }
-                                        }
+                                            .await;
+                                        log_transient_completion_requeue(&item_id, &kind, &message, requeue);
                                     } else {
                                         error!(item_id = %item_id, error = %e, "Failed to mark work item complete");
                                         if let Err(e2) =
@@ -12684,14 +12761,6 @@ impl BackgroundExecutor {
 
                 if preclaimed_start.is_none() {
                     let agent_exec = domain::agent::AgentExecution {
-                        id: agent_exec_id,
-                        stage_execution_id,
-                        agent_id: agent_id.clone(),
-                        provider: provider.clone(),
-                        model: model.clone(),
-                        status: domain::agent::AgentStatus::Running,
-                        started_at: now,
-                        completed_at: None,
                         owner_execution_lineage_id: Some(owner_execution_lineage_id.clone()),
                         session_lineage_id: policy_decision
                             .as_ref()
@@ -12726,13 +12795,8 @@ impl BackgroundExecutor {
                         predicted_mcp_runtime_ids_json: Some(
                             predicted_mcp_runtime_ids_json.clone(),
                         ),
-                        actual_mcp_extensions_json: None,
-                        actual_mcp_runtime_ids_json: None,
                         denied_mcp_extensions_json: Some(denied_mcp_extensions_json.clone()),
                         mcp_blocking_issues_json: Some(mcp_blocking_issues_json.clone()),
-                        actual_mcp_observation_json: None,
-                        actual_xcode_runtime_observation_json: None,
-                        mcp_session_startup_latency_ms: None,
                         owner_kind: Some(owner_kind.clone()),
                         // MF-PRE-ENABLE-003: For mediation-owned executions, owner_id
                         // must come from the payload — never fall back to synthetic stage ID.
@@ -12748,19 +12812,14 @@ impl BackgroundExecutor {
                         // P017 R4 / API-002: cost & transcript filled in by
                         // update_attempt_attribution_tx after the provider
                         // returns; insertion-time row holds None.
-                        total_cost_cents: None,
-                        input_tokens: None,
-                        output_tokens: None,
-                        cached_input_tokens: None,
-                        transcript_artifact_id: None,
-                        actual_toolchain_mapping_diagnostics_json: None,
-                        escalation_policy_id: None,
-                        escalation_policy_hash: None,
-                        escalation_tier_id: None,
-                        escalation_tier_kind_raw: None,
-                        escalation_trigger_raw: None,
-                        escalation_digest_version: None,
-                        escalation_ledger_id: None,
+                        ..blank_agent_execution(
+                            agent_exec_id,
+                            stage_execution_id,
+                            agent_id.clone(),
+                            provider.clone(),
+                            model.clone(),
+                            now,
+                        )
                     };
                     agent_executions::insert(&self.pool, &agent_exec).await?;
                 }
@@ -13227,52 +13286,25 @@ impl BackgroundExecutor {
                     !versioned_outputs && agent_id == "code_writer" && !declared_outputs.is_empty();
                 let p088_operator_retry_completion_recovery = p088_code_writer_completion_candidate
                     && payload_requests_p088_operator_retry_completion_recovery(&payload);
-                let mut p088_pre_original_fingerprint_path: Option<String> = None;
-                let p088_pre_original_fingerprint = if p088_code_writer_completion_candidate
-                    && worktree_write_enabled
-                {
-                    match capture_worktree_fingerprint_v1(WorktreeFingerprintInput {
-                        worktree_root: PathBuf::from(&effective_working_directory),
-                        run_id: run_id.to_string(),
-                        stage_execution_id: stage_execution_id
-                            .map(|id| id.to_string())
-                            .unwrap_or_else(|| stage_id.clone()),
-                        agent_execution_id: agent_exec_id.to_string(),
-                        session_generation_id: req
-                            .session_generation_id
-                            .clone()
-                            .unwrap_or_else(|| "none".to_string()),
-                        capture_phase: CapturePhase::PreOriginalPrompt,
-                        active_proposal_id: Some("088".to_string()),
-                        baseline: None,
-                    })
-                    .await
-                    {
-                        Ok(fingerprint) => {
-                            p088_pre_original_fingerprint_path = persist_p088_worktree_fingerprint(
-                                &run.artifact_root,
-                                agent_exec_id,
-                                &fingerprint,
-                            )
-                            .await
-                            .ok();
-                            Some(fingerprint)
-                        }
-                        Err(error) => {
-                            warn!(
-                                run_id = %run_id,
-                                stage_id = %stage_id,
-                                agent_id = %agent_id,
-                                agent_execution_id = %agent_exec_id,
-                                error = %error,
-                                "P088 pre-original worktree fingerprint capture failed"
-                            );
-                            None
-                        }
-                    }
-                } else {
-                    None
-                };
+                let (p088_pre_original_fingerprint, p088_pre_original_fingerprint_path) =
+                    if p088_code_writer_completion_candidate && worktree_write_enabled {
+                        capture_and_persist_p088_fingerprint(
+                            &run.artifact_root,
+                            &effective_working_directory,
+                            run_id,
+                            stage_execution_id,
+                            &stage_id,
+                            &agent_id,
+                            agent_exec_id,
+                            req.session_generation_id.as_deref(),
+                            CapturePhase::PreOriginalPrompt,
+                            None,
+                            "P088 pre-original worktree fingerprint capture failed",
+                        )
+                        .await
+                    } else {
+                        (None, None)
+                    };
                 if p114_refinement {
                     req.p079_repair_canonical_paths = Some(p114_private_paths.as_ref()
                         .map(|paths| paths.values().map(|path| path.to_string_lossy().into_owned()).collect())
@@ -13694,51 +13726,25 @@ impl BackgroundExecutor {
                             }
                         }
                         if p088_code_writer_completion_candidate {
-                            let mut p088_error_post_fingerprint_path: Option<String> = None;
-                            let p088_error_post_fingerprint = if worktree_write_enabled {
-                                match capture_worktree_fingerprint_v1(WorktreeFingerprintInput {
-                                    worktree_root: PathBuf::from(&effective_working_directory),
-                                    run_id: run_id.to_string(),
-                                    stage_execution_id: stage_execution_id
-                                        .map(|id| id.to_string())
-                                        .unwrap_or_else(|| stage_id.clone()),
-                                    agent_execution_id: agent_exec_id.to_string(),
-                                    session_generation_id: req
-                                        .session_generation_id
-                                        .clone()
-                                        .unwrap_or_else(|| "none".to_string()),
-                                    capture_phase: CapturePhase::PostOriginalPrompt,
-                                    active_proposal_id: Some("088".to_string()),
-                                    baseline: p088_pre_original_fingerprint.as_ref(),
-                                })
-                                .await
-                                {
-                                    Ok(fingerprint) => {
-                                        p088_error_post_fingerprint_path =
-                                            persist_p088_worktree_fingerprint(
-                                                &run.artifact_root,
-                                                agent_exec_id,
-                                                &fingerprint,
-                                            )
-                                            .await
-                                            .ok();
-                                        Some(fingerprint)
-                                    }
-                                    Err(capture_error) => {
-                                        warn!(
-                                            run_id = %run_id,
-                                            stage_id = %stage_id,
-                                            agent_id = %agent_id,
-                                            agent_execution_id = %agent_exec_id,
-                                            error = %capture_error,
-                                            "P088 error-path post-original worktree fingerprint capture failed"
-                                        );
-                                        None
-                                    }
-                                }
-                            } else {
-                                None
-                            };
+                            let (p088_error_post_fingerprint, p088_error_post_fingerprint_path) =
+                                if worktree_write_enabled {
+                                    capture_and_persist_p088_fingerprint(
+                                        &run.artifact_root,
+                                        &effective_working_directory,
+                                        run_id,
+                                        stage_execution_id,
+                                        &stage_id,
+                                        &agent_id,
+                                        agent_exec_id,
+                                        req.session_generation_id.as_deref(),
+                                        CapturePhase::PostOriginalPrompt,
+                                        p088_pre_original_fingerprint.as_ref(),
+                                        "P088 error-path post-original worktree fingerprint capture failed",
+                                    )
+                                    .await
+                                } else {
+                                    (None, None)
+                                };
                             let error_settlement = settle_agent_outputs_from_discovery_decisions(
                                 &declared_outputs,
                                 &expected_outputs,
@@ -14008,52 +14014,27 @@ impl BackgroundExecutor {
                 let mut changed_files_manifest_status: Option<GitManifestStatus> = None;
                 let mut acp_exact_output_acceptance_latency_ms: Option<u64> = None;
                 let mut acp_resume_discovery_warning: Option<String> = None;
-                let mut p088_post_original_fingerprint_path: Option<String> = None;
-                let p088_post_original_fingerprint =
+                let (p088_post_original_fingerprint, p088_post_original_fingerprint_path) =
                     if p088_code_writer_completion_candidate && worktree_write_enabled {
-                        match capture_worktree_fingerprint_v1(WorktreeFingerprintInput {
-                            worktree_root: PathBuf::from(&effective_working_directory),
-                            run_id: run_id.to_string(),
-                            stage_execution_id: stage_execution_id
-                                .map(|id| id.to_string())
-                                .unwrap_or_else(|| stage_id.clone()),
-                            agent_execution_id: agent_exec_id.to_string(),
-                            session_generation_id: result
+                        capture_and_persist_p088_fingerprint(
+                            &run.artifact_root,
+                            &effective_working_directory,
+                            run_id,
+                            stage_execution_id,
+                            &stage_id,
+                            &agent_id,
+                            agent_exec_id,
+                            result
                                 .session_generation_id
-                                .clone()
-                                .or_else(|| req.session_generation_id.clone())
-                                .unwrap_or_else(|| "none".to_string()),
-                            capture_phase: CapturePhase::PostOriginalPrompt,
-                            active_proposal_id: Some("088".to_string()),
-                            baseline: p088_pre_original_fingerprint.as_ref(),
-                        })
+                                .as_deref()
+                                .or(req.session_generation_id.as_deref()),
+                            CapturePhase::PostOriginalPrompt,
+                            p088_pre_original_fingerprint.as_ref(),
+                            "P088 post-original worktree fingerprint capture failed",
+                        )
                         .await
-                        {
-                            Ok(fingerprint) => {
-                                p088_post_original_fingerprint_path =
-                                    persist_p088_worktree_fingerprint(
-                                        &run.artifact_root,
-                                        agent_exec_id,
-                                        &fingerprint,
-                                    )
-                                    .await
-                                    .ok();
-                                Some(fingerprint)
-                            }
-                            Err(error) => {
-                                warn!(
-                                    run_id = %run_id,
-                                    stage_id = %stage_id,
-                                    agent_id = %agent_id,
-                                    agent_execution_id = %agent_exec_id,
-                                    error = %error,
-                                    "P088 post-original worktree fingerprint capture failed"
-                                );
-                                None
-                            }
-                        }
                     } else {
-                        None
+                        (None, None)
                     };
                 let generated_run_state = generate_declared_run_state_output(&self.pool, &run, &expected_outputs).await;
                 let mut declared_output_settlement = if !versioned_outputs
@@ -24333,18 +24314,23 @@ plain progress line without gate evidence";
         ));
     }
 
+    fn approved_proposal_declared_output(target_path: &str) -> DeclaredOutput {
+        DeclaredOutput {
+            output_name: APPROVED_PROPOSAL_OUTPUT_NAME.to_string(),
+            target_path: target_path.to_string(),
+            schema: None,
+            reuse_policy: None,
+            companion_output_name: None,
+            companion_path: None,
+        }
+    }
+
     #[test]
     fn retry_state_7_reuses_existing_approved_proposal_instead_of_reemitting_it() {
         let mut declared_outputs = vec![
-            DeclaredOutput {
-                output_name: APPROVED_PROPOSAL_OUTPUT_NAME.to_string(),
-                target_path: "/workspace/.chainworks/runs/run-1/proposals/approved/proposal.md"
-                    .to_string(),
-                schema: None,
-                reuse_policy: None,
-                companion_output_name: None,
-                companion_path: None,
-            },
+            approved_proposal_declared_output(
+                "/workspace/.chainworks/runs/run-1/proposals/approved/proposal.md",
+            ),
             DeclaredOutput {
                 output_name: "implementation_plan".to_string(),
                 target_path: "/workspace/.chainworks/runs/run-1/implementation-plan.md".to_string(),
@@ -24374,15 +24360,9 @@ plain progress line without gate evidence";
 
     #[test]
     fn initial_state_7_freeze_suppresses_duplicate_approved_proposal_even_on_first_attempt() {
-        let mut declared_outputs = vec![DeclaredOutput {
-            output_name: APPROVED_PROPOSAL_OUTPUT_NAME.to_string(),
-            target_path: "/workspace/.chainworks/runs/run-1/proposals/approved/proposal.md"
-                .to_string(),
-            schema: None,
-            reuse_policy: None,
-            companion_output_name: None,
-            companion_path: None,
-        }];
+        let mut declared_outputs = vec![approved_proposal_declared_output(
+            "/workspace/.chainworks/runs/run-1/proposals/approved/proposal.md",
+        )];
         let mut prompt = "Freeze proposal and provision worktree".to_string();
 
         let suppressed = suppress_duplicate_approved_proposal_output(
@@ -24400,15 +24380,9 @@ plain progress line without gate evidence";
 
     #[test]
     fn initial_state_7_freeze_allows_first_approved_proposal_output_when_none_exists_yet() {
-        let mut declared_outputs = vec![DeclaredOutput {
-            output_name: APPROVED_PROPOSAL_OUTPUT_NAME.to_string(),
-            target_path: "/workspace/.chainworks/runs/run-1/proposals/approved/proposal.md"
-                .to_string(),
-            schema: None,
-            reuse_policy: None,
-            companion_output_name: None,
-            companion_path: None,
-        }];
+        let mut declared_outputs = vec![approved_proposal_declared_output(
+            "/workspace/.chainworks/runs/run-1/proposals/approved/proposal.md",
+        )];
         let mut prompt = "Freeze proposal and provision worktree".to_string();
 
         let suppressed = suppress_duplicate_approved_proposal_output(
@@ -24426,14 +24400,9 @@ plain progress line without gate evidence";
 
     #[test]
     fn p039_task_name_without_activated_profile_retains_ordinary_snapshot_output() {
-        let mut declared_outputs = vec![DeclaredOutput {
-            output_name: APPROVED_PROPOSAL_OUTPUT_NAME.to_string(),
-            target_path: "/workspace/.chainworks/proposals/approved/proposal.md".to_string(),
-            schema: None,
-            reuse_policy: None,
-            companion_output_name: None,
-            companion_path: None,
-        }];
+        let mut declared_outputs = vec![approved_proposal_declared_output(
+            "/workspace/.chainworks/proposals/approved/proposal.md",
+        )];
         let mut prompt = "Ordinary preparation".to_string();
         assert!(!suppress_duplicate_approved_proposal_output(
             &mut declared_outputs,
@@ -25125,17 +25094,31 @@ plain progress line without gate evidence";
             },
         ];
         let settlement = build_declared_output_discovery_settlement(&specs, &discovered, &[]);
-        let validation = TaskValidationSummary {
-            output_results: vec![
+        let validation = validation_summary(
+            vec![
                 test_validation_result("implementation_progress", Some("implementation_progress"), domain::validation::ValidationStatus::Passed, &[], None, 12),
                 test_validation_result("implementation_self_assessment", Some("implementation_self_assessment_v2"), domain::validation::ValidationStatus::Failed, &[], Some("malformed_json"), 11),
             ],
-            contract_metadata: vec![],
-            raw_output_exists: true,
-            failure_class: Some(domain::validation::ValidationFailureClass::OutputContractMismatch),
-            failure_summary: Some("self assessment malformed".into()),
-        };
+            true,
+            Some(domain::validation::ValidationFailureClass::OutputContractMismatch),
+            Some("self assessment malformed"),
+        );
         (progress_path, self_path, declared, settlement, validation)
+    }
+
+    fn validation_summary(
+        output_results: Vec<domain::validation::OutputValidationResult>,
+        raw_output_exists: bool,
+        failure_class: Option<domain::validation::ValidationFailureClass>,
+        failure_summary: Option<&str>,
+    ) -> TaskValidationSummary {
+        TaskValidationSummary {
+            output_results,
+            contract_metadata: vec![],
+            raw_output_exists,
+            failure_class,
+            failure_summary: failure_summary.map(str::to_string),
+        }
     }
 
     #[test]
@@ -25146,8 +25129,8 @@ plain progress line without gate evidence";
             Some(("proposal_review_v1", &["decision", "score"])),
         )];
         let malformed = r#"{"CHAINWORKS_OUTPUT":{"/workspace/.chainworks/runs/run-1/reviews/proposal/ui.json":{"decision":"request_changes","score":7.0,"assumptions":["a"}}}"#;
-        let mut validation = TaskValidationSummary {
-            output_results: vec![test_validation_result(
+        let mut validation = validation_summary(
+            vec![test_validation_result(
                 "proposal_review_summary",
                 Some("proposal_review_v1"),
                 domain::validation::ValidationStatus::Failed,
@@ -25155,11 +25138,10 @@ plain progress line without gate evidence";
                 Some("required output was not produced"),
                 0,
             )],
-            contract_metadata: vec![],
-            raw_output_exists: false,
-            failure_class: Some(domain::validation::ValidationFailureClass::NoOutputProduced),
-            failure_summary: Some("proposal_review_summary: required output was not produced".to_string()),
-        };
+            false,
+            Some(domain::validation::ValidationFailureClass::NoOutputProduced),
+            Some("proposal_review_summary: required output was not produced"),
+        );
         let capture = acp::AcpCompletionTextCaptureMetadata {
             capture_status: acp::AcpCompletionCaptureStatus::Captured,
             capture_source: Some(acp::AcpCompletionCaptureSource::TerminalFinalResponse),
@@ -25220,16 +25202,15 @@ plain progress line without gate evidence";
     #[test]
     fn code_writer_completion_repair_prompt_prefers_output_name_keys() {
         let declared_outputs = test_code_writer_outputs("tests-result.json", false)[..2].to_vec();
-        let validation = TaskValidationSummary {
-            output_results: declared_outputs
+        let validation = validation_summary(
+            declared_outputs
                 .iter()
                 .map(|o| test_validation_result(&o.output_name, o.schema.as_ref().map(|s| s.contract_id.as_str()), domain::validation::ValidationStatus::Failed, &[], Some("required output was not produced"), 0))
                 .collect(),
-            contract_metadata: vec![],
-            raw_output_exists: true,
-            failure_class: Some(domain::validation::ValidationFailureClass::NoOutputProduced),
-            failure_summary: Some("required output was not produced".to_string()),
-        };
+            true,
+            Some(domain::validation::ValidationFailureClass::NoOutputProduced),
+            Some("required output was not produced"),
+        );
         let prompt = code_writer_completion_repair_prompt(&validation, &declared_outputs);
         assert!(prompt.contains("Use output names as `CHAINWORKS_OUTPUT` keys"));
         assert!(prompt.contains("{\"CHAINWORKS_OUTPUT\":{\"implementation_progress\""));
@@ -25244,16 +25225,15 @@ plain progress line without gate evidence";
             test_declared_output("proposal_current", "/workspace/.chainworks/proposals/current/proposal.md", Some(("proposal_current_v1", &["status"]))),
             test_declared_output("proposal_feedback_coverage", "/workspace/.chainworks/proposals/current/feedback-coverage.json", Some(("proposal_feedback_coverage_v1", &["covered_feedback"]))),
         ];
-        let validation = TaskValidationSummary {
-            output_results: vec![
+        let validation = validation_summary(
+            vec![
                 test_validation_result("proposal_current", Some("proposal_current_v1"), domain::validation::ValidationStatus::Passed, &[], None, 130_000),
                 test_validation_result("proposal_feedback_coverage", Some("proposal_feedback_coverage_v1"), domain::validation::ValidationStatus::Failed, &["covered_feedback"], Some("required output was not produced"), 0),
             ],
-            contract_metadata: vec![],
-            raw_output_exists: true,
-            failure_class: Some(domain::validation::ValidationFailureClass::NoOutputProduced),
-            failure_summary: Some("proposal_feedback_coverage: required output was not produced".to_string()),
-        };
+            true,
+            Some(domain::validation::ValidationFailureClass::NoOutputProduced),
+            Some("proposal_feedback_coverage: required output was not produced"),
+        );
         let prompt = code_writer_completion_repair_prompt(&validation, &declared_outputs);
         assert!(prompt.contains("proposal_feedback_coverage"));
         assert!(prompt.contains("{\"CHAINWORKS_OUTPUT\":{\"proposal_feedback_coverage\""));
@@ -25264,8 +25244,8 @@ plain progress line without gate evidence";
     #[test]
     fn code_writer_completion_repair_prompt_omits_outputs_that_already_passed() {
         let declared_outputs = test_code_writer_outputs("tests.json", false);
-        let validation = TaskValidationSummary {
-            output_results: vec![test_validation_result(
+        let validation = validation_summary(
+            vec![test_validation_result(
                 "implementation_self_assessment",
                 Some("implementation_self_assessment_v2"),
                 domain::validation::ValidationStatus::Failed,
@@ -25273,11 +25253,10 @@ plain progress line without gate evidence";
                 Some("/handoff_tasks/1/owner_class: unknown handoff owner_class: manual_code"),
                 128,
             )],
-            contract_metadata: vec![],
-            raw_output_exists: true,
-            failure_class: Some(domain::validation::ValidationFailureClass::OutputContractMismatch),
-            failure_summary: Some("implementation_self_assessment rejected".to_string()),
-        };
+            true,
+            Some(domain::validation::ValidationFailureClass::OutputContractMismatch),
+            Some("implementation_self_assessment rejected"),
+        );
         let prompt = code_writer_completion_repair_prompt(&validation, &declared_outputs);
         assert!(prompt.contains("\"implementation_self_assessment\""));
         assert!(prompt.contains("\"verification_green\":false"));
@@ -25289,8 +25268,8 @@ plain progress line without gate evidence";
     #[test]
     fn code_writer_completion_repair_prompt_lists_allowed_handoff_owner_classes() {
         let declared_outputs = vec![test_code_writer_outputs("tests.json", false).remove(1)];
-        let validation = TaskValidationSummary {
-            output_results: vec![test_validation_result(
+        let validation = validation_summary(
+            vec![test_validation_result(
                 "implementation_self_assessment",
                 Some("implementation_self_assessment_v2"),
                 domain::validation::ValidationStatus::Failed,
@@ -25298,11 +25277,10 @@ plain progress line without gate evidence";
                 Some("invalid handoff owner_class: code_writer is not allowed"),
                 128,
             )],
-            contract_metadata: vec![],
-            raw_output_exists: true,
-            failure_class: Some(domain::validation::ValidationFailureClass::OutputContractMismatch),
-            failure_summary: Some("invalid handoff owner_class".to_string()),
-        };
+            true,
+            Some(domain::validation::ValidationFailureClass::OutputContractMismatch),
+            Some("invalid handoff owner_class"),
+        );
         let prompt = code_writer_completion_repair_prompt(&validation, &declared_outputs);
         for needle in [
             "Allowed `handoff_tasks[*].owner_class` values",
@@ -26217,20 +26195,7 @@ plain progress line without gate evidence";
             failure_kinds: vec!["provider_quota".into()],
             max_settlement: "valid_outputs_from_failed_execution".into(),
         };
-        let validation = TaskValidationSummary {
-            output_results: vec![domain::validation::OutputValidationResult {
-                output_name: "prepush_review_v1".into(),
-                contract_id: Some("prepush_review_v1".into()),
-                status: domain::validation::ValidationStatus::Passed,
-                missing_fields: vec![],
-                validation_error: None,
-                raw_payload_size: 32,
-            }],
-            contract_metadata: vec![],
-            raw_output_exists: true,
-            failure_class: None,
-            failure_summary: None,
-        };
+        let validation = passed_prepush_validation();
 
         assert!(degraded_policy_allows_valid_failed_outputs(
             &policy,
@@ -26270,18 +26235,37 @@ plain progress line without gate evidence";
         ));
     }
 
+    fn no_output_validation_failure() -> TaskValidationSummary {
+        validation_summary(
+            vec![],
+            false,
+            Some(domain::validation::ValidationFailureClass::NoOutputProduced),
+            Some("required output was not produced"),
+        )
+    }
+
+    fn passed_prepush_validation() -> TaskValidationSummary {
+        validation_summary(
+            vec![domain::validation::OutputValidationResult {
+                output_name: "prepush_review_v1".into(),
+                contract_id: Some("prepush_review_v1".into()),
+                status: domain::validation::ValidationStatus::Passed,
+                missing_fields: vec![],
+                validation_error: None,
+                raw_payload_size: 32,
+            }],
+            true,
+            None,
+            None,
+        )
+    }
+
     #[test]
     fn provider_quota_observation_overrides_no_output_validation_failure() {
         let retry_after = chrono::DateTime::parse_from_rfc3339("2026-04-26T19:45:06Z")
             .unwrap()
             .with_timezone(&chrono::Utc);
-        let validation = TaskValidationSummary {
-            output_results: vec![],
-            contract_metadata: vec![],
-            raw_output_exists: false,
-            failure_class: Some(domain::validation::ValidationFailureClass::NoOutputProduced),
-            failure_summary: Some("required output was not produced".into()),
-        };
+        let validation = no_output_validation_failure();
 
         let facts = runtime_facts_for_execution_result(
             domain::ids::AgentExecutionId::new(),
@@ -26312,27 +26296,13 @@ plain progress line without gate evidence";
 
     #[test]
     fn provider_quota_runtime_receipt_overrides_no_output_validation_failure() {
-        let validation = TaskValidationSummary {
-            output_results: vec![],
-            contract_metadata: vec![],
-            raw_output_exists: false,
-            failure_class: Some(domain::validation::ValidationFailureClass::NoOutputProduced),
-            failure_summary: Some("required output was not produced".into()),
-        };
+        let validation = no_output_validation_failure();
         let mut receipt = sample_runtime_receipt(
             acp::AcpRuntimeReceiptCounters {
                 total_messages: 2,
                 session_update_count: 1,
-                permission_request_count: 0,
-                permission_grant_sent_count: 0,
-                permission_grant_failed_count: 0,
-                agent_message_chunk_count: 0,
-                agent_thought_chunk_count: 0,
-                tool_call_count: 0,
-                tool_call_update_count: 0,
-                plan_update_count: 0,
-                meaningful_progress_count: 0,
                 unknown_notification_count: 1,
+                ..Default::default()
             },
             Some("provider_quota"),
         );
@@ -26371,27 +26341,13 @@ plain progress line without gate evidence";
         let expected_retry_after = chrono::DateTime::parse_from_rfc3339("2026-08-30T10:10:00Z")
             .unwrap()
             .with_timezone(&chrono::Utc);
-        let validation = TaskValidationSummary {
-            output_results: vec![],
-            contract_metadata: vec![],
-            raw_output_exists: false,
-            failure_class: Some(domain::validation::ValidationFailureClass::NoOutputProduced),
-            failure_summary: Some("required output was not produced".into()),
-        };
+        let validation = no_output_validation_failure();
         let mut receipt = sample_runtime_receipt(
             acp::AcpRuntimeReceiptCounters {
                 total_messages: 2,
                 session_update_count: 1,
-                permission_request_count: 0,
-                permission_grant_sent_count: 0,
-                permission_grant_failed_count: 0,
-                agent_message_chunk_count: 0,
-                agent_thought_chunk_count: 0,
-                tool_call_count: 0,
-                tool_call_update_count: 0,
-                plan_update_count: 0,
-                meaningful_progress_count: 0,
                 unknown_notification_count: 1,
+                ..Default::default()
             },
             Some("provider_quota"),
         );
@@ -26489,17 +26445,7 @@ plain progress line without gate evidence";
         let mut receipt = sample_runtime_receipt(
             acp::AcpRuntimeReceiptCounters {
                 total_messages: 1,
-                session_update_count: 0,
-                permission_request_count: 0,
-                permission_grant_sent_count: 0,
-                permission_grant_failed_count: 0,
-                agent_message_chunk_count: 0,
-                agent_thought_chunk_count: 0,
-                tool_call_count: 0,
-                tool_call_update_count: 0,
-                plan_update_count: 0,
-                meaningful_progress_count: 0,
-                unknown_notification_count: 0,
+                ..Default::default()
             },
             Some("provider_quota"),
         );
@@ -26717,13 +26663,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added")
 
     #[test]
     fn acp_initialize_no_output_failure_is_not_missing_required_outputs() {
-        let validation = TaskValidationSummary {
-            output_results: vec![],
-            contract_metadata: vec![],
-            raw_output_exists: false,
-            failure_class: Some(domain::validation::ValidationFailureClass::NoOutputProduced),
-            failure_summary: Some("required output was not produced".into()),
-        };
+        let validation = no_output_validation_failure();
         let classification = classify_observation(
             crate::failure_classifier::RuntimeFailureObservation::AcpInitializeHandshakeFailed,
         );
@@ -26794,13 +26734,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added")
             Some("session_identity_conflict")
         );
 
-        let validation = TaskValidationSummary {
-            output_results: vec![],
-            contract_metadata: vec![],
-            raw_output_exists: false,
-            failure_class: Some(domain::validation::ValidationFailureClass::NoOutputProduced),
-            failure_summary: Some("required output was not produced".into()),
-        };
+        let validation = no_output_validation_failure();
         let facts = runtime_facts_for_execution_result(
             domain::ids::AgentExecutionId::new(),
             AgentStatus::Failed,
@@ -26872,17 +26806,8 @@ SELECT * FROM changed UNION ALL SELECT * FROM added")
         let receipt = sample_runtime_receipt(
             acp::AcpRuntimeReceiptCounters {
                 total_messages: 2,
-                session_update_count: 0,
                 permission_request_count: 1,
-                permission_grant_sent_count: 0,
-                permission_grant_failed_count: 0,
-                agent_message_chunk_count: 0,
-                agent_thought_chunk_count: 0,
-                tool_call_count: 0,
-                tool_call_update_count: 0,
-                plan_update_count: 0,
-                meaningful_progress_count: 0,
-                unknown_notification_count: 0,
+                ..Default::default()
             },
             Some("idle_timeout"),
         );
@@ -26914,14 +26839,13 @@ SELECT * FROM changed UNION ALL SELECT * FROM added")
                 session_update_count: 12,
                 permission_request_count: 1,
                 permission_grant_sent_count: 1,
-                permission_grant_failed_count: 0,
                 agent_message_chunk_count: 1,
                 agent_thought_chunk_count: 1,
                 tool_call_count: 1,
                 tool_call_update_count: 9,
                 plan_update_count: 1,
                 meaningful_progress_count: 11,
-                unknown_notification_count: 0,
+                ..Default::default()
             },
             Some("progress_timeout"),
         );
@@ -26953,14 +26877,9 @@ SELECT * FROM changed UNION ALL SELECT * FROM added")
                 session_update_count: 1776,
                 permission_request_count: 2,
                 permission_grant_sent_count: 2,
-                permission_grant_failed_count: 0,
-                agent_message_chunk_count: 0,
-                agent_thought_chunk_count: 0,
-                tool_call_count: 0,
-                tool_call_update_count: 0,
-                plan_update_count: 0,
                 meaningful_progress_count: 1716,
                 unknown_notification_count: 1776,
+                ..Default::default()
             },
             Some("read_poll_elapsed_without_message"),
         );
@@ -27017,14 +26936,9 @@ SELECT * FROM changed UNION ALL SELECT * FROM added")
                 session_update_count: 1776,
                 permission_request_count: 2,
                 permission_grant_sent_count: 2,
-                permission_grant_failed_count: 0,
-                agent_message_chunk_count: 0,
-                agent_thought_chunk_count: 0,
-                tool_call_count: 0,
-                tool_call_update_count: 0,
-                plan_update_count: 0,
                 meaningful_progress_count: 1716,
                 unknown_notification_count: 1776,
+                ..Default::default()
             },
             Some("read_poll_elapsed_without_message"),
         );
@@ -27105,51 +27019,19 @@ SELECT * FROM changed UNION ALL SELECT * FROM added")
         agent_executions::insert(
             pool,
             &domain::agent::AgentExecution {
-                id: agent_execution_id,
-                stage_execution_id: None,
-                agent_id: "code_writer".into(),
-                provider: "junie".into(),
-                model: Some("junie".into()),
-                status: AgentStatus::Running,
-                started_at: now,
-                completed_at: None,
-                owner_execution_lineage_id: None,
-                session_lineage_id: None,
                 session_generation_id: Some(session_generation_id),
-                rehydrated_from_checkpoint_artifact_id: None,
                 invocation_owner_key: Some("code_writer".into()),
-                session_reuse_scope: None,
-                session_family_id: None,
                 session_reuse_disposition: Some("fresh".into()),
-                session_reset_reason: None,
-                backend_profile_id: None,
-                requested_mcp_extensions_json: None,
-                predicted_mcp_extensions_json: None,
-                predicted_mcp_runtime_ids_json: None,
-                actual_mcp_extensions_json: None,
-                actual_mcp_runtime_ids_json: None,
-                denied_mcp_extensions_json: None,
-                mcp_blocking_issues_json: None,
-                actual_mcp_observation_json: None,
-                actual_xcode_runtime_observation_json: None,
-                mcp_session_startup_latency_ms: None,
                 owner_kind: Some("lead_conflict_mediation".into()),
                 owner_id: Some("mediation-p090".into()),
-                lead_mediation_record_id: None,
-                origin_stage_execution_id: None,
-                total_cost_cents: None,
-                input_tokens: None,
-                output_tokens: None,
-                cached_input_tokens: None,
-                transcript_artifact_id: None,
-                actual_toolchain_mapping_diagnostics_json: None,
-                escalation_policy_id: None,
-                escalation_policy_hash: None,
-                escalation_tier_id: None,
-                escalation_tier_kind_raw: None,
-                escalation_trigger_raw: None,
-                escalation_digest_version: None,
-                escalation_ledger_id: None,
+                ..blank_agent_execution(
+                    agent_execution_id,
+                    None,
+                    "code_writer".into(),
+                    "junie".into(),
+                    Some("junie".into()),
+                    now,
+                )
             },
         )
         .await
@@ -27709,20 +27591,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added")
 
     #[test]
     fn proposal_058_close_after_valid_output_records_nonblocking_runtime_fact() {
-        let validation = TaskValidationSummary {
-            output_results: vec![domain::validation::OutputValidationResult {
-                output_name: "prepush_review_v1".into(),
-                contract_id: Some("prepush_review_v1".into()),
-                status: domain::validation::ValidationStatus::Passed,
-                missing_fields: vec![],
-                validation_error: None,
-                raw_payload_size: 32,
-            }],
-            contract_metadata: vec![],
-            raw_output_exists: true,
-            failure_class: None,
-            failure_summary: None,
-        };
+        let validation = passed_prepush_validation();
         let close_diagnostic = acp::AcpCloseDiagnostic {
             transport_error_code: Some("EPIPE".into()),
             provider_exit_status: Some(141),
