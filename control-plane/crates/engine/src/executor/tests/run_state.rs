@@ -6,7 +6,7 @@ use serde_json::json;
 fn settle_generated(
     specs: &[ExpectedOutputSpec],
     artifacts: &[acp::DiscoveredArtifact],
-    baseline: &[OutputDiscoveryDecision],
+    baseline: &[PrePromptExpectedOutputMetadata],
     generated: &GeneratedRunStateOutput,
 ) -> DeclaredOutputDiscoverySettlement {
     build_declared_output_discovery_settlement_with_generated_run_state(
@@ -22,7 +22,7 @@ fn settle_and_capture(
     outputs: &[DeclaredOutput],
     specs: &[ExpectedOutputSpec],
     artifacts: &[acp::DiscoveredArtifact],
-    baseline: &[OutputDiscoveryDecision],
+    baseline: &[PrePromptExpectedOutputMetadata],
     generated: &GeneratedRunStateOutput,
 ) -> (DeclaredOutputDiscoverySettlement, Vec<CapturedOutput>) {
     let settlement = settle_generated(specs, artifacts, baseline, generated);
