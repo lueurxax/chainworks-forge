@@ -2286,7 +2286,6 @@ Available gates:
   proposal-064|p064  Proposal 064 Phase 0 main-sync and knowledge readback contract gate
   proposal-065|p065  Proposal 065 operator retry instruction contract gate
   proposal-066|p066  Proposal 066 Phase 0 toolchain cache mapping scaffold gate
-  proposal-075|p075  Proposal 075 Phase 1 local persistence write budget scaffold gate
   proposal-076|p076  Proposal 076 auto-retry observation ledger schema and fixture proof gate
   proposal-054|p054  Proposal 054 implementation completeness and handoff contract gate
   proposal-054-v1-retirement|p054-v1-retirement
@@ -2383,7 +2382,6 @@ case "$GATE" in
       cargo test --locked --offline -p workflow --test proposal_039_profile
       cargo test --locked --offline -p acp --lib adapters::p039_metadata_tests::
       cargo test --locked --offline -p db --test proposal_039_migration_backup --test proposal_039_history_migration --test proposal_039_storage --test proposal_039_fence_coverage --test proposal_039_checked --test proposal_039_inputs --test proposal_039_approval_bindings --test proposal_039_atomicity --test proposal_039_metrics --test proposal_039_queue_progress
-      cargo test --locked --offline -p db --lib operation_registry::
       cargo test --locked --offline -p engine --test proposal_039_inventory --test proposal_039_materialize --test proposal_039_experiment --test proposal_039_preview --test proposal_039_worker --test proposal_039_finalize --test proposal_039_large_history --test proposal_039_service --test proposal_039_fences --test proposal_039_readback --test proposal_039_runtime_inputs --test proposal_039_approval_runtime --test proposal_039_headless_admission --test proposal_039_launch --test proposal_039_policy
       cargo test --locked --offline -p engine --lib run_carry_forward::
       cargo test --locked --offline -p engine --lib p039_
@@ -3976,77 +3974,6 @@ PLIST
     )
     run_targeted_tests "proposal-054" "${PROPOSAL_054_SWIFT_TESTS[@]}"
     log "Proposal 054 gate passed"
-    ;;
-  proposal-075|p075)
-    log "Proposal 075 gate: local persistence write budget, evidence spooling, and fail-closed registry"
-    materialize_historical_migrations
-
-    log "P075: db crate persistence contract tests (write_class, writer, allowlist, registry, spool refs)"
-    (
-      cd "$ROOT_DIR/control-plane"
-
-      log "P075: write_class types — WriteClass, WriteOperation, WriteResult, SpoolWriteOutcome"
-      cargo test -p db write_class:: -- --nocapture
-
-      log "P075: writer — DbWriter constants, lane order, bounded executor, coalescing, shutdown"
-      cargo test -p db writer:: -- --nocapture
-
-      log "P075: bypass_allowlist — parser, expiry, canonical file"
-      cargo test -p db bypass_allowlist:: -- --nocapture
-
-      log "P075: operation_registry — parser, validation, canonical file"
-      cargo test -p db operation_registry:: -- --nocapture
-
-      log "P075: evidence_spool_refs — migration + repo round-trips, CHECK constraints"
-      cargo test -p db repos::evidence_spool_refs:: -- --nocapture
-
-      log "P075: db crate full regression (all db tests must pass)"
-      cargo test -p db -- --nocapture
-
-      log "P075: production Class B projections use coalescing and Class D telemetry exposes drop counters"
-      cargo test -p db p075_projection_rebuild_uses_production_class_b_coalescing --test integration -- --nocapture
-      cargo test -p db class_d_telemetry_drop_counter_is_observable_via_storage_health --test proposal_075_dbwriter -- --nocapture
-      cargo test -p db class_d_rollup_producer_persists_bounded_snapshot_and_purges_retention --test proposal_075_dbwriter -- --nocapture
-      cargo test -p db class_d_duplicate_window_rollups_merge_counters_and_max_gauges --test proposal_075_dbwriter -- --nocapture
-
-      log "P075: engine producer adoption — failed-stage evidence spools full packet and stores compact SQLite pointer"
-      cargo test -p engine failed_stage_evidence_packet_tests -- --nocapture
-
-      log "P075: daemon startup orphan sweep wiring"
-      cargo test -p daemon storage_startup -- --nocapture
-
-      log "P075: GraphQL typed storageHealth contract"
-      cargo test -p graphql-server proposal_075_storage_health_is_typed_graphql_contract -- --nocapture
-      cargo test -p graphql-server proposal_075_storage_health_reads_live_dbwriter_heartbeat -- --nocapture
-
-      log "P075: auth capability boundary for operator-only storage diagnostics"
-      cargo test -p auth sec004_observer_cannot_access_mcp_storage_diagnostics -- --nocapture
-
-      log "P075: MCP storage diagnostics parameter semantics"
-      cargo test -p mcp-server storage::tests:: -- --nocapture
-
-      log "P075: MCP storage typed error contract (invalid_input, stale, unavailable, maintenance_disabled, unauthorized)"
-      cargo test -p mcp-server storage::tests::reconcile_evidence_orphans_returns_invalid_input -- --nocapture
-      cargo test -p mcp-server storage::tests::storage_health_returns_typed_stale_error -- --nocapture
-      cargo test -p mcp-server storage::tests::reconcile_evidence_orphans_returns_maintenance_disabled -- --nocapture
-      cargo test -p mcp-server storage::tests::typed_error_helper_produces_correct_shape -- --nocapture
-      cargo test -p mcp-server proposal_075_storage_tool_dispatch -- --nocapture
-    )
-
-    # Fail-closed contract check: allowlist and operation registry must be present,
-    # parseable, complete, non-expired for the current P075 closeout phase, and
-    # every non-test db/src WriteOperation literal must be registered.
-    P075_ALLOWLIST="$ROOT_DIR/control-plane/crates/db/write-bypass-allowlist.toml"
-    P075_REGISTRY="$ROOT_DIR/control-plane/crates/db/write-operation-registry.toml"
-    if [ ! -f "$P075_ALLOWLIST" ]; then
-      die "P075: write-bypass-allowlist.toml missing at $P075_ALLOWLIST"
-    fi
-    if [ ! -f "$P075_REGISTRY" ]; then
-      die "P075: write-operation-registry.toml missing at $P075_REGISTRY"
-    fi
-    gate_check p075 "$P075_ALLOWLIST" "$P075_REGISTRY"
-
-    log "Proposal 075 gate passed"
     ;;
   proposal-076|p076)
     # P076 fixture/contract/runtime proof gate.

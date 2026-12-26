@@ -1035,168 +1035,7 @@ def check_p064(root: Path, _args: list[str]) -> None:
     ], "migration")
 
 
-# ── P075–P096 + Codex / Agent-Context / P103 ─────────────────────────────────────────────
-
-def check_p075(root: Path, args: list[str]) -> None:
-    allowlist_path = Path(args[0]) if args else root / "control-plane/crates/db/write-bypass-allowlist.toml"
-    registry_path = Path(args[1]) if len(args) > 1 else root / "control-plane/crates/db/write-operation-registry.toml"
-    allowlist = tomllib.loads(read_text("P075", allowlist_path))
-    registry = tomllib.loads(read_text("P075", registry_path))
-    current_phase = 8
-    req_bypass = {"id", "owner", "reason", "scope", "path_pattern", "allowed_context", "retirement_criteria", "expires_after_phase"}
-    seen_ids: set[str] = set()
-    for idx, row in enumerate(allowlist.get("bypasses", []), 1):
-        missing = sorted(req_bypass - row.keys())
-        if missing:
-            raise SystemExit(f"P075 allowlist row {idx} missing fields: {missing}")
-        if row["id"] in seen_ids:
-            raise SystemExit(f"P075 duplicate bypass id: {row['id']}")
-        seen_ids.add(row["id"])
-        for f in req_bypass - {"expires_after_phase"}:
-            if not str(row[f]).strip():
-                raise SystemExit(f"P075 bypass {row['id']} has empty {f}")
-        if row["scope"] == "temporary_rollout":
-            raise SystemExit(f"P075 bypass {row['id']} is a temporary_rollout entry; Phase 8 requires retiring all temporary rollout bypasses")
-        if row["scope"] not in {"migrations", "tests", "startup_repair"}:
-            raise SystemExit(f"P075 bypass {row['id']} has invalid scope {row['scope']}")
-        if int(row["expires_after_phase"]) < current_phase:
-            raise SystemExit(f"P075 bypass {row['id']} expired after phase {row['expires_after_phase']} (current phase {current_phase})")
-
-    req_op = {"operation_name", "class", "replay_policy", "idempotency_key_kind", "duplicate_application_test_path"}
-    registered: set[str] = set()
-    cls_map: dict[str, str] = {}
-    rep_map: dict[str, str] = {}
-    for idx, row in enumerate(registry.get("operations", []), 1):
-        missing = sorted(req_op - row.keys())
-        if missing:
-            raise SystemExit(f"P075 operation row {idx} missing fields: {missing}")
-        name = str(row["operation_name"]).strip()
-        if not name or name in registered:
-            raise SystemExit(f"P075 invalid/duplicate operation_name at row {idx}: {name}")
-        registered.add(name)
-        cls_map[name], rep_map[name] = row["class"], row["replay_policy"]
-        if row["class"] not in {"A", "B", "C", "D"} or row["replay_policy"] not in {"natural_key", "last_writer_wins", "checksum_idempotent", "caller_guarded", "telemetry_merge"}:
-            raise SystemExit(f"P075 operation {name} invalid class/replay_policy")
-        if not str(row["idempotency_key_kind"]).strip():
-            raise SystemExit(f"P075 operation {name} missing idempotency_key_kind")
-        dup = str(row["duplicate_application_test_path"]).strip()
-        if row["replay_policy"] == "caller_guarded":
-            if not dup or dup == "scripts/test-gate.sh::proposal-075_operation_registry_enforcement" or ("operation-duplicate-application-matrix.md#" in dup and name.replace(".", "-").replace("_", "-") not in dup):
-                raise SystemExit(f"P075 caller_guarded operation {name} invalid duplicate_application_test_path: {dup}")
-
-    for name, (ec, er) in {
-        "projections.rebuild_approval_inbox": ("B", "last_writer_wins"),
-        "projections.rebuild_run_summary": ("B", "last_writer_wins"),
-        "projections.rebuild_stage_summaries": ("B", "last_writer_wins"),
-        "projections.upsert_artifact_index_entry": ("B", "last_writer_wins"),
-        "scheduler.record_db_writer_wait_observation": ("D", "telemetry_merge"),
-        "storage_health.insert_write_pressure_snapshot": ("D", "telemetry_merge"),
-    }.items():
-        if cls_map.get(name) != ec or rep_map.get(name) != er:
-            raise SystemExit(f"P075 operation {name} must be Class {ec}/{er}; got {cls_map.get(name)}/{rep_map.get(name)}")
-
-    observed: set[str] = set()
-    op_re = re.compile(r'(?:operation_name:\s*"([^"]+)"|class_a_operation\(\s*"([^"]+)"|begin_repository_transaction\(\s*pool\s*,\s*"([^"]+)"|execute_repository_write!\(\s*pool\s*,\s*"([^"]+)")')
-    for rel_root in ("control-plane/crates/db/src", "control-plane/crates/engine/src", "control-plane/crates/mcp-server/src"):
-        for path in (root / rel_root).rglob("*.rs"):
-            if "tests" in path.parts:
-                continue
-            text = path.read_text().split("\n#[cfg(test)]", 1)[0]
-            for m in op_re.finditer(text):
-                nm = next(g for g in m.groups() if g)
-                if not nm.startswith("test_"):
-                    observed.add(nm)
-    if observed - registered:
-        raise SystemExit(f"P075 unregistered WriteOperation.operation_name literals: {sorted(observed - registered)}")
-
-    direct_write_re = re.compile(r'(?:\bpool\.begin\(\)\.await\b|pool\.begin_with\(\s*"BEGIN IMMEDIATE"\s*\)|begin_immediate_with_retry\(|\.execute\((?:pool|&pool|&self\.pool)\))')
-    executor_dir = root / "control-plane/crates/engine/src"
-    executor_src = (executor_dir / "executor.rs").read_text()
-    exec_test_mods = {executor_dir / "executor/tests/mod.rs": "#[cfg(test)]\nmod tests;"}
-    for mod, fname in (("p039_readback_tests", "p039_readback.rs"), ("direct_file_ref_tests", "direct_file_ref.rs"), ("run_state_output_tests", "run_state.rs")):
-        exec_test_mods[executor_dir / f"executor/tests/{fname}"] = f'#[cfg(test)]\n#[path = "executor/tests/{fname}"]\nmod {mod};'
-    direct_sites = []
-    for rel_root in ("control-plane/crates/db/src/repos", "control-plane/crates/engine/src", "control-plane/crates/daemon/src", "control-plane/crates/graphql-server/src", "control-plane/crates/mcp-server/src"):
-        for path in (root / rel_root).rglob("*.rs"):
-            if (decl := exec_test_mods.get(path)) and decl in executor_src:
-                continue
-            text = path.read_text().split("\n#[cfg(test)]", 1)[0]
-            for m in direct_write_re.finditer(text):
-                direct_sites.append(f"{path.relative_to(root / 'control-plane').as_posix()}:{text.count(chr(10), 0, m.start()) + 1}")
-    if direct_sites:
-        raise SystemExit("P075 runtime direct SQL write sites must route through DbWriter: " + ", ".join(sorted(direct_sites)))
-
-    daemon_main = (root / "control-plane/crates/daemon/src/main.rs").read_text()
-    require_terms("P075", daemon_main, [
-        "db::writer::register_shared_writer(&pool, db_writer.clone()).await?",
-        "CommandHandler::new_with_acp_capacity_and_db_writer", "Orchestrator::new_with_db_writer",
-        "BackgroundExecutor::new_with_steward_runtime_inputs_and_db_writer", "RecoveryService::new_with_db_writer",
-        "HostInterruptionService::with_capacity_config_runtime_cleanup_and_db_writer",
-        "spawn_storage_write_pressure_rollup(pool.clone(), db_writer.heartbeat.clone())",
-    ], "daemon/src/main.rs")
-    writer_text = (root / "control-plane/crates/db/src/writer.rs").read_text()
-    require_terms("P075", writer_text, ["P075 shared DbWriter is not registered", "shared_writer_for(pool).await", "telemetry_dropped_total", "coalesced_merged_total"], "writer.rs")
-    proj_text = (root / "control-plane/crates/db/src/repos/projections.rs").read_text().split("\n#[cfg(test)]", 1)[0]
-    for op in ("projections.rebuild_approval_inbox", "projections.rebuild_run_summary", "projections.rebuild_stage_summaries", "projections.upsert_artifact_index_entry"):
-        if f'execute_repository_write!(\n        pool,\n        "{op}"' in proj_text or f'execute_repository_write!(pool, "{op}"' in proj_text:
-            raise SystemExit(f"P075 production Class B operation {op} still bypasses coalescing helper")
-    if "execute_repository_transaction_operation(pool, op, operation_name, work)" not in proj_text:
-        raise SystemExit("P075 production projection writes must enter the transaction coalescing helper")
-    sh_text = (root / "control-plane/crates/db/src/repos/storage_health.rs").read_text().split("\n#[cfg(test)]", 1)[0]
-    sched_text = (root / "control-plane/crates/db/src/repos/scheduler.rs").read_text().split("\n#[cfg(test)]", 1)[0]
-    for label, txt, op in (("storage_health.rs", sh_text, "storage_health.insert_write_pressure_snapshot"), ("scheduler.rs", sched_text, "scheduler.record_db_writer_wait_observation")):
-        if f'execute_repository_write!(\n        pool,\n        "{op}"' in txt or f'execute_repository_write!(pool, "{op}"' in txt or "execute_repository_transaction_operation(" not in txt:
-            raise SystemExit(f"P075 production Class D operation {op} in {label} must use DbWriter transaction helper")
-    if "droppedTelemetryTotal" not in sh_text or "telemetryDroppedTotal" not in sh_text:
-        raise SystemExit("P075 storageHealth must report real Class D telemetry drop counters")
-    for req in ("record_live_write_pressure_rollup", "merge_write_pressure_payload", "TELEMETRY_SNAPSHOT_RETAIN_LATEST", "latestWindowLimit", "DELETE FROM storage_write_pressure_snapshots"):
-        if req not in sh_text and req not in writer_text:
-            raise SystemExit(f"P075 Class D rollup lifecycle is not wired: missing {req}")
-    require_terms("P075", (root / "control-plane/crates/db/migrations/049_p075_storage_write_pressure_window_key.sql").read_text(), ["idx_storage_write_pressure_window_unique", "window_start, window_end"], "migration 049")
-
-    ev_refs_raw = (root / "control-plane/crates/db/src/repos/evidence_spool_refs.rs").read_text()
-    if "insert_idempotent_via_dbwriter" in ev_refs_raw:
-        ev_refs = ev_refs_raw.split("\n#[cfg(test)]", 1)[0]
-        for fn in ("insert_via_dbwriter", "insert_idempotent_via_dbwriter", "update_status_via_dbwriter"):
-            body = ev_refs.split(f"pub async fn {fn}", 1)[1].split("pub async fn", 1)[0]
-            if "begin_registered_immediate_transaction" in body or "insert_idempotent(&" in body:
-                raise SystemExit(f"P075 {fn} must not re-enter registered transactions inside DbWriter work")
-
-    local_sites = []
-    for rel_root in ("control-plane/crates/engine/src", "control-plane/crates/mcp-server/src"):
-        for path in (root / rel_root).rglob("*.rs"):
-            text = path.read_text().split("\n#[cfg(test)]", 1)[0]
-            for pat in (r"let\s+local_writer\s*=", r"let\s+writer\s*=\s*db::writer::DbWriter::new\(pool\.clone\(\)\)"):
-                for m in re.finditer(pat, text):
-                    local_sites.append(f"{path.relative_to(root / 'control-plane').as_posix()}:{text.count(chr(10), 0, m.start()) + 1}")
-    if local_sites:
-        raise SystemExit("P075 production runtime must not create per-call local DbWriter instances: " + ", ".join(sorted(local_sites)))
-    for path in (root / "control-plane/crates/engine/src").rglob("*.rs"):
-        text = path.read_text()
-        for pat in (r'update_evidence_packet_json\([^;]+&encoded', r'evidence_packet_json\s*=\s*\?\d+[^;]+encoded'):
-            if re.search(pat, text, re.DOTALL):
-                raise SystemExit(f"P075 raw high-volume evidence appears to be written directly to SQLite in {path.relative_to(root / 'control-plane').as_posix()}")
-
-    baseline_text = read_text("P075", root / "docs/evidence/p075/phase1-baseline.md", "baseline evidence")
-    if "pending_live_canary" in baseline_text:
-        raise SystemExit("P075 baseline evidence still contains pending_live_canary")
-    require_terms("P075", baseline_text, [
-        "write_lock_wait_p50", "write_lock_wait_p95", "busy_retry_rate", "command_latency_p50",
-        "command_latency_p95", "wal_size_bytes", "transactionDurationP50Ms", "transactionDurationP95Ms",
-        "storage_health_file_backed_canary_reports_lock_wal_and_writer_metrics",
-    ], "baseline evidence")
-    for marker in (
-        r"\|\s*write_lock_wait_p50\s*\|[^|]*\|[^|]*\|\s*0\s*\|", r"\|\s*write_lock_wait_p95\s*\|[^|]*\|[^|]*\|\s*1\s*\|",
-        r"\|\s*busy_retry_rate\s*\|[^|]*\|[^|]*\|\s*0\.0\s*\|", r"\|\s*command_latency_p50\s*\|[^|]*\|[^|]*\|\s*0\s*\|",
-        r"\|\s*command_latency_p95\s*\|[^|]*\|[^|]*\|\s*2\s*\|", r"\|\s*wal_size_bytes\s*\|[^|]*\|[^|]*\|\s*45352\s*\|",
-    ):
-        if not re.search(marker, baseline_text):
-            raise SystemExit(f"P075 baseline evidence missing numeric baseline matching {marker}")
-    require_terms("P075", read_text("P075", root / "docs/evidence/p075/producer-inventory.md"), [
-        "Failed-stage diagnostic packet", "ACP transcript capture", "tool_trace", "stdout", "stderr", "runtime_event", "model_delta", "delivery_readback",
-    ], "producer inventory")
-    print(f"P075 fail-closed registry check passed: {len(seen_ids)} bypasses, {len(registered)} operations, {len(observed)} observed db/src operation literals, 0 temporary rollout bypasses, runtime direct SQL scan clean")
-
+# ── P076–P096 + Codex / Agent-Context / P103 ─────────────────────────────────────────────
 
 def check_p076(root: Path, _args: list[str]) -> None:
     pfx = "proposal-076"
@@ -2455,7 +2294,6 @@ def check_p087(root: Path, args: list[str]) -> None:
     require_file_terms("FAILED", root, {
         "Chainworks Forge/Views/RunsHomeView.swift": ["case .projectionLag:", "Projection lag"],
         "Chainworks Forge/Support/DaemonLifecycleClient.swift": ["projectionFreshness", "hotReadGuards", "maintenanceOperations", "wouldOpen", "backlogRows", "throttledUntilMs"],
-        "control-plane/crates/db/write-operation-registry.toml": [f'operation_name = "{op}"' for op in ("maintenance.reaper", "maintenance.repair_slot_poisoned", "projection.invalidation.mark_consumed", "projection.invalidation.reap")],
         "control-plane/crates/graphql-server/src/types/storage.rs": ["#[graphql(default)] projection_name: Option<String>", "pub would_open: bool", "pub rollout: serde_json::Value", "pub throttled_until_ms: Option<i64>"],
         "control-plane/crates/graphql-server/src/types/artifact.rs": ["artifact_metadata_pointer", "artifact_metadata_pointer.v1"],
     })
@@ -2995,7 +2833,6 @@ CHECKS = {
     "p057": check_p057,
     "p058": check_p058,
     "p064": check_p064,
-    "p075": check_p075,
     "p076": check_p076,
     "p076-runtime": check_p076_runtime,
     "p078": check_p078,

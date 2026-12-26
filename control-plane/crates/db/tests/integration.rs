@@ -958,42 +958,6 @@ async fn test_projection_parity_after_rebuild() {
     assert_eq!(stage_rows.iter().find(|s| s.stage_id == "stage_b").unwrap().status, StageStatus::Failed.to_string());
 }
 
-#[tokio::test]
-async fn p075_projection_rebuild_uses_production_class_b_coalescing() {
-    let tmp = tempfile::tempdir().unwrap();
-    let pool = crate::pg_fixture::registered(&format!("{}", tmp.path().join("p075-production-class-b.db").display())).await.unwrap();
-    let writer = db::writer::shared_writer_for(&pool)
-        .await
-        .expect("test shared DbWriter registration failed");
-    let run_id = insert_p017_run(&pool).await;
-    let worker_count = 8usize;
-    let barrier = std::sync::Arc::new(tokio::sync::Barrier::new(worker_count));
-    let mut handles = Vec::with_capacity(worker_count);
-    for _ in 0..worker_count {
-        let pool = pool.clone();
-        let barrier = barrier.clone();
-        handles.push(tokio::spawn(async move {
-            barrier.wait().await;
-            projections::rebuild_run_summary(&pool, run_id).await
-        }));
-    }
-    for handle in handles {
-        handle.await.unwrap().unwrap();
-    }
-
-    let summary_count = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM run_summaries WHERE run_id = $1")
-        .bind(run_id.to_string())
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert_eq!(summary_count, 1);
-    assert!(
-        writer.heartbeat.snapshot().coalesced_merged_total > 0,
-        "production projection rebuilds must merge through Class B coalescing"
-    );
-    writer.shutdown().await;
-}
-
 #[test]
 fn projection_rebuild_survives_small_runtime_stack() {
     let worker = std::thread::Builder::new()

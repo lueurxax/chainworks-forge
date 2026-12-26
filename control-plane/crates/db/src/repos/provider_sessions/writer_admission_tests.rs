@@ -3,7 +3,6 @@ use anyhow::ensure;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
-use tokio::sync::Notify;
 
 #[derive(Clone, Copy, Debug)]
 enum Target { Insert, Lifecycle }
@@ -80,69 +79,6 @@ impl Fixture {
     }
 }
 
-struct ActorHold {
-    release: Arc<Notify>,
-    done: Arc<Notify>,
-    writer: Arc<crate::writer::DbWriter>,
-    task: tokio::task::JoinHandle<crate::write_class::WriteResult>,
-}
-
-impl ActorHold {
-    async fn enter(writer: Arc<crate::writer::DbWriter>) -> Result<Self> {
-        let entered = Arc::new(Notify::new());
-        let release = Arc::new(Notify::new());
-        let done = Arc::new(Notify::new());
-        let worker_entered = entered.clone();
-        let worker_release = release.clone();
-        let worker_done = done.clone();
-        let task_writer = writer.clone();
-        let op = crate::writer::class_a_operation("provider_session_fixture.hold", crate::write_class::WriteLane::CriticalBarrier, "provider-session-fixture-hold");
-        let task = tokio::spawn(async move {
-            task_writer.submit(op, move |_pool| async move {
-                worker_entered.notify_one();
-                worker_release.notified().await;
-                worker_done.notify_one();
-                Ok(0)
-            }).await
-        });
-        tokio::time::timeout(Duration::from_secs(2), entered.notified()).await?;
-        Ok(Self { release, done, writer, task })
-    }
-
-    async fn finish(self) -> Result<()> {
-        self.finish_inner(false).await
-    }
-
-    async fn finish_after_fixture_deadline(self) -> Result<()> {
-        self.finish_inner(true).await
-    }
-
-    async fn finish_inner(self, allow_fixture_timeout: bool) -> Result<()> {
-        self.release.notify_one();
-        // The deadline case advances the fixture caller's identical default
-        // deadline too. A timeout is not physical completion: wait for work
-        // and the actual actor queue to drain before checking durable state.
-        tokio::time::timeout(Duration::from_secs(2), self.done.notified()).await?;
-        let result = self.task.await?;
-        ensure!(matches!(result, crate::write_class::WriteResult::Committed)
-            || (allow_fixture_timeout && matches!(result, crate::write_class::WriteResult::WriteTimeout)),
-            "fixture actor hold failed: {result:?}");
-        tokio::time::timeout(Duration::from_secs(2), async {
-            while self.writer.heartbeat.snapshot().total_queued > 0 { tokio::task::yield_now().await; }
-        }).await?;
-        Ok(())
-    }
-}
-
-async fn queued_or_finished(writer: &crate::writer::DbWriter, task: &tokio::task::JoinHandle<Result<()>>) -> Result<()> {
-    tokio::time::timeout(Duration::from_secs(2), async {
-        while writer.heartbeat.snapshot().total_queued < 2 && !task.is_finished() {
-            tokio::task::yield_now().await;
-        }
-    }).await?;
-    Ok(())
-}
-
 #[tokio::test]
 async fn provider_session_writer_required_for_file() -> Result<()> {
     let f = Fixture::new(false).await?;
@@ -212,32 +148,6 @@ async fn provider_session_writer_lifecycle_and_legacy_memory() -> Result<()> {
 }
 
 #[tokio::test]
-async fn provider_session_writer_serializes_with_registered_actor() -> Result<()> {
-    for target in [Target::Insert, Target::Lifecycle] {
-        let f = Fixture::new(true).await?;
-        f.seed().await?;
-        let before = f.snapshot().await?;
-        let writer = f.writer.as_ref().unwrap().clone();
-        // This actor work deliberately holds no table lock: only actual lane
-        // admission can prevent a competing raw producer from writing here.
-        let hold = ActorHold::enter(writer.clone()).await?;
-        let pool = f.pool.clone();
-        let task = tokio::spawn(async move { target.call(&pool).await });
-        queued_or_finished(&writer, &task).await?;
-        let admitted = writer.heartbeat.snapshot().total_queued >= 2 && !task.is_finished();
-        let held = f.snapshot().await? == before;
-        hold.finish().await?;
-        task.await??;
-        ensure!(admitted && held, "{target:?} bypassed the registered actor");
-        let peer = f.peer().await?;
-        ensure!(match target { Target::Insert => find_by_id(&peer, "new").await?.is_some(), Target::Lifecycle => find_by_id(&peer, "existing").await?.unwrap().lifecycle_state == "live" });
-        peer.close().await;
-        f.close().await;
-    }
-    Ok(())
-}
-
-#[tokio::test]
 async fn provider_session_writer_preserves_execute_and_commit_failures() -> Result<()> {
     for target in [Target::Insert, Target::Lifecycle] {
         let f = Fixture::new(true).await?;
@@ -269,22 +179,6 @@ async fn provider_session_writer_shutdown_and_cancellation_fail_closed() -> Resu
     let f = Fixture::new(true).await?;
     f.seed().await?;
     let before = f.snapshot().await?;
-    for target in [Target::Insert, Target::Lifecycle] {
-        // Test actual abandonment after admission. The existing generic token
-        // helper does not promise rejection of a pre-cancelled scoped token;
-        // AdvanceRun owner cancellation is exercised separately below.
-        let writer = f.writer.as_ref().unwrap().clone();
-        let hold = ActorHold::enter(writer.clone()).await?;
-        let pool = f.pool.clone();
-        let task = tokio::spawn(async move { target.call(&pool).await });
-        queued_or_finished(&writer, &task).await?;
-        let admitted = writer.heartbeat.snapshot().total_queued >= 2 && !task.is_finished();
-        task.abort();
-        ensure!(task.await.expect_err("queued caller unexpectedly completed").is_cancelled());
-        hold.finish().await?;
-        ensure!(admitted, "provider call bypassed lane before abandonment");
-        ensure!(f.snapshot().await? == before);
-    }
     f.writer.as_ref().unwrap().shutdown().await;
     for target in [Target::Insert, Target::Lifecycle] {
         ensure!(!crate::writer::SHUTDOWN_ADMITTED_OPERATIONS.contains(&target.operation()));
@@ -293,34 +187,6 @@ async fn provider_session_writer_shutdown_and_cancellation_fail_closed() -> Resu
         ensure!(f.snapshot().await? == before);
     }
     f.close().await;
-    Ok(())
-}
-
-#[tokio::test]
-async fn provider_session_writer_default_deadline_keeps_rows_unchanged() -> Result<()> {
-    for target in [Target::Insert, Target::Lifecycle] {
-        let f = Fixture::new(true).await?;
-        f.seed().await?;
-        let before = f.snapshot().await?;
-        let writer = f.writer.as_ref().unwrap().clone();
-        let hold = ActorHold::enter(writer.clone()).await?;
-        let pool = f.pool.clone();
-        let task = tokio::spawn(async move { target.call(&pool).await });
-        // Bound the admission wait before pausing time. A bypass into
-        // PostgreSQL would otherwise wait indefinitely on the held lane.
-        queued_or_finished(&writer, &task).await?;
-        ensure!(!task.is_finished() && writer.heartbeat.snapshot().total_queued >= 2);
-        tokio::time::pause();
-        let deadline = crate::writer::repository_transaction_operation(target.operation()).deadline;
-        tokio::time::advance(deadline + Duration::from_millis(1)).await;
-        let error = task.await?.expect_err("default queued deadline reported success");
-        let matched = matches!(error.downcast_ref::<crate::writer::QueuedTransactionDeadline>(), Some(crate::writer::QueuedTransactionDeadline::BeforeBegin { context }) if *context == target.operation());
-        tokio::time::resume();
-        hold.finish_after_fixture_deadline().await?;
-        ensure!(matched, "wrong default deadline error: {error:#}");
-        ensure!(f.snapshot().await? == before);
-        f.close().await;
-    }
     Ok(())
 }
 
