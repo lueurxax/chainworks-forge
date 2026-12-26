@@ -801,7 +801,31 @@
       "rollout_contract_cutover_policy_revision",
       "rollout_contract_diagnostic_redaction",
       "rollout_contract_next_steps"
-    ]
+    ],
+    "shared--rollback-disposition-p036-flat-timeline": {
+      "schema_version": "rollback_disposition_v1",
+      "mode": "revert_to_p036_flat_timeline_rendering",
+      "data_loss_risk": "none",
+      "steps": [
+        "Revert SwiftUI timeline changes to restore flat P036 selector.",
+        "No data migration or server state change needed."
+      ]
+    },
+    "shared--p095-metrics": {
+      "adoption_metric": "p095_two_phase_dispatch_percent",
+      "operational_metrics": [
+        "p095_phase_turn_total{phase,outcome}"
+      ]
+    },
+    "shared--p095-commands": {
+      "allowlist": [
+        "./scripts/test-gate.sh proposal-095"
+      ]
+    },
+    "shared--rollback-disposition-flag-disable": {
+      "mode": "feature_flag_disable_or_enforcement_mode_permissive",
+      "data_loss_risk": "none"
+    }
   },
   "fixtures": {
     "docs/evidence/rollout-contract/negative/invalid-cutover-applicable-to.json": {
@@ -842,8 +866,7 @@
       },
       "hold_conditions": [],
       "rollback_disposition": {
-        "mode": "feature_flag_disable_or_enforcement_mode_permissive",
-        "data_loss_risk": "none"
+        "$use": "shared--rollback-disposition-flag-disable"
       },
       "cutover_policy": {
         "$use": "invalid-cutover-applicable-to--cutover_policy",
@@ -875,8 +898,7 @@
         "missing_contract"
       ],
       "rollback_disposition": {
-        "mode": "feature_flag_disable_or_enforcement_mode_permissive",
-        "data_loss_risk": "none"
+        "$use": "shared--rollback-disposition-flag-disable"
       }
     },
     "docs/evidence/rollout-contract/negative/p058-missing-escalation-readback.json": {
@@ -1099,8 +1121,7 @@
           "rollout_contract_enforcement_mode": "enforce",
           "rollout_contract_hold_conditions": [],
           "rollout_contract_rollback_disposition": {
-            "mode": "feature_flag_disable_or_enforcement_mode_permissive",
-            "data_loss_risk": "none"
+            "$use": "shared--rollback-disposition-flag-disable"
           },
           "rollout_contract_source_lane": "run_report"
         }
@@ -1115,19 +1136,14 @@
         "p095"
       ],
       "commands": {
-        "allowlist": [
-          "./scripts/test-gate.sh proposal-095"
-        ]
+        "$use": "shared--p095-commands"
       },
       "migrations": {
         "not_applicable": false,
         "description": "Forward-only additive migration 100_p095_two_phase_code_writer.sql."
       },
       "metrics": {
-        "adoption_metric": "p095_two_phase_dispatch_percent",
-        "operational_metrics": [
-          "p095_phase_turn_total{phase,outcome}"
-        ]
+        "$use": "shared--p095-metrics"
       },
       "readback_lanes": [
         "run_report",
@@ -1171,19 +1187,14 @@
         "p095"
       ],
       "commands": {
-        "allowlist": [
-          "./scripts/test-gate.sh proposal-095"
-        ]
+        "$use": "shared--p095-commands"
       },
       "migrations": {
         "not_applicable": false,
         "description": "Forward-only additive migration 100_p095_two_phase_code_writer.sql."
       },
       "metrics": {
-        "adoption_metric": "p095_two_phase_dispatch_percent",
-        "operational_metrics": [
-          "p095_phase_turn_total{phase,outcome}"
-        ]
+        "$use": "shared--p095-metrics"
       },
       "readback_lanes": [
         "run_report",
@@ -1231,19 +1242,14 @@
         "p095"
       ],
       "commands": {
-        "allowlist": [
-          "./scripts/test-gate.sh proposal-095"
-        ]
+        "$use": "shared--p095-commands"
       },
       "migrations": {
         "not_applicable": false,
         "description": "Forward-only additive migration 100_p095_two_phase_code_writer.sql."
       },
       "metrics": {
-        "adoption_metric": "p095_two_phase_dispatch_percent",
-        "operational_metrics": [
-          "p095_phase_turn_total{phase,outcome}"
-        ]
+        "$use": "shared--p095-metrics"
       },
       "readback_lanes": [
         "run_report",
@@ -1290,19 +1296,14 @@
         "p095"
       ],
       "commands": {
-        "allowlist": [
-          "./scripts/test-gate.sh proposal-095"
-        ]
+        "$use": "shared--p095-commands"
       },
       "migrations": {
         "not_applicable": false,
         "description": "Forward-only additive migration 100_p095_two_phase_code_writer.sql."
       },
       "metrics": {
-        "adoption_metric": "p095_two_phase_dispatch_percent",
-        "operational_metrics": [
-          "p095_phase_turn_total{phase,outcome}"
-        ]
+        "$use": "shared--p095-metrics"
       },
       "readback_lanes": [
         "run_report",
@@ -1357,8 +1358,7 @@
       },
       "hold_conditions": [],
       "rollback_disposition": {
-        "mode": "feature_flag_disable_or_enforcement_mode_permissive",
-        "data_loss_risk": "none"
+        "$use": "shared--rollback-disposition-flag-disable"
       },
       "decision_vocabulary": [
         "pass",
@@ -2657,24 +2657,21 @@
       "proposal_id": "proposal-084",
       "proposal_revision_id": "p084-r5",
       "rollout_contract_rollback_disposition": {
-        "mode": "feature_flag_disable_or_enforcement_mode_permissive",
-        "data_loss_risk": "none"
+        "$use": "shared--rollback-disposition-flag-disable"
       },
       "rollout_contract_action_id": "p084-action-00000000-0000-0000-0000-000000000001",
       "rollout_contract_cutover_policy_revision": "p084-cutover-v1",
       "parity_lanes": {
         "mcp": {
           "rollout_contract_rollback_disposition": {
-            "mode": "feature_flag_disable_or_enforcement_mode_permissive",
-            "data_loss_risk": "none"
+            "$use": "shared--rollback-disposition-flag-disable"
           },
           "rollout_contract_action_id": "p084-action-00000000-0000-0000-0000-000000000001",
           "rollout_contract_cutover_policy_revision": "p084-cutover-v1"
         },
         "release_receipt": {
           "rollout_contract_rollback_disposition": {
-            "mode": "feature_flag_disable_or_enforcement_mode_permissive",
-            "data_loss_risk": "none"
+            "$use": "shared--rollback-disposition-flag-disable"
           },
           "rollout_contract_action_id": "p084-action-00000000-0000-0000-0000-000000000001",
           "rollout_contract_cutover_policy_revision": "p084-cutover-v1"
@@ -3351,13 +3348,7 @@
       "enforcement_mode_reason": "ui_read_only_timeline_refinement",
       "hold_conditions": [],
       "rollback_disposition": {
-        "schema_version": "rollback_disposition_v1",
-        "mode": "revert_to_p036_flat_timeline_rendering",
-        "data_loss_risk": "none",
-        "steps": [
-          "Revert SwiftUI timeline changes to restore flat P036 selector.",
-          "No data migration or server state change needed."
-        ]
+        "$use": "shared--rollback-disposition-p036-flat-timeline"
       },
       "source_lane": "run_report",
       "enabled_state": "enabled",
@@ -3380,13 +3371,7 @@
           "hold_conditions": [],
           "rollback_disposition": {
             "$replace": {
-              "schema_version": "rollback_disposition_v1",
-              "mode": "revert_to_p036_flat_timeline_rendering",
-              "data_loss_risk": "none",
-              "steps": [
-                "Revert SwiftUI timeline changes to restore flat P036 selector.",
-                "No data migration or server state change needed."
-              ]
+              "$use": "shared--rollback-disposition-p036-flat-timeline"
             }
           },
           "action_id": "rollout_contract_check:p103-check-00000000-0000-0000-0000-000000000001",
@@ -3406,13 +3391,7 @@
           "hold_conditions": [],
           "rollback_disposition": {
             "$replace": {
-              "schema_version": "rollback_disposition_v1",
-              "mode": "revert_to_p036_flat_timeline_rendering",
-              "data_loss_risk": "none",
-              "steps": [
-                "Revert SwiftUI timeline changes to restore flat P036 selector.",
-                "No data migration or server state change needed."
-              ]
+              "$use": "shared--rollback-disposition-p036-flat-timeline"
             }
           },
           "source_lane": "mcp",
@@ -3433,13 +3412,7 @@
           "hold_conditions": [],
           "rollback_disposition": {
             "$replace": {
-              "schema_version": "rollback_disposition_v1",
-              "mode": "revert_to_p036_flat_timeline_rendering",
-              "data_loss_risk": "none",
-              "steps": [
-                "Revert SwiftUI timeline changes to restore flat P036 selector.",
-                "No data migration or server state change needed."
-              ]
+              "$use": "shared--rollback-disposition-p036-flat-timeline"
             }
           },
           "source_lane": "release_receipt",

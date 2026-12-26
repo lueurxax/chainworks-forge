@@ -29,37 +29,31 @@ def executed_tests(code, output):
     return count
 
 
-def test_artifact(output, name):
+def _single_artifact(output, predicate, error):
     matches = set()
     for line in output.splitlines():
         if not line.startswith('{'):
             continue
         row = json.loads(line)
         target = row.get('target', {})
-        if (row.get('reason') == 'compiler-artifact' and target.get('name') == name
-                and ('test' in target.get('kind', []) or row.get('profile', {}).get('test') is True)
-                and row.get('executable')):
+        if row.get('reason') == 'compiler-artifact' and row.get('executable') and predicate(row, target):
             matches.add(row['executable'])
     if len(matches) != 1:
-        raise RuntimeError('execution_isolation_test_artifact_missing_or_ambiguous')
+        raise RuntimeError(error)
     return Path(matches.pop())
+
+
+def test_artifact(output, name):
+    def match(row, target):
+        return target.get('name') == name and ('test' in target.get('kind', []) or row.get('profile', {}).get('test') is True)
+    return _single_artifact(output, match, 'execution_isolation_test_artifact_missing_or_ambiguous')
 
 
 def production_artifact(output):
-    matches = set()
     manifest = str(ROOT / 'control-plane/crates/daemon/Cargo.toml')
-    for line in output.splitlines():
-        if not line.startswith('{'):
-            continue
-        row = json.loads(line)
-        target = row.get('target', {})
-        if (row.get('reason') == 'compiler-artifact' and target.get('name') == 'control-plane'
-                and target.get('kind') == ['bin'] and row.get('profile', {}).get('test') is False
-                and row.get('manifest_path') == manifest and row.get('executable')):
-            matches.add(row['executable'])
-    if len(matches) != 1:
-        raise RuntimeError('execution_isolation_production_artifact_missing_or_ambiguous')
-    return Path(matches.pop())
+    def match(row, target):
+        return target.get('name') == 'control-plane' and target.get('kind') == ['bin'] and row.get('profile', {}).get('test') is False and row.get('manifest_path') == manifest
+    return _single_artifact(output, match, 'execution_isolation_production_artifact_missing_or_ambiguous')
 
 
 def capture(command, log, env, timeout=1800):
