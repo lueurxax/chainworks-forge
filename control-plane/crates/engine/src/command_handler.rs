@@ -3067,12 +3067,12 @@ impl CommandHandler {
                     ApprovalResolutionDecision::Approved => "approve",
                     ApprovalResolutionDecision::Rejected => "reject",
                 };
-                let current_fp = approval_caller_fingerprint(journal);
+                let current_fp = approval_caller_fingerprint(&journal);
                 // SEC-P081-M002: canonical request hash covers action, approval_id,
                 // caller_class, and principal_id. Excludes request_id, timestamps, and
                 // retry metadata so retries with the same logical request compare equal.
                 let current_request_hash =
-                    approval_request_hash(action_name, c.approval_id, journal);
+                    approval_request_hash(action_name, c.approval_id, &journal);
                 match approval_mutation_idempotency::lookup_for_replay(&self.pool, key).await {
                     Ok(Some(record)) => {
                         // SEC-P081-M002: check request_hash first when present.
@@ -4633,7 +4633,7 @@ impl CommandHandler {
                                     stage_id: c.stage_id.clone(),
                                     source_stage_execution_id: old_stage.id,
                                     retry_stage_execution_id: new_stage.id,
-                                    retry_attempt_number: next_attempt_number,
+                                    retry_attempt_number: new_stage.attempt_number,
                                     target_agent_execution_id: None,
                                     scope_kind: domain::retry_instruction::RetryInstructionScopeKind::FullStageRetry,
                                     instruction_text: instruction_text.clone(),
@@ -7097,7 +7097,7 @@ impl CommandHandler {
                     stage_id: stage_id.to_string(),
                     source_stage_execution_id: old_stage.id,
                     retry_stage_execution_id: new_stage.id,
-                    retry_attempt_number: next_attempt_number,
+                    retry_attempt_number: new_stage.attempt_number,
                     target_agent_execution_id: None,
                     scope_kind,
                     instruction_text: instruction_text.to_string(),
@@ -7681,7 +7681,7 @@ impl CommandHandler {
                     stage_id: stage_id.to_string(),
                     source_stage_execution_id: old_stage.id,
                     retry_stage_execution_id: new_stage.id,
-                    retry_attempt_number: next_attempt_number,
+                    retry_attempt_number: new_stage.attempt_number,
                     target_agent_execution_id: Some(agent_execution_id),
                     scope_kind: domain::retry_instruction::RetryInstructionScopeKind::TargetedRetry,
                     instruction_text: instruction_text.to_string(),

@@ -415,7 +415,7 @@ pub(crate) fn runtime_facts_require_session_invalidation(facts: &AgentExecutionR
 async fn active_generation_has_failed_fact(
     pool: &PgPool,
     generation_id: &str,
-    predicate: &str,
+    predicate: &'static str,
 ) -> Result<bool> {
     let sql = format!(
         r#"SELECT 1
@@ -427,7 +427,7 @@ async fn active_generation_has_failed_fact(
              AND {predicate}
            LIMIT 1"#
     );
-    Ok(sqlx::query(&sql)
+    Ok(sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(generation_id)
         .fetch_optional(pool)
         .await?
