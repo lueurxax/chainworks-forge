@@ -1,4 +1,4 @@
-// boundary-no-op: internal engine deduplication and unwired orphan retirement; no boundary contract change
+// boundary-no-op: intra-file structural deduplication only; preflight policy and contract checks unchanged
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
 use db::repos::rollout_contract_checks::{
@@ -885,62 +885,52 @@ async fn upsert_linted_contract_check(
     let now = Utc::now();
     let metadata = proposal_metadata_from_artifact(pool, run, Some(approved_proposal)).await?
         .unwrap_or_else(ProposalMetadata::unknown);
-    let proposal_path = match rollout_input_path(run, approved_proposal)
-    {
-        Ok(path) => path,
-        Err(error) => {
-            return upsert_invalid_rollout_contract_check_from_artifact(
+    let invalid_artifact = |reason: &str, diagnostic: String| {
+        let reasons = vec![reason.to_string()];
+        let diagnostics = vec![bounded_diagnostic(diagnostic)];
+        async move {
+            upsert_invalid_rollout_contract_check_from_artifact(
                 pool,
                 run,
                 approved_proposal,
                 policy.enforcement_mode.clone(),
                 retry_count,
-                vec!["unsafe_approved_proposal_artifact_path".to_string()],
-                vec![bounded_diagnostic(format!(
-                    "approved proposal artifact path rejected: {error}"
-                ))],
+                reasons,
+                diagnostics,
             )
             .await
             .map(Some)
+        }
+    };
+    let proposal_path = match rollout_input_path(run, approved_proposal) {
+        Ok(path) => path,
+        Err(error) => {
+            return invalid_artifact(
+                "unsafe_approved_proposal_artifact_path",
+                format!("approved proposal artifact path rejected: {error}"),
+            )
+            .await;
         }
     };
     let data = match read_proposal_input(pool, run, approved_proposal, &proposal_path).await {
         Ok(data) => data,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => {
-            return upsert_invalid_rollout_contract_check_from_artifact(
-                pool,
-                run,
-                approved_proposal,
-                policy.enforcement_mode.clone(),
-                retry_count,
-                vec!["invalid_approved_proposal_artifact".to_string()],
-                vec![bounded_diagnostic(format!(
-                    "read approved proposal artifact {}: {error}",
-                    proposal_path.display()
-                ))],
+            return invalid_artifact(
+                "invalid_approved_proposal_artifact",
+                format!("read approved proposal artifact {}: {error}", proposal_path.display()),
             )
-            .await
-            .map(Some)
+            .await;
         }
     };
     let proposal_value: serde_json::Value = match serde_json::from_slice(&data) {
         Ok(value) => value,
         Err(error) => {
-            return upsert_invalid_rollout_contract_check_from_artifact(
-                pool,
-                run,
-                approved_proposal,
-                policy.enforcement_mode.clone(),
-                retry_count,
-                vec!["invalid_approved_proposal_artifact".to_string()],
-                vec![bounded_diagnostic(format!(
-                    "parse approved proposal artifact {}: {error}",
-                    proposal_path.display()
-                ))],
+            return invalid_artifact(
+                "invalid_approved_proposal_artifact",
+                format!("parse approved proposal artifact {}: {error}", proposal_path.display()),
             )
-            .await
-            .map(Some)
+            .await;
         }
     };
 
@@ -1546,23 +1536,38 @@ struct RolloutContractSource {
     extraction_failures: Vec<String>,
 }
 
+fn rollout_contract_lint_for_bytes(
+    data: &[u8],
+    proposal_path: &std::path::Path,
+    workspace_root: &str,
+    invalid_code: &str,
+) -> Result<(Vec<String>, Option<serde_json::Value>)> {
+    let proposal_value: serde_json::Value = match serde_json::from_slice(data) {
+        Ok(value) => value,
+        Err(_) => return Ok((vec![invalid_code.to_string()], None)),
+    };
+    let Some(contract_source) =
+        extract_rollout_contract_source(&proposal_value, proposal_path, workspace_root)?
+    else {
+        return Ok((vec!["missing_rollout_contract_check".to_string()], None));
+    };
+    let mut lint = lint_rollout_contract(&contract_source.contract, workspace_root);
+    lint.failures.extend(contract_source.extraction_failures);
+    Ok((lint.failures, Some(contract_source.contract)))
+}
+
 pub(crate) fn approved_proposal_rollout_contract_lint_failures(
     data: &[u8],
     proposal_path: &std::path::Path,
     workspace_root: &str,
 ) -> Result<Vec<String>> {
-    let proposal_value: serde_json::Value = match serde_json::from_slice(data) {
-        Ok(value) => value,
-        Err(_) => return Ok(vec!["invalid_approved_proposal_artifact".to_string()]),
-    };
-    let Some(contract_source) =
-        extract_rollout_contract_source(&proposal_value, proposal_path, workspace_root)?
-    else {
-        return Ok(vec!["missing_rollout_contract_check".to_string()]);
-    };
-    let mut lint = lint_rollout_contract(&contract_source.contract, workspace_root);
-    lint.failures.extend(contract_source.extraction_failures);
-    Ok(lint.failures)
+    Ok(rollout_contract_lint_for_bytes(
+        data,
+        proposal_path,
+        workspace_root,
+        "invalid_approved_proposal_artifact",
+    )?
+    .0)
 }
 
 pub(crate) fn proposal_current_freeze_readiness_prompt_example() -> serde_json::Value {
@@ -1604,23 +1609,16 @@ pub(crate) fn proposal_current_freeze_readiness_failures(
     proposal_path: &std::path::Path,
     workspace_root: &str,
 ) -> Result<Vec<String>> {
-    let proposal_value: serde_json::Value = match serde_json::from_slice(data) {
-        Ok(value) => value,
-        Err(_) => return Ok(vec!["invalid_proposal_current_artifact".to_string()]),
-    };
-    let Some(contract_source) =
-        extract_rollout_contract_source(&proposal_value, proposal_path, workspace_root)?
-    else {
-        return Ok(vec!["missing_rollout_contract_check".to_string()]);
-    };
-    let mut lint = lint_rollout_contract(&contract_source.contract, workspace_root);
-    lint.failures.extend(contract_source.extraction_failures);
-    filter_materializable_fixture_failures(
-        &mut lint.failures,
-        &contract_source.contract,
+    let (mut failures, contract) = rollout_contract_lint_for_bytes(
+        data,
+        proposal_path,
         workspace_root,
-    );
-    Ok(lint.failures)
+        "invalid_proposal_current_artifact",
+    )?;
+    if let Some(contract) = contract {
+        filter_materializable_fixture_failures(&mut failures, &contract, workspace_root);
+    }
+    Ok(failures)
 }
 
 pub(crate) fn materialize_missing_rollout_contract_fixture_placeholders(
@@ -3424,28 +3422,24 @@ fn read_bounded_rollout_contract_input(path: &std::path::Path) -> std::io::Resul
     #[cfg(not(unix))]
     let file = std::fs::OpenOptions::new().read(true).open(path)?;
     let metadata = file.metadata()?;
-    if metadata.len() > MAX_ROLLOUT_CONTRACT_INPUT_BYTES {
-        return Err(std::io::Error::new(
+    let input_too_large = || {
+        std::io::Error::new(
             std::io::ErrorKind::InvalidData,
             format!(
                 "rollout contract input {} exceeds {} bytes",
                 path.display(),
                 MAX_ROLLOUT_CONTRACT_INPUT_BYTES
             ),
-        ));
+        )
+    };
+    if metadata.len() > MAX_ROLLOUT_CONTRACT_INPUT_BYTES {
+        return Err(input_too_large());
     }
     let mut bounded = file.take(MAX_ROLLOUT_CONTRACT_INPUT_BYTES + 1);
     let mut data = Vec::new();
     bounded.read_to_end(&mut data)?;
     if data.len() as u64 > MAX_ROLLOUT_CONTRACT_INPUT_BYTES {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            format!(
-                "rollout contract input {} exceeds {} bytes",
-                path.display(),
-                MAX_ROLLOUT_CONTRACT_INPUT_BYTES
-            ),
-        ));
+        return Err(input_too_large());
     }
     Ok(data)
 }

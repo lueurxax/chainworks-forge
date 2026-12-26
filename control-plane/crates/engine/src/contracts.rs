@@ -1,3 +1,4 @@
+// boundary-no-op: intra-file test-helper deduplication only; output contract validation unchanged
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -757,12 +758,7 @@ mod tests {
             Some(&schema),
         );
 
-        assert_eq!(result.status, ValidationStatus::Failed);
-        assert!(result
-            .validation_error
-            .as_deref()
-            .unwrap_or_default()
-            .contains("allowed values for status"));
+        assert_validation_failed_contains(&result, "allowed values for status");
 
         let alias_result = validate_output(
             "audit_report",
@@ -801,12 +797,7 @@ mod tests {
             Some(&schema),
         );
 
-        assert_eq!(result.status, ValidationStatus::Failed);
-        assert!(result
-            .validation_error
-            .as_deref()
-            .unwrap_or_default()
-            .contains("allowed values for status"));
+        assert_validation_failed_contains(&result, "allowed values for status");
     }
 
     #[test]
@@ -828,26 +819,63 @@ mod tests {
             Some(&schema),
         );
 
+        assert_validation_failed_contains(&result, "assessment.blockers must be an array");
+    }
+
+    fn assert_validation_failed_contains(result: &OutputValidationResult, expected: &str) {
         assert_eq!(result.status, ValidationStatus::Failed);
-        assert!(result
-            .validation_error
-            .as_deref()
-            .unwrap_or_default()
-            .contains("assessment.blockers must be an array"));
+        assert!(
+            result
+                .validation_error
+                .as_deref()
+                .unwrap_or_default()
+                .contains(expected),
+            "expected '{expected}' in {:?}",
+            result.validation_error
+        );
+    }
+
+    fn proposal_review_declared(
+        target_path: &str,
+        reuse_policy: Option<OutputReusePolicy>,
+        companion_path: &str,
+    ) -> DeclaredOutput {
+        DeclaredOutput {
+            output_name: "proposal_review".to_string(),
+            target_path: target_path.to_string(),
+            schema: Some(structured_schema()),
+            reuse_policy,
+            companion_output_name: Some("proposal_review_raw".to_string()),
+            companion_path: Some(companion_path.to_string()),
+        }
+    }
+
+    fn v2_proposal_review_summary_schema() -> OutputSchema {
+        let mut schema = structured_schema();
+        schema.contract_id = PROPOSAL_REVIEW_SUMMARY_V2_CONTRACT_ID.to_string();
+        schema.required_fields = vec![
+            "pass".into(),
+            "average_score".into(),
+            "aggregate_score".into(),
+            "min_individual_score".into(),
+            "blocker_count".into(),
+            "blocking_issues".into(),
+            "summary".into(),
+            "blocking_required_changes".into(),
+            "advisory_follow_ups".into(),
+            "recurring_themes".into(),
+            "decision".into(),
+        ];
+        schema
     }
 
     #[test]
     fn expected_output_specs_include_machine_and_companion_policy() {
-        let declared = DeclaredOutput {
-            output_name: "proposal_review".to_string(),
-            target_path: "/workspace/.chainworks/runs/run-1/proposal_review.json".to_string(),
-            schema: Some(structured_schema()),
-            reuse_policy: None,
-            companion_output_name: Some("proposal_review_raw".to_string()),
-            companion_path: Some(
-                "/workspace/.chainworks/runs/run-1/proposal_review.md".to_string(),
-            ),
-        };
+        let declared = proposal_review_declared(
+            "/workspace/.chainworks/runs/run-1/proposal_review.json",
+            None,
+            "/workspace/.chainworks/runs/run-1/proposal_review.md",
+        );
 
         let specs = build_expected_output_specs(
             &[declared],
@@ -1033,16 +1061,11 @@ mod tests {
 
     #[test]
     fn expected_output_specs_freeze_declared_reuse_policy() {
-        let declared = DeclaredOutput {
-            output_name: "proposal_review".to_string(),
-            target_path: "/workspace/.chainworks/runs/run-1/proposal_review.json".to_string(),
-            schema: Some(structured_schema()),
-            reuse_policy: Some(OutputReusePolicy::AllowUnchangedExisting),
-            companion_output_name: Some("proposal_review_raw".to_string()),
-            companion_path: Some(
-                "/workspace/.chainworks/runs/run-1/proposal_review.md".to_string(),
-            ),
-        };
+        let declared = proposal_review_declared(
+            "/workspace/.chainworks/runs/run-1/proposal_review.json",
+            Some(OutputReusePolicy::AllowUnchangedExisting),
+            "/workspace/.chainworks/runs/run-1/proposal_review.md",
+        );
 
         let specs = build_expected_output_specs(
             &[declared],
@@ -1064,14 +1087,11 @@ mod tests {
 
     #[test]
     fn validate_task_outputs_requires_companion_for_companion_mode() {
-        let declared = DeclaredOutput {
-            output_name: "proposal_review".to_string(),
-            target_path: "/tmp/proposal_review.json".to_string(),
-            schema: Some(structured_schema()),
-            reuse_policy: None,
-            companion_output_name: Some("proposal_review_raw".to_string()),
-            companion_path: Some("/tmp/proposal_review.md".to_string()),
-        };
+        let declared = proposal_review_declared(
+            "/tmp/proposal_review.json",
+            None,
+            "/tmp/proposal_review.md",
+        );
         let captured = CapturedOutput {
             declared,
             machine_bytes: Some(br#"{"summary":"ok","status":"green"}"#.to_vec()),
@@ -1161,14 +1181,11 @@ mod tests {
 
     #[test]
     fn build_validation_failure_record_uses_operator_inspection_for_missing_output() {
-        let declared = DeclaredOutput {
-            output_name: "proposal_review".to_string(),
-            target_path: "/tmp/proposal_review.json".to_string(),
-            schema: Some(structured_schema()),
-            reuse_policy: None,
-            companion_output_name: Some("proposal_review_raw".to_string()),
-            companion_path: Some("/tmp/proposal_review.md".to_string()),
-        };
+        let declared = proposal_review_declared(
+            "/tmp/proposal_review.json",
+            None,
+            "/tmp/proposal_review.md",
+        );
         let summary = validate_task_outputs(&[CapturedOutput {
             declared,
             machine_bytes: None,
@@ -1247,21 +1264,7 @@ mod tests {
 
     #[test]
     fn validate_output_accepts_v2_proposal_review_summary_with_advisories() {
-        let mut schema = structured_schema();
-        schema.contract_id = PROPOSAL_REVIEW_SUMMARY_V2_CONTRACT_ID.to_string();
-        schema.required_fields = vec![
-            "pass".into(),
-            "average_score".into(),
-            "aggregate_score".into(),
-            "min_individual_score".into(),
-            "blocker_count".into(),
-            "blocking_issues".into(),
-            "summary".into(),
-            "blocking_required_changes".into(),
-            "advisory_follow_ups".into(),
-            "recurring_themes".into(),
-            "decision".into(),
-        ];
+        let schema = v2_proposal_review_summary_schema();
 
         let result = validate_output(
             "proposal_review_summary",
@@ -1287,21 +1290,7 @@ mod tests {
 
     #[test]
     fn validate_output_rejects_v2_proposal_review_summary_with_blocking_changes_on_pass() {
-        let mut schema = structured_schema();
-        schema.contract_id = PROPOSAL_REVIEW_SUMMARY_V2_CONTRACT_ID.to_string();
-        schema.required_fields = vec![
-            "pass".into(),
-            "average_score".into(),
-            "aggregate_score".into(),
-            "min_individual_score".into(),
-            "blocker_count".into(),
-            "blocking_issues".into(),
-            "summary".into(),
-            "blocking_required_changes".into(),
-            "advisory_follow_ups".into(),
-            "recurring_themes".into(),
-            "decision".into(),
-        ];
+        let schema = v2_proposal_review_summary_schema();
 
         let result = validate_output(
             "proposal_review_summary",
@@ -1321,11 +1310,9 @@ mod tests {
             Some(&schema),
         );
 
-        assert_eq!(result.status, ValidationStatus::Failed);
-        assert!(result
-            .validation_error
-            .as_deref()
-            .unwrap_or_default()
-            .contains("pass=true while blocker evidence is non-empty"));
+        assert_validation_failed_contains(
+            &result,
+            "pass=true while blocker evidence is non-empty",
+        );
     }
 }

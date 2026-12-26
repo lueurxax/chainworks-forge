@@ -1,3 +1,4 @@
+// boundary-no-op: intra-file structural deduplication only; session invalidation policy unchanged
 use anyhow::Result;
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
@@ -95,91 +96,71 @@ pub async fn ensure_policy(
 
     if let Some(active_generation) = active {
         if active_generation.status == SessionGenerationStatus::Active {
-            if active_generation_has_claude_long_context_credits_failure(
+            let invalidation = if active_generation_has_claude_long_context_credits_failure(
                 pool,
                 &active_generation.id,
             )
             .await?
             {
-                return invalidate_and_recreate(
-                    pool,
-                    lineage,
-                    input,
-                    &active_generation,
+                Some((
                     CLAUDE_LONG_CONTEXT_CREDITS_REQUIRED_REASON,
                     SessionReuseDisposition::FreshAfterInvalidation,
                     Some(CLAUDE_LONG_CONTEXT_CREDITS_REQUIRED_REASON.to_string()),
-                )
-                .await;
-            }
-
-            if active_generation_has_missing_required_outputs_failure(pool, &active_generation.id)
-                .await?
+                ))
+            } else if active_generation_has_missing_required_outputs_failure(
+                pool,
+                &active_generation.id,
+            )
+            .await?
             {
-                return invalidate_and_recreate(
-                    pool,
-                    lineage,
-                    input,
-                    &active_generation,
+                Some((
                     PREVIOUS_MISSING_REQUIRED_OUTPUTS_REASON,
                     SessionReuseDisposition::FreshAfterInvalidation,
                     None,
-                )
-                .await;
-            }
-
-            if active_generation_has_tool_output_budget_failure(pool, &active_generation.id).await?
+                ))
+            } else if active_generation_has_tool_output_budget_failure(
+                pool,
+                &active_generation.id,
+            )
+            .await?
             {
-                return invalidate_and_recreate(
-                    pool,
-                    lineage,
-                    input,
-                    &active_generation,
+                Some((
                     TOOL_OUTPUT_BUDGET_EXCEEDED_REASON,
                     SessionReuseDisposition::FreshAfterInvalidation,
                     Some(TOOL_OUTPUT_BUDGET_EXCEEDED_REASON.to_string()),
-                )
-                .await;
-            }
-
-            let scope = lineage.session_reuse_scope.as_str();
-            if scope == "none" {
-                return invalidate_and_recreate(
-                    pool,
-                    lineage,
-                    input,
-                    &active_generation,
+                ))
+            } else if lineage.session_reuse_scope.as_str() == "none" {
+                Some((
                     "scope_none_requires_fresh_session",
                     SessionReuseDisposition::FreshSessionRequired,
                     Some("policy_forbid".to_string()),
-                )
-                .await;
-            }
-
-            if active_generation.binding_fingerprint != input.binding_fingerprint {
-                return invalidate_and_recreate(
-                    pool,
-                    lineage,
-                    input,
-                    &active_generation,
+                ))
+            } else if active_generation.binding_fingerprint != input.binding_fingerprint {
+                Some((
                     "binding_fingerprint_changed",
                     SessionReuseDisposition::FreshSessionRequired,
                     Some("provider_mismatch".to_string()),
-                )
-                .await;
-            }
-
-            if scope == "same_invocation_owner"
+                ))
+            } else if lineage.session_reuse_scope.as_str() == "same_invocation_owner"
                 && active_generation.invocation_owner_key != input.invocation_owner_key
             {
+                Some((
+                    "invocation_owner_changed",
+                    SessionReuseDisposition::FreshSessionRequired,
+                    Some("policy_forbid".to_string()),
+                ))
+            } else {
+                None
+            };
+            if let Some((reason, disposition, reset_reason)) = invalidation {
                 return invalidate_and_recreate(
                     pool,
                     lineage,
                     input,
                     &active_generation,
-                    "invocation_owner_changed",
-                    SessionReuseDisposition::FreshSessionRequired,
-                    Some("policy_forbid".to_string()),
+                    reason,
+                    disposition,
+                    reset_reason,
                 )
                 .await;
             }
@@ -431,81 +412,73 @@ pub(crate) fn runtime_facts_require_session_invalidation(facts: &AgentExecutionR
             })
 }
 
-async fn active_generation_has_missing_required_outputs_failure(
+async fn active_generation_has_failed_fact(
     pool: &PgPool,
     generation_id: &str,
+    predicate: &str,
 ) -> Result<bool> {
-    let row = sqlx::query(
+    let sql = format!(
         r#"SELECT 1
            FROM agent_executions ae
            INNER JOIN agent_execution_runtime_facts facts
              ON facts.agent_execution_id = ae.id
            WHERE ae.session_generation_id = $1
              AND ae.status = 'failed'
-             AND (
-               facts.failure_kind = 'missing_required_outputs'
-               OR facts.output_settlement = 'missing_required_outputs'
-             )
-           LIMIT 1"#,
+             AND {predicate}
+           LIMIT 1"#
+    );
+    Ok(sqlx::query(&sql)
+        .bind(generation_id)
+        .fetch_optional(pool)
+        .await?
+        .is_some())
+}
+
+async fn active_generation_has_missing_required_outputs_failure(
+    pool: &PgPool,
+    generation_id: &str,
+) -> Result<bool> {
+    active_generation_has_failed_fact(
+        pool,
+        generation_id,
+        "(facts.failure_kind = 'missing_required_outputs' \
+          OR facts.output_settlement = 'missing_required_outputs')",
     )
-    .bind(generation_id)
-    .fetch_optional(pool)
-    .await?;
-    Ok(row.is_some())
+    .await
 }
 
 async fn active_generation_has_tool_output_budget_failure(
     pool: &PgPool,
     generation_id: &str,
 ) -> Result<bool> {
-    let row = sqlx::query(
-        r#"SELECT 1
-           FROM agent_executions ae
-           INNER JOIN agent_execution_runtime_facts facts
-             ON facts.agent_execution_id = ae.id
-           WHERE ae.session_generation_id = $1
-             AND ae.status = 'failed'
-             AND (
-               facts.failure_kind = 'tool_output_budget_exceeded'
-               OR COALESCE(facts.supervision_classification, '') LIKE '%tool_output_budget_exceeded%'
-               OR COALESCE(facts.supervision_classification, '') LIKE '%codex_unbounded_tool_output%'
-               OR COALESCE(facts.failure_kind_raw_debug, '') LIKE '%tool_output_budget_exceeded%'
-               OR COALESCE(facts.failure_kind_raw_debug, '') LIKE '%codex_unbounded_tool_output%'
-               OR COALESCE(facts.failure_message_redacted, '') LIKE '%tool_output_budget_exceeded%'
-               OR COALESCE(facts.failure_message_redacted, '') LIKE '%codex_unbounded_tool_output%'
-             )
-           LIMIT 1"#,
+    active_generation_has_failed_fact(
+        pool,
+        generation_id,
+        "(facts.failure_kind = 'tool_output_budget_exceeded' \
+          OR COALESCE(facts.supervision_classification, '') LIKE '%tool_output_budget_exceeded%' \
+          OR COALESCE(facts.supervision_classification, '') LIKE '%codex_unbounded_tool_output%' \
+          OR COALESCE(facts.failure_kind_raw_debug, '') LIKE '%tool_output_budget_exceeded%' \
+          OR COALESCE(facts.failure_kind_raw_debug, '') LIKE '%codex_unbounded_tool_output%' \
+          OR COALESCE(facts.failure_message_redacted, '') LIKE '%tool_output_budget_exceeded%' \
+          OR COALESCE(facts.failure_message_redacted, '') LIKE '%codex_unbounded_tool_output%')",
     )
-    .bind(generation_id)
-    .fetch_optional(pool)
-    .await?;
-    Ok(row.is_some())
+    .await
 }
 
 async fn active_generation_has_claude_long_context_credits_failure(
     pool: &PgPool,
     generation_id: &str,
 ) -> Result<bool> {
-    let row = sqlx::query(
-        r#"SELECT 1
-           FROM agent_executions ae
-           INNER JOIN agent_execution_runtime_facts facts
-             ON facts.agent_execution_id = ae.id
-           WHERE ae.session_generation_id = $1
-             AND ae.status = 'failed'
-             AND ae.provider IN ('claude', 'claude_acp')
-             AND facts.failure_kind = 'provider_quota'
-             AND (
-               COALESCE(facts.failure_kind_raw_debug, '') LIKE '%claude_long_context_credits_required%'
-               OR COALESCE(facts.failure_kind_raw_debug, '') LIKE '%Usage credits are required for long context requests%'
-               OR COALESCE(facts.failure_message_redacted, '') LIKE '%Usage credits are required for long context requests%'
-             )
-           LIMIT 1"#,
+    active_generation_has_failed_fact(
+        pool,
+        generation_id,
+        "ae.provider IN ('claude', 'claude_acp') \
+         AND facts.failure_kind = 'provider_quota' \
+         AND (COALESCE(facts.failure_kind_raw_debug, '') LIKE '%claude_long_context_credits_required%' \
+              OR COALESCE(facts.failure_kind_raw_debug, '') LIKE '%Usage credits are required for long context requests%' \
+              OR COALESCE(facts.failure_message_redacted, '') LIKE '%Usage credits are required for long context requests%')",
     )
-    .bind(generation_id)
-    .fetch_optional(pool)
-    .await?;
-    Ok(row.is_some())
+    .await
 }
 
 async fn budget_signals_from_generation(

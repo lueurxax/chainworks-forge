@@ -1,3 +1,4 @@
+// boundary-no-op: intra-file structural deduplication only; authorization and command semantics unchanged
 use acp::AcpRuntimeManager;
 use anyhow::{anyhow, Context, Result};
 use auth;
@@ -355,9 +356,7 @@ pub fn canonical_intent_hash(fields: &[(&str, serde_json::Value)]) -> String {
     let map: std::collections::BTreeMap<&str, &serde_json::Value> =
         fields.iter().map(|(k, v)| (*k, v)).collect();
     let bytes = serde_json::to_vec(&map).unwrap_or_default();
-    let mut hasher = Sha256::new();
-    hasher.update(&bytes);
-    format!("{:x}", hasher.finalize())
+    sha256_hex(&bytes)
 }
 
 /// Guard that carries narrow-path idempotency parameters into `retry_agent_execution`
@@ -1016,8 +1015,72 @@ where
     })
 }
 
+fn sha256_hex(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+
 fn sha256_digest(bytes: &[u8]) -> String {
-    format!("sha256:{:x}", Sha256::digest(bytes))
+    format!("sha256:{}", sha256_hex(bytes))
+}
+
+fn approval_caller_fingerprint(journal: &CommandJournalEntry) -> String {
+    let canonical = format!(
+        "{}\x1e{}",
+        journal.caller_principal_id.as_deref().unwrap_or(""),
+        journal.caller_class.as_deref().unwrap_or("")
+    );
+    sha256_hex(canonical.as_bytes())
+}
+
+fn approval_request_hash(
+    action_name: &str,
+    approval_id: ApprovalId,
+    journal: &CommandJournalEntry,
+) -> String {
+    let canonical = format!(
+        "{}\x1e{}\x1e{}\x1e{}",
+        action_name,
+        approval_id,
+        journal.caller_class.as_deref().unwrap_or(""),
+        journal.caller_principal_id.as_deref().unwrap_or(""),
+    );
+    sha256_hex(canonical.as_bytes())
+}
+
+fn build_retry_stage_execution(
+    run_id: RunId,
+    old_stage: &StageExecution,
+    matching_stages: &[&StageExecution],
+    status: StageStatus,
+    retry_reason: String,
+    now: DateTime<Utc>,
+) -> StageExecution {
+    let next_attempt_number = matching_stages
+        .iter()
+        .map(|s| s.attempt_number)
+        .max()
+        .unwrap_or(old_stage.attempt_number)
+        + 1;
+    StageExecution {
+        id: domain::ids::StageExecutionId::new(),
+        run_id,
+        stage_id: old_stage.stage_id.clone(),
+        label: old_stage.label.clone(),
+        status,
+        iteration: old_stage.iteration,
+        attempt_number: next_attempt_number,
+        settlement_kind: None,
+        started_at: now,
+        completed_at: None,
+        owner_agent: old_stage.owner_agent.clone(),
+        provider: old_stage.provider.clone(),
+        model: old_stage.model.clone(),
+        stage_type: old_stage.stage_type.clone(),
+        validation_failure_json: None,
+        evidence_packet_json: None,
+        recovery_snapshot_json: None,
+        retry_reason: Some(retry_reason),
+    }
 }
 
 fn proposal_gate_executor_evidence_digest(
@@ -1290,9 +1353,7 @@ fn validate_loop_budget_extension(extension: &WorkflowLoopBudgetExtensionCmd) ->
 }
 
 fn workflow_snapshot_hash(raw: &str) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(raw.as_bytes());
-    format!("{:x}", hasher.finalize())
+    sha256_hex(raw.as_bytes())
 }
 
 fn find_loop_budget_variable(snapshot: &serde_json::Value, counter: &str) -> Result<(String, u64)> {
@@ -3006,31 +3067,12 @@ impl CommandHandler {
                     ApprovalResolutionDecision::Approved => "approve",
                     ApprovalResolutionDecision::Rejected => "reject",
                 };
-                let current_fp = {
-                    let canonical = format!(
-                        "{}\x1e{}",
-                        journal.caller_principal_id.as_deref().unwrap_or(""),
-                        journal.caller_class.as_deref().unwrap_or("")
-                    );
-                    let mut h = Sha256::new();
-                    h.update(canonical.as_bytes());
-                    format!("{:x}", h.finalize())
-                };
+                let current_fp = approval_caller_fingerprint(journal);
                 // SEC-P081-M002: canonical request hash covers action, approval_id,
                 // caller_class, and principal_id. Excludes request_id, timestamps, and
                 // retry metadata so retries with the same logical request compare equal.
-                let current_request_hash = {
-                    let canonical = format!(
-                        "{}\x1e{}\x1e{}\x1e{}",
-                        action_name,
-                        c.approval_id,
-                        journal.caller_class.as_deref().unwrap_or(""),
-                        journal.caller_principal_id.as_deref().unwrap_or(""),
-                    );
-                    let mut h = Sha256::new();
-                    h.update(canonical.as_bytes());
-                    format!("{:x}", h.finalize())
-                };
+                let current_request_hash =
+                    approval_request_hash(action_name, c.approval_id, journal);
                 match approval_mutation_idempotency::lookup_for_replay(&self.pool, key).await {
                     Ok(Some(record)) => {
                         // SEC-P081-M002: check request_hash first when present.
@@ -3076,15 +3118,7 @@ impl CommandHandler {
                                 );
                                 let audit_id = uuid::Uuid::now_v7().to_string();
                                 let now_ms = chrono::Utc::now().timestamp_millis();
-                                let key_digest = {
-                                    let mut h = Sha256::new();
-                                    h.update(key.as_bytes());
-                                    let full = h.finalize();
-                                    full[..8]
-                                        .iter()
-                                        .map(|b| format!("{:02x}", b))
-                                        .collect::<String>()
-                                };
+                                let key_digest = sha256_hex(key.as_bytes())[..16].to_string();
                                 let raw_payload = serde_json::json!({
                                     "idempotency_key_digest": key_digest,
                                     "approval_id": record.approval_id,
@@ -3291,12 +3325,8 @@ impl CommandHandler {
                             now,
                         )
                         .await;
-                        self.record_failed_command_transaction(
-                            journal,
-                            "command.StartRun",
-                            &message,
-                        )
-                        .await?;
+                        self.record_failed_command_transaction(journal, "command.StartRun", &message)
+                            .await?;
                         return Err(error);
                     }
                 };
@@ -3609,18 +3639,15 @@ impl CommandHandler {
                         )
                         .await?;
                     }
-                    let scheduler_refresh = scheduler::refresh_queue_summaries_for_notification_tx(
-                        &mut tx,
+                    refresh_complete_and_commit_tx(
+                        tx,
                         &self.capacity_config,
                         now,
+                        &journal.id,
                         "command.StartRun",
-                        0,
+                        tx_started,
                     )
-                    .await?;
-                    command_journal::complete_entry_tx(&mut tx, &journal.id, Utc::now()).await?;
-                    tx.commit().await?;
-                    db::pool::log_write_transaction("command.StartRun", tx_started);
-                    scheduler_refresh
+                    .await?
                 } else {
                     let request = runs::Start {
                         permit: &permit,
@@ -3680,32 +3707,16 @@ impl CommandHandler {
                     now,
                 )
                 .await?;
-                let scheduler_refresh = scheduler::refresh_queue_summaries_for_notification_tx(
-                    &mut tx,
-                    &self.capacity_config,
-                    now,
-                    "command.ResumeEscalationDeadline",
-                    0,
-                )
-                .await?;
-                command_journal::complete_entry_tx(&mut tx, &journal.id, Utc::now()).await?;
-                tx.commit().await?;
-                db::pool::log_write_transaction("command.ResumeEscalationDeadline", tx_started);
-                self.work_queue
-                    .publish_scheduler_notification(scheduler_refresh);
-
-                if !outcome.replayed {
-                    let _ = self.events.send(DomainEvent::StageStatusChanged {
-                        run_id: outcome.run_id,
-                        stage_execution_id: outcome.retry_stage_execution_id,
-                        status: StageStatus::Running,
-                    });
-                    let _ = self.events.send(DomainEvent::RunStatusChanged {
-                        run_id: outcome.run_id,
-                        status: RunStatus::Running,
-                    });
-                }
-
+                let outcome = self
+                    .finish_escalation_resume(
+                        outcome,
+                        tx,
+                        &journal.id,
+                        "command.ResumeEscalationDeadline",
+                        tx_started,
+                        now,
+                    )
+                    .await?;
                 Ok(CommandResult::EscalationDeadlineResumed {
                     run_id: outcome.run_id,
                     escalation_ledger_id: outcome.escalation_ledger_id,
@@ -3736,32 +3747,16 @@ impl CommandHandler {
                     now,
                 )
                 .await?;
-                let scheduler_refresh = scheduler::refresh_queue_summaries_for_notification_tx(
-                    &mut tx,
-                    &self.capacity_config,
-                    now,
-                    "command.ResumeEscalationChain",
-                    0,
-                )
-                .await?;
-                command_journal::complete_entry_tx(&mut tx, &journal.id, Utc::now()).await?;
-                tx.commit().await?;
-                db::pool::log_write_transaction("command.ResumeEscalationChain", tx_started);
-                self.work_queue
-                    .publish_scheduler_notification(scheduler_refresh);
-
-                if !outcome.replayed {
-                    let _ = self.events.send(DomainEvent::StageStatusChanged {
-                        run_id: outcome.run_id,
-                        stage_execution_id: outcome.retry_stage_execution_id,
-                        status: StageStatus::Running,
-                    });
-                    let _ = self.events.send(DomainEvent::RunStatusChanged {
-                        run_id: outcome.run_id,
-                        status: RunStatus::Running,
-                    });
-                }
-
+                let outcome = self
+                    .finish_escalation_resume(
+                        outcome,
+                        tx,
+                        &journal.id,
+                        "command.ResumeEscalationChain",
+                        tx_started,
+                        now,
+                    )
+                    .await?;
                 Ok(CommandResult::EscalationChainResumed {
                     run_id: outcome.run_id,
                     escalation_ledger_id: outcome.escalation_ledger_id,
@@ -4035,17 +4030,15 @@ impl CommandHandler {
                     .await?;
                 }
 
-                let scheduler_refresh = scheduler::refresh_queue_summaries_for_notification_tx(
-                    &mut tx,
+                let scheduler_refresh = refresh_complete_and_commit_tx(
+                    tx,
                     &self.capacity_config,
                     now,
+                    &journal.id,
                     "command.RejectStage",
-                    0,
+                    tx_started,
                 )
                 .await?;
-                command_journal::complete_entry_tx(&mut tx, &journal.id, Utc::now()).await?;
-                tx.commit().await?;
-                db::pool::log_write_transaction("command.RejectStage", tx_started);
                 self.work_queue
                     .publish_scheduler_notification(scheduler_refresh);
                 if let Some((stage_execution_id, status)) = stage_status_event {
@@ -4489,32 +4482,15 @@ impl CommandHandler {
                     return Err(error);
                 }
 
-                let next_attempt_number = matching_stages
-                    .iter()
-                    .map(|s| s.attempt_number)
-                    .max()
-                    .unwrap_or(old_stage.attempt_number)
-                    + 1;
-                let new_stage = StageExecution {
-                    id: domain::ids::StageExecutionId::new(),
-                    run_id: c.run_id,
-                    stage_id: old_stage.stage_id.clone(),
-                    label: old_stage.label.clone(),
-                    status: StageStatus::Pending,
-                    iteration: old_stage.iteration,
-                    attempt_number: next_attempt_number,
-                    settlement_kind: None,
-                    started_at: now,
-                    completed_at: None,
-                    owner_agent: old_stage.owner_agent.clone(),
-                    provider: old_stage.provider.clone(),
-                    model: old_stage.model.clone(),
-                    stage_type: old_stage.stage_type.clone(),
-                    validation_failure_json: None,
-                    evidence_packet_json: None,
-                    recovery_snapshot_json: None,
-                    retry_reason: Some("operator_retry".into()),
-                };
+                let new_stage = build_retry_stage_execution(
+                    c.run_id,
+                    old_stage,
+                    &matching_stages,
+                    StageStatus::Pending,
+                    "operator_retry".into(),
+                    now,
+                );
+                let next_attempt_number = new_stage.attempt_number;
                 let legacy_discovery_override_input = if let Some(requested_policy) =
                     c.legacy_discovery_override_policy
                 {
@@ -5007,20 +4983,15 @@ impl CommandHandler {
                     ),
                 )
                 .await?;
-                let scheduler_refresh = scheduler::refresh_queue_summaries_for_notification_tx(
-                    &mut tx,
+                let scheduler_refresh = refresh_complete_and_commit_tx(
+                    tx,
                     &self.capacity_config,
                     now,
-                    "command.ResolveWorkflowConflictTransition",
-                    0,
-                )
-                .await?;
-                command_journal::complete_entry_tx(&mut tx, &journal.id, Utc::now()).await?;
-                tx.commit().await?;
-                db::pool::log_write_transaction(
+                    &journal.id,
                     "command.ResolveWorkflowConflictTransition",
                     tx_started,
-                );
+                )
+                .await?;
                 self.work_queue
                     .publish_scheduler_notification(scheduler_refresh);
                 projections::rebuild_all_for_run(&self.pool, c.run_id).await?;
@@ -5079,17 +5050,15 @@ impl CommandHandler {
                     ),
                 )
                 .await?;
-                let scheduler_refresh = scheduler::refresh_queue_summaries_for_notification_tx(
-                    &mut tx,
+                let scheduler_refresh = refresh_complete_and_commit_tx(
+                    tx,
                     &self.capacity_config,
                     now,
+                    &journal.id,
                     "command.ExtendWorkflowLoopBudget",
-                    0,
+                    tx_started,
                 )
                 .await?;
-                command_journal::complete_entry_tx(&mut tx, &journal.id, Utc::now()).await?;
-                tx.commit().await?;
-                db::pool::log_write_transaction("command.ExtendWorkflowLoopBudget", tx_started);
                 self.work_queue
                     .publish_scheduler_notification(scheduler_refresh);
                 projections::rebuild_all_for_run(&self.pool, run_id).await?;
@@ -5253,9 +5222,13 @@ impl CommandHandler {
                     created_at_ms: now.timestamp_millis(),
                 };
                 audit_log::append_tx(&mut tx, &audit_entry).await?;
-                command_journal::complete_entry_tx(&mut tx, &journal.id, Utc::now()).await?;
-                tx.commit().await?;
-                db::pool::log_write_transaction("command.RetrofitCatalogSnapshot", tx_started);
+                complete_journal_and_commit_tx(
+                    tx,
+                    &journal.id,
+                    "command.RetrofitCatalogSnapshot",
+                    tx_started,
+                )
+                .await?;
                 projections::rebuild_all_for_run(&self.pool, run_id).await?;
 
                 Ok(CommandResult::CatalogSnapshotRetrofitted {
@@ -5325,12 +5298,13 @@ impl CommandHandler {
                 let created =
                     legacy_discovery_overrides::create_for_pending_retry_tx(&mut tx, &input)
                         .await?;
-                command_journal::complete_entry_tx(&mut tx, &journal.id, Utc::now()).await?;
-                tx.commit().await?;
-                db::pool::log_write_transaction(
+                complete_journal_and_commit_tx(
+                    tx,
+                    &journal.id,
                     "command.OverrideLegacyDiscoveryPolicy",
                     tx_started,
-                );
+                )
+                .await?;
 
                 projections::rebuild_all_for_run(&self.pool, c.run_id).await?;
 
@@ -5486,18 +5460,18 @@ impl CommandHandler {
 
                 if run.status.is_terminal() {
                     let error = anyhow!("Run {} is already in terminal state", c.run_id);
-                    if let (Some(ref req_id), Some(gen)) = (&c.request_id, p083_active_gen) {
-                        command_idempotency::fail_lease_tx(
-                            &mut tx,
-                            &caller.principal_id,
-                            req_id,
-                            gen,
-                            "run_already_terminal",
-                        )
-                        .await
-                        .ok();
-                    }
-                    fail_journal_and_commit_tx(tx, &journal.id, &error.to_string(), "command.CancelRun", tx_started).await?;
+                    fail_optional_lease_and_journal_tx(
+                        tx,
+                        &caller.principal_id,
+                        &c.request_id,
+                        p083_active_gen,
+                        "run_already_terminal",
+                        &journal.id,
+                        &error.to_string(),
+                        "command.CancelRun",
+                        tx_started,
+                    )
+                    .await?;
                     return Err(error);
                 }
 
@@ -5505,18 +5479,18 @@ impl CommandHandler {
                 // for this run, regardless of CHAINWORKS_RELEASE_SIDE_EFFECTS_ENABLED.
                 // Use the tx-scoped variant to avoid deadlocking on single-connection pools.
                 if let Err(ledger_err) = run_cancel_preflight_within_tx(&mut tx, &c.run_id).await {
-                    if let (Some(ref req_id), Some(gen)) = (&c.request_id, p083_active_gen) {
-                        command_idempotency::fail_lease_tx(
-                            &mut tx,
-                            &caller.principal_id,
-                            req_id,
-                            gen,
-                            "preflight_failed",
-                        )
-                        .await
-                        .ok();
-                    }
-                    fail_journal_and_commit_tx(tx, &journal.id, &ledger_err.to_string(), "command.CancelRun", tx_started).await?;
+                    fail_optional_lease_and_journal_tx(
+                        tx,
+                        &caller.principal_id,
+                        &c.request_id,
+                        p083_active_gen,
+                        "preflight_failed",
+                        &journal.id,
+                        &ledger_err.to_string(),
+                        "command.CancelRun",
+                        tx_started,
+                    )
+                    .await?;
                     return Err(ledger_err);
                 }
 
@@ -5546,9 +5520,8 @@ impl CommandHandler {
                     .await?;
                 }
 
-                command_journal::complete_entry_tx(&mut tx, &journal.id, Utc::now()).await?;
-                tx.commit().await?;
-                db::pool::log_write_transaction("command.CancelRun", tx_started);
+                complete_journal_and_commit_tx(tx, &journal.id, "command.CancelRun", tx_started)
+                    .await?;
                 self.work_queue
                     .publish_scheduler_notification(settlement.scheduler_refresh);
 
@@ -5607,9 +5580,13 @@ impl CommandHandler {
                     ),
                 )
                 .await?;
-                command_journal::complete_entry_tx(&mut tx, &journal.id, Utc::now()).await?;
-                tx.commit().await?;
-                db::pool::log_write_transaction("command.RunStewardAnalysis", tx_started);
+                complete_journal_and_commit_tx(
+                    tx,
+                    &journal.id,
+                    "command.RunStewardAnalysis",
+                    tx_started,
+                )
+                .await?;
                 Ok(CommandResult::StewardAnalysisQueued)
             }
 
@@ -5669,17 +5646,17 @@ impl CommandHandler {
                     if confirmation.status
                         == domain::mediation::MediationConfirmationStatus::Resolved
                     {
-                        let mediation_record_id = &confirmation.mediation_record_id;
-                        command_journal::complete_entry_tx(&mut tx, &journal.id, Utc::now())
-                            .await?;
-                        tx.commit().await?;
-                        db::pool::log_write_transaction(
+                        let mediation_record_id = confirmation.mediation_record_id.clone();
+                        complete_journal_and_commit_tx(
+                            tx,
+                            &journal.id,
                             "command.ResolveLeadMediationConfirmation",
                             tx_started,
-                        );
+                        )
+                        .await?;
                         return Ok(CommandResult::LeadMediationConfirmationResolved {
                             run_id: c.run_id,
-                            mediation_record_id: mediation_record_id.clone(),
+                            mediation_record_id,
                             confirmation_subject_id: c.confirmation_subject_id,
                             journal_id: journal_id.to_string(),
                         });
@@ -5782,12 +5759,13 @@ impl CommandHandler {
                     .await?;
                 }
 
-                command_journal::complete_entry_tx(&mut tx, &journal.id, Utc::now()).await?;
-                tx.commit().await?;
-                db::pool::log_write_transaction(
+                complete_journal_and_commit_tx(
+                    tx,
+                    &journal.id,
                     "command.ResolveLeadMediationConfirmation",
                     tx_started,
-                );
+                )
+                .await?;
 
                 let mediation_record_id_owned = mediation_record_id.clone();
 
@@ -5892,17 +5870,15 @@ impl CommandHandler {
                     ),
                 )
                 .await?;
-                let scheduler_refresh = scheduler::refresh_queue_summaries_for_notification_tx(
-                    &mut tx,
+                let scheduler_refresh = refresh_complete_and_commit_tx(
+                    tx,
                     &self.capacity_config,
                     now,
+                    &journal.id,
                     "command.ResetSession",
-                    0,
+                    tx_started,
                 )
                 .await?;
-                command_journal::complete_entry_tx(&mut tx, &journal.id, Utc::now()).await?;
-                tx.commit().await?;
-                db::pool::log_write_transaction("command.ResetSession", tx_started);
                 self.work_queue
                     .publish_scheduler_notification(scheduler_refresh);
 
@@ -6169,16 +6145,7 @@ impl CommandHandler {
                             // P081 committed-unack replay: if the caller supplied an idempotency
                             // key, check whether this key was committed by a prior attempt.
                             if let Some(ref key) = c.idempotency_key {
-                                let caller_fp = {
-                                    let canonical = format!(
-                                        "{}\x1e{}",
-                                        journal.caller_principal_id.as_deref().unwrap_or(""),
-                                        journal.caller_class.as_deref().unwrap_or("")
-                                    );
-                                    let mut h = Sha256::new();
-                                    h.update(canonical.as_bytes());
-                                    format!("{:x}", h.finalize())
-                                };
+                                let caller_fp = approval_caller_fingerprint(journal);
                                 if let Ok(Some(record)) =
                                     approval_mutation_idempotency::find_by_key_tx(&mut tx, key)
                                         .await
@@ -6227,26 +6194,17 @@ impl CommandHandler {
                     }
                     None => {
                         // P083: fail lease and commit before returning not-found error.
-                        if let (Some(ref req_id), Some(gen)) = (&c.request_id, p083_active_gen) {
-                            command_idempotency::fail_operator_tx(
-                                &mut tx,
-                                &caller.principal_id,
-                                req_id,
-                                gen,
-                                "approval_not_found",
-                            )
-                            .await?;
-                            tx.commit().await?;
-                        } else {
-                            drop(tx);
-                        }
-                        db::pool::log_write_transaction("command.ResolveApproval", tx_started);
-                        db::metrics::record_p081_boundary_commit_transaction_latency(
-                            "graphql_mutation",
+                        fail_resolve_approval_tx(
+                            tx,
+                            &caller.principal_id,
+                            &c.request_id,
+                            p083_active_gen,
+                            "approval_not_found",
                             action_name,
                             "not_found",
-                            tx_started.elapsed(),
-                        );
+                            tx_started,
+                        )
+                        .await?;
                         return Err(anyhow!("Approval {} not found", c.approval_id));
                     }
                 };
@@ -6256,26 +6214,17 @@ impl CommandHandler {
                         c.approval_id, c.run_id, c.stage_id, approval.run_id, approval.stage_id
                     );
                     // P083: fail lease and commit before returning provenance-mismatch error.
-                    if let (Some(ref req_id), Some(gen)) = (&c.request_id, p083_active_gen) {
-                        command_idempotency::fail_operator_tx(
-                            &mut tx,
-                            &caller.principal_id,
-                            req_id,
-                            gen,
-                            "provenance_mismatch",
-                        )
-                        .await?;
-                        tx.commit().await?;
-                    } else {
-                        drop(tx);
-                    }
-                    db::pool::log_write_transaction("command.ResolveApproval", tx_started);
-                    db::metrics::record_p081_boundary_commit_transaction_latency(
-                        "graphql_mutation",
+                    fail_resolve_approval_tx(
+                        tx,
+                        &caller.principal_id,
+                        &c.request_id,
+                        p083_active_gen,
+                        "provenance_mismatch",
                         action_name,
                         "provenance_mismatch",
-                        tx_started.elapsed(),
-                    );
+                        tx_started,
+                    )
+                    .await?;
                     return Err(err);
                 }
                 let authoritative_run_id = approval.run_id;
@@ -6450,29 +6399,9 @@ impl CommandHandler {
                 } else if let Some(ref key) = c.idempotency_key {
                     // P081 Phase 5: idempotency record in same transaction as settlement.
                     // SEC-P081-001: SHA-256 over canonical fields separated by RS (0x1E).
-                    let caller_fp = {
-                        let canonical = format!(
-                            "{}\x1e{}",
-                            journal.caller_principal_id.as_deref().unwrap_or(""),
-                            journal.caller_class.as_deref().unwrap_or("")
-                        );
-                        let mut h = Sha256::new();
-                        h.update(canonical.as_bytes());
-                        format!("{:x}", h.finalize())
-                    };
+                    let caller_fp = approval_caller_fingerprint(journal);
                     // SEC-P081-M002: canonical request hash for conflict detection.
-                    let req_hash = {
-                        let canonical = format!(
-                            "{}\x1e{}\x1e{}\x1e{}",
-                            action_name,
-                            c.approval_id,
-                            journal.caller_class.as_deref().unwrap_or(""),
-                            journal.caller_principal_id.as_deref().unwrap_or(""),
-                        );
-                        let mut h = Sha256::new();
-                        h.update(canonical.as_bytes());
-                        format!("{:x}", h.finalize())
-                    };
+                    let req_hash = approval_request_hash(action_name, c.approval_id, journal);
                     let record = approval_mutation_idempotency::build_record(
                         key,
                         &c.approval_id.to_string(),
@@ -6701,9 +6630,13 @@ impl CommandHandler {
                     .begin_command_transaction("command.SettleProposalGate", journal.id.clone())
                     .await?;
                 record_command_journal_tx(&mut tx, journal).await?;
-                command_journal::complete_entry_tx(&mut tx, &journal.id, Utc::now()).await?;
-                tx.commit().await?;
-                db::pool::log_write_transaction("command.SettleProposalGate", tx_started);
+                complete_journal_and_commit_tx(
+                    tx,
+                    &journal.id,
+                    "command.SettleProposalGate",
+                    tx_started,
+                )
+                .await?;
 
                 // Resolve closeout readiness mode from the frozen run column.
                 let mode_column =
@@ -6998,17 +6931,15 @@ impl CommandHandler {
             }
         }
 
-        let scheduler_refresh = scheduler::refresh_queue_summaries_for_notification_tx(
-            &mut tx,
+        let scheduler_refresh = refresh_complete_and_commit_tx(
+            tx,
             &self.capacity_config,
             now,
+            &journal.id,
             "command.ConsumeProviderQuotaHold",
-            0,
+            tx_started,
         )
         .await?;
-        command_journal::complete_entry_tx(&mut tx, &journal.id, Utc::now()).await?;
-        tx.commit().await?;
-        db::pool::log_write_transaction("command.ConsumeProviderQuotaHold", tx_started);
         self.work_queue
             .publish_scheduler_notification(scheduler_refresh);
 
@@ -7068,34 +6999,16 @@ impl CommandHandler {
                 old_stage.status
             ));
         }
-        let next_attempt_number = matching_stages
-            .iter()
-            .map(|s| s.attempt_number)
-            .max()
-            .unwrap_or(old_stage.attempt_number)
-            + 1;
-
         let now = Utc::now();
-        let new_stage = StageExecution {
-            id: domain::ids::StageExecutionId::new(),
+        let new_stage = build_retry_stage_execution(
             run_id,
-            stage_id: old_stage.stage_id.clone(),
-            label: old_stage.label.clone(),
-            status: StageStatus::Pending,
-            iteration: old_stage.iteration,
-            attempt_number: next_attempt_number,
-            settlement_kind: None,
-            started_at: now,
-            completed_at: None,
-            owner_agent: old_stage.owner_agent.clone(),
-            provider: old_stage.provider.clone(),
-            model: old_stage.model.clone(),
-            stage_type: old_stage.stage_type.clone(),
-            validation_failure_json: None,
-            evidence_packet_json: None,
-            recovery_snapshot_json: None,
-            retry_reason: Some(retry_reason.into()),
-        };
+            old_stage,
+            &matching_stages,
+            StageStatus::Pending,
+            retry_reason.into(),
+            now,
+        );
+        let next_attempt_number = new_stage.attempt_number;
         let retry_advance_work_item_id = new_stage.id.to_string();
         let retry_invoke_work_item_id = format!("p058-invoke:{}:0", new_stage.id);
         let retry_authority_id = format!("p091-retry-authority:{}", new_stage.id);
@@ -7220,9 +7133,13 @@ impl CommandHandler {
             ),
         )
         .await?;
-        command_journal::complete_entry_tx(&mut retry_tx, &journal.id, Utc::now()).await?;
-        retry_tx.commit().await?;
-        db::pool::log_write_transaction("command.RetryStage", retry_tx_started);
+        complete_journal_and_commit_tx(
+            retry_tx,
+            &journal.id,
+            "command.RetryStage",
+            retry_tx_started,
+        )
+        .await?;
 
         // Refresh projections so reads reflect the retry.
         projections::rebuild_all_for_run(&self.pool, run_id).await?;
@@ -7412,21 +7329,8 @@ impl CommandHandler {
             .collect::<Vec<_>>();
         if !unresolved_target_effects.is_empty() {
             let summary = "requires_effect_reconciliation: Retry blocked: unresolved side-effect ledger entries exist.";
-            let envelope =
-                p082_side_effect_rejection_envelope("RetryAgentExecution", summary, journal_id);
-            self.record_failed_command_transaction(
-                journal,
-                "command.RetryAgentExecution",
-                &envelope,
-            )
-            .await?;
-            db::metrics::increment_counter_with_label(
-                "p082_recovery_mutation_rejected_total",
-                &format!(
-                    "{}:RetryAgentExecution",
-                    domain::recovery_matrix::REASON_REQUIRES_EFFECT_RECONCILIATION
-                ),
-            );
+            self.record_retry_side_effect_rejection(journal, summary, journal_id)
+                .await?;
             anyhow::bail!("{summary}");
         }
         let has_release_post_approval_tasks = match retry_state_has_release_post_approval_tasks(
@@ -7450,24 +7354,8 @@ impl CommandHandler {
             has_release_post_approval_tasks,
         ) {
             let error = requires_effect_reconciliation_error(&old_stage);
-            let envelope = p082_side_effect_rejection_envelope(
-                "RetryAgentExecution",
-                &error.to_string(),
-                journal_id,
-            );
-            self.record_failed_command_transaction(
-                journal,
-                "command.RetryAgentExecution",
-                &envelope,
-            )
-            .await?;
-            db::metrics::increment_counter_with_label(
-                "p082_recovery_mutation_rejected_total",
-                &format!(
-                    "{}:RetryAgentExecution",
-                    domain::recovery_matrix::REASON_REQUIRES_EFFECT_RECONCILIATION
-                ),
-            );
+            self.record_retry_side_effect_rejection(journal, &error.to_string(), journal_id)
+                .await?;
             return Err(error);
         }
 
@@ -7572,33 +7460,15 @@ impl CommandHandler {
                         runtime_facts.as_ref(),
                     )
                 });
-        let next_attempt_number = matching_stages
-            .iter()
-            .map(|s| s.attempt_number)
-            .max()
-            .unwrap_or(old_stage.attempt_number)
-            + 1;
         let now = Utc::now();
-        let new_stage = StageExecution {
-            id: domain::ids::StageExecutionId::new(),
+        let new_stage = build_retry_stage_execution(
             run_id,
-            stage_id: old_stage.stage_id.clone(),
-            label: old_stage.label.clone(),
-            status: StageStatus::Running,
-            iteration: old_stage.iteration,
-            attempt_number: next_attempt_number,
-            settlement_kind: None,
-            started_at: now,
-            completed_at: None,
-            owner_agent: old_stage.owner_agent.clone(),
-            provider: old_stage.provider.clone(),
-            model: old_stage.model.clone(),
-            stage_type: old_stage.stage_type.clone(),
-            validation_failure_json: None,
-            evidence_packet_json: None,
-            recovery_snapshot_json: None,
-            retry_reason: Some(format!("operator_targeted_retry:{}", target_exec.agent_id)),
-        };
+            &old_stage,
+            &matching_stages,
+            StageStatus::Running,
+            format!("operator_targeted_retry:{}", target_exec.agent_id),
+            now,
+        );
         let retry_work_item_id = format!(
             "p058-targeted-retry:{}:{}",
             new_stage.id, agent_execution_id
@@ -7891,9 +7761,13 @@ impl CommandHandler {
             .await?;
             anyhow::ensure!(committed, "targeted retry lost its command lease");
         }
-        command_journal::complete_entry_tx(&mut retry_tx, &journal.id, Utc::now()).await?;
-        retry_tx.commit().await?;
-        db::pool::log_write_transaction("command.RetryAgentExecution", retry_tx_started);
+        complete_journal_and_commit_tx(
+            retry_tx,
+            &journal.id,
+            "command.RetryAgentExecution",
+            retry_tx_started,
+        )
+        .await?;
         self.work_queue
             .publish_scheduler_notification(scheduler_refresh);
 
@@ -7920,6 +7794,87 @@ impl CommandHandler {
         })
     }
 
+    async fn finish_escalation_resume(
+        &self,
+        outcome: crate::p058_deadline_resume::ResumeEscalationDeadlineOutcome,
+        tx: db::writer::QueuedTransaction,
+        journal_id: &str,
+        tx_label: &'static str,
+        tx_started: Instant,
+        now: DateTime<Utc>,
+    ) -> Result<crate::p058_deadline_resume::ResumeEscalationDeadlineOutcome> {
+        let scheduler_refresh = refresh_complete_and_commit_tx(
+            tx,
+            &self.capacity_config,
+            now,
+            journal_id,
+            tx_label,
+            tx_started,
+        )
+        .await?;
+        self.work_queue
+            .publish_scheduler_notification(scheduler_refresh);
+        if !outcome.replayed {
+            let _ = self.events.send(DomainEvent::StageStatusChanged {
+                run_id: outcome.run_id,
+                stage_execution_id: outcome.retry_stage_execution_id,
+                status: StageStatus::Running,
+            });
+            let _ = self.events.send(DomainEvent::RunStatusChanged {
+                run_id: outcome.run_id,
+                status: RunStatus::Running,
+            });
+        }
+        Ok(outcome)
+    }
+
+    async fn record_retry_side_effect_rejection(
+        &self,
+        journal: &CommandJournalEntry,
+        summary: &str,
+        journal_id: &str,
+    ) -> Result<()> {
+        let envelope =
+            p082_side_effect_rejection_envelope("RetryAgentExecution", summary, journal_id);
+        self.record_failed_command_transaction(journal, "command.RetryAgentExecution", &envelope)
+            .await?;
+        db::metrics::increment_counter_with_label(
+            "p082_recovery_mutation_rejected_total",
+            &format!(
+                "{}:RetryAgentExecution",
+                domain::recovery_matrix::REASON_REQUIRES_EFFECT_RECONCILIATION
+            ),
+        );
+        Ok(())
+    }
+
+    async fn begin_idempotent_command_tx(
+        &self,
+        operation_name: &'static str,
+        journal: &CommandJournalEntry,
+        principal_id: &str,
+        request_id: &str,
+        command_name: &str,
+        intent_hash: &str,
+        lease_expires_at: &str,
+        in_flight_label: &str,
+    ) -> Result<(db::writer::QueuedTransaction, i64)> {
+        let mut tx = self
+            .begin_command_transaction(operation_name, journal.id.clone())
+            .await?;
+        record_command_journal_tx(&mut tx, journal).await?;
+        acquire_idempotency_lease_tx(
+            tx,
+            principal_id,
+            request_id,
+            command_name,
+            intent_hash,
+            lease_expires_at,
+            in_flight_label,
+        )
+        .await
+    }
+
     async fn record_completed_command_transaction(
         &self,
         journal: &CommandJournalEntry,
@@ -7930,10 +7885,7 @@ impl CommandHandler {
             .begin_command_transaction(context, journal.id.clone())
             .await?;
         record_command_journal_tx(&mut tx, journal).await?;
-        command_journal::complete_entry_tx(&mut tx, &journal.id, Utc::now()).await?;
-        tx.commit().await?;
-        db::pool::log_write_transaction(context, tx_started);
-        Ok(())
+        complete_journal_and_commit_tx(tx, &journal.id, context, tx_started).await
     }
 
     async fn record_failed_command_transaction(
@@ -8087,13 +8039,7 @@ impl CommandHandler {
                 &replayed.key_value,
                 replayed.is_canonical,
             )?;
-            let replayed_journal_id = idempotency_outcome_str(
-                &replayed.outcome,
-                "journal_id",
-                replayed.key_label,
-                &replayed.key_value,
-                replayed.is_canonical,
-            )?;
+            let replayed_journal_id = replayed_journal_id(&replayed)?;
             // SEC-HIGH-003: preserve held identity state on replay.
             let held = replayed
                 .outcome
@@ -8389,14 +8335,8 @@ INSERT INTO shutdown_signal_side_effects (signal_effect_id,provider_session_id,s
                 "operator_next_step_code": "manual_process_identity_check"
             });
             commit_idempotency_and_journal_tx(
-                tx,
-                principal_id,
-                &c.request_id,
-                p083_active_gen,
-                &held_outcome,
-                &journal.id,
-                "command.ShutdownProviderSession",
-                tx_started,
+                tx, principal_id, &c.request_id, p083_active_gen,
+                &held_outcome, &journal.id, "command.ShutdownProviderSession", tx_started,
             )
             .await?;
             db::metrics::record_p083_provider_cancellation_intent(
@@ -8422,14 +8362,8 @@ INSERT INTO shutdown_signal_side_effects (signal_effect_id,provider_session_id,s
             "journal_id": journal.id
         });
         commit_idempotency_and_journal_tx(
-            tx,
-            principal_id,
-            &c.request_id,
-            p083_active_gen,
-            &outcome,
-            &journal.id,
-            "command.ShutdownProviderSession",
-            tx_started,
+            tx, principal_id, &c.request_id, p083_active_gen,
+            &outcome, &journal.id, "command.ShutdownProviderSession", tx_started,
         )
         .await?;
 
@@ -8534,13 +8468,7 @@ INSERT INTO shutdown_signal_side_effects (signal_effect_id,provider_session_id,s
                 &replayed.key_value,
                 replayed.is_canonical,
             )?;
-            let replayed_journal_id = idempotency_outcome_str(
-                &replayed.outcome,
-                "journal_id",
-                replayed.key_label,
-                &replayed.key_value,
-                replayed.is_canonical,
-            )?;
+            let replayed_journal_id = replayed_journal_id(&replayed)?;
             return Ok(CommandResult::P083RollbackExecutionScheduled {
                 rollback_mode,
                 journal_id: replayed_journal_id,
@@ -8560,22 +8488,12 @@ INSERT INTO shutdown_signal_side_effects (signal_effect_id,provider_session_id,s
         };
         let lease_expires_at = (now + chrono::Duration::seconds(120)).to_rfc3339();
 
-        let mut tx = self
-            .begin_command_transaction("command.P083RollbackExecution", journal.id.clone())
+        let (mut tx, p083_active_gen) = self
+            .begin_idempotent_command_tx(
+                "command.P083RollbackExecution", journal, principal_id, &c.request_id,
+                "p083.rollback_execution", &intent_hash, &lease_expires_at, "rollback",
+            )
             .await?;
-        record_command_journal_tx(&mut tx, journal).await?;
-
-        // Acquire idempotency lease inside the transaction (atomic with side effects).
-        let (mut tx, p083_active_gen) = acquire_idempotency_lease_tx(
-            tx,
-            principal_id,
-            &c.request_id,
-            "p083.rollback_execution",
-            &intent_hash,
-            &lease_expires_at,
-            "rollback",
-        )
-        .await?;
 
         // Update enforcement mode state to the rollback target.
         let now_rfc3339 = now.to_rfc3339();
@@ -8624,14 +8542,8 @@ INSERT INTO shutdown_signal_side_effects (signal_effect_id,provider_session_id,s
             "journal_id": journal.id
         });
         commit_idempotency_and_journal_tx(
-            tx,
-            principal_id,
-            &c.request_id,
-            p083_active_gen,
-            &outcome,
-            &journal.id,
-            "command.P083RollbackExecution",
-            tx_started,
+            tx, principal_id, &c.request_id, p083_active_gen,
+            &outcome, &journal.id, "command.P083RollbackExecution", tx_started,
         )
         .await?;
 
@@ -8698,13 +8610,7 @@ INSERT INTO shutdown_signal_side_effects (signal_effect_id,provider_session_id,s
                 &replayed.key_value,
                 replayed.is_canonical,
             )?;
-            let replayed_journal_id = idempotency_outcome_str(
-                &replayed.outcome,
-                "journal_id",
-                replayed.key_label,
-                &replayed.key_value,
-                replayed.is_canonical,
-            )?;
+            let replayed_journal_id = replayed_journal_id(&replayed)?;
             return Ok(CommandResult::P083EnforcementModeSet {
                 enforcement_mode,
                 journal_id: replayed_journal_id,
@@ -8720,22 +8626,12 @@ INSERT INTO shutdown_signal_side_effects (signal_effect_id,provider_session_id,s
         let journal_id_inner = uuid::Uuid::new_v4().to_string();
         let lease_expires_at = (now + chrono::Duration::seconds(120)).to_rfc3339();
 
-        let mut tx = self
-            .begin_command_transaction("command.P083SetEnforcementMode", journal.id.clone())
+        let (mut tx, p083_active_gen) = self
+            .begin_idempotent_command_tx(
+                "command.P083SetEnforcementMode", journal, principal_id, &c.request_id,
+                "p083.set_enforcement_mode", &intent_hash, &lease_expires_at, "mode change",
+            )
             .await?;
-        record_command_journal_tx(&mut tx, journal).await?;
-
-        // Acquire idempotency lease inside the transaction (atomic with side effects).
-        let (mut tx, p083_active_gen) = acquire_idempotency_lease_tx(
-            tx,
-            principal_id,
-            &c.request_id,
-            "p083.set_enforcement_mode",
-            &intent_hash,
-            &lease_expires_at,
-            "mode change",
-        )
-        .await?;
 
         // Read current mode (default to "disabled" if no row exists yet).
         let current_mode: String = sqlx::query_scalar(
@@ -8807,14 +8703,8 @@ INSERT INTO shutdown_signal_side_effects (signal_effect_id,provider_session_id,s
             "journal_id": journal.id
         });
         commit_idempotency_and_journal_tx(
-            tx,
-            principal_id,
-            &c.request_id,
-            p083_active_gen,
-            &outcome,
-            &journal.id,
-            "command.P083SetEnforcementMode",
-            tx_started,
+            tx, principal_id, &c.request_id, p083_active_gen,
+            &outcome, &journal.id, "command.P083SetEnforcementMode", tx_started,
         )
         .await?;
 
@@ -8856,13 +8746,7 @@ INSERT INTO shutdown_signal_side_effects (signal_effect_id,provider_session_id,s
             )
             .await?
         {
-            let replayed_journal_id = idempotency_outcome_str(
-                &replayed.outcome,
-                "journal_id",
-                replayed.key_label,
-                &replayed.key_value,
-                replayed.is_canonical,
-            )?;
+            let replayed_journal_id = replayed_journal_id(&replayed)?;
             return Ok(CommandResult::RunRetried {
                 run_id: c.run_id,
                 journal_id: replayed_journal_id,
@@ -8952,14 +8836,8 @@ INSERT INTO shutdown_signal_side_effects (signal_effect_id,provider_session_id,s
             "journal_id": journal.id
         });
         commit_idempotency_and_journal_tx(
-            tx,
-            principal_id,
-            &c.request_id,
-            active_gen,
-            &outcome,
-            &journal.id,
-            "command.RetryRun",
-            tx_started,
+            tx, principal_id, &c.request_id, active_gen,
+            &outcome, &journal.id, "command.RetryRun", tx_started,
         )
         .await?;
 
@@ -9031,13 +8909,7 @@ INSERT INTO shutdown_signal_side_effects (signal_effect_id,provider_session_id,s
             )
             .await?
         {
-            let replayed_journal_id = idempotency_outcome_str(
-                &replayed.outcome,
-                "journal_id",
-                replayed.key_label,
-                &replayed.key_value,
-                replayed.is_canonical,
-            )?;
+            let replayed_journal_id = replayed_journal_id(&replayed)?;
             return Ok(CommandResult::SideEffectForceReconciled {
                 effect_id: c.effect_id,
                 journal_id: replayed_journal_id,
@@ -9050,21 +8922,12 @@ INSERT INTO shutdown_signal_side_effects (signal_effect_id,provider_session_id,s
         // TTL=300s per command_idempotency_contract_v1.ttl_seconds for side_effects.force_reconcile.
         let lease_expires_at = (now + chrono::Duration::seconds(300)).to_rfc3339();
 
-        let mut tx = self
-            .begin_command_transaction("command.ForceReconcileSideEffect", journal.id.clone())
+        let (mut tx, active_gen) = self
+            .begin_idempotent_command_tx(
+                "command.ForceReconcileSideEffect", journal, principal_id, &c.request_id,
+                "side_effects.force_reconcile", &intent_hash, &lease_expires_at, "force_reconcile",
+            )
             .await?;
-        record_command_journal_tx(&mut tx, journal).await?;
-
-        let (mut tx, active_gen) = acquire_idempotency_lease_tx(
-            tx,
-            principal_id,
-            &c.request_id,
-            "side_effects.force_reconcile",
-            &intent_hash,
-            &lease_expires_at,
-            "force_reconcile",
-        )
-        .await?;
 
         let effect_id = domain::side_effect::SideEffectId::from_str(&c.effect_id);
         let effect = match side_effects_repo::find_by_id_conn(&mut tx, &effect_id).await? {
@@ -9122,11 +8985,7 @@ INSERT INTO shutdown_signal_side_effects (signal_effect_id,provider_session_id,s
             return Err(error);
         }
 
-        let decision_json_hash = {
-            use sha2::{Digest, Sha256};
-            let hash = Sha256::digest(c.decision_json.as_bytes());
-            format!("{:x}", hash)
-        };
+        let decision_json_hash = sha256_hex(c.decision_json.as_bytes());
         let disposition_outcome = side_effects_repo::apply_operator_disposition_tx(
             &mut tx,
             &effect_id,
@@ -9174,14 +9033,8 @@ INSERT INTO shutdown_signal_side_effects (signal_effect_id,provider_session_id,s
             "journal_id": journal.id
         });
         commit_idempotency_and_journal_tx(
-            tx,
-            principal_id,
-            &c.request_id,
-            active_gen,
-            &outcome,
-            &journal.id,
-            "command.ForceReconcileSideEffect",
-            tx_started,
+            tx, principal_id, &c.request_id, active_gen,
+            &outcome, &journal.id, "command.ForceReconcileSideEffect", tx_started,
         )
         .await?;
 
@@ -9255,13 +9108,7 @@ INSERT INTO shutdown_signal_side_effects (signal_effect_id,provider_session_id,s
                 &replayed.key_value,
                 replayed.is_canonical,
             )?;
-            let replayed_journal_id = idempotency_outcome_str(
-                &replayed.outcome,
-                "journal_id",
-                replayed.key_label,
-                &replayed.key_value,
-                replayed.is_canonical,
-            )?;
+            let replayed_journal_id = replayed_journal_id(&replayed)?;
             return Ok(CommandResult::ProviderSessionMarkedAbsent {
                 provider_session_id: c.provider_session_id.clone(),
                 cancellation_epoch,
@@ -9270,24 +9117,13 @@ INSERT INTO shutdown_signal_side_effects (signal_effect_id,provider_session_id,s
             });
         }
 
-        let mut tx = self
-            .begin_command_transaction(
-                "command.MarkProviderSessionProcessAbsent",
-                journal.id.clone(),
+        let (mut tx, active_gen) = self
+            .begin_idempotent_command_tx(
+                "command.MarkProviderSessionProcessAbsent", journal, principal_id, &c.request_id,
+                "provider_session.mark_process_absent", &intent_hash, &lease_expires_at,
+                "mark_process_absent",
             )
             .await?;
-        record_command_journal_tx(&mut tx, journal).await?;
-
-        let (mut tx, active_gen) = acquire_idempotency_lease_tx(
-            tx,
-            principal_id,
-            &c.request_id,
-            "provider_session.mark_process_absent",
-            &intent_hash,
-            &lease_expires_at,
-            "mark_process_absent",
-        )
-        .await?;
 
         // Atomically: set process_fate=absent_verified and re-open the held intent.
         let updated = provider_sessions::mark_process_absent_verified_tx(
@@ -9318,14 +9154,8 @@ INSERT INTO shutdown_signal_side_effects (signal_effect_id,provider_session_id,s
             "journal_id": journal.id,
         });
         commit_idempotency_and_journal_tx(
-            tx,
-            principal_id,
-            &c.request_id,
-            active_gen,
-            &outcome,
-            &journal.id,
-            "command.MarkProviderSessionProcessAbsent",
-            tx_started,
+            tx, principal_id, &c.request_id, active_gen,
+            &outcome, &journal.id, "command.MarkProviderSessionProcessAbsent", tx_started,
         )
         .await?;
 
@@ -9529,9 +9359,66 @@ async fn commit_idempotency_and_journal_tx(
         }
         Ok(true) => {}
     }
+    complete_journal_and_commit_tx(tx, journal_id, tx_label, tx_started).await
+}
+
+async fn complete_journal_and_commit_tx(
+    mut tx: db::writer::QueuedTransaction,
+    journal_id: &str,
+    tx_label: &str,
+    tx_started: Instant,
+) -> Result<()> {
     command_journal::complete_entry_tx(&mut tx, journal_id, Utc::now()).await?;
     tx.commit().await?;
     db::pool::log_write_transaction(tx_label, tx_started);
+    Ok(())
+}
+
+async fn refresh_complete_and_commit_tx(
+    mut tx: db::writer::QueuedTransaction,
+    capacity_config: &InvokeAgentCapacityConfig,
+    now: DateTime<Utc>,
+    journal_id: &str,
+    tx_label: &str,
+    tx_started: Instant,
+) -> Result<scheduler::RefreshQueueSummariesResult> {
+    let scheduler_refresh = scheduler::refresh_queue_summaries_for_notification_tx(
+        &mut tx,
+        capacity_config,
+        now,
+        tx_label,
+        0,
+    )
+    .await?;
+    complete_journal_and_commit_tx(tx, journal_id, tx_label, tx_started).await?;
+    Ok(scheduler_refresh)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn fail_resolve_approval_tx(
+    mut tx: db::writer::QueuedTransaction,
+    principal_id: &str,
+    request_id: &Option<String>,
+    active_gen: Option<i64>,
+    failure_code: &str,
+    action_name: &str,
+    latency_label: &str,
+    tx_started: Instant,
+) -> Result<()> {
+    if let (Some(ref req_id), Some(gen)) = (request_id, active_gen) {
+        command_idempotency::fail_operator_tx(&mut tx, principal_id, req_id, gen, failure_code)
+            .await?;
+        tx.commit().await?;
+    } else {
+        drop(tx);
+    }
+    db::pool::log_write_transaction("command.ResolveApproval", tx_started);
+    db::metrics::record_p081_boundary_commit_transaction_latency(
+        "graphql_mutation",
+        action_name,
+        latency_label,
+        tx_started.elapsed(),
+    );
     Ok(())
 }
 
@@ -10023,6 +9910,31 @@ fn parse_idempotency_outcome_json(
     })
 }
 
+fn idempotency_outcome_missing_err(
+    is_canonical: bool,
+    key_label: &str,
+    key_value: &str,
+    field: &str,
+) -> anyhow::Error {
+    anyhow::anyhow!(
+        "IDEMPOTENCY_REPLAY_CORRUPT: {}outcome_json for {} {} missing {}",
+        if is_canonical { "canonical " } else { "" },
+        key_label,
+        key_value,
+        field
+    )
+}
+
+fn replayed_journal_id(replayed: &ReplayedLease) -> Result<String> {
+    idempotency_outcome_str(
+        &replayed.outcome,
+        "journal_id",
+        replayed.key_label,
+        &replayed.key_value,
+        replayed.is_canonical,
+    )
+}
+
 fn idempotency_outcome_str(
     value: &serde_json::Value,
     field: &str,
@@ -10034,17 +9946,8 @@ fn idempotency_outcome_str(
         .get(field)
         .and_then(|v| v.as_str())
         .map(str::to_string)
-        .ok_or_else(|| {
-            anyhow::anyhow!(
-                "IDEMPOTENCY_REPLAY_CORRUPT: {}outcome_json for {} {} missing {}",
-                if is_canonical { "canonical " } else { "" },
-                key_label,
-                key_value,
-                field
-            )
-        })
+        .ok_or_else(|| idempotency_outcome_missing_err(is_canonical, key_label, key_value, field))
 }
-
 
 fn idempotency_outcome_str_or(
     value: &serde_json::Value,
@@ -10060,13 +9963,7 @@ fn idempotency_outcome_str_or(
         .and_then(|v| v.as_str())
         .map(str::to_string)
         .ok_or_else(|| {
-            anyhow::anyhow!(
-                "IDEMPOTENCY_REPLAY_CORRUPT: {}outcome_json for {} {} missing {}",
-                if is_canonical { "canonical " } else { "" },
-                key_label,
-                key_value,
-                primary_field
-            )
+            idempotency_outcome_missing_err(is_canonical, key_label, key_value, primary_field)
         })
 }
 
@@ -10080,15 +9977,7 @@ fn idempotency_outcome_i64(
     value
         .get(field)
         .and_then(|v| v.as_i64())
-        .ok_or_else(|| {
-            anyhow::anyhow!(
-                "IDEMPOTENCY_REPLAY_CORRUPT: {}outcome_json for {} {} missing {}",
-                if is_canonical { "canonical " } else { "" },
-                key_label,
-                key_value,
-                field
-            )
-        })
+        .ok_or_else(|| idempotency_outcome_missing_err(is_canonical, key_label, key_value, field))
 }
 
 
@@ -10111,6 +10000,26 @@ async fn fail_journal_and_operator_tx(
     tx.commit().await?;
     db::pool::log_write_transaction(tx_label, tx_started);
     Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn fail_optional_lease_and_journal_tx(
+    mut tx: db::writer::QueuedTransaction,
+    principal_id: &str,
+    request_id: &Option<String>,
+    active_gen: Option<i64>,
+    failure_code: &str,
+    journal_id: &str,
+    error: &str,
+    tx_label: &str,
+    tx_started: Instant,
+) -> Result<()> {
+    if let (Some(ref req_id), Some(gen)) = (request_id, active_gen) {
+        command_idempotency::fail_lease_tx(&mut tx, principal_id, req_id, gen, failure_code)
+            .await
+            .ok();
+    }
+    fail_journal_and_commit_tx(tx, journal_id, error, tx_label, tx_started).await
 }
 
 #[allow(clippy::too_many_arguments)]
