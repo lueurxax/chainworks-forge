@@ -354,9 +354,12 @@ async fn replace_progress_keys(
     Ok(())
 }
 
-/// Returns the command_journal id so MCP transport can link mcp_command_idempotency.
-pub async fn clear_backlog(
+async fn clear_cursor_command(
     pool: &PgPool,
+    tx_operation: &'static str,
+    command_type: &'static str,
+    tool_name: &'static str,
+    delete_backlog: bool,
     projection_name: &str,
     source_name: &str,
     caller_principal_id: Option<&str>,
@@ -368,9 +371,7 @@ pub async fn clear_backlog(
 ) -> Result<String> {
     let now = Utc::now();
     let now_ms = now.timestamp_millis();
-    let mut tx =
-        crate::writer::begin_repository_transaction(pool, "projection.invalidation.clear").await?;
-
+    let mut tx = crate::writer::begin_repository_transaction(pool, tx_operation).await?;
     let journal_id = uuid::Uuid::new_v4().to_string();
     let payload = serde_json::json!({
         "projection_name": projection_name,
@@ -379,7 +380,7 @@ pub async fn clear_backlog(
     crate::repos::mcp_command_idempotency::claim_pending_for_command_tx(
         &mut tx,
         mcp_idempotency_key,
-        "storage.projections.clear_backlog",
+        tool_name,
         caller_principal_id.unwrap_or_default(),
         mcp_idempotency_request_hash,
         mcp_boundary_row_id,
@@ -388,14 +389,14 @@ pub async fn clear_backlog(
     crate::repos::command_journal::record_tx(
         &mut tx,
         &journal_id,
-        "StorageProjectionsClearBacklog",
+        command_type,
         &payload.to_string(),
         None,
         now,
         Some("mcp"),
         caller_principal_id,
         caller_principal_class,
-        Some("storage.projections.clear_backlog"),
+        Some(tool_name),
         request_id,
         None,
         mcp_idempotency_key,
@@ -403,17 +404,19 @@ pub async fn clear_backlog(
     )
     .await?;
 
-    // P087: Clear only unconsumed backlog rows.
-    sqlx::query(
-        "DELETE FROM projection_invalidation_log WHERE projection_name = $1 AND source_name = $2 AND is_consumed = 0",
-    )
-    .bind(projection_name)
-    .bind(source_name)
-    .execute(&mut **tx)
-    .await?;
+    if delete_backlog {
+        // P087: Clear only unconsumed backlog rows.
+        sqlx::query(
+            "DELETE FROM projection_invalidation_log WHERE projection_name = $1 AND source_name = $2 AND is_consumed = 0",
+        )
+        .bind(projection_name)
+        .bind(source_name)
+        .execute(&mut **tx)
+        .await?;
+    }
 
-    // Reset first_healthy_at_ms: after clearing backlog, the cursor is no longer
-    // poisoned but lag is unknown. The 48-hour freshness window restarts from zero.
+    // Reset first_healthy_at_ms: after clearing backlog or poison, lag is unknown
+    // and the 48-hour freshness window restarts from zero to prove sustained health.
     sqlx::query(
         "UPDATE projection_cursors
          SET is_poisoned = 0, last_error = NULL, throttled_until_ms = NULL,
@@ -432,6 +435,36 @@ pub async fn clear_backlog(
 }
 
 /// Returns the command_journal id so MCP transport can link mcp_command_idempotency.
+pub async fn clear_backlog(
+    pool: &PgPool,
+    projection_name: &str,
+    source_name: &str,
+    caller_principal_id: Option<&str>,
+    caller_principal_class: Option<&str>,
+    request_id: Option<&str>,
+    mcp_idempotency_key: Option<&str>,
+    mcp_idempotency_request_hash: Option<&str>,
+    mcp_boundary_row_id: Option<&str>,
+) -> Result<String> {
+    clear_cursor_command(
+        pool,
+        "projection.invalidation.clear",
+        "StorageProjectionsClearBacklog",
+        "storage.projections.clear_backlog",
+        true,
+        projection_name,
+        source_name,
+        caller_principal_id,
+        caller_principal_class,
+        request_id,
+        mcp_idempotency_key,
+        mcp_idempotency_request_hash,
+        mcp_boundary_row_id,
+    )
+    .await
+}
+
+/// Returns the command_journal id so MCP transport can link mcp_command_idempotency.
 pub async fn clear_poison(
     pool: &PgPool,
     projection_name: &str,
@@ -443,61 +476,22 @@ pub async fn clear_poison(
     mcp_idempotency_request_hash: Option<&str>,
     mcp_boundary_row_id: Option<&str>,
 ) -> Result<String> {
-    let now = Utc::now();
-    let now_ms = now.timestamp_millis();
-    let mut tx =
-        crate::writer::begin_repository_transaction(pool, "projection.invalidation.clear_poison")
-            .await?;
-
-    let journal_id = uuid::Uuid::new_v4().to_string();
-    let payload = serde_json::json!({
-        "projection_name": projection_name,
-        "source_name": source_name,
-    });
-    crate::repos::mcp_command_idempotency::claim_pending_for_command_tx(
-        &mut tx,
-        mcp_idempotency_key,
+    clear_cursor_command(
+        pool,
+        "projection.invalidation.clear_poison",
+        "StorageProjectionsClearPoison",
         "storage.projections.clear_poison",
-        caller_principal_id.unwrap_or_default(),
+        false,
+        projection_name,
+        source_name,
+        caller_principal_id,
+        caller_principal_class,
+        request_id,
+        mcp_idempotency_key,
         mcp_idempotency_request_hash,
         mcp_boundary_row_id,
     )
-    .await?;
-    crate::repos::command_journal::record_tx(
-        &mut tx,
-        &journal_id,
-        "StorageProjectionsClearPoison",
-        &payload.to_string(),
-        None,
-        now,
-        Some("mcp"),
-        caller_principal_id,
-        caller_principal_class,
-        Some("storage.projections.clear_poison"),
-        request_id,
-        None,
-        mcp_idempotency_key,
-        mcp_boundary_row_id,
-    )
-    .await?;
-
-    // Reset first_healthy_at_ms: after clearing poison, the cursor recovers but
-    // the 48-hour freshness window restarts from zero to prove sustained health.
-    sqlx::query(
-        "UPDATE projection_cursors
-         SET is_poisoned = 0, last_error = NULL, throttled_until_ms = NULL,
-             updated_at_ms = $1, first_healthy_at_ms = NULL
-         WHERE projection_name = $2 AND source_name = $3",
-    )
-    .bind(now_ms)
-    .bind(projection_name)
-    .bind(source_name)
-    .execute(&mut **tx)
-    .await?;
-
-    crate::repos::command_journal::complete_entry_tx(&mut tx, &journal_id, Utc::now()).await?;
-    tx.commit().await?;
-    Ok(journal_id)
+    .await
 }
 
 /// P087: Mark invalidation log rows as consumed after successful projection update.

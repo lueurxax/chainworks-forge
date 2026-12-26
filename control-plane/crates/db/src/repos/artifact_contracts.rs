@@ -154,49 +154,34 @@ pub async fn upsert_verified_generation_and_rebuild(
     .await?;
     let read_roots = artifact_read_roots_for_run_tx(&mut tx, input.run_id).await?;
     record_p094_followup_seed_metric_if_needed(&input, &ContractSource::Files(&read_roots));
-    let raw_status = effective_raw_status_for_generation(
-        &ContractSource::Files(&read_roots),
-        &input.contract_id,
-        &input.raw_path,
-        &input.raw_status,
-    )?;
-    let normalized =
-        normalize_contract_status(&input.contract_id, &raw_status).map_err(anyhow::Error::msg)?;
-    let mut warnings = input.warnings.clone();
-    warnings.extend(normalized.warnings.clone());
-    let warnings_json = serde_json::to_string(&warnings)?;
-    let validation_errors_json = serde_json::to_string(&normalized.validation_errors)?;
-    let now = Utc::now().to_rfc3339();
-    let supersedes_generation_id = effective_supersedes_generation_id_tx(
+    let meta = resolve_generation_metadata_tx(
         &mut tx,
+        &ContractSource::Files(&read_roots),
         input.run_id,
-        &input.contract_id,
-        &input.generation_id,
-        input.supersedes_generation_id.clone(),
-        normalized.valid,
+        &input,
     )
     .await?;
     let mut verified_input = input;
-    verified_input.supersedes_generation_id = supersedes_generation_id;
+    verified_input.supersedes_generation_id = meta.supersedes_generation_id;
     insert_generation_in_tx(
         &mut tx,
         &verified_input,
-        &normalized.canonical_status,
-        normalized.valid,
+        &meta.canonical_status,
+        meta.valid,
         true,
-        &warnings_json,
-        &validation_errors_json,
-        &now,
+        &meta.warnings_json,
+        &meta.validation_errors_json,
+        &meta.now,
         verified_input.output_settlement.clone(),
     )
     .await?;
-    if normalized.valid {
+    if meta.valid {
         upsert_active_artifact_contract_tx(
             &mut tx,
             verified_input.run_id,
             &verified_input.contract_id,
             &verified_input.generation_id,
-            &now,
+            &meta.now,
         )
         .await?;
     }
@@ -247,12 +232,22 @@ pub async fn upsert_record_generation_tx(
     upsert_generation_from_source_tx(tx, input, &ContractSource::Record(bytes)).await
 }
 
-async fn upsert_generation_from_source_tx(
+struct ResolvedGenerationMetadata {
+    raw_status: String,
+    canonical_status: String,
+    valid: bool,
+    warnings_json: String,
+    validation_errors_json: String,
+    now: String,
+    supersedes_generation_id: Option<String>,
+}
+
+async fn resolve_generation_metadata_tx(
     tx: &mut Transaction<'_, Postgres>,
-    input: ActiveArtifactGenerationInput,
     source: &ContractSource<'_>,
-) -> Result<()> {
-    record_p094_followup_seed_metric_if_needed(&input, source);
+    run_id: RunId,
+    input: &ActiveArtifactGenerationInput,
+) -> Result<ResolvedGenerationMetadata> {
     let raw_status = effective_raw_status_for_generation(
         source,
         &input.contract_id,
@@ -263,45 +258,63 @@ async fn upsert_generation_from_source_tx(
         normalize_contract_status(&input.contract_id, &raw_status).map_err(anyhow::Error::msg)?;
     let mut warnings = input.warnings.clone();
     warnings.extend(normalized.warnings.clone());
-    let canonical_dimensions_json =
-        canonical_dimensions_json_for_generation(source, &input.contract_id, &input.raw_path)?;
+    let warnings_json = serde_json::to_string(&warnings)?;
+    let validation_errors_json = serde_json::to_string(&normalized.validation_errors)?;
+    let now = Utc::now().to_rfc3339();
     let supersedes_generation_id = effective_supersedes_generation_id_tx(
         tx,
-        input.run_id,
+        run_id,
         &input.contract_id,
         &input.generation_id,
         input.supersedes_generation_id.clone(),
         normalized.valid,
     )
     .await?;
-    let now = Utc::now().to_rfc3339();
-    let warnings_json = serde_json::to_string(&warnings)?;
-    let validation_errors_json = serde_json::to_string(&normalized.validation_errors)?;
+    Ok(ResolvedGenerationMetadata {
+        raw_status,
+        canonical_status: normalized.canonical_status,
+        valid: normalized.valid,
+        warnings_json,
+        validation_errors_json,
+        now,
+        supersedes_generation_id,
+    })
+}
+
+async fn upsert_generation_from_source_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    input: ActiveArtifactGenerationInput,
+    source: &ContractSource<'_>,
+) -> Result<()> {
+    record_p094_followup_seed_metric_if_needed(&input, source);
+    let canonical_dimensions_json =
+        canonical_dimensions_json_for_generation(source, &input.contract_id, &input.raw_path)?;
+    let meta = resolve_generation_metadata_tx(tx, source, input.run_id, &input).await?;
     let mut resolved_input = input;
-    resolved_input.raw_status = raw_status;
-    resolved_input.supersedes_generation_id = supersedes_generation_id;
+    resolved_input.raw_status = meta.raw_status;
+    resolved_input.supersedes_generation_id = meta.supersedes_generation_id;
 
     execute_generation_upsert_tx(
         tx,
         &resolved_input,
-        &normalized.canonical_status,
-        normalized.valid,
+        &meta.canonical_status,
+        meta.valid,
         matches!(source, ContractSource::Record(_)),
-        &warnings_json,
-        &validation_errors_json,
+        &meta.warnings_json,
+        &meta.validation_errors_json,
         &canonical_dimensions_json,
-        &now,
+        &meta.now,
         resolved_input.output_settlement.clone(),
     )
     .await?;
 
-    if normalized.valid {
+    if meta.valid {
         upsert_active_artifact_contract_tx(
             tx,
             resolved_input.run_id,
             &resolved_input.contract_id,
             &resolved_input.generation_id,
-            &now,
+            &meta.now,
         )
         .await?;
     }
@@ -935,31 +948,18 @@ pub async fn import_generation_with_claim_cas_tx(
     input: ActiveArtifactGenerationInput,
 ) -> Result<SourceGenerationImportDecision> {
     let read_roots = artifact_read_roots_for_run_tx(tx, input.run_id).await?;
-    let raw_status = effective_raw_status_for_generation(
-        &ContractSource::Files(&read_roots),
-        &input.contract_id,
-        &input.raw_path,
-        &input.raw_status,
-    )?;
-    let normalized =
-        normalize_contract_status(&input.contract_id, &raw_status).map_err(anyhow::Error::msg)?;
-    let mut warnings = input.warnings.clone();
-    warnings.extend(normalized.warnings.clone());
-    let warnings_json = serde_json::to_string(&warnings)?;
-    let validation_errors_json = serde_json::to_string(&normalized.validation_errors)?;
-    let now = Utc::now().to_rfc3339();
-    let supersedes_generation_id = effective_supersedes_generation_id_tx(
+    let meta = resolve_generation_metadata_tx(
         tx,
+        &ContractSource::Files(&read_roots),
         key.run_id,
-        &input.contract_id,
-        &input.generation_id,
-        input.supersedes_generation_id.clone(),
-        normalized.valid,
+        &input,
     )
     .await?;
+    let (warnings_json, validation_errors_json, now) =
+        (meta.warnings_json, meta.validation_errors_json, meta.now);
     let mut generation_input = input;
-    generation_input.raw_status = raw_status;
-    generation_input.supersedes_generation_id = supersedes_generation_id;
+    generation_input.raw_status = meta.raw_status;
+    generation_input.supersedes_generation_id = meta.supersedes_generation_id;
 
     let claim = sqlx::query(
         r#"SELECT claim_state, current_session_generation_id
@@ -1002,8 +1002,8 @@ pub async fn import_generation_with_claim_cas_tx(
     insert_generation_in_tx(
         tx,
         &generation_input,
-        &normalized.canonical_status,
-        normalized.valid,
+        &meta.canonical_status,
+        meta.valid,
         true,
         &warnings_json,
         &validation_errors_json,
@@ -1011,7 +1011,7 @@ pub async fn import_generation_with_claim_cas_tx(
         generation_input.output_settlement.clone(),
     )
     .await?;
-    if normalized.valid {
+    if meta.valid {
         upsert_active_artifact_contract_tx(
             tx,
             key.run_id,
@@ -1022,7 +1022,7 @@ pub async fn import_generation_with_claim_cas_tx(
         .await?;
     }
     rebuild_run_state_projection_tx(tx, key.run_id).await?;
-    Ok(if normalized.valid {
+    Ok(if meta.valid {
         SourceGenerationImportDecision::Activated
     } else {
         SourceGenerationImportDecision::InvalidRejected
@@ -1695,17 +1695,25 @@ pub async fn canonical_contract_field_result_conn(
     })
 }
 
+fn resolve_dimension_field(
+    contract_id: &str,
+    value: Option<serde_json::Value>,
+) -> CanonicalContractField {
+    match value {
+        Some(value) => CanonicalContractField::Resolved(value),
+        None => CanonicalContractField::MissingControlled {
+            contract_id: contract_id.to_string(),
+        },
+    }
+}
+
 fn u64_dimension_field(
     dimensions: &serde_json::Value,
     contract_id: &str,
     field_name: &str,
 ) -> CanonicalContractField {
-    match dimensions.get(field_name).and_then(|value| value.as_u64()) {
-        Some(value) => CanonicalContractField::Resolved(serde_json::json!(value)),
-        None => CanonicalContractField::MissingControlled {
-            contract_id: contract_id.to_string(),
-        },
-    }
+    let val = dimensions.get(field_name).and_then(|v| v.as_u64()).map(|v| serde_json::json!(v));
+    resolve_dimension_field(contract_id, val)
 }
 
 fn bool_dimension_field(
@@ -1713,12 +1721,8 @@ fn bool_dimension_field(
     contract_id: &str,
     field_name: &str,
 ) -> CanonicalContractField {
-    match dimensions.get(field_name).and_then(|value| value.as_bool()) {
-        Some(value) => CanonicalContractField::Resolved(serde_json::json!(value)),
-        None => CanonicalContractField::MissingControlled {
-            contract_id: contract_id.to_string(),
-        },
-    }
+    let val = dimensions.get(field_name).and_then(|v| v.as_bool()).map(|v| serde_json::json!(v));
+    resolve_dimension_field(contract_id, val)
 }
 
 fn string_dimension_field(
@@ -1726,12 +1730,8 @@ fn string_dimension_field(
     contract_id: &str,
     field_name: &str,
 ) -> CanonicalContractField {
-    match dimensions.get(field_name).and_then(|value| value.as_str()) {
-        Some(value) => CanonicalContractField::Resolved(serde_json::json!(value)),
-        None => CanonicalContractField::MissingControlled {
-            contract_id: contract_id.to_string(),
-        },
-    }
+    let val = dimensions.get(field_name).and_then(|v| v.as_str()).map(|v| serde_json::json!(v));
+    resolve_dimension_field(contract_id, val)
 }
 
 fn json_dimension_field(
@@ -1739,12 +1739,7 @@ fn json_dimension_field(
     contract_id: &str,
     field_name: &str,
 ) -> CanonicalContractField {
-    match dimensions.get(field_name) {
-        Some(value) => CanonicalContractField::Resolved(value.clone()),
-        None => CanonicalContractField::MissingControlled {
-            contract_id: contract_id.to_string(),
-        },
-    }
+    resolve_dimension_field(contract_id, dimensions.get(field_name).cloned())
 }
 
 pub async fn rebuild_run_state_projection(pool: &PgPool, run_id: RunId) -> Result<()> {

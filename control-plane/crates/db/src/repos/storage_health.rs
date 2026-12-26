@@ -196,6 +196,22 @@ fn merge_write_pressure_payload(existing: Value, incoming: Value) -> Value {
     Value::Object(existing)
 }
 
+fn merge_counter_or_gauge(
+    existing: &mut serde_json::Map<String, Value>,
+    key: String,
+    incoming_value: Value,
+) {
+    if is_additive_counter(&key) {
+        let sum = number_as_u64(existing.get(&key)) + number_as_u64(Some(&incoming_value));
+        existing.insert(key, json!(sum));
+    } else if is_max_gauge(&key) {
+        let max = number_as_u64(existing.get(&key)).max(number_as_u64(Some(&incoming_value)));
+        existing.insert(key, json!(max));
+    } else {
+        existing.insert(key, incoming_value);
+    }
+}
+
 fn merge_rollup_payload(existing: Value, incoming: Value) -> Value {
     let (mut existing, incoming) = match (existing, incoming) {
         (Value::Object(existing), Value::Object(incoming)) => (existing, incoming),
@@ -206,18 +222,8 @@ fn merge_rollup_payload(existing: Value, incoming: Value) -> Value {
         if key == "lanes" {
             let existing_lanes = existing.remove("lanes").unwrap_or(Value::Null);
             existing.insert(key, merge_lane_payloads(existing_lanes, incoming_value));
-        } else if is_additive_counter(&key) {
-            existing.insert(
-                key.clone(),
-                json!(number_as_u64(existing.get(&key)) + number_as_u64(Some(&incoming_value))),
-            );
-        } else if is_max_gauge(&key) {
-            existing.insert(
-                key.clone(),
-                json!(number_as_u64(existing.get(&key)).max(number_as_u64(Some(&incoming_value)))),
-            );
         } else {
-            existing.insert(key, incoming_value);
+            merge_counter_or_gauge(&mut existing, key, incoming_value);
         }
     }
 
@@ -256,19 +262,7 @@ fn merge_lane_payload(existing: Value, incoming: Value) -> Value {
         (_, incoming) => return incoming,
     };
     for (key, incoming_value) in incoming {
-        if is_additive_counter(&key) {
-            existing.insert(
-                key.clone(),
-                json!(number_as_u64(existing.get(&key)) + number_as_u64(Some(&incoming_value))),
-            );
-        } else if is_max_gauge(&key) {
-            existing.insert(
-                key.clone(),
-                json!(number_as_u64(existing.get(&key)).max(number_as_u64(Some(&incoming_value)))),
-            );
-        } else {
-            existing.insert(key, incoming_value);
-        }
+        merge_counter_or_gauge(&mut existing, key, incoming_value);
     }
     Value::Object(existing)
 }
