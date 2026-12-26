@@ -1,18 +1,19 @@
 //! An independent execution pool lets the index stay online while its
 //! snapshot owner is unavailable. Use a disposable PostgreSQL fixture only.
+#[path = "support/review_harness.rs"]
+mod review_harness;
+use review_harness::policy_rule as rule;
+
 use anyhow::{Context, Result};
 use db::{
-    repos::{
-        review_source_access::{self as access, PolicyRule, Recipient},
-        workflow_outputs::{self as outputs, CommitOutputs},
-    },
+    repos::review_source_access::{self as access, Recipient},
     review_storage::{self as storage, search},
     session_store,
     writer::{begin_repository_transaction, DbWriter},
 };
-use domain::ids::{IdeaId, RunId, StageExecutionId};
+use domain::ids::{IdeaId, RunId};
 use sqlx::{PgPool};
-use std::{collections::BTreeMap, sync::Arc, time::Duration};
+use std::{sync::Arc, time::Duration};
 
 struct Fixture {
     _dir: tempfile::TempDir,
@@ -30,21 +31,7 @@ async fn postgres() -> Result<PgPool> {
 }
 
 fn query(text: &str, cursor: Option<String>) -> search::SearchRequest {
-    search::SearchRequest {
-        query: text.into(),
-        language: "auto".into(),
-        review_pass_id: None,
-        limit: 1,
-        cursor,
-    }
-}
-
-fn rule(recipient: &Recipient, source_name: &str, allowed: bool) -> PolicyRule {
-    PolicyRule {
-        recipient: recipient.clone(),
-        source_name: source_name.into(),
-        allowed,
-    }
+    review_harness::search_request(text, "auto", 1, cursor)
 }
 
 macro_rules! assert_err_is {
@@ -87,18 +74,16 @@ impl Fixture {
         name: &str,
         body: &str,
     ) -> Result<()> {
-        let values = BTreeMap::from([(name.to_owned(), body.to_owned())]);
-        outputs::commit(
+        review_harness::commit_output(
             &self.pool,
-            &CommitOutputs {
-                run_id: self.run,
-                stage_execution_id: stage,
-                agent_execution_id: agent,
-                expected_generation,
-                idempotency_key,
-                inputs,
-                outputs: &values,
-            },
+            self.run,
+            stage,
+            agent,
+            expected_generation,
+            idempotency_key,
+            inputs,
+            name,
+            body,
         )
         .await?;
         Ok(())
@@ -122,15 +107,7 @@ impl Fixture {
 
     async fn new(remote_index: bool, hits: usize) -> Result<Self> {
         let fixture = Self::unprojected(remote_index, hits).await?;
-        let events: Vec<i64> = sqlx::query_scalar(
-            "SELECT event_id FROM review_storage_acceptances WHERE run_id=$1 ORDER BY event_id",
-        )
-        .bind(fixture.run.to_string())
-        .fetch_all(&fixture.pool)
-        .await?;
-        for event in events {
-            search::project_event(&fixture.pool, event).await?;
-        }
+        review_harness::index_all_acceptances(&fixture.pool, fixture.run).await?;
         Ok(fixture)
     }
 
@@ -151,41 +128,22 @@ impl Fixture {
             sqlx::query_scalar("SELECT store_id FROM public.session_stores WHERE store_id=current_setting('chainworks.store_id')")
                 .fetch_one(&pool)
                 .await?;
-        let idea = IdeaId::new().to_string();
-        let run = RunId::new();
-        let stage = StageExecutionId::new().to_string();
-        sqlx::query("INSERT INTO ideas(id,title,body,created_at) VALUES($1,'cursor','test','now')")
-            .bind(&idea)
-            .execute(&pool)
-            .await?;
-        sqlx::query("INSERT INTO runs(id,idea_id,workflow_id,workflow_title,workspace_root,artifact_root,started_at)
-                     VALUES($1,$2,'review_storage','review_storage','unused','unused','now')")
-            .bind(run.to_string()).bind(idea).execute(&pool).await?;
-        sqlx::query(
-            "INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at)
-                     VALUES($1,$2,'review','review','running','now')",
-        )
-        .bind(&stage)
-        .bind(run.to_string())
-        .execute(&pool)
-        .await?;
+        let run = review_harness::seed_review_run(&pool, "cursor", "review_storage").await?;
+        let stage = review_harness::seed_stage(&pool, run, "review", Some("running")).await?;
         if remote_index {
             crate::pg_fixture::require_route(&pool, run, 1, storage::POSTGRES_BACKEND).await?;
         }
         for i in 0..hits {
             let name = format!("proposal_review_cursor_{i}");
-            let values = BTreeMap::from([(name.clone(), format!("finding privatebody {i}"))]);
-            outputs::commit(
+            review_harness::publish_next_output(
                 &pool,
-                &CommitOutputs {
-                    run_id: run,
-                    stage_execution_id: &stage,
-                    agent_execution_id: None,
-                    expected_generation: outputs::current_generation(&pool, run).await?,
-                    idempotency_key: &name,
-                    inputs: &[],
-                    outputs: &values,
-                },
+                run,
+                &stage,
+                None,
+                &name,
+                &[],
+                &name,
+                &format!("finding privatebody {i}"),
             )
             .await?;
         }

@@ -33,23 +33,9 @@ use domain::xcode_runtime::{
 };
 
 async fn test_pool() -> sqlx::PgPool {
-    let pool = crate::pg_fixture::open("").await.expect("isolated PostgreSQL owner");
-    register_test_shared_writer(&pool).await;
-    pool
-}
-
-async fn register_test_shared_writer(pool: &sqlx::PgPool) {
-    let _ = register_test_shared_writer_handle(pool).await;
-}
-
-async fn register_test_shared_writer_handle(
-    pool: &sqlx::PgPool,
-) -> std::sync::Arc<db::writer::DbWriter> {
-    let writer = std::sync::Arc::new(db::writer::DbWriter::new(pool.clone()));
-    db::writer::register_shared_writer(pool, writer.clone())
+    crate::pg_fixture::registered("")
         .await
-        .expect("test shared DbWriter registration failed");
-    writer
+        .expect("isolated PostgreSQL owner")
 }
 
 async fn seed_idea(title: &str, pool: &sqlx::PgPool) -> IdeaId {
@@ -64,10 +50,7 @@ async fn insert_running_run(
     wf_id: &str,
     wf_title: &str,
 ) -> (IdeaId, RunId) {
-    let idea_id = seed_idea(idea_title, pool).await;
-    let run = workflow::running_run(RunId::new(), idea_id, wf_id, wf_title, Utc::now());
-    runs::insert(pool, &run).await.unwrap();
-    (idea_id, run.id)
+    workflow::seed_idea_and_run(pool, idea_title, wf_id, wf_title).await
 }
 
 async fn insert_p017_run(pool: &sqlx::PgPool) -> RunId {
@@ -731,8 +714,7 @@ async fn proposal_051_xcode_runtime_observation_append_recovers_corrupt_json() {
 async fn proposal_051_xcode_runtime_observation_append_serializes_parallel_writers() {
     let tmp = tempfile::tempdir().unwrap();
     let db_url = format!("{}", tmp.path().join("p051-observation-contention.db").display());
-    let pool = crate::pg_fixture::open(&db_url).await.unwrap();
-    register_test_shared_writer(&pool).await;
+    let pool = crate::pg_fixture::registered(&db_url).await.unwrap();
     let execution_id = insert_p051_test_agent_execution(&pool).await;
     let writer_count = 12usize;
     let barrier = std::sync::Arc::new(tokio::sync::Barrier::new(writer_count));
@@ -979,8 +961,10 @@ async fn test_projection_parity_after_rebuild() {
 #[tokio::test]
 async fn p075_projection_rebuild_uses_production_class_b_coalescing() {
     let tmp = tempfile::tempdir().unwrap();
-    let pool = crate::pg_fixture::open(&format!("{}", tmp.path().join("p075-production-class-b.db").display())).await.unwrap();
-    let writer = register_test_shared_writer_handle(&pool).await;
+    let pool = crate::pg_fixture::registered(&format!("{}", tmp.path().join("p075-production-class-b.db").display())).await.unwrap();
+    let writer = db::writer::shared_writer_for(&pool)
+        .await
+        .expect("test shared DbWriter registration failed");
     let run_id = insert_p017_run(&pool).await;
     let worker_count = 8usize;
     let barrier = std::sync::Arc::new(tokio::sync::Barrier::new(worker_count));
@@ -1117,8 +1101,7 @@ async fn test_file_backed_sqlite_durability_across_restart() {
     let db_url = format!("{}", db_file.display());
     let (idea_id, run_id, stage_id, artifact_id) = (IdeaId::new(), RunId::new(), StageExecutionId::new(), ArtifactId::new());
     {
-        let pool = crate::pg_fixture::open(&db_url).await.expect("first open failed");
-        register_test_shared_writer(&pool).await;
+        let pool = crate::pg_fixture::registered(&db_url).await.expect("first open failed");
         ideas::insert(&pool, &workflow::active_idea(idea_id, "Durable idea", Utc::now())).await.unwrap();
         let run = Run {
             workspace_root: tmp.path().to_string_lossy().into_owned(),

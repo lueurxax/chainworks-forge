@@ -1,21 +1,18 @@
+#[path = "support/review_harness.rs"]
+mod review_harness;
+use review_harness::{deny_source as deny, principal};
+
 use anyhow::Result;
 use db::repos::review_source_access::{self as access, AccessError, PolicyRule, Recipient};
 use domain::{
-    ids::{AgentExecutionId, IdeaId, RunId, StageExecutionId},
+    ids::{AgentExecutionId, IdeaId, RunId},
     review_context::SourceReference,
 };
 use sqlx::PgPool;
 
 async fn seed(pool: &PgPool) -> Result<(RunId, String, Vec<String>)> {
-    let run = RunId::new();
-    let idea = IdeaId::new().to_string();
-    let stage = StageExecutionId::new().to_string();
-    sqlx::query("INSERT INTO ideas(id,title,body,created_at) VALUES($1,'p113','test','now')")
-        .bind(&idea).execute(pool).await?;
-    sqlx::query("INSERT INTO runs(id,idea_id,workflow_id,workflow_title,workspace_root,artifact_root,started_at) VALUES($1,$2,'p113','P113','unused','unused','now')")
-        .bind(run.to_string()).bind(idea).execute(pool).await?;
-    sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,started_at) VALUES($1,$2,'refine','refine','now')")
-        .bind(&stage).bind(run.to_string()).execute(pool).await?;
+    let run = review_harness::seed_review_run(pool, "p113", "p113").await?;
+    let stage = review_harness::seed_stage(pool, run, "refine", None).await?;
     let mut agents = vec![];
     for _ in 0..2 {
         let id = AgentExecutionId::new().to_string();
@@ -74,18 +71,16 @@ async fn commit_source(
     name: &str,
     body: &str,
 ) -> Result<SourceReference> {
-    let outputs = std::collections::BTreeMap::from([(name.to_owned(), body.to_owned())]);
-    let generation = db::repos::workflow_outputs::commit(
+    let generation = review_harness::commit_output(
         pool,
-        &db::repos::workflow_outputs::CommitOutputs {
-            run_id: run,
-            stage_execution_id: stage,
-            agent_execution_id: None,
-            expected_generation,
-            idempotency_key: key,
-            inputs,
-            outputs: &outputs,
-        },
+        run,
+        stage,
+        None,
+        expected_generation,
+        key,
+        inputs,
+        name,
+        body,
     )
     .await?;
     Ok(SourceReference {
@@ -103,33 +98,6 @@ async fn publish_source(
     name: &str,
 ) -> Result<SourceReference> {
     commit_source(pool, run, stage, 0, name, &[], name, "evidence").await
-}
-
-fn principal(run: RunId, id: &str) -> Recipient {
-    Recipient::Principal {
-        run_id: run,
-        principal_id: id.into(),
-    }
-}
-
-async fn deny(
-    pool: &PgPool,
-    run: RunId,
-    expected_version: i64,
-    recipient: &Recipient,
-    source_name: &str,
-) -> Result<i64> {
-    access::configure(
-        pool,
-        run,
-        expected_version,
-        &[PolicyRule {
-            recipient: recipient.clone(),
-            source_name: source_name.into(),
-            allowed: false,
-        }],
-    )
-    .await
 }
 
 fn expect_not_found<T>(res: Result<T>) {

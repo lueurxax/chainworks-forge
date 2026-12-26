@@ -1,7 +1,10 @@
+#[path = "support/review_harness.rs"]
+mod review_harness;
+
 use anyhow::Result;
 use db::repos::review_context as reviews;
 use domain::{
-    ids::{AgentExecutionId, IdeaId, RunId, StageExecutionId},
+    ids::{AgentExecutionId, RunId},
     review_context::*,
 };
 use serde_json::json;
@@ -42,10 +45,7 @@ struct Fixture {
 }
 
 fn principal(f: &Fixture, id: &str) -> db::repos::review_source_access::Recipient {
-    db::repos::review_source_access::Recipient::Principal {
-        run_id: f.run,
-        principal_id: id.into(),
-    }
+    review_harness::principal(f.run, id)
 }
 
 fn assert_integrity_err(error: anyhow::Error) {
@@ -76,18 +76,7 @@ async fn deny_source(
     recipient: &db::repos::review_source_access::Recipient,
     source_name: &str,
 ) -> Result<()> {
-    use db::repos::review_source_access::{self as access, PolicyRule};
-    access::configure(
-        &f.pool,
-        f.run,
-        0,
-        &[PolicyRule {
-            recipient: recipient.clone(),
-            source_name: source_name.into(),
-            allowed: false,
-        }],
-    )
-    .await?;
+    review_harness::deny_source(&f.pool, f.run, 0, recipient, source_name).await?;
     Ok(())
 }
 
@@ -111,17 +100,7 @@ async fn reopen_pool(url: &str) -> Result<PgPool> {
 impl Fixture {
     async fn seed(url: &str) -> Result<Self> {
         let pool = crate::pg_fixture::registered(url).await?;
-        let run = RunId::new();
-        let idea = IdeaId::new().to_string();
-        let stage = StageExecutionId::new().to_string();
-        sqlx::query("INSERT INTO ideas(id,title,body,created_at) VALUES ($1,'test','test','now')")
-            .bind(&idea)
-            .execute(&pool)
-            .await?;
-        sqlx::query("INSERT INTO runs(id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at,current_state) VALUES ($1,$2,'running','wf','wf','unused','unused','now','review')")
-            .bind(run.to_string()).bind(idea).execute(&pool).await?;
-        sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at) VALUES ($1,$2,'review','review','running','now')")
-            .bind(&stage).bind(run.to_string()).execute(&pool).await?;
+        let (run, stage) = review_harness::seed_review_run_and_stage(&pool, "test").await?;
         let mut owners = Vec::new();
         for i in 0..3 {
             let id = AgentExecutionId::new().to_string();

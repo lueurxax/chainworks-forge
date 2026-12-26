@@ -1,34 +1,26 @@
+#[path = "support/review_harness.rs"]
+mod review_harness;
+use review_harness::{index_all_acceptances as index_all, principal as who, role_pool};
+
 use anyhow::Result;
 use db::repos::review_source_access::Recipient;
 use db::review_storage::search::{SearchIndex, SearchRequest};
-use domain::ids::{IdeaId, RunId};
+use domain::ids::RunId;
+
+fn query(text: &str, limit: u32, cursor: Option<String>) -> SearchRequest {
+    review_harness::search_request(text, "auto", limit, cursor)
+}
 
 async fn run(pool: &sqlx::PgPool) -> Result<RunId> {
-    let run = RunId::new();
-    let idea = IdeaId::new().to_string();
-    sqlx::query("INSERT INTO ideas(id,title,body,created_at) VALUES($1,'lifecycle','test','now')")
-        .bind(&idea)
-        .execute(pool)
-        .await?;
-    sqlx::query("INSERT INTO runs(id,idea_id,workflow_id,workflow_title,workspace_root,artifact_root,started_at) VALUES($1,$2,'review_storage','review_storage','unused','unused','now')").bind(run.to_string()).bind(idea).execute(pool).await?;
-    Ok(run)
+    review_harness::seed_review_run(pool, "lifecycle", "review_storage").await
 }
 
 #[tokio::test]
 async fn review_storage_search_empty_native_snapshot_has_opaque_bound_cursor() -> Result<()> {
     let pool=crate::pg_fixture::registered("").await?;
     let run = run(&pool).await?;
-    let recipient = Recipient::Principal {
-        run_id: run,
-        principal_id: "alice".into(),
-    };
-    let request = SearchRequest {
-        query: "закрытый текст".into(),
-        language: "ru".into(),
-        review_pass_id: None,
-        limit: 10,
-        cursor: None,
-    };
+    let recipient = who(run, "alice");
+    let request = review_harness::search_request("закрытый текст", "ru", 10, None);
     let page=search::search_for_verification(&pool,&recipient,&request).await?;
     assert!(page.hits.is_empty());
     assert_eq!(page.coverage, "complete");
@@ -45,7 +37,6 @@ use db::{
     },
     review_storage::{self as storage, recovery, search},
 };
-use domain::ids::StageExecutionId;
 use std::collections::BTreeMap;
 async fn setup(
 ) -> Result<(
@@ -62,8 +53,7 @@ async fn setup(
     ))
     .await?;
     let run = run(&pool).await?;
-    let stage = StageExecutionId::new().to_string();
-    sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at) VALUES($1,$2,'review','review','running','now')").bind(&stage).bind(run.to_string()).execute(&pool).await?;
+    let stage = review_harness::seed_stage(&pool, run, "review", Some("running")).await?;
     let pg=Some(crate::pg_fixture::server().await?);
     crate::pg_fixture::require_route(&pool,run,1,storage::POSTGRES_BACKEND).await?;
     Ok((pool, run, stage, pg, dir))
@@ -77,71 +67,15 @@ async fn publish(
     text: &str,
     inputs: &[String],
 ) -> Result<i64> {
-    let generation = outputs::current_generation(pool, run).await?;
-    let values = BTreeMap::from([(name.into(), text.into())]);
-    outputs::commit(
-        pool,
-        &CommitOutputs {
-            run_id: run,
-            stage_execution_id: stage,
-            agent_execution_id: None,
-            expected_generation: generation,
-            idempotency_key: key,
-            inputs,
-            outputs: &values,
-        },
-    )
-    .await
-}
-fn who(run: RunId, name: &str) -> Recipient {
-    Recipient::Principal {
-        run_id: run,
-        principal_id: name.into(),
-    }
-}
-fn query(text: &str, limit: u32, cursor: Option<String>) -> SearchRequest {
-    SearchRequest {
-        query: text.into(),
-        language: "auto".into(),
-        review_pass_id: None,
-        limit,
-        cursor,
-    }
+    review_harness::publish_next_output(pool, run, stage, None, key, inputs, name, text).await
 }
 async fn deny_rule(pool: &sqlx::PgPool, run: RunId, version: i64, recipient: &Recipient, source: &str) -> Result<()> {
-    access::configure(
-        pool,
-        run,
-        version,
-        &[PolicyRule { recipient: recipient.clone(), source_name: source.into(), allowed: false }],
-    )
-    .await?;
+    review_harness::deny_source(pool, run, version, recipient, source).await?;
     Ok(())
-}
-
-async fn role_pool(dsn: &str, username: &str) -> Result<sqlx::PgPool> {
-    use std::str::FromStr;
-    Ok(sqlx::postgres::PgPoolOptions::new()
-        .max_connections(2)
-        .connect_with(sqlx::postgres::PgConnectOptions::from_str(dsn)?.username(username))
-        .await?)
 }
 
 async fn publish_simple(pool: &sqlx::PgPool, run: RunId, stage: &str, key: &str, name: &str, text: &str) -> Result<i64> {
     publish(pool, run, stage, key, name, text, &[]).await
-}
-
-async fn index_all(pool: &sqlx::PgPool, run: RunId) -> Result<()> {
-    let ids: Vec<i64> = sqlx::query_scalar(
-        "SELECT event_id FROM review_storage_acceptances WHERE run_id=$1 ORDER BY event_id",
-    )
-    .bind(run.to_string())
-    .fetch_all(pool)
-    .await?;
-    for id in ids {
-        search::project_event(pool, id).await?;
-    }
-    Ok(())
 }
 
 #[tokio::test]
@@ -702,8 +636,7 @@ async fn postgres_projector_worker_isolates_broken_run_and_stops_on_shutdown() -
         .execute(&pg)
         .await?;
     let healthy = run(&pool).await?;
-    let stage = StageExecutionId::new().to_string();
-    sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at) VALUES($1,$2,'review','review','running','now')").bind(&stage).bind(healthy.to_string()).execute(&pool).await?;
+    let stage = review_harness::seed_stage(&pool, healthy, "review", Some("running")).await?;
     crate::pg_fixture::require_route(&pool, healthy, 1, "postgresql_v1").await?;
     publish_simple(&pool, healthy, &stage, "healthy", "proposal_review_healthy", "healthyworkermarker")
     .await?;
