@@ -1873,17 +1873,9 @@ mod tests {
 
 async fn rebuild_all_for_run_on_current_thread(pool: &PgPool, run_id: RunId) -> Result<()> {
     let frontier = projection_invalidation::frontier(pool).await?;
-    let writer = crate::writer::shared_writer_for(pool).await.context("projection_writer_missing")?;
-    let run = run_id.to_string();
-    let keys = [
-        RUN_SUMMARY_KEY, STAGE_SUMMARIES_KEY, APPROVAL_INBOX_KEY,
-        ARTIFACT_INDEX_KEY, ARTIFACT_NOISE_KEY,
-    ].map(|part| run_projection_key(&run, part));
     let observed = Utc::now();
-    // Poll each run write before flushing this group. A late submission
-    // still has its ordinary timer. Leave the global health projection and
-    // other runs alone. Join all outcomes before advancing the cursor.
-    let (summary, stages, inbox, artifacts, noise, health, ()) = tokio::join!(
+    // Join all run projection outcomes before advancing the cursor.
+    let (summary, stages, inbox, artifacts, noise, health) = tokio::join!(
         biased;
         rebuild_run_summary_row(pool, run_id, observed),
         rebuild_stage_summaries_on_current_thread(pool, run_id),
@@ -1891,7 +1883,6 @@ async fn rebuild_all_for_run_on_current_thread(pool: &PgPool, run_id: RunId) -> 
         upsert_artifact_index_entry_on_current_thread(pool, run_id),
         rebuild_artifact_noise_summary(pool, run_id),
         rebuild_runtime_health_summary(pool),
-        writer.flush_projection_keys(&keys),
     );
     summary?;
     stages?;
