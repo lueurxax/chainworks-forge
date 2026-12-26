@@ -15576,6 +15576,7 @@ mod tests {
             WorkQueue::new(pool.clone()),
         );
         let plan = compile_full_mvp_live_plan();
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..");
         let state = &plan.states["state_7_implementation_started"];
         let task = &state.tasks[0];
         let tmp = tempfile::tempdir().unwrap();
