@@ -5576,16 +5576,14 @@ mod tests {
             enqueue(
                 &pool,
                 &WorkItem {
-                    id: id.into(),
-                    kind: WorkItemKind::InvokeAgent,
-                    payload_json: "{}".into(),
-                    status: WorkItemStatus::Pending,
-                    run_id: None,
-                    stage_id: None,
                     created_at: now,
-                    scheduled_at,
-                    attempt_count: 0,
-                    last_error: None,
+                    ..crate::test_harness::pending_work_item(
+                        id,
+                        WorkItemKind::InvokeAgent,
+                        None,
+                        "{}",
+                        scheduled_at,
+                    )
                 },
             )
             .await

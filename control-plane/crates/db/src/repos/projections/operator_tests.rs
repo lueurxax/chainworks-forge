@@ -1,5 +1,9 @@
 use super::*;
-use crate::{session_store, writer};
+use crate::{
+    session_store,
+    test_harness::{clear_store_tables, hold_connections, insert_publication_guards, stop_shared_writer},
+    writer,
+};
 use sqlx::PgPool;
 use std::{sync::Arc, time::Duration};
 
@@ -129,25 +133,9 @@ impl Fixture {
         assert!(list_pending_inbox_projection(&self.pool).await.is_err());
     }
 
-    async fn stop(&self) {
-        if let Some(writer) = writer::shared_writer_for(&self.pool).await {
-            writer.shutdown().await;
-        }
-        self.pool.close().await;
-    }
-
     async fn finish(&self) -> Result<()> {
-        self.stop().await;
-        let mut tx = self.pg.begin().await?;
-        sqlx::query("DELETE FROM public.run_progress WHERE store_id=$1")
-            .bind(&self.id)
-            .execute(&mut *tx)
-            .await?;
-        sqlx::query("DELETE FROM public.session_stores WHERE store_id=$1")
-            .bind(&self.id)
-            .execute(&mut *tx)
-            .await?;
-        tx.commit().await?;
+        stop_shared_writer(&self.pool).await;
+        clear_store_tables(&self.pg, &self.id, &["run_progress", "session_stores"]).await?;
         self.pg.close().await;
         Ok(())
     }
@@ -157,10 +145,7 @@ impl Fixture {
 #[ignore = "requires explicit isolated PostgreSQL fixture"]
 async fn stage_and_inbox_match_every_field_with_all_local_connections_held() -> Result<()> {
     let f = Fixture::new().await?;
-    let mut held = Vec::new();
-    for _ in 0..f.pool.options().get_max_connections() {
-        held.push(f.pool.acquire().await?);
-    }
+    let held = hold_connections(&f.pool, 0).await?;
     let from_owner = tokio::time::timeout(Duration::from_secs(5), views(&f.pool)).await??;
     assert_eq!(from_owner, f.control);
     let run = RUN.parse::<RunId>()?;
@@ -263,7 +248,7 @@ async fn stage_and_inbox_refuse_unavailable_and_divergent_authority() -> Result<
     let mut f = Fixture::new().await?;
     crate::session_store::get(&f.pool).unwrap().pg.close().await;
     f.unavailable().await;
-    f.stop().await;
+    stop_shared_writer(&f.pool).await;
     f.unavailable().await;
     f.pool = open(&f.file).await?;
     f.pg = crate::pg_fixture::server().await?;
@@ -289,13 +274,11 @@ async fn stage_and_inbox_refuse_unavailable_and_divergent_authority() -> Result<
     .execute(&f.pg)
     .await?;
     assert_eq!(views(&f.pool).await?, f.control);
-    sqlx::query(
-        "INSERT INTO public.publication_guards(store_id,relation,identity,facts)
-                 VALUES($1,'review_source_quarantine',$2,JSONB_BUILD_OBJECT('run_id',$2::TEXT))",
+    insert_publication_guards(
+        &f.pg,
+        &f.id,
+        &[("review_source_quarantine", RUN, serde_json::json!({"run_id": RUN}))],
     )
-    .bind(&f.id)
-    .bind(RUN)
-    .execute(&f.pg)
     .await?;
     f.unavailable().await;
     assert!(list_stages_projection(&f.pool, MISSING).await.is_err());

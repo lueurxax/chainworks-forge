@@ -1,5 +1,8 @@
 use super::*;
-use crate::review_storage::{self as storage, bodies, candidates, Manifest};
+use crate::{
+    review_storage::{self as storage, bodies, candidates, Manifest},
+    test_harness::{hold_connections, stop_shared_writer},
+};
 use anyhow::Result;
 use domain::ids::{IdeaId, RunId};
 use sqlx::PgPool;
@@ -406,10 +409,7 @@ async fn live_capture_does_not_reserve_an_expiry_write_before_its_deadline() -> 
     let root = owned_root(&pool, "backups").await?;
     let window = recovery::begin_backup(&pool, &root.join(uuid::Uuid::new_v4().to_string())).await?;
     let holder = cleanup::lifecycle_lock(&pool, &format!("backup-{}",window.backup_id)).await?;
-    let mut connections = Vec::new();
-    for _ in 0..pool.options().get_max_connections() {
-        connections.push(pool.acquire().await?);
-    }
+    let connections = hold_connections(&pool, 0).await?;
     let report = tokio::time::timeout(std::time::Duration::from_secs(2),step(&pool)).await??;
     assert!(report.backup_outcome.is_none());
     drop(connections);
@@ -419,8 +419,7 @@ async fn live_capture_does_not_reserve_an_expiry_write_before_its_deadline() -> 
     recovery::cancel_backup(&pool,&window.backup_id).await?;
     assert!(recovery::pending_backup(&pool).await?.is_none());
     drop(holder);
-    crate::writer::shared_writer_for(&pool).await.unwrap().shutdown().await;
-    pool.close().await;
+    stop_shared_writer(&pool).await;
     Ok(())
 }
 
@@ -808,6 +807,17 @@ async fn observe_restore_reconciliation_queue(
     .map_err(Into::into)
 }
 
+async fn spawn_reconcile_and_observe(
+    pool: &PgPool,
+    writer: &crate::writer::DbWriter,
+) -> Result<(tokio::task::JoinHandle<Result<()>>, bool)> {
+    let held_depth = writer.heartbeat.snapshot().total_queued;
+    let task_pool = pool.clone();
+    let task = tokio::spawn(async move { restore::reconcile_restore(&task_pool).await });
+    let queued = observe_restore_reconciliation_queue(writer, &task, held_depth).await?;
+    Ok((task, queued))
+}
+
 async fn restore_reconciliation_rows(pool: &PgPool) -> Result<String> {
     Ok(sqlx::query_scalar("SELECT COALESCE(json_agg(json_build_object('backup_id',backup_id,'state',state,'deadline_ms',deadline_ms,'frontier',frontier,'destination',destination,'manifest_json',manifest_json,'error_code',error_code) ORDER BY backup_id)::text,'[]') FROM review_storage_backup_windows")
         .fetch_one(pool).await?)
@@ -831,10 +841,7 @@ async fn restore_reconciliation_idle_turn_skips_writer() -> Result<()> {
         let before = restore_reconciliation_rows(&pool).await?;
         let writer = crate::writer::shared_writer_for(&pool).await.unwrap();
         let held = begin_repository_transaction(&pool, "review_storage.backup_finish").await?;
-        let held_depth = writer.heartbeat.snapshot().total_queued;
-        let task_pool = pool.clone();
-        let task = tokio::spawn(async move { restore::reconcile_restore(&task_pool).await });
-        let queued = observe_restore_reconciliation_queue(&writer, &task, held_depth).await?;
+        let (task, queued) = spawn_reconcile_and_observe(&pool, &writer).await?;
         let finished_while_held = task.is_finished();
         held.rollback().await?;
         task.await??;
@@ -859,10 +866,7 @@ async fn restore_reconciliation_expires_every_active_restore_phase() -> Result<(
         seed_restore_reconciliation_window(&pool, state, Some("restore_in_progress"), 0).await?;
         let writer = crate::writer::shared_writer_for(&pool).await.unwrap();
         let held = begin_repository_transaction(&pool, "review_storage.backup_finish").await?;
-        let held_depth = writer.heartbeat.snapshot().total_queued;
-        let task_pool = pool.clone();
-        let task = tokio::spawn(async move { restore::reconcile_restore(&task_pool).await });
-        let queued = observe_restore_reconciliation_queue(&writer, &task, held_depth).await?;
+        let (task, queued) = spawn_reconcile_and_observe(&pool, &writer).await?;
         held.rollback().await?;
         task.await??;
         let row = reconcile_row(&pool).await?;
@@ -886,8 +890,7 @@ async fn restore_reconciliation_retains_live_owner_and_fails_orphan() -> Result<
     drop(management);
     restore::reconcile_restore(&pool).await?;
     let row = reconcile_row(&pool).await?;
-    crate::writer::shared_writer_for(&pool).await.unwrap().shutdown().await;
-    pool.close().await;
+    stop_shared_writer(&pool).await;
     assert_eq!(row, ("failed".into(), "restore_interrupted".into(), deadline));
     Ok(())
 }
@@ -900,10 +903,7 @@ async fn restore_reconciliation_rechecks_queued_commit_and_rollback() -> Result<
         let management = storage::cleanup::lifecycle_lock(&pool, "management").await?;
         let writer = crate::writer::shared_writer_for(&pool).await.unwrap();
         let mut held = begin_repository_transaction(&pool, "review_storage.backup_finish").await?;
-        let held_depth = writer.heartbeat.snapshot().total_queued;
-        let task_pool = pool.clone();
-        let task = tokio::spawn(async move { restore::reconcile_restore(&task_pool).await });
-        let queued = observe_restore_reconciliation_queue(&writer, &task, held_depth).await?;
+        let (task, queued) = spawn_reconcile_and_observe(&pool, &writer).await?;
         let replacement_deadline = now() + 120_000;
         sqlx::query("UPDATE review_storage_backup_windows SET deadline_ms=$1 WHERE backup_id='reconcile-fixture'")
             .bind(replacement_deadline).execute(&mut **held).await?;
@@ -938,10 +938,7 @@ async fn restore_reconciliation_idle_quarantine_and_stopped_worker_preserve_hist
     sqlx::query("SELECT 1 FROM public.execution_frontiers
          WHERE store_id=current_setting('chainworks.store_id') FOR UPDATE")
         .fetch_one(&mut *held).await?;
-    let held_depth = writer.heartbeat.snapshot().total_queued;
-    let task_pool = pool.clone();
-    let task = tokio::spawn(async move { restore::reconcile_restore(&task_pool).await });
-    let queued = observe_restore_reconciliation_queue(&writer, &task, held_depth).await?;
+    let (task, queued) = spawn_reconcile_and_observe(&pool, &writer).await?;
     let finished_while_held = task.is_finished();
     held.rollback().await?;
     task.await??;

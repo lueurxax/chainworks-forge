@@ -4,7 +4,10 @@ use crate::{
     repos::{
         execution_source_scopes::*, review_source_access as access, workflow_outputs as outputs,
     },
-    review_storage, session_store, writer,
+    review_storage,
+    session_store,
+    test_harness::{clear_store_tables as clear_store, hold_connections, stop_shared_writer},
+    writer,
 };
 use anyhow::{ensure, Context};
 use domain::ids::{AgentExecutionId, IdeaId, StageExecutionId};
@@ -135,10 +138,7 @@ async fn with_exhausted_pool<T>(
     ctx: &str,
     fut: impl std::future::Future<Output = Result<T>>,
 ) -> Result<T> {
-    let mut held = Vec::new();
-    for _ in 0..pool.options().get_max_connections() {
-        held.push(pool.acquire().await?);
-    }
+    let held = hold_connections(pool, 0).await?;
     let result = tokio::time::timeout(Duration::from_secs(secs), fut).await;
     drop(held);
     result.with_context(|| ctx.to_owned())?
@@ -146,23 +146,17 @@ async fn with_exhausted_pool<T>(
 
 async fn close_pool(pool: &PgPool) {
     if !pool.is_closed() {
-        if let Some(writer) = writer::shared_writer_for(pool).await {
-            writer.shutdown().await;
-        }
-        pool.close().await;
+        stop_shared_writer(pool).await;
     }
 }
 
 async fn clear_store_tables(pg: &PgPool, id: &str) -> Result<()> {
-    for table in ["run_progress", "work_item_completions", "session_stores"] {
-        sqlx::query(sqlx::AssertSqlSafe(format!(
-            "DELETE FROM public.{table} WHERE store_id=$1"
-        )))
-        .bind(id)
-        .execute(pg)
-        .await?;
-    }
-    Ok(())
+    clear_store(
+        pg,
+        id,
+        &["run_progress", "work_item_completions", "session_stores"],
+    )
+    .await
 }
 
 async fn open_isolated_fixture(

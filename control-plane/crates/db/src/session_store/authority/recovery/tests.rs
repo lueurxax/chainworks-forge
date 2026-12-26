@@ -2,6 +2,7 @@ use super::*;
 use crate::{
     evidence_spool::sha256_hex,
     session_store::{self, backup},
+    test_harness::{clear_store_tables, stop_shared_writer},
     writer,
 };
 use backup::fixture::{capture, restore, verify};
@@ -68,21 +69,10 @@ impl Fixture {
         tx.commit().await
     }
     async fn stop(&self) {
-        if let Some(writer) = writer::shared_writer_for(&self.db).await {
-            writer.shutdown().await;
-        }
-        self.db.close().await;
+        stop_shared_writer(&self.db).await;
     }
     async fn remove_namespace(&self) -> Result<()> {
-        sqlx::query("DELETE FROM public.run_progress WHERE store_id=$1")
-            .bind(&self.store)
-            .execute(&self.pg)
-            .await?;
-        sqlx::query("DELETE FROM public.session_stores WHERE store_id=$1")
-            .bind(&self.store)
-            .execute(&self.pg)
-            .await?;
-        Ok(())
+        clear_store_tables(&self.pg, &self.store, &["run_progress", "session_stores"]).await
     }
     async fn restore_and_reopen(&mut self, snapshot: &backup::Snapshot) -> Result<()> {
         self.stop().await;

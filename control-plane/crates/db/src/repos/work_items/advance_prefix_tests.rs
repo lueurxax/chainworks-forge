@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use super::*;
+use crate::test_harness::pending_work_item;
 use crate::writer::owner::{AdvanceClaims, ClaimKey, WriteOwner};
 use std::sync::{Arc, Mutex};
 
@@ -110,39 +111,19 @@ impl Fixture {
     ) -> Result<()> {
         enqueue(
             &self.pool,
-            &WorkItem {
-                id: id.into(),
-                kind: WorkItemKind::AdvanceRun,
-                payload_json: serde_json::json!({"run_id": payload_run}).to_string(),
-                status: WorkItemStatus::Pending,
-                run_id: Some(column_run),
-                stage_id: None,
-                created_at: due,
-                scheduled_at: due,
-                attempt_count: 0,
-                last_error: None,
-            },
+            &pending_work_item(
+                id,
+                WorkItemKind::AdvanceRun,
+                Some(column_run),
+                serde_json::json!({"run_id": payload_run}).to_string(),
+                due,
+            ),
         )
         .await
     }
 
     async fn other(&self, id: &str, kind: WorkItemKind, due: DateTime<Utc>) -> Result<()> {
-        enqueue(
-            &self.pool,
-            &WorkItem {
-                id: id.into(),
-                kind,
-                payload_json: "{}".into(),
-                status: WorkItemStatus::Pending,
-                run_id: None,
-                stage_id: None,
-                created_at: due,
-                scheduled_at: due,
-                attempt_count: 0,
-                last_error: None,
-            },
-        )
-        .await
+        enqueue(&self.pool, &pending_work_item(id, kind, None, "{}", due)).await
     }
 
     async fn item(&self, id: &str) -> Result<WorkItem> {

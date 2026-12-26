@@ -1,4 +1,9 @@
-use crate::{repos::steward::*, session_store, writer};
+use crate::{
+    repos::steward::*,
+    session_store,
+    test_harness::{clear_store_tables, hold_connections, stop_shared_writer},
+    writer,
+};
 use anyhow::{Context, Result};
 use sqlx::{PgPool};
 use std::{sync::Arc, time::Duration};
@@ -43,19 +48,9 @@ impl Fixture {
         })
     }
 
-    async fn stop(&self) {
-        if let Some(writer) = writer::shared_writer_for(&self.db).await {
-            writer.shutdown().await;
-        }
-        self.db.close().await;
-    }
-
     async fn finish(self) -> Result<()> {
-        self.stop().await;
-        sqlx::query("DELETE FROM public.session_stores WHERE store_id=$1")
-            .bind(self.id)
-            .execute(&self.pg)
-            .await?;
+        stop_shared_writer(&self.db).await;
+        clear_store_tables(&self.pg, &self.id, &["session_stores"]).await?;
         self.pg.close().await;
         Ok(())
     }
@@ -65,10 +60,7 @@ impl Fixture {
 #[ignore = "requires isolated PostgreSQL"]
 async fn runtime_state_and_pending_changes_work_with_every_local_connection_held() -> Result<()> {
     let f = Fixture::new().await?;
-    let mut held = Vec::new();
-    for _ in 0..f.db.options().get_max_connections() {
-        held.push(f.db.acquire().await?);
-    }
+    let held = hold_connections(&f.db, 0).await?;
     tokio::time::timeout(Duration::from_secs(5), async {
         set_runtime_state(&f.db, "steward_config_hash", "first").await?;
         assert_eq!(
@@ -124,7 +116,7 @@ async fn concurrent_completions_return_every_count_once() -> Result<()> {
 async fn restart_preserves_pending_hash_pair_for_exactly_one_consumer() -> Result<()> {
     let mut f = Fixture::new().await?;
     mark_config_change_pending(&f.db, Some("config"), Some("catalog")).await?;
-    f.stop().await;
+    stop_shared_writer(&f.db).await;
     f.db = open(&f.file, &f.pg).await?;
     let mut readers = JoinSet::new();
     for _ in 0..8 {
@@ -168,7 +160,7 @@ async fn outage_never_acknowledges_local_changes_and_restart_retains_prior_state
     assert!(take_config_change_pending(&f.db).await.is_err());
     assert!(increment_completed_run_counter(&f.db).await.is_err());
     assert!(reset_completed_run_counter(&f.db).await.is_err());
-    f.stop().await;
+    stop_shared_writer(&f.db).await;
     f.pg = postgres_pool().await?;
     f.db = open(&f.file, &f.pg).await?;
     let change = take_config_change_pending(&f.db)
