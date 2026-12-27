@@ -215,11 +215,11 @@ Release and focused Timeline evidence for this shell is retained under:
 
 - historical dogfood validation, remote UI accessibility proof, live rollout readback (2026-05-21), P093 remote UI proof (2026-05-22), and timeline lane closeout evidence (2026-09-22) were retired after closeout and are retained in Git history
 
-The rollout operator-readback fixture remains at `docs/evidence/rollout-contract/operator-readback/p036-full-surface.fixture.json` because rollout fixtures and gate aliases retain historical proof names.
+The rollout operator-readback fixture remains at `control-plane/contracts/rollout/operator-readback/p036-full-surface.fixture.json` because rollout fixtures and gate aliases retain historical proof names.
 
 ### Timeline Rollout and Rollback
 
-The retained [timeline rollout contract](../evidence/rollout-contract/p103-rollout-contract.json)
+The retained [timeline rollout contract](../../control-plane/contracts/rollout/p103-rollout-contract.json)
 owns the command allowlist, three metrics, and five hold conditions: a Timeline
 mutation path, execution identity scrambling, inspection focus theft,
 synthetic watchdog status, or conflation of stream loss with agent silence.

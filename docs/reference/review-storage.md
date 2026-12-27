@@ -418,7 +418,7 @@ The gate preserves an already trusted supplied executable byte-for-byte. It may 
 
 The gate requires the native [execution source-isolation proof](execution-source-isolation.md),
 including signed bridge and restart checks. It validates the
-[rollout declaration](../evidence/rollout-contract/review-storage/rollout-contract.json),
+[rollout declaration](../../control-plane/contracts/rollout/review-storage/rollout-contract.json),
 checks the dependency graph and exercises storage, publication, lifecycle,
 API, credential, installation and recovery paths. The [coverage rules](#postgresql-qualification-under-v6)
 distinguish observer limitations from missing or inconsistent proof.

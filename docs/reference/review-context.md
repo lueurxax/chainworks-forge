@@ -371,8 +371,8 @@ its real delivery; a mismatch holds dispatch and closes further enrollment.
 
 ## Rollout declaration
 
-The executable [rollout declaration](../evidence/rollout-contract/review-context/rollout-contract.json)
-and its normative fixtures live under `docs/evidence/rollout-contract/review-context/`.
+The executable [rollout declaration](../../control-plane/contracts/rollout/review-context/rollout-contract.json)
+and its normative fixtures live under `control-plane/contracts/rollout/review-context/`.
 Approved payloads reference it with `rollout_contract_sidecar`; they do not carry
 an inline duplicate. Retained historical alias: `docs/proposals/113/rollout-contract.json` resolves
 frozen payloads to this same canonical asset when the old path is absent. An
