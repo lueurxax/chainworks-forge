@@ -808,14 +808,14 @@ fn sha256_file_streaming(path: &Path) -> std::io::Result<String> {
         }
         hasher.update(&buf[..n]);
     }
-    Ok(hex_encode_digest(hasher.finalize().as_slice()))
+    Ok(hex_encode_digest(hasher.finalize().as_ref()))
 }
 
 /// Compute SHA-256 and return 64 lowercase hex characters.
 pub fn sha256_hex(data: &[u8]) -> String {
     let mut hasher = sha2::Sha256::new();
     hasher.update(data);
-    hex_encode_digest(hasher.finalize().as_slice())
+    hex_encode_digest(hasher.finalize().as_ref())
 }
 
 // ─── Tests ────────────────────────────────────────────────────────────────────
