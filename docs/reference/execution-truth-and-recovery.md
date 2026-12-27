@@ -323,7 +323,7 @@ For irreversible or externally visible operations (e.g., `git_push`, `connect_up
 **Durability Rules:**
 - **Durable Intent**: The control plane persists a `SideEffect` record with status `prepared` before the external operation begins.
 - **Fail-Closed Retry**: If a run or stage has unresolved side effects (status `prepared`, `executing`, `externally_observed`, `needs_reconciliation`, `conflict`, or `unrecoverable`), the engine **blocks retry, cancellation, scheduler advancement, and recovery mutations** for that run/stage with `requires_effect_reconciliation`.
-- **At-Most-Once Write**: The engine guarantees at most one external-write attempt per `side_effect` row. If an attempt fails or is ambiguous, the record moves to `needs_reconciliation` rather than auto-retrying.
+- **At-Most-Once Write**: The engine guarantees at most one external-write attempt per `side_effect` row. If an attempt fails or is ambiguous, the record moves to `needs_reconciliation` rather than auto-retrying. A versioned release effect that was never dispatched can be [released](#never-dispatched-release-effects) for a later attempt.
 - **Idempotency**: Every side effect uses a deterministic `idempotency_key` (derived from run/stage/agent/target) to help external systems (like GitHub or App Store Connect) detect duplicate requests.
 - **Readback Circuit Breaker**: Repeated ledger readback failures for the same call site open a fail-closed circuit breaker; fallback heuristics may describe risk but cannot permit mutation while the circuit is open.
 - **Evidence Integrity**: Release evidence is file-spooled and checked through a manifest. Missing, partial, checksum, or size failures transition affected records to reconciliation-oriented readback instead of silently settling release truth.
@@ -334,15 +334,23 @@ For irreversible or externally visible operations (e.g., `git_push`, `connect_up
 - `externally_observed`: Evidence suggests the side effect happened, but it's not yet settled.
 - `needs_reconciliation`: Ambiguous outcome requiring operator or startup repair.
 - `settled`: Side effect confirmed successful and linked to canonical state.
-- `reconciled`: Operator manually resolved an ambiguous outcome.
+- `reconciled`: An operator resolved an ambiguous outcome, or recovery released an effect that was never dispatched.
 - `conflict`: Idempotency conflict detected.
 - `unrecoverable`: Side effect failed and cannot be safely retried.
 
 **Reconciliation Paths:**
-- **Startup Repair**: The daemon reconciles stale `executing` side effects at launch. If they outlived their lease or deadline, they move to `needs_reconciliation`.
-- **Watchdog Repair**: The engine also checks prepared, externally observed, and settled-evidence integrity windows and fails closed when evidence cannot prove the settled state.
+- **Ledger Recovery**: The daemon checks the ledger at launch, before interrupted work resumes, and every 15 seconds while it runs. `executing` effects that outlived their lease or deadline move to `needs_reconciliation`, as do `prepared` and `externally_observed` effects past their deadline. The check repeats because a daemon that restarts within the 30 or 60 second lease finds nothing expired at launch.
+- **Settled-Evidence Audit**: `ResetSession` queues a `StartupRepair` work item. It runs the same recovery, then verifies the evidence of every settled effect. An effect whose evidence cannot prove the settled state moves to `needs_reconciliation`. Launch and the periodic check do not run this audit.
 - **MCP Operator Tools**: Operators use `effects.list`, `inspect`, and `reconcile` to review unresolved effects and apply dispositions such as `mark_conflict`, `mark_unrecoverable`, or `clear_after_manual_verification`.
 - **Read-Only Clients**: GraphQL, run reports, release receipts, and SwiftUI expose side-effect readback and recommended MCP next actions. They do not provide side-effect mutation affordances.
+
+#### Never-dispatched release effects
+
+A versioned release commits its lease first and records the dispatch in a second transaction. The Git commit, push, build or upload starts only after that second commit. If the daemon stops or the transaction fails in between, the row keeps `external_write_attempted=0`, which proves that nothing was sent.
+
+Ledger recovery releases such an effect once its lease has expired. An effect that never got a lease is released after its deadline. The row becomes `reconciled` with `last_error_kind=released_before_dispatch`, its attempt closes as `aborted`, and the settlement source is `watchdog`. The row gives up its idempotency key by storing it as `released:<effect id>:<key>`, so a later attempt of the stage records a new effect under the original key. Rows that an earlier daemon already moved to `needs_reconciliation` are released the same way.
+
+The status change fences the previous owner. Its dispatch requires `executing`, and PostgreSQL commits either the dispatch or the release. Recovery only frees the key. The next attempt of the stage dispatches the operation, either an operator retry or interrupted work requeued at launch. An effect with `external_write_attempted=1` is never released.
 
 ### Workflow Conflict Recovery
 
