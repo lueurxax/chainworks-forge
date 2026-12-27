@@ -168,7 +168,7 @@ impl Release<'_> {
             json!([root, branch, message, self.run.base_revision]),
             None,
             None,
-            git.commit_changes(root, branch, &message),
+            git.commit_once(root, branch, &message, self.run.id, self.stage_id),
         ))
         .await?;
         self.finish_private(&commit).await?;

@@ -179,13 +179,17 @@ A push and an upload have a receiver that Forge can check. A commit and an archi
 3. Call `stages.retry` for the whole stage. One release agent cannot be retried alone. The retry is refused while any attempt of the stage has an unresolved effect, or a commit or archive that was resolved with another decision.
 4. Approve the new attempt. Nothing runs before that approval.
 
+If the new attempt fails as well, repeat these steps and change an argument of `stages.retry`, for example `operator_instruction`. The same operator sending the same arguments again gets the receipt of the first accepted retry, and nothing starts.
+
 The new attempt records a new effect for the released step. Steps that an earlier attempt settled are reused under the new approval, provided their inputs are unchanged. For example, an archive retry builds the commit that was already pushed, and later edits in the worktree are not included.
 
 An effect of any kind that was [never dispatched](execution-truth-and-recovery.md#never-dispatched-release-effects) needs no decision. Recovery releases it after its lease expires, and steps 3 and 4 then apply to a push or an upload as well.
 
 `not_performed` is refused for a push, an upload and every effect of a file run. `effects.mark_conflict` and `effects.mark_unrecoverable` refuse it too, because it resolves the effect.
 
-Forge cannot detect a wrong `not_performed`. If the commit did happen and the worktree is still clean, the new attempt fails because there is nothing to commit. If the worktree has changed since, a second commit is added on top of the first. For an archive, a second local archive is built.
+Before every versioned release commit, Forge searches the branch for a commit whose message names the same run and stage. If there is one, or if the search fails, it writes nothing. The new effect moves to `needs_reconciliation`, its `last_error` names the commit it found, and the run stays held. A wrong `not_performed` therefore cannot add a second commit while the first one is on the branch, even if the worktree has changed since. A commit that was removed from the branch, for example by a reset, is not found and can be made again.
+
+Forge does not continue from a commit that it finds, and it has no such check for an archive: after a wrong `not_performed` it builds a second local archive.
 
 #### Recovering a versioned Git receipt after acceptance
 

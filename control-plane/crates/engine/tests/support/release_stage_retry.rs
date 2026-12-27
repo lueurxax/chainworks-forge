@@ -30,16 +30,24 @@ struct Release {
 
 impl Release {
     async fn operator(&self, command: Operator, tool: &str, request: String) -> anyhow::Result<()> {
+        self.command("operator", command, tool, request).await
+    }
+
+    async fn command(&self, principal: &str, command: Operator, tool: &str, request: String) -> anyhow::Result<()> {
         let handler = engine::command_handler::CommandHandler::new(
             self.pool.clone(),
             event_bus::new_bus(8),
             WorkQueue::new(self.pool.clone()),
         );
-        let caller = CallerContext::mcp("operator", &domain::PrincipalClass::Operator, tool).with_request_id(request);
+        let caller = CallerContext::mcp(principal, &domain::PrincipalClass::Operator, tool).with_request_id(request);
         Box::pin(handler.handle(command, caller)).await.map(|_| ())
     }
 
     async fn retry(&self) -> anyhow::Result<()> {
+        self.retry_as("operator").await
+    }
+
+    async fn retry_as(&self, principal: &str) -> anyhow::Result<()> {
         let request = uuid::Uuid::new_v4().to_string();
         let command = Operator::RetryStage(RetryStageCmd {
             run_id: self.run,
@@ -51,7 +59,7 @@ impl Release {
             operator_instruction: None,
             request_id: Some(request.clone()),
         });
-        self.operator(command, "stages.retry", request).await
+        self.command(principal, command, "stages.retry", request).await
     }
 
     /// Work through the queue until `sql` returns true.
@@ -235,6 +243,43 @@ async fn versioned_commit_that_never_happened_is_made_once_after_a_new_approval(
         assert_eq!(git_output(Path::new(&repo), &["rev-list", "--count", "HEAD"]).trim(), "2");
         let pushed = git_output(Path::new(&remote), &["rev-parse", "refs/heads/release/test"]);
         assert_eq!(pushed, git_output(Path::new(&repo), &["rev-parse", "HEAD"]));
+    })).await;
+}
+
+/// Git dies right after it made the commit, and the worktree changes before the
+/// operator says that nothing happened.
+#[tokio::test]
+#[ignore = "needs the versioned release fixtures and PostgreSQL gate fixes of P117"]
+async fn versioned_commit_that_did_happen_is_not_repeated_after_a_wrong_not_performed() {
+    in_stub_build(|root| Box::pin(async move {
+        let (repo, remote) = init_release_repo(&root);
+        let hook = Path::new(&repo).join(".git/hooks/post-commit");
+        install_script(&hook, "#!/bin/sh\nkill -9 $PPID\n");
+        let receiver = versioned_release_pairs::p117_receiver::Receiver::start(&root, false);
+        let release = start(&root, &repo, receiver.target.clone()).await;
+        release.fail_first_attempt().await;
+        retry_after(&release, "git_commit", async {
+            assert_eq!(git_output(Path::new(&repo), &["rev-list", "--count", "HEAD"]).trim(), "2");
+            std::fs::remove_file(&hook).unwrap();
+            std::fs::write(Path::new(&repo).join("changed-afterwards"), "x").unwrap();
+            release.declare_not_performed().await;
+        })
+        .await;
+        release.work_until("a refused second attempt", "SELECT EXISTS(SELECT 1 FROM side_effects WHERE status='needs_reconciliation')
+            AND NOT EXISTS(SELECT 1 FROM work_items WHERE status IN ('pending','running'))").await;
+
+        let made = git_output(Path::new(&repo), &["rev-parse", "HEAD"]);
+        let error: String = sqlx::query_scalar("SELECT last_error FROM side_effects WHERE status='needs_reconciliation'")
+            .fetch_one(&release.pool)
+            .await
+            .unwrap();
+        assert!(error.contains(made.trim()), "{error}");
+        assert_eq!(git_output(Path::new(&repo), &["rev-list", "--count", "HEAD"]).trim(), "2");
+        assert_eq!(git_output(Path::new(&repo), &["status", "--porcelain"]).trim(), "?? changed-afterwards");
+        assert_eq!(git_output(Path::new(&remote), &["for-each-ref"]).trim(), "");
+        // The first operator's identical request would only replay the retry that was accepted.
+        let held = release.retry_as("another-operator").await.unwrap_err().to_string();
+        assert!(held.contains("requires_effect_reconciliation"), "{held}");
     })).await;
 }
 
