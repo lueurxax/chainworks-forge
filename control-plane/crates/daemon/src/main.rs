@@ -1055,6 +1055,14 @@ async fn run_daemon(wiring: DaemonWiring) -> Result<()> {
     } else {
         0
     };
+    // Effects abandoned by the previous daemon hold their runs. Recover the
+    // ledger before any of that work is requeued.
+    // boundary-no-op: internal recovery only; callers, tools and policy are unchanged.
+    let _effect_recovery = engine::side_effects::start_effect_recovery(
+        pool.clone(),
+        engine::side_effects::EFFECT_RECOVERY_INTERVAL,
+    )
+    .await;
     let summary = recovery.run_startup_repair().await?;
     info!(
         xcode_effects_recovered,

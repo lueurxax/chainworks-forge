@@ -242,7 +242,7 @@ The daemon uses a durable side-effect ledger for irreversible or externally visi
 ### Lifecycle and safety rules
 
 - A `side_effects` row is persisted with status `prepared` before an external write begins.
-- Each `side_effects` row may make at most one external-write attempt. Ordinary retry never reuses that row to push, upload, publish, tag, or otherwise mutate the outside world again.
+- Each `side_effects` row may make at most one external-write attempt. Ordinary retry never reuses that row to push, upload, publish, tag, or otherwise mutate the outside world again. A versioned release effect that was [never dispatched](execution-truth-and-recovery.md#never-dispatched-release-effects) gives up its key after the lease expires, so a later attempt writes a new row.
 - Deterministic idempotency keys and request fingerprints distinguish the intended target from equivalent request content and block unresolved version drift for the same target.
 - Retry, targeted retry, cancellation, scheduler advancement, and startup recovery run fail-closed preflight. If unresolved side effects exist, or if ledger readback fails, the command returns `requires_effect_reconciliation` before mutating canonical run/stage/work-item state.
 - A per-call-site readback circuit breaker opens after repeated ledger readback failures and remains fail-closed until expiry.
@@ -263,11 +263,12 @@ Side-effect settlement records compact lifecycle state in PostgreSQL and stores 
 - `reconciliation-report.json`
 - `evidence-manifest.json`
 
-The manifest is written last. Startup/watchdog recovery verifies the manifest and referenced files; missing files, checksum mismatches, size mismatches, or partial evidence move the affected effect back to reconciliation-oriented readback rather than silently settling.
+The manifest is written last. The `StartupRepair` work item verifies the manifest and referenced files; missing files, checksum mismatches, size mismatches, or partial evidence move the affected effect back to reconciliation-oriented readback rather than silently settling.
 
 ### Reconciliation and readback
 
-- Startup and watchdog repair move stale `executing`, prepared crash-window, externally observed, and bad-settlement-evidence rows to `needs_reconciliation` when the CAS predicates still match the observed row.
+- At launch and every 15 seconds, the daemon moves stale `executing`, prepared crash-window and externally observed rows to `needs_reconciliation` when the CAS predicates still match the observed row. Expired rows are selected separately from settled ones, so release history cannot delay them.
+- The `StartupRepair` work item, queued by `ResetSession`, does the same and also moves settled rows with bad evidence.
 - Operators use MCP `effects.list`, `effects.inspect`, `effects.reconcile`, `effects.mark_conflict`, `effects.mark_unrecoverable`, and `effects.clear_after_manual_verification` to review and disposition unresolved effects.
 - `effects.reconcile` performs bounded readback and writes a reconciliation report. It does not perform another external mutation.
 - `effects.clear_after_manual_verification` and `side_effects.force_reconcile` accept the decision `not_performed` for a versioned `git_commit` or `build_archive`. It is the only decision that lets [a stage retry](release-gate.md#retrying-a-versioned-commit-or-archive) perform the step again.
@@ -748,7 +749,7 @@ The work queue (`crates/engine/src/work_queue.rs`) wraps the PostgreSQL `work_it
 | `TriggerNextStage` | Re-evaluates run state through the orchestrator. |
 | `SettleStage` | Re-evaluates run state through the orchestrator. |
 | `RebuildProjection` | Rebuilds all projections for a run. Inline. |
-| `StartupRepair` | Runs the recovery service. Inline. |
+| `StartupRepair` | Recovers the side-effect ledger, audits settled evidence, then runs the recovery service. Inline. |
 
 The [background executor](../../control-plane/crates/engine/src/executor.rs) admits provider work separately from advancement. Up to eight [AdvanceRun workers](../../control-plane/crates/engine/src/executor/advance_ownership.rs) may hold claims. Each claim retains its attempt and lease through settlement. Completion after an accepted native publication follows the durable continuation for that publication.
 
@@ -875,7 +876,7 @@ Provider binary paths (required when executing agents):
 1. Resolve the transport, application support paths, loopback binding and logging.
 2. Validate the PostgreSQL profile and authenticated store identity. Acquire the exclusive execution lease.
 3. Load principals and boundary policy. Verify the installed schema, execution state and audit integrity before admitting commands.
-4. Initialize the writer, work queue, ACP manager, scopes, command handler and orchestrator. Recover outstanding work before advertising readiness.
+4. Initialize the writer, work queue, ACP manager, scopes, command handler and orchestrator. Recover the side-effect ledger, then outstanding work, before advertising readiness. Ledger recovery repeats while the daemon runs.
 5. Serve GraphQL and MCP over HTTP, or run the MCP stdio loop. Shutdown drains outstanding owners before releasing the lease.
 
 ### Building and verifying the daemon

@@ -153,7 +153,7 @@ Pending handoff tasks from the self-assessment are displayed when applicable. Ha
 To ensure that irreversible or externally visible operations (like git push or App Store Connect upload) are handled safely even across crashes or process restarts, the engine uses a **durable side-effect ledger**.
 
 1. **Durable Intent**: Before any native release operation begins, the engine persists a `side_effects` row with status `prepared`.
-2. **Fail-Closed Retry**: If a run has an unresolved side effect (status `executing` or `needs_reconciliation`), the orchestrator **blocks all retry attempts** for that stage or run. The operator must first reconcile the side effect. A file run also refuses every retry of a release stage. A versioned run lets its ledger decide.
+2. **Fail-Closed Retry**: If a run has an unresolved side effect (status `executing` or `needs_reconciliation`), the orchestrator **blocks all retry attempts** for that stage or run. The operator must first reconcile the side effect. An effect that was never dispatched is the exception: recovery [releases it](execution-truth-and-recovery.md#never-dispatched-release-effects) after its lease expires. A file run also refuses every retry of a release stage. A versioned run lets its ledger decide.
 3. **Deterministic Idempotency**: Every side effect generates a deterministic `idempotency_key`. This key is passed to external services (where supported) to prevent duplicate actions if the operation is retried after a crash.
 4. **Operator Reconciliation**: If an operation's outcome is ambiguous (e.g., the daemon crashed while waiting for a git push response), the side effect moves to `needs_reconciliation`. The operator must use MCP tools (`effects.list`, `effects.reconcile`) to manually confirm the outcome before the run can proceed or retry.
 
@@ -180,6 +180,8 @@ A push and an upload have a receiver that Forge can check. A commit and an archi
 4. Approve the new attempt. Nothing runs before that approval.
 
 The new attempt records a new effect for the released step. Steps that an earlier attempt settled are reused under the new approval, provided their inputs are unchanged. For example, an archive retry builds the commit that was already pushed, and later edits in the worktree are not included.
+
+An effect of any kind that was [never dispatched](execution-truth-and-recovery.md#never-dispatched-release-effects) needs no decision. Recovery releases it after its lease expires, and steps 3 and 4 then apply to a push or an upload as well.
 
 `not_performed` is refused for a push, an upload and every effect of a file run. `effects.mark_conflict` and `effects.mark_unrecoverable` refuse it too, because it resolves the effect.
 
