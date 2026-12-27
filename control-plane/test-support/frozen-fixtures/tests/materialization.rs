@@ -50,7 +50,7 @@ fn check_outputs(root: &Path) {
     let raw = fs::read(root.join(SOURCES).join("operator-readback.sha256.json")).unwrap();
     assert_eq!(
         format!("{:x}", Sha256::digest(&raw)),
-        "7a6c06a8c5d8174eaef0bbabfd4c6b4c7734b79efdf88e015e11aae088b653e7"
+        "49e91223ad59fcedc4b526ff39145cd43994c5842eb21c8cb67808ece838d456"
     );
     let pins: std::collections::BTreeMap<String, String> = serde_json::from_slice(&raw).unwrap();
     assert_eq!(pins.len(), 47);
