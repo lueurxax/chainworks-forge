@@ -8868,7 +8868,7 @@ INSERT INTO shutdown_signal_side_effects (signal_effect_id,provider_session_id,s
             &mut tx,
             &effect_id,
             domain::side_effect::SideEffectStatus::Reconciled,
-            "p083_force_reconcile",
+            "mcp_operator",
             &c.request_id,
             &c.decision_json,
             &decision_json_hash,

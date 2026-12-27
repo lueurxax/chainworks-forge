@@ -833,7 +833,7 @@ The command handler at `crates/engine/src/command_handler.rs` processes the doma
 | `P083RollbackExecution` | Moves enforcement mode to an explicit permissive or disabled target and writes rollback audit/idempotency rows. |
 | `P083SetEnforcementMode` | Changes the enforcement mode with transition journal, audit, and command-idempotency rows. |
 | `RetryRun` | Re-queues an `AdvanceRun` work item for a stalled or failed run through command idempotency. |
-| `ForceReconcileSideEffect` | Force-reconciles a side effect to reconciled status with the operator decision through command idempotency. |
+| `ForceReconcileSideEffect` | Force-reconciles a side effect to reconciled status with the operator decision through command idempotency. The settlement source is `mcp_operator` and its disposition ID is the request ID. A versioned `git_push` or `connect_upload` is refused, because `effects.clear_after_manual_verification` must verify its receiver. |
 
 ## Recovery service
 
