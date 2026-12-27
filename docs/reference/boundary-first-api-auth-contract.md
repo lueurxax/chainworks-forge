@@ -358,11 +358,11 @@ migrations (`068_p081_audit_log.sql`, `069_p081_audit_log_checkpoints.sql`,
 `075_p081_command_journal_idempotency.sql`).
 
 `scripts/validate-p081-canaries.py` parses
-`docs/evidence/boundary-policy-shadow-coverage/boundary-policy-canaries.yaml` as
+`control-plane/contracts/boundary-policy/boundary-policy-canaries.yaml` as
 the fixed `boundary_policy_canaries_v1` subset and fails closed on duplicate
 keys, unknown fields, malformed entries, matrix rows missing from the live
 fixture, or drift against
-`docs/evidence/boundary-policy-shadow-coverage/report.json`. It runs from the
+`control-plane/contracts/boundary-policy/report.json`. It runs from the
 `proposal-081` gate so canary rows contribute to the same
 `boundary_policy_shadow_coverage_report_v1` schema as live observations.
 

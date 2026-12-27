@@ -384,7 +384,7 @@ proof. The proposal file is retired; the stable documentation source of truth is
 
 Scope:
 
-- stable evidence corpus under `docs/evidence/083/` and retained rollout-contract
+- historical P083 evidence corpus (retained in Git history) and retained rollout-contract
   `p083` fixtures under `docs/evidence/rollout-contract/`
 - PostgreSQL execution invariants and historical migration descriptors 087–094
 - command idempotency, retry/TTL policy, rollback target, and enforcement-mode contracts
@@ -567,7 +567,7 @@ Important:
 
 - Timeline remains a control-plane readback surface; this gate must not be satisfied by Swift-local orchestration history or artifact scans
 - raw-detail handles are opaque daemon tokens and must be resolved only through the control-plane read API
-- the latest retained historical alias live-agent Timeline remote UI proof is recorded at `docs/evidence/macos-operator-navigation/p093-remote-ui-proof-2026-05-22.json`
+- the latest retained historical alias live-agent Timeline remote UI proof (`p093-remote-ui-proof-2026-05-22.json`) is retained in Git history
 
 ### `proposal-103|p103` (retained historical alias)
 
@@ -603,7 +603,7 @@ ssh test@SMacBook.local "cd '/Users/test/chainworks-remote' && ./scripts/test-ga
 ```
 
 The accepted source inventory and native proof are retained in
-[Timeline lane closeout evidence](../evidence/macos-operator-navigation/p103-closeout-2026-09-22.md).
+historical Timeline lane closeout evidence (retained in Git history).
 
 ### `proposal-037`
 
@@ -971,7 +971,7 @@ Important:
 
 - `p042` is accepted as an alias
 - this is the canonical implementation-ready proof path for [local-daemon-lifecycle-supervision-and-packaging.md](local-daemon-lifecycle-supervision-and-packaging.md)
-- the [recorded 2026-04-20 gate result](../evidence/042-local-daemon-lifecycle/README.md#implementation-evidence) links to the original passing log
+- the recorded 2026-04-20 gate result (retained in Git history) links to the original passing log
 - release packaging readiness is a separate release-host lane, not part of normal implementation readiness
 
 ### `proposal-042-packaging|p042-packaging`
@@ -1004,7 +1004,7 @@ Command:
 
 Important:
 
-- every successful run writes `docs/evidence/042-local-daemon-lifecycle/release-gate-YYYYMMDDTHHMMSSZ.log`
+- every successful run writes `.chainworks/packaging-logs/042-local-daemon-lifecycle/release-gate-YYYYMMDDTHHMMSSZ.log`
 - shipping a signed/notarized packaged app requires this release-host evidence
 
 ### `proposal-048|p048`
@@ -1375,7 +1375,7 @@ Bounded ACP artifact discovery and startup latency gate.
 
 Scope:
 
-- Phase 0 cap-validation and Phase 1 security evidence artifacts under `docs/evidence/053-bounded-acp-artifact-discovery-and-startup-latency/`
+- historical Phase 0 cap-validation and Phase 1 security evidence artifacts (retained in Git history)
 - full Phase 0 cap-validation schema, including sampled execution IDs, readiness timing, envelope/aggregate cap selections, and discovery ownership
 - Phase 1 evidence pack:
   - `manual-latency-spot-check.md`, including the manual reference-workspace measurement and observed `acp_pre_initialize_local_latency_ms`
@@ -1784,7 +1784,7 @@ The historical alias covers storage tiering and read-path liveness. See the [pro
 Scope:
 
 - verifies the storage-tiering migrations, projection freshness schema, hot-read circuit state, maintenance-operation readback, invalidation wiring, and typed MCP storage-health error contract
-- validates retained evidence fixtures under `docs/evidence/p087/api/`, `docs/evidence/rollout-contract/operator-readback/p087-storage-tiering-full-surface.fixture.json`, and `docs/evidence/rollout-contract/negative/p087-*.json`
+- validates retained rollout-contract fixtures `docs/evidence/rollout-contract/operator-readback/p087-storage-tiering-full-surface.fixture.json` and `docs/evidence/rollout-contract/negative/p087-*.json` (historical P087 API fixtures are retained in Git history)
 - runs focused Rust slices for DB, auth, engine, MCP, and GraphQL storage-health behavior plus Swift source checks for projection-lag and daemon lifecycle diagnostics readback
 
 Command:
@@ -1836,7 +1836,7 @@ output freshness, and repair diagnostics contract. Operational truth lives in
 
 Scope:
 
-- deterministic P088 evidence fixtures exist under `docs/evidence/088-code-writer-completion/`
+- historical deterministic P088 evidence fixtures are retained in Git history
 - fixtures cover P087 terminal-completed missing outputs, the 70c9-shaped preexisting dirty-work timeout negative case, large streamed prelude/tail capture, prompt-side evidence, public enum unknown handling, normal materialization without repair, mutation-guard failure, docs-only eligibility, generated-evidence-only ineligibility, ingestion-boundary failures, partial-write recovery, and `worktree_fingerprint_v1`
 - Rust focused tests cover ACP capture, typed code-writer completion session events, prompt-level runtime receipt persistence, canonical receipt-link readback, receipt linkage/conflict detection, worktree fingerprint classification, completion receipt readback, GraphQL/MCP/run-report `implementationCompletion` parity with closed vocabularies plus `known=false` unknown-value metadata, and a stale `implementation_active`/P037 idle-terminalization canary proving `code_writer` candidates enter P088 receipt readback instead of active-prompt auto-requeue
 
@@ -1873,7 +1873,7 @@ Both gates run local Swift tests using Xcode. Provider CLIs and accounts are unn
 ### `proposal-089|p089`
 
 The Junie structured-output canary is retired. Both aliases exit with status 2
-and point to the [Junie canary archive](../evidence/junie-canary-archive.md),
+and record that the Junie canary archive is retained in Git history,
 which preserves the original native CLI and ACP `code_writer` observations.
 
 ### `proposal-089-temp-inventory|p089-temp-inventory`
@@ -1884,7 +1884,7 @@ Scope:
 - Verifies that the `proposal-089-temp-inventory` and `p089-temp-inventory` gate aliases are registered and remain distinct from the retired `proposal-089|p089` canary aliases.
 - Runs Rust unit tests for `domain` (`p089_temp_inventory_*`), `mcp-server` (`tools::scanner`, `tools::temp_artifacts`, `tools::reports::tests::p089`), `graphql-server` (`p089_*`), and `db` (`metrics::tests::proposal_089`) — scanner containment and traversal bounds, HMAC path hashing, deadlines, permit constraints, mutation guard, DTO serialization, and metric families. These same invocations also include the daemon-startup redaction-key initialization proof (`p089_temp_inventory_redaction_key_initialized_eagerly_and_stable` in `domain`; `init_p089_redaction_key_at_startup_materializes_key` in `daemon`, run separately since the daemon crate isn't part of this gate's own cargo invocations — see [managed-temporary-artifact-inventory.md §6.1](managed-temporary-artifact-inventory.md#61-redaction-key)) and fixture-vs-shipped-schema conformance tests (`p089_graphql_sdl_fixture_matches_shipped_schema`, `p089_enum_value_projection_matrix_fixture_matches_shipped_projection`, `p089_datetime_nullability_parity_fixture_matches_shipped_graphql_schema`, `p089_mcp_result_schema_fixture_validates_real_*`, `p089_status_by_field_matrix_fixture_*`) that diff the checked-in fixtures against a live introspected GraphQL schema, real emitted MCP payloads, and the shipped domain enums/classifier.
 - Runs the Swift targeted test class `Chainworks ForgeTests/P089TempArtifactInventoryTests` through the unsigned hosted-test path.
-- Verifies every required negative fixture exists with `expected_status: fail` (alias collision, dry-run mutation, readback-parity missing, unknown-enum decoding, unsafe path redaction, invalid/symlink-escaping test-root override, traversal cycle or escape, shutdown persistence, incomplete MCP result schema) and requires nine contract fixture paths under `docs/evidence/089/temp-inventory/contracts/`. All nine are checked in, including `status-by-field-matrix.fixture.json`. This loop itself is still a presence check only; payload conformance for five of the nine fixtures is proven by the Rust tests above, while `run-report-inventory-schema.fixture.json` and `release-receipt-inventory-schema.fixture.json` remain presence-only (see [managed-temporary-artifact-inventory.md §4.4](managed-temporary-artifact-inventory.md#44-graphql-projection-specifics-implemented)).
+- Verifies every required negative fixture exists with `expected_status: fail` (alias collision, dry-run mutation, readback-parity missing, unknown-enum decoding, unsafe path redaction, invalid/symlink-escaping test-root override, traversal cycle or escape, shutdown persistence, incomplete MCP result schema) and requires nine contract fixture paths under `control-plane/contracts/temp-inventory/`. All nine are checked in, including `status-by-field-matrix.fixture.json`. This loop itself is still a presence check only; payload conformance for five of the nine fixtures is proven by the Rust tests above, while `run-report-inventory-schema.fixture.json` and `release-receipt-inventory-schema.fixture.json` remain presence-only (see [managed-temporary-artifact-inventory.md §4.4](managed-temporary-artifact-inventory.md#44-graphql-projection-specifics-implemented)).
 - Asserts source-level proof terms per lane so a lane cannot regress to a disabled stub: Operator gating plus backend delegation in the GraphQL resolver, typed row/error projections, run-report and release-receipt sections, `P089_REQUIRED_METRICS` and metric emitters, the Swift GraphQL fetcher, view identifiers, `RunsHomeView` embedding, app commands, and the pasteboard writer.
 - Confirms that the backend reports `disabled` status when configured so, preventing all file scans.
 
@@ -1902,16 +1902,14 @@ Completion-contract fixture and Rust regression gate for historical receipt
 readback and provider-neutral output settlement. It runs offline without a
 live provider.
 
-- Validates the [P090 fixture index](../evidence/090/junie-runtime-hardening/evidence-index.json)
-  and the schema and SHA-256 of every retained fixture. The fixtures cover
+- Historical P090 fixture index closeout proof is retained in Git history; the schema and contract cover
   historical Junie subtypes, unknown/raw subtype readback, both engine-owned
   failure envelope schemas, spoofing, identity mismatch, unknown schema,
   malformed repair siblings and historical permission-denied receipts.
 - Runs focused Rust checks for assistant-text completion extraction, failure
   envelope spoof rejection, receipt persistence, staged per-output repair
   settlement, idempotency, and GraphQL/MCP readback.
-- The [Junie canary archive](../evidence/junie-canary-archive.md) preserves the
-  original live capture. Requests to refresh it exit with status 2.
+- The retired Junie canary archive is retained in Git history. Requests to refresh it exit with status 2.
 
 ```bash
 ./scripts/test-gate.sh proposal-090
@@ -1928,7 +1926,7 @@ Short label: targeted retry authority runtime proof.
 
 Scope:
 
-- validates `docs/evidence/091/targeted-retry-authority/evidence-index.json`
+- historical targeted retry authority evidence index is retained in Git history
 - verifies the P086 orphaned retry readback fixture exists, has schema `p091_orphaned_retry_readback_fixture.v1`, and matches its SHA-256 in the evidence index
 - verifies the fixture preserves the historical orphan shape: pending retry, no live work items, no active agent executions
 - verifies stable reference docs include the closed contract decisions for targeted-agent `InvokeAgent`-first lifecycle, historical orphan recovery provenance, `stale_retry_recovered`, DB-enforced active authority uniqueness, target-aware work-item repository semantics, authority history readback, startup recovery ordering before projection rebuild/catch-up enqueue, partial-target payload fail-closed semantics, rollout controls, and retained gate naming
@@ -2263,7 +2261,7 @@ Scope:
 - the DB unit tests under `cargo test -p db` cover the rollout-control seed (all classes inserted, idempotent reseed, includes the detection-only class), the read-side classifier and readback page (empty-DB shape, single-row readback), the dedup-entry roundtrip, the reconciliation event insert, the live-loop diagnose-only path (`stale_suspected` remains `stale_suspected` with `repair_action=diagnose_only`), promoted-class live-loop auto-repair for `acp_startup_stale` and `scheduler_ownership_drift`, and the secret-like redaction matrix for embedded secrets in diagnostic strings
 - the MCP unit tests under `cargo test -p mcp-server` cover `p080.diagnostics.get.v1` (rollout-disabled while `detection_only` is off, empty when enabled, read-only, opaque cursor forward-pagination, malformed-cursor rejection with `cursor_reason: malformed`, nested-filter-field validation), schema-version-required errors, `p080.reconcile.request.v1` with `diagnose_only` happy-path (returns `diagnosed`), diagnose-only predicate-hash readback for stale rows, and dedup-key rejection, `repair_if_safe` while class rollout is disabled (`class_disabled` or `rollout_disabled`), `repair_if_safe` while the class row is enabled but active repair is still phase-gated (`rollout_disabled`), Phase 2 `repair_if_safe` requeue for `acp_startup_stale`, Phase 3 `repair_if_safe` requeue for `scheduler_ownership_drift`, Phase 2 scheduler repair rejection before mutation, ownership-witness predicate mismatch before dedup/mutation, durable replay of the same operator-request dedup key, `idempotency_conflict` before mutation when the same dedup key is reused for a different target, `p080.clear_permanent_hold.v1` (`action_disabled_in_phase` and the P080-specific dedup precheck), ReadOnlyOperator handler admission (can call `diagnose_only`; rejected for `repair_if_safe`), HTTP duplicate-key scanning (before JSON-RPC parse, before auth, with escaped method and Unicode-escaped key canonicalization), and fail-closed `tools/list` filtering that omits Codex aliases when the rollout-control row is unreadable
 - both aliases materialize the 24 negative JSON contracts at their original paths before validating the inventory. To export them independently, run `python3 scripts/materialize-p080-negative-fixtures.py` from the repository root. Each file is verified against the checked-in SHA-256 manifest
-- the rollout-contract inventory must contain the P080 operator-readback fixture, at least twenty P080 negative fixtures bound to both `proposal-080` and `p080`, and concrete rollout evidence JSON under `docs/evidence/rollout/p080`; the gate rejects placeholder evidence markers before running Rust tests
+- the rollout-contract inventory must contain the P080 operator-readback fixture and at least twenty P080 negative fixtures bound to both `proposal-080` and `p080` (historical per-phase rollout evidence JSON is retained in Git history); the gate rejects placeholder evidence markers before running Rust tests
 - the canonical test list lives in `PROPOSAL_080_RUST_TESTS` in `scripts/test-gate.sh`; renamed or missing tests must update both the array and the gate-run grep guard
 
 Use when:

@@ -73,7 +73,7 @@ These are not active workstreams:
   - Treat as implemented UI/read-model baseline unless a new delta proposal explicitly says otherwise.
 - **P103** live-agent Timeline UX and readability (retained historical alias).
   - Stage-grouped parallel execution lanes, attempt-safe readback, honest observation cues, and protected reading/focus are implemented in [macos-operator-navigation.md](reference/macos-operator-navigation.md#timeline).
-  - Native UI proof and the matched source inventory are retained in [Timeline lane closeout evidence](evidence/macos-operator-navigation/p103-closeout-2026-09-22.md); proof gate aliases remain documented in [test-gates.md](reference/test-gates.md#proposal-103p103-retained-historical-alias).
+  - Native UI proof and the matched source inventory (Timeline lane closeout evidence) are retained in Git history; proof gate aliases remain documented in [test-gates.md](reference/test-gates.md#proposal-103p103-retained-historical-alias).
 - **P088** code-writer completion freshness and repair diagnostics.
   - Current-attempt worktree evidence, bounded same-session completion publication, canonical receipt recovery, and `implementationCompletion` readback are reference-owned.
   - Operational truth lives in [output-contracts-failure-evidence-and-recovery.md](reference/output-contracts-failure-evidence-and-recovery.md#code-writer-completion-freshness-and-repair-p088-retained-alias); `proposal-088`/`p088` are retained proof aliases only.
