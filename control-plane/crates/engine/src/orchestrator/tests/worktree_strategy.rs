@@ -1,4 +1,5 @@
 use super::*;
+use std::sync::Arc;
 use crate::agent_mission_context::{
     finalize_owner_prompt_v1, finalize_task_prompt_v1,
     validate_persisted_v1_payload_prompt_with_truth,

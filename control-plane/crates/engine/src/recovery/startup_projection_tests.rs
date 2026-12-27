@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use super::*;
+use db::writer::DbWriter;
 use std::future::{poll_fn, Future};
 use std::str::FromStr;
 use std::sync::atomic::{AtomicBool, Ordering};
