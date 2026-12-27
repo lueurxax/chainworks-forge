@@ -95,6 +95,16 @@ pub async fn registered(name: &str) -> Result<PgPool> {
     open_inner(name, 8, |options| options, true).await
 }
 
+pub async fn registered_with_writer(
+    name: &str,
+) -> Result<(PgPool, std::sync::Arc<db::writer::DbWriter>)> {
+    let pool = registered(name).await?;
+    let writer = db::writer::shared_writer_for(&pool)
+        .await
+        .context("shared_writer_missing")?;
+    Ok((pool, writer))
+}
+
 pub async fn open(name: &str) -> Result<PgPool> {
     configured(name, 8, |options| options).await
 }

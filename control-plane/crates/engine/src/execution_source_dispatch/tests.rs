@@ -661,8 +661,8 @@ async fn orchestrator_outputless_owner_reaches_native_scoped_dispatch() -> Resul
         root.join("owned.db").display()
     ))
     .await?;
-    let writer = Arc::new(db::writer::DbWriter::new(pool.clone()));
-    db::writer::register_shared_writer(&pool, writer.clone()).await?;
+    db::writer::register_shared_writer(&pool, Arc::new(db::writer::DbWriter::new(pool.clone())))
+        .await?;
     let now = chrono::Utc::now().to_rfc3339();
     let idea = domain::ids::IdeaId::new().to_string();
     let run = RunId::new();
@@ -685,11 +685,10 @@ async fn orchestrator_outputless_owner_reaches_native_scoped_dispatch() -> Resul
         .bind(stage.to_string()).bind(run.to_string()).bind(&now).execute(&pool).await?;
     let events = new_bus(32);
     let queue = WorkQueue::new(pool.clone());
-    let orchestrator = Arc::new(Orchestrator::new_with_db_writer(
+    let orchestrator = Arc::new(Orchestrator::new(
         pool.clone(),
         events.clone(),
         queue.clone(),
-        writer,
     ));
     orchestrator.advance_run(run).await?;
     let item = format!("p058-invoke:{stage}:0");

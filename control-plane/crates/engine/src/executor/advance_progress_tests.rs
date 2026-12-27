@@ -17,11 +17,10 @@ pub(super) async fn fixture(
         .unwrap();
     let events = crate::event_bus::new_bus(64);
     let queue = WorkQueue::new(pool.clone());
-    let orchestrator = Arc::new(Orchestrator::new_with_db_writer(
+    let orchestrator = Arc::new(Orchestrator::new(
         pool.clone(),
         events.clone(),
         queue.clone(),
-        writer.clone(),
     ));
     let executor = Arc::new(BackgroundExecutor::new(
         pool.clone(),

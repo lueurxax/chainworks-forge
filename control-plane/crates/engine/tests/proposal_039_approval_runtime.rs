@@ -141,11 +141,10 @@ for line in sys.stdin:
         let events = engine::event_bus::new_bus(64);
         self.restart().await;
         let queue = WorkQueue::new(self.pool.clone());
-        let orchestrator = Arc::new(Orchestrator::new_with_db_writer(
+        let orchestrator = Arc::new(Orchestrator::new(
             self.pool.clone(),
             events.clone(),
             WorkQueue::new(self.pool.clone()),
-            db::writer::shared_writer_for(&self.pool).await.unwrap(),
         ));
         let executor = engine::executor::BackgroundExecutor::new(
             self.pool.clone(),
@@ -196,13 +195,12 @@ for line in sys.stdin:
         // A PostgreSQL owner has a single lease. Close it before recovery and
         // rebuild every client against the reopened pool and its shared writer.
         self.pool.close().await;
-        let (pool, writer) = repository::open_pool(&path).await;
+        let (pool, _writer) = repository::open_pool(&path).await;
         let events = engine::event_bus::new_bus(32);
-        self.orchestrator = Orchestrator::new_with_db_writer(
+        self.orchestrator = Orchestrator::new(
             pool.clone(),
             events.clone(),
             WorkQueue::new(pool.clone()),
-            writer,
         );
         self.handler = CommandHandler::new(pool.clone(), events, WorkQueue::new(pool.clone()));
         self.pool = pool;

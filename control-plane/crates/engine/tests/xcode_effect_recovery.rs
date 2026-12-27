@@ -18,11 +18,10 @@ impl Fixture {
         let pool = crate::pg_fixture::open("").await.unwrap();
         let writer = Arc::new(DbWriter::new(pool.clone()));
         register_shared_writer(&pool, writer.clone()).await.unwrap();
-        let recovery = RecoveryService::new_with_db_writer(
+        let recovery = RecoveryService::new(
             pool.clone(),
             WorkQueue::new(pool.clone()),
             new_bus(16),
-            writer.clone(),
         );
         Self {
             pool,

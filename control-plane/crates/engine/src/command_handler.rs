@@ -1,5 +1,5 @@
 // boundary-no-op: intra-file structural deduplication only; authorization and command semantics unchanged
-// boundary-no-op: wavey-y3 prod internal deduplication
+// boundary-no-op: waveaa-aa2 internal DbWriter constructor unification
 use acp::AcpRuntimeManager;
 use anyhow::{anyhow, Context, Result};
 use auth;
@@ -2598,6 +2598,27 @@ impl CommandHandler {
         });
     }
 
+    fn build(
+        pool: PgPool,
+        events: EventSender,
+        work_queue: WorkQueue,
+        acp: Option<Arc<AcpRuntimeManager>>,
+        capacity_config: InvokeAgentCapacityConfig,
+    ) -> Self {
+        let db_writer = db::writer::resolve_writer(&pool);
+        Self {
+            pool,
+            events,
+            work_queue,
+            db_writer,
+            acp,
+            versioned_admission_paused: false,
+            capacity_config: Arc::new(capacity_config),
+            retry_stage_failure_injection: None,
+            boundary_policy: None,
+        }
+    }
+
     pub fn new(pool: PgPool, events: EventSender, work_queue: WorkQueue) -> Self {
         Self::new_with_capacity(
             pool,
@@ -2613,18 +2634,7 @@ impl CommandHandler {
         work_queue: WorkQueue,
         capacity_config: InvokeAgentCapacityConfig,
     ) -> Self {
-        let db_writer = Arc::new(DbWriter::new(pool.clone()));
-        Self {
-            pool,
-            events,
-            work_queue,
-            db_writer,
-            acp: None,
-            versioned_admission_paused: false,
-            capacity_config: Arc::new(capacity_config),
-            retry_stage_failure_injection: None,
-            boundary_policy: None,
-        }
+        Self::build(pool, events, work_queue, None, capacity_config)
     }
 
     /// Rollback only affects new StartRun commands. Existing snapshots and
@@ -2662,36 +2672,7 @@ impl CommandHandler {
         acp: Arc<AcpRuntimeManager>,
         capacity_config: InvokeAgentCapacityConfig,
     ) -> Self {
-        Self::new_with_acp_capacity_and_db_writer(
-            pool,
-            events,
-            work_queue,
-            acp,
-            capacity_config,
-            None,
-        )
-    }
-
-    pub fn new_with_acp_capacity_and_db_writer(
-        pool: PgPool,
-        events: EventSender,
-        work_queue: WorkQueue,
-        acp: Arc<AcpRuntimeManager>,
-        capacity_config: InvokeAgentCapacityConfig,
-        db_writer: Option<Arc<DbWriter>>,
-    ) -> Self {
-        let db_writer = db_writer.unwrap_or_else(|| Arc::new(DbWriter::new(pool.clone())));
-        Self {
-            pool,
-            events,
-            work_queue,
-            db_writer,
-            acp: Some(acp),
-            versioned_admission_paused: false,
-            capacity_config: Arc::new(capacity_config),
-            retry_stage_failure_injection: None,
-            boundary_policy: None,
-        }
+        Self::build(pool, events, work_queue, Some(acp), capacity_config)
     }
 
     async fn begin_command_transaction(
