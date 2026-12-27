@@ -12,10 +12,10 @@ import time
 import uuid
 
 REVISION = "review-storage-postgresql-only-v6"
-DECLARATION = "9f6665c255ae849311a583b929cdc9fe819bd23a07dff34a080a72b6a0bf3adb"
+DECLARATION = "d84fa8c76ba0472412cc066b4a50467febd31dcfce581d888d74f6a41087363a"
 REFERENCE_SHA256 = "dc3e4e04a34d4627d8d905983190ae74030750a9cb188c413cc2cc8e57e6f267"
 ROOT = Path(__file__).resolve().parents[1]
-CONTRACT = ROOT / "docs/evidence/rollout-contract/review-storage/rollout-contract.json"
+CONTRACT = ROOT / "control-plane/contracts/rollout/review-storage/rollout-contract.json"
 TIERS = (10, 1)
 REFERENCE = ROOT / "control-plane/crates/engine/src/review_storage_activation/postgresql-reference-v1.json"
 COMMANDS = ("retry", "approve")

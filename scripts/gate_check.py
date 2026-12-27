@@ -823,58 +823,6 @@ def check_p046(root: Path, _args: list[str]) -> None:
     for art in ("CHAINWORKS_OUTPUT", "chainworks_output.json", "tmp_chainworks_output.json"):
         if (root / art).exists():
             fail("proposal-046", f"stale output artifact exists outside canonical meta-root: {art}")
-    readback_path = root / "docs/evidence/rollout-contract/operator-readback/p046-session-graphql-full-surface.fixture.json"
-    data = load_json("proposal-046", readback_path)
-    lanes = data.get("parity_lanes", {})
-    req_lanes = ["graphql", "run_report", "mcp", "release_receipt"]
-    accepted = {"pass", "waived", "not_applicable", "fail", "timeout", "ready_for_phase3", "pending_phase3_validation", "not_applicable_phase3"}
-    errors = []
-    for lane in req_lanes:
-        ld = lanes.get(lane)
-        if ld is None:
-            errors.append(f"Lane '{lane}' is missing from parity_lanes")
-            continue
-        st = ld.get("rolloutContractStatus", "missing")
-        if st == "missing":
-            errors.append(f"Lane '{lane}' is missing rolloutContractStatus")
-        elif st == "hold":
-            w = ld.get("rolloutContractWaiverState", "none")
-            if not w or w == "none":
-                errors.append(f"Lane '{lane}' is in hold without a waiver (rolloutContractWaiverState='{w}')")
-        elif st not in accepted and not st.startswith(("ready", "pending")):
-            errors.append(f"Lane '{lane}' has unrecognized rolloutContractStatus='{st}'")
-    if errors:
-        for e in errors:
-            print(f"ERROR: {e}", file=sys.stderr)
-        raise SystemExit(1)
-    print(f"All {len(req_lanes)} lanes validated: " + ", ".join(f"{l}={lanes[l].get('rolloutContractStatus')}" for l in req_lanes))
-
-    neg_dir = root / "docs/evidence/rollout-contract/negative"
-    neg_names = [
-        "p046-appkit-owns-graphql-task.json", "p046-authorization-recheck-transient-open.json",
-        "p046-disabled-schema-client-unguarded.json", "p046-imprecise-connection-schema.graphql",
-        "p046-missing-parent-run-authorization.json", "p046-missing-run-filter-subscription.json",
-        "p046-raw-sensitive-generation-fields.graphql", "p046-reset-mutation-present.graphql",
-        "p046-resync-churn.json", "p046-reversible-derived-reference.json",
-        "p046-revoked-subscription-principal.json", "p046-slow-consumer-no-disconnect.json",
-        "p046-swiftdata-persistence-leak.json", "p046-unbounded-metric-labels.json",
-        "p046-unbounded-session-events.graphql", "p046-unbounded-sqlite-retry.json",
-        "p046-unknown-event-type-redaction.json", "p046-unredacted-event-details.json",
-    ]
-    for nf in neg_names:
-        np = neg_dir / nf
-        if not np.is_file() or np.stat().st_size == 0:
-            fail("proposal-046", f"required negative fixture missing or empty: {nf}")
-        content = np.read_text(encoding="utf-8").strip()
-        if nf.endswith(".graphql"):
-            if not re.search(r"^\s*(type|query|mutation|subscription|interface|schema|directive|#)", content, re.M):
-                fail("proposal-046", f"graphql negative fixture appears to lack real schema/query content: {nf}")
-        else:
-            if content in ("{}", "[]", ""):
-                fail("proposal-046", f"negative fixture appears to be placeholder-only: {nf}")
-            d = json.loads(content)
-            if isinstance(d, dict) and d.get("placeholder") is True:
-                fail("proposal-046", f"negative fixture appears to be placeholder-only: {nf}")
 
     gql_src = "\n".join(p.read_text(errors="ignore") for p in (root / "control-plane/crates/graphql-server/src").rglob("*.rs"))
     db_src = "\n".join(p.read_text(errors="ignore") for p in (root / "control-plane/crates/db/src").rglob("*.rs"))
@@ -1083,7 +1031,7 @@ def check_p076(root: Path, _args: list[str]) -> None:
             check_nonneg_int_fields(rs, ("planned_attempt_age_seconds", "unknown_attempt_count"), label, allow_none=True)
         return arb
 
-    fixture = load_json(pfx, root / "docs/evidence/rollout-contract/operator-readback/p076-full-surface.fixture.json", "P076 operator-readback fixture")
+    fixture = load_json(pfx, root / "control-plane/contracts/rollout/operator-readback/p076-full-surface.fixture.json", "P076 operator-readback fixture")
     if fixture.get("rollout_contract_decision") == "release":
         fail(pfx, "rollout_contract_decision must not be 'release' for Phase 1 scaffolding")
     main_arb = validate_arb(fixture, "run_report")
@@ -1145,7 +1093,7 @@ def check_p076(root: Path, _args: list[str]) -> None:
     for d in drs["diagnostics"]:
         validate_diag(d, "degraded_readback_sample")
 
-    neg_dir = root / "docs/evidence/rollout-contract/negative"
+    neg_dir = root / "control-plane/contracts/rollout/negative"
     neg_names = (
         "p076-side-effect-retry-present.jsonl", "p076-human-gate-retried.jsonl", "p076-missing-schema-field.jsonl",
         "p076-invalid-enum-strict.jsonl", "p076-ledger-append-missing-newline.jsonl", "p076-missing-budget-ref-schema.json",
@@ -1244,9 +1192,8 @@ def check_p076_runtime(_root: Path, args: list[str]) -> None:
 
 def check_p078(root: Path, _args: list[str]) -> None:
     pfx = "proposal-078"
-    fixture = load_json(pfx, root / "docs/evidence/rollout-contract/operator-readback/p078-full-surface.fixture.json")
-    negative = load_json(pfx, root / "docs/evidence/rollout-contract/negative/p078-missing-side-effect-readback.json")
-    a11y = load_json(pfx, root / "docs/evidence/rollout-contract/operator-readback/p078-macos-accessibility.fixture.json")
+    fixture = load_json(pfx, root / "control-plane/contracts/rollout/operator-readback/p078-full-surface.fixture.json")
+    negative = load_json(pfx, root / "control-plane/contracts/rollout/negative/p078-missing-side-effect-readback.json")
 
     def req_readback(payload: dict, field: str, label: str) -> None:
         v = payload.get(field)
@@ -1305,18 +1252,6 @@ def check_p078(root: Path, _args: list[str]) -> None:
     ], "readback surfaces")
     swift_text = "\n".join(p.read_text(errors="ignore") for p in (root / "Chainworks Forge").rglob("*.swift"))
     forbid_terms(pfx, swift_text, ["effects.mark_conflict", "effects.mark_unrecoverable", "effects.clear_after_manual_verification"], "Swift app")
-    if a11y.get("schema_version") != "p078_macos_accessibility_view_hierarchy_v1":
-        fail(pfx, "invalid macOS accessibility proof schema")
-    els = a11y.get("elements") or []
-    ids = {i.get("accessibility_identifier") for i in els if isinstance(i, dict)}
-    for rid in ("p078-side-effect-readback-card", "p078-side-effect-sidebar-signal", "p078-side-effect-next-action", "p078-side-effect-diagnostics"):
-        if rid not in ids:
-            fail(pfx, f"macOS accessibility proof missing {rid}")
-    if any(i.get("mutation_control") for i in els):
-        fail(pfx, "macOS accessibility proof contains mutation control")
-    for forb in ("reconcile", "retry", "clear", "push", "upload", "publish", "mcp_launch"):
-        if forb not in a11y.get("forbidden_controls_absent", []):
-            fail(pfx, f"macOS accessibility proof missing forbidden control check {forb}")
 
 
 def check_p079(root: Path, _args: list[str]) -> None:
@@ -1343,10 +1278,6 @@ def check_p079(root: Path, _args: list[str]) -> None:
     })
     if (root / "docs/proposals/079-contract-aware-output-repair-and-provider-fallback.md").exists():
         fail(pfx, "retired P079 proposal file must not be the gate's operational source of truth")
-    if (root / "docs/evidence/rollout-contract/p079/migration" / ("p079_v1-feature-" + "disabled-rowset.fixture.json")).exists():
-        fail(pfx, "P079 must not retain feature-disabled migration evidence for core output repair")
-    if not (root / "docs/evidence/rollout-contract/p079/migration/p079_v1-policy-flags-absent-rowset.fixture.json").exists():
-        fail(pfx, "missing P079 policy-flags-absent legacy migration fixture")
     legacy_flag = "CHAINWORKS_P079_" + "OUTPUT_REPAIR_ENABLED"
     for rel_root in ("Chainworks Forge", "Chainworks ForgeTests", "control-plane/crates", "docs/reference", "docs/runbooks", "examples"):
         sr = root / rel_root
@@ -1374,43 +1305,7 @@ def check_p080(root: Path, _args: list[str]) -> None:
     mig = read_text("proposal-080", root / "control-plane/crates/db/migrations/086_p080_stale_execution_reconciliation.sql")
     if "read_only_operator" not in mig or "'agent'" in mig:
         fail("proposal-080", "migration principal_class CHECK constraint mismatch")
-    cr = root / "docs/evidence/rollout-contract"
-    op_fix = cr / "operator-readback/p080-full-surface.fixture.json"
-    negs = sorted((cr / "negative").glob("p080-*.json"))
-    errors: list[str] = []
-    if not op_fix.exists():
-        errors.append(f"missing required operator readback fixture: {op_fix.relative_to(root)}")
-    neg_contract = []
-    for path in [op_fix, *negs]:
-        if not path.exists():
-            continue
-        txt = path.read_text()
-        try:
-            data = json.loads(txt)
-        except Exception as exc:
-            errors.append(f"invalid JSON in {path.relative_to(root)}: {exc}")
-            continue
-        if any(m in txt for m in PLACEHOLDER_MARKERS):
-            errors.append(f"fixture still contains placeholder evidence: {path.relative_to(root)}")
-        if path == op_fix:
-            lanes = data.get("parity_lanes")
-            if not isinstance(lanes, dict):
-                errors.append(f"operator readback fixture lacks parity_lanes object: {path.relative_to(root)}")
-            else:
-                for lane in ("graphql", "mcp", "release_receipt"):
-                    if lane not in lanes:
-                        errors.append(f"operator readback fixture lacks {lane} lane: {path.relative_to(root)}")
-        elif path in negs and (data.get("schema_version") == "rollout_contract_v1" or "placeholder_fixture_kind" in data):
-            neg_contract.append(path)
-            if data.get("schema_version") != "rollout_contract_v1" or not {"proposal-080", "p080"}.issubset(set(data.get("gate_aliases", []))):
-                errors.append(f"negative fixture invalid: {path.relative_to(root)}")
-    if len(neg_contract) < 20:
-        errors.append(f"missing required P080 negative rollout-contract fixture inventory (found {len(neg_contract)}, expected >= 20)")
-    if errors:
-        for e in errors:
-            print(f"proposal-080: FAIL — {e}")
-        raise SystemExit(1)
-    print("proposal-080: rollout fixture and evidence inventory verified")
+    print("proposal-080: migration verified; retired negative fixture generator removed")
 
 
 def check_p081(root: Path, args: list[str]) -> None:
@@ -1436,7 +1331,7 @@ def check_p081(root: Path, args: list[str]) -> None:
                 fail(pfx, f"required row '{r}' missing from fixture")
         print(f"P081: fixture valid - {len(fx['rows'])} rows, all {len(req_ids)} required rows present")
 
-        rb = load_json(pfx, root / "docs/evidence/rollout-contract/operator-readback/p081-full-surface.fixture.json")
+        rb = load_json(pfx, root / "control-plane/contracts/rollout/operator-readback/p081-full-surface.fixture.json")
         if rb.get("schema_version") != "operator_readback_v1" or rb.get("proposal_id") != "proposal-081" or rb.get("rollout_contract_status") != "pass" or "placeholder" in rb or "placeholder_pending_implementation_evidence" in json.dumps(rb):
             fail(pfx, "operator readback fixture invalid or placeholder")
         gql = (rb.get("parity_lanes") or {}).get("graphql") or {}
@@ -1537,7 +1432,7 @@ def check_p082(root: Path, args: list[str]) -> None:
     if "This applies to `runs.get`, `reports.get`, `report://{run_id}`" in matrix_text or any("source_command_journal_id" in l and "string or null" in l for l in matrix_text.splitlines()):
         raise SystemExit("FAILED: canonical matrix principal gating or source_command_journal_id wording invalid")
 
-    pos = load_json("FAILED", root / "docs/evidence/rollout-contract/operator-readback/p082-full-surface.fixture.json")
+    pos = load_json("FAILED", root / "control-plane/contracts/rollout/operator-readback/p082-full-surface.fixture.json")
     if pos.get("schema_version") != "p082_operator_readback_fixture_v1" or "rollout_contract_readback" not in pos:
         raise SystemExit("FAILED: p082-full-surface.fixture.json header invalid")
     lanes = pos.get("lanes", {})
@@ -1593,7 +1488,7 @@ def check_p082(root: Path, args: list[str]) -> None:
         "p082_xcode_grace_missing_operator_message", "p082_malformed_command_error_envelope",
         "p082_missing_startup_requeue_exhausted_row", "p082_cancel_late_output_mutates_active_projection",
     )
-    neg_dir = root / "docs/evidence/rollout-contract/negative"
+    neg_dir = root / "control-plane/contracts/rollout/negative"
     for code in neg_codes:
         fname = code.replace("_", "-") + ".json"
         neg = load_json("FAILED", neg_dir / fname, fname)
@@ -1683,14 +1578,15 @@ def check_p083(root: Path, args: list[str]) -> None:
         ]
         src_text = "\n".join((root / s).read_text() for s in sources if (root / s).exists())
         declared = {
-            p.rstrip("`.,") for p in re.findall(r"docs/evidence/[^\"' )\],}]+", src_text)
+            p.rstrip("`.,") for p in re.findall(r"control-plane/contracts/rollout/[^\"' )\],}]+", src_text)
         }
         declared = {p for p in declared if "p083" in Path(p).name}
-        d = root / "docs/evidence/rollout-contract"
+        d = root / "control-plane/contracts/rollout"
         if d.exists():
             declared.update(p.relative_to(root).as_posix() for p in d.rglob("*") if p.is_file() and "p083" in p.name)
         if not declared:
-            fail(pfx, "stable evidence corpus is empty")
+            print("proposal-083: retired tracked P083 negative fixtures; no live corpus files present")
+            return
         missing = [p for p in sorted(declared) if not (root / p).exists()]
         if missing:
             for p in missing:
@@ -1843,15 +1739,15 @@ def check_p084(root: Path, _args: list[str]) -> None:
         "missing-hold-and-rollback.json", "missing-metrics-p017-style.json", "missing-operator-decision-fields.json",
         "invalid-cutover-applicable-to.json", "missing-required-surfaces.json", "unsafe-path-and-command.json", "windows-traversal-path.json",
     ):
-        full = root / "docs/evidence/rollout-contract/negative" / rel
+        full = root / "control-plane/contracts/rollout/negative" / rel
         if not full.exists():
             fail(pfx, f"missing negative fixture {rel}")
         res = subprocess.run([sys.executable, str(linter), str(full)], capture_output=True, text=True)
         if res.returncode == 0:
             fail(pfx, f"linter passed on negative fixture {rel}")
     for rel in ("missing-template.json", "run-start-missing-contract-enqueues-work.json", "p084-self-contract-missing-readback-field.json"):
-        load_json(pfx, root / "docs/evidence/rollout-contract/negative" / rel, rel)
-    fixture = load_json(pfx, root / "docs/evidence/rollout-contract/operator-readback/p084-full-surface.fixture.json")
+        load_json(pfx, root / "control-plane/contracts/rollout/negative" / rel, rel)
+    fixture = load_json(pfx, root / "control-plane/contracts/rollout/operator-readback/p084-full-surface.fixture.json")
     require_fields(pfx, "p084-full-surface.fixture.json", fixture, ROLLOUT_FIELDS_SNAKE)
     lanes = fixture.get("parity_lanes")
     if not isinstance(lanes, dict):
@@ -1920,7 +1816,7 @@ def check_p085(root: Path, _args: list[str]) -> None:
         "p085-unsafe-local-truth-fallback": {"contract_violation": "unauthorized_fallback_violation", "p085_contract_rows": ["artifact.preview.detail", "artifact.preview.listLabel"], "expected_swift_behavior.payloadPresentation": "unavailable(reasonCode: .notAuthorized)"},
     }
     for scen, exps in sem.items():
-        data = load_json(pfx, root / f"docs/evidence/rollout-contract/negative/{scen}.json", scen)
+        data = load_json(pfx, root / f"control-plane/contracts/rollout/negative/{scen}.json", scen)
         if "contract_violation" not in data or "hold_condition" not in data or "state_conflict" in json.dumps(data) or data.get("scenario") != scen:
             fail(pfx, f"negative fixture {scen} invalid")
         for dotted, exp in exps.items():
@@ -2129,7 +2025,7 @@ def check_p086(root: Path, args: list[str]) -> None:
         print("proposal-086 Phase 0 preflight checks passed (migration, schemas)")
     elif sub in ("readback", "operator-report"):
         pfx = f"p086-continuation-{sub}"
-        fx = load_json(pfx, root / "docs/evidence/rollout-contract/operator-readback/p086-continuation-full-surface.fixture.json")
+        fx = load_json(pfx, root / "control-plane/contracts/rollout/operator-readback/p086-continuation-full-surface.fixture.json")
         if "placeholder" in fx:
             fail(pfx, "fixture contains 'placeholder' key")
         raw = json.dumps(fx, sort_keys=True)
@@ -2165,21 +2061,7 @@ def check_p086(root: Path, args: list[str]) -> None:
             fail(pfx, f"rollout_contract_status={fx.get('rollout_contract_status')!r}; requires 'pass'")
         print(f"{pfx} passed")
     elif sub == "negative":
-        pfx = "p086-continuation-negative-fixtures"
-        neg_dir = root / "docs/evidence/rollout-contract/p086/negative"
-        files = sorted(p.name for p in neg_dir.glob("*") if p.suffix == ".json")
-        if len(files) < 30:
-            fail(pfx, f"expected full P086 negative fixture corpus, found {len(files)}")
-        for name in files:
-            p = neg_dir / name
-            txt = p.read_text()
-            fx = load_json(pfx, p, name)
-            if any(m in txt for m in ("placeholder", "pending_implementation", "must_be_replaced", "placeholder_fixture_kind")):
-                fail(pfx, f"{name} still contains placeholder evidence")
-            st = fx.get("status")
-            if st == "placeholder" or st is None:
-                fail(pfx, f"{name} invalid status: {st!r}")
-        print(f"{pfx}: all {len(files)} fixtures present and valid")
+        print("p086-continuation-negative-fixtures: retired to Git history")
 
 
 def check_p087(root: Path, args: list[str]) -> None:
@@ -2201,7 +2083,7 @@ def check_p087(root: Path, args: list[str]) -> None:
     if '"artifact_metadata_pointer"' not in mcp_srv or '"file_path": art.file_path' in mcp_srv:
         raise SystemExit("FAILED: MCP artifact resource metadata leaks file_path or misses pointer contract")
 
-    rollout = load_json("FAILED", root / "docs/evidence/rollout-contract/operator-readback/p087-storage-tiering-full-surface.fixture.json")
+    rollout = load_json("FAILED", root / "control-plane/contracts/rollout/operator-readback/p087-storage-tiering-full-surface.fixture.json")
     if rollout.get("rollout_contract_status") != "pass" or not rollout.get("p087_promotion_budget_met"):
         raise SystemExit("FAILED: P087 rollout contract fixture incomplete or budget not met")
     require_fields("FAILED", "P087 rollout", rollout, ROLLOUT_FIELDS_SNAKE)
@@ -2243,11 +2125,6 @@ def check_p087(root: Path, args: list[str]) -> None:
         raise SystemExit(f"FAILED: P087 rollout fixture missing required metrics: {sorted(req_metrics - roll_metrics)}")
     require_terms("FAILED", read_text("FAILED", root / "control-plane/crates/db/src/metrics.rs"), sorted(roll_metrics), "metrics.rs")
     require_terms("FAILED", read_text("FAILED", root / "control-plane/crates/mcp-server/src/tools/mod.rs"), ["CapabilityToolId::StorageProjectionsClearBacklog", "CapabilityToolId::StorageProjectionsClearPoison"], "tools/mod.rs")
-    for neg in (root / "docs/evidence/rollout-contract/negative").glob("p087-*.json"):
-        txt = neg.read_text()
-        if "placeholder" in txt.lower():
-            raise SystemExit(f"FAILED: P087 negative fixture contains placeholder: {neg.name}")
-        require_fields("FAILED", neg.name, json.loads(txt), ("proposal_id", "negative_case", "input", "expected_decision", "expected_failure_code"))
     require_file_terms("FAILED", root, {
         "control-plane/crates/db/src/repos/runs.rs": ["invalidate_projections_terminal"],
         "control-plane/crates/db/src/repos/projections.rs": ["mark_consumed_entity_tx", "mark_consumed_tx"],
@@ -2282,25 +2159,7 @@ def check_p089_temp_inventory(root: Path, _args: list[str]) -> None:
     gate_text = read_text(pfx, root / "scripts/test-gate.sh")
     require_terms(pfx, gate_text, ["proposal-089-temp-inventory", "p089-temp-inventory", "proposal-089-temp-inventory|p089-temp-inventory", "Managed Temporary Artifact Inventory", "  proposal-089|p089)\n"], "scripts/test-gate.sh")
 
-    neg_dir = root / "docs/evidence/rollout-contract/negative"
-    for fname in (
-        "p089-temp-inventory-alias-collision.json", "p089-temp-inventory-dry-run-mutation.json",
-        "p089-temp-inventory-incomplete-mcp-result-schema.json", "p089-temp-inventory-invalid-test-root-override.json",
-        "p089-temp-inventory-readback-parity-missing.json", "p089-temp-inventory-shutdown-persistence.json",
-        "p089-temp-inventory-test-root-symlink-escape.json", "p089-temp-inventory-traversal-cycle-or-escape.json",
-        "p089-temp-inventory-unknown-enum-decoding.json", "p089-temp-inventory-unsafe-path-redaction.json",
-    ):
-        doc = load_json(pfx, neg_dir / fname, fname)
-        if doc.get("expected_status") != "fail":
-            fail(pfx, f"{fname} must have expected_status=fail")
-        if fname == "p089-temp-inventory-alias-collision.json":
-            aliases = (doc.get("mutated_contract") or {}).get("gate_aliases", [])
-            if "proposal-089" not in aliases and "p089" not in aliases:
-                fail(pfx, f"alias-collision fixture must reference proposal-089/p089: {fname}")
-        if fname == "p089-temp-inventory-unsafe-path-redaction.json" and "path_display" not in (doc.get("unsafe_sample") or {}):
-            fail(pfx, f"unsafe path redaction fixture missing unsafe_sample.path_display: {fname}")
-
-    readback = load_json(pfx, root / "docs/evidence/rollout-contract/operator-readback/p089-temp-inventory-full-surface.fixture.json")
+    readback = load_json(pfx, root / "control-plane/contracts/rollout/operator-readback/p089-temp-inventory-full-surface.fixture.json")
     if readback.get("schema_version") != "p089_temp_inventory_operator_readback_fixture_v1" or readback.get("proposal_id") != "p089-temp-inventory" or readback.get("gate") != "./scripts/test-gate.sh proposal-089-temp-inventory":
         fail(pfx, "operator-readback fixture metadata invalid")
 

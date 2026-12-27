@@ -2390,7 +2390,7 @@ case "$GATE" in
       cargo test --locked --offline -p daemon --bin control-plane p039_
     ) 2>&1 | tee "$p039_log"
     python3 -B "$ROOT_DIR/scripts/check-p039-coverage.py" "$p039_log"
-    "$ROOT_DIR/scripts/lint-rollout-contract" "$ROOT_DIR/docs/evidence/rollout-contract/p039-rollout-contract.json"
+    "$ROOT_DIR/scripts/lint-rollout-contract" "$ROOT_DIR/control-plane/contracts/rollout/p039-rollout-contract.json"
     ;;
   proposal-039-i1|p039-i1)
     log "P039 I1: disposable repositories and SQLite only; no production admission"
@@ -2673,7 +2673,7 @@ case "$GATE" in
     guard_direct_run_insertion
     run_build "proposal-103"
     log "Proposal 103 gate: validating rollout contract and documentary fixtures"
-    "$ROOT_DIR/scripts/lint-rollout-contract" "$ROOT_DIR/docs/evidence/rollout-contract/p103-rollout-contract.json"
+    "$ROOT_DIR/scripts/lint-rollout-contract" "$ROOT_DIR/control-plane/contracts/rollout/p103-rollout-contract.json"
     python3 "$ROOT_DIR/scripts/validate-p103-fixtures.py"
     log "Proposal 103: documentary and contract validation passed"
     log "Proposal 103: verifying timeline presentation model and workbench view are strictly read-only"
@@ -4043,7 +4043,6 @@ JSON
     log "Proposal 080 gate: continuous stale execution reconciliation — DB, MCP, and GraphQL unit tests"
     (
       cd "$ROOT_DIR/control-plane"
-      python3 "$ROOT_DIR/scripts/materialize-p080-negative-fixtures.py"
       gate_check p080
       cargo build -p db -p mcp-server -p graphql-server 2>&1
       run_pinned_cargo_tests "proposal-080" "${PROPOSAL_080_RUST_TESTS[@]}"

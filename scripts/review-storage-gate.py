@@ -100,12 +100,12 @@ def fingerprint(root=ROOT):
     # shares this executable and binds its fixed declaration/proving inputs.
     for relative in (
         "Chainworks Forge/Resources/LaunchDaemons/com.chainworks.forge.daemon.plist",
-        "docs/evidence/rollout-contract/p114-rollout-contract.json",
-        "docs/evidence/rollout-contract/review-storage/rollout-contract.json",
-        "docs/evidence/rollout-contract/review-storage/failure-cases.fixture.json",
-        "docs/evidence/rollout-contract/review-storage/operator-readback.fixture.json",
-        "docs/evidence/rollout-contract/negative/p114-unproven-recovery.json",
-        "docs/evidence/rollout-contract/operator-readback/p114-full-surface.fixture.json",
+        "control-plane/contracts/rollout/p114-rollout-contract.json",
+        "control-plane/contracts/rollout/review-storage/rollout-contract.json",
+        "control-plane/contracts/rollout/review-storage/failure-cases.fixture.json",
+        "control-plane/contracts/rollout/review-storage/operator-readback.fixture.json",
+        "control-plane/contracts/rollout/negative/p114-unproven-recovery.json",
+        "control-plane/contracts/rollout/operator-readback/p114-full-surface.fixture.json",
         "scripts/validate-p114-fixtures.py",
         "control-plane/crates/acp/tests/fixtures/source_confinement/peer.py",
     ):
@@ -767,7 +767,7 @@ def main():
         if budgets["new_paid_services_allowed"]:
             raise RuntimeError("this local gate provisions only cached unpaid infrastructure")
         run(["./scripts/lint-rollout-contract",
-             "docs/evidence/rollout-contract/review-storage/rollout-contract.json"],
+             "control-plane/contracts/rollout/review-storage/rollout-contract.json"],
             directory / "declaration.log")
         for script, log_name in (
             ("scripts/review-storage-v6-test.py", "v6-regression.log"),

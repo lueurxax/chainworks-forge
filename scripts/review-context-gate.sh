@@ -15,13 +15,13 @@ unset CHAINWORKS_VALIDATE_RUNTIME_EXPORTS
 export CHAINWORKS_REVIEW_CONTEXT_ARCHIVE_REPORT="${CHAINWORKS_REVIEW_CONTEXT_ARCHIVE_REPORT:-$REPORT_DIR/archive-replay.json}"
 export RUST_MIN_STACK="${RUST_MIN_STACK:-8388608}"
 
-"$ROOT_DIR/scripts/lint-rollout-contract" "$ROOT_DIR/docs/evidence/rollout-contract/review-context/rollout-contract.json"
+"$ROOT_DIR/scripts/lint-rollout-contract" "$ROOT_DIR/control-plane/contracts/rollout/review-context/rollout-contract.json"
 python3 - "$ROOT_DIR" <<'PY'
 import json
 from pathlib import Path
 import sys
 root = Path(sys.argv[1])
-contract = json.loads((root / 'docs/evidence/rollout-contract/review-context/rollout-contract.json').read_text())
+contract = json.loads((root / 'control-plane/contracts/rollout/review-context/rollout-contract.json').read_text())
 assert contract['gate_aliases'] == ['review-context']
 fixture = json.loads((root / contract['readback_fixture']).read_text())
 lanes = fixture['parity_lanes']

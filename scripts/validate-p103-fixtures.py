@@ -11,7 +11,7 @@ import sys
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-ROLLOUT_DIR = REPO_ROOT / "docs/evidence/rollout-contract"
+ROLLOUT_DIR = REPO_ROOT / "control-plane/contracts/rollout"
 POSITIVE_FIXTURE_PATH = ROLLOUT_DIR / "operator-readback/p103-full-surface.fixture.json"
 NEGATIVE_MUTATION_PATH = ROLLOUT_DIR / "negative/p103-mutation-boundary-violation.json"
 NEGATIVE_IDENTITY_PATH = ROLLOUT_DIR / "negative/p103-missing-execution-identity.json"

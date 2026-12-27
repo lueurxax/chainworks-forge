@@ -28,12 +28,12 @@ class SourceBinding(unittest.TestCase):
                 "control-plane/crates/engine/src/review_storage_activation/postgresql-reference-v1.json":"native corpus manifest",
                 "scripts/build-forge-postgresql.sh":"immutable native corpus",
                 "scripts/validate-p114-fixtures.py":"shared admission input",
-                "docs/evidence/rollout-contract/p114-rollout-contract.json":"shared declaration",
-                "docs/evidence/rollout-contract/review-storage/rollout-contract.json":"native declaration",
-                "docs/evidence/rollout-contract/review-storage/failure-cases.fixture.json":"native hold fixtures",
-                "docs/evidence/rollout-contract/review-storage/operator-readback.fixture.json":"native operator readback",
-                "docs/evidence/rollout-contract/negative/p114-unproven-recovery.json":"negative",
-                "docs/evidence/rollout-contract/operator-readback/p114-full-surface.fixture.json":"readback",
+                "control-plane/contracts/rollout/p114-rollout-contract.json":"shared declaration",
+                "control-plane/contracts/rollout/review-storage/rollout-contract.json":"native declaration",
+                "control-plane/contracts/rollout/review-storage/failure-cases.fixture.json":"native hold fixtures",
+                "control-plane/contracts/rollout/review-storage/operator-readback.fixture.json":"native operator readback",
+                "control-plane/contracts/rollout/negative/p114-unproven-recovery.json":"negative",
+                "control-plane/contracts/rollout/operator-readback/p114-full-surface.fixture.json":"readback",
                 "scripts/review_storage_pg/source_fixture.py":"imported harness",
             }
             for name, value in required.items():

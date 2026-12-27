@@ -248,7 +248,7 @@ class Lab(Fixture):
         self.workspaces.append(ws)
         for relative,digest in fixture.get('workspace_evidence',{}).items():
             path=(ws/relative).resolve()
-            if not path.is_relative_to(ws.resolve()) or not relative.startswith('docs/evidence/rollout-contract/'):
+            if not path.is_relative_to(ws.resolve()) or not relative.startswith('control-plane/contracts/rollout/'):
                 raise ValueError(f'not an isolated rollout evidence path: {relative}')
             payload=(self.root/'payloads'/digest).read_bytes()
             if sha(payload)!=digest:
