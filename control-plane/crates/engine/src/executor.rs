@@ -23912,8 +23912,9 @@ plain progress line without gate evidence";
             serde_json::json!("control-plane/crates/engine/src/executor.rs"),
             serde_json::json!("Chainworks Forge/Views/RunsHomeView.swift"),
             serde_json::json!("scripts/test-gate.sh"),
-            serde_json::json!("docs/evidence/rollout-contract/p086/result.fixture.json"),
-            serde_json::json!("docs/evidence/rollout-contract/p086/negative/result.fixture.json"),
+            // boundary-no-op: wavead-ad1 relocate rollout contracts to control-plane/contracts/rollout
+            serde_json::json!("control-plane/contracts/rollout/p086/result.fixture.json"),
+            serde_json::json!("control-plane/contracts/rollout/p086/negative/result.fixture.json"),
             serde_json::json!("old.rs -> examples/agents/agents.yaml"),
             serde_json::json!("README.md"),
         ];
@@ -23935,12 +23936,12 @@ plain progress line without gate evidence";
     fn p086_output_only_recovery_compares_against_pre_prompt_baseline() {
         let baseline = vec![
             serde_json::json!("control-plane/crates/engine/src/executor.rs"),
-            serde_json::json!("docs/evidence/rollout-contract/p086/result.fixture.json"),
+            serde_json::json!("control-plane/contracts/rollout/p086/result.fixture.json"),
         ];
         let final_changed = vec![
             serde_json::json!("control-plane/crates/engine/src/executor.rs"),
             serde_json::json!("scripts/test-gate.sh"),
-            serde_json::json!("docs/evidence/rollout-contract/p086/result.fixture.json"),
+            serde_json::json!("control-plane/contracts/rollout/p086/result.fixture.json"),
         ];
 
         let source_edits = BackgroundExecutor::p086_output_only_changed_source_files_since(

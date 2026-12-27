@@ -747,7 +747,7 @@ mod activation_lost_ack {
             let (workflow, catalog) = (root.join("examples/workflows/current.yaml"), root.join("examples/agents/agents.yaml"));
             fs::copy(repo.join("examples/workflows/workflow.yaml"), &workflow).unwrap();
             // boundary-no-op: frozen-fixtures restores unchanged P039 JSON before direct Cargo tests.
-            let contract_path = "docs/evidence/rollout-contract/p039-rollout-contract.json";
+            let contract_path = "control-plane/contracts/rollout/p039-rollout-contract.json";
             let contract: Value = serde_json::from_slice(&fs::read(repo.join(contract_path)).unwrap()).unwrap();
             let mut evidence = vec![contract_path.to_owned(), contract["readback_fixture"].as_str().unwrap().to_owned()];
             evidence.extend(contract["negative_fixtures"].as_object().unwrap().values().map(|p| p.as_str().unwrap().to_owned()));

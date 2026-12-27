@@ -111,7 +111,7 @@
         "rollout_contract_status",
         "rollout_contract_command_lease_ttl_config_state"
       ],
-      "readback_fixture": "docs/evidence/rollout-contract/operator-readback/p083-full-surface.fixture.json",
+      "readback_fixture": "control-plane/contracts/rollout/operator-readback/p083-full-surface.fixture.json",
       "operator_report_fields": [
         "rollout_contract_status",
         "rollout_contract_command_lease_ttl_config_state"
@@ -138,7 +138,7 @@
       ],
       "contract": "rollout_contract_negative_fixture_v1",
       "description": "P083 R70 declared evidence fixture for p083-corpus-mixed-revision.",
-      "evidence_path": "docs/evidence/rollout-contract/negative/p083-corpus-mixed-revision.json",
+      "evidence_path": "control-plane/contracts/rollout/negative/p083-corpus-mixed-revision.json",
       "expected_outcome": "fail",
       "fixture_id": "p083-corpus-mixed-revision",
       "negative_case": true,
@@ -828,7 +828,7 @@
     }
   },
   "fixtures": {
-    "docs/evidence/rollout-contract/negative/invalid-cutover-applicable-to.json": {
+    "control-plane/contracts/rollout/negative/invalid-cutover-applicable-to.json": {
       "schema_version": "rollout_contract_v1",
       "applicability": "required",
       "gate_aliases": [
@@ -860,7 +860,7 @@
       "readback_fields": {
         "$use": "shared-array-30"
       },
-      "readback_fixture": "docs/evidence/rollout-contract/operator-readback/p084-full-surface.fixture.json",
+      "readback_fixture": "control-plane/contracts/rollout/operator-readback/p084-full-surface.fixture.json",
       "operator_report_fields": {
         "$use": "shared-array-30"
       },
@@ -875,7 +875,7 @@
         "effective_timestamp_iso8601": "2026-06-01T00:00:00Z"
       }
     },
-    "docs/evidence/rollout-contract/negative/missing-required-surfaces.json": {
+    "control-plane/contracts/rollout/negative/missing-required-surfaces.json": {
       "schema_version": "rollout_contract_v1",
       "applicability": "required",
       "gate_aliases": [
@@ -901,7 +901,7 @@
         "$use": "shared--rollback-disposition-flag-disable"
       }
     },
-    "docs/evidence/rollout-contract/negative/p058-missing-escalation-readback.json": {
+    "control-plane/contracts/rollout/negative/p058-missing-escalation-readback.json": {
       "$use": "p058-missing-escalation-readback--contract",
       "decision_vocabulary": [
         "pass",
@@ -909,7 +909,7 @@
         "hold"
       ]
     },
-    "docs/evidence/rollout-contract/negative/p075-missing-storage-readback.json": {
+    "control-plane/contracts/rollout/negative/p075-missing-storage-readback.json": {
       "$use": "p058-missing-escalation-readback--contract",
       "gate_aliases": [
         "proposal-075",
@@ -930,7 +930,7 @@
         "mode": "disable_p075_storage_routing_keep_diagnostics"
       }
     },
-    "docs/evidence/rollout-contract/negative/p076-missing-budget-ref-schema.json": {
+    "control-plane/contracts/rollout/negative/p076-missing-budget-ref-schema.json": {
       "fixture_description": "P076 readback that omits budget_ref_v1 shape from blocked_run records. In strict mode this proves the budget_ref_v1 schema is required.",
       "proves_missing_budget_ref_schema": true,
       "$include:p076-full-surface--auto_retry_readback": {
@@ -954,7 +954,7 @@
         "latest_by_run": []
       }
     },
-    "docs/evidence/rollout-contract/negative/p076-missing-observation-summary-schema.json": {
+    "control-plane/contracts/rollout/negative/p076-missing-observation-summary-schema.json": {
       "fixture_description": "P076 readback that omits required observation_summary_v1 fields. Proves the observation_summary_v1 schema shape is required in strict mode.",
       "proves_missing_observation_summary_schema": true,
       "$include:p076-full-surface--auto_retry_readback": {
@@ -969,7 +969,7 @@
         "latest_by_run": []
       }
     },
-    "docs/evidence/rollout-contract/negative/p078-missing-side-effect-readback.json": {
+    "control-plane/contracts/rollout/negative/p078-missing-side-effect-readback.json": {
       "$use": "p058-missing-escalation-readback--contract",
       "gate_aliases": [
         "proposal-078",
@@ -990,14 +990,14 @@
         "mode": "disable_new_release_side_effect_execution_keep_ledger_readonly"
       }
     },
-    "docs/evidence/rollout-contract/negative/p081-missing-boundary-readback.json": {
+    "control-plane/contracts/rollout/negative/p081-missing-boundary-readback.json": {
       "$use": "p081-missing-boundary-readback--contract",
       "gate_aliases": [
         "proposal-081",
         "p081"
       ]
     },
-    "docs/evidence/rollout-contract/negative/p081-unsafe-path-and-command.json": {
+    "control-plane/contracts/rollout/negative/p081-unsafe-path-and-command.json": {
       "$use": "p081-missing-boundary-readback--contract",
       "gate_aliases": [
         "proposal-081",
@@ -1005,24 +1005,24 @@
       ],
       "placeholder_fixture_kind": "negative:p081_unsafe_path_and_command"
     },
-    "docs/evidence/rollout-contract/negative/p083-command-lease-ttl-config-invalid.json": {
+    "control-plane/contracts/rollout/negative/p083-command-lease-ttl-config-invalid.json": {
       "$use": "p083-command-lease-ttl-config-invalid--contract"
     },
-    "docs/evidence/rollout-contract/negative/p083-corpus-mixed-revision.json": {
+    "control-plane/contracts/rollout/negative/p083-corpus-mixed-revision.json": {
       "$use": "p083-corpus-mixed-revision--contract"
     },
-    "docs/evidence/rollout-contract/negative/p083-durable-monotonic-clock-baseline-missing.json": {
+    "control-plane/contracts/rollout/negative/p083-durable-monotonic-clock-baseline-missing.json": {
       "$use": "p083-corpus-mixed-revision--contract",
       "assertions": [
         "p083-durable-monotonic-clock-baseline-missing is part of the current-revision P083 evidence corpus.",
         "The canonical proposal-083 gate must keep this path present before running executable checks."
       ],
       "description": "P083 R70 declared evidence fixture for p083-durable-monotonic-clock-baseline-missing.",
-      "evidence_path": "docs/evidence/rollout-contract/negative/p083-durable-monotonic-clock-baseline-missing.json",
+      "evidence_path": "control-plane/contracts/rollout/negative/p083-durable-monotonic-clock-baseline-missing.json",
       "fixture_id": "p083-durable-monotonic-clock-baseline-missing",
       "operator_message": "P083 R70 negative fixture: p083-durable-monotonic-clock-baseline-missing must be rejected by rollout-contract validation."
     },
-    "docs/evidence/rollout-contract/negative/p083-enforce-without-burnin.json": {
+    "control-plane/contracts/rollout/negative/p083-enforce-without-burnin.json": {
       "$use": "p083-command-lease-ttl-config-invalid--contract",
       "operator_message": "P083-r59 negative fixture: enforce transition without permissive burn-in must fail proposal-083 gate.",
       "readback_fields": [
@@ -1038,34 +1038,34 @@
         "revision": "p083-rollout-cutover-v16-r59"
       }
     },
-    "docs/evidence/rollout-contract/negative/p083-final-readback-rank-stored.json": {
+    "control-plane/contracts/rollout/negative/p083-final-readback-rank-stored.json": {
       "$use": "p081-missing-boundary-readback--contract",
       "placeholder_fixture_kind": "negative:queue_rank_final_readback_rank_storage"
     },
-    "docs/evidence/rollout-contract/negative/p083-force-quit-host-budget-claim.json": {
+    "control-plane/contracts/rollout/negative/p083-force-quit-host-budget-claim.json": {
       "$use": "p081-missing-boundary-readback--contract",
       "placeholder_fixture_kind": "negative:force_quit_host_budget_claim"
     },
-    "docs/evidence/rollout-contract/negative/p083-migration-sha256-missing.json": {
+    "control-plane/contracts/rollout/negative/p083-migration-sha256-missing.json": {
       "$use": "p081-missing-boundary-readback--contract",
       "placeholder_fixture_kind": "negative:migration_sha256_missing"
     },
-    "docs/evidence/rollout-contract/negative/p083-rollback-disposition-missing-schema-version.json": {
+    "control-plane/contracts/rollout/negative/p083-rollback-disposition-missing-schema-version.json": {
       "$use": "p081-missing-boundary-readback--contract",
       "placeholder_fixture_kind": "negative:rollback_disposition_missing_schema_version"
     },
-    "docs/evidence/rollout-contract/negative/p083-rollback-target-contract-invalid.json": {
+    "control-plane/contracts/rollout/negative/p083-rollback-target-contract-invalid.json": {
       "$use": "p083-corpus-mixed-revision--contract",
       "assertions": [
         "p083-rollback-target-contract-invalid is part of the current-revision P083 evidence corpus.",
         "The canonical proposal-083 gate must keep this path present before running executable checks."
       ],
       "description": "P083 R70 declared evidence fixture for p083-rollback-target-contract-invalid.",
-      "evidence_path": "docs/evidence/rollout-contract/negative/p083-rollback-target-contract-invalid.json",
+      "evidence_path": "control-plane/contracts/rollout/negative/p083-rollback-target-contract-invalid.json",
       "fixture_id": "p083-rollback-target-contract-invalid",
       "operator_message": "P083 R70 negative fixture: p083-rollback-target-contract-invalid must be rejected by rollout-contract validation."
     },
-    "docs/evidence/rollout-contract/negative/p083-shutdown-deadline-config-invalid.json": {
+    "control-plane/contracts/rollout/negative/p083-shutdown-deadline-config-invalid.json": {
       "$use": "p083-command-lease-ttl-config-invalid--contract",
       "operator_message": "P083-r64 negative fixture: shutdown_deadline_config_invalid must hold rollout when shutdown deadline configuration exceeds hard limits.",
       "readback_fields": [
@@ -1080,19 +1080,19 @@
         "shutdown_deadline_config_invalid"
       ]
     },
-    "docs/evidence/rollout-contract/negative/p083-stale-observability-rollout-review.json": {
+    "control-plane/contracts/rollout/negative/p083-stale-observability-rollout-review.json": {
       "$use": "p081-missing-boundary-readback--contract",
       "placeholder_fixture_kind": "negative:stale_observability_rollout_review"
     },
-    "docs/evidence/rollout-contract/negative/p083-stale-security-review.json": {
+    "control-plane/contracts/rollout/negative/p083-stale-security-review.json": {
       "$use": "p081-missing-boundary-readback--contract",
       "placeholder_fixture_kind": "negative:stale_security_review"
     },
-    "docs/evidence/rollout-contract/negative/p083-unbounded-metric-label.json": {
+    "control-plane/contracts/rollout/negative/p083-unbounded-metric-label.json": {
       "$use": "p081-missing-boundary-readback--contract",
       "placeholder_fixture_kind": "negative:unbounded_metric_label"
     },
-    "docs/evidence/rollout-contract/negative/p084-self-contract-missing-readback-field.json": {
+    "control-plane/contracts/rollout/negative/p084-self-contract-missing-readback-field.json": {
       "fixture_type": "self_contract_completeness_documentation",
       "acceptance_criterion": "ac-006",
       "scenario": "p084_self_contract_missing_required_operator_readback_v1_fields",
@@ -1128,7 +1128,7 @@
       },
       "description": "The proposal-084 gate fails if the p084-full-surface.fixture.json is missing any of the 18 required operator_readback_v1 decision fields listed in required_report_fields. This file documents the expected failure mode for AC-006."
     },
-    "docs/evidence/rollout-contract/negative/p095-bypass-disable.json": {
+    "control-plane/contracts/rollout/negative/p095-bypass-disable.json": {
       "schema_version": "rollout_contract_v1",
       "applicability": "required",
       "gate_aliases": [
@@ -1154,7 +1154,7 @@
       "readback_fields": {
         "$use": "shared-array-30"
       },
-      "readback_fixture": "docs/evidence/rollout-contract/operator-readback/p095-full-surface.fixture.json",
+      "readback_fixture": "control-plane/contracts/rollout/operator-readback/p095-full-surface.fixture.json",
       "operator_report_fields": {
         "$use": "shared-array-30"
       },
@@ -1172,14 +1172,14 @@
         "timeout"
       ],
       "negative_fixtures": {
-        "invalid_contract": "docs/evidence/rollout-contract/negative/p095-invalid-contract.json"
+        "invalid_contract": "control-plane/contracts/rollout/negative/p095-invalid-contract.json"
       },
       "operator_controls": {
         "disable_mandatory_two_phase": true,
         "fallback_to_single_turn": true
       }
     },
-    "docs/evidence/rollout-contract/negative/p095-bypass-permissive.json": {
+    "control-plane/contracts/rollout/negative/p095-bypass-permissive.json": {
       "schema_version": "rollout_contract_v1",
       "applicability": "required",
       "gate_aliases": [
@@ -1205,7 +1205,7 @@
       "readback_fields": {
         "$use": "shared-array-30"
       },
-      "readback_fixture": "docs/evidence/rollout-contract/operator-readback/p095-full-surface.fixture.json",
+      "readback_fixture": "control-plane/contracts/rollout/operator-readback/p095-full-surface.fixture.json",
       "operator_report_fields": {
         "$use": "shared-array-30"
       },
@@ -1223,7 +1223,7 @@
         "timeout"
       ],
       "negative_fixtures": {
-        "invalid_contract": "docs/evidence/rollout-contract/negative/p095-invalid-contract.json"
+        "invalid_contract": "control-plane/contracts/rollout/negative/p095-invalid-contract.json"
       },
       "cutover_policy": {
         "revision": "p095-cutover-v1",
@@ -1234,7 +1234,7 @@
       },
       "enforcement_mode_override": "permissive"
     },
-    "docs/evidence/rollout-contract/negative/p095-bypass-waive.json": {
+    "control-plane/contracts/rollout/negative/p095-bypass-waive.json": {
       "schema_version": "rollout_contract_v1",
       "applicability": "required",
       "gate_aliases": [
@@ -1260,7 +1260,7 @@
       "readback_fields": {
         "$use": "shared-array-30"
       },
-      "readback_fixture": "docs/evidence/rollout-contract/operator-readback/p095-full-surface.fixture.json",
+      "readback_fixture": "control-plane/contracts/rollout/operator-readback/p095-full-surface.fixture.json",
       "operator_report_fields": {
         "$use": "shared-array-30"
       },
@@ -1279,7 +1279,7 @@
         "timeout"
       ],
       "negative_fixtures": {
-        "invalid_contract": "docs/evidence/rollout-contract/negative/p095-invalid-contract.json"
+        "invalid_contract": "control-plane/contracts/rollout/negative/p095-invalid-contract.json"
       },
       "waiver": {
         "waiver_state": "active",
@@ -1288,7 +1288,7 @@
         "reason": "provider route not yet capability-conformant"
       }
     },
-    "docs/evidence/rollout-contract/negative/p095-invalid-contract.json": {
+    "control-plane/contracts/rollout/negative/p095-invalid-contract.json": {
       "schema_version": "rollout_contract_v1",
       "applicability": "required",
       "gate_aliases": [
@@ -1321,10 +1321,10 @@
         "timeout"
       ],
       "negative_fixtures": {
-        "invalid_contract": "docs/evidence/rollout-contract/negative/p095-invalid-contract.json"
+        "invalid_contract": "control-plane/contracts/rollout/negative/p095-invalid-contract.json"
       }
     },
-    "docs/evidence/rollout-contract/negative/windows-traversal-path.json": {
+    "control-plane/contracts/rollout/negative/windows-traversal-path.json": {
       "schema_version": "rollout_contract_v1",
       "applicability": "required",
       "gate_aliases": [
@@ -1368,10 +1368,10 @@
         "timeout"
       ],
       "negative_fixtures": {
-        "windows_traversal_path": "docs/evidence/rollout-contract/negative/windows-traversal-path.json"
+        "windows_traversal_path": "control-plane/contracts/rollout/negative/windows-traversal-path.json"
       }
     },
-    "docs/evidence/rollout-contract/operator-readback/agent-context-skills-evals-full-surface.fixture.json": {
+    "control-plane/contracts/rollout/operator-readback/agent-context-skills-evals-full-surface.fixture.json": {
       "schema_version": "agent_context_rollout_projection_fixture_v1",
       "fixture_purpose": "Golden contract for lossless projection of canonical operator_readback_v1 producer output across run report, MCP, release receipt, and GraphQL after agent-context open.",
       "proposal_id": "agent-context-skills-evals",
@@ -1469,9 +1469,9 @@
         "permissive_mode_present": false
       }
     },
-    "docs/evidence/rollout-contract/operator-readback/agent-context-skills-evals-negative.fixture.json": {
+    "control-plane/contracts/rollout/operator-readback/agent-context-skills-evals-negative.fixture.json": {
       "schema_version": "agent_context_rollout_projection_negative_fixture_set_v1",
-      "base_fixture": "docs/evidence/rollout-contract/operator-readback/agent-context-skills-evals-full-surface.fixture.json",
+      "base_fixture": "control-plane/contracts/rollout/operator-readback/agent-context-skills-evals-full-surface.fixture.json",
       "base_fixture_sha256": "sha256:9189260a804811c3a0b0f7109f25ded5b1fd08f2712e7649760313d26dad3007",
       "validator_contract": "agent_context_rollout_projection_validator_v1",
       "mutation_manifest_schema_version": "agent_context_rollout_projection_mutation_manifest_v1",
@@ -1691,7 +1691,7 @@
         }
       ]
     },
-    "docs/evidence/rollout-contract/operator-readback/p036-full-surface.fixture.json": {
+    "control-plane/contracts/rollout/operator-readback/p036-full-surface.fixture.json": {
       "schema_version": "operator_readback_v1",
       "fixture_purpose": "P036 consolidated UX/navigation rollout operator decision surface. Proves all required operator_readback_v1 fields are present across governed readback lanes.",
       "proposal_id": "036",
@@ -1754,7 +1754,7 @@
         }
       }
     },
-    "docs/evidence/rollout-contract/operator-readback/p039-full-surface.fixture.json": {
+    "control-plane/contracts/rollout/operator-readback/p039-full-surface.fixture.json": {
       "$include:p039-full-surface--parity_lanes-run_report": {},
       "fixture_purpose": "Design-only expected four-lane HOLD readback. Not observed implementation or production evidence.",
       "proposal_id": "proposal-039",
@@ -1798,7 +1798,7 @@
         }
       }
     },
-    "docs/evidence/rollout-contract/operator-readback/p058-full-surface.fixture.json": {
+    "control-plane/contracts/rollout/operator-readback/p058-full-surface.fixture.json": {
       "schema_version": "operator_readback_v1",
       "fixture_purpose": "P058 escalation policy rollout operator decision surface. Proves required operator_readback_v1 fields are present across governed readback lanes for implementation closeout. Release-soak evidence remains tracked separately from implementation readiness.",
       "proposal_id": "proposal-058",
@@ -1873,10 +1873,10 @@
         }
       }
     },
-    "docs/evidence/rollout-contract/operator-readback/p075-full-surface.fixture.json": {
+    "control-plane/contracts/rollout/operator-readback/p075-full-surface.fixture.json": {
       "$use": "p075-full-surface--contract"
     },
-    "docs/evidence/rollout-contract/operator-readback/p076-full-surface.fixture.json": {
+    "control-plane/contracts/rollout/operator-readback/p076-full-surface.fixture.json": {
       "schema_version": "operator_readback_v1",
       "fixture_purpose": "P076 auto-retry observation ledger rollout operator decision surface. Proves all required operator_readback_v1 fields, auto_retry_readback.v1 schema, budget_ref_v1, observation_summary_v1, enum domains, version_negotiation, unsupported_version error shape, degraded-success readback, no_observation_history, rollup grouping by blocker_signature_id, and observe-only policy across governed readback lanes.",
       "proposal_id": "proposal-076",
@@ -2118,7 +2118,7 @@
         }
       }
     },
-    "docs/evidence/rollout-contract/operator-readback/p078-full-surface.fixture.json": {
+    "control-plane/contracts/rollout/operator-readback/p078-full-surface.fixture.json": {
       "schema_version": "operator_readback_v1",
       "fixture_purpose": "P078 durable side-effect ledger rollout operator decision surface. Proves all required operator_readback_v1 fields are present across governed readback lanes.",
       "proposal_id": "proposal-078",
@@ -2254,7 +2254,7 @@
         }
       }
     },
-    "docs/evidence/rollout-contract/operator-readback/p079-output-repair-full-surface.fixture.json": {
+    "control-plane/contracts/rollout/operator-readback/p079-output-repair-full-surface.fixture.json": {
       "fixture_id": "p079-output-repair-full-surface",
       "schema_version": "output_contract_repair.v1",
       "description": "Parity fixture asserting status->presentation_category projection and full surface readback. One row per closed status value per proposal macos-r3-001.",
@@ -2486,7 +2486,7 @@
         }
       }
     },
-    "docs/evidence/rollout-contract/operator-readback/p080-full-surface.fixture.json": {
+    "control-plane/contracts/rollout/operator-readback/p080-full-surface.fixture.json": {
       "evidence_provenance": {
         "gate": "./scripts/test-gate.sh proposal-080",
         "generated_from": "same-tree P080 DB, MCP, and GraphQL focused tests",
@@ -2597,7 +2597,7 @@
       "schema_version": "operator_readback_v1",
       "source_lane": "run_report"
     },
-    "docs/evidence/rollout-contract/operator-readback/p083-full-surface.fixture.json": {
+    "control-plane/contracts/rollout/operator-readback/p083-full-surface.fixture.json": {
       "fixture_purpose": "P083 rollout_contract_v1 operator readback fixture placeholder for proposal freeze. Implementation must replace with concrete same-tree run evidence before release.",
       "schema_version": "operator_readback_v1",
       "proposal_id": "P083",
@@ -2651,7 +2651,7 @@
       "rollout_contract_shutdown_deadline_config_state": "valid",
       "rollout_contract_command_lease_ttl_config_state": "valid"
     },
-    "docs/evidence/rollout-contract/operator-readback/p084-full-surface.fixture.json": {
+    "control-plane/contracts/rollout/operator-readback/p084-full-surface.fixture.json": {
       "$use": "p075-full-surface--contract",
       "fixture_purpose": "P084 self-contract full operator decision surface. Proves all 18 required operator_readback_v1 fields are present for AC-004 and AC-006.",
       "proposal_id": "proposal-084",
@@ -2686,7 +2686,7 @@
         }
       }
     },
-    "docs/evidence/rollout-contract/operator-readback/p085-full-surface.fixture.json": {
+    "control-plane/contracts/rollout/operator-readback/p085-full-surface.fixture.json": {
       "schema_version": "operator_readback_v1",
       "fixture_purpose": "P085 rollout contract operator decision surface placeholder. Implementation must replace this placeholder with concrete P085 readback evidence before treating the p085 gate as release evidence.",
       "proposal_id": "P085",
@@ -2797,7 +2797,7 @@
         }
       }
     },
-    "docs/evidence/rollout-contract/operator-readback/p086-continuation-full-surface.fixture.json": {
+    "control-plane/contracts/rollout/operator-readback/p086-continuation-full-surface.fixture.json": {
       "schema_version": "operator_readback_v1",
       "fixture_purpose": "P086 Phase 1/2 rollout contract operator decision surface for same-tree implementation evidence. The fixture proves the readback shape after the background worker lifecycle, duplicate-send guard, terminal artifact materialization, and admission-timeout repair path are present.",
       "proposal_id": "P086",
@@ -2955,7 +2955,7 @@
       "worktree_readback_artifact_id": "c036c6b0-1f63-4074-843a-3ec95bda0866",
       "continuation_report_artifact_id": "f0d61618-0d2a-4133-97d8-fb98744a0867"
     },
-    "docs/evidence/rollout-contract/operator-readback/p086-full-surface.fixture.json": {
+    "control-plane/contracts/rollout/operator-readback/p086-full-surface.fixture.json": {
       "fixture_purpose": "Engine materialized placeholder for a rollout_contract_v1 readback fixture declared by an approved proposal. Implementation must replace or update this fixture with concrete evidence before the proposal gate can be treated as release evidence.",
       "parity_lanes": {
         "graphql": {
@@ -3000,7 +3000,7 @@
       },
       "placeholder": {
         "materialized_by": "chainworks_engine",
-        "path": "docs/evidence/rollout-contract/operator-readback/p086-full-surface.fixture.json",
+        "path": "control-plane/contracts/rollout/operator-readback/p086-full-surface.fixture.json",
         "status": "pending_implementation_evidence"
       },
       "proposal_id": "unknown",
@@ -3014,7 +3014,7 @@
       "schema_version": "operator_readback_v1",
       "source_lane": "run_report"
     },
-    "docs/evidence/rollout-contract/operator-readback/p087-storage-tiering-full-surface.fixture.json": {
+    "control-plane/contracts/rollout/operator-readback/p087-storage-tiering-full-surface.fixture.json": {
       "fixture_purpose": "P087 concrete evidence for rollout_contract_v1 readback declare by approved proposal.",
       "parity_lanes": {
         "graphql": {
@@ -3205,7 +3205,7 @@
       ],
       "schema_version": "operator_readback_v1"
     },
-    "docs/evidence/rollout-contract/operator-readback/p089-temp-inventory-full-surface.fixture.json": {
+    "control-plane/contracts/rollout/operator-readback/p089-temp-inventory-full-surface.fixture.json": {
       "schema_version": "p089_temp_inventory_operator_readback_fixture_v1",
       "proposal_id": "p089-temp-inventory",
       "gate": "./scripts/test-gate.sh proposal-089-temp-inventory",
@@ -3275,7 +3275,7 @@
         }
       }
     },
-    "docs/evidence/rollout-contract/operator-readback/p095-full-surface.fixture.json": {
+    "control-plane/contracts/rollout/operator-readback/p095-full-surface.fixture.json": {
       "schema_version": "operator_readback_v1",
       "fixture_purpose": "P095 mandatory two-phase code_writer execution. Proves all 18 operator_readback_v1 decision fields are present on every lane with identical values, and that the three prohibited-control fields are pinned to constants: waiver_state=none, waiver_expires_at=null, enforcement_mode=enforce, enabled_state=enabled. P095 has no waiver path, no permissive mode, and no disable control, so these values are compile-time constants with no setter.",
       "proposal_id": "proposal-095",
@@ -3332,7 +3332,7 @@
         }
       }
     },
-    "docs/evidence/rollout-contract/operator-readback/p103-full-surface.fixture.json": {
+    "control-plane/contracts/rollout/operator-readback/p103-full-surface.fixture.json": {
       "schema_version": "operator_readback_v1",
       "fixture_purpose": "P103 live agent timeline readability and compound execution identity surface. Proves all producer-shaped decision fields are present on every lane with channel-appropriate source_lane and normalized equality across run_report, mcp, release_receipt, and graphql.",
       "proposal_id": "proposal-103",

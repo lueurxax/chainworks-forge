@@ -7,7 +7,7 @@
   ],
   "commands": {
     "allowlist": [
-      "./scripts/lint-rollout-contract docs/evidence/rollout-contract/negative/p114-unproven-recovery.json"
+      "./scripts/lint-rollout-contract control-plane/contracts/rollout/negative/p114-unproven-recovery.json"
     ],
     "commentary": "Намеренно невалидная синтетическая декларация: восстановление на штатном writer не доказано, а обязательное hold_conditions удалено. Ожидается FAIL: missing_hold_conditions. Это отрицательная проверка формы. она не исполняет и не доказывает runtime-восстановление."
   },
@@ -53,7 +53,7 @@
     "rollout_contract_diagnostic_redaction",
     "rollout_contract_next_steps"
   ],
-  "readback_fixture": "docs/evidence/rollout-contract/operator-readback/p114-full-surface.fixture.json",
+  "readback_fixture": "control-plane/contracts/rollout/operator-readback/p114-full-surface.fixture.json",
   "operator_report_fields": [
     "rollout_contract_status",
     "rollout_contract_decision",

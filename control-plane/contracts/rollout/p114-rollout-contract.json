@@ -7,7 +7,7 @@
   ],
   "commands": {
     "allowlist": [
-      "./scripts/lint-rollout-contract docs/evidence/rollout-contract/p114-rollout-contract.json",
+      "./scripts/lint-rollout-contract control-plane/contracts/rollout/p114-rollout-contract.json",
       "./scripts/test-gate.sh proposal-114",
       "./scripts/test-gate.sh p114"
     ],
@@ -55,7 +55,7 @@
     "rollout_contract_diagnostic_redaction",
     "rollout_contract_next_steps"
   ],
-  "readback_fixture": "docs/evidence/rollout-contract/operator-readback/p114-full-surface.fixture.json",
+  "readback_fixture": "control-plane/contracts/rollout/operator-readback/p114-full-surface.fixture.json",
   "operator_report_fields": [
     "rollout_contract_status",
     "rollout_contract_decision",
@@ -119,7 +119,7 @@
     "waive"
   ],
   "negative_fixtures": {
-    "unproven_recovery": "docs/evidence/rollout-contract/negative/p114-unproven-recovery.json"
+    "unproven_recovery": "control-plane/contracts/rollout/negative/p114-unproven-recovery.json"
   },
   "operator_message": "Проектный контракт P114: форма декларации проверяется отдельно. допуск удерживается до поведенческого gate, проверки штатного writer и доказательств эксперимента."
 }

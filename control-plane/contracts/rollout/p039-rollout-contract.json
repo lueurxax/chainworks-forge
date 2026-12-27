@@ -7,7 +7,7 @@
   ],
   "commands": {
     "allowlist": [
-      "./scripts/lint-rollout-contract docs/evidence/rollout-contract/p039-rollout-contract.json",
+      "./scripts/lint-rollout-contract control-plane/contracts/rollout/p039-rollout-contract.json",
       "./scripts/test-gate.sh proposal-039",
       "./scripts/test-gate.sh p039"
     ],
@@ -53,7 +53,7 @@
     "rollout_contract_diagnostic_redaction",
     "rollout_contract_next_steps"
   ],
-  "readback_fixture": "docs/evidence/rollout-contract/operator-readback/p039-full-surface.fixture.json",
+  "readback_fixture": "control-plane/contracts/rollout/operator-readback/p039-full-surface.fixture.json",
   "operator_report_fields": [
     "rollout_contract_status",
     "rollout_contract_decision",
@@ -97,7 +97,7 @@
     "timeout"
   ],
   "negative_fixtures": {
-    "source_changed": "docs/evidence/rollout-contract/negative/p039-source-changed.json",
-    "unresolved_effect": "docs/evidence/rollout-contract/negative/p039-unresolved-effect.json"
+    "source_changed": "control-plane/contracts/rollout/negative/p039-source-changed.json",
+    "unresolved_effect": "control-plane/contracts/rollout/negative/p039-unresolved-effect.json"
   }
 }

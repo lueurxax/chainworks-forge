@@ -50,13 +50,13 @@ async fn p117_real_sidecar_enforce_preflight_passes_without_attesting_cutover() 
         "operator-readback.fixture.json",
         "failure-cases.fixture.json",
     ] {
-        let relative = format!("docs/evidence/rollout-contract/versioned-workflow-api/{name}");
+        let relative = format!("control-plane/contracts/rollout/versioned-workflow-api/{name}");
         let destination = directory.path().join(&relative);
         std::fs::create_dir_all(destination.parent().unwrap())?;
         std::fs::copy(root.join(&relative), destination)?;
     }
     let approved = json!({"proposal_id":"p117","proposal_revision_id":"p117-native-fixture",
-        "rollout_contract_sidecar":"docs/evidence/rollout-contract/versioned-workflow-api/rollout-contract.json"});
+        "rollout_contract_sidecar":"control-plane/contracts/rollout/versioned-workflow-api/rollout-contract.json"});
     let stage = uuid::Uuid::new_v4().to_string();
     sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at) VALUES ($1,$2,'approved','Approved','running',$3)")
         .bind(&stage).bind(run_id.to_string()).bind(now.to_rfc3339()).execute(&pool).await?;

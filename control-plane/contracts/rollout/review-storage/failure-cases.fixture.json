@@ -577,7 +577,7 @@
         "managed_postgresql_provisioning_and_maintenance_verified": true,
         "postgresql_normalization_integrity_and_restart": "pass",
         "postgresql_comparison": {
-          "reference": "docs/evidence/review-storage/postgres-transition/postgresql-reference-v1.json",
+          "reference": "control-plane/crates/engine/src/review_storage_activation/postgresql-reference-v1.json",
           "reference_sha256": "dc3e4e04a34d4627d8d905983190ae74030750a9cb188c413cc2cc8e57e6f267",
           "reference_frozen_before_registration": true,
           "legacy_executable_or_database_required": false,

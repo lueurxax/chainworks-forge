@@ -529,8 +529,8 @@ agents:
 
     let approved_path = temp.path().join(".chainworks/proposals/approved/proposal.md");
     std::fs::create_dir_all(approved_path.parent().unwrap()).unwrap();
-    let readback_rel = "docs/evidence/rollout-contract/operator-readback/prompt-scope.fixture.json";
-    let negative_rel = "docs/evidence/rollout-contract/negative/prompt-scope-unsafe-path.json";
+    let readback_rel = "control-plane/contracts/rollout/operator-readback/prompt-scope.fixture.json";
+    let negative_rel = "control-plane/contracts/rollout/negative/prompt-scope-unsafe-path.json";
     wt_write_rollout_sidecars(temp.path(), readback_rel, negative_rel);
     std::fs::write(
         &approved_path,
@@ -779,8 +779,8 @@ async fn test_proposal_017_code_writer_start_snapshots_proposal_current_before_i
     ideas::insert(&pool, &make_idea(idea_id)).await.unwrap();
 
     let handoff = HandoffWorkflow::write(temp.path(), "code-writer-handoff-snapshot");
-    let readback_rel = "docs/evidence/rollout-contract/operator-readback/p017-full-surface.fixture.json";
-    let negative_rel = "docs/evidence/rollout-contract/negative/p017-unsafe-path.json";
+    let readback_rel = "control-plane/contracts/rollout/operator-readback/p017-full-surface.fixture.json";
+    let negative_rel = "control-plane/contracts/rollout/negative/p017-unsafe-path.json";
     wt_write_rollout_sidecars(temp.path(), readback_rel, negative_rel);
     let rollout_fields = [
         "rollout_contract_status",

@@ -6,7 +6,7 @@
   ],
   "commands": {
     "allowlist": [
-      "./scripts/lint-rollout-contract docs/evidence/rollout-contract/review-context/rollout-contract.json",
+      "./scripts/lint-rollout-contract control-plane/contracts/rollout/review-context/rollout-contract.json",
       "./scripts/test-gate.sh review-context"
     ],
     "commentary": "The registered review-context gate runs deterministic implementation proofs. This declaration and its normative fixtures do not assert execution; observed logs, runtime lane receipts, archive replay and empirical studies are recorded separately."
@@ -61,7 +61,7 @@
     "review_package_status",
     "review_package_reason_code"
   ],
-  "readback_fixture": "docs/evidence/rollout-contract/review-context/operator-readback.fixture.json",
+  "readback_fixture": "control-plane/contracts/rollout/review-context/operator-readback.fixture.json",
   "operator_report_fields": [
     "rollout_contract_status",
     "rollout_contract_decision",
@@ -128,7 +128,7 @@
     "stale"
   ],
   "negative_fixtures": {
-    "admission_delivery_and_decision_cases": "docs/evidence/rollout-contract/review-context/failure-cases.fixture.json"
+    "admission_delivery_and_decision_cases": "control-plane/contracts/rollout/review-context/failure-cases.fixture.json"
   },
   "cutover_policy": {
     "revision": "p113-review-records-v1",

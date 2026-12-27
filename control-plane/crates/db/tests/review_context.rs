@@ -12,7 +12,7 @@ use sqlx::PgPool;
 
 fn normative_case(id: &str) -> serde_json::Value {
     let fixture: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../docs/evidence/rollout-contract/review-context/failure-cases.fixture.json"
+        "../../../contracts/rollout/review-context/failure-cases.fixture.json"
     ))
     .unwrap();
     fixture["cases"]

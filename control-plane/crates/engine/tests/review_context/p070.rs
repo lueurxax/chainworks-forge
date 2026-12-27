@@ -370,14 +370,14 @@ async fn replay(transport: &str, decide: bool) -> Result<Value> {
     // The original proposal declares these repository evidence files. Recreate
     // that part of its workspace so the ordinary readiness validator can run.
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
-    for relative in [
-        "docs/evidence/rollout-contract/operator-readback/p084-full-surface.fixture.json",
-        "docs/evidence/rollout-contract/negative/missing-operator-decision-fields.json",
-        "docs/evidence/rollout-contract/negative/missing-hold-and-rollback.json",
+    for rel in [
+        "operator-readback/p084-full-surface.fixture.json",
+        "negative/missing-operator-decision-fields.json",
+        "negative/missing-hold-and-rollback.json",
     ] {
-        let target = _dir.path().join(relative);
+        let target = _dir.path().join("docs/evidence/rollout-contract").join(rel);
         std::fs::create_dir_all(target.parent().unwrap())?;
-        std::fs::copy(root.join(relative), target)?;
+        std::fs::copy(root.join("control-plane/contracts/rollout").join(rel), target)?;
     }
     let events = engine::event_bus::new_bus(128);
     let queue = WorkQueue::new(pool.clone());

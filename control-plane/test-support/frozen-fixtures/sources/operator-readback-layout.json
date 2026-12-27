@@ -1,19 +1,19 @@
 {
-  "docs/evidence/rollout-contract/negative/invalid-cutover-applicable-to.json": {
+  "control-plane/contracts/rollout/negative/invalid-cutover-applicable-to.json": {
     "inline": [
       "/gate_aliases",
       "/commands/allowlist",
       "/readback_lanes"
     ]
   },
-  "docs/evidence/rollout-contract/negative/missing-required-surfaces.json": {
+  "control-plane/contracts/rollout/negative/missing-required-surfaces.json": {
     "inline": [
       "/gate_aliases",
       "/readback_lanes",
       "/hold_conditions"
     ]
   },
-  "docs/evidence/rollout-contract/negative/p058-missing-escalation-readback.json": {
+  "control-plane/contracts/rollout/negative/p058-missing-escalation-readback.json": {
     "inline": [
       "/gate_aliases",
       "/commands/allowlist",
@@ -23,56 +23,56 @@
       "/decision_vocabulary"
     ]
   },
-  "docs/evidence/rollout-contract/negative/p076-missing-budget-ref-schema.json": {
+  "control-plane/contracts/rollout/negative/p076-missing-budget-ref-schema.json": {
     "inline": [
       "/version_negotiation/supported_versions"
     ]
   },
-  "docs/evidence/rollout-contract/negative/p076-missing-observation-summary-schema.json": {
+  "control-plane/contracts/rollout/negative/p076-missing-observation-summary-schema.json": {
     "inline": [
       "/version_negotiation/supported_versions"
     ]
   },
-  "docs/evidence/rollout-contract/negative/p081-missing-boundary-readback.json": {
+  "control-plane/contracts/rollout/negative/p081-missing-boundary-readback.json": {
     "newline": false
   },
-  "docs/evidence/rollout-contract/negative/p081-unsafe-path-and-command.json": {
+  "control-plane/contracts/rollout/negative/p081-unsafe-path-and-command.json": {
     "newline": false
   },
-  "docs/evidence/rollout-contract/negative/p083-final-readback-rank-stored.json": {
+  "control-plane/contracts/rollout/negative/p083-final-readback-rank-stored.json": {
     "newline": false
   },
-  "docs/evidence/rollout-contract/negative/p083-force-quit-host-budget-claim.json": {
+  "control-plane/contracts/rollout/negative/p083-force-quit-host-budget-claim.json": {
     "newline": false
   },
-  "docs/evidence/rollout-contract/negative/p083-migration-sha256-missing.json": {
+  "control-plane/contracts/rollout/negative/p083-migration-sha256-missing.json": {
     "newline": false
   },
-  "docs/evidence/rollout-contract/negative/p083-rollback-disposition-missing-schema-version.json": {
+  "control-plane/contracts/rollout/negative/p083-rollback-disposition-missing-schema-version.json": {
     "newline": false
   },
-  "docs/evidence/rollout-contract/negative/p083-stale-observability-rollout-review.json": {
+  "control-plane/contracts/rollout/negative/p083-stale-observability-rollout-review.json": {
     "newline": false
   },
-  "docs/evidence/rollout-contract/negative/p083-stale-security-review.json": {
+  "control-plane/contracts/rollout/negative/p083-stale-security-review.json": {
     "newline": false
   },
-  "docs/evidence/rollout-contract/negative/p083-unbounded-metric-label.json": {
+  "control-plane/contracts/rollout/negative/p083-unbounded-metric-label.json": {
     "newline": false
   },
-  "docs/evidence/rollout-contract/negative/p084-self-contract-missing-readback-field.json": {
+  "control-plane/contracts/rollout/negative/p084-self-contract-missing-readback-field.json": {
     "inline": [
       "/example_incomplete_self_contract/incomplete_fixture/rollout_contract_rollback_disposition"
     ]
   },
-  "docs/evidence/rollout-contract/negative/windows-traversal-path.json": {
+  "control-plane/contracts/rollout/negative/windows-traversal-path.json": {
     "inline": [
       "/gate_aliases",
       "/readback_lanes",
       "/decision_vocabulary"
     ]
   },
-  "docs/evidence/rollout-contract/operator-readback/agent-context-skills-evals-negative.fixture.json": {
+  "control-plane/contracts/rollout/operator-readback/agent-context-skills-evals-negative.fixture.json": {
     "inline": [
       "/preflight_cases/0/expected_readback/required_parity_lanes",
       "/preflight_cases/0/expected_readback/next_steps",
@@ -94,7 +94,7 @@
       "/preflight_cases/5/expected_readback/forbidden_next_steps"
     ]
   },
-  "docs/evidence/rollout-contract/operator-readback/p076-full-surface.fixture.json": {
+  "control-plane/contracts/rollout/operator-readback/p076-full-surface.fixture.json": {
     "inline": [
       "/auto_retry_readback/version_negotiation/supported_versions",
       "/degraded_readback_sample/version_negotiation/supported_versions",
@@ -107,10 +107,10 @@
       "/parity_lanes/release_receipt/auto_retry_readback/version_negotiation/supported_versions"
     ]
   },
-  "docs/evidence/rollout-contract/operator-readback/p086-full-surface.fixture.json": {
+  "control-plane/contracts/rollout/operator-readback/p086-full-surface.fixture.json": {
     "newline": false
   },
-  "docs/evidence/rollout-contract/operator-readback/p087-storage-tiering-full-surface.fixture.json": {
+  "control-plane/contracts/rollout/operator-readback/p087-storage-tiering-full-surface.fixture.json": {
     "inline": [
       "/parity_lanes/graphql/p087_per_surface_promotion_budget/0",
       "/parity_lanes/graphql/p087_per_surface_promotion_budget/1",
@@ -120,7 +120,7 @@
       "/parity_lanes/graphql/p087_per_surface_promotion_budget/5"
     ]
   },
-  "docs/evidence/rollout-contract/operator-readback/p089-temp-inventory-full-surface.fixture.json": {
+  "control-plane/contracts/rollout/operator-readback/p089-temp-inventory-full-surface.fixture.json": {
     "inline": [
       "/parity_lanes/run_report/rollback_disposition/steps",
       "/parity_lanes/run_report/next_steps",

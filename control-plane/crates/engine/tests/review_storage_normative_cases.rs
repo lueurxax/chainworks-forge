@@ -1,6 +1,6 @@
 //! Normative P115 case verification against real Rust modules.
-//! Maps every `case_id` in `docs/evidence/rollout-contract/review-storage/failure-cases.fixture.json`
-//! and `docs/evidence/rollout-contract/review-storage/operator-readback.fixture.json`
+//! Maps every `case_id` in `control-plane/contracts/rollout/review-storage/failure-cases.fixture.json`
+//! and `control-plane/contracts/rollout/review-storage/operator-readback.fixture.json`
 //! to the authoritative `db`, `engine`, `acp`, and `domain` implementations.
 
 use anyhow::{Context, Result};
@@ -47,9 +47,9 @@ use std::{
 };
 use tempfile::TempDir;
 
-const CONTRACT_REL: &str = "docs/evidence/rollout-contract/review-storage/rollout-contract.json";
-const READBACK_REL: &str = "docs/evidence/rollout-contract/review-storage/operator-readback.fixture.json";
-const FAILURE_CASES_REL: &str = "docs/evidence/rollout-contract/review-storage/failure-cases.fixture.json";
+const CONTRACT_REL: &str = "control-plane/contracts/rollout/review-storage/rollout-contract.json";
+const READBACK_REL: &str = "control-plane/contracts/rollout/review-storage/operator-readback.fixture.json";
+const FAILURE_CASES_REL: &str = "control-plane/contracts/rollout/review-storage/failure-cases.fixture.json";
 
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).ancestors().nth(3).expect("repo root").to_path_buf()
@@ -952,7 +952,7 @@ fn case_placement_primary_interval_controls_decision() -> Result<()> {
     let mut passing = json!({
         "schema_version":"review_storage_comparison_v6","phase":"load","passed":true,
         "revision":"review-storage-postgresql-only-v6",
-        "declaration_sha256":"9f6665c255ae849311a583b929cdc9fe819bd23a07dff34a080a72b6a0bf3adb",
+        "declaration_sha256":"d84fa8c76ba0472412cc066b4a50467febd31dcfce581d888d74f6a41087363a",
         "reference_sha256":"dc3e4e04a34d4627d8d905983190ae74030750a9cb188c413cc2cc8e57e6f267",
         "failures":[],"regressions":[],"response_diagnostics":[],"windows":[],"metrics":{}
     });

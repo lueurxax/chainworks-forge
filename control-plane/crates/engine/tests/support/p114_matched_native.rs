@@ -135,7 +135,7 @@ async fn execute_arm(request: &Value, wire: &Path) -> Result<Value> {
     for (name, body) in fixtures {
         let path = Path::new(&name);
         ensure!(
-            path.starts_with("docs/evidence/rollout-contract")
+            path.starts_with("control-plane/contracts/rollout")
                 && path
                     .components()
                     .all(|part| matches!(part, std::path::Component::Normal(_))),

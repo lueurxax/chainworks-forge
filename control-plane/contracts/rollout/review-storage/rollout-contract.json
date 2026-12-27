@@ -6,7 +6,7 @@
   ],
   "commands": {
     "allowlist": [
-      "./scripts/lint-rollout-contract docs/evidence/rollout-contract/review-storage/rollout-contract.json",
+      "./scripts/lint-rollout-contract control-plane/contracts/rollout/review-storage/rollout-contract.json",
       "./scripts/test-gate.sh review-storage"
     ],
     "commentary": "Приёмка v5 проверяет автоматическую подготовку и обслуживание PostgreSQL, нагрузку, права и восстановление. Исторические результаты сохраняются без пересмотра. Проверка формы разрешает только планирование. Сравнение использует заранее закреплённые числа PostgreSQL. Никакая старая квитанция не подтверждает текущий допуск."
@@ -92,7 +92,7 @@
     "recovery_point_id",
     "recovery_gap"
   ],
-  "readback_fixture": "docs/evidence/rollout-contract/review-storage/operator-readback.fixture.json",
+  "readback_fixture": "control-plane/contracts/rollout/review-storage/operator-readback.fixture.json",
   "operator_report_fields": [
     "rollout_contract_status",
     "rollout_contract_decision",
@@ -182,7 +182,7 @@
     "stale"
   ],
   "negative_fixtures": {
-    "native_storage_and_admission_cases": "docs/evidence/rollout-contract/review-storage/failure-cases.fixture.json"
+    "native_storage_and_admission_cases": "control-plane/contracts/rollout/review-storage/failure-cases.fixture.json"
   },
   "cutover_policy": {
     "revision": "review-storage-postgresql-only-v6",

@@ -230,7 +230,7 @@ pub(super) fn rendered(root: &Path) -> Result<Vec<(PathBuf, Vec<u8>)>> {
         .map(|(name, node)| {
             let name_text = string(name)?;
             let path = Path::new(name_text);
-            if !name_text.starts_with("docs/evidence/rollout-contract/")
+            if !name_text.starts_with("control-plane/contracts/rollout/")
                 || name_text
                     .split('/')
                     .any(|part| part.is_empty() || part == ".")

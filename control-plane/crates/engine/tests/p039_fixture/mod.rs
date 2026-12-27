@@ -61,7 +61,7 @@ impl Fixture {
 
     pub(crate) async fn with_rollout_seed(mut self) -> Self {
         let repository = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..");
-        let contract_path = "docs/evidence/rollout-contract/p039-rollout-contract.json";
+        let contract_path = "control-plane/contracts/rollout/p039-rollout-contract.json";
         let contract: Value =
             serde_json::from_slice(&fs::read(repository.join(contract_path)).unwrap()).unwrap();
         let mut paths = vec![

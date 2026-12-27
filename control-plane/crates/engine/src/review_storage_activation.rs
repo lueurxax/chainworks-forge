@@ -147,7 +147,8 @@ pub fn validate_measured_budgets_against_recovery(
 }
 
 pub(crate) const REVISION: &str = "review-storage-postgresql-only-v6";
-pub(crate) const DECLARATION: &str = "9f6665c255ae849311a583b929cdc9fe819bd23a07dff34a080a72b6a0bf3adb";
+// boundary-no-op: wavead-ad1 relocate rollout contracts to control-plane/contracts/rollout
+pub(crate) const DECLARATION: &str = "d84fa8c76ba0472412cc066b4a50467febd31dcfce581d888d74f6a41087363a";
 const REFERENCE_SHA: &str = "dc3e4e04a34d4627d8d905983190ae74030750a9cb188c413cc2cc8e57e6f267";
 const REFERENCE: &[u8] = include_bytes!("review_storage_activation/postgresql-reference-v1.json");
 
