@@ -350,7 +350,7 @@ A versioned release commits its lease first and records the dispatch in a second
 
 Ledger recovery releases such an effect once its lease has expired. An effect that never got a lease is released after its deadline. The row becomes `reconciled` with `last_error_kind=released_before_dispatch`, its attempt closes as `aborted`, and the settlement source is `watchdog`. The row gives up its idempotency key by storing it as `released:<effect id>:<key>`, so a later attempt of the stage records a new effect under the original key. Rows that an earlier daemon already moved to `needs_reconciliation` are released the same way.
 
-The status change fences the previous owner. Its dispatch requires `executing`, and PostgreSQL commits either the dispatch or the release. Recovery only frees the key. The next attempt of the stage dispatches the operation, either an operator retry or interrupted work requeued at launch. An effect with `external_write_attempted=1` is never released.
+The status change fences the previous owner. Its dispatch requires `executing`, and PostgreSQL commits either the dispatch or the release. Recovery only frees the key and stops the effect from blocking the run. A later attempt of the stage can then dispatch the operation, but `stages.retry` cannot create one: it refuses every stage with a release task, even when the ledger is clean. An effect with `external_write_attempted=1` is never released.
 
 ### Workflow Conflict Recovery
 
