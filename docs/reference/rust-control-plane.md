@@ -1,6 +1,6 @@
 # Rust Control Plane
 
-The local Rust daemon requires PostgreSQL for workflow execution. The [qualification register](../evidence/review-storage/postgres-transition/README.md) records the current candidate and production admission separately. The gate uses only PostgreSQL, including for comparison and cold recovery.
+The local Rust daemon requires PostgreSQL for workflow execution. Historical qualification records (retired to Git history) recorded candidate and production admission separately. The gate uses only PostgreSQL, including for comparison and cold recovery.
 
 This document describes the implemented system at `control-plane/`. It is not a proposal or future-state design.
 
@@ -568,7 +568,7 @@ The daemon spools high-volume evidence to the filesystem.
 - **Filesystem First**: The evidence file must be written, checksummed, and fsynced to disk **before** the Class C metadata write is enqueued to `DbWriter`.
 - **Artifact Integration**: Spooled evidence is integrated into the settlement pipeline and exposed via the `Artifact` domain model.
 - **Categories**: Transcripts, tool-traces, stdout/stderr snippets, and raw runtime events are primary candidates for spooling.
-- **Producer Inventory**: The current producer-by-producer evidence is recorded in `docs/evidence/p075/producer-inventory.md`. Failed-stage diagnostic packets and optional ACP transcript capture are the active runtime byte producers; tool traces, stdout/stderr snippets, model deltas, receipts, and delivery readbacks are reserved spool kinds with validated metadata/recovery support and use the same file-first path before emitting runtime bytes.
+- **Producer Inventory**: Historical producer-by-producer P075 evidence was retired to Git history when the P075 gate was retired. Failed-stage diagnostic packets and optional ACP transcript capture are the active runtime byte producers; tool traces, stdout/stderr snippets, model deltas, receipts, and delivery readbacks are reserved spool kinds with validated metadata/recovery support and use the same file-first path before emitting runtime bytes.
 
 ### Repository boundary and guardrails
 

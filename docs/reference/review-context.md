@@ -418,7 +418,6 @@ verification p95. Empirical local-model and bilingual retrieval studies are
 separate from deterministic runtime tests and do not establish independent
 verification of a model's claimed fixes.
 
-See [test gates](test-gates.md) and the
-[frozen archive and study evidence](../evidence/2026-12-09-review-context/README.md).
-The [implementation regression record](../evidence/2026-12-10-review-context/README.md)
-records the final gate, source identity and audit-fix proofs.
+See [test gates](test-gates.md). Temporary frozen archive, study and
+implementation regression trial records were retired to Git history after
+implementation.

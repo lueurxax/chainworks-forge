@@ -130,10 +130,10 @@ with original source digests and package verification p95. See
 against disposable stores. It checks installation, publication, search
 visibility and permissions, replay, interruption, recovery, WAL and latency.
 The 20 measurement windows run first at concurrency 10, then at 1.
-The [PostgreSQL reference](../evidence/review-storage/postgres-transition/postgresql-reference-v1.json)
+The [PostgreSQL reference](../../control-plane/crates/engine/src/review_storage_activation/postgresql-reference-v1.json)
 is fixed before measurement. The gate does not require an archive build.
 
-[Isolated evidence](../evidence/review-storage/README.md) cannot activate a
+Isolated qualification evidence (historical logs retired to Git history) cannot activate a
 working installation. Admission requires current source and binary bindings,
 a provisioned credential proof and a valid receipt for the active revision.
 See [review storage](review-storage.md).
@@ -1995,7 +1995,7 @@ Scope:
 - `storage_write_pressure_snapshots` migration, validation, repository readback, and storage health freshness classification
 - MCP/GraphQL storage diagnostics: typed `storageHealth`, `storage.health`, `storage.write_pressure`, `storage.evidence_spool_summary`, and `storage.reconcile_evidence_orphans`, including operator-only capability enforcement, fail-closed stale/degraded readback when no live writer heartbeat is supplied, and live `DbWriter` heartbeat readback when the daemon-owned writer is injected (`storage_health_with_writer` populates `writer.alive`/`totalQueued`/`lanes`/`lastHeartbeatAt`/`lastDrainAt`/lock wait p50/p95/transaction p50/p95/`isStale=false` from the live snapshot — covered by `proposal_075_storage_health_reads_live_dbwriter_heartbeat` in `graphql-server`, `storage_health_reads_live_dbwriter_heartbeat_when_injected` in `mcp-server`, and the file-backed WAL/lock canary `storage_health_file_backed_canary_reports_lock_wal_and_writer_metrics` in `db`)
 - typed MCP storage error contract (`error: true`, `errorCode`, `message`, `tool` envelope) covering `invalid_input` (`reconcile_evidence_orphans_returns_invalid_input` for non-dry-run without `runId`), `stale` (`storage_health_returns_typed_stale_error`), `unavailable`, `maintenance_disabled`, and `unauthorized` through the real `tools/call` dispatch path (`proposal_075_storage_tool_dispatch`)
-- P075 evidence docs must have no `pending_live_canary` marker in `docs/evidence/p075/phase1-baseline.md` and must include the high-volume producer inventory at `docs/evidence/p075/producer-inventory.md`
+- Historical P075 baseline and producer-inventory evidence docs were retired to Git history with the P075 gate.
 - fail-closed registry enforcement: `write-bypass-allowlist.toml` and `write-operation-registry.toml` must exist, be valid, include retirement metadata, reject all `temporary_rollout` bypass rows, reject production runtime transaction paths that bypass DbWriter-owned entrypoints, and cover observed non-test DbWriter operation names under `control-plane/crates/db/src`, `control-plane/crates/engine/src`, and `control-plane/crates/mcp-server/src`
 
 Use when:
@@ -2420,4 +2420,4 @@ The gate exercises the production `ollama_text` adapter against local HTTP fixtu
 
 The separate ignored executor case `p114_ollama_text_real_stock_task_api_and_native_file` requires the exact installed local Ollama model. It runs one real inference in each output mode and checks the accepted generation, all three outputs and the bounded-model completion receipt. Default enrollment still requires its own evidence. [Supported model and transport](retained-proposal-drafts-and-repair.md#provider-calls-and-recovery)
 
-The registered matched model comparison, separate failed baseline, held-out defects and blind assessment run through `docs/evidence/2026-12-10-p114-r4/matched.py` and `blind.py`. Earlier trials remain under `docs/evidence/2026-12-09-p114/`. Timings, engineering-cost limitations and quality findings belong in their evidence records. A passing code gate does not satisfy model-quality or rollout-admission conditions by itself.
+Historical matched model comparisons, failed baseline logs, held-out defect records and blind assessment scripts were retired to Git history. Timings, engineering-cost limitations and quality findings belong in their evidence records. A passing code gate does not satisfy model-quality or rollout-admission conditions by itself.

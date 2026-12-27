@@ -40,7 +40,7 @@ These are not active workstreams:
   - Stable truth lives in [rust-control-plane.md](reference/rust-control-plane.md#graphql) and [test-gates.md](reference/test-gates.md#session-observability-graphql).
   - The GraphQL schema includes the P046 read/subscription surface by default; disabled-schema mode is retained only for rollback and compatibility proof.
 - [PostgreSQL execution and recovery](reference/review-storage.md) cover the managed store, publication, backup and restart.
-  - The [qualification register](evidence/review-storage/postgres-transition/README.md) records results for individual builds. [Search performance and production admission](proposals/119-postgresql-execution-admission.md) remain separate decisions.
+  - Individual historical qualification logs were retired to Git history. [Search performance and production admission](proposals/119-postgresql-execution-admission.md) remain separate decisions.
 - **P087** covers [storage tiering and read-path liveness](reference/query-projections-and-client-consumption-contract.md).
   - The daemon spools high-volume evidence to files and commits its metadata in PostgreSQL.
 - **Durable side-effect ledger / P078**.
