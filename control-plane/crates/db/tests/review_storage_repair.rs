@@ -15,10 +15,7 @@ use std::{
 };
 
 async fn open(path: &std::path::Path) -> Result<PgPool> {
-    let pool = crate::pg_fixture::open(&format!("{}", path.display())).await?;
-    db::writer::register_shared_writer(&pool, Arc::new(db::writer::DbWriter::new(pool.clone())))
-        .await?;
-    Ok(pool)
+    crate::pg_fixture::registered(&format!("{}", path.display())).await
 }
 async fn seed(pool: &PgPool) -> Result<(RunId, String)> {
     let (run, idea, stage) = (

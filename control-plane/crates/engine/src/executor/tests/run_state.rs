@@ -1,5 +1,38 @@
+// boundary-no-op: wavex-x1 test-only consolidation
+// boundary-no-op: deduplicate test executor builder only; no auth or policy change.
 use super::*;
 use serde_json::json;
+
+fn settle_generated(
+    specs: &[ExpectedOutputSpec],
+    artifacts: &[acp::DiscoveredArtifact],
+    baseline: &[PrePromptExpectedOutputMetadata],
+    generated: &GeneratedRunStateOutput,
+) -> DeclaredOutputDiscoverySettlement {
+    build_declared_output_discovery_settlement_with_generated_run_state(
+        specs,
+        artifacts,
+        baseline,
+        &StdDiscoveryFilesystem,
+        Some(generated),
+    )
+}
+
+fn settle_and_capture(
+    outputs: &[DeclaredOutput],
+    specs: &[ExpectedOutputSpec],
+    artifacts: &[acp::DiscoveredArtifact],
+    baseline: &[PrePromptExpectedOutputMetadata],
+    generated: &GeneratedRunStateOutput,
+) -> (DeclaredOutputDiscoverySettlement, Vec<CapturedOutput>) {
+    let settlement = settle_generated(specs, artifacts, baseline, generated);
+    let captured = build_captured_outputs_from_discovery_decisions(
+        outputs,
+        &settlement.decisions,
+        &settlement.accepted_payloads,
+    );
+    (settlement, captured)
+}
 
 async fn fixture() -> (
     tempfile::TempDir,
@@ -125,17 +158,12 @@ async fn unchanged_run_state_is_db_owned_across_codex_claude_and_no_manifest() {
             (mode != "no_manifest").then_some(original_bytes.as_slice()),
             mode,
         );
-        let settlement = build_declared_output_discovery_settlement_with_generated_run_state(
+        let (settlement, captured) = settle_and_capture(
+            &outputs,
             &specs,
             &artifacts,
             &baseline(&specs, &original_bytes, attempt as u32 + 1),
-            &StdDiscoveryFilesystem,
-            Some(&generated),
-        );
-        let captured = build_captured_outputs_from_discovery_decisions(
-            &outputs,
-            &settlement.decisions,
-            &settlement.accepted_payloads,
+            &generated,
         );
         assert!(validate_task_outputs(&captured).failure_class.is_none());
         let decision = settlement
@@ -189,18 +217,7 @@ async fn run_state_rebuild_replaces_forged_or_missing_export_without_importing_i
         assert_eq!(std::fs::read(path).unwrap(), *bytes);
         // A provider cannot alter the accepted bytes after the DB snapshot/export.
         std::fs::write(path, b"forged again").unwrap();
-        let settlement = build_declared_output_discovery_settlement_with_generated_run_state(
-            &specs,
-            &[],
-            &[],
-            &StdDiscoveryFilesystem,
-            Some(&generated),
-        );
-        let captured = build_captured_outputs_from_discovery_decisions(
-            &outputs,
-            &settlement.decisions,
-            &settlement.accepted_payloads,
-        );
+        let (_settlement, captured) = settle_and_capture(&outputs, &specs, &[], &[], &generated);
         assert_eq!(captured[2].machine_bytes.as_deref(), Some(bytes.as_slice()));
     }
     writer.shutdown().await;
@@ -239,18 +256,7 @@ async fn repair_other_output_keeps_run_state_owned_by_control_plane() {
     let generated = generate_declared_run_state_output(&pool, &run, &specs)
         .await
         .unwrap();
-    let original = build_declared_output_discovery_settlement_with_generated_run_state(
-        &specs,
-        &[],
-        &[],
-        &StdDiscoveryFilesystem,
-        Some(&generated),
-    );
-    let captured = build_captured_outputs_from_discovery_decisions(
-        &outputs,
-        &original.decisions,
-        &original.accepted_payloads,
-    );
+    let (original, captured) = settle_and_capture(&outputs, &specs, &[], &[], &generated);
     let mut validation = validate_task_outputs(&captured);
     enforce_generated_run_state_status(&mut validation, &original);
     let prompt = output_contract_repair_prompt(&validation, &outputs, "run", "stage", "execution");
@@ -258,12 +264,11 @@ async fn repair_other_output_keeps_run_state_owned_by_control_plane() {
         !prompt.contains(&outputs[2].target_path),
         "repair must not ask provider to mutate generated run_state"
     );
-    let repaired = build_declared_output_discovery_settlement_with_generated_run_state(
+    let repaired = settle_generated(
         &specs,
         &provider_outputs(&outputs, None, "direct_file"),
         &[],
-        &StdDiscoveryFilesystem,
-        Some(&generated),
+        &generated,
     );
     let merged = merge_repair_discovery_settlements(&original, &repaired);
     let captured = build_captured_outputs_from_discovery_decisions(
@@ -313,13 +318,7 @@ async fn run_state_directory_cannot_bypass_failed_projection_export() {
         .await
         .unwrap();
     assert!(generated.bytes.is_err());
-    let settlement = build_declared_output_discovery_settlement_with_generated_run_state(
-        &specs,
-        &[],
-        &[],
-        &StdDiscoveryFilesystem,
-        Some(&generated),
-    );
+    let settlement = settle_generated(&specs, &[], &[], &generated);
     let decision = &settlement.decisions[2];
     assert_eq!(decision.status, OutputDiscoveryStatus::Rejected);
     assert_eq!(decision.generated_by.as_deref(), Some("control_plane"));
@@ -335,13 +334,7 @@ async fn rejected_generated_run_state_is_not_imported_as_agent_evidence() {
         .await
         .unwrap();
     specs[2].aggregate_acceptance_cap_bytes = 1;
-    let settlement = build_declared_output_discovery_settlement_with_generated_run_state(
-        &specs,
-        &[],
-        &[],
-        &StdDiscoveryFilesystem,
-        Some(&generated),
-    );
+    let settlement = settle_generated(&specs, &[], &[], &generated);
     assert_eq!(
         settlement.decisions[2].reason,
         OutputDiscoveryReason::AggregateExactOutputCap
@@ -350,20 +343,7 @@ async fn rejected_generated_run_state_is_not_imported_as_agent_evidence() {
         settlement.decisions[2].generated_by.as_deref(),
         Some("control_plane")
     );
-    let events = crate::event_bus::new_bus(8);
-    let queue = crate::work_queue::WorkQueue::new(pool.clone());
-    let orchestrator = Arc::new(crate::orchestrator::Orchestrator::new(
-        pool.clone(),
-        events.clone(),
-        queue.clone(),
-    ));
-    let executor = BackgroundExecutor::new(
-        pool.clone(),
-        queue,
-        orchestrator,
-        Arc::new(AcpRuntimeManager::new_with_adapters(vec![])),
-        events,
-    );
+    let executor = test_executor(&pool);
     let mut persisted_paths = HashSet::new();
     let artifacts = executor
         .prepare_declared_output_artifacts(
@@ -388,6 +368,23 @@ async fn rejected_generated_run_state_is_not_imported_as_agent_evidence() {
     pool.close().await;
 }
 
+fn test_executor(pool: &PgPool) -> BackgroundExecutor {
+    let events = crate::event_bus::new_bus(8);
+    let queue = crate::work_queue::WorkQueue::new(pool.clone());
+    let orchestrator = Arc::new(crate::orchestrator::Orchestrator::new(
+        pool.clone(),
+        events.clone(),
+        queue.clone(),
+    ));
+    BackgroundExecutor::new(
+        pool.clone(),
+        queue,
+        orchestrator,
+        Arc::new(AcpRuntimeManager::new_with_adapters(vec![])),
+        events,
+    )
+}
+
 #[tokio::test]
 async fn generated_run_state_failure_is_engine_failure_and_cannot_request_provider_repair() {
     let (_dir, pool, writer, run, outputs, mut specs) = fixture().await;
@@ -395,17 +392,12 @@ async fn generated_run_state_failure_is_engine_failure_and_cannot_request_provid
         .await
         .unwrap();
     specs[2].aggregate_acceptance_cap_bytes = 1;
-    let settlement = build_declared_output_discovery_settlement_with_generated_run_state(
+    let (settlement, captured) = settle_and_capture(
+        &outputs,
         &specs,
         &provider_outputs(&outputs, None, "direct_file"),
         &[],
-        &StdDiscoveryFilesystem,
-        Some(&generated),
-    );
-    let captured = build_captured_outputs_from_discovery_decisions(
-        &outputs,
-        &settlement.decisions,
-        &settlement.accepted_payloads,
+        &generated,
     );
     let mut validation = validate_task_outputs(&captured);
     assert!(
@@ -544,17 +536,12 @@ async fn completion_receipt_never_promotes_generated_run_state_to_agent_output()
     let generated = generate_declared_run_state_output(&pool, &run, &specs)
         .await
         .unwrap();
-    let settlement = build_declared_output_discovery_settlement_with_generated_run_state(
+    let (settlement, captured) = settle_and_capture(
+        &outputs,
         &specs,
         &provider_outputs(&outputs, None, "direct_file"),
         &[],
-        &StdDiscoveryFilesystem,
-        Some(&generated),
-    );
-    let captured = build_captured_outputs_from_discovery_decisions(
-        &outputs,
-        &settlement.decisions,
-        &settlement.accepted_payloads,
+        &generated,
     );
     let validation = validate_task_outputs(&captured);
     let rows = p090_output_settlement_rows(
@@ -608,27 +595,8 @@ async fn generated_run_state_exclusion_covers_macos_canonical_path_alias() {
         .await
         .unwrap();
     assert!(generated.bytes.is_ok(), "{:?}", generated.bytes);
-    let settlement = build_declared_output_discovery_settlement_with_generated_run_state(
-        &specs,
-        &[],
-        &[],
-        &StdDiscoveryFilesystem,
-        Some(&generated),
-    );
-    let events = crate::event_bus::new_bus(8);
-    let queue = crate::work_queue::WorkQueue::new(pool.clone());
-    let orchestrator = Arc::new(crate::orchestrator::Orchestrator::new(
-        pool.clone(),
-        events.clone(),
-        queue.clone(),
-    ));
-    let executor = BackgroundExecutor::new(
-        pool.clone(),
-        queue,
-        orchestrator,
-        Arc::new(AcpRuntimeManager::new_with_adapters(vec![])),
-        events,
-    );
+    let settlement = settle_generated(&specs, &[], &[], &generated);
+    let executor = test_executor(&pool);
     let mut persisted_paths = HashSet::new();
     assert!(executor
         .prepare_declared_output_artifacts(

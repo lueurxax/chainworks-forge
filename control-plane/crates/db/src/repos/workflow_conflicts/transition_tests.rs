@@ -5,7 +5,12 @@ use super::{
     WorkflowConflictRecord, WorkflowConflictStatus, WorkflowTransitionCursorRecord,
 };
 use crate::{
-    evidence_spool::sha256_hex, repos::review_source_access, review_storage, session_store, writer,
+    evidence_spool::sha256_hex,
+    repos::review_source_access,
+    review_storage,
+    session_store,
+    test_harness::{clear_store_tables, hold_connections, insert_publication_guards, stop_shared_writer},
+    writer,
 };
 use anyhow::{Context, Result};
 use domain::ids::IdeaId;
@@ -191,23 +196,9 @@ impl Fixture {
         })
     }
 
-    async fn stop(&self) {
-        if let Some(writer) = writer::shared_writer_for(&self.db).await {
-            writer.shutdown().await;
-        }
-        self.db.close().await;
-    }
-
     async fn finish(self) -> Result<()> {
-        self.stop().await;
-        sqlx::query("DELETE FROM public.run_progress WHERE store_id=$1")
-            .bind(&self.store)
-            .execute(&self.pg)
-            .await?;
-        sqlx::query("DELETE FROM public.session_stores WHERE store_id=$1")
-            .bind(&self.store)
-            .execute(&self.pg)
-            .await?;
+        stop_shared_writer(&self.db).await;
+        clear_store_tables(&self.pg, &self.store, &["run_progress", "session_stores"]).await?;
         self.pg.close().await;
         Ok(())
     }
@@ -272,10 +263,7 @@ async fn seeded_and_updated_transitions_match_control_rows_without_local_connect
     closed.resolved_at = Some(closed.updated_at);
     upsert_conflict_by_fingerprint(&f.db, &closed).await?;
     review_source_access::configure(&f.db, f.run, 0, &[]).await?;
-    let mut held = Vec::new();
-    for _ in 0..f.db.options().get_max_connections() {
-        held.push(f.db.acquire().await?);
-    }
+    let held = hold_connections(&f.db, 0).await?;
     tokio::time::timeout(Duration::from_secs(3), async {
         assert_eq!(
             get_transition_cursor(&f.db, f.run).await?,
@@ -406,7 +394,7 @@ async fn transition_rechecks_control_rollback_and_cannot_fall_back_after_owner_l
         get_transition_cursor(&f.db, f.run).await.is_err(),
         "offline owner"
     );
-    f.stop().await;
+    stop_shared_writer(&f.db).await;
     assert!(get_current_blocking_conflict(&f.db, f.run).await.is_err());
     assert!(
         get_transition_cursor(&f.db, f.run).await.is_err(),
@@ -486,13 +474,11 @@ async fn transition_rejects_moved_or_incomplete_rows_quarantine_and_frontier_dri
             );
         }
     }
-    sqlx::query(
-        "INSERT INTO public.publication_guards(store_id,relation,identity,facts)
-                 VALUES($1,'review_source_quarantine',$2,jsonb_build_object('run_id',$2::text))",
+    insert_publication_guards(
+        &f.pg,
+        &f.store,
+        &[("review_source_quarantine", &id, json!({"run_id": &id}))],
     )
-    .bind(&f.store)
-    .bind(&id)
-    .execute(&f.pg)
     .await?;
     assert!(
         get_transition_cursor(&f.db, f.run).await.is_err(),

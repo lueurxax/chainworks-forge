@@ -54,23 +54,20 @@ def assess(directory: Path, receipt: dict) -> dict:
         candidate = root / "control-plane"
         _require(candidate.is_file() and not candidate.is_symlink() and candidate.stat().st_size > 0,
                  "invalid_candidate")
-        digest = hashlib.sha256()
-        with candidate.open("rb") as stream:
-            for block in iter(lambda: stream.read(1024 * 1024), b""):
-                digest.update(block)
-        hashes["control-plane"] = digest.hexdigest()
+        candidate_digest = observer["digest"](candidate)
+        hashes["control-plane"] = candidate_digest
         _require(receipt["schema_version"] == V6
                  and build["schema_version"] == "review_storage_build_identity_v1"
                  and Path(receipt["evidence_directory"]).resolve() == root.resolve()
                  and Path(build["binary"]).resolve() == candidate.resolve()
                  and _sha(receipt["source_sha256"]) and build["source_sha256"] == receipt["source_sha256"]
-                 and digest.hexdigest() == build["binary_sha256"] == receipt["binary_sha256"],
+                 and candidate_digest == build["binary_sha256"] == receipt["binary_sha256"],
                  "gate_identity_mismatch")
-        result.update(source_sha256=receipt["source_sha256"], binary_sha256=digest.hexdigest())
+        result.update(source_sha256=receipt["source_sha256"], binary_sha256=candidate_digest)
         operator = _read(root, "operator/operator-check.json", hashes)
         native = operator["schema_version"] == "review_storage_operator_check_v2"
         _require(native
-                 and operator["binary_sha256"] == digest.hexdigest(), "operator_identity_mismatch")
+                 and operator["binary_sha256"] == candidate_digest, "operator_identity_mismatch")
         try:
             report = _paired_restore(operator)
             result.update(operator_verified=True, operator=report)

@@ -245,6 +245,37 @@ async fn proposal_088_mcp_report_exposes_code_writer_completion_receipts() {
     );
 }
 
+async fn assert_listed_implementation_completion(
+    pool: &sqlx::PgPool,
+    handler: &CommandHandler,
+    principal: &auth::Principal,
+    run_id: RunId,
+) {
+    let run_list = mcp_runs::execute(
+        "runs.list",
+        serde_json::json!({}),
+        pool,
+        handler,
+        principal,
+    )
+    .await
+    .unwrap();
+    let listed = run_list
+        .as_array()
+        .expect("runs.list array")
+        .iter()
+        .find(|item| item["id"] == serde_json::json!(run_id.to_string()))
+        .expect("seeded run listed");
+    assert_eq!(
+        listed["implementationCompletion"]["ingestion_boundary_failure"]["value"],
+        "extraction_input_truncated"
+    );
+    assert_eq!(
+        listed["implementationCompletion"]["completion_boundary_subtype"]["value"],
+        "junie_repair_outputs_partially_materialized"
+    );
+}
+
 #[tokio::test]
 async fn proposal_088_mcp_runs_get_and_list_expose_implementation_completion() {
     let (pool, handler, principal, run_id, _, _) = open_receipt_fixture().await;
@@ -276,29 +307,7 @@ async fn proposal_088_mcp_runs_get_and_list_expose_implementation_completion() {
         .await
         .unwrap();
 
-    let run_list = mcp_runs::execute(
-        "runs.list",
-        serde_json::json!({}),
-        &pool,
-        &handler,
-        &principal,
-    )
-    .await
-    .unwrap();
-    let listed = run_list
-        .as_array()
-        .expect("runs.list array")
-        .iter()
-        .find(|item| item["id"] == serde_json::json!(run_id.to_string()))
-        .expect("seeded run listed");
-    assert_eq!(
-        listed["implementationCompletion"]["ingestion_boundary_failure"]["value"],
-        "extraction_input_truncated"
-    );
-    assert_eq!(
-        listed["implementationCompletion"]["completion_boundary_subtype"]["value"],
-        "junie_repair_outputs_partially_materialized"
-    );
+    assert_listed_implementation_completion(&pool, &handler, &principal, run_id).await;
 }
 
 #[tokio::test]
@@ -314,30 +323,7 @@ async fn proposal_088_mcp_runs_list_uses_projected_implementation_completion_wit
         .execute(&pool)
         .await
         .unwrap();
-    let run_list = mcp_runs::execute(
-        "runs.list",
-        serde_json::json!({}),
-        &pool,
-        &handler,
-        &principal,
-    )
-    .await
-    .unwrap();
-    let listed = run_list
-        .as_array()
-        .expect("runs.list array")
-        .iter()
-        .find(|item| item["id"] == serde_json::json!(run_id.to_string()))
-        .expect("seeded run listed");
-
-    assert_eq!(
-        listed["implementationCompletion"]["ingestion_boundary_failure"]["value"],
-        "extraction_input_truncated"
-    );
-    assert_eq!(
-        listed["implementationCompletion"]["completion_boundary_subtype"]["value"],
-        "junie_repair_outputs_partially_materialized"
-    );
+    assert_listed_implementation_completion(&pool, &handler, &principal, run_id).await;
 }
 
 #[cfg(test)]

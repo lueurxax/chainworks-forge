@@ -87,68 +87,62 @@ pub(crate) const SELECT_COLS: &str = r#"id, run_id, stage_id, label, status, ite
              owner_agent, provider, model, stage_type,
              validation_failure_json, evidence_packet_json, recovery_snapshot_json, retry_reason"#;
 
-pub async fn find_by_id(pool: &PgPool, id: StageExecutionId) -> Result<Option<StageExecution>> {
-    if let Some(store) = postgres::owner(pool).await? {
-        return postgres::find_by_id(&store, id).await;
-    }
-    let id_str = id.to_string();
+async fn find_by_id_exec<'e>(
+    executor: impl sqlx::Executor<'e, Database = Postgres>,
+    id: StageExecutionId,
+) -> Result<Option<StageExecution>> {
     let query = format!("SELECT {SELECT_COLS} FROM stage_executions WHERE id = $1");
     let row = sqlx::query(sqlx::AssertSqlSafe(query.as_str()))
-        .bind(id_str)
-        .fetch_optional(pool)
+        .bind(id.to_string())
+        .fetch_optional(executor)
         .await
         .context("find stage execution by id")?;
 
     row.map(|r| parse_stage_row(&r)).transpose()
+}
+
+pub async fn find_by_id(pool: &PgPool, id: StageExecutionId) -> Result<Option<StageExecution>> {
+    if let Some(store) = postgres::owner(pool).await? {
+        return postgres::find_by_id(&store, id).await;
+    }
+    find_by_id_exec(pool, id).await
 }
 
 pub async fn find_by_id_tx(
     tx: &mut Transaction<'_, Postgres>,
     id: StageExecutionId,
 ) -> Result<Option<StageExecution>> {
-    let id_str = id.to_string();
-    let query = format!("SELECT {SELECT_COLS} FROM stage_executions WHERE id = $1");
-    let row = sqlx::query(sqlx::AssertSqlSafe(query.as_str()))
-        .bind(id_str)
-        .fetch_optional(&mut **tx)
-        .await
-        .context("find stage execution by id")?;
+    find_by_id_exec(&mut **tx, id).await
+}
 
-    row.map(|r| parse_stage_row(&r)).transpose()
+async fn list_by_run_exec<'e>(
+    executor: impl sqlx::Executor<'e, Database = Postgres>,
+    run_id: RunId,
+) -> Result<Vec<StageExecution>> {
+    let query = format!(
+        "SELECT {SELECT_COLS} FROM stage_executions WHERE run_id = $1 ORDER BY started_at ASC, id ASC"
+    );
+    let rows = sqlx::query(sqlx::AssertSqlSafe(query.as_str()))
+        .bind(run_id.to_string())
+        .fetch_all(executor)
+        .await
+        .context("list stage executions by run")?;
+
+    rows.iter().map(|r| parse_stage_row(r)).collect()
 }
 
 pub async fn list_by_run(pool: &PgPool, run_id: RunId) -> Result<Vec<StageExecution>> {
     if let Some(store) = postgres::owner(pool).await? {
         return postgres::list_by_run(&store, run_id).await;
     }
-    let run_id_str = run_id.to_string();
-    let query = format!(
-        "SELECT {SELECT_COLS} FROM stage_executions WHERE run_id = $1 ORDER BY started_at ASC, id ASC"
-    );
-    let rows = sqlx::query(sqlx::AssertSqlSafe(query.as_str()))
-        .bind(run_id_str)
-        .fetch_all(pool)
-        .await
-        .context("list stage executions by run")?;
-
-    rows.iter().map(|r| parse_stage_row(r)).collect()
+    list_by_run_exec(pool, run_id).await
 }
 
 pub async fn list_by_run_tx(
     tx: &mut Transaction<'_, Postgres>,
     run_id: RunId,
 ) -> Result<Vec<StageExecution>> {
-    let run_id_str = run_id.to_string();
-    let query = format!(
-        "SELECT {SELECT_COLS} FROM stage_executions WHERE run_id = $1 ORDER BY started_at ASC, id ASC"
-    );
-    let rows = sqlx::query(sqlx::AssertSqlSafe(query.as_str()))
-        .bind(run_id_str)
-        .fetch_all(&mut **tx)
-        .await
-        .context("list stage executions by run")?;
-
-    rows.iter().map(|r| parse_stage_row(r)).collect()
+    list_by_run_exec(&mut **tx, run_id).await
 }
 
 /// Transition selection uses the insertion ordinal for equally timed attempts.
@@ -191,16 +185,9 @@ pub async fn update_status(
     if Box::pin(stage::write(pool, Edit::Status(id, &status))).await? {
         return Ok(());
     }
-    let id_str = id.to_string();
-    let status_str = status.to_string();
-    crate::execute_repository_write!(
-        pool,
-        "stages.update_status",
-        sqlx::query(r#"UPDATE stage_executions SET status = $1 WHERE id = $2"#)
-            .bind(status_str)
-            .bind(id_str)
-    )
-    .context("update stage execution status")?;
+    let mut tx = crate::writer::begin_repository_transaction(pool, "stages.update_status").await?;
+    update_status_tx(&mut tx, id, status).await?;
+    tx.commit().await?;
     Ok(())
 }
 
@@ -319,14 +306,13 @@ pub async fn update_validation_failure_json(
     id: StageExecutionId,
     validation_failure_json: &str,
 ) -> Result<()> {
-    crate::execute_repository_write!(
+    let mut tx = crate::writer::begin_repository_transaction(
         pool,
         "stages.update_validation_failure_json",
-        sqlx::query(r#"UPDATE stage_executions SET validation_failure_json = $1 WHERE id = $2"#)
-            .bind(validation_failure_json)
-            .bind(id.to_string())
     )
-    .context("update stage validation failure json")?;
+    .await?;
+    update_validation_failure_json_tx(&mut tx, id, validation_failure_json).await?;
+    tx.commit().await?;
     Ok(())
 }
 

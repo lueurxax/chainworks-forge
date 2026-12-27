@@ -50,3 +50,22 @@ pub(super) fn running_stage(
         ..crate::test_records::test_stage(run_id)
     }
 }
+
+pub(super) async fn seed_idea_and_run(
+    pool: &sqlx::PgPool,
+    title: &str,
+    workflow_id: &str,
+    workflow_title: &str,
+) -> (IdeaId, RunId) {
+    let (idea_id, run_id, now) = (IdeaId::new(), RunId::new(), Utc::now());
+    db::repos::ideas::insert(pool, &active_idea(idea_id, title, now))
+        .await
+        .unwrap();
+    db::repos::runs::insert(
+        pool,
+        &running_run(run_id, idea_id, workflow_id, workflow_title, now),
+    )
+    .await
+    .unwrap();
+    (idea_id, run_id)
+}

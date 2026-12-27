@@ -30,6 +30,23 @@ pub use accepted_output_completion::{
     complete_accepted_workflow_output_attempt, AcceptedWorkflowOutputCompletionDeferred,
 };
 
+async fn begin_barrier_tx(
+    pool: &PgPool,
+    operation: &'static str,
+    key: impl Into<String>,
+) -> Result<crate::writer::QueuedTransaction> {
+    begin_registered_immediate_transaction(
+        pool,
+        crate::writer::class_a_operation(
+            operation,
+            crate::write_class::WriteLane::CriticalBarrier,
+            key,
+        ),
+        operation,
+    )
+    .await
+}
+
 // Persisted UTC timestamps use mixed RFC3339 precision and Z/+00:00 suffixes.
 // This is an inclusive index bound for the current second, not proof that a
 // candidate is due. Exact DateTime comparison below rejects future fractions.
@@ -135,6 +152,99 @@ async fn requeue_running_work_item_payload_tx(
     .rows_affected())
 }
 
+async fn reset_running_work_item_scheduled_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    item_id: &str,
+    payload: &serde_json::Value,
+    scheduled_at_rfc3339: &str,
+    last_error: Option<&str>,
+    context: &'static str,
+) -> Result<u64> {
+    Ok(sqlx::query(
+        r#"UPDATE work_items
+           SET status = $1,
+               payload_json = $2,
+               scheduled_at = $3,
+               started_at = NULL,
+               completed_at = NULL,
+               failed_at = NULL,
+               last_error = $4
+           WHERE id = $5 AND status = $6"#,
+    )
+    .bind(WorkItemStatus::Pending.to_string())
+    .bind(serde_json::to_string(payload)?)
+    .bind(scheduled_at_rfc3339)
+    .bind(last_error)
+    .bind(item_id)
+    .bind(WorkItemStatus::Running.to_string())
+    .execute(&mut **tx)
+    .await
+    .context(context)?
+    .rows_affected())
+}
+
+async fn load_running_invoke_agent_payload_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    work_item_id: &str,
+    select_context: &'static str,
+    parse_context: &'static str,
+) -> Result<Option<serde_json::Value>> {
+    let row = sqlx::query(
+        r#"SELECT payload_json
+           FROM work_items
+           WHERE id = $1 AND kind = $2 AND status = $3"#,
+    )
+    .bind(work_item_id)
+    .bind(WorkItemKind::InvokeAgent.to_string())
+    .bind(WorkItemStatus::Running.to_string())
+    .fetch_optional(&mut **tx)
+    .await
+    .context(select_context)?;
+    row.map(|row| {
+        let payload_json: String = row.get("payload_json");
+        serde_json::from_str::<serde_json::Value>(&payload_json).context(parse_context)
+    })
+    .transpose()
+}
+
+fn payload_requires_xcode_startup_grace(payload: &serde_json::Value) -> bool {
+    payload
+        .get("xcode_broker_required")
+        .and_then(|value| value.as_bool())
+        .unwrap_or(false)
+        || payload
+            .get("requested_mcp_server_ids")
+            .and_then(|value| value.as_array())
+            .is_some_and(|servers| servers.iter().any(|server| server.as_str() == Some("xcode")))
+}
+
+macro_rules! clean_discovery_diagnostics_exists_sql {
+    () => {
+        r#"EXISTS (
+              SELECT 1
+              FROM agent_execution_discovery_diagnostics diag
+              WHERE diag.agent_execution_id = ae.id
+                AND COALESCE(diag.missing_required_output_count, 0) = 0
+                AND COALESCE(diag.rejected_output_count, 0) = 0
+                AND COALESCE(diag.stale_output_count, 0) = 0
+            )"#
+    };
+}
+
+macro_rules! advance_sweep_or_barrier {
+    ($pool:expr, $sweep:expr, $at:expr, $reason:expr, $op:expr, $key:expr, $commit_ctx:expr, |$tx:ident| $body:expr) => {{
+        if let Some(changed) = advance_lifecycle::sweep($pool, $sweep, $at, $reason).await? {
+            return Ok(changed);
+        }
+        let tx_started = Instant::now();
+        let mut $tx = begin_barrier_tx($pool, $op, $key).await?;
+        let changed = $body;
+        $tx.commit().await.context($commit_ctx)?;
+        log_write_transaction($op, tx_started);
+        Ok(changed)
+    }};
+}
+
 pub(crate) fn indexable_due_timestamp(now: DateTime<Utc>) -> String {
     now.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
 }
@@ -163,16 +273,7 @@ pub async fn enqueue(pool: &PgPool, item: &WorkItem) -> Result<()> {
         }
     }
     let tx_started = Instant::now();
-    let mut tx = begin_registered_immediate_transaction(
-        pool,
-        crate::writer::class_a_operation(
-            "work_items.enqueue",
-            crate::write_class::WriteLane::CriticalBarrier,
-            "work_items.enqueue",
-        ),
-        "work_items.enqueue",
-    )
-    .await?;
+    let mut tx = begin_barrier_tx(pool, "work_items.enqueue", "work_items.enqueue").await?;
     enqueue_tx(&mut tx, item).await?;
     tx.commit().await?;
     log_write_transaction("work_items.enqueue", tx_started);
@@ -400,15 +501,9 @@ async fn claim_other(
 ) -> Result<Option<WorkItem>> {
     anyhow::ensure!(permit.2 != "advance_run", "invalid_dispatch_permit");
     let started = Instant::now();
-    let mut tx = begin_registered_immediate_transaction(
-        pool,
-        crate::writer::class_a_operation(
-            "work_items.claim_next",
-            crate::write_class::WriteLane::CriticalBarrier,
-            "work_items.claim_next",
-        ),
-        "work_items.claim_next",
-    ).await.context("begin claim_next transaction")?;
+    let mut tx = begin_barrier_tx(pool, "work_items.claim_next", "work_items.claim_next")
+        .await
+        .context("begin claim_next transaction")?;
     let identity = crate::writer::owner::connection_store(&mut tx).await?;
     let (ids,runs) = crate::writer::owner::live_snapshot(identity.as_deref());
     let current = queue::page(&mut tx, store, lane, now, 1, &ids, &runs).await?;
@@ -664,16 +759,7 @@ pub async fn record_pending_invoke_agent_wait_reason(
     reason: &str,
 ) -> Result<()> {
     const OPERATION: &str = "work_items.record_pending_invoke_agent_wait_reason";
-    let mut tx = begin_registered_immediate_transaction(
-        pool,
-        crate::writer::class_a_operation(
-            OPERATION,
-            crate::write_class::WriteLane::CriticalBarrier,
-            format!("{OPERATION}:{}", expected.id),
-        ),
-        OPERATION,
-    )
-    .await?;
+    let mut tx = begin_barrier_tx(pool, OPERATION, format!("{OPERATION}:{}", expected.id)).await?;
     if still_pending_invoke_tx(&mut tx, expected).await? {
         sqlx::query(
             "UPDATE work_items SET last_error=$1 WHERE id=$2 AND status='pending'
@@ -696,16 +782,7 @@ pub async fn apply_invoke_quota_fallback(
     payload_json: &str,
 ) -> Result<bool> {
     const OPERATION: &str = "work_items.apply_invoke_quota_fallback";
-    let mut tx = begin_registered_immediate_transaction(
-        pool,
-        crate::writer::class_a_operation(
-            OPERATION,
-            crate::write_class::WriteLane::CriticalBarrier,
-            format!("{OPERATION}:{}", expected.id),
-        ),
-        OPERATION,
-    )
-    .await?;
+    let mut tx = begin_barrier_tx(pool, OPERATION, format!("{OPERATION}:{}", expected.id)).await?;
     if !still_pending_invoke_tx(&mut tx, expected).await?
         || completion_blocks_claim_tx(&mut tx, &expected.id).await?
     {
@@ -792,16 +869,7 @@ pub async fn requeue_running_preclaimed_invoke_for_stage(
     stage_id: &str,
 ) -> Result<usize> {
     let stage_execution_id = stage_execution_id.to_string();
-    let mut tx = begin_registered_immediate_transaction(
-        pool,
-        crate::writer::class_a_operation(
-            "work_items.requeue_preclaimed_invoke",
-            crate::write_class::WriteLane::CriticalBarrier,
-            "work_items.requeue_preclaimed_invoke",
-        ),
-        "work_items.requeue_preclaimed_invoke",
-    )
-    .await?;
+    let mut tx = begin_barrier_tx(pool, "work_items.requeue_preclaimed_invoke", "work_items.requeue_preclaimed_invoke").await?;
     let requeued = requeue_running_preclaimed_invoke_for_stage_tx(
         &mut tx,
         run_id,
@@ -944,16 +1012,7 @@ pub async fn settle_terminal_preclaimed_invoke_agent_executions(
 
     let times = crate::session_store::completion::unsettled_times(pool).await?;
     let tx_started = Instant::now();
-    let mut tx = begin_registered_immediate_transaction(
-        pool,
-        crate::writer::class_a_operation(
-            "work_items.settle_terminal_preclaimed_invoke_agent_executions",
-            crate::write_class::WriteLane::CriticalBarrier,
-            "work_items.settle_terminal_preclaimed_invoke_agent_executions",
-        ),
-        "work_items.settle_terminal_preclaimed_invoke_agent_executions",
-    )
-    .await?;
+    let mut tx = begin_barrier_tx(pool, "work_items.settle_terminal_preclaimed_invoke_agent_executions", "work_items.settle_terminal_preclaimed_invoke_agent_executions").await?;
     let settled = settle_terminal_with_times(&mut tx, fallback_completed_at, times.as_ref()).await?;
     tx.commit()
         .await
@@ -1212,40 +1271,59 @@ pub async fn requeue_running_advance_by_run(
     scheduled_at: DateTime<Utc>,
     reason: &str,
 ) -> Result<u64> {
-    if let Some(changed) = advance_lifecycle::sweep(
+    advance_sweep_or_barrier!(
         pool,
         Sweep::Restart { run: run_id, targeted: false },
         scheduled_at,
         reason,
-    )
-    .await?
-    {
-        return Ok(changed);
-    }
-    let tx_started = Instant::now();
-    let mut tx = begin_registered_immediate_transaction(
-        pool,
-        crate::writer::class_a_operation(
-            "work_items.requeue_running_advance_by_run",
-            crate::write_class::WriteLane::CriticalBarrier,
-            "work_items.requeue_running_advance_by_run",
-        ),
         "work_items.requeue_running_advance_by_run",
+        "work_items.requeue_running_advance_by_run",
+        "commit requeue running AdvanceRun work items by run",
+        |tx| requeue_running_advance_by_run_tx(&mut tx, run_id, scheduled_at, reason).await?
     )
-    .await?;
-    let requeued = requeue_running_advance_by_run_tx(&mut tx, run_id, scheduled_at, reason).await?;
-    tx.commit()
-        .await
-        .context("commit requeue running AdvanceRun work items by run")?;
-    log_write_transaction("work_items.requeue_running_advance_by_run", tx_started);
-    Ok(requeued)
 }
 
-pub async fn requeue_running_advance_by_run_tx(
+enum AdvanceScopeFilter<'a> {
+    LegacyRunScoped,
+    Authority {
+        id: &'a str,
+        target: StageExecutionId,
+    },
+}
+
+async fn advance_scope_matches_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    id: &str,
+    payload: &str,
+    filter: &AdvanceScopeFilter<'_>,
+) -> Result<bool> {
+    let malformed = match filter {
+        AdvanceScopeFilter::LegacyRunScoped => match classify_advance_payload_scope(payload) {
+            AdvancePayloadScope::LegacyRunScoped => return Ok(true),
+            AdvancePayloadScope::Targeted => return Ok(false),
+            AdvancePayloadScope::Malformed(code) => code,
+        },
+        AdvanceScopeFilter::Authority {
+            id: authority_id,
+            target,
+        } => match advance_payload_matches_authority(payload, authority_id, *target) {
+            AdvancePayloadAuthorityMatch::Match => return Ok(true),
+            AdvancePayloadAuthorityMatch::NoMatch => return Ok(false),
+            AdvancePayloadAuthorityMatch::Malformed(code) => code,
+        },
+    };
+    quarantine_advance_work_item_tx(tx, id, malformed).await?;
+    Ok(false)
+}
+
+async fn requeue_running_advance_matching_tx(
     tx: &mut Transaction<'_, Postgres>,
     run_id: RunId,
+    filter: AdvanceScopeFilter<'_>,
     scheduled_at: DateTime<Utc>,
     reason: &str,
+    select_ctx: &'static str,
+    update_ctx: &'static str,
 ) -> Result<u64> {
     queue::dispatch(&mut **tx).await?;
     let rows = sqlx::query(
@@ -1260,81 +1338,16 @@ pub async fn requeue_running_advance_by_run_tx(
     .bind(WorkItemStatus::Running.to_string())
     .fetch_all(&mut **tx)
     .await
-    .context("select running AdvanceRun work items by run")?;
+    .context(select_ctx)?;
     let mut requeued = 0;
     for row in rows {
         let id: String = row.get("id");
-        if !advance_mutation_allowed_tx(tx, &id).await? {continue;}
-        let payload: String = row.get("payload_json");
-        match classify_advance_payload_scope(&payload) {
-            AdvancePayloadScope::LegacyRunScoped => {
-                let result = sqlx::query(
-                    r#"UPDATE work_items
-                       SET status = $1,
-                           scheduled_at = $2,
-                           attempt_count = attempt_count + 1,
-                           last_error = $3
-                       WHERE id = $4
-                         AND status = $5"#,
-                )
-                .bind(WorkItemStatus::Pending.to_string())
-                .bind(scheduled_at.to_rfc3339())
-                .bind(reason)
-                .bind(id)
-                .bind(WorkItemStatus::Running.to_string())
-                .execute(&mut **tx)
-                .await
-                .context("requeue run-scoped AdvanceRun work item")?;
-                requeued += result.rows_affected();
-            }
-            AdvancePayloadScope::Targeted => {}
-            AdvancePayloadScope::Malformed(code) => {
-                quarantine_advance_work_item_tx(tx, &id, code).await?;
-            }
+        if !advance_mutation_allowed_tx(tx, &id).await? {
+            continue;
         }
-    }
-    Ok(requeued)
-}
-
-pub async fn requeue_running_advance_by_retry_authority_tx(
-    tx: &mut Transaction<'_, Postgres>,
-    run_id: RunId,
-    retry_authority_id: &str,
-    target_stage_execution_id: StageExecutionId,
-    scheduled_at: DateTime<Utc>,
-    reason: &str,
-) -> Result<u64> {
-    queue::dispatch(&mut **tx).await?;
-    let rows = sqlx::query(
-        r#"SELECT id, payload_json
-           FROM work_items
-           WHERE run_id = $1
-             AND kind = $2
-             AND status = $3"#,
-    )
-    .bind(run_id.to_string())
-    .bind(WorkItemKind::AdvanceRun.to_string())
-    .bind(WorkItemStatus::Running.to_string())
-    .fetch_all(&mut **tx)
-    .await
-    .context("select running targeted AdvanceRun work items")?;
-
-    let mut requeued = 0;
-    for row in rows {
-        let id: String = row.get("id");
-        if !advance_mutation_allowed_tx(tx, &id).await? {continue;}
         let payload: String = row.get("payload_json");
-        match advance_payload_matches_authority(
-            &payload,
-            retry_authority_id,
-            target_stage_execution_id,
-        ) {
-            AdvancePayloadAuthorityMatch::Match => {}
-            AdvancePayloadAuthorityMatch::NoMatch => continue,
-            AdvancePayloadAuthorityMatch::Malformed(code) => {
-                quarantine_advance_work_item_tx(tx, &id, code).await?;
-                continue;
-            }
+        if !advance_scope_matches_tx(tx, &id, &payload, &filter).await? {
+            continue;
         }
         let result = sqlx::query(
             r#"UPDATE work_items
@@ -1352,10 +1365,51 @@ pub async fn requeue_running_advance_by_retry_authority_tx(
         .bind(WorkItemStatus::Running.to_string())
         .execute(&mut **tx)
         .await
-        .context("requeue targeted AdvanceRun work item")?;
+        .context(update_ctx)?;
         requeued += result.rows_affected();
     }
     Ok(requeued)
+}
+
+pub async fn requeue_running_advance_by_run_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    run_id: RunId,
+    scheduled_at: DateTime<Utc>,
+    reason: &str,
+) -> Result<u64> {
+    requeue_running_advance_matching_tx(
+        tx,
+        run_id,
+        AdvanceScopeFilter::LegacyRunScoped,
+        scheduled_at,
+        reason,
+        "select running AdvanceRun work items by run",
+        "requeue run-scoped AdvanceRun work item",
+    )
+    .await
+}
+
+pub async fn requeue_running_advance_by_retry_authority_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    run_id: RunId,
+    retry_authority_id: &str,
+    target_stage_execution_id: StageExecutionId,
+    scheduled_at: DateTime<Utc>,
+    reason: &str,
+) -> Result<u64> {
+    requeue_running_advance_matching_tx(
+        tx,
+        run_id,
+        AdvanceScopeFilter::Authority {
+            id: retry_authority_id,
+            target: target_stage_execution_id,
+        },
+        scheduled_at,
+        reason,
+        "select running targeted AdvanceRun work items",
+        "requeue targeted AdvanceRun work item",
+    )
+    .await
 }
 
 pub async fn complete_targeted_advance_runs_with_existing_invokes(
@@ -1374,16 +1428,7 @@ pub async fn complete_targeted_advance_runs_with_existing_invokes(
         return Ok(changed);
     }
     let tx_started = Instant::now();
-    let mut tx = begin_registered_immediate_transaction(
-        pool,
-        crate::writer::class_a_operation(
-            "work_items.complete_targeted_advance_runs_with_existing_invokes",
-            crate::write_class::WriteLane::CriticalBarrier,
-            "work_items.complete_targeted_advance_runs_with_existing_invokes",
-        ),
-        "work_items.complete_targeted_advance_runs_with_existing_invokes",
-    )
-    .await?;
+    let mut tx = begin_barrier_tx(pool, "work_items.complete_targeted_advance_runs_with_existing_invokes", "work_items.complete_targeted_advance_runs_with_existing_invokes").await?;
     let completed =
         complete_targeted_advance_runs_with_existing_invokes_tx(&mut tx, completed_at, reason)
             .await?;
@@ -1483,42 +1528,16 @@ pub async fn requeue_stale_running_targeted_advance_items(
     scheduled_at: DateTime<Utc>,
     reason: &str,
 ) -> Result<u64> {
-    if let Some(changed) = advance_lifecycle::sweep(
+    advance_sweep_or_barrier!(
         pool,
         Sweep::Watchdog { before: stale_before, targeted_only: true },
         scheduled_at,
         reason,
-    )
-    .await?
-    {
-        return Ok(changed);
-    }
-    let tx_started = Instant::now();
-    let mut tx = begin_registered_immediate_transaction(
-        pool,
-        crate::writer::class_a_operation(
-            "work_items.requeue_stale_running_targeted_advance_items",
-            crate::write_class::WriteLane::CriticalBarrier,
-            "work_items.requeue_stale_running_targeted_advance_items",
-        ),
         "work_items.requeue_stale_running_targeted_advance_items",
-    )
-    .await?;
-    let requeued = requeue_stale_running_targeted_advance_items_tx(
-        &mut tx,
-        stale_before,
-        scheduled_at,
-        reason,
-    )
-    .await?;
-    tx.commit()
-        .await
-        .context("commit stale targeted AdvanceRun watchdog requeue")?;
-    log_write_transaction(
         "work_items.requeue_stale_running_targeted_advance_items",
-        tx_started,
-    );
-    Ok(requeued)
+        "commit stale targeted AdvanceRun watchdog requeue",
+        |tx| requeue_stale_running_targeted_advance_items_tx(&mut tx, stale_before, scheduled_at, reason).await?
+    )
 }
 
 pub async fn requeue_stale_running_targeted_advance_items_tx(
@@ -1569,34 +1588,16 @@ pub async fn requeue_stale_running_advance_items(
     scheduled_at: DateTime<Utc>,
     reason: &str,
 ) -> Result<u64> {
-    if let Some(changed) = advance_lifecycle::sweep(
+    advance_sweep_or_barrier!(
         pool,
         Sweep::Watchdog { before: stale_before, targeted_only: false },
         scheduled_at,
         reason,
-    )
-    .await?
-    {
-        return Ok(changed);
-    }
-    let tx_started = Instant::now();
-    let mut tx = begin_registered_immediate_transaction(
-        pool,
-        crate::writer::class_a_operation(
-            "work_items.requeue_stale_running_advance_items",
-            crate::write_class::WriteLane::CriticalBarrier,
-            "work_items.requeue_stale_running_advance_items",
-        ),
         "work_items.requeue_stale_running_advance_items",
+        "work_items.requeue_stale_running_advance_items",
+        "commit stale running AdvanceRun watchdog requeue",
+        |tx| requeue_stale_running_advance_items_tx(&mut tx, stale_before, scheduled_at, reason).await?
     )
-    .await?;
-    let requeued =
-        requeue_stale_running_advance_items_tx(&mut tx, stale_before, scheduled_at, reason).await?;
-    tx.commit()
-        .await
-        .context("commit stale running AdvanceRun watchdog requeue")?;
-    log_write_transaction("work_items.requeue_stale_running_advance_items", tx_started);
-    Ok(requeued)
 }
 
 pub async fn requeue_stale_running_advance_items_tx(
@@ -1692,37 +1693,16 @@ pub async fn requeue_running_advance_work_item_by_id(
     scheduled_at: DateTime<Utc>,
     reason: &str,
 ) -> Result<u64> {
-    if let Some(changed) = advance_lifecycle::sweep(
+    advance_sweep_or_barrier!(
         pool,
         Sweep::Abandoned(id),
         scheduled_at,
         reason,
-    )
-    .await?
-    {
-        return Ok(changed);
-    }
-    let tx_started = Instant::now();
-    let mut tx = begin_registered_immediate_transaction(
-        pool,
-        crate::writer::class_a_operation(
-            "work_items.requeue_running_advance_work_item_by_id",
-            crate::write_class::WriteLane::CriticalBarrier,
-            format!("work_items.requeue_running_advance_work_item_by_id:{id}"),
-        ),
         "work_items.requeue_running_advance_work_item_by_id",
+        format!("work_items.requeue_running_advance_work_item_by_id:{id}"),
+        "commit requeue running AdvanceRun work item by id",
+        |tx| requeue_running_advance_work_item_by_id_tx(&mut tx, id, scheduled_at, reason).await?
     )
-    .await?;
-    let requeued =
-        requeue_running_advance_work_item_by_id_tx(&mut tx, id, scheduled_at, reason).await?;
-    tx.commit()
-        .await
-        .context("commit requeue running AdvanceRun work item by id")?;
-    log_write_transaction(
-        "work_items.requeue_running_advance_work_item_by_id",
-        tx_started,
-    );
-    Ok(requeued)
 }
 
 async fn requeue_running_advance_work_item_by_id_tx(
@@ -1765,16 +1745,7 @@ pub async fn requeue_running_steward_analysis_on_startup(
         return Ok(0);
     }
     let tx_started = Instant::now();
-    let mut tx = begin_registered_immediate_transaction(
-        pool,
-        crate::writer::class_a_operation(
-            "work_items.requeue_running_steward_analysis_on_startup",
-            crate::write_class::WriteLane::CriticalBarrier,
-            "work_items.requeue_running_steward_analysis_on_startup",
-        ),
-        "work_items.requeue_running_steward_analysis_on_startup",
-    )
-    .await?;
+    let mut tx = begin_barrier_tx(pool, "work_items.requeue_running_steward_analysis_on_startup", "work_items.requeue_running_steward_analysis_on_startup").await?;
     let requeued =
         requeue_running_steward_analysis_on_startup_tx(&mut tx, scheduled_at, reason).await?;
     tx.commit()
@@ -1826,16 +1797,7 @@ pub async fn requeue_running_invoke_agent_on_startup(
         return Ok(0);
     }
     let tx_started = Instant::now();
-    let mut tx = begin_registered_immediate_transaction(
-        pool,
-        crate::writer::class_a_operation(
-            "work_items.requeue_running_invoke_on_startup",
-            crate::write_class::WriteLane::CriticalBarrier,
-            "work_items.requeue_running_invoke_on_startup",
-        ),
-        "work_items.requeue_running_invoke_on_startup",
-    )
-    .await?;
+    let mut tx = begin_barrier_tx(pool, "work_items.requeue_running_invoke_on_startup", "work_items.requeue_running_invoke_on_startup").await?;
     let requeued =
         requeue_running_invoke_agent_on_startup_tx(&mut tx, scheduled_at, reason).await?;
     tx.commit()
@@ -1935,6 +1897,66 @@ async fn p082_resolve_source_command_journal_id_for_work_item_tx(
     ))
 }
 
+async fn p082_resolve_journal_and_grace_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    payload: &serde_json::Value,
+    authoritative_run_id: &str,
+    xcode_required: bool,
+) -> Result<(String, &'static str, i64)> {
+    let (source_cj_id_opt, mut integrity) =
+        p082_resolve_source_command_journal_id_for_work_item_tx(
+            tx,
+            payload,
+            authoritative_run_id,
+        )
+        .await?;
+    let (source_cj_id, integrity) = match source_cj_id_opt {
+        Some(ref id) => (id.clone(), integrity),
+        None => {
+            if integrity != "tamper_detected" {
+                integrity = "unavailable";
+            }
+            ("no-journal-found".to_string(), integrity)
+        }
+    };
+    let stale_after_ms = if xcode_required {
+        domain::recovery_matrix::XCODE_STARTUP_GRACE_SECONDS * 1_000_i64
+    } else {
+        domain::recovery_matrix::STANDARD_STARTUP_GRACE_SECONDS * 1_000_i64
+    };
+    Ok((source_cj_id, integrity, stale_after_ms))
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn stamp_requeue_and_settle_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    item_id: &str,
+    payload: &mut serde_json::Value,
+    recovery: serde_json::Value,
+    pending: &str,
+    running: &str,
+    reason: &str,
+    context: &'static str,
+    interrupted_execution_id: Option<&str>,
+    scheduled_at: DateTime<Utc>,
+) -> Result<u64> {
+    stamp_p061_startup_recovery(payload, recovery);
+    let updated = requeue_running_work_item_payload_tx(
+        tx, item_id, payload, pending, running, reason, context,
+    )
+    .await?;
+    if updated > 0 {
+        settle_host_cleanup_after_startup_requeue_tx(
+            tx,
+            item_id,
+            interrupted_execution_id,
+            scheduled_at,
+        )
+        .await?;
+    }
+    Ok(updated)
+}
+
 pub async fn requeue_running_invoke_agent_on_startup_tx(
     tx: &mut Transaction<'_, Postgres>,
     scheduled_at: DateTime<Utc>,
@@ -1996,7 +2018,9 @@ pub async fn requeue_running_invoke_agent_on_startup_tx(
             // P082-R01 requires a real command_journal.id; skip the startup repair record
             // and do a plain requeue without P082 metadata. Still strip p058_claimed so the
             // retried execution gets a fresh claim, and stamp p061_startup_recovery for parity.
-            stamp_p061_startup_recovery(
+            requeued += stamp_requeue_and_settle_tx(
+                tx,
+                &item_id,
                 &mut payload,
                 serde_json::json!({
                     "requeued_at": scheduled_at_rfc3339.clone(),
@@ -2005,27 +2029,14 @@ pub async fn requeue_running_invoke_agent_on_startup_tx(
                     "requeue_generation": 1,
                     "max_requeue_generation": 1,
                 }),
-            );
-            let updated = requeue_running_work_item_payload_tx(
-                tx,
-                &item_id,
-                &payload,
                 &pending,
                 &running,
                 reason,
                 "requeue running InvokeAgent work item on startup (no journal)",
+                interrupted_execution_id.as_deref(),
+                scheduled_at,
             )
             .await?;
-            if updated > 0 {
-                settle_host_cleanup_after_startup_requeue_tx(
-                    tx,
-                    &item_id,
-                    interrupted_execution_id.as_deref(),
-                    scheduled_at,
-                )
-                .await?;
-            }
-            requeued += updated;
             continue;
         };
         // P082-R01: build the startup repair idempotency key and summary.
@@ -2145,7 +2156,9 @@ pub async fn requeue_running_invoke_agent_on_startup_tx(
                         }
                     }
                 }
-                stamp_p061_startup_recovery(
+                let updated = stamp_requeue_and_settle_tx(
+                    tx,
+                    &item_id,
                     &mut payload,
                     serde_json::json!({
                         "requeued_at": scheduled_at_rfc3339.clone(),
@@ -2157,25 +2170,15 @@ pub async fn requeue_running_invoke_agent_on_startup_tx(
                         "max_requeue_generation": 1,
                         "replayed": true,
                     }),
-                );
-                let updated = requeue_running_work_item_payload_tx(
-                    tx,
-                    &item_id,
-                    &payload,
                     &pending,
                     &running,
                     reason,
                     "replay startup requeue for InvokeAgent work item",
+                    interrupted_execution_id.as_deref(),
+                    scheduled_at,
                 )
                 .await?;
                 if updated > 0 {
-                    settle_host_cleanup_after_startup_requeue_tx(
-                        tx,
-                        &item_id,
-                        interrupted_execution_id.as_deref(),
-                        scheduled_at,
-                    )
-                    .await?;
                     crate::metrics::increment_counter_with_label(
                         "p082_recovery_idempotency_replay_total",
                         "P082-R15:repair_crash_resume_idempotent",
@@ -2259,7 +2262,9 @@ pub async fn requeue_running_invoke_agent_on_startup_tx(
             Some(&notes_json.to_string()),
         )
         .await?;
-        stamp_p061_startup_recovery(
+        let updated = stamp_requeue_and_settle_tx(
+            tx,
+            &item_id,
             &mut payload,
             serde_json::json!({
                 "requeued_at": scheduled_at_rfc3339.clone(),
@@ -2270,25 +2275,15 @@ pub async fn requeue_running_invoke_agent_on_startup_tx(
                 "requeue_generation": 1,
                 "max_requeue_generation": 1,
             }),
-        );
-        let updated = requeue_running_work_item_payload_tx(
-            tx,
-            &item_id,
-            &payload,
             &pending,
             &running,
             reason,
             "requeue running InvokeAgent work item on startup",
+            interrupted_execution_id.as_deref(),
+            scheduled_at,
         )
         .await?;
         if updated > 0 {
-            settle_host_cleanup_after_startup_requeue_tx(
-                tx,
-                &item_id,
-                interrupted_execution_id.as_deref(),
-                scheduled_at,
-            )
-            .await?;
             crate::metrics::increment_counter_with_label(
                 "p082_recovery_idempotency_replay_total",
                 "P082-R01:startup_requeue_once",
@@ -2384,7 +2379,7 @@ pub async fn complete_running_invoke_agents_with_terminal_valid_outputs_on_start
         return Ok(0);
     }
 
-    let rows = sqlx::query(
+    let rows = sqlx::query(concat!(
         r#"
 	        SELECT wi.id, wi.attempt_count, ae.id AS execution,
                 forge.field(wi.payload_json,'$.workflow_data_plane') AS plane
@@ -2426,14 +2421,9 @@ pub async fn complete_running_invoke_agents_with_terminal_valid_outputs_on_start
                 AND gen.valid = 1
                 AND gen.source_generation_verified = 1
             )
-            OR EXISTS (
-              SELECT 1
-              FROM agent_execution_discovery_diagnostics diag
-              WHERE diag.agent_execution_id = ae.id
-                AND COALESCE(diag.missing_required_output_count, 0) = 0
-                AND COALESCE(diag.rejected_output_count, 0) = 0
-                AND COALESCE(diag.stale_output_count, 0) = 0
-            )
+            OR "#,
+        clean_discovery_diagnostics_exists_sql!(),
+        r#"
           )
           AND (
             (
@@ -2452,7 +2442,7 @@ pub async fn complete_running_invoke_agents_with_terminal_valid_outputs_on_start
           AND forge.field(wi.payload_json,'$.p058_claimed.agent_execution_id') IS NOT NULL
         ORDER BY wi.scheduled_at ASC, wi.rowid ASC
         "#,
-    )
+    ))
     .bind(AgentStatus::Completed.to_string())
     .bind("valid_outputs_from_completed_execution")
     .bind("valid_outputs_from_failed_execution")
@@ -2500,7 +2490,7 @@ pub async fn fail_running_invoke_agents_with_terminal_failed_outputs_on_startup(
     if queue::startup_idle(pool, WorkItemKind::InvokeAgent).await? {
         return Ok(0);
     }
-    let rows = sqlx::query(
+    let rows = sqlx::query(concat!(
         r#"
 		        SELECT wi.id
 		        FROM work_items wi
@@ -2521,18 +2511,13 @@ pub async fn fail_running_invoke_agents_with_terminal_failed_outputs_on_startup(
             facts.output_settlement IN ($5, $6)
             AND COALESCE(facts.valid_required_outputs, 0) > 0
           )
-          AND NOT EXISTS (
-            SELECT 1
-            FROM agent_execution_discovery_diagnostics diag
-            WHERE diag.agent_execution_id = ae.id
-              AND COALESCE(diag.missing_required_output_count, 0) = 0
-              AND COALESCE(diag.rejected_output_count, 0) = 0
-              AND COALESCE(diag.stale_output_count, 0) = 0
-          )
+          AND NOT "#,
+        clean_discovery_diagnostics_exists_sql!(),
+        r#"
           AND forge.field(wi.payload_json,'$.p058_claimed.agent_execution_id') IS NOT NULL
         ORDER BY wi.scheduled_at ASC, wi.rowid ASC
         "#,
-    )
+    ))
     .bind(AgentStatus::Failed.to_string())
     .bind(AgentStatus::Cancelled.to_string())
     .bind(WorkItemKind::InvokeAgent.to_string())
@@ -2559,7 +2544,7 @@ pub async fn running_invoke_agent_has_terminal_failed_outputs(
     pool: &PgPool,
     work_item_id: &str,
 ) -> Result<bool> {
-    let count = sqlx::query_scalar::<_, i64>(
+    let count = sqlx::query_scalar::<_, i64>(concat!(
         r#"
         SELECT COUNT(*)
         FROM work_items wi
@@ -2581,16 +2566,11 @@ pub async fn running_invoke_agent_has_terminal_failed_outputs(
             facts.output_settlement IN ($6, $7)
             AND COALESCE(facts.valid_required_outputs, 0) > 0
           )
-          AND NOT EXISTS (
-            SELECT 1
-            FROM agent_execution_discovery_diagnostics diag
-            WHERE diag.agent_execution_id = ae.id
-              AND COALESCE(diag.missing_required_output_count, 0) = 0
-              AND COALESCE(diag.rejected_output_count, 0) = 0
-              AND COALESCE(diag.stale_output_count, 0) = 0
-          )
+          AND NOT "#,
+        clean_discovery_diagnostics_exists_sql!(),
+        r#"
         "#,
-    )
+    ))
     .bind(AgentStatus::Failed.to_string())
     .bind(AgentStatus::Cancelled.to_string())
     .bind(work_item_id)
@@ -2614,16 +2594,7 @@ pub async fn requeue_stale_starting_invoke_agent_sessions(
     reason: &str,
 ) -> Result<u64> {
     let tx_started = Instant::now();
-    let mut tx = begin_registered_immediate_transaction(
-        pool,
-        crate::writer::class_a_operation(
-            "work_items.requeue_stale_starting_invoke_agent_sessions",
-            crate::write_class::WriteLane::CriticalBarrier,
-            "work_items.requeue_stale_starting_invoke_agent_sessions",
-        ),
-        "work_items.requeue_stale_starting_invoke_agent_sessions",
-    )
-    .await?;
+    let mut tx = begin_barrier_tx(pool, "work_items.requeue_stale_starting_invoke_agent_sessions", "work_items.requeue_stale_starting_invoke_agent_sessions").await?;
     let requeued = requeue_stale_starting_invoke_agent_sessions_tx(
         &mut tx,
         scheduled_at,
@@ -2650,16 +2621,7 @@ pub async fn requeue_stale_pre_session_invoke_agents(
     reason: &str,
 ) -> Result<u64> {
     let tx_started = Instant::now();
-    let mut tx = begin_registered_immediate_transaction(
-        pool,
-        crate::writer::class_a_operation(
-            "work_items.requeue_stale_pre_session_invoke_agents",
-            crate::write_class::WriteLane::CriticalBarrier,
-            "work_items.requeue_stale_pre_session_invoke_agents",
-        ),
-        "work_items.requeue_stale_pre_session_invoke_agents",
-    )
-    .await?;
+    let mut tx = begin_barrier_tx(pool, "work_items.requeue_stale_pre_session_invoke_agents", "work_items.requeue_stale_pre_session_invoke_agents").await?;
     let requeued = requeue_stale_pre_session_invoke_agents_tx(
         &mut tx,
         scheduled_at,
@@ -2722,19 +2684,7 @@ pub async fn requeue_stale_pre_session_invoke_agents_tx(
         let payload_json: String = row.get("payload_json");
         let mut payload = serde_json::from_str::<serde_json::Value>(&payload_json)
             .unwrap_or_else(|_| serde_json::json!({}));
-        let xcode_required = payload
-            .get("xcode_broker_required")
-            .and_then(|value| value.as_bool())
-            .unwrap_or(false)
-            || payload
-                .get("requested_mcp_server_ids")
-                .and_then(|value| value.as_array())
-                .map(|servers| {
-                    servers
-                        .iter()
-                        .any(|server| server.as_str() == Some("xcode"))
-                })
-                .unwrap_or(false);
+        let xcode_required = payload_requires_xcode_startup_grace(&payload);
         let stale_cutoff = if xcode_required {
             xcode_stale_cutoff
         } else {
@@ -2749,27 +2699,13 @@ pub async fn requeue_stale_pre_session_invoke_agents_tx(
         }
 
         supersede_abandoned_preclaim_for_retry_tx(tx, &item_id, &payload, scheduled_at).await?;
-        let (source_cj_id_opt, mut integrity) =
-            p082_resolve_source_command_journal_id_for_work_item_tx(
-                tx,
-                &payload,
-                &run_id_for_repair,
-            )
-            .await?;
-        let (source_cj_id, integrity) = match source_cj_id_opt {
-            Some(ref id) => (id.clone(), integrity),
-            None => {
-                if integrity != "tamper_detected" {
-                    integrity = "unavailable";
-                }
-                ("no-journal-found".to_string(), integrity)
-            }
-        };
-        let stale_after_ms = if xcode_required {
-            domain::recovery_matrix::XCODE_STARTUP_GRACE_SECONDS * 1_000_i64
-        } else {
-            domain::recovery_matrix::STANDARD_STARTUP_GRACE_SECONDS * 1_000_i64
-        };
+        let (source_cj_id, integrity, stale_after_ms) = p082_resolve_journal_and_grace_tx(
+            tx,
+            &payload,
+            &run_id_for_repair,
+            xcode_required,
+        )
+        .await?;
         let repair_id = format!("p082-stale-pre-session:{item_id}");
         let operator_message = if xcode_required {
             Some(format!(
@@ -2893,19 +2829,7 @@ pub async fn requeue_stale_starting_invoke_agent_sessions_tx(
             .unwrap_or_default();
         let mut payload = serde_json::from_str::<serde_json::Value>(&payload_json)
             .unwrap_or_else(|_| serde_json::json!({}));
-        let xcode_required = payload
-            .get("xcode_broker_required")
-            .and_then(|value| value.as_bool())
-            .unwrap_or(false)
-            || payload
-                .get("requested_mcp_server_ids")
-                .and_then(|value| value.as_array())
-                .map(|servers| {
-                    servers
-                        .iter()
-                        .any(|server| server.as_str() == Some("xcode"))
-                })
-                .unwrap_or(false);
+        let xcode_required = payload_requires_xcode_startup_grace(&payload);
         let stale_cutoff = if xcode_required {
             xcode_stale_cutoff
         } else {
@@ -2966,11 +2890,18 @@ pub async fn requeue_stale_starting_invoke_agent_sessions_tx(
         .await
         .context("insert stale ACP startup session invalidation event")?;
 
-        let stale_after_ms = if xcode_required {
-            domain::recovery_matrix::XCODE_STARTUP_GRACE_SECONDS * 1_000_i64
-        } else {
-            domain::recovery_matrix::STANDARD_STARTUP_GRACE_SECONDS * 1_000_i64
-        };
+        // Resolve the source command journal id with the same ownership check
+        // used by the other P082 startup-repair paths. A payload-provided id
+        // is only valid if command_journal.run_id matches the authoritative
+        // work_items.run_id; otherwise the readback must record tamper evidence
+        // and fall back to a same-run journal id.
+        let (source_cj_id, integrity, stale_after_ms) = p082_resolve_journal_and_grace_tx(
+            tx,
+            &payload,
+            &run_id_for_repair,
+            xcode_required,
+        )
+        .await?;
         let repair_id = format!("p082-stale-startup:{session_generation_id}");
         let operator_message = if xcode_required {
             Some(format!(
@@ -2980,27 +2911,6 @@ pub async fn requeue_stale_starting_invoke_agent_sessions_tx(
             ))
         } else {
             None
-        };
-        // Resolve the source command journal id with the same ownership check
-        // used by the other P082 startup-repair paths. A payload-provided id
-        // is only valid if command_journal.run_id matches the authoritative
-        // work_items.run_id; otherwise the readback must record tamper evidence
-        // and fall back to a same-run journal id.
-        let (source_cj_id_opt, mut integrity) =
-            p082_resolve_source_command_journal_id_for_work_item_tx(
-                tx,
-                &payload,
-                &run_id_for_repair,
-            )
-            .await?;
-        let (source_cj_id, integrity) = match source_cj_id_opt {
-            Some(ref id) => (id.clone(), integrity),
-            None => {
-                if integrity != "tamper_detected" {
-                    integrity = "unavailable";
-                }
-                ("no-journal-found".to_string(), integrity)
-            }
         };
         let summary = domain::recovery_matrix::build_startup_repair_summary(
             &repair_id,
@@ -3076,41 +2986,26 @@ pub async fn cancel_pending_or_running_advance_by_run(
     completed_at: DateTime<Utc>,
     reason: &str,
 ) -> Result<u64> {
-    if let Some(changed) = advance_lifecycle::sweep(
+    advance_sweep_or_barrier!(
         pool,
         Sweep::Parked(run_id),
         completed_at,
         reason,
-    )
-    .await?
-    {
-        return Ok(changed);
-    }
-    let tx_started = Instant::now();
-    let mut tx = begin_registered_immediate_transaction(
-        pool,
-        crate::writer::class_a_operation(
-            "work_items.cancel_advance_for_parked_cursor",
-            crate::write_class::WriteLane::CriticalBarrier,
-            "work_items.cancel_advance_for_parked_cursor",
-        ),
         "work_items.cancel_advance_for_parked_cursor",
+        "work_items.cancel_advance_for_parked_cursor",
+        "commit cancel pending/running AdvanceRun work items by run",
+        |tx| cancel_pending_or_running_advance_by_run_tx(&mut tx, run_id, completed_at, reason).await?
     )
-    .await?;
-    let cancelled =
-        cancel_pending_or_running_advance_by_run_tx(&mut tx, run_id, completed_at, reason).await?;
-    tx.commit()
-        .await
-        .context("commit cancel pending/running AdvanceRun work items by run")?;
-    log_write_transaction("work_items.cancel_advance_for_parked_cursor", tx_started);
-    Ok(cancelled)
 }
 
-pub async fn cancel_pending_or_running_advance_by_run_tx(
+async fn cancel_pending_or_running_advance_matching_tx(
     tx: &mut Transaction<'_, Postgres>,
     run_id: RunId,
+    filter: AdvanceScopeFilter<'_>,
     completed_at: DateTime<Utc>,
     reason: &str,
+    select_ctx: &'static str,
+    update_ctx: &'static str,
 ) -> Result<u64> {
     queue::dispatch(&mut **tx).await?;
     let rows = sqlx::query(
@@ -3126,78 +3021,13 @@ pub async fn cancel_pending_or_running_advance_by_run_tx(
     .bind(WorkItemStatus::Running.to_string())
     .fetch_all(&mut **tx)
     .await
-    .context("select pending/running AdvanceRun work items by run")?;
+    .context(select_ctx)?;
     let mut cancelled = 0;
     for row in rows {
         let id: String = row.get("id");
         let payload: String = row.get("payload_json");
-        match classify_advance_payload_scope(&payload) {
-            AdvancePayloadScope::LegacyRunScoped => {
-                let result = sqlx::query(
-                    r#"UPDATE work_items
-                       SET status = $1, completed_at = $2, last_error = $3
-                       WHERE id = $4
-                         AND status IN ($5, $6)"#,
-                )
-                .bind(WorkItemStatus::Cancelled.to_string())
-                .bind(completed_at.to_rfc3339())
-                .bind(reason)
-                .bind(id)
-                .bind(WorkItemStatus::Pending.to_string())
-                .bind(WorkItemStatus::Running.to_string())
-                .execute(&mut **tx)
-                .await
-                .context("cancel run-scoped AdvanceRun work item")?;
-                cancelled += result.rows_affected();
-            }
-            AdvancePayloadScope::Targeted => {}
-            AdvancePayloadScope::Malformed(code) => {
-                quarantine_advance_work_item_tx(tx, &id, code).await?;
-            }
-        }
-    }
-    Ok(cancelled)
-}
-
-pub async fn cancel_pending_or_running_advance_by_retry_authority_tx(
-    tx: &mut Transaction<'_, Postgres>,
-    run_id: RunId,
-    retry_authority_id: &str,
-    target_stage_execution_id: StageExecutionId,
-    completed_at: DateTime<Utc>,
-    reason: &str,
-) -> Result<u64> {
-    queue::dispatch(&mut **tx).await?;
-    let rows = sqlx::query(
-        r#"SELECT id, payload_json
-           FROM work_items
-           WHERE run_id = $1
-             AND kind = $2
-             AND status IN ($3, $4)"#,
-    )
-    .bind(run_id.to_string())
-    .bind(WorkItemKind::AdvanceRun.to_string())
-    .bind(WorkItemStatus::Pending.to_string())
-    .bind(WorkItemStatus::Running.to_string())
-    .fetch_all(&mut **tx)
-    .await
-    .context("select pending/running targeted AdvanceRun work items")?;
-
-    let mut cancelled = 0;
-    for row in rows {
-        let id: String = row.get("id");
-        let payload: String = row.get("payload_json");
-        match advance_payload_matches_authority(
-            &payload,
-            retry_authority_id,
-            target_stage_execution_id,
-        ) {
-            AdvancePayloadAuthorityMatch::Match => {}
-            AdvancePayloadAuthorityMatch::NoMatch => continue,
-            AdvancePayloadAuthorityMatch::Malformed(code) => {
-                quarantine_advance_work_item_tx(tx, &id, code).await?;
-                continue;
-            }
+        if !advance_scope_matches_tx(tx, &id, &payload, &filter).await? {
+            continue;
         }
         let result = sqlx::query(
             r#"UPDATE work_items
@@ -3213,10 +3043,51 @@ pub async fn cancel_pending_or_running_advance_by_retry_authority_tx(
         .bind(WorkItemStatus::Running.to_string())
         .execute(&mut **tx)
         .await
-        .context("cancel targeted AdvanceRun work item")?;
+        .context(update_ctx)?;
         cancelled += result.rows_affected();
     }
     Ok(cancelled)
+}
+
+pub async fn cancel_pending_or_running_advance_by_run_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    run_id: RunId,
+    completed_at: DateTime<Utc>,
+    reason: &str,
+) -> Result<u64> {
+    cancel_pending_or_running_advance_matching_tx(
+        tx,
+        run_id,
+        AdvanceScopeFilter::LegacyRunScoped,
+        completed_at,
+        reason,
+        "select pending/running AdvanceRun work items by run",
+        "cancel run-scoped AdvanceRun work item",
+    )
+    .await
+}
+
+pub async fn cancel_pending_or_running_advance_by_retry_authority_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    run_id: RunId,
+    retry_authority_id: &str,
+    target_stage_execution_id: StageExecutionId,
+    completed_at: DateTime<Utc>,
+    reason: &str,
+) -> Result<u64> {
+    cancel_pending_or_running_advance_matching_tx(
+        tx,
+        run_id,
+        AdvanceScopeFilter::Authority {
+            id: retry_authority_id,
+            target: target_stage_execution_id,
+        },
+        completed_at,
+        reason,
+        "select pending/running targeted AdvanceRun work items",
+        "cancel targeted AdvanceRun work item",
+    )
+    .await
 }
 
 pub async fn requeue_running_invoke_agent_by_stage_for_host_interruption(
@@ -3227,16 +3098,7 @@ pub async fn requeue_running_invoke_agent_by_stage_for_host_interruption(
     scheduled_at: DateTime<Utc>,
 ) -> Result<Vec<String>> {
     let tx_started = Instant::now();
-    let mut tx = begin_registered_immediate_transaction(
-        pool,
-        crate::writer::class_a_operation(
-            "work_items.requeue_host_interruption_invoke",
-            crate::write_class::WriteLane::CriticalBarrier,
-            "work_items.requeue_host_interruption_invoke",
-        ),
-        "work_items.requeue_host_interruption_invoke",
-    )
-    .await?;
+    let mut tx = begin_barrier_tx(pool, "work_items.requeue_host_interruption_invoke", "work_items.requeue_host_interruption_invoke").await?;
     let requeued = requeue_running_invoke_agent_by_stage_for_host_interruption_tx(
         &mut tx,
         run_id,
@@ -3319,7 +3181,6 @@ async fn requeue_host_interrupted_invoke_tx(
     };
     let candidate_count = rows.len();
 
-    let pending = WorkItemStatus::Pending.to_string();
     let scheduled_at_rfc3339 = scheduled_at.to_rfc3339();
     let mut requeued = Vec::new();
 
@@ -3366,26 +3227,15 @@ async fn requeue_host_interrupted_invoke_tx(
                 }),
             );
         }
-        let updated = sqlx::query(
-            r#"UPDATE work_items
-               SET status = $1,
-                   payload_json = $2,
-                   scheduled_at = $3,
-                   started_at = NULL,
-                   completed_at = NULL,
-                   failed_at = NULL,
-                   last_error = NULL
-               WHERE id = $4 AND status = $5"#,
+        let updated = reset_running_work_item_scheduled_tx(
+            tx,
+            &item_id,
+            &payload,
+            &scheduled_at_rfc3339,
+            None,
+            "requeue running InvokeAgent work item for host interruption",
         )
-        .bind(&pending)
-        .bind(serde_json::to_string(&payload)?)
-        .bind(&scheduled_at_rfc3339)
-        .bind(&item_id)
-        .bind(&running)
-        .execute(&mut **tx)
-        .await
-        .context("requeue running InvokeAgent work item for host interruption")?
-        .rows_affected();
+        .await?;
         if updated == 1 {
             if let Some((agent_execution_id, epoch_id)) = execution {
                 sqlx::query(
@@ -3514,16 +3364,7 @@ pub async fn requeue_running_invoke_agent_after_active_prompt_close(
     reason: &str,
 ) -> Result<bool> {
     let tx_started = Instant::now();
-    let mut tx = begin_registered_immediate_transaction(
-        pool,
-        crate::writer::class_a_operation(
-            "work_items.requeue_active_prompt_closed_invoke",
-            crate::write_class::WriteLane::CriticalBarrier,
-            "work_items.requeue_active_prompt_closed_invoke",
-        ),
-        "work_items.requeue_active_prompt_closed_invoke",
-    )
-    .await?;
+    let mut tx = begin_barrier_tx(pool, "work_items.requeue_active_prompt_closed_invoke", "work_items.requeue_active_prompt_closed_invoke").await?;
     let requeued = requeue_running_invoke_agent_after_active_prompt_close_tx(
         &mut tx,
         work_item_id,
@@ -3548,24 +3389,16 @@ pub async fn requeue_running_invoke_agent_after_active_prompt_close_tx(
     scheduled_at: DateTime<Utc>,
     reason: &str,
 ) -> Result<bool> {
-    let row = sqlx::query(
-        r#"SELECT payload_json
-           FROM work_items
-           WHERE id = $1 AND kind = $2 AND status = $3"#,
+    let Some(mut payload) = load_running_invoke_agent_payload_tx(
+        tx,
+        work_item_id,
+        "load running InvokeAgent work item for active prompt close requeue",
+        "parse InvokeAgent payload for requeue",
     )
-    .bind(work_item_id)
-    .bind(WorkItemKind::InvokeAgent.to_string())
-    .bind(WorkItemStatus::Running.to_string())
-    .fetch_optional(&mut **tx)
-    .await
-    .context("load running InvokeAgent work item for active prompt close requeue")?;
-
-    let Some(row) = row else {
+    .await?
+    else {
         return Ok(false);
     };
-    let payload_json: String = row.get("payload_json");
-    let mut payload: serde_json::Value =
-        serde_json::from_str(&payload_json).context("parse InvokeAgent payload for requeue")?;
     let current_claim = payload
         .pointer("/p058_claimed/artifact_claim_key")
         .cloned()
@@ -3593,26 +3426,15 @@ pub async fn requeue_running_invoke_agent_after_active_prompt_close_tx(
     }
 
     let scheduled_at_rfc3339 = scheduled_at.to_rfc3339();
-    let updated = sqlx::query(
-        r#"UPDATE work_items
-           SET status = $1,
-               payload_json = $2,
-               scheduled_at = $3,
-               started_at = NULL,
-               completed_at = NULL,
-               failed_at = NULL,
-               last_error = NULL
-           WHERE id = $4 AND status = $5"#,
+    let updated = reset_running_work_item_scheduled_tx(
+        tx,
+        work_item_id,
+        &payload,
+        &scheduled_at_rfc3339,
+        None,
+        "requeue running InvokeAgent work item after active prompt close",
     )
-    .bind(WorkItemStatus::Pending.to_string())
-    .bind(serde_json::to_string(&payload)?)
-    .bind(&scheduled_at_rfc3339)
-    .bind(work_item_id)
-    .bind(WorkItemStatus::Running.to_string())
-    .execute(&mut **tx)
-    .await
-    .context("requeue running InvokeAgent work item after active prompt close")?
-    .rows_affected();
+    .await?;
 
     if updated != 1 {
         return Ok(false);
@@ -3639,16 +3461,7 @@ pub async fn requeue_running_invoke_agent_after_provider_capacity_wait(
     reason: &str,
 ) -> Result<bool> {
     let tx_started = Instant::now();
-    let mut tx = begin_registered_immediate_transaction(
-        pool,
-        crate::writer::class_a_operation(
-            "work_items.requeue_provider_capacity_invoke",
-            crate::write_class::WriteLane::CriticalBarrier,
-            "work_items.requeue_provider_capacity_invoke",
-        ),
-        "work_items.requeue_provider_capacity_invoke",
-    )
-    .await?;
+    let mut tx = begin_barrier_tx(pool, "work_items.requeue_provider_capacity_invoke", "work_items.requeue_provider_capacity_invoke").await?;
     let requeued = requeue_running_invoke_agent_after_provider_capacity_wait_tx(
         &mut tx,
         work_item_id,
@@ -3671,24 +3484,16 @@ pub async fn requeue_running_invoke_agent_after_provider_capacity_wait_tx(
     scheduled_at: DateTime<Utc>,
     reason: &str,
 ) -> Result<bool> {
-    let row = sqlx::query(
-        r#"SELECT payload_json
-           FROM work_items
-           WHERE id = $1 AND kind = $2 AND status = $3"#,
+    let Some(mut payload) = load_running_invoke_agent_payload_tx(
+        tx,
+        work_item_id,
+        "load running InvokeAgent work item for provider capacity requeue",
+        "parse InvokeAgent payload for provider capacity requeue",
     )
-    .bind(work_item_id)
-    .bind(WorkItemKind::InvokeAgent.to_string())
-    .bind(WorkItemStatus::Running.to_string())
-    .fetch_optional(&mut **tx)
-    .await
-    .context("load running InvokeAgent work item for provider capacity requeue")?;
-
-    let Some(row) = row else {
+    .await?
+    else {
         return Ok(false);
     };
-    let payload_json: String = row.get("payload_json");
-    let mut payload: serde_json::Value = serde_json::from_str(&payload_json)
-        .context("parse InvokeAgent payload for provider capacity requeue")?;
     if let Some(object) = payload.as_object_mut() {
         object.remove("p058_claimed");
         object.insert(
@@ -3702,27 +3507,15 @@ pub async fn requeue_running_invoke_agent_after_provider_capacity_wait_tx(
     }
 
     let scheduled_at_rfc3339 = scheduled_at.to_rfc3339();
-    let updated = sqlx::query(
-        r#"UPDATE work_items
-           SET status = $1,
-               payload_json = $2,
-               scheduled_at = $3,
-               started_at = NULL,
-               completed_at = NULL,
-               failed_at = NULL,
-               last_error = $4
-           WHERE id = $5 AND status = $6"#,
+    let updated = reset_running_work_item_scheduled_tx(
+        tx,
+        work_item_id,
+        &payload,
+        &scheduled_at_rfc3339,
+        Some(reason),
+        "requeue running InvokeAgent work item after provider capacity wait",
     )
-    .bind(WorkItemStatus::Pending.to_string())
-    .bind(serde_json::to_string(&payload)?)
-    .bind(&scheduled_at_rfc3339)
-    .bind(reason)
-    .bind(work_item_id)
-    .bind(WorkItemStatus::Running.to_string())
-    .execute(&mut **tx)
-    .await
-    .context("requeue running InvokeAgent work item after provider capacity wait")?
-    .rows_affected();
+    .await?;
 
     if updated != 1 {
         return Ok(false);
@@ -3767,16 +3560,7 @@ pub async fn complete_attempt_with_capacity(
         return Ok(result);
     }
     let tx_started = Instant::now();
-    let mut tx = begin_registered_immediate_transaction(
-        pool,
-        crate::writer::class_a_operation(
-            "work_items.complete",
-            crate::write_class::WriteLane::CriticalBarrier,
-            "work_items.complete",
-        ),
-        "work_items.complete",
-    )
-    .await?;
+    let mut tx = begin_barrier_tx(pool, "work_items.complete", "work_items.complete").await?;
     // A native settlement might have won between the lookup and exclusive
     // admission. End this reservation before reconciling its owner receipt.
     if tx.scheduler_store().is_some() && sqlx::query_scalar::<_, bool>(
@@ -3973,7 +3757,7 @@ async fn validate_running_invoke_completion_has_valid_outputs_tx(
                 "refusing to complete running InvokeAgent work item {work_item_id}: missing stage_execution_id"
             )
         })?;
-    let valid_outputs = sqlx::query_scalar::<_, i64>(
+    let valid_outputs = sqlx::query_scalar::<_, i64>(concat!(
         r#"SELECT COUNT(*)
            FROM work_items wi
            JOIN stage_executions se
@@ -4009,16 +3793,11 @@ async fn validate_running_invoke_completion_has_valid_outputs_tx(
                    AND gen.valid = 1
                    AND gen.source_generation_verified = 1
                )
-               OR EXISTS (
-                 SELECT 1
-                 FROM agent_execution_discovery_diagnostics diag
-                 WHERE diag.agent_execution_id = ae.id
-                   AND COALESCE(diag.missing_required_output_count, 0) = 0
-                   AND COALESCE(diag.rejected_output_count, 0) = 0
-                   AND COALESCE(diag.stale_output_count, 0) = 0
-               )
+               OR "#,
+        clean_discovery_diagnostics_exists_sql!(),
+        r#"
              )"#,
-    )
+    ))
     .bind(agent_execution_id)
     .bind(work_item_id)
     .bind(payload_stage_execution_id)
@@ -4120,16 +3899,7 @@ async fn fail_checked_attempt(
     unaccepted_attempt: Option<i64>,
 ) -> Result<scheduler::RefreshQueueSummariesResult> {
     let tx_started = Instant::now();
-    let mut tx = begin_registered_immediate_transaction(
-        pool,
-        crate::writer::class_a_operation(
-            "work_items.fail",
-            crate::write_class::WriteLane::CriticalBarrier,
-            "work_items.fail",
-        ),
-        "work_items.fail",
-    )
-    .await?;
+    let mut tx = begin_barrier_tx(pool, "work_items.fail", "work_items.fail").await?;
     if let Some(attempt) = unaccepted_attempt {
         // A replaced claim, a concurrent completion, or an incomplete or
         // corrupt acceptance must never be downgraded to an agent failure.
@@ -4804,16 +4574,7 @@ pub async fn requeue_attempt_after_transient_persistence_contention(
         }
     }
     let tx_started = Instant::now();
-    let mut tx = begin_registered_immediate_transaction(
-        pool,
-        crate::writer::class_a_operation(
-            "work_items.requeue_transient_persistence_contention",
-            crate::write_class::WriteLane::CriticalBarrier,
-            "work_items.requeue_transient_persistence_contention",
-        ),
-        "work_items.requeue_transient_persistence_contention",
-    )
-    .await?;
+    let mut tx = begin_barrier_tx(pool, "work_items.requeue_transient_persistence_contention", "work_items.requeue_transient_persistence_contention").await?;
     let row = sqlx::query(
         r#"SELECT attempt_count, kind, payload_json FROM work_items WHERE id = $1 AND status = $2"#,
     )
@@ -4947,16 +4708,7 @@ pub async fn is_current_invoke_agent_attempt_tx(
 
 pub async fn cancel_running_by_run(pool: &PgPool, run_id: RunId) -> Result<()> {
     let tx_started = Instant::now();
-    let mut tx = begin_registered_immediate_transaction(
-        pool,
-        crate::writer::class_a_operation(
-            "work_items.cancel_running_by_run",
-            crate::write_class::WriteLane::CriticalBarrier,
-            "work_items.cancel_running_by_run",
-        ),
-        "work_items.cancel_running_by_run",
-    )
-    .await?;
+    let mut tx = begin_barrier_tx(pool, "work_items.cancel_running_by_run", "work_items.cancel_running_by_run").await?;
     let at = Utc::now();
     tx.stage_advance_action(crate::session_store::AdvanceAction::CancelRunning {
         run: run_id,
@@ -5101,27 +4853,10 @@ pub async fn find_by_id(pool: &PgPool, id: &str) -> Result<Option<WorkItem>> {
     row.as_ref().map(parse_work_item_pg_row).transpose()
 }
 
-pub async fn list_by_run(pool: &PgPool, run_id: RunId) -> Result<Vec<WorkItem>> {
-    if let Some(store) = crate::session_store::get(pool) {
-        return advance::read(&store,None,Some(run_id.to_string()),None).await;
-    }
-    let run_id_str = run_id.to_string();
-    let rows = sqlx::query(concat!(
-        "SELECT ",
-        work_item_columns!(),
-        " FROM work_items WHERE run_id = $1 ORDER BY created_at ASC"
-    ))
-    .bind(run_id_str)
-    .fetch_all(pool)
-    .await
-    .context("list work items by run")?;
-
-    rows.iter().map(parse_work_item_pg_row).collect()
-}
-
-pub async fn list_by_run_tx(
-    tx: &mut Transaction<'_, Postgres>,
+async fn list_by_run_exec<'e>(
+    executor: impl sqlx::Executor<'e, Database = Postgres>,
     run_id: RunId,
+    context: &'static str,
 ) -> Result<Vec<WorkItem>> {
     let rows = sqlx::query(concat!(
         "SELECT ",
@@ -5129,11 +4864,25 @@ pub async fn list_by_run_tx(
         " FROM work_items WHERE run_id = $1 ORDER BY created_at ASC"
     ))
     .bind(run_id.to_string())
-    .fetch_all(&mut **tx)
+    .fetch_all(executor)
     .await
-    .context("list work items by run in transaction")?;
+    .context(context)?;
 
     rows.iter().map(parse_work_item_pg_row).collect()
+}
+
+pub async fn list_by_run(pool: &PgPool, run_id: RunId) -> Result<Vec<WorkItem>> {
+    if let Some(store) = crate::session_store::get(pool) {
+        return advance::read(&store,None,Some(run_id.to_string()),None).await;
+    }
+    list_by_run_exec(pool, run_id, "list work items by run").await
+}
+
+pub async fn list_by_run_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    run_id: RunId,
+) -> Result<Vec<WorkItem>> {
+    list_by_run_exec(&mut **tx, run_id, "list work items by run in transaction").await
 }
 
 pub async fn list_by_status(pool: &PgPool, status: WorkItemStatus) -> Result<Vec<WorkItem>> {
@@ -5781,16 +5530,14 @@ mod tests {
             enqueue(
                 &pool,
                 &WorkItem {
-                    id: id.into(),
-                    kind: WorkItemKind::InvokeAgent,
-                    payload_json: "{}".into(),
-                    status: WorkItemStatus::Pending,
-                    run_id: None,
-                    stage_id: None,
                     created_at: now,
-                    scheduled_at,
-                    attempt_count: 0,
-                    last_error: None,
+                    ..crate::test_harness::pending_work_item(
+                        id,
+                        WorkItemKind::InvokeAgent,
+                        None,
+                        "{}",
+                        scheduled_at,
+                    )
                 },
             )
             .await
@@ -6607,7 +6354,7 @@ pub async fn finish_advance_attempt(
     {
         return Ok(changed);
     }
-    let mut tx=begin_registered_immediate_transaction(pool,crate::writer::class_a_operation(operation,crate::write_class::WriteLane::CriticalBarrier,format!("{id}:{attempt}")),operation).await?;
+    let mut tx = begin_barrier_tx(pool, operation, format!("{id}:{attempt}")).await?;
     if !advance_mutation_allowed_tx(&mut tx,id).await? {tx.commit().await?;return Ok(false);}
     let now=Utc::now().to_rfc3339();
     let changed=sqlx::query("UPDATE work_items SET status=$1,last_error=$2,scheduled_at=COALESCE($3,scheduled_at),completed_at=CASE WHEN $1='completed' THEN $4 ELSE completed_at END,failed_at=CASE WHEN $1='failed' THEN $4 ELSE failed_at END,started_at=CASE WHEN $1='pending' THEN NULL ELSE started_at END WHERE id=$5 AND kind='advance_run' AND status='running' AND attempt_count=$6")

@@ -10,290 +10,196 @@ use std::time::{Duration, Instant};
 mod historical;
 
 
-fn spawn_mcp_child(extra_env: &[(&str, &str)]) -> (tempfile::TempDir, PathBuf, std::process::Child) {
-    let (home, principal_path) = write_principal_fixture();
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
-        .block_on(pg_fixture::daemon(home.path(), None))
-        .unwrap();
-    let mut cmd = historical::command(home.path());
-    cmd.env("CHAINWORKS_TEST_TRANSPORT", "mcp")
-        .env("CHAINWORKS_AUTH_PRINCIPALS_PATH", &principal_path);
-    for (k, v) in extra_env {
-        cmd.env(k, v);
+const KNOWN_TOKEN: &str = "known-mcp-token-xxxxxxxxxxxxxxxx";
+
+struct McpClient {
+    _home: tempfile::TempDir,
+    principal_path: PathBuf,
+    child: std::process::Child,
+    stdin: std::process::ChildStdin,
+    stdout_reader: BufReader<std::process::ChildStdout>,
+}
+
+impl McpClient {
+    fn spawn(extra_env: &[(&str, &str)]) -> Self {
+        let (_home, principal_path) = write_principal_fixture();
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(pg_fixture::daemon(_home.path(), None))
+            .unwrap();
+        let mut cmd = historical::command(_home.path());
+        cmd.env("CHAINWORKS_TEST_TRANSPORT", "mcp")
+            .env("CHAINWORKS_AUTH_PRINCIPALS_PATH", &principal_path);
+        for (k, v) in extra_env {
+            cmd.env(k, v);
+        }
+        let mut child = cmd
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn control-plane in mcp mode");
+        let stdin = child.stdin.take().expect("stdin should be piped");
+        let stdout_reader = BufReader::new(child.stdout.take().expect("stdout should be piped"));
+        Self {
+            _home,
+            principal_path,
+            child,
+            stdin,
+            stdout_reader,
+        }
     }
-    let child = cmd
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn control-plane in mcp mode");
-    (home, principal_path, child)
+
+    fn send_raw_line(&mut self, frame: &str) -> String {
+        writeln!(self.stdin, "{frame}").expect("write stdio request");
+        self.stdin.flush().expect("flush stdio request");
+        let mut line = String::new();
+        self.stdout_reader
+            .read_line(&mut line)
+            .expect("read stdout line");
+        line
+    }
+
+    fn send_raw(&mut self, frame: &str) -> serde_json::Value {
+        let line = self.send_raw_line(frame);
+        serde_json::from_str(line.trim()).expect("stdio response should be JSON")
+    }
+
+    fn call(&mut self, id: u64, method: &str, params: serde_json::Value) -> serde_json::Value {
+        let req = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": method,
+            "params": params,
+        });
+        self.send_raw(&req.to_string())
+    }
+
+    fn init_with_token(&mut self, id: u64, token: &str) -> serde_json::Value {
+        self.call(
+            id,
+            "initialize",
+            serde_json::json!({ "clientInfo": { "principal_token": token } }),
+        )
+    }
+
+    fn init_known(&mut self) -> serde_json::Value {
+        let resp = self.init_with_token(1, KNOWN_TOKEN);
+        assert!(resp["result"]["serverInfo"]["name"].as_str().is_some());
+        resp
+    }
+
+    fn reload_principals(&self, json: &str) {
+        fs::write(&self.principal_path, json).expect("write updated principal fixture");
+        set_owner_only_permissions(&self.principal_path);
+        std::thread::sleep(Duration::from_millis(1500));
+    }
+
+    fn kill_and_cleanup(mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let _ = fs::remove_file(&self.principal_path);
+    }
+
+    fn assert_exits(mut self, timeout: Duration) {
+        let deadline = Instant::now() + timeout;
+        loop {
+            if self.child.try_wait().expect("poll child exit").is_some() {
+                let _ = fs::remove_file(&self.principal_path);
+                return;
+            }
+            if Instant::now() >= deadline {
+                let _ = self.child.kill();
+                let _ = self.child.wait();
+                panic!("child did not exit within {:?}", timeout);
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+    }
+}
+
+fn assert_unauthorized(response: &serde_json::Value) {
+    assert_eq!(response["error"]["code"], -32000);
+    // SEC-REQ-1: All auth failures collapse to a single opaque message.
+    assert_eq!(response["error"]["message"], "unauthorized");
 }
 
 #[test]
 fn mcp_mode_keeps_stdout_protocol_clean_for_initialize() {
-    let (_home, principal_path, mut child) = spawn_mcp_child(&[]);
-
-    let stdin = child.stdin.as_mut().expect("stdin should be piped");
-    writeln!(
-        stdin,
-        "{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{{}}}}"
-    )
-    .expect("write initialize request");
-    stdin.flush().expect("flush initialize request");
-
-    let stdout = child.stdout.take().expect("stdout should be piped");
-    let mut stdout_reader = BufReader::new(stdout);
-    let mut first_line = String::new();
-    stdout_reader
-        .read_line(&mut first_line)
-        .expect("read first stdout line");
-
+    let mut client = McpClient::spawn(&[]);
+    let first_line =
+        client.send_raw_line(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#);
     assert!(
         first_line.trim_start().starts_with("{\"jsonrpc\":"),
         "stdout must start with MCP JSON-RPC, got: {}",
         first_line
     );
-
-    let _ = child.kill();
-    let _ = child.wait();
-    let _ = fs::remove_file(principal_path);
+    client.kill_and_cleanup();
 }
 
 #[test]
 fn test_mcp_stdio_rejects_first_frame_other_than_initialize() {
-    let (_home, principal_path, mut child) = spawn_mcp_child(&[]);
-
-    let stdin = child.stdin.as_mut().expect("stdin should be piped");
-    writeln!(
-        stdin,
-        "{{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/list\",\"params\":{{}}}}"
-    )
-    .expect("write pre-initialize request");
-    stdin.flush().expect("flush pre-initialize request");
-
-    let stdout = child.stdout.take().expect("stdout should be piped");
-    let mut stdout_reader = BufReader::new(stdout);
-    let mut first_line = String::new();
-    stdout_reader
-        .read_line(&mut first_line)
-        .expect("read first stdout line");
-
-    let response: serde_json::Value =
-        serde_json::from_str(first_line.trim()).expect("stdio response should be JSON");
+    let mut client = McpClient::spawn(&[]);
+    let response = client.call(7, "tools/list", serde_json::json!({}));
     assert_eq!(response["error"]["code"], -32002);
     assert_eq!(response["error"]["message"], "server not initialized");
-
-    assert_child_exits(&mut child, Duration::from_secs(2));
-    let _ = fs::remove_file(principal_path);
+    client.assert_exits(Duration::from_secs(2));
 }
 
 #[test]
 fn test_mcp_stdio_rejects_initialize_without_principal_token() {
-    let (_home, principal_path, mut child) = spawn_mcp_child(&[]);
-
-    let stdin = child.stdin.as_mut().expect("stdin should be piped");
-    writeln!(
-        stdin,
-        "{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{{\"clientInfo\":{{}}}}}}"
-    )
-    .expect("write initialize request");
-    stdin.flush().expect("flush initialize request");
-
-    let stdout = child.stdout.take().expect("stdout should be piped");
-    let mut stdout_reader = BufReader::new(stdout);
-    let mut first_line = String::new();
-    stdout_reader
-        .read_line(&mut first_line)
-        .expect("read first stdout line");
-
-    let response: serde_json::Value =
-        serde_json::from_str(first_line.trim()).expect("stdio response should be JSON");
-    assert_eq!(response["error"]["code"], -32000);
-    // SEC-REQ-1: All auth failures collapse to a single opaque message.
-    assert_eq!(response["error"]["message"], "unauthorized");
-
-    assert_child_exits(&mut child, Duration::from_secs(2));
-    let _ = fs::remove_file(principal_path);
+    let mut client = McpClient::spawn(&[]);
+    let response = client.call(1, "initialize", serde_json::json!({ "clientInfo": {} }));
+    assert_unauthorized(&response);
+    client.assert_exits(Duration::from_secs(2));
 }
 
 #[test]
 fn test_mcp_stdio_rejects_initialize_with_unknown_principal_token() {
-    let (_home, principal_path, mut child) = spawn_mcp_child(&[]);
-
-    let stdin = child.stdin.as_mut().expect("stdin should be piped");
-    writeln!(
-        stdin,
-        "{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{{\"clientInfo\":{{\"principal_token\":\"unknown-mcp-token-xxxxxxxxxxxxxx\"}}}}}}"
-    )
-    .expect("write initialize request");
-    stdin.flush().expect("flush initialize request");
-
-    let stdout = child.stdout.take().expect("stdout should be piped");
-    let mut stdout_reader = BufReader::new(stdout);
-    let mut first_line = String::new();
-    stdout_reader
-        .read_line(&mut first_line)
-        .expect("read first stdout line");
-
-    let response: serde_json::Value =
-        serde_json::from_str(first_line.trim()).expect("stdio response should be JSON");
-    assert_eq!(response["error"]["code"], -32000);
-    // SEC-REQ-1: All auth failures collapse to a single opaque message.
-    assert_eq!(response["error"]["message"], "unauthorized");
-
-    assert_child_exits(&mut child, Duration::from_secs(2));
-    let _ = fs::remove_file(principal_path);
+    let mut client = McpClient::spawn(&[]);
+    let response = client.init_with_token(1, "unknown-mcp-token-xxxxxxxxxxxxxx");
+    assert_unauthorized(&response);
+    client.assert_exits(Duration::from_secs(2));
 }
 
 #[test]
 fn test_mcp_stdio_binds_principal_for_session_lifetime() {
-    let (_home, principal_path, mut child) = spawn_mcp_child(&[]);
-
-    let mut stdin = child.stdin.take().expect("stdin should be piped");
-    let stdout = child.stdout.take().expect("stdout should be piped");
-    let mut stdout_reader = BufReader::new(stdout);
-
-    writeln!(
-        stdin,
-        "{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{{\"clientInfo\":{{\"principal_token\":\"known-mcp-token-xxxxxxxxxxxxxxxx\"}}}}}}"
-    )
-    .expect("write initialize request");
-    stdin.flush().expect("flush initialize request");
-    let init_response = read_json_line(&mut stdout_reader);
-    assert!(init_response["result"]["serverInfo"]["name"]
-        .as_str()
-        .is_some());
-
-    writeln!(
-        stdin,
-        "{{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\",\"params\":{{}}}}"
-    )
-    .expect("write tools/list request");
-    stdin.flush().expect("flush tools/list request");
-    let tools_response = read_json_line(&mut stdout_reader);
+    let mut client = McpClient::spawn(&[]);
+    client.init_known();
+    let tools_response = client.call(2, "tools/list", serde_json::json!({}));
     let tools = tools_response["result"]["tools"].as_array().unwrap();
     assert!(tools.iter().any(|tool| tool["name"] == "runs_start"));
-
-    let _ = child.kill();
-    let _ = child.wait();
-    let _ = fs::remove_file(principal_path);
+    client.kill_and_cleanup();
 }
 
 #[test]
 fn sec_high_001_mcp_stdio_revalidates_session_after_principal_revocation() {
-    let (_home, principal_path, mut child) = spawn_mcp_child(&[("CHAINWORKS_PRINCIPALS_RELOAD_SECS", "1")]);
-
-    let mut stdin = child.stdin.take().expect("stdin should be piped");
-    let stdout = child.stdout.take().expect("stdout should be piped");
-    let mut stdout_reader = BufReader::new(stdout);
-
-    writeln!(
-        stdin,
-        "{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{{\"clientInfo\":{{\"principal_token\":\"known-mcp-token-xxxxxxxxxxxxxxxx\"}}}}}}"
-    )
-    .expect("write initialize request");
-    stdin.flush().expect("flush initialize request");
-    let init_response = read_json_line(&mut stdout_reader);
-    assert!(init_response["result"]["serverInfo"]["name"]
-        .as_str()
-        .is_some());
-
-    fs::write(&principal_path, revoked_principal_fixture_json()).expect("write revoked fixture");
-    set_owner_only_permissions(&principal_path);
-    std::thread::sleep(Duration::from_millis(1500));
-
-    writeln!(
-        stdin,
-        "{{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\",\"params\":{{}}}}"
-    )
-    .expect("write tools/list request after revocation");
-    stdin
-        .flush()
-        .expect("flush tools/list request after revocation");
-    let response = read_json_line(&mut stdout_reader);
-    assert_eq!(response["error"]["code"], -32000);
-    assert_eq!(response["error"]["message"], "unauthorized");
-
-    assert_child_exits(&mut child, Duration::from_secs(2));
-    let _ = fs::remove_file(principal_path);
+    let mut client = McpClient::spawn(&[("CHAINWORKS_PRINCIPALS_RELOAD_SECS", "1")]);
+    client.init_known();
+    client.reload_principals(r#"{"schema_version":2,"principals":[]}"#);
+    let response = client.call(2, "tools/list", serde_json::json!({}));
+    assert_unauthorized(&response);
+    client.assert_exits(Duration::from_secs(2));
 }
 
 #[test]
 fn sec_high_001_mcp_stdio_revalidates_session_after_principal_disabled() {
-    let (_home, principal_path, mut child) = spawn_mcp_child(&[("CHAINWORKS_PRINCIPALS_RELOAD_SECS", "1")]);
-
-    let mut stdin = child.stdin.take().expect("stdin should be piped");
-    let stdout = child.stdout.take().expect("stdout should be piped");
-    let mut stdout_reader = BufReader::new(stdout);
-
-    writeln!(
-        stdin,
-        "{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{{\"clientInfo\":{{\"principal_token\":\"known-mcp-token-xxxxxxxxxxxxxxxx\"}}}}}}"
-    )
-    .expect("write initialize request");
-    stdin.flush().expect("flush initialize request");
-    let init_response = read_json_line(&mut stdout_reader);
-    assert!(init_response["result"]["serverInfo"]["name"]
-        .as_str()
-        .is_some());
-
-    fs::write(&principal_path, disabled_principal_fixture_json()).expect("write disabled fixture");
-    set_owner_only_permissions(&principal_path);
-    std::thread::sleep(Duration::from_millis(1500));
-
-    writeln!(
-        stdin,
-        "{{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\",\"params\":{{}}}}"
-    )
-    .expect("write tools/list request after disable");
-    stdin
-        .flush()
-        .expect("flush tools/list request after disable");
-    let response = read_json_line(&mut stdout_reader);
-    assert_eq!(response["error"]["code"], -32000);
-    assert_eq!(response["error"]["message"], "unauthorized");
-
-    assert_child_exits(&mut child, Duration::from_secs(2));
-    let _ = fs::remove_file(principal_path);
+    let mut client = McpClient::spawn(&[("CHAINWORKS_PRINCIPALS_RELOAD_SECS", "1")]);
+    client.init_known();
+    client.reload_principals(&principal_fixture_json("operator", true));
+    let response = client.call(2, "tools/list", serde_json::json!({}));
+    assert_unauthorized(&response);
+    client.assert_exits(Duration::from_secs(2));
 }
 
 #[test]
 fn sec_high_001_mcp_stdio_revalidates_session_after_principal_rescope() {
-    let (_home, principal_path, mut child) = spawn_mcp_child(&[("CHAINWORKS_PRINCIPALS_RELOAD_SECS", "1")]);
-
-    let mut stdin = child.stdin.take().expect("stdin should be piped");
-    let stdout = child.stdout.take().expect("stdout should be piped");
-    let mut stdout_reader = BufReader::new(stdout);
-
-    writeln!(
-        stdin,
-        "{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{{\"clientInfo\":{{\"principal_token\":\"known-mcp-token-xxxxxxxxxxxxxxxx\"}}}}}}"
-    )
-    .expect("write initialize request");
-    stdin.flush().expect("flush initialize request");
-    let init_response = read_json_line(&mut stdout_reader);
-    assert!(init_response["result"]["serverInfo"]["name"]
-        .as_str()
-        .is_some());
-
-    fs::write(&principal_path, observer_rescoped_principal_fixture_json())
-        .expect("write re-scoped fixture");
-    set_owner_only_permissions(&principal_path);
-    std::thread::sleep(Duration::from_millis(1500));
-
-    writeln!(
-        stdin,
-        "{{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\",\"params\":{{}}}}"
-    )
-    .expect("write tools/list request after rescope");
-    stdin
-        .flush()
-        .expect("flush tools/list request after rescope");
-    let response = read_json_line(&mut stdout_reader);
+    let mut client = McpClient::spawn(&[("CHAINWORKS_PRINCIPALS_RELOAD_SECS", "1")]);
+    client.init_known();
+    client.reload_principals(&principal_fixture_json("observer", false));
+    let response = client.call(2, "tools/list", serde_json::json!({}));
     assert!(
         response.get("error").is_none(),
         "re-scoped stdio principal should remain authorized with current scope: {response}"
@@ -305,47 +211,17 @@ fn sec_high_001_mcp_stdio_revalidates_session_after_principal_rescope() {
         !tools.iter().any(|tool| tool["name"] == "runs_start"),
         "re-scoped Observer principal must not retain stale Operator runs.start capability"
     );
-
-    let _ = child.kill();
-    let _ = child.wait();
-    let _ = fs::remove_file(principal_path);
+    client.kill_and_cleanup();
 }
 
 #[test]
 fn test_mcp_stdio_rejects_reinitialize_mid_session() {
-    let (_home, principal_path, mut child) = spawn_mcp_child(&[]);
-
-    let mut stdin = child.stdin.take().expect("stdin should be piped");
-    let stdout = child.stdout.take().expect("stdout should be piped");
-    let mut stdout_reader = BufReader::new(stdout);
-
-    writeln!(
-        stdin,
-        "{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{{\"clientInfo\":{{\"principal_token\":\"known-mcp-token-xxxxxxxxxxxxxxxx\"}}}}}}"
-    )
-    .expect("write initialize request");
-    stdin.flush().expect("flush initialize request");
-    let _ = read_json_line(&mut stdout_reader);
-
-    writeln!(
-        stdin,
-        "{{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"initialize\",\"params\":{{\"clientInfo\":{{\"principal_token\":\"known-mcp-token-xxxxxxxxxxxxxxxx\"}}}}}}"
-    )
-    .expect("write second initialize request");
-    stdin.flush().expect("flush second initialize request");
-    let response = read_json_line(&mut stdout_reader);
+    let mut client = McpClient::spawn(&[]);
+    let _ = client.init_with_token(1, KNOWN_TOKEN);
+    let response = client.init_with_token(2, KNOWN_TOKEN);
     assert_eq!(response["error"]["code"], -32600);
     assert_eq!(response["error"]["message"], "Session already initialized");
-
-    let _ = child.kill();
-    let _ = child.wait();
-    let _ = fs::remove_file(principal_path);
-}
-
-fn read_json_line<R: BufRead>(reader: &mut R) -> serde_json::Value {
-    let mut line = String::new();
-    reader.read_line(&mut line).expect("read stdout line");
-    serde_json::from_str(line.trim()).expect("stdio response should be JSON")
+    client.kill_and_cleanup();
 }
 
 fn write_principal_fixture() -> (tempfile::TempDir, PathBuf) {
@@ -355,86 +231,32 @@ fn write_principal_fixture() -> (tempfile::TempDir, PathBuf) {
     fs::set_permissions(home.path(), fs::Permissions::from_mode(0o700))
         .expect("set principal fixture directory permissions");
     let principal_path = home.path().join("principals.json");
-    fs::write(&principal_path, principal_fixture_json()).expect("write principal fixture");
+    fs::write(&principal_path, principal_fixture_json("operator", false))
+        .expect("write principal fixture");
     set_owner_only_permissions(&principal_path);
     (home, principal_path)
 }
 
-fn principal_fixture_json() -> &'static str {
-    r#"{
-      "schema_version": 2,
-      "principals": [
-        {
-          "token": "known-mcp-token-xxxxxxxxxxxxxxxx",
-          "id": "default-operator",
-          "class": "operator",
-          "surface_policies": {
+fn principal_fixture_json(class: &str, disabled: bool) -> String {
+    let mut entry = serde_json::json!({
+        "token": KNOWN_TOKEN,
+        "id": "default-operator",
+        "class": class,
+        "surface_policies": {
             "graphql": {
-              "allow_queries": true,
-              "allow_subscriptions": true,
-              "allowed_mutations": ["approveApproval", "rejectApproval"]
+                "allow_queries": true,
+                "allow_subscriptions": true,
+                "allowed_mutations": ["approveApproval", "rejectApproval"]
             },
             "mcp": {
-              "allowed_tools": ["runs.start"]
+                "allowed_tools": ["runs.start"]
             }
-          }
         }
-      ]
-    }"#
-}
-
-fn revoked_principal_fixture_json() -> &'static str {
-    r#"{
-      "schema_version": 2,
-      "principals": []
-    }"#
-}
-
-fn disabled_principal_fixture_json() -> &'static str {
-    r#"{
-      "schema_version": 2,
-      "principals": [
-        {
-          "token": "known-mcp-token-xxxxxxxxxxxxxxxx",
-          "id": "default-operator",
-          "class": "operator",
-          "disabled": true,
-          "surface_policies": {
-            "graphql": {
-              "allow_queries": true,
-              "allow_subscriptions": true,
-              "allowed_mutations": ["approveApproval", "rejectApproval"]
-            },
-            "mcp": {
-              "allowed_tools": ["runs.start"]
-            }
-          }
-        }
-      ]
-    }"#
-}
-
-fn observer_rescoped_principal_fixture_json() -> &'static str {
-    r#"{
-      "schema_version": 2,
-      "principals": [
-        {
-          "token": "known-mcp-token-xxxxxxxxxxxxxxxx",
-          "id": "default-operator",
-          "class": "observer",
-          "surface_policies": {
-            "graphql": {
-              "allow_queries": true,
-              "allow_subscriptions": true,
-              "allowed_mutations": ["approveApproval", "rejectApproval"]
-            },
-            "mcp": {
-              "allowed_tools": ["runs.start"]
-            }
-          }
-        }
-      ]
-    }"#
+    });
+    if disabled {
+        entry["disabled"] = serde_json::json!(true);
+    }
+    serde_json::json!({ "schema_version": 2, "principals": [entry] }).to_string()
 }
 
 fn set_owner_only_permissions(path: &PathBuf) {
@@ -445,21 +267,6 @@ fn set_owner_only_permissions(path: &PathBuf) {
             .permissions();
         permissions.set_mode(0o600);
         fs::set_permissions(path, permissions).expect("set principal fixture permissions");
-    }
-}
-
-fn assert_child_exits(child: &mut std::process::Child, timeout: Duration) {
-    let deadline = Instant::now() + timeout;
-    loop {
-        if child.try_wait().expect("poll child exit").is_some() {
-            return;
-        }
-        if Instant::now() >= deadline {
-            let _ = child.kill();
-            let _ = child.wait();
-            panic!("child did not exit within {:?}", timeout);
-        }
-        std::thread::sleep(Duration::from_millis(25));
     }
 }
 

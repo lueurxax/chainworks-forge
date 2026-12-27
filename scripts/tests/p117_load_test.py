@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """P117 load measurement oracles. No daemon, networking, or Docker required."""
 import copy
+from datetime import datetime, timezone
 import hashlib
 import importlib.util
 import json
@@ -8,6 +9,7 @@ import os
 from pathlib import Path
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
@@ -38,12 +40,14 @@ def marked():
     mark = dict(publications[2])
     source = {'run_id':'r','name':mark['name'],'source_sha256':mark['sha256'],'producing_generation':mark['generation']}
     hit = {'run_id':'r','producing_generation':mark['generation'],'sources':[source]}
-    return {'runs':['r'],'saturation':{'peers':[{},{}]},'release_ms':4000,'release_wall_ms':4000,
+    commands = [writer(f'{kind}-{i}',kind,i) for i in range(2) for kind in ('approve','retry')]
+    return {'runs':['r'],'saturation':{'peers':[{},{}]},'release_ms':4000,
+            'waiting_at_release':sorted(row['write_id_hash'] for row in commands),'release_wall_ms':4000,
             'locked_targets': sorted('run-'+k+'-'+str(i) for k in ('approve','retry') for i in range(2)),
             'clock_drift_ms':.01,'accepted_at_release':3,'publications':publications,'marked':mark,
             'wal_samples':[[3000,4096],[4000,8192],[5000,8192]],'projection_released_ms':4050,
             'lag_read':{'start_ms':4020,'end_ms':4025,'sha256':mark['sha256']},
-            'operator':[writer(f'{kind}-{i}',kind,i) for i in range(2) for kind in ('approve','retry')],
+            'operator':commands,
             'search':[{'start_ms':4001,'end_ms':4015,'hits':[]},
                       {'start_ms':4026,'end_ms':4040,'hits':[]},
                       {'start_ms':4100,'end_ms':4150,'hits':[hit],'accepted_before':4,'accepted_count':4}]}
@@ -131,6 +135,38 @@ class SearchTests(unittest.TestCase):
         data['operator'][-1].update(reply_ms=34001,latency_ms=30201)
         with self.assertRaisesRegex(ValueError,'30 seconds'):
             search.verify_observations(data,1)
+
+    def test_reader_release_must_follow_an_observed_waiting_command(self):
+        for change in ({'waiting_at_release':[]}, {'waiting_at_release':['0'*16]},
+                       {'release_ms':3999.5}):
+            data = marked()
+            data.update(change)
+            with self.subTest(change=change),self.assertRaisesRegex(ValueError,'observed waiting command'):
+                search.marked_commands(data)
+
+    def queue_line(self, ms, event, key='0123456789abcdef', operation='command.RetryStage'):
+        stamp = datetime.fromtimestamp(1_000_000+ms/1000,timezone.utc).isoformat(timespec='microseconds')
+        return (f'{stamp} DEBUG db::pool: PostgreSQL command {event} '
+                f'db_operation="{operation}" write_id_hash={key}\n').encode()
+
+    def await_queue(self, log, moments):
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name)
+            (root/'daemon.log').write_bytes(b'before\n'+log)
+            with patch.object(search.time,'sleep'):
+                return search.await_waiting_commands(SimpleNamespace(root=root),len(b'before\n'),1_000_000,
+                                                     iter(moments).__next__)
+
+    def test_reader_waits_for_a_command_that_is_still_queued(self):
+        waiting = self.queue_line(4050,'queued')
+        # Too early, then queued for less than the proof, then released.
+        self.assertEqual(self.await_queue(waiting,[3990,4100,4151]),['0123456789abcdef'])
+        # A partial record or an executing command proves no waiting command.
+        for log in (waiting[:-20], waiting+self.queue_line(4060,'executing'),
+                    self.queue_line(4050,'queued',operation='command.CancelRun')):
+            self.assertEqual(self.await_queue(log,[4200,5100,5200]),[])
+        with self.assertRaisesRegex(ValueError,'twice'):
+            self.await_queue(waiting*2,[4200])
 
     def test_search_does_not_accept_same_bytes_or_name_only(self):
         for field in ('producing_generation','source_sha256','run_id','name'):

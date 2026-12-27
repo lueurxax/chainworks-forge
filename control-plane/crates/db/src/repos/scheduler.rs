@@ -291,21 +291,46 @@ async fn read_service_state(
     row.map(parse_service_state_row).transpose()
 }
 
+const QUEUE_SUMMARY_COLUMNS_SQL: &str = r#"scope, scope_id, run_id, stage_execution_id, provider_family, top_reason,
+                  queued_count, oldest_queued_age_ms, global_queue_depth, stale_after_ms, updated_at"#;
+
+const SELECT_HOST_INTERRUPTION_AFFECTED_EXECUTIONS_SQL: &str = r#"SELECT epoch_id, agent_execution_id, run_id, stage_execution_id, provider_family,
+                  action, previous_status, settlement_status, cleanup_status,
+                  quota_budget_effect, retry_enqueued_at, created_at
+           FROM host_interruption_affected_executions"#;
+
+const INSERT_DB_WRITER_OBSERVATION_SQL: &str = r#"INSERT INTO scheduler_db_writer_observations
+           (id, operation, wait_ms, observed_at)
+           VALUES ($1, $2, $3, $4)"#;
+
+const PENDING_INVOKE_AGENT_WORK_SQL: &str = r#"SELECT payload_json, run_id, scheduled_at
+           FROM work_items
+           WHERE kind = 'invoke_agent' AND status = 'pending' AND scheduled_at <= $1
+           ORDER BY scheduled_at ASC, rowid ASC"#;
+
+async fn list_queue_summaries_filtered(
+    pool: &PgPool,
+    where_clause: Option<&'static str>,
+    filter_value: Option<&str>,
+    context: &'static str,
+) -> Result<Vec<SchedulerQueueSummary>> {
+    let filter = where_clause.unwrap_or("");
+    let sql = format!(
+        "SELECT {QUEUE_SUMMARY_COLUMNS_SQL} FROM scheduler_queue_summaries {filter} ORDER BY updated_at DESC, scope ASC, scope_id ASC"
+    );
+    let mut query = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()));
+    if let Some(value) = filter_value {
+        query = query.bind(value);
+    }
+    let rows = query.fetch_all(pool).await.context(context)?;
+    rows.into_iter().map(parse_queue_summary_row).collect()
+}
+
 pub async fn list_queue_summaries(pool: &PgPool) -> Result<Vec<SchedulerQueueSummary>> {
     if let Some(store) = crate::session_store::get(pool) {
         return Ok(owner::current(&store).await?.1);
     }
-    let rows = sqlx::query(
-        r#"SELECT scope, scope_id, run_id, stage_execution_id, provider_family, top_reason,
-                  queued_count, oldest_queued_age_ms, global_queue_depth, stale_after_ms, updated_at
-           FROM scheduler_queue_summaries
-           ORDER BY updated_at DESC, scope ASC, scope_id ASC"#,
-    )
-    .fetch_all(pool)
-    .await
-    .context("list scheduler queue summaries")?;
-
-    rows.into_iter().map(parse_queue_summary_row).collect()
+    list_queue_summaries_filtered(pool, None, None, "list scheduler queue summaries").await
 }
 
 pub async fn upsert_queue_summary(
@@ -378,19 +403,13 @@ pub async fn list_queue_summaries_by_run(
             .filter(|s| s.run_id.as_deref() == Some(run_id))
             .collect());
     }
-    let rows = sqlx::query(
-        r#"SELECT scope, scope_id, run_id, stage_execution_id, provider_family, top_reason,
-                  queued_count, oldest_queued_age_ms, global_queue_depth, stale_after_ms, updated_at
-           FROM scheduler_queue_summaries
-           WHERE run_id = $1
-           ORDER BY updated_at DESC, scope ASC, scope_id ASC"#,
+    list_queue_summaries_filtered(
+        pool,
+        Some("WHERE run_id = $1"),
+        Some(run_id),
+        "list scheduler queue summaries by run",
     )
-    .bind(run_id)
-    .fetch_all(pool)
     .await
-    .context("list scheduler queue summaries by run")?;
-
-    rows.into_iter().map(parse_queue_summary_row).collect()
 }
 
 pub async fn list_queue_summaries_by_stage(
@@ -405,19 +424,13 @@ pub async fn list_queue_summaries_by_stage(
             .filter(|s| s.stage_execution_id.as_deref() == Some(stage_execution_id))
             .collect());
     }
-    let rows = sqlx::query(
-        r#"SELECT scope, scope_id, run_id, stage_execution_id, provider_family, top_reason,
-                  queued_count, oldest_queued_age_ms, global_queue_depth, stale_after_ms, updated_at
-           FROM scheduler_queue_summaries
-           WHERE stage_execution_id = $1
-           ORDER BY updated_at DESC, scope ASC, scope_id ASC"#,
+    list_queue_summaries_filtered(
+        pool,
+        Some("WHERE stage_execution_id = $1"),
+        Some(stage_execution_id),
+        "list scheduler queue summaries by stage",
     )
-    .bind(stage_execution_id)
-    .fetch_all(pool)
     .await
-    .context("list scheduler queue summaries by stage")?;
-
-    rows.into_iter().map(parse_queue_summary_row).collect()
 }
 
 const SELECT_RUNNING_BY_PROVIDER_SQL: &str = r#"SELECT COALESCE(provider_family, '') AS provider_family, COUNT(*) AS count
@@ -539,18 +552,22 @@ pub async fn insert_health_snapshot(
     Ok(())
 }
 
+async fn latest_health_snapshot_exec<'e>(
+    executor: impl sqlx::Executor<'e, Database = Postgres>,
+    context: &'static str,
+) -> Result<Option<SchedulerHealthSnapshot>> {
+    let row = sqlx::query(SELECT_LATEST_HEALTH_SNAPSHOT_SQL)
+        .fetch_optional(executor)
+        .await
+        .context(context)?;
+    row.map(parse_health_snapshot_row).transpose()
+}
+
 pub async fn latest_health_snapshot(pool: &PgPool) -> Result<Option<SchedulerHealthSnapshot>> {
     if let Some(store) = crate::session_store::get(pool) {
         return Ok(owner::current(&store).await?.0);
     }
-    let row = sqlx::query(
-        SELECT_LATEST_HEALTH_SNAPSHOT_SQL,
-    )
-    .fetch_optional(pool)
-    .await
-    .context("latest scheduler health snapshot")?;
-
-    row.map(parse_health_snapshot_row).transpose()
+    latest_health_snapshot_exec(pool, "latest scheduler health snapshot").await
 }
 
 pub async fn latest_backpressure_notification(
@@ -593,18 +610,14 @@ pub async fn record_db_writer_wait_observation(
         "scheduler.record_db_writer_wait_observation",
         Box::new(move |tx| {
             Box::pin(async move {
-                let rows = sqlx::query(
-                    r#"INSERT INTO scheduler_db_writer_observations
-                   (id, operation, wait_ms, observed_at)
-                   VALUES ($1, $2, $3, $4)"#,
-                )
-                .bind(id)
-                .bind(operation)
-                .bind(wait_ms.max(0))
-                .bind(observed_at)
-                .execute(&mut **tx)
-                .await?
-                .rows_affected() as u32;
+                let rows = sqlx::query(INSERT_DB_WRITER_OBSERVATION_SQL)
+                    .bind(id)
+                    .bind(operation)
+                    .bind(wait_ms.max(0))
+                    .bind(observed_at)
+                    .execute(&mut **tx)
+                    .await?
+                    .rows_affected() as u32;
                 Ok(((), rows))
             })
         }),
@@ -614,6 +627,19 @@ pub async fn record_db_writer_wait_observation(
     Ok(())
 }
 
+async fn db_writer_wait_p95_ms_exec<'e>(
+    executor: impl sqlx::Executor<'e, Database = Postgres>,
+) -> Result<Option<i64>> {
+    let rows = sqlx::query(SELECT_DB_WRITER_WAITS_SQL)
+        .bind(DB_WRITER_OBSERVATION_LIMIT)
+        .fetch_all(executor)
+        .await
+        .context("load scheduler DB writer wait observations")?;
+    Ok(p95_ms(
+        rows.into_iter().map(|row| row.get("wait_ms")).collect(),
+    ))
+}
+
 pub async fn latest_db_writer_wait_p95_ms(pool: &PgPool) -> Result<Option<i64>> {
     if let Some(store) = crate::session_store::get(pool) {
         return Ok(owner::current(&store)
@@ -621,32 +647,25 @@ pub async fn latest_db_writer_wait_p95_ms(pool: &PgPool) -> Result<Option<i64>> 
             .0
             .and_then(|s| s.db_writer_wait_p95_ms));
     }
-    let rows = sqlx::query(
-        SELECT_DB_WRITER_WAITS_SQL,
-    )
-    .bind(DB_WRITER_OBSERVATION_LIMIT)
-    .fetch_all(pool)
-    .await
-    .context("load scheduler DB writer wait observations")?;
+    db_writer_wait_p95_ms_exec(pool).await
+}
 
-    Ok(p95_ms(
-        rows.into_iter().map(|row| row.get("wait_ms")).collect(),
-    ))
+async fn command_latency_p95_ms_json_exec<'e>(
+    executor: impl sqlx::Executor<'e, Database = Postgres>,
+) -> Result<Option<String>> {
+    let rows = sqlx::query(SELECT_COMMAND_LATENCIES_SQL)
+        .bind(COMMAND_LATENCY_OBSERVATION_LIMIT)
+        .fetch_all(executor)
+        .await
+        .context("load command latency observations")?;
+    command_latency_json_from_rows(rows)
 }
 
 pub async fn command_latency_p95_ms_json(pool: &PgPool) -> Result<Option<String>> {
     if let Some(store) = crate::session_store::get(pool) {
         return Ok(owner::observations(&store, Utc::now()).await?.2);
     }
-    let rows = sqlx::query(
-        SELECT_COMMAND_LATENCIES_SQL,
-    )
-    .bind(COMMAND_LATENCY_OBSERVATION_LIMIT)
-    .fetch_all(pool)
-    .await
-    .context("load command latency observations")?;
-
-    command_latency_json_from_rows(rows)
+    command_latency_p95_ms_json_exec(pool).await
 }
 
 pub async fn list_active_execution_counts_by_provider(
@@ -794,6 +813,26 @@ pub async fn settle_host_interruption_affected_execution_tx(
     Ok(())
 }
 
+async fn list_host_interruption_affected_executions(
+    pool: &PgPool,
+    epoch_id: &str,
+    run_id: Option<&str>,
+    context: &'static str,
+) -> Result<Vec<HostInterruptionAffectedExecution>> {
+    let run_filter = if run_id.is_some() { " AND run_id = $2" } else { "" };
+    let sql = format!(
+        "{SELECT_HOST_INTERRUPTION_AFFECTED_EXECUTIONS_SQL} WHERE epoch_id = $1{run_filter} ORDER BY created_at ASC, agent_execution_id ASC"
+    );
+    let mut query = sqlx::query(sqlx::AssertSqlSafe(sql.as_str())).bind(epoch_id);
+    if let Some(run_id) = run_id {
+        query = query.bind(run_id);
+    }
+    let rows = query.fetch_all(pool).await.context(context)?;
+    rows.into_iter()
+        .map(parse_host_interruption_affected_execution_row)
+        .collect()
+}
+
 pub async fn list_host_interruption_epochs_by_run(
     pool: &PgPool,
     run_id: &str,
@@ -814,23 +853,13 @@ pub async fn list_host_interruption_epochs_by_run(
     let mut readbacks = Vec::with_capacity(epoch_rows.len());
     for row in epoch_rows {
         let epoch = parse_host_interruption_epoch_row(row)?;
-        let affected_rows = sqlx::query(
-            r#"SELECT epoch_id, agent_execution_id, run_id, stage_execution_id, provider_family,
-                      action, previous_status, settlement_status, cleanup_status,
-                      quota_budget_effect, retry_enqueued_at, created_at
-               FROM host_interruption_affected_executions
-               WHERE epoch_id = $1 AND run_id = $2
-               ORDER BY created_at ASC, agent_execution_id ASC"#,
+        let affected_executions = list_host_interruption_affected_executions(
+            pool,
+            &epoch.id,
+            Some(run_id),
+            "list host interruption affected executions by epoch and run",
         )
-        .bind(&epoch.id)
-        .bind(run_id)
-        .fetch_all(pool)
-        .await
-        .context("list host interruption affected executions by epoch and run")?;
-        let affected_executions = affected_rows
-            .into_iter()
-            .map(parse_host_interruption_affected_execution_row)
-            .collect::<Result<Vec<_>>>()?;
+        .await?;
         readbacks.push(HostInterruptionEpochReadback {
             epoch,
             affected_executions,
@@ -844,22 +873,13 @@ pub async fn list_host_interruption_affected_executions_by_epoch(
     pool: &PgPool,
     epoch_id: &str,
 ) -> Result<Vec<HostInterruptionAffectedExecution>> {
-    let rows = sqlx::query(
-        r#"SELECT epoch_id, agent_execution_id, run_id, stage_execution_id, provider_family,
-                  action, previous_status, settlement_status, cleanup_status,
-                  quota_budget_effect, retry_enqueued_at, created_at
-           FROM host_interruption_affected_executions
-           WHERE epoch_id = $1
-           ORDER BY created_at ASC, agent_execution_id ASC"#,
+    list_host_interruption_affected_executions(
+        pool,
+        epoch_id,
+        None,
+        "list host interruption affected executions by epoch",
     )
-    .bind(epoch_id)
-    .fetch_all(pool)
     .await
-    .context("list host interruption affected executions by epoch")?;
-
-    rows.into_iter()
-        .map(parse_host_interruption_affected_execution_row)
-        .collect()
 }
 
 pub async fn refresh_queue_summaries(
@@ -985,48 +1005,23 @@ fn summarize(
     for item in pending {
         let reason = top_reason_for_item(item, active, capacity);
         let age_ms = (now - item.scheduled_at).num_milliseconds().max(0);
-
-        let global_key = SummaryKey {
-            scope: "global".to_string(),
-            scope_id: String::new(),
-            run_id: None,
-            stage_execution_id: None,
-            provider_family: item.provider_family.clone(),
-            top_reason: reason.clone(),
-        };
-        grouped
-            .entry(global_key)
-            .or_default()
-            .add(age_ms, global_queue_depth);
-
-        if let Some(run_id) = item.run_id.clone() {
-            let run_key = SummaryKey {
-                scope: "run".to_string(),
-                scope_id: run_id.clone(),
-                run_id: Some(run_id),
-                stage_execution_id: None,
+        let mut record = |scope: &str, scope_id: String, run_id: Option<String>, stage_execution_id: Option<String>| {
+            let key = SummaryKey {
+                scope: scope.to_string(),
+                scope_id,
+                run_id,
+                stage_execution_id,
                 provider_family: item.provider_family.clone(),
                 top_reason: reason.clone(),
             };
-            grouped
-                .entry(run_key)
-                .or_default()
-                .add(age_ms, global_queue_depth);
+            grouped.entry(key).or_default().add(age_ms, global_queue_depth);
+        };
+        record("global", String::new(), None, None);
+        if let Some(run_id) = item.run_id.clone() {
+            record("run", run_id.clone(), Some(run_id), None);
         }
-
-        if let Some(stage_execution_id) = item.stage_execution_id.clone() {
-            let stage_key = SummaryKey {
-                scope: "stage".to_string(),
-                scope_id: stage_execution_id.clone(),
-                run_id: item.run_id.clone(),
-                stage_execution_id: Some(stage_execution_id),
-                provider_family: item.provider_family.clone(),
-                top_reason: reason,
-            };
-            grouped
-                .entry(stage_key)
-                .or_default()
-                .add(age_ms, global_queue_depth);
+        if let Some(stage_id) = item.stage_execution_id.clone() {
+            record("stage", stage_id.clone(), item.run_id.clone(), Some(stage_id));
         }
     }
 
@@ -1103,14 +1098,7 @@ async fn latest_host_interruption_epoch_id_tx(
 async fn latest_health_snapshot_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
 ) -> Result<Option<SchedulerHealthSnapshot>> {
-    let row = sqlx::query(
-        SELECT_LATEST_HEALTH_SNAPSHOT_SQL,
-    )
-    .fetch_optional(&mut **tx)
-    .await
-    .context("latest scheduler health snapshot in transaction")?;
-
-    row.map(parse_health_snapshot_row).transpose()
+    latest_health_snapshot_exec(&mut **tx, "latest scheduler health snapshot in transaction").await
 }
 
 async fn insert_queue_summary_tx(
@@ -1154,48 +1142,26 @@ async fn insert_db_writer_wait_observation_tx(
     wait_ms: i64,
     observed_at: DateTime<Utc>,
 ) -> Result<()> {
-    sqlx::query(
-        r#"INSERT INTO scheduler_db_writer_observations
-           (id, operation, wait_ms, observed_at)
-           VALUES ($1, $2, $3, $4)"#,
-    )
-    .bind(uuid::Uuid::new_v4().to_string())
-    .bind(operation)
-    .bind(wait_ms.max(0))
-    .bind(observed_at.to_rfc3339())
-    .execute(&mut **tx)
-    .await?;
+    sqlx::query(INSERT_DB_WRITER_OBSERVATION_SQL)
+        .bind(uuid::Uuid::new_v4().to_string())
+        .bind(operation)
+        .bind(wait_ms.max(0))
+        .bind(observed_at.to_rfc3339())
+        .execute(&mut **tx)
+        .await?;
     Ok(())
 }
 
 async fn db_writer_wait_p95_ms_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
 ) -> Result<Option<i64>> {
-    let rows = sqlx::query(
-        SELECT_DB_WRITER_WAITS_SQL,
-    )
-    .bind(DB_WRITER_OBSERVATION_LIMIT)
-    .fetch_all(&mut **tx)
-    .await
-    .context("load scheduler DB writer wait observations")?;
-
-    Ok(p95_ms(
-        rows.into_iter().map(|row| row.get("wait_ms")).collect(),
-    ))
+    db_writer_wait_p95_ms_exec(&mut **tx).await
 }
 
 async fn command_latency_p95_ms_json_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
 ) -> Result<Option<String>> {
-    let rows = sqlx::query(
-        SELECT_COMMAND_LATENCIES_SQL,
-    )
-    .bind(COMMAND_LATENCY_OBSERVATION_LIMIT)
-    .fetch_all(&mut **tx)
-    .await
-    .context("load command latency observations")?;
-
-    command_latency_json_from_rows(rows)
+    command_latency_p95_ms_json_exec(&mut **tx).await
 }
 
 #[derive(Clone, Debug)]
@@ -1283,69 +1249,30 @@ struct ActiveCounts {
 
 impl ActiveCounts {
     async fn load(pool: &PgPool) -> Result<Self> {
-        let mut counts = Self::default();
         let now = Utc::now();
         agent_retry_budget_ledger::mark_elapsed_provider_quota_waits(pool, now).await?;
-
-        let global_agent_count: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM agent_executions WHERE status = 'running'")
-                .fetch_one(pool)
-                .await
-                .context("count running agent executions")?;
-        counts.global = global_agent_count;
-
-        let provider_rows = sqlx::query(
-            SELECT_RUNNING_BY_PROVIDER_SQL,
-        )
-        .fetch_all(pool)
-        .await
-        .context("count running agent executions by provider")?;
-        for row in provider_rows {
-            let provider_family: String = row.get("provider_family");
-            if !provider_family.is_empty() {
-                counts
-                    .by_provider
-                    .insert(provider_family, row.get::<i64, _>("count"));
-            }
-        }
-
-        let run_rows = sqlx::query(
-            SELECT_RUNNING_BY_RUN_SQL,
-        )
-        .fetch_all(pool)
-        .await
-        .context("count running agent executions by run")?;
-        for row in run_rows {
-            counts
-                .by_run
-                .insert(row.get("run_id"), row.get::<i64, _>("count"));
-        }
-
-        let running_work = load_running_invoke_agent_work(pool).await?;
-        merge_running_work_counts(&mut counts, running_work);
-        counts.provider_quota_wait_scopes = load_provider_quota_wait_scopes(pool, now).await?;
-
-        Ok(counts)
+        let mut conn = pool.acquire().await?;
+        Self::load_conn(&mut *conn, now).await
     }
 
     async fn load_tx(tx: &mut Transaction<'_, Postgres>) -> Result<Self> {
-        let mut counts = Self::default();
         let now = Utc::now();
         agent_retry_budget_ledger::mark_elapsed_provider_quota_waits_tx(tx, now).await?;
+        Self::load_conn(&mut **tx, now).await
+    }
 
-        let global_agent_count: i64 =
+    async fn load_conn(conn: &mut sqlx::PgConnection, now: DateTime<Utc>) -> Result<Self> {
+        let mut counts = Self::default();
+        counts.global =
             sqlx::query_scalar("SELECT COUNT(*) FROM agent_executions WHERE status = 'running'")
-                .fetch_one(&mut **tx)
+                .fetch_one(&mut *conn)
                 .await
                 .context("count running agent executions")?;
-        counts.global = global_agent_count;
 
-        let provider_rows = sqlx::query(
-            SELECT_RUNNING_BY_PROVIDER_SQL,
-        )
-        .fetch_all(&mut **tx)
-        .await
-        .context("count running agent executions by provider")?;
+        let provider_rows = sqlx::query(SELECT_RUNNING_BY_PROVIDER_SQL)
+            .fetch_all(&mut *conn)
+            .await
+            .context("count running agent executions by provider")?;
         for row in provider_rows {
             let provider_family: String = row.get("provider_family");
             if !provider_family.is_empty() {
@@ -1355,51 +1282,34 @@ impl ActiveCounts {
             }
         }
 
-        let run_rows = sqlx::query(
-            SELECT_RUNNING_BY_RUN_SQL,
-        )
-        .fetch_all(&mut **tx)
-        .await
-        .context("count running agent executions by run")?;
+        let run_rows = sqlx::query(SELECT_RUNNING_BY_RUN_SQL)
+            .fetch_all(&mut *conn)
+            .await
+            .context("count running agent executions by run")?;
         for row in run_rows {
             counts
                 .by_run
                 .insert(row.get("run_id"), row.get::<i64, _>("count"));
         }
 
-        let running_work = load_running_invoke_agent_work_tx(tx).await?;
+        let running_work = load_running_invoke_agent_work_exec(&mut *conn).await?;
         merge_running_work_counts(&mut counts, running_work);
-        counts.provider_quota_wait_scopes = load_provider_quota_wait_scopes_tx(tx, now).await?;
+        counts.provider_quota_wait_scopes =
+            load_provider_quota_wait_scopes_exec(&mut *conn, now).await?;
 
         Ok(counts)
     }
 }
 
-async fn load_provider_quota_wait_scopes(
-    pool: &PgPool,
+async fn load_provider_quota_wait_scopes_exec<'e>(
+    executor: impl sqlx::Executor<'e, Database = Postgres>,
     now: DateTime<Utc>,
 ) -> Result<BTreeSet<String>> {
-    let rows = sqlx::query(
-        SELECT_PROVIDER_QUOTA_WAIT_SCOPES_SQL,
-    )
-    .bind(now.to_rfc3339())
-    .fetch_all(pool)
-    .await
-    .context("load provider quota wait families")?;
-    Ok(collect_quota_wait_scopes(rows))
-}
-
-async fn load_provider_quota_wait_scopes_tx(
-    tx: &mut Transaction<'_, Postgres>,
-    now: DateTime<Utc>,
-) -> Result<BTreeSet<String>> {
-    let rows = sqlx::query(
-        SELECT_PROVIDER_QUOTA_WAIT_SCOPES_SQL,
-    )
-    .bind(now.to_rfc3339())
-    .fetch_all(&mut **tx)
-    .await
-    .context("load provider quota wait families")?;
+    let rows = sqlx::query(SELECT_PROVIDER_QUOTA_WAIT_SCOPES_SQL)
+        .bind(now.to_rfc3339())
+        .fetch_all(executor)
+        .await
+        .context("load provider quota wait families")?;
     Ok(collect_quota_wait_scopes(rows))
 }
 
@@ -1627,16 +1537,11 @@ async fn load_pending_invoke_agent_work_tx(
     tx: &mut Transaction<'_, Postgres>,
     now: DateTime<Utc>,
 ) -> Result<Vec<PendingInvokeAgentWork>> {
-    let rows = sqlx::query(
-        r#"SELECT payload_json, run_id, scheduled_at
-           FROM work_items
-           WHERE kind = 'invoke_agent' AND status = 'pending' AND scheduled_at <= $1
-           ORDER BY scheduled_at ASC, rowid ASC"#,
-    )
-    .bind(now.to_rfc3339())
-    .fetch_all(&mut **tx)
-    .await
-    .context("load pending InvokeAgent work for scheduler summaries")?;
+    let rows = sqlx::query(PENDING_INVOKE_AGENT_WORK_SQL)
+        .bind(now.to_rfc3339())
+        .fetch_all(&mut **tx)
+        .await
+        .context("load pending InvokeAgent work for scheduler summaries")?;
 
     rows.into_iter().map(parse_invoke_agent_work_row).collect()
 }
@@ -1658,19 +1563,14 @@ async fn queue_position_hint_by_scope(
             })
             .collect()
     } else {
-        sqlx::query(
-            r#"SELECT payload_json, run_id, scheduled_at
-           FROM work_items
-           WHERE kind = 'invoke_agent' AND status = 'pending' AND scheduled_at <= $1
-           ORDER BY scheduled_at ASC, rowid ASC"#,
-        )
-        .bind(now.to_rfc3339())
-        .fetch_all(pool)
-        .await
-        .context("load pending InvokeAgent queue for position hint")?
-        .into_iter()
-        .map(parse_queue_position_candidate_row)
-        .collect::<Result<_>>()?
+        sqlx::query(PENDING_INVOKE_AGENT_WORK_SQL)
+            .bind(now.to_rfc3339())
+            .fetch_all(pool)
+            .await
+            .context("load pending InvokeAgent queue for position hint")?
+            .into_iter()
+            .map(parse_queue_position_candidate_row)
+            .collect::<Result<_>>()?
     };
 
     let global_queue_depth = rows.len() as i64;
@@ -1711,28 +1611,15 @@ async fn queue_position_hint_by_scope(
     }))
 }
 
-async fn load_running_invoke_agent_work(pool: &PgPool) -> Result<Vec<PendingInvokeAgentWork>> {
-    let rows = sqlx::query(
-        r#"SELECT payload_json, run_id, scheduled_at
-           FROM work_items
-           WHERE kind = 'invoke_agent' AND status = 'running'"#,
-    )
-    .fetch_all(pool)
-    .await
-    .context("load running InvokeAgent work for scheduler active counts")?;
-
-    rows.into_iter().map(parse_invoke_agent_work_row).collect()
-}
-
-async fn load_running_invoke_agent_work_tx(
-    tx: &mut Transaction<'_, Postgres>,
+async fn load_running_invoke_agent_work_exec<'e>(
+    executor: impl sqlx::Executor<'e, Database = Postgres>,
 ) -> Result<Vec<PendingInvokeAgentWork>> {
     let rows = sqlx::query(
         r#"SELECT payload_json, run_id, scheduled_at
            FROM work_items
            WHERE kind = 'invoke_agent' AND status = 'running'"#,
     )
-    .fetch_all(&mut **tx)
+    .fetch_all(executor)
     .await
     .context("load running InvokeAgent work for scheduler active counts")?;
 

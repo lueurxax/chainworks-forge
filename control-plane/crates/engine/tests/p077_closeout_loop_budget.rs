@@ -14,32 +14,7 @@ fn test_plan(loop_max: Option<u64>) -> RunPlan {
     let task = CompiledTask {
         conditional_inputs: Vec::new(),
         task_name: "review".into(),
-        agent: ResolvedAgent {
-            agent_id: "reviewer".into(),
-            backend_profile_id: None,
-            provider: "codex".into(),
-            model: None,
-            effort: None,
-            max_turns: None,
-            temperature: None,
-            prompt: None,
-            permission_profile: None,
-            skill_ref: None,
-            skill_role: None,
-            skill_snapshot_hash: None,
-            requested_mcp_server_ids: Vec::new(),
-            resolved_skill: None,
-            output_contract: None,
-            worktree_write_enabled: false,
-            worktree_strategy: None,
-            session_reuse_scope: None,
-            session_family_id: None,
-            xcode_broker_required: false,
-            xcode_shim_injection_signal: false,
-            requires_xcode_host_execution: false,
-            xcode_prompt_lint_warnings: Vec::new(),
-            toolchain_cache_policy: None,
-        },
+        agent: workflow_builders::resolved_agent("reviewer", "codex"),
         inputs: Vec::new(),
         outputs: Vec::new(),
         output_policies: StdHashMap::new(),
@@ -170,6 +145,9 @@ fn closeout_loop_budget_remaining_is_true_without_loop_config() {
         "state_10_implementation_refined"
     ));
 }
+
+#[path = "support/workflow_builders.rs"]
+mod workflow_builders;
 
 #[path = "../../domain/test-support/records.rs"]
 mod test_records;

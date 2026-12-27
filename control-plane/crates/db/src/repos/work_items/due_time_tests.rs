@@ -1,4 +1,5 @@
 use super::*;
+use crate::test_harness::pending_work_item;
 
 fn now() -> DateTime<Utc> {
     DateTime::parse_from_rfc3339("2026-12-11T13:41:56.500000000Z")
@@ -19,23 +20,9 @@ async fn pool() -> PgPool {
 
 async fn pending(pool: &PgPool, id: &str, kind: WorkItemKind, timestamp: &str) {
     let due = now() - chrono::Duration::seconds(3);
-    enqueue(
-        pool,
-        &WorkItem {
-            id: id.into(),
-            kind,
-            payload_json: "{}".into(),
-            status: WorkItemStatus::Pending,
-            run_id: None,
-            stage_id: None,
-            created_at: due,
-            scheduled_at: due,
-            attempt_count: 0,
-            last_error: None,
-        },
-    )
-    .await
-    .unwrap();
+    enqueue(pool, &pending_work_item(id, kind, None, "{}", due))
+        .await
+        .unwrap();
     sqlx::query("UPDATE work_items SET scheduled_at=$1 WHERE id=$2")
         .bind(timestamp)
         .bind(id)

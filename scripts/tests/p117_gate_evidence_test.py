@@ -1008,6 +1008,9 @@ class GateEvidenceTests(unittest.TestCase):
         import os
         import signal
         original = signal.getsignal(signal.SIGTERM)
+        # A shell that starts this suite in the background ignores SIGINT for it.
+        self.addCleanup(signal.signal, signal.SIGINT,
+                        signal.signal(signal.SIGINT, signal.default_int_handler))
         for stage, field, number, cause in (
                 ('declaration', 'behavioral_status', signal.SIGINT, KeyboardInterrupt),
                 ('frozen-transport', 'behavioral_status', signal.SIGTERM, SystemExit),

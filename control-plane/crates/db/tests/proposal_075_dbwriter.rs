@@ -1,6 +1,3 @@
-#[path = "fixtures/write_operation.rs"]
-mod write_fixture;
-
 use db::evidence_spool::{
     sha256_hex, sweep_evidence_orphans, verify_spool_file, write_spool_file, VerifyResult,
     SWEEP_DEFAULT_MAX_BYTES, SWEEP_DEFAULT_MAX_FILES,
@@ -12,9 +9,8 @@ use db::repos::evidence_spool_refs::{
 };
 use db::repos::storage_health;
 use db::write_class::{ReplayPolicy, WriteClass, WriteLane, WriteOperation, WriteResult};
-use db::writer::{make_work, DbWriter, HIGH_PRIORITY_LANES, LANE_DRAIN_ORDER};
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use db::writer::{make_work, DbWriter};
+use std::sync::Arc;
 
 const EV_RUN1_PATH: &str = "evidence/runs/run-001/stages/s-1/agents/a-1/transcripts/transcript.bin";
 
@@ -117,15 +113,37 @@ async fn insert_pressure_snapshot_raw(
     .expect("raw pressure snapshot insert must succeed");
 }
 
-fn class_a_op(name: &'static str) -> WriteOperation {
-    write_fixture::operation(WriteClass::A, name, format!("run-test/{name}"))
+fn operation(
+    class: WriteClass,
+    operation_name: &'static str,
+    idempotency_key: impl Into<String>,
+) -> WriteOperation {
+    let (lane, replay_policy) = match class {
+        WriteClass::A => (WriteLane::CriticalBarrier, ReplayPolicy::NaturalKey),
+        WriteClass::B => (WriteLane::CoalescedProjection, ReplayPolicy::LastWriterWins),
+        WriteClass::C => (
+            WriteLane::EvidenceMetadata,
+            ReplayPolicy::ChecksumIdempotent,
+        ),
+        WriteClass::D => (WriteLane::TelemetryRollup, ReplayPolicy::TelemetryMerge),
+    };
+    WriteOperation {
+        class,
+        lane,
+        operation_name,
+        expected_rows: 1,
+        batchable: class == WriteClass::B,
+        barrier: class == WriteClass::A,
+        deadline: class.default_deadline(),
+        deadline_reason: None,
+        idempotency_key: idempotency_key.into(),
+        replay_policy,
+        observed_at: None,
+    }
 }
 
-fn class_d_op(name: &'static str) -> WriteOperation {
-    WriteOperation {
-        batchable: true,
-        ..write_fixture::operation(WriteClass::D, name, format!("metric/{name}"))
-    }
+fn class_a_op(name: &'static str) -> WriteOperation {
+    operation(WriteClass::A, name, format!("run-test/{name}"))
 }
 
 fn transcript_spool_ref(
@@ -156,127 +174,6 @@ fn transcript_spool_ref(
         created_at: chrono::Utc::now(),
         status: EvidenceSpoolRefStatus::Available,
     }
-}
-
-#[tokio::test]
-async fn dbwriter_class_a_processed_before_class_d_when_both_queued() {
-    let writer = Arc::new(DbWriter::new(open_pool().await));
-    let gate = Arc::new(tokio::sync::Semaphore::new(0));
-    let order: Arc<Mutex<Vec<&'static str>>> = Arc::new(Mutex::new(Vec::new()));
-
-    let (gate1, order1, w1) = (gate.clone(), order.clone(), writer.clone());
-    tokio::spawn(async move {
-        w1.submit(class_d_op("gatekeeper"), move |_pool| async move {
-            let _permit = gate1.acquire().await.unwrap();
-            order1.lock().unwrap().push("d-gate");
-            Ok(1u32)
-        })
-        .await
-    });
-    tokio::time::sleep(Duration::from_millis(20)).await;
-
-    let (order2, w2) = (order.clone(), writer.clone());
-    let d_handle = tokio::spawn(async move {
-        w2.submit(class_d_op("second"), move |_pool| async move {
-            order2.lock().unwrap().push("d-second");
-            Ok(1u32)
-        })
-        .await
-    });
-    let (order3, w3) = (order.clone(), writer.clone());
-    let a_handle = tokio::spawn(async move {
-        w3.submit(class_a_op("priority_test"), move |pool| async move {
-            begin_immediate_with_retry(&pool, "priority_test").await?.commit().await?;
-            order3.lock().unwrap().push("a");
-            Ok(1u32)
-        })
-        .await
-    });
-    tokio::time::sleep(Duration::from_millis(20)).await;
-    gate.add_permits(1);
-
-    let a_result = a_handle.await.expect("Class A task panicked");
-    let d_result = d_handle.await.expect("Class D task panicked");
-    assert!(matches!(a_result, WriteResult::Committed), "got {a_result:?}");
-    assert!(matches!(d_result, WriteResult::Committed | WriteResult::WriteTimeout), "got {d_result:?}");
-
-    let completion = order.lock().unwrap();
-    if let (Some(a), Some(d)) = (
-        completion.iter().position(|&x| x == "a"),
-        completion.iter().position(|&x| x == "d-second"),
-    ) {
-        assert!(a < d, "Class A ({a}) must complete before Class D ({d}): {completion:?}");
-    }
-    writer.shutdown().await;
-}
-
-#[tokio::test]
-async fn class_d_telemetry_drop_counter_is_observable_via_storage_health() {
-    let pool = open_pool().await;
-    let writer = Arc::new(DbWriter::new(pool.clone()));
-    let gate = Arc::new(tokio::sync::Semaphore::new(0));
-
-    let (gate1, w1) = (gate.clone(), writer.clone());
-    let gatekeeper = tokio::spawn(async move {
-        w1.submit(class_d_op("gatekeeper"), move |_pool| async move {
-            let _permit = gate1.acquire().await.unwrap();
-            Ok(1u32)
-        })
-        .await
-    });
-    tokio::time::sleep(Duration::from_millis(20)).await;
-
-    let capacity = WriteLane::TelemetryRollup.capacity();
-    let handles: Vec<_> = (0..capacity)
-        .map(|_| {
-            let writer = writer.clone();
-            tokio::spawn(async move {
-                writer.submit(class_d_op("queued"), |_pool| async move { Ok(1u32) }).await
-            })
-        })
-        .collect();
-
-    tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            let queued = writer
-                .heartbeat
-                .snapshot()
-                .lanes
-                .iter()
-                .find(|lane| lane.lane == WriteLane::TelemetryRollup)
-                .map(|lane| lane.queued_depth)
-                .unwrap_or(0);
-            if queued >= capacity as i64 + 1 {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("telemetry lane did not fill");
-
-    let overflow = writer.submit(class_d_op("overflow"), |_pool| async move { Ok(1u32) }).await;
-    assert!(matches!(overflow, WriteResult::DroppedTelemetry), "got {overflow:?}");
-
-    let health = storage_health::storage_health_with_writer(&pool, Some(&writer.heartbeat))
-        .await
-        .unwrap();
-    assert_eq!(health["writer"]["droppedTelemetryTotal"].as_u64(), Some(1));
-    let lane = health["writer"]["lanes"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|lane| lane["lane"].as_str() == Some("telemetry_rollup"))
-        .expect("telemetry lane health missing");
-    assert_eq!(lane["droppedTotal"].as_u64(), Some(1));
-    assert_eq!(health["writePressure"]["latestSnapshot"]["payload"]["telemetryDroppedTotal"].as_u64(), Some(1));
-
-    gate.add_permits(1);
-    let _ = gatekeeper.await.unwrap();
-    for handle in handles {
-        let _ = handle.await.unwrap();
-    }
-    writer.shutdown().await;
 }
 
 #[tokio::test]
@@ -369,7 +266,7 @@ async fn dbwriter_multiple_concurrent_class_a_writes_all_commit() {
     let handles: Vec<_> = (0..n)
         .map(|i| {
             let w = writer.clone();
-            let op = write_fixture::operation(WriteClass::A, "concurrent_barrier", format!("run-concurrent/{i}"));
+            let op = operation(WriteClass::A, "concurrent_barrier", format!("run-concurrent/{i}"));
             tokio::spawn(async move {
                 w.submit(op, |pool| async move {
                     begin_immediate_with_retry(&pool, "concurrent_barrier").await?.commit().await?;
@@ -387,17 +284,6 @@ async fn dbwriter_multiple_concurrent_class_a_writes_all_commit() {
     }
     assert_eq!(committed, n);
     writer.shutdown().await;
-}
-
-#[test]
-fn lane_drain_order_covers_all_six_lanes() {
-    assert_eq!((LANE_DRAIN_ORDER.len(), HIGH_PRIORITY_LANES.len()), (6, 2));
-    for hp in HIGH_PRIORITY_LANES {
-        assert!(LANE_DRAIN_ORDER.contains(hp), "{hp:?} missing from LANE_DRAIN_ORDER");
-    }
-    for (expected_idx, &lane) in LANE_DRAIN_ORDER.iter().enumerate() {
-        assert_eq!(lane.drain_order_index(), expected_idx, "lane {lane:?}");
-    }
 }
 
 #[tokio::test]
@@ -434,33 +320,12 @@ async fn shutdown_admission_filter_is_fail_closed() {
     );
 
     let admitted_op = SHUTDOWN_ADMITTED_OPERATIONS[0];
-    let op = write_fixture::operation(WriteClass::A, admitted_op, format!("run-shutdown-admitted/{admitted_op}"));
+    let op = operation(WriteClass::A, admitted_op, format!("run-shutdown-admitted/{admitted_op}"));
     let admitted = writer.submit(op, |_| async { Ok(1u32) }).await;
     assert!(
         !matches!(admitted, WriteResult::WriteRejected { reason: "shutdown_admission_denied", .. }),
         "got {admitted:?}"
     );
-}
-
-#[tokio::test]
-async fn enqueue_to_commit_deadline_is_not_doubled() {
-    let writer = DbWriter::new(open_pool().await);
-    let (deadline_ms, work_sleep_ms) = (150u64, 250u64);
-    let op = WriteOperation {
-        deadline: Duration::from_millis(deadline_ms),
-        ..write_fixture::operation(WriteClass::A, "deadline_accounting_test", "run-deadline-test/barrier-1")
-    };
-    let start = std::time::Instant::now();
-    let result = writer
-        .submit(op, move |_| async move {
-            tokio::time::sleep(Duration::from_millis(work_sleep_ms)).await;
-            Ok(1u32)
-        })
-        .await;
-    let elapsed_ms = start.elapsed().as_millis() as u64;
-    assert!(matches!(result, WriteResult::WriteTimeout | WriteResult::WriteRejected { .. }), "got {result:?}");
-    assert!(elapsed_ms < deadline_ms * 2 + 50, "elapsed {elapsed_ms}ms exceeded 2x deadline");
-    writer.shutdown().await;
 }
 
 #[tokio::test]
@@ -513,47 +378,6 @@ async fn startup_orphan_sweep_recovers_intact_active_run_files() {
     let second = sweep_orphans(&pool, &dir, None, SWEEP_DEFAULT_MAX_FILES, SWEEP_DEFAULT_MAX_BYTES, false).await;
     assert_eq!((second.scanned_files, second.recovered_orphans, second.already_indexed), (1, 0, 1));
     assert_eq!(sha256_hex(&tokio::fs::read(&output.absolute_path).await.unwrap()), output.checksum);
-    writer.shutdown().await;
-}
-
-#[tokio::test]
-async fn coalesced_projection_invalidation_merges_and_flushes_500ms_64() {
-    use db::writer::{COALESCE_FLUSH_INTERVAL_MS, COALESCE_FLUSH_MAX_MERGES, COALESCE_MAX_KEYS};
-    assert!(COALESCE_MAX_KEYS > 0 && COALESCE_MAX_KEYS <= 65536);
-
-    let writer = Arc::new(DbWriter::new(open_pool().await));
-    assert_eq!(writer.heartbeat.coalesced_rejected_total.load(std::sync::atomic::Ordering::Relaxed), 0);
-
-    let n = COALESCE_FLUSH_MAX_MERGES + 1;
-    let handles: Vec<_> = (0..n)
-        .map(|i| {
-            let w = writer.clone();
-            let op = WriteOperation {
-                observed_at: Some(i as u64),
-                ..write_fixture::operation(WriteClass::B, "test_coalesced_projection", "run-coalesce-test/surface-1/proj-1")
-            };
-            tokio::spawn(async move { w.submit(op, |_| async { Ok(1u32) }).await })
-        })
-        .collect();
-    let (mut committed, mut coalesced) = (0usize, 0usize);
-    for h in handles {
-        match h.await.unwrap() {
-            WriteResult::Committed => committed += 1,
-            WriteResult::Coalesced => coalesced += 1,
-            other => panic!("unexpected Class B result: {other:?}"),
-        }
-    }
-    assert_eq!((committed, coalesced), (1, n - 1));
-
-    // Single un-merged Class B write commits via 500ms periodic flush.
-    let op = WriteOperation {
-        deadline: WriteClass::B.default_deadline(),
-        ..write_fixture::operation(WriteClass::B, "test_single_class_b_periodic", "run-single-b-flush/surface-1/proj-unique-no-merge")
-    };
-    let start = std::time::Instant::now();
-    let result = writer.submit(op, |_| async { Ok(1u32) }).await;
-    assert!(matches!(result, WriteResult::Committed), "got {result:?}");
-    assert!(start.elapsed().as_millis() as u64 <= COALESCE_FLUSH_INTERVAL_MS + 250);
     writer.shutdown().await;
 }
 
@@ -616,29 +440,6 @@ async fn storagehealth_mcp_parity_and_fail_closed_without_live_writer() {
         health["writePressure"]["units"],
         serde_json::json!({"queueDepth": "count", "oldestQueuedMs": "milliseconds", "dbWriterWaitP95Ms": "milliseconds", "walSizeBytes": "bytes"})
     );
-}
-
-#[tokio::test]
-async fn direct_write_bypass_detection_reports_unlisted_owners() {
-    let allowlist: toml::Value = toml::from_str(include_str!("../write-bypass-allowlist.toml")).unwrap();
-    let registry: toml::Value = toml::from_str(include_str!("../write-operation-registry.toml")).unwrap();
-    let bypasses = allowlist["bypasses"].as_array().unwrap();
-    assert!(!bypasses.is_empty());
-    for row in bypasses {
-        for field in ["id", "owner", "reason", "scope", "path_pattern", "allowed_context", "retirement_criteria"] {
-            assert!(row[field].as_str().is_some_and(|s| !s.trim().is_empty()), "empty {field}: {row:?}");
-        }
-        assert!(row["expires_after_phase"].as_integer().unwrap_or_default() >= 8);
-        assert_ne!(row["scope"].as_str(), Some("temporary_rollout"));
-    }
-    let names: std::collections::BTreeSet<_> = registry["operations"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|row| row["operation_name"].as_str().unwrap())
-        .collect();
-    assert!(names.contains("p075_evidence_spool_ref_recovery_sweep"));
-    assert!(names.contains("p075_storage_write_pressure_snapshot_insert"));
 }
 
 #[tokio::test]

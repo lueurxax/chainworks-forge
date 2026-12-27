@@ -32,25 +32,10 @@ pub async fn insert_tx(
     Ok(())
 }
 
-pub async fn find_by_id(pool: &PgPool, id: &str) -> Result<Option<LeadMediationConfirmation>> {
-    let row = sqlx::query(
-        r#"SELECT id, mediation_record_id, run_id, conflict_id, conflict_fingerprint,
-                  status, suggested_action, requested_at, deadline_at, readback_ref,
-                  idempotency_scope_key, resolved_at, resolved_by_principal_id,
-                  resolution_decision, resolution_comment
-           FROM lead_mediation_confirmations WHERE id = $1"#,
-    )
-    .bind(id)
-    .fetch_optional(pool)
-    .await
-    .context("find mediation confirmation by id")?;
-
-    row.map(|r| parse_row(&r)).transpose()
-}
-
-pub async fn find_by_id_tx(
-    tx: &mut Transaction<'_, Postgres>,
+async fn find_by_id_exec<'e>(
+    executor: impl sqlx::Executor<'e, Database = Postgres>,
     id: &str,
+    context: &'static str,
 ) -> Result<Option<LeadMediationConfirmation>> {
     let row = sqlx::query(
         r#"SELECT id, mediation_record_id, run_id, conflict_id, conflict_fingerprint,
@@ -60,11 +45,22 @@ pub async fn find_by_id_tx(
            FROM lead_mediation_confirmations WHERE id = $1"#,
     )
     .bind(id)
-    .fetch_optional(&mut **tx)
+    .fetch_optional(executor)
     .await
-    .context("find mediation confirmation by id (tx)")?;
+    .context(context)?;
 
     row.map(|r| parse_row(&r)).transpose()
+}
+
+pub async fn find_by_id(pool: &PgPool, id: &str) -> Result<Option<LeadMediationConfirmation>> {
+    find_by_id_exec(pool, id, "find mediation confirmation by id").await
+}
+
+pub async fn find_by_id_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    id: &str,
+) -> Result<Option<LeadMediationConfirmation>> {
+    find_by_id_exec(&mut **tx, id, "find mediation confirmation by id (tx)").await
 }
 
 /// List all pending mediation confirmations. This is the canonical source

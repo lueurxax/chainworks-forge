@@ -118,30 +118,31 @@ pub async fn insert_tx(tx: &mut Transaction<'_, Postgres>, exec: &AgentExecution
     Ok(())
 }
 
+async fn find_by_id_exec<'e>(
+    executor: impl sqlx::Executor<'e, Database = Postgres>,
+    id: AgentExecutionId,
+) -> Result<Option<AgentExecution>> {
+    let query = format!("SELECT {SELECT_COLS} FROM agent_executions WHERE id = $1");
+    let row = sqlx::query(sqlx::AssertSqlSafe(query.as_str()))
+        .bind(id.to_string())
+        .fetch_optional(executor)
+        .await?;
+
+    row.map(|row| parse_agent_execution_row(&row)).transpose()
+}
+
 pub async fn find_by_id(pool: &PgPool, id: AgentExecutionId) -> Result<Option<AgentExecution>> {
     if let Some(store) = crate::session_store::operator_owner(pool).await? {
         return Ok(postgres::read(&store, Filter::Id(id), false).await?.executions.pop());
     }
-    let query = format!("SELECT {SELECT_COLS} FROM agent_executions WHERE id = $1");
-    let row = sqlx::query(sqlx::AssertSqlSafe(query.as_str()))
-        .bind(id.to_string())
-        .fetch_optional(pool)
-        .await?;
-
-    row.map(|row| parse_agent_execution_row(&row)).transpose()
+    find_by_id_exec(pool, id).await
 }
 
 pub async fn find_by_id_tx(
     tx: &mut Transaction<'_, Postgres>,
     id: AgentExecutionId,
 ) -> Result<Option<AgentExecution>> {
-    let query = format!("SELECT {SELECT_COLS} FROM agent_executions WHERE id = $1");
-    let row = sqlx::query(sqlx::AssertSqlSafe(query.as_str()))
-        .bind(id.to_string())
-        .fetch_optional(&mut **tx)
-        .await?;
-
-    row.map(|row| parse_agent_execution_row(&row)).transpose()
+    find_by_id_exec(&mut **tx, id).await
 }
 
 pub async fn update_completed(
@@ -394,6 +395,21 @@ pub async fn stage_activity(
     Ok(Some(postgres::read(&store, Filter::Activity(run, stage), true).await?))
 }
 
+async fn find_by_stage_exec<'e>(
+    executor: impl sqlx::Executor<'e, Database = Postgres>,
+    stage_execution_id: StageExecutionId,
+) -> Result<Vec<AgentExecution>> {
+    let query = format!(
+        "SELECT {SELECT_COLS} FROM agent_executions WHERE stage_execution_id = $1 ORDER BY started_at ASC"
+    );
+    let rows = sqlx::query(sqlx::AssertSqlSafe(query.as_str()))
+        .bind(stage_execution_id.to_string())
+        .fetch_all(executor)
+        .await?;
+
+    rows.iter().map(parse_agent_execution_row).collect()
+}
+
 pub async fn find_by_stage(
     pool: &PgPool,
     stage_execution_id: StageExecutionId,
@@ -401,30 +417,14 @@ pub async fn find_by_stage(
     if let Some(store) = crate::session_store::operator_owner(pool).await? {
         return Ok(postgres::read(&store, Filter::Stage(stage_execution_id), false).await?.executions);
     }
-    let query = format!(
-        "SELECT {SELECT_COLS} FROM agent_executions WHERE stage_execution_id = $1 ORDER BY started_at ASC"
-    );
-    let rows = sqlx::query(sqlx::AssertSqlSafe(query.as_str()))
-        .bind(stage_execution_id.to_string())
-        .fetch_all(pool)
-        .await?;
-
-    rows.iter().map(parse_agent_execution_row).collect()
+    find_by_stage_exec(pool, stage_execution_id).await
 }
 
 pub async fn find_by_stage_tx(
     tx: &mut Transaction<'_, Postgres>,
     stage_execution_id: StageExecutionId,
 ) -> Result<Vec<AgentExecution>> {
-    let query = format!(
-        "SELECT {SELECT_COLS} FROM agent_executions WHERE stage_execution_id = $1 ORDER BY started_at ASC"
-    );
-    let rows = sqlx::query(sqlx::AssertSqlSafe(query.as_str()))
-        .bind(stage_execution_id.to_string())
-        .fetch_all(&mut **tx)
-        .await?;
-
-    rows.iter().map(parse_agent_execution_row).collect()
+    find_by_stage_exec(&mut **tx, stage_execution_id).await
 }
 
 fn prefixed_select_cols(alias: &str) -> String {

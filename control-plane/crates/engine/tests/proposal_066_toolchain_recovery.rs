@@ -234,6 +234,26 @@ async fn p066_t14_multiple_go_roots_mixed_live_and_orphan() {
 
 // ── Xcode run-scoped quarantine tests ────────────────────────────────────────
 
+async fn seed_run_with_status(pool: &sqlx::PgPool, status: &str) -> String {
+    let idea_id = uuid::Uuid::new_v4().to_string();
+    pg_test_support::execute!(
+        pool,
+        "INSERT INTO ideas (id, title, body, status, created_at) VALUES ($1, 'T', 'B', 'draft', $2)",
+        &idea_id,
+        Utc::now().to_rfc3339(),
+    );
+    let run_id = uuid::Uuid::new_v4().to_string();
+    pg_test_support::execute!(
+        pool,
+        "INSERT INTO runs (id, idea_id, status, workflow_id, workflow_title, workspace_root, artifact_root, started_at) VALUES ($1, $2, $3, 'wf-test', 'Test', '/workspace', '/artifacts', $4)",
+        &run_id,
+        &idea_id,
+        status,
+        Utc::now().to_rfc3339(),
+    );
+    run_id
+}
+
 #[tokio::test]
 async fn p066_t14_xcode_root_for_active_run_is_quarantined() {
     let pool = test_pool().await;
@@ -242,21 +262,7 @@ async fn p066_t14_xcode_root_for_active_run_is_quarantined() {
     let sweep_started_at = Utc::now();
 
     // Insert an active run into the DB.
-    let idea_id = uuid::Uuid::new_v4().to_string();
-    pg_test_support::execute!(
-        &pool,
-        "INSERT INTO ideas (id, title, body, status, created_at) VALUES ($1, 'T', 'B', 'draft', $2)",
-        &idea_id,
-        Utc::now().to_rfc3339(),
-    );
-    let run_id = uuid::Uuid::new_v4().to_string();
-    pg_test_support::execute!(
-        &pool,
-        "INSERT INTO runs (id, idea_id, status, workflow_id, workflow_title, workspace_root, artifact_root, started_at) VALUES ($1, $2, 'running', 'wf-test', 'Test', '/workspace', '/artifacts', $3)",
-        &run_id,
-        &idea_id,
-        Utc::now().to_rfc3339(),
-    );
+    let run_id = seed_run_with_status(&pool, "running").await;
 
     // Create the Xcode run-scoped root.
     let xcode_root = toolchain_home
@@ -296,21 +302,7 @@ async fn p066_t14_xcode_root_for_terminal_run_is_not_quarantined() {
     let toolchain_home = tmp.path();
 
     // Insert a completed run.
-    let idea_id = uuid::Uuid::new_v4().to_string();
-    pg_test_support::execute!(
-        &pool,
-        "INSERT INTO ideas (id, title, body, status, created_at) VALUES ($1, 'T', 'B', 'draft', $2)",
-        &idea_id,
-        Utc::now().to_rfc3339(),
-    );
-    let run_id = uuid::Uuid::new_v4().to_string();
-    pg_test_support::execute!(
-        &pool,
-        "INSERT INTO runs (id, idea_id, status, workflow_id, workflow_title, workspace_root, artifact_root, started_at) VALUES ($1, $2, 'completed', 'wf-test', 'Test', '/workspace', '/artifacts', $3)",
-        &run_id,
-        &idea_id,
-        Utc::now().to_rfc3339(),
-    );
+    let run_id = seed_run_with_status(&pool, "completed").await;
 
     let xcode_root = toolchain_home
         .join("providers")

@@ -81,13 +81,7 @@ async fn transport_pages(
     } else {
         payload(mcp)
     };
-    let schema = async_graphql::Schema::build(
-        graphql_server::schema::QueryRoot,
-        async_graphql::EmptyMutation,
-        async_graphql::EmptySubscription,
-    )
-    .data(f.pool.clone())
-    .finish();
+    let schema = f.gql_schema();
     let query = "query($run: ID!, $pass: String, $limit: Int!, $after: String) {
         reviewHistoryList(runId: $run, reviewPassId: $pass, limit: $limit, after: $after)
     }";

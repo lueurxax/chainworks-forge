@@ -1,34 +1,26 @@
+#[path = "support/review_harness.rs"]
+mod review_harness;
+use review_harness::{index_all_acceptances as index_all, principal as who, role_pool};
+
 use anyhow::Result;
 use db::repos::review_source_access::Recipient;
 use db::review_storage::search::{SearchIndex, SearchRequest};
-use domain::ids::{IdeaId, RunId};
+use domain::ids::RunId;
+
+fn query(text: &str, limit: u32, cursor: Option<String>) -> SearchRequest {
+    review_harness::search_request(text, "auto", limit, cursor)
+}
 
 async fn run(pool: &sqlx::PgPool) -> Result<RunId> {
-    let run = RunId::new();
-    let idea = IdeaId::new().to_string();
-    sqlx::query("INSERT INTO ideas(id,title,body,created_at) VALUES($1,'lifecycle','test','now')")
-        .bind(&idea)
-        .execute(pool)
-        .await?;
-    sqlx::query("INSERT INTO runs(id,idea_id,workflow_id,workflow_title,workspace_root,artifact_root,started_at) VALUES($1,$2,'review_storage','review_storage','unused','unused','now')").bind(run.to_string()).bind(idea).execute(pool).await?;
-    Ok(run)
+    review_harness::seed_review_run(pool, "lifecycle", "review_storage").await
 }
 
 #[tokio::test]
 async fn review_storage_search_empty_native_snapshot_has_opaque_bound_cursor() -> Result<()> {
     let pool=crate::pg_fixture::registered("").await?;
     let run = run(&pool).await?;
-    let recipient = Recipient::Principal {
-        run_id: run,
-        principal_id: "alice".into(),
-    };
-    let request = SearchRequest {
-        query: "закрытый текст".into(),
-        language: "ru".into(),
-        review_pass_id: None,
-        limit: 10,
-        cursor: None,
-    };
+    let recipient = who(run, "alice");
+    let request = review_harness::search_request("закрытый текст", "ru", 10, None);
     let page=search::search_for_verification(&pool,&recipient,&request).await?;
     assert!(page.hits.is_empty());
     assert_eq!(page.coverage, "complete");
@@ -45,8 +37,7 @@ use db::{
     },
     review_storage::{self as storage, recovery, search},
 };
-use domain::ids::StageExecutionId;
-use std::{collections::BTreeMap, sync::Arc};
+use std::collections::BTreeMap;
 async fn setup(
 ) -> Result<(
     sqlx::PgPool,
@@ -56,16 +47,13 @@ async fn setup(
     tempfile::TempDir,
 )> {
     let dir = tempfile::tempdir()?;
-    let pool = crate::pg_fixture::open(&format!(
+    let pool = crate::pg_fixture::registered(&format!(
         "{}",
         dir.path().join("forge.sqlite").display()
     ))
     .await?;
-    db::writer::register_shared_writer(&pool, Arc::new(db::writer::DbWriter::new(pool.clone())))
-        .await?;
     let run = run(&pool).await?;
-    let stage = StageExecutionId::new().to_string();
-    sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at) VALUES($1,$2,'review','review','running','now')").bind(&stage).bind(run.to_string()).execute(&pool).await?;
+    let stage = review_harness::seed_stage(&pool, run, "review", Some("running")).await?;
     let pg=Some(crate::pg_fixture::server().await?);
     crate::pg_fixture::require_route(&pool,run,1,storage::POSTGRES_BACKEND).await?;
     Ok((pool, run, stage, pg, dir))
@@ -79,71 +67,15 @@ async fn publish(
     text: &str,
     inputs: &[String],
 ) -> Result<i64> {
-    let generation = outputs::current_generation(pool, run).await?;
-    let values = BTreeMap::from([(name.into(), text.into())]);
-    outputs::commit(
-        pool,
-        &CommitOutputs {
-            run_id: run,
-            stage_execution_id: stage,
-            agent_execution_id: None,
-            expected_generation: generation,
-            idempotency_key: key,
-            inputs,
-            outputs: &values,
-        },
-    )
-    .await
-}
-fn who(run: RunId, name: &str) -> Recipient {
-    Recipient::Principal {
-        run_id: run,
-        principal_id: name.into(),
-    }
-}
-fn query(text: &str, limit: u32, cursor: Option<String>) -> SearchRequest {
-    SearchRequest {
-        query: text.into(),
-        language: "auto".into(),
-        review_pass_id: None,
-        limit,
-        cursor,
-    }
+    review_harness::publish_next_output(pool, run, stage, None, key, inputs, name, text).await
 }
 async fn deny_rule(pool: &sqlx::PgPool, run: RunId, version: i64, recipient: &Recipient, source: &str) -> Result<()> {
-    access::configure(
-        pool,
-        run,
-        version,
-        &[PolicyRule { recipient: recipient.clone(), source_name: source.into(), allowed: false }],
-    )
-    .await?;
+    review_harness::deny_source(pool, run, version, recipient, source).await?;
     Ok(())
-}
-
-async fn role_pool(dsn: &str, username: &str) -> Result<sqlx::PgPool> {
-    use std::str::FromStr;
-    Ok(sqlx::postgres::PgPoolOptions::new()
-        .max_connections(2)
-        .connect_with(sqlx::postgres::PgConnectOptions::from_str(dsn)?.username(username))
-        .await?)
 }
 
 async fn publish_simple(pool: &sqlx::PgPool, run: RunId, stage: &str, key: &str, name: &str, text: &str) -> Result<i64> {
     publish(pool, run, stage, key, name, text, &[]).await
-}
-
-async fn index_all(pool: &sqlx::PgPool, run: RunId) -> Result<()> {
-    let ids: Vec<i64> = sqlx::query_scalar(
-        "SELECT event_id FROM review_storage_acceptances WHERE run_id=$1 ORDER BY event_id",
-    )
-    .bind(run.to_string())
-    .fetch_all(pool)
-    .await?;
-    for id in ids {
-        search::project_event(pool, id).await?;
-    }
-    Ok(())
 }
 
 #[tokio::test]
@@ -563,20 +495,17 @@ async fn postgres_epoch_preserves_snapshot_producer_receipts_policy_and_optional
 async fn postgres_cleanup_lease_tombstone_and_scope_protect_shared_bytes() -> Result<()> {
     let (pool, run, stage, _, _dir) = setup().await?;
     let values = BTreeMap::from([("proposal_review_a".into(), "same scoped bytes".into())]);
+    let req = |key| CommitOutputs {
+        run_id: run,
+        stage_execution_id: &stage,
+        agent_execution_id: None,
+        expected_generation: 0,
+        idempotency_key: key,
+        inputs: &[],
+        outputs: &values,
+    };
     for key in ["first", "shared"] {
-        outputs::prepare(
-            &pool,
-            &CommitOutputs {
-                run_id: run,
-                stage_execution_id: &stage,
-                agent_execution_id: None,
-                expected_generation: 0,
-                idempotency_key: key,
-                inputs: &[],
-                outputs: &values,
-            },
-        )
-        .await?;
+        outputs::prepare(&pool, &req(key)).await?;
     }
     let first:String=sqlx::query_scalar("SELECT candidate_id FROM review_storage_candidates WHERE run_id=$1 AND idempotency_key='first'").bind(run.to_string()).fetch_one(&pool).await?;
     assert!(!storage::cleanup::mark_candidate(&pool, &first).await?);
@@ -610,32 +539,8 @@ async fn postgres_cleanup_lease_tombstone_and_scope_protect_shared_bytes() -> Re
         .fetch_one(&pool).await?;
     assert_eq!(bytes, b"same scoped bytes");
     // Completed cleanup preserves the original operation and permits identical rematerialization.
-    outputs::prepare(
-        &pool,
-        &CommitOutputs {
-            run_id: run,
-            stage_execution_id: &stage,
-            agent_execution_id: None,
-            expected_generation: 0,
-            idempotency_key: "first",
-            inputs: &[],
-            outputs: &values
-        }
-    )
-    .await?;
-    let committed = outputs::commit(
-        &pool,
-        &CommitOutputs {
-            run_id: run,
-            stage_execution_id: &stage,
-            agent_execution_id: None,
-            expected_generation: 0,
-            idempotency_key: "shared",
-            inputs: &[],
-            outputs: &values,
-        },
-    )
-    .await?;
+    outputs::prepare(&pool, &req("first")).await?;
+    let committed = outputs::commit(&pool, &req("shared")).await?;
     assert_eq!(committed, 1);
     let accepted: String =
         sqlx::query_scalar("SELECT candidate_id FROM review_storage_acceptances WHERE run_id=$1")
@@ -731,36 +636,12 @@ async fn postgres_projector_worker_isolates_broken_run_and_stops_on_shutdown() -
         .execute(&pg)
         .await?;
     let healthy = run(&pool).await?;
-    let stage = StageExecutionId::new().to_string();
-    sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at) VALUES($1,$2,'review','review','running','now')").bind(&stage).bind(healthy.to_string()).execute(&pool).await?;
+    let stage = review_harness::seed_stage(&pool, healthy, "review", Some("running")).await?;
     crate::pg_fixture::require_route(&pool, healthy, 1, "postgresql_v1").await?;
     publish_simple(&pool, healthy, &stage, "healthy", "proposal_review_healthy", "healthyworkermarker")
     .await?;
-    let (stop, shutdown) = tokio::sync::watch::channel(false);
-    let worker = tokio::spawn(search::run_projector(pool.clone(), shutdown));
-    let result = tokio::time::timeout(std::time::Duration::from_secs(10), async {
-        loop {
-            let page = search::search(
-                &pool,
-                &who(healthy, "alice"),
-                &query("healthyworkermarker", 10, None),
-            )
-            .await?;
-            if page.total == 1 && page.coverage == "complete" {
-                return Ok::<_, anyhow::Error>(());
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        }
-    })
-    .await;
-    stop.send(true)?;
-    tokio::time::timeout(std::time::Duration::from_secs(2), worker).await??;
-    result??;
-    let checkpoint: i64 = sqlx::query_scalar(
-        "SELECT coalesce((SELECT checkpoint FROM public.review_storage_projection_cursors_v1 WHERE database_id=current_setting('chainworks.store_id')),0)",
-    )
-    .fetch_one(&pool)
-    .await?;
+    wait_projected(&pool, healthy, "alice", "healthyworkermarker", 10).await?;
+    let checkpoint = projection_checkpoint(&pool).await?;
     assert_eq!(
         checkpoint, 0,
         "a later healthy run does not close an earlier missing accepted event"
@@ -938,12 +819,26 @@ async fn postgres_search_ranks_ignore_forbidden_corpus_statistics() -> Result<()
     Ok(())
 }
 
-async fn wait_projected(pool: &sqlx::PgPool, run: RunId, needle: &str) -> Result<()> {
+async fn projection_checkpoint(pool: &sqlx::PgPool) -> Result<i64> {
+    Ok(sqlx::query_scalar(
+        "SELECT coalesce((SELECT checkpoint FROM public.review_storage_projection_cursors_v1 WHERE database_id=current_setting('chainworks.store_id')),0)",
+    )
+    .fetch_one(pool)
+    .await?)
+}
+
+async fn wait_projected(
+    pool: &sqlx::PgPool,
+    run: RunId,
+    reader: &str,
+    needle: &str,
+    timeout_secs: u64,
+) -> Result<()> {
     let (stop, shutdown) = tokio::sync::watch::channel(false);
     let worker = tokio::spawn(search::run_projector(pool.clone(), shutdown));
-    let result = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+    let result = tokio::time::timeout(std::time::Duration::from_secs(timeout_secs), async {
         loop {
-            let page = search::search(pool, &who(run, "reader"), &query(needle, 10, None)).await?;
+            let page = search::search(pool, &who(run, reader), &query(needle, 10, None)).await?;
             if page.total == 1 && page.coverage == "complete" {
                 return Ok::<_, anyhow::Error>(());
             }
@@ -952,7 +847,7 @@ async fn wait_projected(pool: &sqlx::PgPool, run: RunId, needle: &str) -> Result
     })
     .await;
     stop.send(true)?;
-    worker.await?;
+    tokio::time::timeout(std::time::Duration::from_secs(2), worker).await??;
     result??;
     Ok(())
 }
@@ -981,12 +876,8 @@ async fn postgres_restore_reprojects_previously_acknowledged_history_into_empty_
     recovery::complete_backup(&pool,&window).await?;
     assert!(crate::pg_fixture::repair(&pool,&backup).await?.is_empty());
     assert_unprojected(&pool,run).await?;
-    wait_projected(&pool, run, "restoredprojectionmarker").await?;
-    let checkpoint: i64 = sqlx::query_scalar(
-        "SELECT coalesce((SELECT checkpoint FROM public.review_storage_projection_cursors_v1 WHERE database_id=current_setting('chainworks.store_id')),0)",
-    )
-    .fetch_one(&pool)
-    .await?;
+    wait_projected(&pool, run, "reader", "restoredprojectionmarker", 5).await?;
+    let checkpoint = projection_checkpoint(&pool).await?;
     assert_eq!(checkpoint, 1);
     Ok(())
 }
@@ -1003,7 +894,7 @@ async fn postgres_cold_recovery_reprojects_acknowledged_history_into_empty_targe
     pool.close().await;
     crate::pg_fixture::with_recovered(&path,&point,async |cold| {
         assert_unprojected(cold,run).await?;
-        wait_projected(cold,run,"transferredprojectionmarker").await?;
+        wait_projected(cold, run, "reader", "transferredprojectionmarker", 5).await?;
         let position:i64=sqlx::query_scalar(
             "SELECT checkpoint FROM public.review_storage_projection_cursors_v1
                 WHERE database_id=current_setting('chainworks.store_id')").fetch_one(cold).await?;
@@ -1097,7 +988,7 @@ async fn postgres_stream_acknowledgement_never_proves_another_owners_coverage() 
     let page=search::search_for_verification(&pool,&who(run,"reader"),&query("streamackonlymarker",10,None)).await?;
     assert!(page.hits.is_empty());
     assert_eq!(page.coverage,"lagging");
-    wait_projected(&pool,run,"streamackonlymarker").await?;
+    wait_projected(&pool, run, "reader", "streamackonlymarker", 5).await?;
     Ok(())
 }
 

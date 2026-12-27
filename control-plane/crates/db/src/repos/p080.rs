@@ -283,44 +283,29 @@ async fn insert_reconciliation_event_tx(
     Ok(())
 }
 
-type ReadbackHeartbeatTuple = (
-    String,
-    String,
-    String,
-    String,
-    i64,
-    String,
-    String,
-    String,
-    i64,
-    Option<String>,
-);
+const READBACK_KEY_FILTER_SQL: &str = r#"WHERE ($1::text IS NULL OR run_id = $1)
+          AND ($2::text IS NULL OR stage_id = $2)
+          AND ($3::text IS NULL OR work_item_id = $3)
+          AND ($4::text IS NULL OR stale_class = $4)"#;
 
-fn readback_heartbeat_from_tuple(tuple: ReadbackHeartbeatTuple) -> ReadbackHeartbeatRow {
-    let (
-        run_id,
-        stage_id,
-        work_item_id,
-        stale_class,
-        projection_generation,
-        projection_updated_at,
-        projection_integrity,
-        readback_json,
-        recurrence_epoch,
-        last_repair_event_id,
-    ) = tuple;
-    ReadbackHeartbeatRow {
-        run_id,
-        stage_id,
-        work_item_id,
-        stale_class,
-        projection_generation,
-        projection_updated_at,
-        projection_integrity,
-        readback_json,
-        recurrence_epoch,
-        last_repair_event_id,
-    }
+fn bind_readback_key_filter<'q, O>(
+    query: sqlx::query::QueryAs<'q, Postgres, O, sqlx::postgres::PgArguments>,
+    filter: &'q ReadbackFilter,
+) -> sqlx::query::QueryAs<'q, Postgres, O, sqlx::postgres::PgArguments> {
+    query
+        .bind(filter.run_id.as_deref())
+        .bind(filter.stage_id.as_deref())
+        .bind(filter.work_item_id.as_deref())
+        .bind(filter.stale_class.as_deref())
+}
+
+fn bind_readback_full_filter<'q, O>(
+    query: sqlx::query::QueryAs<'q, Postgres, O, sqlx::postgres::PgArguments>,
+    filter: &'q ReadbackFilter,
+) -> sqlx::query::QueryAs<'q, Postgres, O, sqlx::postgres::PgArguments> {
+    bind_readback_key_filter(query, filter)
+        .bind(filter.hold_reason.as_deref())
+        .bind(filter.include_recent_repaired as i64)
 }
 
 macro_rules! readback_heartbeat_select {
@@ -638,7 +623,7 @@ pub async fn retire_terminal_heartbeats(pool: &PgPool) -> Result<usize> {
 }
 
 /// One row from `p080_readback_heartbeats_v1`, augmented with epoch and last event metadata.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, sqlx::FromRow)]
 pub struct ReadbackHeartbeatRow {
     pub run_id: String,
     pub stage_id: String,
@@ -690,10 +675,9 @@ pub async fn list_readback_page_with_offset(
 ) -> Result<Vec<ReadbackHeartbeatRow>> {
     let limit = page_size.clamp(1, 201) as i64;
     let offset = offset as i64;
-    let include_recent_repaired = filter.include_recent_repaired as i64;
 
-    let rows: Vec<ReadbackHeartbeatTuple> = sqlx::query_as(
-        readback_heartbeat_select!(r#"        WHERE  ($1::text IS NULL OR h.run_id      = $1)
+    let rows: Vec<ReadbackHeartbeatRow> = bind_readback_full_filter(
+        sqlx::query_as(readback_heartbeat_select!(r#"        WHERE  ($1::text IS NULL OR h.run_id      = $1)
           AND  ($2::text IS NULL OR h.stage_id    = $2)
           AND  ($3::text IS NULL OR h.work_item_id = $3)
           AND  ($4::text IS NULL OR h.stale_class = $4)
@@ -702,21 +686,16 @@ pub async fn list_readback_page_with_offset(
         ORDER  BY h.projection_updated_at DESC, h.run_id ASC, h.stage_id ASC, h.work_item_id ASC
         LIMIT  $7
         OFFSET $8
-        "#),
+        "#)),
+        &filter,
     )
-    .bind(filter.run_id.as_deref())
-    .bind(filter.stage_id.as_deref())
-    .bind(filter.work_item_id.as_deref())
-    .bind(filter.stale_class.as_deref())
-    .bind(filter.hold_reason.as_deref())
-    .bind(include_recent_repaired)
     .bind(limit)
     .bind(offset)
     .fetch_all(pool)
     .await
     .context("p080 list_readback_page")?;
 
-    Ok(rows.into_iter().map(readback_heartbeat_from_tuple).collect())
+    Ok(rows)
 }
 
 /// Keyset pagination anchor for the approved p080_cursor_v1 contract.
@@ -764,10 +743,8 @@ pub async fn list_readback_page_keyset(
     //     (ts_col = ts AND rid_col > rid)  OR
     //     (ts_col = ts AND rid_col = rid AND sid_col > sid)  OR
     //     (ts_col = ts AND rid_col = rid AND sid_col = sid AND wid_col > wid)
-    let include_recent_repaired = filter.include_recent_repaired as i64;
-    let rows: Vec<ReadbackHeartbeatTuple> =
-        sqlx::query_as(
-            readback_heartbeat_select!(r#"        WHERE  ($1::text IS NULL OR h.run_id       = $1)
+    let rows: Vec<ReadbackHeartbeatRow> = bind_readback_full_filter(
+        sqlx::query_as(readback_heartbeat_select!(r#"        WHERE  ($1::text IS NULL OR h.run_id       = $1)
           AND  ($2::text IS NULL OR h.stage_id     = $2)
           AND  ($3::text IS NULL OR h.work_item_id = $3)
           AND  ($4::text IS NULL OR h.stale_class  = $4)
@@ -781,24 +758,19 @@ pub async fn list_readback_page_keyset(
                ))
         ORDER  BY h.projection_updated_at DESC, h.run_id ASC, h.stage_id ASC, h.work_item_id ASC
         LIMIT  $11
-        "#),
-        )
-        .bind(filter.run_id.as_deref())
-        .bind(filter.stage_id.as_deref())
-        .bind(filter.work_item_id.as_deref())
-        .bind(filter.stale_class.as_deref())
-        .bind(filter.hold_reason.as_deref())
-        .bind(include_recent_repaired)
-        .bind(after_ts)
-        .bind(after_rid)
-        .bind(after_sid)
-        .bind(after_wid)
-        .bind(limit)
-        .fetch_all(pool)
-        .await
-        .context("p080 list_readback_page_keyset")?;
+        "#)),
+        &filter,
+    )
+    .bind(after_ts)
+    .bind(after_rid)
+    .bind(after_sid)
+    .bind(after_wid)
+    .bind(limit)
+    .fetch_all(pool)
+    .await
+    .context("p080 list_readback_page_keyset")?;
 
-    Ok(rows.into_iter().map(readback_heartbeat_from_tuple).collect())
+    Ok(rows)
 }
 
 /// Look up a single readback heartbeat row by the 4-tuple key.
@@ -809,7 +781,7 @@ pub async fn get_readback(
     work_item_id: &str,
     stale_class: &str,
 ) -> Result<Option<ReadbackHeartbeatRow>> {
-    let row: Option<ReadbackHeartbeatTuple> = sqlx::query_as(
+    sqlx::query_as(
         readback_heartbeat_select!(r#"            WHERE  h.run_id      = $1
               AND  h.stage_id    = $2
               AND  h.work_item_id = $3
@@ -822,9 +794,7 @@ pub async fn get_readback(
     .bind(stale_class)
     .fetch_optional(pool)
     .await
-    .context("p080 get_readback")?;
-
-    Ok(row.map(readback_heartbeat_from_tuple))
+    .context("p080 get_readback")
 }
 
 /// Return the current global max `projection_generation` across all heartbeat rows
@@ -835,23 +805,15 @@ pub async fn get_readback(
 /// reflects the projection state at page-issue time.  Cursors are invalidated when
 /// the generation advances (projection rebuilt), preventing stale-page replay.
 pub async fn get_current_projection_generation(pool: &PgPool, filter: &ReadbackFilter) -> i64 {
-    let result: Option<i64> = sqlx::query_scalar(
-        r#"SELECT MAX(projection_generation)
-           FROM   p080_readback_heartbeats_v1
-           WHERE  ($1::text IS NULL OR run_id       = $1)
-             AND  ($2::text IS NULL OR stage_id     = $2)
-             AND  ($3::text IS NULL OR work_item_id = $3)
-             AND  ($4::text IS NULL OR stale_class  = $4)"#,
-    )
-    .bind(filter.run_id.as_deref())
-    .bind(filter.stage_id.as_deref())
-    .bind(filter.work_item_id.as_deref())
-    .bind(filter.stale_class.as_deref())
-    .fetch_optional(pool)
-    .await
-    .unwrap_or(None)
-    .flatten();
-    result.unwrap_or(1).max(1)
+    let sql = format!(
+        "SELECT MAX(projection_generation) FROM p080_readback_heartbeats_v1 {READBACK_KEY_FILTER_SQL}"
+    );
+    let result: Option<(Option<i64>,)> =
+        bind_readback_key_filter(sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str())), filter)
+            .fetch_optional(pool)
+            .await
+            .unwrap_or(None);
+    result.and_then(|(v,)| v).unwrap_or(1).max(1)
 }
 
 // ── Phase 2: Rollout control read, dedup, and reconciliation event persistence ─
@@ -993,9 +955,9 @@ pub async fn count_readback_matching_budgeted(
     filter: &ReadbackFilter,
 ) -> Result<Option<i64>> {
     let budget = COUNT_BUDGET;
-    let include_recent_repaired = filter.include_recent_repaired as i64;
-    let row: (i64,) = sqlx::query_as(
-        r#"
+    let row: (i64,) = bind_readback_full_filter(
+        sqlx::query_as(
+            r#"
         SELECT COUNT(*) FROM (
             SELECT 1
             FROM   p080_readback_heartbeats_v1
@@ -1008,22 +970,14 @@ pub async fn count_readback_matching_budgeted(
             LIMIT $7
         )
         "#,
+        ),
+        filter,
     )
-    .bind(filter.run_id.as_deref())
-    .bind(filter.stage_id.as_deref())
-    .bind(filter.work_item_id.as_deref())
-    .bind(filter.stale_class.as_deref())
-    .bind(filter.hold_reason.as_deref())
-    .bind(include_recent_repaired)
     .bind(budget + 1)
     .fetch_one(pool)
     .await
     .context("p080 count_readback_matching_budgeted")?;
-    if row.0 > budget {
-        Ok(None)
-    } else {
-        Ok(Some(row.0))
-    }
+    Ok((row.0 <= budget).then_some(row.0))
 }
 
 /// Returns true if the P080 rollout-control table is readable (at least one row
@@ -1307,6 +1261,33 @@ pub async fn p080_release_receipt_section(pool: &PgPool, run_id: &str) -> serde_
 
 /// Look up a non-expired operator-request dedup entry.
 /// Returns the stored `response_json` if found and `expires_at > now_str`.
+const DEDUP_LOOKUP_WHERE_SQL: &str = r#"FROM p080_operator_request_dedup_v1
+        WHERE principal_id = $1
+          AND tool_name = $2
+          AND operator_request_dedup_key = $3
+          AND expires_at > $4"#;
+
+async fn fetch_dedup_entry_with_ctx(
+    pool: &PgPool,
+    principal_id: &str,
+    tool_name: &str,
+    dedup_key: &str,
+    now_str: &str,
+    context: &'static str,
+) -> Result<Option<DedupEntry>> {
+    let sql = format!(
+        "SELECT response_json, request_fingerprint, requested_action, principal_class, auth_policy_generation, secret_generation_id, rollout_phase, repair_class_enabled_hash, live_disable_generation {DEDUP_LOOKUP_WHERE_SQL}"
+    );
+    sqlx::query_as::<_, DedupEntry>(sqlx::AssertSqlSafe(sql.as_str()))
+        .bind(principal_id)
+        .bind(tool_name)
+        .bind(dedup_key)
+        .bind(now_str)
+        .fetch_optional(pool)
+        .await
+        .context(context)
+}
+
 pub async fn get_dedup_response(
     pool: &PgPool,
     principal_id: &str,
@@ -1314,28 +1295,20 @@ pub async fn get_dedup_response(
     dedup_key: &str,
     now_str: &str,
 ) -> Result<Option<String>> {
-    let row: Option<(String,)> = sqlx::query_as(
-        r#"
-        SELECT response_json
-        FROM   p080_operator_request_dedup_v1
-        WHERE  principal_id               = $1
-          AND  tool_name                  = $2
-          AND  operator_request_dedup_key = $3
-          AND  expires_at                 > $4
-        "#,
+    Ok(fetch_dedup_entry_with_ctx(
+        pool,
+        principal_id,
+        tool_name,
+        dedup_key,
+        now_str,
+        "p080 get_dedup_response",
     )
-    .bind(principal_id)
-    .bind(tool_name)
-    .bind(dedup_key)
-    .bind(now_str)
-    .fetch_optional(pool)
-    .await
-    .context("p080 get_dedup_response")?;
-    Ok(row.map(|(r,)| r))
+    .await?
+    .map(|entry| entry.response_json))
 }
 
 /// Dedup entry with all fence fields needed for full replay comparison (proposal §4.2 L155).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, sqlx::FromRow)]
 pub struct DedupEntry {
     pub response_json: String,
     pub request_fingerprint: String,
@@ -1357,60 +1330,15 @@ pub async fn get_dedup_entry(
     dedup_key: &str,
     now_str: &str,
 ) -> Result<Option<DedupEntry>> {
-    let row: Option<(
-        String,
-        String,
-        String,
-        String,
-        i64,
-        String,
-        String,
-        String,
-        i64,
-    )> = sqlx::query_as(
-        r#"
-            SELECT response_json, request_fingerprint,
-                   requested_action, principal_class,
-                   auth_policy_generation, secret_generation_id,
-                   rollout_phase, repair_class_enabled_hash,
-                   live_disable_generation
-            FROM   p080_operator_request_dedup_v1
-            WHERE  principal_id               = $1
-              AND  tool_name                  = $2
-              AND  operator_request_dedup_key = $3
-              AND  expires_at                 > $4
-            "#,
+    fetch_dedup_entry_with_ctx(
+        pool,
+        principal_id,
+        tool_name,
+        dedup_key,
+        now_str,
+        "p080 get_dedup_entry",
     )
-    .bind(principal_id)
-    .bind(tool_name)
-    .bind(dedup_key)
-    .bind(now_str)
-    .fetch_optional(pool)
     .await
-    .context("p080 get_dedup_entry")?;
-    Ok(row.map(
-        |(
-            response_json,
-            request_fingerprint,
-            requested_action,
-            principal_class,
-            auth_policy_generation,
-            secret_generation_id,
-            rollout_phase,
-            repair_class_enabled_hash,
-            live_disable_generation,
-        )| DedupEntry {
-            response_json,
-            request_fingerprint,
-            requested_action,
-            principal_class,
-            auth_policy_generation,
-            secret_generation_id,
-            rollout_phase,
-            repair_class_enabled_hash,
-            live_disable_generation,
-        },
-    ))
 }
 
 /// Store a dedup entry for an operator repair request.
@@ -2335,12 +2263,13 @@ async fn compute_repair_predicate_hash_tx(
     .await
     .context("p080 compute repair predicate: read watchdog witness")?;
 
-    let mut fields: Vec<(&str, String)> = Vec::new();
-    fields.push(("version", "p080_repair_predicate_v2".to_string()));
-    fields.push(("run_id", run_id.to_string()));
-    fields.push(("stage_id", stage_id.to_string()));
-    fields.push(("work_item_id", work_item_id.to_string()));
-    fields.push(("stale_class", stale_class.to_string()));
+    let mut fields: Vec<(&str, String)> = vec![
+        ("version", "p080_repair_predicate_v2".to_string()),
+        ("run_id", run_id.to_string()),
+        ("stage_id", stage_id.to_string()),
+        ("work_item_id", work_item_id.to_string()),
+        ("stale_class", stale_class.to_string()),
+    ];
     if let Some((
         generation,
         integrity,
@@ -2351,54 +2280,44 @@ async fn compute_repair_predicate_hash_tx(
         rollout_disablement,
     )) = readback
     {
-        fields.push(("readback_generation", generation.to_string()));
-        fields.push(("readback_integrity", integrity));
-        fields.push(("running_truth", running_truth.unwrap_or_default()));
-        fields.push(("repair_action", repair_action.unwrap_or_default()));
-        fields.push(("side_effect_status", side_effect_status.unwrap_or_default()));
-        fields.push(("executor_state", executor_state.unwrap_or_default()));
-        fields.push((
-            "rollout_disablement",
-            rollout_disablement.unwrap_or_default(),
-        ));
+        fields.extend([
+            ("readback_generation", generation.to_string()),
+            ("readback_integrity", integrity),
+            ("running_truth", running_truth.unwrap_or_default()),
+            ("repair_action", repair_action.unwrap_or_default()),
+            ("side_effect_status", side_effect_status.unwrap_or_default()),
+            ("executor_state", executor_state.unwrap_or_default()),
+            ("rollout_disablement", rollout_disablement.unwrap_or_default()),
+        ]);
     } else {
         fields.push(("readback_generation", "missing".to_string()));
     }
     if let Some((status, kind, claimed, reconciliation_reason)) = work_item {
-        fields.push(("work_item_status", status.unwrap_or_default()));
-        fields.push(("work_item_kind", kind.unwrap_or_default()));
-        fields.push(("claimed_agent_execution_id", claimed.unwrap_or_default()));
-        fields.push((
-            "prior_reconciliation_reason",
-            reconciliation_reason.unwrap_or_default(),
-        ));
+        fields.extend([
+            ("work_item_status", status.unwrap_or_default()),
+            ("work_item_kind", kind.unwrap_or_default()),
+            ("claimed_agent_execution_id", claimed.unwrap_or_default()),
+            ("prior_reconciliation_reason", reconciliation_reason.unwrap_or_default()),
+        ]);
     } else {
         fields.push(("work_item_status", "missing".to_string()));
     }
     if let Some((agent_status, session_generation_id, stage_execution_id)) = agent {
-        fields.push(("agent_execution_status", agent_status.unwrap_or_default()));
-        fields.push((
-            "agent_session_generation_id",
-            session_generation_id.unwrap_or_default(),
-        ));
-        fields.push((
-            "agent_stage_execution_id",
-            stage_execution_id.unwrap_or_default(),
-        ));
+        fields.extend([
+            ("agent_execution_status", agent_status.unwrap_or_default()),
+            ("agent_session_generation_id", session_generation_id.unwrap_or_default()),
+            ("agent_stage_execution_id", stage_execution_id.unwrap_or_default()),
+        ]);
     } else {
         fields.push(("agent_execution_status", "missing".to_string()));
     }
-    fields.push((
-        "session_generation_status",
-        session_status.unwrap_or_default(),
-    ));
-    fields.push((
-        "unresolved_side_effect_count",
-        unresolved_side_effect_count.to_string(),
-    ));
-    fields.push(("active_helper_lease_count", helper_counts.0.to_string()));
-    fields.push(("expired_helper_lease_count", helper_counts.1.to_string()));
-    fields.push(("watchdog_states", watchdog_states.unwrap_or_default()));
+    fields.extend([
+        ("session_generation_status", session_status.unwrap_or_default()),
+        ("unresolved_side_effect_count", unresolved_side_effect_count.to_string()),
+        ("active_helper_lease_count", helper_counts.0.to_string()),
+        ("expired_helper_lease_count", helper_counts.1.to_string()),
+        ("watchdog_states", watchdog_states.unwrap_or_default()),
+    ]);
 
     let canonical = fields
         .into_iter()

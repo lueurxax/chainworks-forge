@@ -1369,15 +1369,8 @@ impl<'a> PublicationCheck<'a> {
     }
 }
 
-async fn admit_sources_with_workspace(
-    pool: &PgPool,
-    recipient: &Recipient,
-    inputs: ReleaseSources<'_>,
-    cached: Option<&AuthorizationReceipt>,
-    environment: ReleaseEnvironment,
-) -> Result<AuthorizationReceipt> {
-    let check = PublicationCheck::prepare(pool, recipient, inputs, cached, environment).await?;
-    let mut tx = begin_registered_immediate_transaction(
+async fn begin_admit_release_tx(pool: &PgPool) -> Result<crate::writer::QueuedTransaction> {
+    begin_registered_immediate_transaction(
         pool,
         class_a_operation(
             "review_source_access.admit_release",
@@ -1386,7 +1379,18 @@ async fn admit_sources_with_workspace(
         ),
         "review_source_access.admit_release",
     )
-    .await?;
+    .await
+}
+
+async fn admit_sources_with_workspace(
+    pool: &PgPool,
+    recipient: &Recipient,
+    inputs: ReleaseSources<'_>,
+    cached: Option<&AuthorizationReceipt>,
+    environment: ReleaseEnvironment,
+) -> Result<AuthorizationReceipt> {
+    let check = PublicationCheck::prepare(pool, recipient, inputs, cached, environment).await?;
+    let mut tx = begin_admit_release_tx(pool).await?;
     let graph = release_graph(&mut tx, recipient, inputs, environment).await?;
     if matches!(environment, ReleaseEnvironment::Provider { .. }) {
         workspace::reserve_unconfined_provider(&mut tx, Some(recipient.run_id()), Some(recipient)).await?;
@@ -1445,16 +1449,7 @@ pub async fn admit_unscoped_legacy_workspace(pool: &PgPool, run: Option<RunId>) 
         _ => vec![],
     };
     owner::verify(pool, &origins).await?;
-    let mut tx = begin_registered_immediate_transaction(
-        pool,
-        class_a_operation(
-            "review_source_access.admit_release",
-            WriteLane::CriticalBarrier,
-            uuid::Uuid::new_v4().to_string(),
-        ),
-        "review_source_access.admit_release",
-    )
-    .await?;
+    let mut tx = begin_admit_release_tx(pool).await?;
     if let Some(run) = run {
         if workspace::run_protected(&mut tx, run).await? != Some(false) {
             return Err(AccessError::NotFound.into());

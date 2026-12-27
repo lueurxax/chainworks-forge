@@ -19,9 +19,16 @@ import time
 import uuid
 
 ROOT = Path(__file__).resolve().parents[1]
-QUALIFICATION_SPEC = importlib.util.spec_from_file_location("review_storage_native_qualification", ROOT / "scripts/review-storage-native-qualification.py")
-QUALIFICATION = importlib.util.module_from_spec(QUALIFICATION_SPEC)
-QUALIFICATION_SPEC.loader.exec_module(QUALIFICATION)
+
+
+def _load_module(name, filename):
+    spec = importlib.util.spec_from_file_location(name, ROOT / "scripts" / filename)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+QUALIFICATION = _load_module("review_storage_native_qualification", "review-storage-native-qualification.py")
 ATTESTATION = runpy.run_path(str(ROOT / "scripts/review-storage-attestation.py"))
 IMAGE = ATTESTATION["IMAGE"]
 POSTGRES = runpy.run_path(str(ROOT / "scripts/review-storage-postgres.py"))
@@ -118,9 +125,7 @@ def fingerprint(root=ROOT):
 
 
 def run(command, log, *, env=None, timeout=1800, cwd=ROOT, observe=None):
-    spec = importlib.util.spec_from_file_location("review_storage_process", ROOT / "scripts/review-storage-process.py")
-    process = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(process)
+    process = _load_module("review_storage_process", "review-storage-process.py")
     if observe:
         directory, label, target, source = observe
         launch = observer()["record"](directory, label, command, target, source)
@@ -299,6 +304,34 @@ def measurement_cluster(directory, *, output):
         yield server
 
 
+def _start_postgres_container(container, log_dir, container_owner, timeout_message):
+    container_id = ATTESTATION["start_fixture"](docker, (
+        "run", "--detach", "--rm", "--pull=never", "--name", container,
+        "--cap-drop=ALL", "--security-opt=no-new-privileges", "--user", "postgres",
+        "-e", "POSTGRES_HOST_AUTH_METHOD=trust", "-e", "POSTGRES_DB=review_storage",
+        "--publish", "127.0.0.1::5432", IMAGE,
+    ), log_dir, container_owner)
+    try:
+        port = int(docker("port", container, "5432/tcp").rsplit(":", 1)[1])
+        deadline = time.monotonic() + 30
+        while True:
+            ready = subprocess.run(
+                ["docker", "exec", container, "pg_isready", "-h", "127.0.0.1", "-U", "postgres"],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3,
+            )
+            if ready.returncode == 0:
+                return container_id, port
+            if time.monotonic() >= deadline:
+                raise RuntimeError(timeout_message)
+            time.sleep(0.2)
+    except BaseException:
+        subprocess.run(
+            ["docker", "stop", "--time", "3", container_id],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10,
+        )
+        raise
+
+
 def run_tls_psql(container, role, password, arguments, sql=""):
     """Synthetic provisioning secrets travel only through stdin/private files."""
     script = r'''
@@ -475,31 +508,20 @@ def verify_signed_credential_boundary(copied, temp_dir, log_dir, *, normal_keych
         "extendedKeyUsage=serverAuth\n"
         "subjectAltName=IP:127.0.0.1,IP:::1\n"
     )
-    subprocess.run(
-        [
-            "openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
-            "-keyout", str(ca_key_path), "-out", str(ca_cert_path), "-days", "1",
-            "-subj", "/CN=Chainworks-Review-Storage-Probe-CA",
-            "-addext", "basicConstraints=critical,CA:TRUE",
-            "-addext", "keyUsage=critical,keyCertSign,cRLSign",
-        ],
-        check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15,
+    def _openssl(*args):
+        subprocess.run(["openssl", *args], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
+
+    _openssl(
+        "req", "-x509", "-newkey", "rsa:2048", "-nodes",
+        "-keyout", str(ca_key_path), "-out", str(ca_cert_path), "-days", "1",
+        "-subj", "/CN=Chainworks-Review-Storage-Probe-CA",
+        "-addext", "basicConstraints=critical,CA:TRUE",
+        "-addext", "keyUsage=critical,keyCertSign,cRLSign",
     )
-    subprocess.run(
-        [
-            "openssl", "req", "-newkey", "rsa:2048", "-nodes",
-            "-keyout", str(key_path), "-out", str(csr_path),
-            "-subj", "/CN=127.0.0.1",
-        ],
-        check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15,
-    )
-    subprocess.run(
-        [
-            "openssl", "x509", "-req", "-in", str(csr_path),
-            "-CA", str(ca_cert_path), "-CAkey", str(ca_key_path), "-CAcreateserial",
-            "-out", str(cert_path), "-days", "1", "-extfile", str(ext_path),
-        ],
-        check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15,
+    _openssl("req", "-newkey", "rsa:2048", "-nodes", "-keyout", str(key_path), "-out", str(csr_path), "-subj", "/CN=127.0.0.1")
+    _openssl(
+        "x509", "-req", "-in", str(csr_path), "-CA", str(ca_cert_path), "-CAkey", str(ca_key_path),
+        "-CAcreateserial", "-out", str(cert_path), "-days", "1", "-extfile", str(ext_path),
     )
     ca_key_path.chmod(0o600)
     key_path.chmod(0o600)
@@ -525,39 +547,20 @@ def verify_signed_credential_boundary(copied, temp_dir, log_dir, *, normal_keych
     kc_pw = secrets.token_hex(24)
     tls_started = False
     try:
-        tls_container_id = ATTESTATION["start_fixture"](docker, (
-            "run", "--detach", "--rm", "--pull=never", "--name", tls_container,
-            "--cap-drop=ALL", "--security-opt=no-new-privileges", "--user", "postgres",
-            "-e", "POSTGRES_HOST_AUTH_METHOD=trust",
-            "-e", "POSTGRES_DB=review_storage",
-            "--publish", "127.0.0.1::5432", IMAGE,
-        ), log_dir, container_owner)
+        tls_container_id, tls_port = _start_postgres_container(
+            tls_container, log_dir, container_owner, "isolated TLS PostgreSQL startup timed out"
+        )
         tls_started = True
-        tls_port = int(docker("port", tls_container, "5432/tcp").rsplit(":", 1)[1])
-        deadline = time.monotonic() + 30
-        while True:
-            ready = subprocess.run(
-                ["docker", "exec", tls_container, "pg_isready", "-h", "127.0.0.1", "-U", "postgres"],
-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3,
-            )
-            if ready.returncode == 0:
-                break
-            if time.monotonic() >= deadline:
-                raise RuntimeError("isolated TLS PostgreSQL startup timed out")
-            time.sleep(0.2)
 
-        subprocess.run(
-            ["docker", "exec", "-i", tls_container, "sh", "-c", "cat > /tmp/ca.crt && chmod 644 /tmp/ca.crt"],
-            input=ca_pem, text=True, check=True, timeout=10,
-        )
-        subprocess.run(
-            ["docker", "exec", "-i", tls_container, "sh", "-c", "cat > /tmp/server.crt && chmod 644 /tmp/server.crt"],
-            input=cert_pem, text=True, check=True, timeout=10,
-        )
-        subprocess.run(
-            ["docker", "exec", "-i", tls_container, "sh", "-c", "cat > /tmp/server.key && chmod 600 /tmp/server.key"],
-            input=key_path.read_text(), text=True, check=True, timeout=10,
-        )
+        for path, mode, content in (
+            ("/tmp/ca.crt", "644", ca_pem),
+            ("/tmp/server.crt", "644", cert_pem),
+            ("/tmp/server.key", "600", key_path.read_text()),
+        ):
+            subprocess.run(
+                ["docker", "exec", "-i", tls_container, "sh", "-c", f"cat > {path} && chmod {mode} {path}"],
+                input=content, text=True, check=True, timeout=10,
+            )
         subprocess.run(
             [
                 "docker", "exec", "-i", tls_container,
@@ -635,12 +638,7 @@ INSERT INTO review_storage_decisions VALUES (
         credential_scope = QUALIFICATION.normal_keychain_credentials(app_binary, entries) if normal_keychain else contextlib.nullcontext()
         with credential_scope as provisioning:
             if not normal_keychain:
-                for account, payload in (
-                    ("review_storage_runtime", rt_pw),
-                    ("review_storage_runtime_connection", connection_identity),
-                    ("review_storage_backup", bk_pw),
-                    ("review_storage_backup_connection", backup_connection_identity),
-                ):
+                for account, payload in entries.items():
                     subprocess.run(
                         [str(provision_bin), str(keychain_path), str(app_binary), account],
                         input=kc_pw + "\n" + payload, text=True, check=True, capture_output=True, timeout=15,
@@ -774,52 +772,32 @@ def main():
         run(["./scripts/lint-rollout-contract",
              "docs/evidence/rollout-contract/review-storage/rollout-contract.json"],
             directory / "declaration.log")
-        run([sys.executable, "scripts/review-storage-v6-test.py"],
-            directory / "v6-regression.log")
-        run([sys.executable, "scripts/review-storage-load-test.py"],
-            directory / "load-measurement-regression.log")
-        writer_trace = run([sys.executable, "scripts/review-storage-writer-trace-test.py"],
-                           directory / "writer-trace-correlation.log")
-        writer_counts = re.findall(r"(?m)^Ran ([0-9]+) tests? in [^\r\n]+$", writer_trace)
-        writer_ok = re.findall(r"(?m)^OK$", writer_trace)
-        if writer_counts != ["13"] or len(writer_ok) != 1:
-            raise RuntimeError("writer trace regression requires 13 executed, unskipped OK tests")
-        run([sys.executable, "scripts/review-storage-native-qualification-test.py"],
-            directory / "native-provisioning-regression.log")
-        run([sys.executable, "scripts/review-storage-fingerprint-test.py"],
-            directory / "source-binding-regression.log")
-        run([sys.executable, "scripts/review-storage-gate-test.py"],
-            directory / "retained-artifact-regression.log")
-        run([sys.executable, "scripts/review-storage-backup-acl-check-test.py"],
-            directory / "backup-role-column-regression.log")
-        run([sys.executable, "scripts/execution-isolation-gate-test.py"],
-            directory / "isolation-gate-regression.log")
-        run([sys.executable, "scripts/review-storage-process-test.py"],
-            directory / "owned-process-regression.log")
-        run([sys.executable, "scripts/review-storage-attestation-test.py"],
-            directory / "attestation-ownership-regression.log")
-        run([sys.executable, "scripts/execution-isolation-keychain-check-test.py"],
-            directory / "isolation-selection-regression.log")
-        run([sys.executable, "scripts/review-storage-execution-boundary-test.py"],
-            directory / "execution-boundary-regression.log")
-        run([sys.executable, "scripts/review-storage-execution-trace-audit-test.py"],
-            directory / "execution-trace-audit-regression.log")
+        for script, log_name in (
+            ("scripts/review-storage-v6-test.py", "v6-regression.log"),
+            ("scripts/review-storage-load-test.py", "load-measurement-regression.log"),
+            ("scripts/review-storage-writer-trace-test.py", "writer-trace-correlation.log"),
+            ("scripts/review-storage-native-qualification-test.py", "native-provisioning-regression.log"),
+            ("scripts/review-storage-fingerprint-test.py", "source-binding-regression.log"),
+            ("scripts/review-storage-gate-test.py", "retained-artifact-regression.log"),
+            ("scripts/review-storage-backup-acl-check-test.py", "backup-role-column-regression.log"),
+            ("scripts/execution-isolation-gate-test.py", "isolation-gate-regression.log"),
+            ("scripts/review-storage-process-test.py", "owned-process-regression.log"),
+            ("scripts/review-storage-attestation-test.py", "attestation-ownership-regression.log"),
+            ("scripts/execution-isolation-keychain-check-test.py", "isolation-selection-regression.log"),
+            ("scripts/review-storage-execution-boundary-test.py", "execution-boundary-regression.log"),
+            ("scripts/review-storage-execution-trace-audit-test.py", "execution-trace-audit-regression.log"),
+        ):
+            output = run([sys.executable, script], directory / log_name)
+            if log_name == "writer-trace-correlation.log":
+                writer_counts = re.findall(r"(?m)^Ran ([0-9]+) tests? in [^\r\n]+$", output)
+                writer_ok = re.findall(r"(?m)^OK$", output)
+                if writer_counts != ["13"] or len(writer_ok) != 1:
+                    raise RuntimeError("writer trace regression requires 13 executed, unskipped OK tests")
         print("Starting isolated PostgreSQL 17 for native storage proofs", flush=True)
-        container_id = ATTESTATION["start_fixture"](docker, ("run", "--detach", "--rm", "--pull=never", "--name", container,
-               "--cap-drop=ALL", "--security-opt=no-new-privileges", "--user", "postgres",
-               "-e", "POSTGRES_HOST_AUTH_METHOD=trust", "-e", "POSTGRES_DB=review_storage",
-               "--publish", "127.0.0.1::5432", IMAGE), directory, container_owner)
+        container_id, port = _start_postgres_container(
+            container, directory, container_owner, "isolated PostgreSQL startup timed out"
+        )
         started = True
-        port = int(docker("port", container, "5432/tcp").rsplit(":", 1)[1])
-        deadline = time.monotonic() + 30
-        while True:
-            ready = subprocess.run(["docker", "exec", container, "pg_isready", "-h", "127.0.0.1", "-U", "postgres"],
-                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3)
-            if ready.returncode == 0:
-                break
-            if time.monotonic() >= deadline:
-                raise RuntimeError("isolated PostgreSQL startup timed out")
-            time.sleep(.2)
         environment = os.environ.copy()
         environment["CHAINWORKS_REVIEW_STORAGE_TEST_POSTGRES"] = f"postgres://postgres@127.0.0.1:{port}/review_storage"
         environment["REVIEW_STORAGE_TEST_DATABASE_URL"] = environment["CHAINWORKS_REVIEW_STORAGE_TEST_POSTGRES"]

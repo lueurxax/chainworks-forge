@@ -105,24 +105,14 @@ pub(super) async fn record_handoff(f: &Fixture, title: &str) -> Result<String> {
 async fn p113_complete_reports_admit_shared_idea_for_handoff() -> Result<()> {
     let origin = Fixture::new().await?;
     let target = Fixture::on(origin.pool.clone()).await?;
-    sqlx::query("UPDATE runs SET idea_id=(SELECT idea_id FROM runs WHERE id=$1) WHERE id=$2")
-        .bind(origin.run.to_string())
-        .bind(target.run.to_string())
-        .execute(&target.pool)
-        .await?;
+    target.share_idea_from(&origin).await?;
     let worktree = record_handoff(&target, "Private Handoff Nimbus").await?;
     assert!(worktree.contains("private-handoff-nimbus"));
     let allowed = Principal::new("handoff-reader", PrincipalClass::Operator);
     let denied = Principal::new("handoff-denied", PrincipalClass::Operator);
     let mut scoped = Principal::new("handoff-legacy-only", PrincipalClass::Operator);
     scoped.run_scope = Some(vec![target.run.to_string()]);
-    let schema = async_graphql::Schema::build(
-        graphql_server::schema::QueryRoot,
-        async_graphql::EmptyMutation,
-        async_graphql::EmptySubscription,
-    )
-    .data(target.pool.clone())
-    .finish();
+    let schema = target.gql_schema();
 
     for restricted in [false, true] {
         if restricted {

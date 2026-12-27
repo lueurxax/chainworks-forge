@@ -1,4 +1,5 @@
-// boundary-no-op: internal engine deduplication and unwired orphan retirement; no boundary contract change
+// boundary-no-op: intra-file structural deduplication only; preflight policy and contract checks unchanged
+// boundary-no-op: wavey-y3 prod internal deduplication
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
 use db::repos::rollout_contract_checks::{
@@ -885,62 +886,52 @@ async fn upsert_linted_contract_check(
     let now = Utc::now();
     let metadata = proposal_metadata_from_artifact(pool, run, Some(approved_proposal)).await?
         .unwrap_or_else(ProposalMetadata::unknown);
-    let proposal_path = match rollout_input_path(run, approved_proposal)
-    {
-        Ok(path) => path,
-        Err(error) => {
-            return upsert_invalid_rollout_contract_check_from_artifact(
+    let invalid_artifact = |reason: &str, diagnostic: String| {
+        let reasons = vec![reason.to_string()];
+        let diagnostics = vec![bounded_diagnostic(diagnostic)];
+        async move {
+            upsert_invalid_rollout_contract_check_from_artifact(
                 pool,
                 run,
                 approved_proposal,
                 policy.enforcement_mode.clone(),
                 retry_count,
-                vec!["unsafe_approved_proposal_artifact_path".to_string()],
-                vec![bounded_diagnostic(format!(
-                    "approved proposal artifact path rejected: {error}"
-                ))],
+                reasons,
+                diagnostics,
             )
             .await
             .map(Some)
+        }
+    };
+    let proposal_path = match rollout_input_path(run, approved_proposal) {
+        Ok(path) => path,
+        Err(error) => {
+            return invalid_artifact(
+                "unsafe_approved_proposal_artifact_path",
+                format!("approved proposal artifact path rejected: {error}"),
+            )
+            .await;
         }
     };
     let data = match read_proposal_input(pool, run, approved_proposal, &proposal_path).await {
         Ok(data) => data,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => {
-            return upsert_invalid_rollout_contract_check_from_artifact(
-                pool,
-                run,
-                approved_proposal,
-                policy.enforcement_mode.clone(),
-                retry_count,
-                vec!["invalid_approved_proposal_artifact".to_string()],
-                vec![bounded_diagnostic(format!(
-                    "read approved proposal artifact {}: {error}",
-                    proposal_path.display()
-                ))],
+            return invalid_artifact(
+                "invalid_approved_proposal_artifact",
+                format!("read approved proposal artifact {}: {error}", proposal_path.display()),
             )
-            .await
-            .map(Some)
+            .await;
         }
     };
     let proposal_value: serde_json::Value = match serde_json::from_slice(&data) {
         Ok(value) => value,
         Err(error) => {
-            return upsert_invalid_rollout_contract_check_from_artifact(
-                pool,
-                run,
-                approved_proposal,
-                policy.enforcement_mode.clone(),
-                retry_count,
-                vec!["invalid_approved_proposal_artifact".to_string()],
-                vec![bounded_diagnostic(format!(
-                    "parse approved proposal artifact {}: {error}",
-                    proposal_path.display()
-                ))],
+            return invalid_artifact(
+                "invalid_approved_proposal_artifact",
+                format!("parse approved proposal artifact {}: {error}", proposal_path.display()),
             )
-            .await
-            .map(Some)
+            .await;
         }
     };
 
@@ -1059,6 +1050,46 @@ struct RunContractCheckSpec {
     artifact_fallback: bool,
 }
 
+impl RunContractCheckSpec {
+    fn new(
+        status: RolloutContractStatus,
+        decision: RolloutContractDecision,
+        enforcement_mode: RolloutContractEnforcementMode,
+        failure_reasons: Vec<String>,
+        diagnostics: Vec<String>,
+        retry_count: i64,
+    ) -> Self {
+        Self {
+            status,
+            decision,
+            enforcement_mode,
+            failure_reasons,
+            diagnostics,
+            waiver: None,
+            projection_integrity: ProjectionIntegrity::Valid,
+            retry_count,
+            artifact_fallback: false,
+        }
+    }
+
+    fn hold(
+        status: RolloutContractStatus,
+        enforcement_mode: RolloutContractEnforcementMode,
+        failure_reasons: Vec<String>,
+        diagnostics: Vec<String>,
+        retry_count: i64,
+    ) -> Self {
+        Self::new(
+            status,
+            RolloutContractDecision::Hold,
+            enforcement_mode,
+            failure_reasons,
+            diagnostics,
+            retry_count,
+        )
+    }
+}
+
 async fn upsert_run_contract_check(
     pool: &PgPool,
     run: &Run,
@@ -1122,23 +1153,15 @@ async fn upsert_disabled_contract_check(
     policy: &EffectivePreflightPolicy,
     retry_count: i64,
 ) -> Result<StoredRolloutContractCheck> {
-    upsert_run_contract_check(
-        pool,
-        run,
-        approved_proposal,
-        RunContractCheckSpec {
-            status: RolloutContractStatus::NotApplicable,
-            decision: RolloutContractDecision::NotApplicable,
-            enforcement_mode: RolloutContractEnforcementMode::Disabled,
-            failure_reasons: Vec::new(),
-            diagnostics: disabled_policy_diagnostics(policy),
-            waiver: None,
-            projection_integrity: ProjectionIntegrity::Valid,
-            retry_count,
-            artifact_fallback: false,
-        },
-    )
-    .await
+    let spec = RunContractCheckSpec::new(
+        RolloutContractStatus::NotApplicable,
+        RolloutContractDecision::NotApplicable,
+        RolloutContractEnforcementMode::Disabled,
+        Vec::new(),
+        disabled_policy_diagnostics(policy),
+        retry_count,
+    );
+    upsert_run_contract_check(pool, run, approved_proposal, spec).await
 }
 
 fn disabled_policy_diagnostics(policy: &EffectivePreflightPolicy) -> Vec<String> {
@@ -1163,23 +1186,16 @@ async fn upsert_waived_contract_check(
     waiver: serde_json::Value,
     retry_count: i64,
 ) -> Result<StoredRolloutContractCheck> {
-    upsert_run_contract_check(
-        pool,
-        run,
-        approved_proposal,
-        RunContractCheckSpec {
-            status: RolloutContractStatus::Waived,
-            decision: RolloutContractDecision::Waive,
-            enforcement_mode,
-            failure_reasons: Vec::new(),
-            diagnostics: vec!["scheduling-time rollout contract waiver accepted".to_string()],
-            waiver: Some(waiver),
-            projection_integrity: ProjectionIntegrity::Valid,
-            retry_count,
-            artifact_fallback: false,
-        },
-    )
-    .await
+    let mut spec = RunContractCheckSpec::new(
+        RolloutContractStatus::Waived,
+        RolloutContractDecision::Waive,
+        enforcement_mode,
+        Vec::new(),
+        vec!["scheduling-time rollout contract waiver accepted".to_string()],
+        retry_count,
+    );
+    spec.waiver = Some(waiver);
+    upsert_run_contract_check(pool, run, approved_proposal, spec).await
 }
 
 async fn upsert_policy_failure_contract_check(
@@ -1195,23 +1211,14 @@ async fn upsert_policy_failure_contract_check(
     } else {
         policy.diagnostics.clone()
     };
-    upsert_run_contract_check(
-        pool,
-        run,
-        approved_proposal,
-        RunContractCheckSpec {
-            status: RolloutContractStatus::Fail,
-            decision: RolloutContractDecision::Hold,
-            enforcement_mode,
-            failure_reasons: policy.failures.clone(),
-            diagnostics,
-            waiver: None,
-            projection_integrity: ProjectionIntegrity::Valid,
-            retry_count,
-            artifact_fallback: false,
-        },
-    )
-    .await
+    let spec = RunContractCheckSpec::hold(
+        RolloutContractStatus::Fail,
+        enforcement_mode,
+        policy.failures.clone(),
+        diagnostics,
+        retry_count,
+    );
+    upsert_run_contract_check(pool, run, approved_proposal, spec).await
 }
 
 async fn upsert_missing_contract_check(
@@ -1221,26 +1228,18 @@ async fn upsert_missing_contract_check(
     enforcement_mode: RolloutContractEnforcementMode,
     retry_count: i64,
 ) -> Result<StoredRolloutContractCheck> {
-    upsert_run_contract_check(
-        pool,
-        run,
-        approved_proposal,
-        RunContractCheckSpec {
-            status: RolloutContractStatus::MissingContract,
-            decision: RolloutContractDecision::Hold,
-            enforcement_mode,
-            failure_reasons: vec!["missing_rollout_contract_check".to_string()],
-            diagnostics: vec![
-                "implementation_run_start_rollout_contract_preflight did not find a terminal rollout_contract_check_v1 record"
-                    .to_string(),
-            ],
-            waiver: None,
-            projection_integrity: ProjectionIntegrity::Stale,
-            retry_count,
-            artifact_fallback: false,
-        },
-    )
-    .await
+    let mut spec = RunContractCheckSpec::hold(
+        RolloutContractStatus::MissingContract,
+        enforcement_mode,
+        vec!["missing_rollout_contract_check".to_string()],
+        vec![
+            "implementation_run_start_rollout_contract_preflight did not find a terminal rollout_contract_check_v1 record"
+                .to_string(),
+        ],
+        retry_count,
+    );
+    spec.projection_integrity = ProjectionIntegrity::Stale;
+    upsert_run_contract_check(pool, run, approved_proposal, spec).await
 }
 
 async fn upsert_invalid_rollout_contract_check_from_artifact(
@@ -1252,23 +1251,15 @@ async fn upsert_invalid_rollout_contract_check_from_artifact(
     failure_reasons: Vec<String>,
     diagnostics: Vec<String>,
 ) -> Result<StoredRolloutContractCheck> {
-    upsert_run_contract_check(
-        pool,
-        run,
-        Some(proposal_artifact),
-        RunContractCheckSpec {
-            status: RolloutContractStatus::Fail,
-            decision: RolloutContractDecision::Hold,
-            enforcement_mode,
-            failure_reasons,
-            diagnostics,
-            waiver: None,
-            projection_integrity: ProjectionIntegrity::Valid,
-            retry_count,
-            artifact_fallback: true,
-        },
-    )
-    .await
+    let mut spec = RunContractCheckSpec::hold(
+        RolloutContractStatus::Fail,
+        enforcement_mode,
+        failure_reasons,
+        diagnostics,
+        retry_count,
+    );
+    spec.artifact_fallback = true;
+    upsert_run_contract_check(pool, run, Some(proposal_artifact), spec).await
 }
 
 async fn record_invalid_artifact_check(
@@ -1354,25 +1345,16 @@ async fn upsert_timeout_contract_check(
     approved_proposal: Option<&Artifact>,
     enforcement_mode: RolloutContractEnforcementMode,
 ) -> Result<StoredRolloutContractCheck> {
-    upsert_run_contract_check(
-        pool,
-        run,
-        approved_proposal,
-        RunContractCheckSpec {
-            status: RolloutContractStatus::Timeout,
-            decision: RolloutContractDecision::Hold,
-            enforcement_mode,
-            failure_reasons: vec!["rollout_contract_preflight_timeout".to_string()],
-            diagnostics: vec![format!(
-                "implementation_run_start_rollout_contract_preflight exceeded {PREFLIGHT_TIMEOUT_SECONDS}s"
-            )],
-            waiver: None,
-            projection_integrity: ProjectionIntegrity::Valid,
-            retry_count: 0,
-            artifact_fallback: false,
-        },
-    )
-    .await
+    let spec = RunContractCheckSpec::hold(
+        RolloutContractStatus::Timeout,
+        enforcement_mode,
+        vec!["rollout_contract_preflight_timeout".to_string()],
+        vec![format!(
+            "implementation_run_start_rollout_contract_preflight exceeded {PREFLIGHT_TIMEOUT_SECONDS}s"
+        )],
+        0,
+    );
+    upsert_run_contract_check(pool, run, approved_proposal, spec).await
 }
 
 async fn upsert_retry_exhausted_contract_check(
@@ -1383,25 +1365,16 @@ async fn upsert_retry_exhausted_contract_check(
     retry_count: i64,
     last_error: &anyhow::Error,
 ) -> Result<StoredRolloutContractCheck> {
-    upsert_run_contract_check(
-        pool,
-        run,
-        approved_proposal,
-        RunContractCheckSpec {
-            status: RolloutContractStatus::Fail,
-            decision: RolloutContractDecision::Hold,
-            enforcement_mode,
-            failure_reasons: vec!["rollout_contract_preflight_retry_exhausted".to_string()],
-            diagnostics: vec![format!(
-                "implementation_run_start_rollout_contract_preflight exhausted {retry_count} infrastructure retries: {last_error}"
-            )],
-            waiver: None,
-            projection_integrity: ProjectionIntegrity::Valid,
-            retry_count,
-            artifact_fallback: false,
-        },
-    )
-    .await
+    let spec = RunContractCheckSpec::hold(
+        RolloutContractStatus::Fail,
+        enforcement_mode,
+        vec!["rollout_contract_preflight_retry_exhausted".to_string()],
+        vec![format!(
+            "implementation_run_start_rollout_contract_preflight exhausted {retry_count} infrastructure retries: {last_error}"
+        )],
+        retry_count,
+    );
+    upsert_run_contract_check(pool, run, approved_proposal, spec).await
 }
 
 async fn upsert_cancelled_contract_check(
@@ -1411,28 +1384,19 @@ async fn upsert_cancelled_contract_check(
     enforcement_mode: RolloutContractEnforcementMode,
     retry_count: i64,
 ) -> Result<StoredRolloutContractCheck> {
-    upsert_run_contract_check(
-        pool,
-        run,
-        approved_proposal,
-        RunContractCheckSpec {
-            status: RolloutContractStatus::Cancelled,
-            decision: RolloutContractDecision::Hold,
-            enforcement_mode,
-            failure_reasons: vec!["rollout_contract_preflight_cancelled".to_string()],
-            diagnostics: vec![format!(
-                "implementation_run_start_rollout_contract_preflight observed cancellation_requested_at={}",
-                run.cancellation_requested_at
-                    .map(|timestamp| timestamp.to_rfc3339())
-                    .unwrap_or_else(|| "unknown".to_string())
-            )],
-            waiver: None,
-            projection_integrity: ProjectionIntegrity::Valid,
-            retry_count,
-            artifact_fallback: false,
-        },
-    )
-    .await
+    let spec = RunContractCheckSpec::hold(
+        RolloutContractStatus::Cancelled,
+        enforcement_mode,
+        vec!["rollout_contract_preflight_cancelled".to_string()],
+        vec![format!(
+            "implementation_run_start_rollout_contract_preflight observed cancellation_requested_at={}",
+            run.cancellation_requested_at
+                .map(|timestamp| timestamp.to_rfc3339())
+                .unwrap_or_else(|| "unknown".to_string())
+        )],
+        retry_count,
+    );
+    upsert_run_contract_check(pool, run, approved_proposal, spec).await
 }
 
 #[derive(Clone, Debug)]
@@ -1546,23 +1510,38 @@ struct RolloutContractSource {
     extraction_failures: Vec<String>,
 }
 
+fn rollout_contract_lint_for_bytes(
+    data: &[u8],
+    proposal_path: &std::path::Path,
+    workspace_root: &str,
+    invalid_code: &str,
+) -> Result<(Vec<String>, Option<serde_json::Value>)> {
+    let proposal_value: serde_json::Value = match serde_json::from_slice(data) {
+        Ok(value) => value,
+        Err(_) => return Ok((vec![invalid_code.to_string()], None)),
+    };
+    let Some(contract_source) =
+        extract_rollout_contract_source(&proposal_value, proposal_path, workspace_root)?
+    else {
+        return Ok((vec!["missing_rollout_contract_check".to_string()], None));
+    };
+    let mut lint = lint_rollout_contract(&contract_source.contract, workspace_root);
+    lint.failures.extend(contract_source.extraction_failures);
+    Ok((lint.failures, Some(contract_source.contract)))
+}
+
 pub(crate) fn approved_proposal_rollout_contract_lint_failures(
     data: &[u8],
     proposal_path: &std::path::Path,
     workspace_root: &str,
 ) -> Result<Vec<String>> {
-    let proposal_value: serde_json::Value = match serde_json::from_slice(data) {
-        Ok(value) => value,
-        Err(_) => return Ok(vec!["invalid_approved_proposal_artifact".to_string()]),
-    };
-    let Some(contract_source) =
-        extract_rollout_contract_source(&proposal_value, proposal_path, workspace_root)?
-    else {
-        return Ok(vec!["missing_rollout_contract_check".to_string()]);
-    };
-    let mut lint = lint_rollout_contract(&contract_source.contract, workspace_root);
-    lint.failures.extend(contract_source.extraction_failures);
-    Ok(lint.failures)
+    Ok(rollout_contract_lint_for_bytes(
+        data,
+        proposal_path,
+        workspace_root,
+        "invalid_approved_proposal_artifact",
+    )?
+    .0)
 }
 
 pub(crate) fn proposal_current_freeze_readiness_prompt_example() -> serde_json::Value {
@@ -1604,23 +1583,16 @@ pub(crate) fn proposal_current_freeze_readiness_failures(
     proposal_path: &std::path::Path,
     workspace_root: &str,
 ) -> Result<Vec<String>> {
-    let proposal_value: serde_json::Value = match serde_json::from_slice(data) {
-        Ok(value) => value,
-        Err(_) => return Ok(vec!["invalid_proposal_current_artifact".to_string()]),
-    };
-    let Some(contract_source) =
-        extract_rollout_contract_source(&proposal_value, proposal_path, workspace_root)?
-    else {
-        return Ok(vec!["missing_rollout_contract_check".to_string()]);
-    };
-    let mut lint = lint_rollout_contract(&contract_source.contract, workspace_root);
-    lint.failures.extend(contract_source.extraction_failures);
-    filter_materializable_fixture_failures(
-        &mut lint.failures,
-        &contract_source.contract,
+    let (mut failures, contract) = rollout_contract_lint_for_bytes(
+        data,
+        proposal_path,
         workspace_root,
-    );
-    Ok(lint.failures)
+        "invalid_proposal_current_artifact",
+    )?;
+    if let Some(contract) = contract {
+        filter_materializable_fixture_failures(&mut failures, &contract, workspace_root);
+    }
+    Ok(failures)
 }
 
 pub(crate) fn materialize_missing_rollout_contract_fixture_placeholders(
@@ -3443,28 +3415,24 @@ fn read_bounded_rollout_contract_input(path: &std::path::Path) -> std::io::Resul
     #[cfg(not(unix))]
     let file = std::fs::OpenOptions::new().read(true).open(path)?;
     let metadata = file.metadata()?;
-    if metadata.len() > MAX_ROLLOUT_CONTRACT_INPUT_BYTES {
-        return Err(std::io::Error::new(
+    let input_too_large = || {
+        std::io::Error::new(
             std::io::ErrorKind::InvalidData,
             format!(
                 "rollout contract input {} exceeds {} bytes",
                 path.display(),
                 MAX_ROLLOUT_CONTRACT_INPUT_BYTES
             ),
-        ));
+        )
+    };
+    if metadata.len() > MAX_ROLLOUT_CONTRACT_INPUT_BYTES {
+        return Err(input_too_large());
     }
     let mut bounded = file.take(MAX_ROLLOUT_CONTRACT_INPUT_BYTES + 1);
     let mut data = Vec::new();
     bounded.read_to_end(&mut data)?;
     if data.len() as u64 > MAX_ROLLOUT_CONTRACT_INPUT_BYTES {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            format!(
-                "rollout contract input {} exceeds {} bytes",
-                path.display(),
-                MAX_ROLLOUT_CONTRACT_INPUT_BYTES
-            ),
-        ));
+        return Err(input_too_large());
     }
     Ok(data)
 }

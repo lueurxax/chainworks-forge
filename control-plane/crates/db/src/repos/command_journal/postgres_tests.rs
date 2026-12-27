@@ -6,7 +6,8 @@ use super::*;
 use crate::{
     repos::{approvals, command_idempotency as leases, mcp_command_idempotency as mcp, work_items},
     session_store,
-    work_item::{WorkItem, WorkItemKind, WorkItemStatus},
+    test_harness::{clear_store_tables, hold_connections, pending_work_item, stop_shared_writer},
+    work_item::WorkItemKind,
     writer,
 };
 use domain::{approval::ApprovalDecision, ids::IdeaId};
@@ -34,13 +35,6 @@ struct Fixture {
 async fn open(file: &str) -> Result<PgPool> {
     let pool = crate::pg_fixture::registered(file).await?;
     Ok(pool)
-}
-
-async fn close(pool: &PgPool) {
-    if let Some(writer) = writer::shared_writer_for(pool).await {
-        writer.shutdown().await;
-    }
-    pool.close().await;
 }
 
 impl Fixture {
@@ -170,18 +164,13 @@ impl Fixture {
             .await?;
         work_items::enqueue_coupled(
             &mut tx,
-            &WorkItem {
-                id: self.work.clone(),
-                kind: WorkItemKind::AdvanceRun,
-                status: WorkItemStatus::Pending,
-                payload_json: serde_json::json!({"run_id":self.run}).to_string(),
-                run_id: Some(self.run),
-                stage_id: None,
-                created_at: now,
-                scheduled_at: now,
-                attempt_count: 0,
-                last_error: None,
-            },
+            &pending_work_item(
+                self.work.as_str(),
+                WorkItemKind::AdvanceRun,
+                Some(self.run),
+                serde_json::json!({"run_id":self.run}).to_string(),
+                now,
+            ),
         )
         .await?;
         let outcome = serde_json::json!({"journal_id":self.journal,"run_id":self.run,"stage_id":"review",
@@ -194,22 +183,13 @@ impl Fixture {
     }
 
     async fn finish(&self) -> Result<()> {
-        close(&self.pool).await;
+        stop_shared_writer(&self.pool).await;
         let cleanup = if self.pg.is_closed() {
             crate::pg_fixture::server().await?
         } else {
             self.pg.clone()
         };
-        let mut tx = cleanup.begin().await?;
-        sqlx::query("DELETE FROM public.run_progress WHERE store_id=$1")
-            .bind(&self.store)
-            .execute(&mut *tx)
-            .await?;
-        sqlx::query("DELETE FROM public.session_stores WHERE store_id=$1")
-            .bind(&self.store)
-            .execute(&mut *tx)
-            .await?;
-        tx.commit().await?;
+        clear_store_tables(&cleanup, &self.store, &["run_progress", "session_stores"]).await?;
         cleanup.close().await;
         Ok(())
     }
@@ -252,7 +232,7 @@ async fn approval_lease_journal_and_continuation_replay_without_local_connection
     )
     .await?;
     session_store::flush_execution(&f.pool).await?;
-    close(&f.pool).await;
+    stop_shared_writer(&f.pool).await;
     assert!(
         approval(&f.pool, f.approval).await.is_err(),
         "retired store read a decision"
@@ -261,10 +241,7 @@ async fn approval_lease_journal_and_continuation_replay_without_local_connection
     crate::pg_fixture::require_owner(&f.pool, f.pg.clone()).await?;
     // Exhaust the local pool only after restart. A hidden dependency on
     // this file for any receipt lookup would now block the replay.
-    let mut held = Vec::new();
-    for _ in 0..f.pool.options().get_max_connections() {
-        held.push(f.pool.acquire().await?);
-    }
+    let held = hold_connections(&f.pool, 0).await?;
     tokio::time::timeout(REPLAY_DEADLINE, async {
         let read = approval(&f.pool, f.approval)
             .await?

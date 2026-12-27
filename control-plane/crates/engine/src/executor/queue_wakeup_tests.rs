@@ -1,4 +1,5 @@
 //! Real SQLite commits, the production idle waiter and physical owners.
+// boundary-no-op: wavex-x1 test-only consolidation
 use super::*;
 use chrono::Utc;
 use std::{
@@ -72,6 +73,18 @@ async fn seed_run(pool: &PgPool, root: &std::path::Path) -> RunId {
     run
 }
 
+async fn enqueue_advance(queue: &WorkQueue, id: &str, run: RunId) -> anyhow::Result<()> {
+    queue
+        .enqueue_with_id(
+            id.into(),
+            WorkItemKind::AdvanceRun,
+            Some(run),
+            None,
+            serde_json::json!({"run_id":run}),
+        )
+        .await
+}
+
 #[tokio::test]
 async fn queue_wakeup_committed_enqueue_wakes_production_waiter() {
     let (root, pool, writer, executor, _) = advance_progress_tests::fixture(0).await;
@@ -82,16 +95,7 @@ async fn queue_wakeup_committed_enqueue_wakes_production_waiter() {
     assert!(queue.claim_next().await.unwrap().is_none());
     // The real commit lands after the empty claim but before polling the idle
     // future, reproducing the missed-wake race without a timing threshold.
-    queue
-        .enqueue_with_id(
-            "committed-wake".into(),
-            WorkItemKind::AdvanceRun,
-            Some(run),
-            None,
-            serde_json::json!({"run_id":run}),
-        )
-        .await
-        .unwrap();
+    enqueue_advance(&queue, "committed-wake", run).await.unwrap();
     let prompt = production_waiter_is_prompt(wake.as_mut());
     drop(wake);
     let claimed = queue.claim_next().await.unwrap().unwrap();
@@ -112,16 +116,7 @@ async fn queue_wakeup_dropped_waiter_preserves_committed_work_and_permit() {
     let mut abandoned = Box::pin(queue.ready_notified());
     abandoned.as_mut().enable();
     drop(abandoned);
-    queue
-        .enqueue_with_id(
-            "after-waiter-drop".into(),
-            WorkItemKind::AdvanceRun,
-            Some(run),
-            None,
-            serde_json::json!({"run_id":run}),
-        )
-        .await
-        .unwrap();
+    enqueue_advance(&queue, "after-waiter-drop", run).await.unwrap();
     let mut replacement = Box::pin(queue.ready_notified());
     replacement.as_mut().enable();
     let prompt = production_waiter_is_prompt(replacement.as_mut());
@@ -142,16 +137,7 @@ async fn queue_wakeup_separate_queue_retains_original100ms_fallback() {
     let mut wake = Box::pin(consumer.ready_notified());
     wake.as_mut().enable();
     assert!(consumer.claim_next().await.unwrap().is_none());
-    distinct
-        .enqueue_with_id(
-            "independent-queue".into(),
-            WorkItemKind::AdvanceRun,
-            Some(run),
-            None,
-            serde_json::json!({"run_id":run}),
-        )
-        .await
-        .unwrap();
+    enqueue_advance(&distinct, "independent-queue", run).await.unwrap();
     tokio::time::pause();
     let zero = tokio::time::Instant::now();
     let mut waiter = Box::pin(wait_for_queue_ready(wake.as_mut()));
@@ -207,16 +193,7 @@ async fn queue_wakeup_rollback_never_notifies_or_publishes_pending_work() {
         "NEW.id='failed-enqueue-wake'","RAISE EXCEPTION 'test-owned failed enqueue'").await.unwrap();
     let mut failed_wake = Box::pin(queue.ready_notified());
     failed_wake.as_mut().enable();
-    let failed = queue
-        .enqueue_with_id(
-            "failed-enqueue-wake".into(),
-            WorkItemKind::AdvanceRun,
-            Some(run),
-            None,
-            serde_json::json!({"run_id":run}),
-        )
-        .await
-        .is_err();
+    let failed = enqueue_advance(&queue, "failed-enqueue-wake", run).await.is_err();
     let failed_did_not_notify = poll_once(failed_wake.as_mut()).is_pending();
     drop(failed_wake);
     let failed_absent = work_items::find_by_id(&pool, "failed-enqueue-wake")
@@ -248,16 +225,7 @@ async fn queue_wakeup_hints_preserve_future_due_repair_and_stop_fences() {
     )
     .await
     .unwrap();
-    queue
-        .enqueue_with_id(
-            "due-wake".into(),
-            WorkItemKind::AdvanceRun,
-            Some(run),
-            None,
-            serde_json::json!({"run_id":run}),
-        )
-        .await
-        .unwrap();
+    enqueue_advance(&queue, "due-wake", run).await.unwrap();
     let due = queue.claim_next().await.unwrap().unwrap();
     queue.complete(&due.id).await.unwrap();
     let future_held = queue.claim_next().await.unwrap().is_none();
@@ -272,32 +240,14 @@ async fn queue_wakeup_hints_preserve_future_due_repair_and_stop_fences() {
     )
     .await
     .unwrap();
-    queue
-        .enqueue_with_id(
-            "behind-repair".into(),
-            WorkItemKind::AdvanceRun,
-            Some(run),
-            None,
-            serde_json::json!({"run_id":run}),
-        )
-        .await
-        .unwrap();
+    enqueue_advance(&queue, "behind-repair", run).await.unwrap();
     let repair = queue.claim_next().await.unwrap().unwrap();
     let repair_held = queue.claim_next().await.unwrap().is_none();
     // Clear the repair before testing shutdown, so its independent fence
     // cannot conceal a broken stopping-admission guard.
     queue.complete(&repair.id).await.unwrap();
     let stopped = executor.shutdown_advances(Duration::from_secs(2)).await;
-    queue
-        .enqueue_with_id(
-            "after-stop-wake".into(),
-            WorkItemKind::AdvanceRun,
-            Some(run),
-            None,
-            serde_json::json!({"run_id":run}),
-        )
-        .await
-        .unwrap();
+    enqueue_advance(&queue, "after-stop-wake", run).await.unwrap();
     let after_stop = executor.claim_next_processing_item().await.unwrap();
     let stop_held = after_stop.is_none();
     if let Some(task) = after_stop.and_then(|claimed| claimed.advance) {

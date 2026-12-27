@@ -5,8 +5,7 @@ mod workflow;
 
 use chrono::{Duration, Utc};
 use db::repos::{
-    agent_execution_runtime_receipts, agent_executions, code_writer_completion_receipts, ideas,
-    runs, stages,
+    agent_execution_runtime_receipts, agent_executions, code_writer_completion_receipts, stages,
 };
 use domain::agent::{
     AgentExecution, AgentExecutionRuntimePromptReceiptRecord, AgentExecutionRuntimeReceiptRecord,
@@ -15,20 +14,18 @@ use domain::code_writer_completion::{
     CodeWriterCompletionOutputDecisionRecord, CodeWriterCompletionReceiptRecord,
     CodeWriterCompletionTextCaptureRecord,
 };
-use domain::ids::{AgentExecutionId, IdeaId, RunId, StageExecutionId};
+use domain::ids::{AgentExecutionId, RunId, StageExecutionId};
 use sqlx::Row;
 
 async fn setup_db() -> sqlx::PgPool {
-    let pool = crate::pg_fixture::open("").await.expect("isolated PostgreSQL owner");
-    let writer = std::sync::Arc::new(db::writer::DbWriter::new(pool.clone()));
-    db::writer::register_shared_writer(&pool, writer).await.expect("test shared DbWriter registration failed");
-    pool
+    crate::pg_fixture::registered("")
+        .await
+        .expect("isolated PostgreSQL owner")
 }
 
 async fn seed_execution(pool: &sqlx::PgPool) -> (RunId, StageExecutionId, AgentExecutionId) {
-    let (idea_id, run_id, stage_id, exec_id) = (IdeaId::new(), RunId::new(), StageExecutionId::new(), AgentExecutionId::new());
-    ideas::insert(pool, &workflow::active_idea(idea_id, "P088 test", Utc::now())).await.unwrap();
-    runs::insert(pool, &workflow::running_run(run_id, idea_id, "wf-p088", "P088", Utc::now())).await.unwrap();
+    let (_, run_id) = workflow::seed_idea_and_run(pool, "P088 test", "wf-p088", "P088").await;
+    let (stage_id, exec_id) = (StageExecutionId::new(), AgentExecutionId::new());
     stages::insert(pool, &workflow::running_stage(stage_id, run_id, "state_implementation", "Implementation", Utc::now())).await.unwrap();
     agent_executions::insert(
         pool,

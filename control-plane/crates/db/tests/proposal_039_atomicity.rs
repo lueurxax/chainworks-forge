@@ -22,14 +22,7 @@ const RUNS: &str = "SELECT COUNT(*) FROM runs";
 const FENCE: &str = "SELECT disposition FROM run_execution_fences";
 
 async fn open(url: &str) -> PgPool {
-    let pool = pg_fixture::open(url).await.unwrap();
-    db::writer::register_shared_writer(
-        &pool,
-        std::sync::Arc::new(db::writer::DbWriter::new(pool.clone())),
-    )
-    .await
-    .unwrap();
-    pool
+    pg_fixture::registered(url).await.unwrap()
 }
 
 async fn count(pool: &PgPool, sql: &'static str) -> i64 {

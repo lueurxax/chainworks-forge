@@ -2,7 +2,11 @@
 //! The unbound fixture is a historical control. After binding, only the
 //! PostgreSQL owner can answer, including while every local handle is held.
 use super::*;
-use crate::{session_store, writer};
+use crate::{
+    session_store,
+    test_harness::{clear_store_tables, hold_connections, insert_publication_guards, stop_shared_writer},
+    writer,
+};
 use sqlx::PgPool;
 use std::{sync::Arc, time::Duration};
 
@@ -114,23 +118,9 @@ impl Fixture {
         Ok(())
     }
 
-    async fn close(&self) {
-        if let Some(writer) = writer::shared_writer_for(&self.pool).await {
-            writer.shutdown().await;
-        }
-        self.pool.close().await;
-    }
-
     async fn finish(&self) -> Result<()> {
-        self.close().await;
-        sqlx::query("DELETE FROM public.run_progress WHERE store_id=$1")
-            .bind(&self.id)
-            .execute(&self.pg)
-            .await?;
-        sqlx::query("DELETE FROM public.session_stores WHERE store_id=$1")
-            .bind(&self.id)
-            .execute(&self.pg)
-            .await?;
+        stop_shared_writer(&self.pool).await;
+        clear_store_tables(&self.pg, &self.id, &["run_progress", "session_stores"]).await?;
         self.pg.close().await;
         Ok(())
     }
@@ -140,10 +130,7 @@ impl Fixture {
 #[ignore = "requires isolated PostgreSQL"]
 async fn run_views_match_historical_control_with_all_local_connections_held() -> Result<()> {
     let f = Fixture::new().await?;
-    let mut held = Vec::new();
-    for _ in 0..f.pool.options().get_max_connections() {
-        held.push(f.pool.acquire().await?);
-    }
+    let held = hold_connections(&f.pool, 0).await?;
     let from_owner = tokio::time::timeout(Duration::from_secs(5), views(&f.pool)).await??;
     assert_eq!(from_owner, f.historical);
     drop(held);
@@ -212,7 +199,7 @@ async fn run_views_stop_on_owner_loss_recover_after_restart_and_deny_quarantine(
     assert!(list_active_projection(&f.pool).await.is_err());
     assert!(list_by_idea_projection(&f.pool, IDEA).await.is_err());
     assert!(find_run_projection(&f.pool, RUN).await.is_err());
-    f.close().await;
+    stop_shared_writer(&f.pool).await;
     assert!(find_run_projection(&f.pool, RUN).await.is_err());
     f.pool = open(&f.file).await?;
     f.pg = crate::pg_fixture::server().await?;
@@ -243,13 +230,11 @@ async fn run_views_stop_on_owner_loss_recover_after_restart_and_deny_quarantine(
     assert_eq!(list_active_projection(&f.pool).await?.len(), 1);
     assert_eq!(list_by_idea_projection(&f.pool, IDEA).await?.len(), 2);
     assert!(find_run_projection(&f.pool, MISSING).await?.is_none());
-    sqlx::query(
-        "INSERT INTO public.publication_guards(store_id,relation,identity,facts)
-                 VALUES($1,'review_source_quarantine',$2,jsonb_build_object('run_id',$2::text))",
+    insert_publication_guards(
+        &f.pg,
+        &f.id,
+        &[("review_source_quarantine", RUN, serde_json::json!({"run_id": RUN}))],
     )
-    .bind(&f.id)
-    .bind(RUN)
-    .execute(&f.pg)
     .await?;
     assert!(list_all_projection(&f.pool).await.is_err());
     assert!(find_run_projection(&f.pool, RUN).await.is_err());

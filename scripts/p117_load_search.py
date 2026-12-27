@@ -13,19 +13,25 @@ import threading
 import time
 
 from p117_evidence import sha256, verify_candidate
-from p117_load_trace import command_identity, require, storage_driver, verify_writer, writer_timings
+from p117_load_trace import command_identity, epoch_ms, require, storage_driver, verify_writer, writer_timings
 
 WAVES = 6
+READER_MS = 4000
+# Admission allows a command two seconds. Leave it time to finish.
+READER_LIMIT_MS = 5200
+QUEUE_PROOF_MS = 100
 POSTGRES = 'postgresql_v1'
 OWNER = runpy.run_path(str(Path(__file__).with_name('review-storage-attestation.py')))
 
 
 def search_protocol():
-    return {'version':'p117_marked_search_postgresql_v3', 'scope':'additional API window per tier, separate from DB1',
+    return {'version':'p117_marked_search_postgresql_v4', 'scope':'additional API window per tier, separate from DB1',
             'fixture_enabled':os.environ.get('CHAINWORKS_P117_DB2_DOCKER')=='1',
             'fixture_image':OWNER['IMAGE'], 'placement':POSTGRES, 'publication_waves':WAVES,
             'publication_schedule':'P115 two real ACP peers per run at 1 + 2 * wave + .35 * run seconds',
-            'reader_seconds':4, 'operator_pairs':2,
+            'reader_release':{'earliest_ms':READER_MS,'latest_ms':READER_LIMIT_MS,
+                              'condition':'the daemon reports an operator command waiting to execute',
+                              'waiting_ms':QUEUE_PROOF_MS}, 'operator_pairs':2,
             'interlocks':'hold the private search index through paired miss/exact/miss, hold four operator control_runs rows for simultaneous commands at reader release',
             'search':'review_history.search.v1 by accepted run, source name, producing generation and SHA256',
             'agent_history':'after DB2 sampling, run-scoped agent searches the same marked generation',
@@ -66,6 +72,52 @@ def page_matches(page, mark):
                 'producing_generation':mark['generation']}
     return any(hit['run_id']==mark['run_id'] and hit['producing_generation']==mark['generation']
                and expected in hit['sources'] for hit in page['hits'])
+
+
+_QUEUE = re.compile(r'\bPostgreSQL command (queued|executing)\b')
+_OPERATION = re.compile(r'\bdb_operation="command\.(?:ResolveApproval|RetryStage)"')
+_FINGERPRINT = re.compile(r'\bwrite_id_hash=([0-9a-f]{16})\b')
+_COLOR = re.compile(r'\x1b\[[\d;]*m')
+
+
+def track_queue(entered, lines, epoch):
+    """Keep the entry time of every operator command that has not begun to execute."""
+    for raw in lines:
+        if b'PostgreSQL command ' not in raw:
+            continue
+        line = _COLOR.sub('',raw.decode(errors='replace'))
+        event = _QUEUE.search(line)
+        if not event or not _OPERATION.search(line):
+            continue
+        key = _FINGERPRINT.search(line)
+        require(key, 'unidentified operator queue event')
+        if event[1]=='queued':
+            require(key[1] not in entered, 'operator command entered the queue twice')
+            entered[key[1]] = epoch_ms(line.split(' ',1)[0])-epoch*1000
+        else:
+            entered.pop(key[1],None)
+
+
+def await_waiting_commands(lab, offset, epoch, now):
+    """End the long read only while the daemon itself reports a waiting command.
+
+    A clock cannot place the commands. Their preflight takes longer with more
+    active runs, so a fixed release can precede their arrival in the queue.
+    Verification still derives the queue from the committed command trace.
+    """
+    entered,tail = {},b''
+    while True:
+        with (lab.root/'daemon.log').open('rb') as stream:
+            stream.seek(offset)
+            chunk = stream.read()
+        offset += len(chunk)
+        *lines,tail = (tail+chunk).split(b'\n')
+        track_queue(entered,lines,epoch)
+        at = now()
+        waiting = sorted(key for key,start in entered.items() if at-start>=QUEUE_PROOF_MS)
+        if at>=READER_LIMIT_MS or (waiting and at>=READER_MS):
+            return waiting
+        time.sleep(.02)
 
 
 def search_sample(lab,runs,result,now):
@@ -130,9 +182,10 @@ def collect(driver, lab, tier, out):
                 # machine has a nonempty operator queue at the registered mark.
                 hold.execute('BEGIN')
                 out['locked_targets'] = lock_command_runs(hold, [case for _, case, _ in commands])
+                logged = (lab.root/'daemon.log').stat().st_size
                 futures = [pool.submit(driver.command_request,client,case,zero,3.8,kind,i//2)
                            for i,(kind,case,client) in enumerate(commands)]
-                time.sleep(max(0,zero+4-time.monotonic()))
+                out['waiting_at_release'] = await_waiting_commands(lab,logged,epoch,now)
                 cohort = accepted(lab,ids)
                 require(cohort, 'no accepted review source at reader release')
                 out.update(marked=cohort[-1],accepted_at_release=len(cohort))
@@ -199,6 +252,9 @@ def marked_commands(data):
         if start-row['queue_wait_ms']<=release-uncertainty and start>=release+uncertainty:
             queued.append(row['request_id'])
     require(queued, 'no proven queued writer at reader release')
+    proven = {r['write_id_hash'] for r in commands if r['request_id'] in queued}
+    require(READER_MS<=release and proven & set(data['waiting_at_release']),
+            'reader release did not follow an observed waiting command')
     return queued
 
 

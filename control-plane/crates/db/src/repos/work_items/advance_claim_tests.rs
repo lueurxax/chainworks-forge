@@ -1,4 +1,5 @@
 use super::*;
+use crate::test_harness::pending_work_item;
 
 async fn pending(pool: &PgPool, id: &str, run: RunId) {
     pending_kind(pool, id, run, WorkItemKind::AdvanceRun).await;
@@ -8,18 +9,13 @@ async fn pending_kind(pool: &PgPool, id: &str, run: RunId, kind: WorkItemKind) {
     let due = Utc::now() - chrono::Duration::seconds(3);
     enqueue(
         pool,
-        &WorkItem {
-            id: id.into(),
+        &pending_work_item(
+            id,
             kind,
-            payload_json: serde_json::json!({"run_id": run}).to_string(),
-            status: WorkItemStatus::Pending,
-            run_id: Some(run),
-            stage_id: None,
-            created_at: due,
-            scheduled_at: due,
-            attempt_count: 0,
-            last_error: None,
-        },
+            Some(run),
+            serde_json::json!({"run_id": run}).to_string(),
+            due,
+        ),
     )
     .await
     .unwrap();
@@ -77,18 +73,7 @@ async fn advance_claim_is_bounded_across_independent_claimers_without_blocking_o
     let due = Utc::now() - chrono::Duration::seconds(3);
     enqueue(
         &pool,
-        &WorkItem {
-            id: "other-work".into(),
-            kind: WorkItemKind::StewardAnalysis,
-            payload_json: "{}".into(),
-            status: WorkItemStatus::Pending,
-            run_id: None,
-            stage_id: None,
-            created_at: due,
-            scheduled_at: due,
-            attempt_count: 0,
-            last_error: None,
-        },
+        &pending_work_item("other-work", WorkItemKind::StewardAnalysis, None, "{}", due),
     )
     .await
     .unwrap();

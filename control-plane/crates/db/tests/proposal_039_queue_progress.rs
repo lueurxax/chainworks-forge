@@ -15,13 +15,7 @@ struct Fixture {
 
 impl Fixture {
     async fn new() -> Self {
-        let pool = pg_fixture::open("").await.unwrap();
-        db::writer::register_shared_writer(
-            &pool,
-            std::sync::Arc::new(db::writer::DbWriter::new(pool.clone())),
-        )
-        .await
-        .unwrap();
+        let pool = pg_fixture::registered("").await.unwrap();
         let source = RunId::new();
         let other = RunId::new();
         for run in [source, other] {

@@ -7,11 +7,7 @@ use engine::release::{
 async fn shared_idea_fixtures() -> Result<(Fixture, Fixture)> {
     let origin = Fixture::new().await?;
     let f = Fixture::on(origin.pool.clone()).await?;
-    sqlx::query("UPDATE runs SET idea_id=(SELECT idea_id FROM runs WHERE id=$1) WHERE id=$2")
-        .bind(origin.run.to_string())
-        .bind(f.run.to_string())
-        .execute(&f.pool)
-        .await?;
+    f.share_idea_from(&origin).await?;
     Ok((origin, f))
 }
 
@@ -109,13 +105,7 @@ async fn p113_legacy_artifact_seed_guards_physical_receipts_and_manifest() -> Re
         artifacts.push((id, name, path, body));
     }
     db::repos::projections::upsert_artifact_index_entry(&f.pool, f.run).await?;
-    let schema = async_graphql::Schema::build(
-        graphql_server::schema::QueryRoot,
-        async_graphql::EmptyMutation,
-        async_graphql::EmptySubscription,
-    )
-    .data(f.pool.clone())
-    .finish();
+    let schema = f.gql_schema();
     let allowed = Principal::new("allowed", PrincipalClass::Operator);
     let denied = Principal::new("denied", PrincipalClass::Operator);
     let mut scoped = Principal::new("scoped", PrincipalClass::Operator);
@@ -225,13 +215,7 @@ async fn p113_legacy_artifact_verified_generic_preview_uses_generation() -> Resu
     sqlx::query("INSERT INTO artifact_contract_generations(generation_id,run_id,artifact_id,contract_id,canonical_path,raw_path,raw_status,canonical_status,source_stage_execution_id,source_generation_verified,valid,created_at) VALUES($1,$2,$3,'independent_v1',$4,$5,'valid','valid',$6,1,1,'2026-12-09T00:00:00Z')")
         .bind(&gen).bind(f.run.to_string()).bind(&id).bind(projection.to_str()).bind(raw.to_str()).bind(&f.stage).execute(&f.pool).await?;
     db::repos::projections::upsert_artifact_index_entry(&f.pool, f.run).await?;
-    let schema = async_graphql::Schema::build(
-        graphql_server::schema::QueryRoot,
-        async_graphql::EmptyMutation,
-        async_graphql::EmptySubscription,
-    )
-    .data(f.pool.clone())
-    .finish();
+    let schema = f.gql_schema();
     let reader = Principal::new("reader", PrincipalClass::Operator);
     let query = format!(
         "{{artifact(id:\"{id}\"){{id payloadText}} artifacts(runId:\"{}\"){{id payloadText}}}}",

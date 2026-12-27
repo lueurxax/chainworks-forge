@@ -1055,16 +1055,10 @@ pub async fn transition_conflict_status_tx(
     terminal_failure_reason: Option<String>,
     superseded_by_conflict_id: Option<String>,
 ) -> Result<WorkflowConflictRecord> {
-    let row = sqlx::query(
-        r#"SELECT record_json
-           FROM workflow_conflicts
-           WHERE conflict_id = $1"#,
-    )
-    .bind(conflict_id)
-    .fetch_one(&mut **tx)
-    .await
-    .context("find workflow conflict for status transition")?;
-    let mut record = decode_conflict_row(&row)?;
+    let record = find_conflict_by_id_tx(tx, conflict_id)
+        .await?
+        .context("find workflow conflict for status transition")?;
+    let mut record = record;
 
     record.status = status;
     record.updated_at = transitioned_at;

@@ -211,6 +211,9 @@ fn public_repair_slot_error(error: &anyhow::Error) -> anyhow::Error {
     }
 }
 
+const MAINTENANCE_OP_SELECT_BY_ID: &str = "SELECT id, operation_kind, status, idempotency_key, slot_generation, metadata_json, started_at_ms, completed_at_ms, error, created_at_ms, updated_at_ms FROM maintenance_operations WHERE id = $1";
+const MAINTENANCE_OP_SELECT_BY_KEY: &str = "SELECT id, operation_kind, status, idempotency_key, slot_generation, metadata_json, started_at_ms, completed_at_ms, error, created_at_ms, updated_at_ms FROM maintenance_operations WHERE idempotency_key = $1";
+
 async fn fail_repair_journal_tx(
     mut tx: crate::writer::QueuedTransaction,
     journal_id: &str,
@@ -221,6 +224,30 @@ async fn fail_repair_journal_tx(
         .await?;
     tx.commit().await?;
     Err(anyhow!(return_error))
+}
+
+async fn complete_repair_journal_tx(
+    mut tx: crate::writer::QueuedTransaction,
+    journal_id: String,
+    operation: MaintenanceOperation,
+) -> Result<RepairSlotResult> {
+    crate::repos::command_journal::complete_entry_tx(&mut tx, &journal_id, Utc::now()).await?;
+    tx.commit().await?;
+    Ok(RepairSlotResult {
+        operation,
+        journal_id,
+    })
+}
+
+async fn fetch_op_by_id_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    id: &str,
+) -> Result<MaintenanceOperation> {
+    let row = sqlx::query(MAINTENANCE_OP_SELECT_BY_ID)
+        .bind(id)
+        .fetch_one(&mut **tx)
+        .await?;
+    row_to_maintenance_op(row)
 }
 
 async fn repair_slot_once(
@@ -287,13 +314,10 @@ async fn repair_slot_once(
     .await?;
 
     // 1. Check existing by idempotency_key
-    let existing = sqlx::query(
-        "SELECT id, operation_kind, status, idempotency_key, slot_generation, metadata_json, started_at_ms, completed_at_ms, error, created_at_ms, updated_at_ms 
-         FROM maintenance_operations WHERE idempotency_key = $1"
-    )
-    .bind(idempotency_key)
-    .fetch_optional(&mut **tx)
-    .await?;
+    let existing = sqlx::query(MAINTENANCE_OP_SELECT_BY_KEY)
+        .bind(idempotency_key)
+        .fetch_optional(&mut **tx)
+        .await?;
 
     if let Some(row) = existing {
         let op = row_to_maintenance_op(row)?;
@@ -307,29 +331,11 @@ async fn repair_slot_once(
                 .and_then(|v| v.as_str())
                 .unwrap_or(operation_id)
                 .to_string();
-            let target_row = sqlx::query(
-                "SELECT id, operation_kind, status, idempotency_key, slot_generation, metadata_json, started_at_ms, completed_at_ms, error, created_at_ms, updated_at_ms
-                 FROM maintenance_operations WHERE id = $1",
-            )
-            .bind(&original_target_id)
-            .fetch_one(&mut **tx)
-            .await?;
-
-            crate::repos::command_journal::complete_entry_tx(&mut tx, &journal_id, Utc::now())
-                .await?;
-            tx.commit().await?;
-            return Ok(RepairSlotResult {
-                operation: row_to_maintenance_op(target_row)?,
-                journal_id,
-            });
+            let target_op = fetch_op_by_id_tx(&mut tx, &original_target_id).await?;
+            return complete_repair_journal_tx(tx, journal_id, target_op).await;
         }
 
-        crate::repos::command_journal::complete_entry_tx(&mut tx, &journal_id, Utc::now()).await?;
-        tx.commit().await?;
-        return Ok(RepairSlotResult {
-            operation: op,
-            journal_id,
-        });
+        return complete_repair_journal_tx(tx, journal_id, op).await;
     }
 
     // P087: Check if already repaired by anyone (different idempotency key)
@@ -344,30 +350,15 @@ async fn repair_slot_once(
 
     if already_repaired.is_some() {
         // Already repaired. Return the target operation.
-        let target_row = sqlx::query(
-            "SELECT id, operation_kind, status, idempotency_key, slot_generation, metadata_json, started_at_ms, completed_at_ms, error, created_at_ms, updated_at_ms 
-             FROM maintenance_operations WHERE id = $1",
-        )
-        .bind(operation_id)
-        .fetch_one(&mut **tx)
-        .await?;
-
-        crate::repos::command_journal::complete_entry_tx(&mut tx, &journal_id, Utc::now()).await?;
-        tx.commit().await?;
-        return Ok(RepairSlotResult {
-            operation: row_to_maintenance_op(target_row)?,
-            journal_id,
-        });
+        let target_op = fetch_op_by_id_tx(&mut tx, operation_id).await?;
+        return complete_repair_journal_tx(tx, journal_id, target_op).await;
     }
 
     // 2. Read target operation
-    let target = sqlx::query(
-        "SELECT id, operation_kind, status, idempotency_key, slot_generation, metadata_json, started_at_ms, completed_at_ms, error, created_at_ms, updated_at_ms 
-         FROM maintenance_operations WHERE id = $1",
-    )
-    .bind(operation_id)
-    .fetch_optional(&mut **tx)
-    .await?;
+    let target = sqlx::query(MAINTENANCE_OP_SELECT_BY_ID)
+        .bind(operation_id)
+        .fetch_optional(&mut **tx)
+        .await?;
 
     let Some(target_row) = target else {
         return fail_repair_journal_tx(
@@ -385,12 +376,7 @@ async fn repair_slot_once(
     // If the slot has already been repaired (found_gen > requested slot_generation),
     // return the current terminal state without a second release, even for different idempotency keys.
     if found_gen > slot_generation {
-        crate::repos::command_journal::complete_entry_tx(&mut tx, &journal_id, Utc::now()).await?;
-        tx.commit().await?;
-        return Ok(RepairSlotResult {
-            operation: row_to_maintenance_op(target_row)?,
-            journal_id,
-        });
+        return complete_repair_journal_tx(tx, journal_id, row_to_maintenance_op(target_row)?).await;
     }
 
     // Operations in 'running' or 'pending' state must be reaped by the
@@ -449,21 +435,8 @@ async fn repair_slot_once(
     .await?;
 
     // Return the repaired operation (re-read to get new generation)
-    let final_row = sqlx::query(
-        "SELECT id, operation_kind, status, idempotency_key, slot_generation, metadata_json, started_at_ms, completed_at_ms, error, created_at_ms, updated_at_ms 
-         FROM maintenance_operations WHERE id = $1"
-    )
-    .bind(operation_id)
-    .fetch_one(&mut **tx)
-    .await?;
-
-    let final_op = row_to_maintenance_op(final_row)?;
-    crate::repos::command_journal::complete_entry_tx(&mut tx, &journal_id, Utc::now()).await?;
-    tx.commit().await?;
-    Ok(RepairSlotResult {
-        operation: final_op,
-        journal_id,
-    })
+    let final_op = fetch_op_by_id_tx(&mut tx, operation_id).await?;
+    complete_repair_journal_tx(tx, journal_id, final_op).await
 }
 
 async fn release_slot_with_cas(
@@ -618,13 +591,10 @@ pub async fn acquire_slot(
     .await?;
 
     // 1. Check idempotency
-    let existing = sqlx::query(
-        "SELECT id, operation_kind, status, idempotency_key, slot_generation, metadata_json, started_at_ms, completed_at_ms, error, created_at_ms, updated_at_ms 
-         FROM maintenance_operations WHERE idempotency_key = $1"
-    )
-    .bind(idempotency_key)
-    .fetch_optional(&mut **tx)
-    .await?;
+    let existing = sqlx::query(MAINTENANCE_OP_SELECT_BY_KEY)
+        .bind(idempotency_key)
+        .fetch_optional(&mut **tx)
+        .await?;
 
     if let Some(row) = existing {
         let op = row_to_maintenance_op(row)?;
@@ -682,13 +652,10 @@ pub async fn acquire_slot(
         .await?;
     }
 
-    let final_row = sqlx::query(
-        "SELECT id, operation_kind, status, idempotency_key, slot_generation, metadata_json, started_at_ms, completed_at_ms, error, created_at_ms, updated_at_ms 
-         FROM maintenance_operations WHERE idempotency_key = $1"
-    )
-    .bind(idempotency_key)
-    .fetch_one(&mut **tx)
-    .await?;
+    let final_row = sqlx::query(MAINTENANCE_OP_SELECT_BY_KEY)
+        .bind(idempotency_key)
+        .fetch_one(&mut **tx)
+        .await?;
 
     let final_op = row_to_maintenance_op(final_row)?;
     tx.commit().await?;
@@ -716,13 +683,10 @@ pub async fn release_slot(
     .await?;
 
     // 1. Check if matches idempotency_key
-    let existing = sqlx::query(
-        "SELECT id, operation_kind, status, idempotency_key, slot_generation, metadata_json, started_at_ms, completed_at_ms, error, created_at_ms, updated_at_ms 
-         FROM maintenance_operations WHERE id = $1"
-    )
-    .bind(operation_id)
-    .fetch_optional(&mut **tx)
-    .await?;
+    let existing = sqlx::query(MAINTENANCE_OP_SELECT_BY_ID)
+        .bind(operation_id)
+        .fetch_optional(&mut **tx)
+        .await?;
 
     let Some(row) = existing else {
         tx.commit().await?;
@@ -762,15 +726,7 @@ pub async fn release_slot(
         ));
     }
 
-    let final_row = sqlx::query(
-        "SELECT id, operation_kind, status, idempotency_key, slot_generation, metadata_json, started_at_ms, completed_at_ms, error, created_at_ms, updated_at_ms 
-         FROM maintenance_operations WHERE id = $1"
-    )
-    .bind(operation_id)
-    .fetch_one(&mut **tx)
-    .await?;
-
-    let final_op = row_to_maintenance_op(final_row)?;
+    let final_op = fetch_op_by_id_tx(&mut tx, operation_id).await?;
     tx.commit().await?;
     Ok(final_op)
 }

@@ -5,6 +5,10 @@ use crate::{
         work_items::{self, NoninvokeClaimPrefix, PreparedAdvanceClaim},
     },
     session_store,
+    test_harness::{
+        clear_store_tables, hold_connections, insert_publication_guards, pending_work_item,
+        stop_shared_writer,
+    },
     writer::{self, owner::AdvanceClaims},
 };
 use chrono::Utc;
@@ -28,26 +32,17 @@ async fn connect(url: &str) -> Result<PgPool> {
 }
 
 async fn shutdown(db: &PgPool) {
-    if let Some(writer) = writer::shared_writer_for(db).await {
-        writer.shutdown().await;
-    }
-    db.close().await;
+    stop_shared_writer(db).await;
 }
 
 fn task(run: RunId) -> WorkItem {
-    let at = Utc::now();
-    WorkItem {
-        id: uuid::Uuid::new_v4().to_string(),
-        kind: WorkItemKind::AdvanceRun,
-        payload_json: json!({"run_id":run}).to_string(),
-        status: WorkItemStatus::Pending,
-        run_id: Some(run),
-        stage_id: None,
-        created_at: at,
-        scheduled_at: at,
-        attempt_count: 0,
-        last_error: None,
-    }
+    pending_work_item(
+        uuid::Uuid::new_v4().to_string(),
+        WorkItemKind::AdvanceRun,
+        Some(run),
+        json!({"run_id": run}).to_string(),
+        Utc::now(),
+    )
 }
 
 impl Fixture {
@@ -149,14 +144,12 @@ impl Fixture {
 
     async fn close(self) -> Result<()> {
         shutdown(&self.db).await;
-        for sql in [
-            "DELETE FROM public.work_item_completions WHERE store_id=$1",
-            "DELETE FROM public.run_progress WHERE store_id=$1",
-            "DELETE FROM public.session_stores WHERE store_id=$1",
-        ] {
-            sqlx::query(sql).bind(&self.id).execute(&self.pg).await?;
-        }
-        Ok(())
+        clear_store_tables(
+            &self.pg,
+            &self.id,
+            &["work_item_completions", "run_progress", "session_stores"],
+        )
+        .await
     }
 
     async fn reopen_and_flush(&mut self) -> Result<()> {
@@ -209,11 +202,7 @@ impl Fixture {
     }
 
     async fn acquire_conns(&self, start: u32) -> Result<Vec<sqlx::pool::PoolConnection<sqlx::Postgres>>> {
-        let mut held = Vec::new();
-        for _ in start..self.db.options().get_max_connections() {
-            held.push(self.db.acquire().await?);
-        }
-        Ok(held)
+        hold_connections(&self.db, start).await
     }
 
     async fn progress_json(&self) -> Result<String> {
@@ -918,9 +907,8 @@ async fn advance_stage_rejects_replaced_claim_and_quarantine() -> Result<()> {
     let (parent, claim, permit) = f.claim().await?.into_parts();
     let stage = next_attempt(&f).await?;
     claim.owner.scope(with_parent(&parent, async {
-        sqlx::query("INSERT INTO public.publication_guards(store_id,relation,identity,facts)
-                     VALUES($1,'review_source_quarantine','1','{}')")
-            .bind(&f.id).execute(&f.pg).await?;
+        insert_publication_guards(&f.pg, &f.id, &[("review_source_quarantine", "1", json!({}))])
+            .await?;
         assert!(stages::insert(&f.db, &stage).await.is_err());
         sqlx::query("DELETE FROM public.publication_guards WHERE store_id=$1 AND relation='review_source_quarantine'")
             .bind(&f.id).execute(&f.pg).await?;

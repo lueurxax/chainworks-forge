@@ -42,13 +42,9 @@ fn mcp_execution_truth_report(payload: &serde_json::Value) -> &serde_json::Value
         .expect("mcp_execution_truth report must be present")
 }
 
-/// P066: NULL diagnostics column → legacy_row_unavailable sentinel synthesized in MCP.
-/// Matches normative example mcp_legacy from proposal §normative_examples.
-#[tokio::test]
-async fn p066_mcp_null_toolchain_diagnostics_synthesizes_legacy_row_unavailable() {
+async fn fetch_mcp_diag(diagnostics_json: Option<&str>) -> serde_json::Value {
     let pool = test_pool().await;
-    let (run_id, _, _) = seed_execution_with_diagnostics(&pool, None).await;
-
+    let (run_id, _, _) = seed_execution_with_diagnostics(&pool, diagnostics_json).await;
     let payload = mcp_server::tools::reports::execute(
         "reports.get",
         serde_json::json!({ "run_id": run_id.to_string() }),
@@ -58,10 +54,15 @@ async fn p066_mcp_null_toolchain_diagnostics_synthesizes_legacy_row_unavailable(
     )
     .await
     .unwrap();
-
     let canonical = mcp_execution_truth_report(&payload);
-    let exec = &canonical["agent_executions"][0];
-    let diag = &exec["actual_toolchain_mapping_diagnostics"];
+    canonical["agent_executions"][0]["actual_toolchain_mapping_diagnostics"].clone()
+}
+
+/// P066: NULL diagnostics column → legacy_row_unavailable sentinel synthesized in MCP.
+/// Matches normative example mcp_legacy from proposal §normative_examples.
+#[tokio::test]
+async fn p066_mcp_null_toolchain_diagnostics_synthesizes_legacy_row_unavailable() {
+    let diag = fetch_mcp_diag(None).await;
 
     assert_eq!(
         diag["mapping_state"], "legacy_row_unavailable",
@@ -89,22 +90,7 @@ async fn p066_mcp_disabled_by_policy_diagnostics_exposed_correctly() {
     })
     .to_string();
 
-    let pool = test_pool().await;
-    let (run_id, _, _) = seed_execution_with_diagnostics(&pool, Some(&diagnostics_json)).await;
-
-    let payload = mcp_server::tools::reports::execute(
-        "reports.get",
-        serde_json::json!({ "run_id": run_id.to_string() }),
-        &pool,
-        &make_command_handler(pool.clone()),
-        &auth::Principal::new("operator", auth::PrincipalClass::Operator),
-    )
-    .await
-    .unwrap();
-
-    let canonical = mcp_execution_truth_report(&payload);
-    let exec = &canonical["agent_executions"][0];
-    let diag = &exec["actual_toolchain_mapping_diagnostics"];
+    let diag = fetch_mcp_diag(Some(&diagnostics_json)).await;
 
     assert_eq!(diag["mapping_state"], "disabled_by_policy");
     assert_eq!(diag["mapping_enabled"], false);
@@ -137,21 +123,7 @@ async fn p066_mcp_absolute_paths_not_exposed_in_reports() {
     })
     .to_string();
 
-    let pool = test_pool().await;
-    let (run_id, _, _) = seed_execution_with_diagnostics(&pool, Some(&diagnostics_json)).await;
-
-    let payload = mcp_server::tools::reports::execute(
-        "reports.get",
-        serde_json::json!({ "run_id": run_id.to_string() }),
-        &pool,
-        &make_command_handler(pool.clone()),
-        &auth::Principal::new("operator", auth::PrincipalClass::Operator),
-    )
-    .await
-    .unwrap();
-
-    let canonical = mcp_execution_truth_report(&payload);
-    let diag = &canonical["agent_executions"][0]["actual_toolchain_mapping_diagnostics"];
+    let diag = fetch_mcp_diag(Some(&diagnostics_json)).await;
     let diag_str = diag.to_string();
 
     assert!(

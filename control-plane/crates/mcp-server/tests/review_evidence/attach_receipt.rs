@@ -16,11 +16,7 @@ pub(super) async fn seed_receipt(f: &Fixture, cont: &str, transcript: &str) -> R
 async fn receipt_reads(graphql: bool) -> Result<()> {
     let origin = Fixture::new().await?;
     let target = Fixture::on(origin.pool.clone()).await?;
-    sqlx::query("UPDATE runs SET idea_id=(SELECT idea_id FROM runs WHERE id=$1) WHERE id=$2")
-        .bind(origin.run.to_string())
-        .bind(target.run.to_string())
-        .execute(&target.pool)
-        .await?;
+    target.share_idea_from(&origin).await?;
     let tree = super::report_handoff::record_handoff(&target, "Receipt Orchid").await?;
     let project: String = tree
         .chars()
@@ -36,13 +32,7 @@ async fn receipt_reads(graphql: bool) -> Result<()> {
     assert!(transcript.contains("cw-receipt-orchid-"));
     let cont = "receipt-source-test";
     seed_receipt(&target, cont, &transcript).await?;
-    let schema = async_graphql::Schema::build(
-        graphql_server::schema::QueryRoot,
-        async_graphql::EmptyMutation,
-        async_graphql::EmptySubscription,
-    )
-    .data(target.pool.clone())
-    .finish();
+    let schema = target.gql_schema();
     let allowed = Principal::new("allowed", PrincipalClass::Operator);
     // This tool is not in the current capability registry. Exercise its
     // handler below while retaining the transport's existing admission.
@@ -180,11 +170,7 @@ async fn p113_attach_diagnostics_require_overlapping_local_and_shared_seed_right
     for attach in [false, true] {
         let local = Fixture::new().await?;
         let sibling = Fixture::on(local.pool.clone()).await?;
-        sqlx::query("UPDATE runs SET idea_id=(SELECT idea_id FROM runs WHERE id=$1) WHERE id=$2")
-            .bind(sibling.run.to_string())
-            .bind(local.run.to_string())
-            .execute(&local.pool)
-            .await?;
+        local.share_idea_from(&sibling).await?;
         let tree = super::report_handoff::record_handoff(&local, "Interleaved Orchid").await?;
         seed_receipt(&local, "race-receipt", &tree).await?;
         let reader = Principal::new("non-overlap", PrincipalClass::Operator);
@@ -214,13 +200,7 @@ async fn p113_attach_diagnostics_require_overlapping_local_and_shared_seed_right
              UPDATE forge.review_source_access_policies SET version=2,rules_json='[]'
                WHERE run_id=(SELECT entry::jsonb->>'sibling' FROM @log@)",false,local.run.to_string().parse()?).await?;
         swap.input(serde_json::json!({"sibling":sibling.run.to_string(),"rules":rules})).await?;
-        let schema = async_graphql::Schema::build(
-            graphql_server::schema::QueryRoot,
-            async_graphql::EmptyMutation,
-            async_graphql::EmptySubscription,
-        )
-        .data(local.pool.clone())
-        .finish();
+        let schema = local.gql_schema();
         for after in [false, true] {
             if after {
                 let mut tx = local.pool.begin().await?;
@@ -276,13 +256,7 @@ async fn p113_attach_reads_only_its_execution_at_scale() -> Result<()> {
         role_id: "code_writer".into(),
         agent_execution_id: agent,
     };
-    let schema = async_graphql::Schema::build(
-        graphql_server::schema::QueryRoot,
-        async_graphql::EmptyMutation,
-        async_graphql::EmptySubscription,
-    )
-    .data(f.pool.clone())
-    .finish();
+    let schema = f.gql_schema();
     let read = || {
         schema.execute(
             async_graphql::Request::new(format!(

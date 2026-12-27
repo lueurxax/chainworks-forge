@@ -193,6 +193,22 @@ async fn post_mutation(
     (code, echoed, json)
 }
 
+async fn fetch_journal_request_id(
+    pool: &PgPool,
+    json: &serde_json::Value,
+) -> (Option<String>, Option<String>) {
+    let journal_id = json["data"]["approveApproval"]["journalId"]
+        .as_str()
+        .unwrap();
+    // End-to-end proof that the id made it from the HTTP header through the resolver to the INSERT.
+    let row = sqlx::query("SELECT request_id, caller_surface FROM command_journal WHERE id = $1")
+        .bind(journal_id)
+        .fetch_one(pool)
+        .await
+        .expect("journal row by id");
+    (row.get("request_id"), row.get("caller_surface"))
+}
+
 #[tokio::test]
 async fn inbound_request_id_propagates_through_graphql_into_command_journal() {
     let pool = test_pool().await;
@@ -210,17 +226,7 @@ async fn inbound_request_id_propagates_through_graphql_into_command_journal() {
         "response must echo inbound request id"
     );
 
-    let journal_id = json["data"]["approveApproval"]["journalId"]
-        .as_str()
-        .unwrap();
-    // Grab the journal row directly — end-to-end proof that the id made
-    // it from the HTTP header through the resolver to the INSERT.
-    let row = sqlx::query("SELECT request_id FROM command_journal WHERE id = $1")
-        .bind(journal_id)
-        .fetch_one(&pool)
-        .await
-        .expect("journal row by id");
-    let persisted: Option<String> = row.get("request_id");
+    let (persisted, _) = fetch_journal_request_id(&pool, &json).await;
     assert_eq!(persisted.as_deref(), Some(inbound));
 }
 
@@ -240,15 +246,7 @@ async fn missing_inbound_request_id_still_produces_and_persists_a_fresh_uuid() {
         "echoed id must be a UUID: {echoed}"
     );
 
-    let journal_id = json["data"]["approveApproval"]["journalId"]
-        .as_str()
-        .unwrap();
-    let row = sqlx::query("SELECT request_id FROM command_journal WHERE id = $1")
-        .bind(journal_id)
-        .fetch_one(&pool)
-        .await
-        .expect("journal row by id");
-    let persisted: Option<String> = row.get("request_id");
+    let (persisted, _) = fetch_journal_request_id(&pool, &json).await;
     assert_eq!(
         persisted,
         Some(echoed),
@@ -275,16 +273,7 @@ async fn request_id_propagates_through_graphql_and_mcp_and_journal() {
     let inbound = "cross-surface-id";
     let (_code, echoed, json) =
         post_mutation(&app, &approve_approval_mutation(approval_id), Some(inbound)).await;
-    let journal_id = json["data"]["approveApproval"]["journalId"]
-        .as_str()
-        .unwrap();
-    let row = sqlx::query("SELECT request_id, caller_surface FROM command_journal WHERE id = $1")
-        .bind(journal_id)
-        .fetch_one(&pool)
-        .await
-        .expect("journal row by id");
-    let persisted: Option<String> = row.get("request_id");
-    let surface: Option<String> = row.get("caller_surface");
+    let (persisted, surface) = fetch_journal_request_id(&pool, &json).await;
     assert_eq!(persisted.as_deref(), Some(inbound));
     assert_eq!(surface.as_deref(), Some("graphql"));
     assert_eq!(echoed.as_deref(), Some(inbound));

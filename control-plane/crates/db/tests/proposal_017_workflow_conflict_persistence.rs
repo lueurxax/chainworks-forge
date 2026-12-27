@@ -143,10 +143,9 @@ async fn workflow_conflict_read_preserves_decode_error_context() {
 }
 
 async fn test_pool() -> sqlx::PgPool {
-    let pool = crate::pg_fixture::open("").await.expect("isolated PostgreSQL owner");
-    let writer = std::sync::Arc::new(db::writer::DbWriter::new(pool.clone()));
-    db::writer::register_shared_writer(&pool, writer).await.expect("test shared DbWriter registration failed");
-    pool
+    crate::pg_fixture::registered("")
+        .await
+        .expect("isolated PostgreSQL owner")
 }
 
 async fn seed_run_and_stage(pool: &sqlx::PgPool) -> (RunId, StageExecutionId) {

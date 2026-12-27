@@ -1,5 +1,11 @@
 use super::*;
-use crate::{session_store, writer};
+use crate::{
+    session_store,
+    test_harness::{
+        hold_connections, insert_publication_guards, pending_work_item, stop_shared_writer,
+    },
+    writer,
+};
 use anyhow::Result;
 use sqlx::PgPool;
 use std::sync::atomic::Ordering;
@@ -38,10 +44,7 @@ impl Fixture {
     }
 
     async fn close(&self) {
-        if let Some(writer) = writer::shared_writer_for(&self.pool).await {
-            writer.shutdown().await;
-        }
-        self.pool.close().await;
+        stop_shared_writer(&self.pool).await;
     }
     async fn reopen(&mut self) -> Result<()> {
         self.close().await;
@@ -49,11 +52,7 @@ impl Fixture {
         Ok(())
     }
     async fn exhaust_pool(&self) -> Result<Vec<sqlx::pool::PoolConnection<sqlx::Postgres>>> {
-        let mut held = Vec::new();
-        for _ in 0..self.pool.options().get_max_connections() {
-            held.push(self.pool.acquire().await?);
-        }
-        Ok(held)
+        hold_connections(&self.pool, 0).await
     }
     async fn finish(&self) -> Result<()> {
         self.close().await;
@@ -80,18 +79,13 @@ impl Fixture {
         let run = "51edc008-4770-4043-8852-3d30a9e33e21".parse()?;
         crate::repos::work_items::enqueue_coupled(
             &mut tx,
-            &crate::work_item::WorkItem {
-                id: "51edc008-4770-4043-8852-3d30a9e33e24".into(),
-                kind: crate::work_item::WorkItemKind::AdvanceRun,
-                payload_json: serde_json::json!({"run_id":run}).to_string(),
-                status: crate::work_item::WorkItemStatus::Pending,
-                run_id: Some(run),
-                stage_id: None,
-                created_at: at,
-                scheduled_at: at,
-                attempt_count: 0,
-                last_error: None,
-            },
+            &pending_work_item(
+                "51edc008-4770-4043-8852-3d30a9e33e24",
+                crate::work_item::WorkItemKind::AdvanceRun,
+                Some(run),
+                serde_json::json!({"run_id": run}).to_string(),
+                at,
+            ),
         )
         .await?;
         tx.commit().await
@@ -619,8 +613,16 @@ async fn policy_revocation_orders_release_and_recovery_without_local_connections
             .fetch_one(&f.pg)
             .await?;
         assert_eq!(one, (3, 1));
-        f.exec_pg("INSERT INTO public.publication_guards(store_id,relation,identity,facts)
-            VALUES($1,'control_review_unconfined_provider_owners','foreign',jsonb_build_object('owner','foreign'))").await?;
+        insert_publication_guards(
+            &f.pg,
+            &f.id,
+            &[(
+                "control_review_unconfined_provider_owners",
+                "foreign",
+                serde_json::json!({"owner": "foreign"}),
+            )],
+        )
+        .await?;
         assert!(configure(&f.pool, run, 2, &grant).await.is_err(), "foreign exposure");
         f.exec_pg("DELETE FROM public.publication_guards WHERE store_id=$1
            AND relation='control_review_unconfined_provider_owners' AND identity='foreign'").await?;

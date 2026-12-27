@@ -1,6 +1,10 @@
 use crate::{
     repos::work_items::{self, AdvanceAttemptFinish, NoninvokeClaimPrefix},
     session_store,
+    test_harness::{
+        clear_store_tables, hold_connections, insert_publication_guards, pending_work_item,
+        stop_shared_writer,
+    },
     work_item::{WorkItem, WorkItemKind, WorkItemStatus},
     writer::{self, owner::AdvanceClaims},
 };
@@ -37,36 +41,19 @@ impl Fixture {
         })
     }
     async fn close(self) -> Result<()> {
-        if let Some(writer) = writer::shared_writer_for(&self.db).await {
-            writer.shutdown().await;
-        }
-        self.db.close().await;
-        sqlx::query("DELETE FROM public.work_item_completions WHERE store_id=$1")
-            .bind(&self.id)
-            .execute(&self.pg)
-            .await?;
-        sqlx::query("DELETE FROM public.session_stores WHERE store_id=$1")
-            .bind(&self.id)
-            .execute(&self.pg)
-            .await?;
-        Ok(())
+        stop_shared_writer(&self.db).await;
+        clear_store_tables(&self.pg, &self.id, &["work_item_completions", "session_stores"]).await
     }
 }
 
 fn task(run: RunId) -> WorkItem {
-    let now = Utc::now();
-    WorkItem {
-        id: uuid::Uuid::new_v4().to_string(),
-        kind: WorkItemKind::AdvanceRun,
-        payload_json: serde_json::json!({"run_id":run}).to_string(),
-        status: WorkItemStatus::Pending,
-        run_id: Some(run),
-        stage_id: None,
-        created_at: now,
-        scheduled_at: now,
-        attempt_count: 0,
-        last_error: None,
-    }
+    pending_work_item(
+        uuid::Uuid::new_v4().to_string(),
+        WorkItemKind::AdvanceRun,
+        Some(run),
+        serde_json::json!({"run_id": run}).to_string(),
+        Utc::now(),
+    )
 }
 
 #[tokio::test]
@@ -113,10 +100,7 @@ async fn dispatch_and_receipt_use_the_owner_with_command_pool_occupied() -> Resu
     let f = Fixture::new().await?;
     let item = task(RunId::new());
     // Occupy the last command connection with a transaction.
-    let mut readers = Vec::new();
-    for _ in 1..f.db.options().get_max_connections() {
-        readers.push(f.db.acquire().await?);
-    }
+    let readers = hold_connections(&f.db, 1).await?;
     let lock = f.db.begin().await?;
     let claims = AdvanceClaims::default();
     tokio::time::timeout(Duration::from_secs(2), async {
@@ -237,12 +221,11 @@ async fn quarantine_rejects_claim_without_leaking_a_reservation() -> Result<()> 
     let f = Fixture::new().await?;
     let item = task(RunId::new());
     work_items::enqueue(&f.db, &item).await?;
-    sqlx::query(
-        "INSERT INTO public.publication_guards(store_id,relation,identity,facts)
-                 VALUES($1,'review_source_quarantine','q','{}')",
+    insert_publication_guards(
+        &f.pg,
+        &f.id,
+        &[("review_source_quarantine", "q", serde_json::json!({}))],
     )
-    .bind(&f.id)
-    .execute(&f.pg)
     .await?;
     let claims = AdvanceClaims::default();
     let result = work_items::claim_noninvoke_prefix(&f.db, &claims, || false).await;

@@ -1,3 +1,5 @@
+// boundary-no-op: deduplicate executor runtime, fingerprint, and test fixture helpers; no auth or policy change.
+// boundary-no-op: wavey-y3 prod internal deduplication
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::future::Future;
@@ -769,6 +771,151 @@ async fn resolve_escalation_chain_candidate(
 
 /// Targeted P058 retries keep a single durable escalation ledger across new
 /// stage executions. The fallback profile may not match the policy's original
+fn ensure_targeted_retry_ledger_identity(
+    ledger: &domain::escalation::EscalationLedger,
+    run_id: RunId,
+    stage_id: &str,
+    agent_id: &str,
+) -> Result<()> {
+    if ledger.run_id != run_id || ledger.stage_id != stage_id || ledger.agent_id != agent_id {
+        anyhow::bail!(
+            "targeted P058 retry ledger identity mismatch: ledger {} belongs to run {} stage {} agent {}, not run {} stage {} agent {}",
+            ledger.id,
+            ledger.run_id,
+            ledger.stage_id,
+            ledger.agent_id,
+            run_id,
+            stage_id,
+            agent_id,
+        );
+    }
+    Ok(())
+}
+
+fn log_transient_completion_requeue(
+    item_id: &str,
+    kind: &impl fmt::Display,
+    message: &str,
+    result: Result<bool>,
+) {
+    match result {
+        Ok(true) => {
+            warn!(item_id = %item_id, kind = %kind, error = %message, "Work item requeued after transient storage contention during completion");
+        }
+        Ok(false) => {
+            error!(item_id = %item_id, error = %message, "Transient PostgreSQL contention during completion but work item was no longer running");
+        }
+        Err(e2) => {
+            error!(item_id = %item_id, error = %e2, "Failed to requeue work item after transient storage contention during completion");
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn capture_and_persist_p088_fingerprint(
+    artifact_root: &str,
+    effective_working_directory: &str,
+    run_id: RunId,
+    stage_execution_id: Option<domain::ids::StageExecutionId>,
+    stage_id: &str,
+    agent_id: &str,
+    agent_exec_id: domain::ids::AgentExecutionId,
+    session_generation_id: Option<&str>,
+    capture_phase: CapturePhase,
+    baseline: Option<&WorktreeFingerprintV1>,
+    warn_message: &'static str,
+) -> (Option<WorktreeFingerprintV1>, Option<String>) {
+    match capture_worktree_fingerprint_v1(WorktreeFingerprintInput {
+        worktree_root: PathBuf::from(effective_working_directory),
+        run_id: run_id.to_string(),
+        stage_execution_id: stage_execution_id
+            .map(|id| id.to_string())
+            .unwrap_or_else(|| stage_id.to_string()),
+        agent_execution_id: agent_exec_id.to_string(),
+        session_generation_id: session_generation_id.unwrap_or("none").to_string(),
+        capture_phase,
+        active_proposal_id: Some("088".to_string()),
+        baseline,
+    })
+    .await
+    {
+        Ok(fingerprint) => {
+            let path = persist_p088_worktree_fingerprint(artifact_root, agent_exec_id, &fingerprint)
+                .await
+                .ok();
+            (Some(fingerprint), path)
+        }
+        Err(error) => {
+            warn!(
+                run_id = %run_id,
+                stage_id = %stage_id,
+                agent_id = %agent_id,
+                agent_execution_id = %agent_exec_id,
+                error = %error,
+                "{warn_message}"
+            );
+            (None, None)
+        }
+    }
+}
+
+fn blank_agent_execution(
+    id: domain::ids::AgentExecutionId,
+    stage_execution_id: Option<domain::ids::StageExecutionId>,
+    agent_id: String,
+    provider: String,
+    model: Option<String>,
+    started_at: chrono::DateTime<chrono::Utc>,
+) -> domain::agent::AgentExecution {
+    domain::agent::AgentExecution {
+        id,
+        stage_execution_id,
+        agent_id,
+        provider,
+        model,
+        status: AgentStatus::Running,
+        started_at,
+        completed_at: None,
+        owner_execution_lineage_id: None,
+        session_lineage_id: None,
+        session_generation_id: None,
+        rehydrated_from_checkpoint_artifact_id: None,
+        invocation_owner_key: None,
+        session_reuse_scope: None,
+        session_family_id: None,
+        session_reuse_disposition: None,
+        session_reset_reason: None,
+        backend_profile_id: None,
+        requested_mcp_extensions_json: None,
+        predicted_mcp_extensions_json: None,
+        predicted_mcp_runtime_ids_json: None,
+        actual_mcp_extensions_json: None,
+        actual_mcp_runtime_ids_json: None,
+        denied_mcp_extensions_json: None,
+        mcp_blocking_issues_json: None,
+        actual_mcp_observation_json: None,
+        actual_xcode_runtime_observation_json: None,
+        mcp_session_startup_latency_ms: None,
+        owner_kind: None,
+        owner_id: None,
+        lead_mediation_record_id: None,
+        origin_stage_execution_id: None,
+        total_cost_cents: None,
+        input_tokens: None,
+        output_tokens: None,
+        cached_input_tokens: None,
+        transcript_artifact_id: None,
+        actual_toolchain_mapping_diagnostics_json: None,
+        escalation_policy_id: None,
+        escalation_policy_hash: None,
+        escalation_tier_id: None,
+        escalation_tier_kind_raw: None,
+        escalation_trigger_raw: None,
+        escalation_digest_version: None,
+        escalation_ledger_id: None,
+    }
+}
+
 /// `applies_to` profile, so resolving only from the current payload would start
 /// an unrelated chain and lose the next-tier transition after a retry failure.
 async fn resolve_targeted_p058_retry_candidate(
@@ -797,18 +944,7 @@ async fn resolve_targeted_p058_retry_candidate(
     let ledger = escalation_repo::find_ledger_by_id(pool, ledger_id)
         .await?
         .with_context(|| format!("targeted P058 retry ledger {ledger_id} is missing"))?;
-    if ledger.run_id != run_id || ledger.stage_id != stage_id || ledger.agent_id != agent_id {
-        anyhow::bail!(
-            "targeted P058 retry ledger identity mismatch: ledger {} belongs to run {} stage {} agent {}, not run {} stage {} agent {}",
-            ledger.id,
-            ledger.run_id,
-            ledger.stage_id,
-            ledger.agent_id,
-            run_id,
-            stage_id,
-            agent_id,
-        );
-    }
+    ensure_targeted_retry_ledger_identity(&ledger, run_id, stage_id, agent_id)?;
     if ledger.status_raw != "active" {
         if is_operator_targeted_retry
             && matches!(ledger.status_raw.as_str(), "paused" | "exhausted")
@@ -938,18 +1074,7 @@ async fn refresh_targeted_p058_retry_escalation_context(
     let Some(ledger) = escalation_repo::find_ledger_by_id(pool, &ledger_id).await? else {
         return Ok(false);
     };
-    if ledger.run_id != run_id || ledger.stage_id != stage_id || ledger.agent_id != agent_id {
-        anyhow::bail!(
-            "targeted P058 retry ledger identity mismatch: ledger {} belongs to run {} stage {} agent {}, not run {} stage {} agent {}",
-            ledger.id,
-            ledger.run_id,
-            ledger.stage_id,
-            ledger.agent_id,
-            run_id,
-            stage_id,
-            agent_id,
-        );
-    }
+    ensure_targeted_retry_ledger_identity(&ledger, run_id, stage_id, agent_id)?;
     if ledger.status_raw != "active" {
         return Ok(false);
     }
@@ -1969,18 +2094,9 @@ async fn claim_invoke_agent_work_item_with_start(
     let payload_json = serde_json::to_string(&payload)?;
 
     let execution = domain::agent::AgentExecution {
-        id: agent_execution_id,
-        stage_execution_id: Some(stage_execution_id),
-        agent_id,
-        provider: provider.clone(),
-        model,
-        status: AgentStatus::Running,
-        started_at: now,
-        completed_at: None,
         owner_execution_lineage_id: Some(owner_execution_lineage_id),
         session_lineage_id: claimed.session_generation_id.clone(),
         session_generation_id: claimed.session_generation_id.clone(),
-        rehydrated_from_checkpoint_artifact_id: None,
         invocation_owner_key: Some(invocation_owner_key),
         session_reuse_scope,
         session_family_id,
@@ -1988,35 +2104,17 @@ async fn claim_invoke_agent_work_item_with_start(
             .session_generation_id
             .as_ref()
             .map(|_| "fresh".into()),
-        session_reset_reason: None,
         backend_profile_id: payload_backend_profile_id,
-        requested_mcp_extensions_json: None,
-        predicted_mcp_extensions_json: None,
-        predicted_mcp_runtime_ids_json: None,
-        actual_mcp_extensions_json: None,
-        actual_mcp_runtime_ids_json: None,
-        denied_mcp_extensions_json: None,
-        mcp_blocking_issues_json: None,
-        actual_mcp_observation_json: None,
-        actual_xcode_runtime_observation_json: None,
-        mcp_session_startup_latency_ms: None,
         owner_kind: Some("stage_execution".to_string()),
         owner_id: Some(stage_execution_id.to_string()),
-        lead_mediation_record_id: None,
-        origin_stage_execution_id: None,
-        total_cost_cents: None,
-        input_tokens: None,
-        output_tokens: None,
-        cached_input_tokens: None,
-        transcript_artifact_id: None,
-        actual_toolchain_mapping_diagnostics_json: None,
-        escalation_policy_id: None,
-        escalation_policy_hash: None,
-        escalation_tier_id: None,
-        escalation_tier_kind_raw: None,
-        escalation_trigger_raw: None,
-        escalation_digest_version: None,
-        escalation_ledger_id: None,
+        ..blank_agent_execution(
+            agent_execution_id,
+            Some(stage_execution_id),
+            agent_id,
+            provider.clone(),
+            model,
+            now,
+        )
     };
     let mut facts =
         domain::agent::AgentExecutionRuntimeFacts::defaults_for(agent_execution_id, now);
@@ -2794,6 +2892,37 @@ fn spec_is_directory_target(
     filesystem
         .path_metadata_with_recorder(Path::new(&spec.target_path), &recorder)
         .is_some_and(|metadata| metadata.kind == DiscoveryPathKind::Directory)
+}
+
+#[derive(Clone, Copy)]
+struct P086SettlementCtx<'a> {
+    run: &'a domain::run::Run,
+    stage_id: &'a str,
+    provider: &'a str,
+    model: Option<&'a str>,
+    continuation: &'a domain::continuation::ContinuationRecord,
+    worktree_root: Option<&'a str>,
+}
+
+fn p086_continuation_artifact_envelope(
+    continuation: &domain::continuation::ContinuationRecord,
+    schema_version: &str,
+    artifact_kind: &str,
+    created_at: String,
+    payload: serde_json::Value,
+) -> serde_json::Value {
+    serde_json::json!({
+        "schema_version": schema_version,
+        "artifact_kind": artifact_kind,
+        "run_id": continuation.run_id,
+        "stage_execution_id": continuation.stage_execution_id,
+        "agent_execution_id": continuation.agent_execution_id,
+        "continuation_id": continuation.id,
+        "created_at": created_at,
+        "redaction_tier": "partial",
+        "retention_policy": "retain_with_run",
+        "payload": payload
+    })
 }
 
 fn p086_continuation_response_hash(
@@ -8035,30 +8164,17 @@ impl BackgroundExecutor {
             "runtime_profile_id": provider,
             "continuation_policy_version": "p086_phase2_worker_v1"
         });
-        let artifact_json = serde_json::json!({
-            "schema_version": "continuation_canonical_request_v1",
-            "artifact_kind": "continuation_canonical_request",
-            "run_id": continuation.run_id,
-            "stage_execution_id": continuation.stage_execution_id,
-            "agent_execution_id": continuation.agent_execution_id,
-            "continuation_id": continuation.id,
-            "created_at": chrono::Utc::now().to_rfc3339(),
-            "redaction_tier": "partial",
-            "retention_policy": "retain_with_run",
-            "payload": payload
-        });
         let (artifact_id, _) = self
-            .persist_p086_continuation_json_artifact(
+            .persist_p086_envelope_artifact(
                 run,
                 stage_id,
-                "code_writer",
                 provider,
                 model.clone(),
-                &continuation.agent_execution_id,
-                &continuation.id,
+                continuation,
                 "continuation_canonical_request",
                 "continuation_canonical_request_v1",
-                &artifact_json,
+                chrono::Utc::now().to_rfc3339(),
+                payload,
             )
             .await?;
         db::repos::agent_work_continuations::set_canonical_request_artifact(
@@ -8068,6 +8184,101 @@ impl BackgroundExecutor {
         )
         .await?;
         Ok(artifact_id)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn persist_p086_envelope_artifact(
+        &self,
+        run: &domain::run::Run,
+        stage_id: &str,
+        provider: &str,
+        model: Option<String>,
+        continuation: &domain::continuation::ContinuationRecord,
+        artifact_kind: &str,
+        schema_version: &str,
+        created_at: String,
+        payload: serde_json::Value,
+    ) -> anyhow::Result<(String, String)> {
+        let json = p086_continuation_artifact_envelope(
+            continuation,
+            schema_version,
+            artifact_kind,
+            created_at,
+            payload,
+        );
+        self.persist_p086_continuation_json_artifact(
+            run,
+            stage_id,
+            "code_writer",
+            provider,
+            model,
+            &continuation.agent_execution_id,
+            &continuation.id,
+            artifact_kind,
+            schema_version,
+            &json,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn record_p086_resurrection_terminal_phase(
+        &self,
+        continuation_id: &str,
+        phase: domain::continuation::ResurrectionPhase,
+        timeout_reason: Option<&str>,
+        phase_label: &str,
+        failure_class: Option<&str>,
+        attach_receipt_artifact_id: &str,
+        current_receipt_json: &mut serde_json::Value,
+    ) -> anyhow::Result<()> {
+        db::repos::agent_work_continuations::update_resurrection_phase(
+            &self.pool,
+            continuation_id,
+            phase,
+            timeout_reason,
+        )
+        .await?;
+        let at = chrono::Utc::now().to_rfc3339();
+        current_receipt_json["resurrection_phase"] =
+            serde_json::Value::String(phase_label.to_string());
+        if let Some(failure_class) = failure_class {
+            current_receipt_json["failure_class"] =
+                serde_json::Value::String(failure_class.to_string());
+        }
+        current_receipt_json["resurrection_last_heartbeat_at"] =
+            serde_json::Value::String(at.clone());
+        self.refresh_p086_resurrection_attach_receipt(
+            continuation_id,
+            Some(attach_receipt_artifact_id),
+            current_receipt_json,
+            &at,
+        )
+        .await?;
+        Ok(())
+    }
+
+    async fn settle_p086(
+        &self,
+        ctx: P086SettlementCtx<'_>,
+        terminal_status: &str,
+        failure_reason: Option<&str>,
+        provider_result: Option<&acp::ExecutionResult>,
+        output_only_source_baseline: Option<&serde_json::Value>,
+    ) -> anyhow::Result<()> {
+        self.settle_p086_continuation_with_materialized_artifacts(
+            ctx.run,
+            ctx.stage_id,
+            ctx.provider,
+            ctx.model.map(str::to_owned),
+            ctx.continuation,
+            terminal_status,
+            failure_reason,
+            provider_result,
+            ctx.worktree_root,
+            output_only_source_baseline,
+        )
+        .await
     }
 
     async fn settle_p086_continuation_with_materialized_artifacts(
@@ -8173,75 +8384,50 @@ impl BackgroundExecutor {
         );
         let tests_or_gates = Self::p086_extract_test_gate_lines(transcript_text);
 
-        let worktree_readback_json = serde_json::json!({
-            "schema_version": "worktree_continuation_readback_v1",
-            "artifact_kind": "worktree_continuation_readback",
-            "run_id": continuation.run_id,
-            "stage_execution_id": continuation.stage_execution_id,
-            "agent_execution_id": continuation.agent_execution_id,
-            "continuation_id": continuation.id,
-            "created_at": created_at,
-            "redaction_tier": "partial",
-            "retention_policy": "retain_with_run",
-            "payload": worktree_readback
-        });
         let (worktree_readback_artifact_id, _) = self
-            .persist_p086_continuation_json_artifact(
+            .persist_p086_envelope_artifact(
                 run,
                 stage_id,
-                "code_writer",
                 provider,
                 model.clone(),
-                &continuation.agent_execution_id,
-                &continuation.id,
+                continuation,
                 "worktree_continuation_readback",
                 "worktree_continuation_readback_v1",
-                &worktree_readback_json,
+                created_at.clone(),
+                worktree_readback,
             )
             .await?;
 
-        let evidence_bundle_json = serde_json::json!({
-            "schema_version": "agent_continuation_evidence_bundle_v1",
-            "artifact_kind": "agent_continuation_evidence_bundle",
-            "run_id": continuation.run_id,
-            "stage_execution_id": continuation.stage_execution_id,
-            "agent_execution_id": continuation.agent_execution_id,
-            "continuation_id": continuation.id,
-            "created_at": created_at,
-            "redaction_tier": "partial",
-            "retention_policy": "retain_with_run",
-            "payload": {
-                "terminal_status": effective_terminal_status,
-                "failure_reason": effective_failure_reason,
-                "provider_status": provider_result.map(|result| result.status.to_string()),
-                "reused_existing_session": provider_result.map(|result| result.reused_existing_session).unwrap_or(false),
-                "session_generation_id": provider_result.and_then(|result| result.session_generation_id.clone()).or_else(|| continuation.budget_json.as_deref().and_then(|_| None)),
-                "provider_session_id": provider_result.and_then(|result| result.provider_session_id.clone()),
-                "changed_files": changed_files,
-                "output_only": continuation.mode == "output_only_recovery",
-                "source_edit_allowance": continuation.mode != "output_only_recovery",
-                "changed_source_files": output_only_changed_source_files,
-                "changed_source_files_count": output_only_changed_source_files.len(),
-                "output_only_source_edit_violation": output_only_source_edit_violation,
-                "output_only_source_proof": output_only_source_proof,
-                "tests_or_gates": tests_or_gates,
-                "transcript_bytes": transcript_text.as_bytes().len(),
-                "transcript_sha256": if transcript_text.is_empty() { None } else { Some(sha256_digest(transcript_text.as_bytes())) },
-                "worktree_readback_artifact_id": worktree_readback_artifact_id
-            }
+        let evidence_payload = serde_json::json!({
+            "terminal_status": effective_terminal_status,
+            "failure_reason": effective_failure_reason,
+            "provider_status": provider_result.map(|result| result.status.to_string()),
+            "reused_existing_session": provider_result.map(|result| result.reused_existing_session).unwrap_or(false),
+            "session_generation_id": provider_result.and_then(|result| result.session_generation_id.clone()).or_else(|| continuation.budget_json.as_deref().and_then(|_| None)),
+            "provider_session_id": provider_result.and_then(|result| result.provider_session_id.clone()),
+            "changed_files": changed_files,
+            "output_only": continuation.mode == "output_only_recovery",
+            "source_edit_allowance": continuation.mode != "output_only_recovery",
+            "changed_source_files": output_only_changed_source_files,
+            "changed_source_files_count": output_only_changed_source_files.len(),
+            "output_only_source_edit_violation": output_only_source_edit_violation,
+            "output_only_source_proof": output_only_source_proof,
+            "tests_or_gates": tests_or_gates,
+            "transcript_bytes": transcript_text.as_bytes().len(),
+            "transcript_sha256": if transcript_text.is_empty() { None } else { Some(sha256_digest(transcript_text.as_bytes())) },
+            "worktree_readback_artifact_id": worktree_readback_artifact_id
         });
         let (evidence_bundle_artifact_id, _) = self
-            .persist_p086_continuation_json_artifact(
+            .persist_p086_envelope_artifact(
                 run,
                 stage_id,
-                "code_writer",
                 provider,
                 model.clone(),
-                &continuation.agent_execution_id,
-                &continuation.id,
+                continuation,
                 "agent_continuation_evidence_bundle",
                 "agent_continuation_evidence_bundle_v1",
-                &evidence_bundle_json,
+                created_at.clone(),
+                evidence_payload,
             )
             .await?;
 
@@ -8262,18 +8448,13 @@ impl BackgroundExecutor {
             "transcript_sha256": if transcript_text.is_empty() { None } else { Some(sha256_digest(transcript_text.as_bytes())) }
         });
 
-        let response_json = serde_json::json!({
-            "schema_version": "continuation_response_snapshot_v1",
-            "artifact_kind": "continuation_response_snapshot",
-            "run_id": continuation.run_id,
-            "stage_execution_id": continuation.stage_execution_id,
-            "agent_execution_id": continuation.agent_execution_id,
-            "continuation_id": continuation.id,
-            "created_at": chrono::Utc::now().to_rfc3339(),
-            "redaction_tier": "partial",
-            "retention_policy": "retain_with_run",
-            "payload": response_payload
-        });
+        let response_json = p086_continuation_artifact_envelope(
+            continuation,
+            "continuation_response_snapshot_v1",
+            "continuation_response_snapshot",
+            chrono::Utc::now().to_rfc3339(),
+            response_payload,
+        );
         let (response_artifact_id, _) = self
             .persist_p086_continuation_json_artifact_with_id(
                 run,
@@ -8290,12 +8471,11 @@ impl BackgroundExecutor {
             )
             .await?;
 
-        let (result_name, result_contract, result_kind, result_payload) =
+        let (result_name, result_contract, result_payload) =
             if effective_terminal_status == "succeeded" {
                 (
                     "continuation_result",
                     "continuation_result_v1",
-                    "continuation_result",
                     serde_json::json!({
                         "summary": "P086 continuation settled as succeeded",
                         "changed_files": changed_files,
@@ -8312,7 +8492,6 @@ impl BackgroundExecutor {
                 (
                     "continuation_no_progress_report",
                     "continuation_no_progress_report_v1",
-                    "continuation_no_progress_report",
                     serde_json::json!({
                         "no_progress_reason": effective_failure_reason.unwrap_or("provider_incomplete"),
                         "evidence": [effective_failure_reason.unwrap_or("provider_incomplete")],
@@ -8326,71 +8505,46 @@ impl BackgroundExecutor {
                     }),
                 )
             };
-        let result_json = serde_json::json!({
-            "schema_version": result_contract,
-            "artifact_kind": result_kind,
-            "run_id": continuation.run_id,
-            "stage_execution_id": continuation.stage_execution_id,
-            "agent_execution_id": continuation.agent_execution_id,
-            "continuation_id": continuation.id,
-            "created_at": created_at,
-            "redaction_tier": "partial",
-            "retention_policy": "retain_with_run",
-            "payload": result_payload
-        });
         let (result_artifact_id, _) = self
-            .persist_p086_continuation_json_artifact(
+            .persist_p086_envelope_artifact(
                 run,
                 stage_id,
-                "code_writer",
                 provider,
                 model.clone(),
-                &continuation.agent_execution_id,
-                &continuation.id,
+                continuation,
                 result_name,
                 result_contract,
-                &result_json,
+                created_at.clone(),
+                result_payload,
             )
             .await?;
 
-        let continuation_report_json = serde_json::json!({
-            "schema_version": "agent_continuation_report_v1",
-            "artifact_kind": "agent_continuation_report",
-            "run_id": continuation.run_id,
-            "stage_execution_id": continuation.stage_execution_id,
-            "agent_execution_id": continuation.agent_execution_id,
-            "continuation_id": continuation.id,
-            "created_at": chrono::Utc::now().to_rfc3339(),
-            "redaction_tier": "partial",
-            "retention_policy": "retain_with_run",
-            "payload": {
-                "status": effective_terminal_status,
-                "failure_reason": effective_failure_reason,
-                "mode": continuation.mode,
-                "trigger_kind": continuation.trigger_kind,
-                "canonical_request_artifact_id": continuation.canonical_request_artifact_id,
-                "response_artifact_id": response_artifact_id,
-                "result_or_no_progress_artifact_id": result_artifact_id,
-                "evidence_bundle_artifact_id": evidence_bundle_artifact_id,
-                "worktree_readback_artifact_id": worktree_readback_artifact_id,
-                "changed_source_files": output_only_changed_source_files,
-                "changed_source_files_count": output_only_changed_source_files.len(),
-                "output_only_source_edit_violation": output_only_source_edit_violation,
-                "response_fingerprint_sha256": response_fingerprint
-            }
+        let report_payload = serde_json::json!({
+            "status": effective_terminal_status,
+            "failure_reason": effective_failure_reason,
+            "mode": continuation.mode,
+            "trigger_kind": continuation.trigger_kind,
+            "canonical_request_artifact_id": continuation.canonical_request_artifact_id,
+            "response_artifact_id": response_artifact_id,
+            "result_or_no_progress_artifact_id": result_artifact_id,
+            "evidence_bundle_artifact_id": evidence_bundle_artifact_id,
+            "worktree_readback_artifact_id": worktree_readback_artifact_id,
+            "changed_source_files": output_only_changed_source_files,
+            "changed_source_files_count": output_only_changed_source_files.len(),
+            "output_only_source_edit_violation": output_only_source_edit_violation,
+            "response_fingerprint_sha256": response_fingerprint
         });
         let (continuation_report_artifact_id, _) = self
-            .persist_p086_continuation_json_artifact(
+            .persist_p086_envelope_artifact(
                 run,
                 stage_id,
-                "code_writer",
                 provider,
                 model.clone(),
-                &continuation.agent_execution_id,
-                &continuation.id,
+                continuation,
                 "agent_continuation_report",
                 "agent_continuation_report_v1",
-                &continuation_report_json,
+                chrono::Utc::now().to_rfc3339(),
+                report_payload,
             )
             .await?;
 
@@ -9513,6 +9667,14 @@ impl BackgroundExecutor {
         );
 
         if cont.status == "cancelling" {
+            let settle_ctx = P086SettlementCtx {
+                run: &run,
+                stage_id: &stage_id,
+                provider: &provider,
+                model: model.as_deref(),
+                continuation: &cont,
+                worktree_root: worktree_root.as_deref().or(Some(workspace_root.as_str())),
+            };
             let provider_send_recorded =
                 db::repos::agent_work_continuations::has_side_effect_ledger_row(
                     &self.pool,
@@ -9545,16 +9707,11 @@ impl BackgroundExecutor {
                 )
                 .await?;
             } else {
-                self.settle_p086_continuation_with_materialized_artifacts(
-                    &run,
-                    &stage_id,
-                    &provider,
-                    model,
-                    &cont,
+                self.settle_p086(
+                    settle_ctx,
                     "cancelled",
                     Some("cancelled_before_provider_send"),
                     None,
-                    worktree_root.as_deref().or(Some(workspace_root.as_str())),
                     None,
                 )
                 .await?;
@@ -9576,16 +9733,18 @@ impl BackgroundExecutor {
                     "input_context_preflight_failed: {}",
                     redact_runtime_message(&error.to_string()),
                 );
-                self.settle_p086_continuation_with_materialized_artifacts(
-                    &run,
-                    &stage_id,
-                    &provider,
-                    model,
-                    &cont,
+                self.settle_p086(
+                    P086SettlementCtx {
+                        run: &run,
+                        stage_id: &stage_id,
+                        provider: &provider,
+                        model: model.as_deref(),
+                        continuation: &cont,
+                        worktree_root: worktree_root.as_deref().or(Some(workspace_root.as_str())),
+                    },
                     "failed",
                     Some(&reason),
                     None,
-                    worktree_root.as_deref().or(Some(workspace_root.as_str())),
                     None,
                 )
                 .await?;
@@ -9623,16 +9782,18 @@ impl BackgroundExecutor {
                     continuation_id,
                     "ProcessContinuation: no session_generation_id; settling no_progress"
                 );
-                self.settle_p086_continuation_with_materialized_artifacts(
-                    &run,
-                    &stage_id,
-                    &provider,
-                    model,
-                    &cont,
+                self.settle_p086(
+                    P086SettlementCtx {
+                        run: &run,
+                        stage_id: &stage_id,
+                        provider: &provider,
+                        model: model.as_deref(),
+                        continuation: &cont,
+                        worktree_root: worktree_root.as_deref().or(Some(workspace_root.as_str())),
+                    },
                     "no_progress",
                     Some("no_session_generation_id"),
                     None,
-                    worktree_root.as_deref().or(Some(workspace_root.as_str())),
                     None,
                 )
                 .await?;
@@ -9705,6 +9866,14 @@ impl BackgroundExecutor {
 
         if is_provider_session_resurrection {
             return Box::pin(async move {
+            let settle_ctx = P086SettlementCtx {
+                run: &run,
+                stage_id: &stage_id,
+                provider: &provider,
+                model: model.as_deref(),
+                continuation: &cont,
+                worktree_root: worktree_root.as_deref().or(Some(workspace_root.as_str())),
+            };
             let Some(provider_session_id) = ctx
                 .provider_session_id
                 .clone()
@@ -9717,16 +9886,11 @@ impl BackgroundExecutor {
                     Some("attach_timeout"),
                 )
                 .await?;
-                self.settle_p086_continuation_with_materialized_artifacts(
-                    &run,
-                    &stage_id,
-                    &provider,
-                    model,
-                    &cont,
+                self.settle_p086(
+                    settle_ctx,
                     "failed",
                     Some("provider_session_id_required"),
                     None,
-                    worktree_root.as_deref().or(Some(workspace_root.as_str())),
                     None,
                 )
                 .await?;
@@ -9821,16 +9985,11 @@ impl BackgroundExecutor {
                         1,
                     )
                     .await?;
-                    self.settle_p086_continuation_with_materialized_artifacts(
-                        &run,
-                        &stage_id,
-                        &provider,
-                        model,
-                        &cont,
+                    self.settle_p086(
+                        settle_ctx,
                         "failed",
                         Some(failure_class),
                         None,
-                        worktree_root.as_deref().or(Some(workspace_root.as_str())),
                         None,
                     )
                     .await?;
@@ -10299,38 +10458,22 @@ impl BackgroundExecutor {
                             agent_execution_id = %cont.agent_execution_id,
                             "P086 provider-session resurrection terminal response missing prompt correlation proof"
                         );
-                        self.settle_p086_continuation_with_materialized_artifacts(
-                            &run,
-                            &stage_id,
-                            &provider,
-                            model.clone(),
-                            &cont,
+                        self.settle_p086(
+                            settle_ctx,
                             "failed",
                             Some("terminal_response_uncorrelated"),
                             None,
-                            worktree_root.as_deref().or(Some(workspace_root.as_str())),
                             output_only_source_baseline.as_ref(),
                         )
                         .await?;
-                        update_resurrection_phase(
-                            &self.pool,
+                        self.record_p086_resurrection_terminal_phase(
                             continuation_id,
                             ResurrectionPhase::FailedClosed,
                             None,
-                        )
-                        .await?;
-                        let failed_at = chrono::Utc::now().to_rfc3339();
-                        current_receipt_json["resurrection_phase"] =
-                            serde_json::Value::String("failed_closed".to_string());
-                        current_receipt_json["failure_class"] =
-                            serde_json::Value::String("provider_rejected".to_string());
-                        current_receipt_json["resurrection_last_heartbeat_at"] =
-                            serde_json::Value::String(failed_at.clone());
-                        self.refresh_p086_resurrection_attach_receipt(
-                            continuation_id,
-                            Some(&attach_receipt_artifact_id),
-                            &current_receipt_json,
-                            &failed_at,
+                            "failed_closed",
+                            Some("provider_rejected"),
+                            &attach_receipt_artifact_id,
+                            &mut current_receipt_json,
                         )
                         .await?;
                         return Ok(());
@@ -10350,36 +10493,22 @@ impl BackgroundExecutor {
                     } else {
                         ("no_progress", Some("provider_incomplete"))
                     };
-                    self.settle_p086_continuation_with_materialized_artifacts(
-                        &run,
-                        &stage_id,
-                        &provider,
-                        model.clone(),
-                        &cont,
+                    self.settle_p086(
+                        settle_ctx,
                         final_status,
                         failure_reason,
                         Some(&result),
-                        worktree_root.as_deref().or(Some(workspace_root.as_str())),
                         output_only_source_baseline.as_ref(),
                     )
                     .await?;
-                    let completed_at = chrono::Utc::now().to_rfc3339();
-                    update_resurrection_phase(
-                        &self.pool,
+                    self.record_p086_resurrection_terminal_phase(
                         continuation_id,
                         ResurrectionPhase::Completed,
                         None,
-                    )
-                    .await?;
-                    current_receipt_json["resurrection_phase"] =
-                        serde_json::Value::String("completed".to_string());
-                    current_receipt_json["resurrection_last_heartbeat_at"] =
-                        serde_json::Value::String(completed_at.clone());
-                    self.refresh_p086_resurrection_attach_receipt(
-                        continuation_id,
-                        Some(&attach_receipt_artifact_id),
-                        &current_receipt_json,
-                        &completed_at,
+                        "completed",
+                        None,
+                        &attach_receipt_artifact_id,
+                        &mut current_receipt_json,
                     )
                     .await?;
                 }
@@ -10399,38 +10528,22 @@ impl BackgroundExecutor {
                         } else {
                             ("provider_error", "provider_rejected")
                         };
-                    self.settle_p086_continuation_with_materialized_artifacts(
-                        &run,
-                        &stage_id,
-                        &provider,
-                        model,
-                        &cont,
+                    self.settle_p086(
+                        settle_ctx,
                         "failed",
                         Some(failure_reason),
                         None,
-                        worktree_root.as_deref().or(Some(workspace_root.as_str())),
                         output_only_source_baseline.as_ref(),
                     )
                     .await?;
-                    update_resurrection_phase(
-                        &self.pool,
+                    self.record_p086_resurrection_terminal_phase(
                         continuation_id,
                         ResurrectionPhase::FailedClosed,
                         Some("settle_timeout"),
-                    )
-                    .await?;
-                    let failed_at = chrono::Utc::now().to_rfc3339();
-                    current_receipt_json["resurrection_phase"] =
-                        serde_json::Value::String("failed_closed".to_string());
-                    current_receipt_json["failure_class"] =
-                        serde_json::Value::String(failure_class.to_string());
-                    current_receipt_json["resurrection_last_heartbeat_at"] =
-                        serde_json::Value::String(failed_at.clone());
-                    self.refresh_p086_resurrection_attach_receipt(
-                        continuation_id,
-                        Some(&attach_receipt_artifact_id),
-                        &current_receipt_json,
-                        &failed_at,
+                        "failed_closed",
+                        Some(failure_class),
+                        &attach_receipt_artifact_id,
+                        &mut current_receipt_json,
                     )
                     .await?;
                 }
@@ -10440,6 +10553,14 @@ impl BackgroundExecutor {
         }
 
         // 7. Check live session — live_handle_continuation requires the session handle to exist.
+        let settle_ctx = P086SettlementCtx {
+            run: &run,
+            stage_id: &stage_id,
+            provider: &provider,
+            model: model.as_deref(),
+            continuation: &cont,
+            worktree_root: worktree_root.as_deref().or(Some(workspace_root.as_str())),
+        };
         let has_live = self
             .acp
             .has_live_session(&session_generation_id, ctx.provider_session_id.as_deref())
@@ -10451,16 +10572,11 @@ impl BackgroundExecutor {
                 session_generation_id,
                 "ProcessContinuation: no live ACP session; settling no_progress"
             );
-            self.settle_p086_continuation_with_materialized_artifacts(
-                &run,
-                &stage_id,
-                &provider,
-                model,
-                &cont,
+            self.settle_p086(
+                settle_ctx,
                 "no_progress",
                 Some("live_handle_not_found"),
                 None,
-                worktree_root.as_deref().or(Some(workspace_root.as_str())),
                 None,
             )
             .await?;
@@ -10501,42 +10617,30 @@ impl BackgroundExecutor {
             None,
         )
         .await?;
-        let attach_receipt_json = serde_json::json!({
-            "schema_version": "provider_session_attach_receipt_v1",
-            "artifact_kind": "provider_session_attach_receipt",
-            "run_id": cont.run_id,
-            "stage_execution_id": cont.stage_execution_id,
-            "agent_execution_id": cont.agent_execution_id,
-            "continuation_id": cont.id,
-            "created_at": chrono::Utc::now().to_rfc3339(),
-            "redaction_tier": "partial",
-            "retention_policy": "retain_with_run",
-            "payload": {
-                "mode": cont.mode,
-                "attach_kind": "live_handle_continuation",
-                "session_generation_id": session_generation_id,
-                "provider_session_id": ctx.provider_session_id.as_deref(),
-                "runtime_profile_id": provider,
-                "orphan_reap_required": false,
-                "orphan_reap_verified": true,
-                "managed_process_reused": true,
-                "output_only": cont.mode == "output_only_recovery",
-                "source_edit_allowance": cont.mode != "output_only_recovery",
-                "changed_source_files_count": 0
-            }
+        let attach_payload = serde_json::json!({
+            "mode": cont.mode,
+            "attach_kind": "live_handle_continuation",
+            "session_generation_id": session_generation_id,
+            "provider_session_id": ctx.provider_session_id.as_deref(),
+            "runtime_profile_id": provider,
+            "orphan_reap_required": false,
+            "orphan_reap_verified": true,
+            "managed_process_reused": true,
+            "output_only": cont.mode == "output_only_recovery",
+            "source_edit_allowance": cont.mode != "output_only_recovery",
+            "changed_source_files_count": 0
         });
         let (attach_receipt_artifact_id, attach_receipt_sha256) = self
-            .persist_p086_continuation_json_artifact(
+            .persist_p086_envelope_artifact(
                 &run,
                 &stage_id,
-                "code_writer",
                 &provider,
                 model.clone(),
-                &cont.agent_execution_id,
-                &cont.id,
+                &cont,
                 "provider_session_attach_receipt",
                 "provider_session_attach_receipt_v1",
-                &attach_receipt_json,
+                chrono::Utc::now().to_rfc3339(),
+                attach_payload,
             )
             .await?;
         db::repos::agent_work_continuations::set_evidence_artifact_ids(
@@ -10676,19 +10780,8 @@ impl BackgroundExecutor {
                 } else {
                     ("no_progress", Some("provider_incomplete"))
                 };
-                self.settle_p086_continuation_with_materialized_artifacts(
-                    &run,
-                    &stage_id,
-                    &provider,
-                    model.clone(),
-                    &cont,
-                    final_status,
-                    failure_reason,
-                    Some(&result),
-                    worktree_root.as_deref().or(Some(workspace_root.as_str())),
-                    None,
-                )
-                .await?;
+                self.settle_p086(settle_ctx, final_status, failure_reason, Some(&result), None)
+                    .await?;
                 info!(
                     continuation_id,
                     final_status,
@@ -10728,19 +10821,8 @@ impl BackgroundExecutor {
                 } else {
                     "provider_error"
                 };
-                self.settle_p086_continuation_with_materialized_artifacts(
-                    &run,
-                    &stage_id,
-                    &provider,
-                    model,
-                    &cont,
-                    "failed",
-                    Some(failure_reason),
-                    None,
-                    worktree_root.as_deref().or(Some(workspace_root.as_str())),
-                    None,
-                )
-                .await?;
+                self.settle_p086(settle_ctx, "failed", Some(failure_reason), None, None)
+                    .await?;
             }
         }
 
@@ -11851,23 +11933,13 @@ impl BackgroundExecutor {
                                         }
                                         if is_transient_persistence_contention_error(&e) {
                                             let message = e.to_string();
-                                            match executor
+                                            let requeue = executor
                                                 .work_queue
                                                 .requeue_attempt_after_transient_persistence_contention(
                                                     &item_id, &message, claimed_agent_execution_id,
                                                 )
-                                                .await
-                                            {
-                                                Ok(true) => {
-                                                    warn!(item_id = %item_id, kind = %kind, error = %message, "Work item requeued after transient storage contention during completion");
-                                                }
-                                                Ok(false) => {
-                                                    error!(item_id = %item_id, error = %message, "Transient PostgreSQL contention during completion but work item was no longer running");
-                                                }
-                                                Err(e2) => {
-                                                    error!(item_id = %item_id, error = %e2, "Failed to requeue work item after transient storage contention during completion");
-                                                }
-                                            }
+                                                .await;
+                                            log_transient_completion_requeue(&item_id, &kind, &message, requeue);
                                         } else {
                                             error!(item_id = %item_id, error = %e, "Failed to mark work item complete");
                                             if let Err(e2) = executor
@@ -11989,23 +12061,13 @@ impl BackgroundExecutor {
                                 if let Err(e) = self.work_queue.complete(&item_id).await {
                                     if is_transient_persistence_contention_error(&e) {
                                         let message = e.to_string();
-                                        match self
+                                        let requeue = self
                                             .work_queue
                                             .requeue_after_transient_persistence_contention(
                                                 &item_id, &message,
                                             )
-                                            .await
-                                        {
-                                            Ok(true) => {
-                                                warn!(item_id = %item_id, kind = %kind, error = %message, "Work item requeued after transient storage contention during completion");
-                                            }
-                                            Ok(false) => {
-                                                error!(item_id = %item_id, error = %message, "Transient PostgreSQL contention during completion but work item was no longer running");
-                                            }
-                                            Err(e2) => {
-                                                error!(item_id = %item_id, error = %e2, "Failed to requeue work item after transient storage contention during completion");
-                                            }
-                                        }
+                                            .await;
+                                        log_transient_completion_requeue(&item_id, &kind, &message, requeue);
                                     } else {
                                         error!(item_id = %item_id, error = %e, "Failed to mark work item complete");
                                         if let Err(e2) =
@@ -12737,14 +12799,6 @@ impl BackgroundExecutor {
 
                 if preclaimed_start.is_none() {
                     let agent_exec = domain::agent::AgentExecution {
-                        id: agent_exec_id,
-                        stage_execution_id,
-                        agent_id: agent_id.clone(),
-                        provider: provider.clone(),
-                        model: model.clone(),
-                        status: domain::agent::AgentStatus::Running,
-                        started_at: now,
-                        completed_at: None,
                         owner_execution_lineage_id: Some(owner_execution_lineage_id.clone()),
                         session_lineage_id: policy_decision
                             .as_ref()
@@ -12779,13 +12833,8 @@ impl BackgroundExecutor {
                         predicted_mcp_runtime_ids_json: Some(
                             predicted_mcp_runtime_ids_json.clone(),
                         ),
-                        actual_mcp_extensions_json: None,
-                        actual_mcp_runtime_ids_json: None,
                         denied_mcp_extensions_json: Some(denied_mcp_extensions_json.clone()),
                         mcp_blocking_issues_json: Some(mcp_blocking_issues_json.clone()),
-                        actual_mcp_observation_json: None,
-                        actual_xcode_runtime_observation_json: None,
-                        mcp_session_startup_latency_ms: None,
                         owner_kind: Some(owner_kind.clone()),
                         // MF-PRE-ENABLE-003: For mediation-owned executions, owner_id
                         // must come from the payload — never fall back to synthetic stage ID.
@@ -12801,19 +12850,14 @@ impl BackgroundExecutor {
                         // P017 R4 / API-002: cost & transcript filled in by
                         // update_attempt_attribution_tx after the provider
                         // returns; insertion-time row holds None.
-                        total_cost_cents: None,
-                        input_tokens: None,
-                        output_tokens: None,
-                        cached_input_tokens: None,
-                        transcript_artifact_id: None,
-                        actual_toolchain_mapping_diagnostics_json: None,
-                        escalation_policy_id: None,
-                        escalation_policy_hash: None,
-                        escalation_tier_id: None,
-                        escalation_tier_kind_raw: None,
-                        escalation_trigger_raw: None,
-                        escalation_digest_version: None,
-                        escalation_ledger_id: None,
+                        ..blank_agent_execution(
+                            agent_exec_id,
+                            stage_execution_id,
+                            agent_id.clone(),
+                            provider.clone(),
+                            model.clone(),
+                            now,
+                        )
                     };
                     agent_executions::insert(&self.pool, &agent_exec).await?;
                 }
@@ -13291,52 +13335,25 @@ impl BackgroundExecutor {
                     !versioned_outputs && agent_id == "code_writer" && !declared_outputs.is_empty();
                 let p088_operator_retry_completion_recovery = p088_code_writer_completion_candidate
                     && payload_requests_p088_operator_retry_completion_recovery(&payload);
-                let mut p088_pre_original_fingerprint_path: Option<String> = None;
-                let p088_pre_original_fingerprint = if p088_code_writer_completion_candidate
-                    && worktree_write_enabled
-                {
-                    match capture_worktree_fingerprint_v1(WorktreeFingerprintInput {
-                        worktree_root: PathBuf::from(&effective_working_directory),
-                        run_id: run_id.to_string(),
-                        stage_execution_id: stage_execution_id
-                            .map(|id| id.to_string())
-                            .unwrap_or_else(|| stage_id.clone()),
-                        agent_execution_id: agent_exec_id.to_string(),
-                        session_generation_id: req
-                            .session_generation_id
-                            .clone()
-                            .unwrap_or_else(|| "none".to_string()),
-                        capture_phase: CapturePhase::PreOriginalPrompt,
-                        active_proposal_id: Some("088".to_string()),
-                        baseline: None,
-                    })
-                    .await
-                    {
-                        Ok(fingerprint) => {
-                            p088_pre_original_fingerprint_path = persist_p088_worktree_fingerprint(
-                                &run.artifact_root,
-                                agent_exec_id,
-                                &fingerprint,
-                            )
-                            .await
-                            .ok();
-                            Some(fingerprint)
-                        }
-                        Err(error) => {
-                            warn!(
-                                run_id = %run_id,
-                                stage_id = %stage_id,
-                                agent_id = %agent_id,
-                                agent_execution_id = %agent_exec_id,
-                                error = %error,
-                                "P088 pre-original worktree fingerprint capture failed"
-                            );
-                            None
-                        }
-                    }
-                } else {
-                    None
-                };
+                let (p088_pre_original_fingerprint, p088_pre_original_fingerprint_path) =
+                    if p088_code_writer_completion_candidate && worktree_write_enabled {
+                        capture_and_persist_p088_fingerprint(
+                            &run.artifact_root,
+                            &effective_working_directory,
+                            run_id,
+                            stage_execution_id,
+                            &stage_id,
+                            &agent_id,
+                            agent_exec_id,
+                            req.session_generation_id.as_deref(),
+                            CapturePhase::PreOriginalPrompt,
+                            None,
+                            "P088 pre-original worktree fingerprint capture failed",
+                        )
+                        .await
+                    } else {
+                        (None, None)
+                    };
                 if p114_refinement {
                     req.p079_repair_canonical_paths = Some(p114_private_paths.as_ref()
                         .map(|paths| paths.values().map(|path| path.to_string_lossy().into_owned()).collect())
@@ -13758,51 +13775,25 @@ impl BackgroundExecutor {
                             }
                         }
                         if p088_code_writer_completion_candidate {
-                            let mut p088_error_post_fingerprint_path: Option<String> = None;
-                            let p088_error_post_fingerprint = if worktree_write_enabled {
-                                match capture_worktree_fingerprint_v1(WorktreeFingerprintInput {
-                                    worktree_root: PathBuf::from(&effective_working_directory),
-                                    run_id: run_id.to_string(),
-                                    stage_execution_id: stage_execution_id
-                                        .map(|id| id.to_string())
-                                        .unwrap_or_else(|| stage_id.clone()),
-                                    agent_execution_id: agent_exec_id.to_string(),
-                                    session_generation_id: req
-                                        .session_generation_id
-                                        .clone()
-                                        .unwrap_or_else(|| "none".to_string()),
-                                    capture_phase: CapturePhase::PostOriginalPrompt,
-                                    active_proposal_id: Some("088".to_string()),
-                                    baseline: p088_pre_original_fingerprint.as_ref(),
-                                })
-                                .await
-                                {
-                                    Ok(fingerprint) => {
-                                        p088_error_post_fingerprint_path =
-                                            persist_p088_worktree_fingerprint(
-                                                &run.artifact_root,
-                                                agent_exec_id,
-                                                &fingerprint,
-                                            )
-                                            .await
-                                            .ok();
-                                        Some(fingerprint)
-                                    }
-                                    Err(capture_error) => {
-                                        warn!(
-                                            run_id = %run_id,
-                                            stage_id = %stage_id,
-                                            agent_id = %agent_id,
-                                            agent_execution_id = %agent_exec_id,
-                                            error = %capture_error,
-                                            "P088 error-path post-original worktree fingerprint capture failed"
-                                        );
-                                        None
-                                    }
-                                }
-                            } else {
-                                None
-                            };
+                            let (p088_error_post_fingerprint, p088_error_post_fingerprint_path) =
+                                if worktree_write_enabled {
+                                    capture_and_persist_p088_fingerprint(
+                                        &run.artifact_root,
+                                        &effective_working_directory,
+                                        run_id,
+                                        stage_execution_id,
+                                        &stage_id,
+                                        &agent_id,
+                                        agent_exec_id,
+                                        req.session_generation_id.as_deref(),
+                                        CapturePhase::PostOriginalPrompt,
+                                        p088_pre_original_fingerprint.as_ref(),
+                                        "P088 error-path post-original worktree fingerprint capture failed",
+                                    )
+                                    .await
+                                } else {
+                                    (None, None)
+                                };
                             let error_settlement = settle_agent_outputs_from_discovery_decisions(
                                 &declared_outputs,
                                 &expected_outputs,
@@ -14072,52 +14063,27 @@ impl BackgroundExecutor {
                 let mut changed_files_manifest_status: Option<GitManifestStatus> = None;
                 let mut acp_exact_output_acceptance_latency_ms: Option<u64> = None;
                 let mut acp_resume_discovery_warning: Option<String> = None;
-                let mut p088_post_original_fingerprint_path: Option<String> = None;
-                let p088_post_original_fingerprint =
+                let (p088_post_original_fingerprint, p088_post_original_fingerprint_path) =
                     if p088_code_writer_completion_candidate && worktree_write_enabled {
-                        match capture_worktree_fingerprint_v1(WorktreeFingerprintInput {
-                            worktree_root: PathBuf::from(&effective_working_directory),
-                            run_id: run_id.to_string(),
-                            stage_execution_id: stage_execution_id
-                                .map(|id| id.to_string())
-                                .unwrap_or_else(|| stage_id.clone()),
-                            agent_execution_id: agent_exec_id.to_string(),
-                            session_generation_id: result
+                        capture_and_persist_p088_fingerprint(
+                            &run.artifact_root,
+                            &effective_working_directory,
+                            run_id,
+                            stage_execution_id,
+                            &stage_id,
+                            &agent_id,
+                            agent_exec_id,
+                            result
                                 .session_generation_id
-                                .clone()
-                                .or_else(|| req.session_generation_id.clone())
-                                .unwrap_or_else(|| "none".to_string()),
-                            capture_phase: CapturePhase::PostOriginalPrompt,
-                            active_proposal_id: Some("088".to_string()),
-                            baseline: p088_pre_original_fingerprint.as_ref(),
-                        })
+                                .as_deref()
+                                .or(req.session_generation_id.as_deref()),
+                            CapturePhase::PostOriginalPrompt,
+                            p088_pre_original_fingerprint.as_ref(),
+                            "P088 post-original worktree fingerprint capture failed",
+                        )
                         .await
-                        {
-                            Ok(fingerprint) => {
-                                p088_post_original_fingerprint_path =
-                                    persist_p088_worktree_fingerprint(
-                                        &run.artifact_root,
-                                        agent_exec_id,
-                                        &fingerprint,
-                                    )
-                                    .await
-                                    .ok();
-                                Some(fingerprint)
-                            }
-                            Err(error) => {
-                                warn!(
-                                    run_id = %run_id,
-                                    stage_id = %stage_id,
-                                    agent_id = %agent_id,
-                                    agent_execution_id = %agent_exec_id,
-                                    error = %error,
-                                    "P088 post-original worktree fingerprint capture failed"
-                                );
-                                None
-                            }
-                        }
                     } else {
-                        None
+                        (None, None)
                     };
                 let generated_run_state = generate_declared_run_state_output(&self.pool, &run, &expected_outputs).await;
                 let mut declared_output_settlement = if !versioned_outputs
@@ -23232,6 +23198,7 @@ mod run_state_output_tests;
 #[cfg(test)]
 mod tests {
     // boundary-no-op: Wave M test-only compression
+    // boundary-no-op: wavex-x1 test-only consolidation
     use super::*;
 
     #[tokio::test]
@@ -24424,26 +24391,21 @@ plain progress line without gate evidence";
         ));
     }
 
+    fn approved_proposal_declared_output(target_path: &str) -> DeclaredOutput {
+        test_declared_output(APPROVED_PROPOSAL_OUTPUT_NAME, target_path, None)
+    }
+
     #[test]
     fn retry_state_7_reuses_existing_approved_proposal_instead_of_reemitting_it() {
         let mut declared_outputs = vec![
-            DeclaredOutput {
-                output_name: APPROVED_PROPOSAL_OUTPUT_NAME.to_string(),
-                target_path: "/workspace/.chainworks/runs/run-1/proposals/approved/proposal.md"
-                    .to_string(),
-                schema: None,
-                reuse_policy: None,
-                companion_output_name: None,
-                companion_path: None,
-            },
-            DeclaredOutput {
-                output_name: "implementation_plan".to_string(),
-                target_path: "/workspace/.chainworks/runs/run-1/implementation-plan.md".to_string(),
-                schema: None,
-                reuse_policy: None,
-                companion_output_name: None,
-                companion_path: None,
-            },
+            approved_proposal_declared_output(
+                "/workspace/.chainworks/runs/run-1/proposals/approved/proposal.md",
+            ),
+            test_declared_output(
+                "implementation_plan",
+                "/workspace/.chainworks/runs/run-1/implementation-plan.md",
+                None,
+            ),
         ];
         let mut prompt = "Freeze proposal and provision worktree".to_string();
 
@@ -24465,15 +24427,9 @@ plain progress line without gate evidence";
 
     #[test]
     fn initial_state_7_freeze_suppresses_duplicate_approved_proposal_even_on_first_attempt() {
-        let mut declared_outputs = vec![DeclaredOutput {
-            output_name: APPROVED_PROPOSAL_OUTPUT_NAME.to_string(),
-            target_path: "/workspace/.chainworks/runs/run-1/proposals/approved/proposal.md"
-                .to_string(),
-            schema: None,
-            reuse_policy: None,
-            companion_output_name: None,
-            companion_path: None,
-        }];
+        let mut declared_outputs = vec![approved_proposal_declared_output(
+            "/workspace/.chainworks/runs/run-1/proposals/approved/proposal.md",
+        )];
         let mut prompt = "Freeze proposal and provision worktree".to_string();
 
         let suppressed = suppress_duplicate_approved_proposal_output(
@@ -24491,15 +24447,9 @@ plain progress line without gate evidence";
 
     #[test]
     fn initial_state_7_freeze_allows_first_approved_proposal_output_when_none_exists_yet() {
-        let mut declared_outputs = vec![DeclaredOutput {
-            output_name: APPROVED_PROPOSAL_OUTPUT_NAME.to_string(),
-            target_path: "/workspace/.chainworks/runs/run-1/proposals/approved/proposal.md"
-                .to_string(),
-            schema: None,
-            reuse_policy: None,
-            companion_output_name: None,
-            companion_path: None,
-        }];
+        let mut declared_outputs = vec![approved_proposal_declared_output(
+            "/workspace/.chainworks/runs/run-1/proposals/approved/proposal.md",
+        )];
         let mut prompt = "Freeze proposal and provision worktree".to_string();
 
         let suppressed = suppress_duplicate_approved_proposal_output(
@@ -24517,14 +24467,9 @@ plain progress line without gate evidence";
 
     #[test]
     fn p039_task_name_without_activated_profile_retains_ordinary_snapshot_output() {
-        let mut declared_outputs = vec![DeclaredOutput {
-            output_name: APPROVED_PROPOSAL_OUTPUT_NAME.to_string(),
-            target_path: "/workspace/.chainworks/proposals/approved/proposal.md".to_string(),
-            schema: None,
-            reuse_policy: None,
-            companion_output_name: None,
-            companion_path: None,
-        }];
+        let mut declared_outputs = vec![approved_proposal_declared_output(
+            "/workspace/.chainworks/proposals/approved/proposal.md",
+        )];
         let mut prompt = "Ordinary preparation".to_string();
         assert!(!suppress_duplicate_approved_proposal_output(
             &mut declared_outputs,
@@ -24646,14 +24591,11 @@ plain progress line without gate evidence";
         let run_id = RunId::new();
         let stage_execution_id = domain::ids::StageExecutionId::new();
         let agent_execution_id = domain::ids::AgentExecutionId::new();
-        let declared_outputs = vec![DeclaredOutput {
-            output_name: "proposal_current".to_string(),
-            target_path: "/workspace/.chainworks/runs/run-1/proposals/current.md".to_string(),
-            schema: None,
-            reuse_policy: None,
-            companion_output_name: None,
-            companion_path: None,
-        }];
+        let declared_outputs = vec![test_declared_output(
+            "proposal_current",
+            "/workspace/.chainworks/runs/run-1/proposals/current.md",
+            None,
+        )];
 
         let prompt = prompt_with_runtime_invocation_contract(
             "Base stable prompt".to_string(),
@@ -24702,30 +24644,17 @@ plain progress line without gate evidence";
     #[test]
     fn runtime_invocation_contract_keeps_canonical_run_state_read_only_on_reused_turn() {
         let declared_outputs = vec![
-            DeclaredOutput {
-                output_name: "implementation_plan".into(),
-                target_path: "/workspace/.chainworks/runs/run-1/implementation/plan.md".into(),
-                schema: None,
-                reuse_policy: None,
-                companion_output_name: None,
-                companion_path: None,
-            },
-            DeclaredOutput {
-                output_name: "implementation_backlog".into(),
-                target_path: "/workspace/.chainworks/runs/run-1/implementation/backlog.yaml".into(),
-                schema: None,
-                reuse_policy: None,
-                companion_output_name: None,
-                companion_path: None,
-            },
-            DeclaredOutput {
-                output_name: "run_state".into(),
-                target_path: "/workspace/.chainworks/runs/run-1/state/run-state.json".into(),
-                schema: None,
-                reuse_policy: None,
-                companion_output_name: None,
-                companion_path: None,
-            },
+            test_declared_output(
+                "implementation_plan",
+                "/workspace/.chainworks/runs/run-1/implementation/plan.md",
+                None,
+            ),
+            test_declared_output(
+                "implementation_backlog",
+                "/workspace/.chainworks/runs/run-1/implementation/backlog.yaml",
+                None,
+            ),
+            test_declared_output("run_state", "/workspace/.chainworks/runs/run-1/state/run-state.json", None),
         ];
         let before = serde_json::to_value(&declared_outputs).unwrap();
         let specs = build_expected_output_specs(
@@ -24792,14 +24721,11 @@ plain progress line without gate evidence";
 
     #[test]
     fn runtime_invocation_contract_only_run_state_requires_no_provider_output() {
-        let declared_outputs = vec![DeclaredOutput {
-            output_name: "run_state".into(),
-            target_path: "/workspace/.chainworks/runs/run-1/state/run-state.json".into(),
-            schema: None,
-            reuse_policy: None,
-            companion_output_name: None,
-            companion_path: None,
-        }];
+        let declared_outputs = vec![test_declared_output(
+            "run_state",
+            "/workspace/.chainworks/runs/run-1/state/run-state.json",
+            None,
+        )];
         let prompt = prompt_with_runtime_invocation_contract(
             String::new(),
             RuntimeInvocationContractInput {
@@ -24822,14 +24748,7 @@ plain progress line without gate evidence";
 
     #[test]
     fn runtime_invocation_contract_does_not_exempt_noncanonical_run_state() {
-        let declared_outputs = vec![DeclaredOutput {
-            output_name: "run_state".into(),
-            target_path: "/workspace/custom/run-state.json".into(),
-            schema: None,
-            reuse_policy: None,
-            companion_output_name: None,
-            companion_path: None,
-        }];
+        let declared_outputs = vec![test_declared_output("run_state", "/workspace/custom/run-state.json", None)];
         let specs = build_expected_output_specs(
             &declared_outputs,
             "/workspace",
@@ -24862,14 +24781,11 @@ plain progress line without gate evidence";
 
     #[test]
     fn runtime_invocation_contract_lists_rollout_nested_schema_rules() {
-        let declared_outputs = vec![DeclaredOutput {
-            output_name: "proposal_current".to_string(),
-            target_path: "/workspace/.chainworks/runs/run-1/proposals/current.md".to_string(),
-            schema: None,
-            reuse_policy: None,
-            companion_output_name: None,
-            companion_path: None,
-        }];
+        let declared_outputs = vec![test_declared_output(
+            "proposal_current",
+            "/workspace/.chainworks/runs/run-1/proposals/current.md",
+            None,
+        )];
 
         let prompt = prompt_with_runtime_invocation_contract(
             "Refine proposal".to_string(),
@@ -24895,15 +24811,11 @@ plain progress line without gate evidence";
 
     #[test]
     fn runtime_invocation_contract_treats_directory_outputs_as_filesystem_outputs() {
-        let declared_outputs = vec![DeclaredOutput {
-            output_name: "system_articles".to_string(),
-            target_path: "/workspace/.playground/intent-demo/2-context/3-system/articles/"
-                .to_string(),
-            schema: None,
-            reuse_policy: None,
-            companion_output_name: None,
-            companion_path: None,
-        }];
+        let declared_outputs = vec![test_declared_output(
+            "system_articles",
+            "/workspace/.playground/intent-demo/2-context/3-system/articles/",
+            None,
+        )];
 
         let prompt = prompt_with_runtime_invocation_contract(
             "Collect system context".to_string(),
@@ -24929,22 +24841,8 @@ plain progress line without gate evidence";
     #[test]
     fn runtime_invocation_contract_spells_out_docs_noop_outputs() {
         let declared_outputs = vec![
-            DeclaredOutput {
-                output_name: "docs_report".to_string(),
-                target_path: "/workspace/.chainworks/docs/report.json".to_string(),
-                schema: None,
-                reuse_policy: None,
-                companion_output_name: None,
-                companion_path: None,
-            },
-            DeclaredOutput {
-                output_name: "docs_delta".to_string(),
-                target_path: "/workspace/.chainworks/docs/changed-files.json".to_string(),
-                schema: None,
-                reuse_policy: None,
-                companion_output_name: None,
-                companion_path: None,
-            },
+            test_declared_output("docs_report", "/workspace/.chainworks/docs/report.json", None),
+            test_declared_output("docs_delta", "/workspace/.chainworks/docs/changed-files.json", None),
         ];
 
         let prompt = prompt_with_runtime_invocation_contract(
@@ -24973,29 +24871,11 @@ plain progress line without gate evidence";
 
     #[test]
     fn runtime_invocation_contract_includes_contract_complete_skeletons() {
-        let declared_outputs = vec![DeclaredOutput {
-            output_name: "implementation_progress".to_string(),
-            target_path: "/workspace/.chainworks/implementation/progress.json".to_string(),
-            schema: Some(workflow::plan::OutputSchema {
-                contract_id: "implementation_progress".to_string(),
-                format: "json".to_string(),
-                human_format: None,
-                machine_format: Some("json".to_string()),
-                validation_mode: Some("strict_structured".to_string()),
-                normalized_artifact_name: None,
-                raw_artifact_name: None,
-                required_fields: vec![
-                    "status".to_string(),
-                    "current_phase".to_string(),
-                    "completed_items".to_string(),
-                    "deferred_items".to_string(),
-                    "notes".to_string(),
-                ],
-            }),
-            reuse_policy: None,
-            companion_output_name: None,
-            companion_path: None,
-        }];
+        let declared_outputs = vec![test_declared_output(
+            "implementation_progress",
+            "/workspace/.chainworks/implementation/progress.json",
+            Some(("implementation_progress", &["status", "current_phase", "completed_items", "deferred_items", "notes"])),
+        )];
 
         let prompt = prompt_with_runtime_invocation_contract(
             "Implement".to_string(),
@@ -25022,14 +24902,11 @@ plain progress line without gate evidence";
 
     #[test]
     fn output_contract_repair_prompt_names_missing_outputs_and_exact_envelopes() {
-        let declared_outputs = vec![DeclaredOutput {
-            output_name: "implementation_review_summary".to_string(),
-            target_path: "/workspace/.chainworks/review/implementation-summary.json".to_string(),
-            schema: None,
-            reuse_policy: None,
-            companion_output_name: None,
-            companion_path: None,
-        }];
+        let declared_outputs = vec![test_declared_output(
+            "implementation_review_summary",
+            "/workspace/.chainworks/review/implementation-summary.json",
+            None,
+        )];
         let validation = TaskValidationSummary {
             output_results: vec![domain::validation::OutputValidationResult {
                 output_name: "implementation_review_summary".to_string(),
@@ -25089,23 +24966,11 @@ plain progress line without gate evidence";
 
     #[test]
     fn malformed_chainworks_output_diagnostic_identifies_canonical_path_output() {
-        let declared_outputs = vec![DeclaredOutput {
-            output_name: "proposal_review_summary".to_string(),
-            target_path: "/workspace/.chainworks/runs/run-1/reviews/proposal/ui.json".to_string(),
-            schema: Some(workflow::plan::OutputSchema {
-                contract_id: "proposal_review_v1".to_string(),
-                format: "json".to_string(),
-                human_format: None,
-                machine_format: Some("json".to_string()),
-                validation_mode: Some("strict_structured".to_string()),
-                normalized_artifact_name: None,
-                raw_artifact_name: None,
-                required_fields: vec!["decision".to_string(), "score".to_string()],
-            }),
-            reuse_policy: None,
-            companion_output_name: None,
-            companion_path: None,
-        }];
+        let declared_outputs = vec![test_declared_output(
+            "proposal_review_summary",
+            "/workspace/.chainworks/runs/run-1/reviews/proposal/ui.json",
+            Some(("proposal_review_v1", &["decision", "score"])),
+        )];
         let malformed = r#"{"CHAINWORKS_OUTPUT":{"/workspace/.chainworks/runs/run-1/reviews/proposal/ui.json":{"decision":"request_changes","score":7.0,"assumptions":["a"}}}"#;
 
         let diagnostic =
@@ -25143,6 +25008,50 @@ plain progress line without gate evidence";
             reuse_policy: None,
             companion_output_name: None,
             companion_path: None,
+        }
+    }
+
+    fn test_discovered_artifact(
+        name: impl Into<String>,
+        content: Vec<u8>,
+        source_path: Option<String>,
+        source_kind: acp::DiscoveredArtifactSourceKind,
+    ) -> acp::DiscoveredArtifact {
+        acp::DiscoveredArtifact {
+            name: name.into(),
+            content,
+            source_path,
+            source_kind,
+        }
+    }
+
+    fn test_captured_output(
+        declared: DeclaredOutput,
+        machine_bytes: Vec<u8>,
+    ) -> CapturedOutput {
+        CapturedOutput {
+            declared,
+            machine_bytes: Some(machine_bytes),
+            companion_bytes: None,
+        }
+    }
+
+    fn test_captured_completion(
+        capture_source: acp::AcpCompletionCaptureSource,
+        captured_text: impl Into<String>,
+        raw_byte_limit: u64,
+    ) -> acp::AcpCompletionTextCaptureMetadata {
+        let text = captured_text.into();
+        acp::AcpCompletionTextCaptureMetadata {
+            capture_status: acp::AcpCompletionCaptureStatus::Captured,
+            capture_source: Some(capture_source),
+            captured_byte_count: text.len() as u64,
+            captured_text: Some(text),
+            raw_byte_limit,
+            completion_text_truncated: false,
+            extraction_input_truncated: false,
+            extraction_input_sha256: None,
+            absence_reason: None,
         }
     }
 
@@ -25202,31 +25111,45 @@ plain progress line without gate evidence";
         ];
         let specs = build_expected_output_specs(&declared, tmp.path().to_str().unwrap(), None, None, false);
         let discovered = vec![
-            acp::DiscoveredArtifact {
-                name: "implementation_progress".to_string(),
-                content: b"new progress".to_vec(),
-                source_path: None,
-                source_kind: acp::DiscoveredArtifactSourceKind::ChainworksOutput,
-            },
-            acp::DiscoveredArtifact {
-                name: "implementation_self_assessment".to_string(),
-                content: b"{ malformed".to_vec(),
-                source_path: None,
-                source_kind: acp::DiscoveredArtifactSourceKind::ChainworksOutput,
-            },
+            test_discovered_artifact(
+                "implementation_progress",
+                b"new progress".to_vec(),
+                None,
+                acp::DiscoveredArtifactSourceKind::ChainworksOutput,
+            ),
+            test_discovered_artifact(
+                "implementation_self_assessment",
+                b"{ malformed".to_vec(),
+                None,
+                acp::DiscoveredArtifactSourceKind::ChainworksOutput,
+            ),
         ];
         let settlement = build_declared_output_discovery_settlement(&specs, &discovered, &[]);
-        let validation = TaskValidationSummary {
-            output_results: vec![
+        let validation = validation_summary(
+            vec![
                 test_validation_result("implementation_progress", Some("implementation_progress"), domain::validation::ValidationStatus::Passed, &[], None, 12),
                 test_validation_result("implementation_self_assessment", Some("implementation_self_assessment_v2"), domain::validation::ValidationStatus::Failed, &[], Some("malformed_json"), 11),
             ],
-            contract_metadata: vec![],
-            raw_output_exists: true,
-            failure_class: Some(domain::validation::ValidationFailureClass::OutputContractMismatch),
-            failure_summary: Some("self assessment malformed".into()),
-        };
+            true,
+            Some(domain::validation::ValidationFailureClass::OutputContractMismatch),
+            Some("self assessment malformed"),
+        );
         (progress_path, self_path, declared, settlement, validation)
+    }
+
+    fn validation_summary(
+        output_results: Vec<domain::validation::OutputValidationResult>,
+        raw_output_exists: bool,
+        failure_class: Option<domain::validation::ValidationFailureClass>,
+        failure_summary: Option<&str>,
+    ) -> TaskValidationSummary {
+        TaskValidationSummary {
+            output_results,
+            contract_metadata: vec![],
+            raw_output_exists,
+            failure_class,
+            failure_summary: failure_summary.map(str::to_string),
+        }
     }
 
     #[test]
@@ -25237,8 +25160,8 @@ plain progress line without gate evidence";
             Some(("proposal_review_v1", &["decision", "score"])),
         )];
         let malformed = r#"{"CHAINWORKS_OUTPUT":{"/workspace/.chainworks/runs/run-1/reviews/proposal/ui.json":{"decision":"request_changes","score":7.0,"assumptions":["a"}}}"#;
-        let mut validation = TaskValidationSummary {
-            output_results: vec![test_validation_result(
+        let mut validation = validation_summary(
+            vec![test_validation_result(
                 "proposal_review_summary",
                 Some("proposal_review_v1"),
                 domain::validation::ValidationStatus::Failed,
@@ -25246,22 +25169,11 @@ plain progress line without gate evidence";
                 Some("required output was not produced"),
                 0,
             )],
-            contract_metadata: vec![],
-            raw_output_exists: false,
-            failure_class: Some(domain::validation::ValidationFailureClass::NoOutputProduced),
-            failure_summary: Some("proposal_review_summary: required output was not produced".to_string()),
-        };
-        let capture = acp::AcpCompletionTextCaptureMetadata {
-            capture_status: acp::AcpCompletionCaptureStatus::Captured,
-            capture_source: Some(acp::AcpCompletionCaptureSource::TerminalFinalResponse),
-            captured_text: Some(malformed.to_string()),
-            raw_byte_limit: 1024,
-            captured_byte_count: malformed.len() as u64,
-            completion_text_truncated: false,
-            extraction_input_truncated: false,
-            extraction_input_sha256: None,
-            absence_reason: None,
-        };
+            false,
+            Some(domain::validation::ValidationFailureClass::NoOutputProduced),
+            Some("proposal_review_summary: required output was not produced"),
+        );
+        let capture = test_captured_completion(acp::AcpCompletionCaptureSource::TerminalFinalResponse, malformed.to_string(), 1024);
         classify_malformed_chainworks_output_when_capture_exists(&mut validation, &capture, None, &[], &declared_outputs);
         assert_eq!(validation.failure_class, Some(domain::validation::ValidationFailureClass::InvalidRequiredOutputs));
         assert!(validation.raw_output_exists);
@@ -25311,16 +25223,15 @@ plain progress line without gate evidence";
     #[test]
     fn code_writer_completion_repair_prompt_prefers_output_name_keys() {
         let declared_outputs = test_code_writer_outputs("tests-result.json", false)[..2].to_vec();
-        let validation = TaskValidationSummary {
-            output_results: declared_outputs
+        let validation = validation_summary(
+            declared_outputs
                 .iter()
                 .map(|o| test_validation_result(&o.output_name, o.schema.as_ref().map(|s| s.contract_id.as_str()), domain::validation::ValidationStatus::Failed, &[], Some("required output was not produced"), 0))
                 .collect(),
-            contract_metadata: vec![],
-            raw_output_exists: true,
-            failure_class: Some(domain::validation::ValidationFailureClass::NoOutputProduced),
-            failure_summary: Some("required output was not produced".to_string()),
-        };
+            true,
+            Some(domain::validation::ValidationFailureClass::NoOutputProduced),
+            Some("required output was not produced"),
+        );
         let prompt = code_writer_completion_repair_prompt(&validation, &declared_outputs);
         assert!(prompt.contains("Use output names as `CHAINWORKS_OUTPUT` keys"));
         assert!(prompt.contains("{\"CHAINWORKS_OUTPUT\":{\"implementation_progress\""));
@@ -25335,16 +25246,15 @@ plain progress line without gate evidence";
             test_declared_output("proposal_current", "/workspace/.chainworks/proposals/current/proposal.md", Some(("proposal_current_v1", &["status"]))),
             test_declared_output("proposal_feedback_coverage", "/workspace/.chainworks/proposals/current/feedback-coverage.json", Some(("proposal_feedback_coverage_v1", &["covered_feedback"]))),
         ];
-        let validation = TaskValidationSummary {
-            output_results: vec![
+        let validation = validation_summary(
+            vec![
                 test_validation_result("proposal_current", Some("proposal_current_v1"), domain::validation::ValidationStatus::Passed, &[], None, 130_000),
                 test_validation_result("proposal_feedback_coverage", Some("proposal_feedback_coverage_v1"), domain::validation::ValidationStatus::Failed, &["covered_feedback"], Some("required output was not produced"), 0),
             ],
-            contract_metadata: vec![],
-            raw_output_exists: true,
-            failure_class: Some(domain::validation::ValidationFailureClass::NoOutputProduced),
-            failure_summary: Some("proposal_feedback_coverage: required output was not produced".to_string()),
-        };
+            true,
+            Some(domain::validation::ValidationFailureClass::NoOutputProduced),
+            Some("proposal_feedback_coverage: required output was not produced"),
+        );
         let prompt = code_writer_completion_repair_prompt(&validation, &declared_outputs);
         assert!(prompt.contains("proposal_feedback_coverage"));
         assert!(prompt.contains("{\"CHAINWORKS_OUTPUT\":{\"proposal_feedback_coverage\""));
@@ -25355,8 +25265,8 @@ plain progress line without gate evidence";
     #[test]
     fn code_writer_completion_repair_prompt_omits_outputs_that_already_passed() {
         let declared_outputs = test_code_writer_outputs("tests.json", false);
-        let validation = TaskValidationSummary {
-            output_results: vec![test_validation_result(
+        let validation = validation_summary(
+            vec![test_validation_result(
                 "implementation_self_assessment",
                 Some("implementation_self_assessment_v2"),
                 domain::validation::ValidationStatus::Failed,
@@ -25364,11 +25274,10 @@ plain progress line without gate evidence";
                 Some("/handoff_tasks/1/owner_class: unknown handoff owner_class: manual_code"),
                 128,
             )],
-            contract_metadata: vec![],
-            raw_output_exists: true,
-            failure_class: Some(domain::validation::ValidationFailureClass::OutputContractMismatch),
-            failure_summary: Some("implementation_self_assessment rejected".to_string()),
-        };
+            true,
+            Some(domain::validation::ValidationFailureClass::OutputContractMismatch),
+            Some("implementation_self_assessment rejected"),
+        );
         let prompt = code_writer_completion_repair_prompt(&validation, &declared_outputs);
         assert!(prompt.contains("\"implementation_self_assessment\""));
         assert!(prompt.contains("\"verification_green\":false"));
@@ -25380,8 +25289,8 @@ plain progress line without gate evidence";
     #[test]
     fn code_writer_completion_repair_prompt_lists_allowed_handoff_owner_classes() {
         let declared_outputs = vec![test_code_writer_outputs("tests.json", false).remove(1)];
-        let validation = TaskValidationSummary {
-            output_results: vec![test_validation_result(
+        let validation = validation_summary(
+            vec![test_validation_result(
                 "implementation_self_assessment",
                 Some("implementation_self_assessment_v2"),
                 domain::validation::ValidationStatus::Failed,
@@ -25389,11 +25298,10 @@ plain progress line without gate evidence";
                 Some("invalid handoff owner_class: code_writer is not allowed"),
                 128,
             )],
-            contract_metadata: vec![],
-            raw_output_exists: true,
-            failure_class: Some(domain::validation::ValidationFailureClass::OutputContractMismatch),
-            failure_summary: Some("invalid handoff owner_class".to_string()),
-        };
+            true,
+            Some(domain::validation::ValidationFailureClass::OutputContractMismatch),
+            Some("invalid handoff owner_class"),
+        );
         let prompt = code_writer_completion_repair_prompt(&validation, &declared_outputs);
         for needle in [
             "Allowed `handoff_tasks[*].owner_class` values",
@@ -25601,21 +25509,16 @@ plain progress line without gate evidence";
             selected_next_state_id: Some("state_5_proposal_refined".to_string()),
             resolution_reason: "perform one more refine with the operator instruction".to_string(),
         };
-        let declared = DeclaredOutput {
-            output_name: "proposal_revision_summary".to_string(),
-            target_path: "/workspace/.chainworks/proposals/current/revision-summary.json"
-                .to_string(),
-            schema: None,
-            reuse_policy: None,
-            companion_output_name: None,
-            companion_path: None,
-        };
+        let declared = test_declared_output(
+            "proposal_revision_summary",
+            "/workspace/.chainworks/proposals/current/revision-summary.json",
+            None,
+        );
 
-        let stale_summary = CapturedOutput {
-            declared: declared.clone(),
-            machine_bytes: Some(br#"{"proposal_revision_id":"P041-r10"}"#.to_vec()),
-            companion_bytes: None,
-        };
+        let stale_summary = test_captured_output(
+            declared.clone(),
+            br#"{"proposal_revision_id":"P041-r10"}"#.to_vec(),
+        );
         assert!(
             !proposal_writer_conflict_resolution_is_acknowledged(&[stale_summary], &required),
             "a formally valid but stale proposal summary must not satisfy the conflict resolution gate"
@@ -25665,19 +25568,17 @@ plain progress line without gate evidence";
             .as_bytes(),
         )
         .expect("backlog context");
-        let declared = |output_name: &str| DeclaredOutput {
-            output_name: output_name.to_string(),
-            target_path: format!("/workspace/.chainworks/{output_name}.json"),
-            schema: None,
-            reuse_policy: None,
-            companion_output_name: None,
-            companion_path: None,
+        let declared = |output_name: &str| {
+            test_declared_output(
+                output_name,
+                format!("/workspace/.chainworks/{output_name}.json"),
+                None,
+            )
         };
         let captured = vec![
-            CapturedOutput {
-                declared: declared("proposal_revision_summary"),
-                machine_bytes: Some(
-                    serde_json::json!({
+            test_captured_output(
+                declared("proposal_revision_summary"),
+                serde_json::json!({
                         "proposal_revision_id": "p086-v19",
                         "source_review_pass_id": "pass-2",
                         "blocking_changes_resolved": [
@@ -25687,13 +25588,10 @@ plain progress line without gate evidence";
                     })
                     .to_string()
                     .into_bytes(),
-                ),
-                companion_bytes: None,
-            },
-            CapturedOutput {
-                declared: declared("proposal_current"),
-                machine_bytes: Some(
-                    serde_json::json!({
+            ),
+            test_captured_output(
+                declared("proposal_current"),
+                serde_json::json!({
                         "reviewer_feedback_resolution": {
                             "addressed_blockers": [
                                 "API-BLOCK-002: current",
@@ -25703,9 +25601,7 @@ plain progress line without gate evidence";
                     })
                     .to_string()
                     .into_bytes(),
-                ),
-                companion_bytes: None,
-            },
+            ),
         ];
 
         let issues = proposal_writer_backlog_alignment_issues_from_outputs(&captured, &backlog);
@@ -25735,17 +25631,13 @@ plain progress line without gate evidence";
             .as_bytes(),
         )
         .expect("backlog context");
-        let captured = vec![CapturedOutput {
-            declared: DeclaredOutput {
-                output_name: "proposal_feedback_coverage".to_string(),
-                target_path: "/workspace/.chainworks/feedback-coverage.json".to_string(),
-                schema: None,
-                reuse_policy: None,
-                companion_output_name: None,
-                companion_path: None,
-            },
-            machine_bytes: Some(
-                serde_json::json!({
+        let captured = vec![test_captured_output(
+            test_declared_output(
+                "proposal_feedback_coverage",
+                "/workspace/.chainworks/feedback-coverage.json",
+                None,
+            ),
+            serde_json::json!({
                     "proposal_revision_id": "p086-v19",
                     "source_review_pass_id": "pass-6",
                     "backlog_items_addressed": ["API-BLOCK-003"],
@@ -25758,9 +25650,7 @@ plain progress line without gate evidence";
                 })
                 .to_string()
                 .into_bytes(),
-            ),
-            companion_bytes: None,
-        }];
+        )];
 
         let issues = proposal_writer_backlog_alignment_issues_from_outputs(&captured, &backlog);
 
@@ -25793,19 +25683,17 @@ plain progress line without gate evidence";
             .as_bytes(),
         )
         .expect("backlog context");
-        let declared = |output_name: &str| DeclaredOutput {
-            output_name: output_name.to_string(),
-            target_path: format!("/workspace/.chainworks/{output_name}.json"),
-            schema: None,
-            reuse_policy: None,
-            companion_output_name: None,
-            companion_path: None,
+        let declared = |output_name: &str| {
+            test_declared_output(
+                output_name,
+                format!("/workspace/.chainworks/{output_name}.json"),
+                None,
+            )
         };
         let captured = vec![
-            CapturedOutput {
-                declared: declared("proposal_feedback_coverage"),
-                machine_bytes: Some(
-                    serde_json::json!({
+            test_captured_output(
+                declared("proposal_feedback_coverage"),
+                serde_json::json!({
                         "proposal_revision_id": "p086-v19",
                         "source_review_pass_id": "pass-9",
                         "backlog_items_addressed": ["API-BLOCK-001", "API-BLOCK-002"],
@@ -25818,13 +25706,10 @@ plain progress line without gate evidence";
                     })
                     .to_string()
                     .into_bytes(),
-                ),
-                companion_bytes: None,
-            },
-            CapturedOutput {
-                declared: declared("proposal_revision_summary"),
-                machine_bytes: Some(
-                    serde_json::json!({
+            ),
+            test_captured_output(
+                declared("proposal_revision_summary"),
+                serde_json::json!({
                         "proposal_revision_id": "p086-v19",
                         "source_review_pass_id": "pass-9",
                         "blocking_changes_resolved": [
@@ -25834,13 +25719,10 @@ plain progress line without gate evidence";
                     })
                     .to_string()
                     .into_bytes(),
-                ),
-                companion_bytes: None,
-            },
-            CapturedOutput {
-                declared: declared("proposal_current"),
-                machine_bytes: Some(
-                    serde_json::json!({
+            ),
+            test_captured_output(
+                declared("proposal_current"),
+                serde_json::json!({
                         "reviewer_feedback_resolution": {
                             "addressed_blockers": [
                                 "API-BLOCK-001: closed",
@@ -25850,9 +25732,7 @@ plain progress line without gate evidence";
                     })
                     .to_string()
                     .into_bytes(),
-                ),
-                companion_bytes: None,
-            },
+            ),
         ];
 
         assert!(
@@ -25863,22 +25743,17 @@ plain progress line without gate evidence";
     #[test]
     fn proposal_current_freeze_readiness_rejects_invalid_json() {
         let temp = tempfile::tempdir().unwrap();
-        let captured = vec![CapturedOutput {
-            declared: DeclaredOutput {
-                output_name: "proposal_current".to_string(),
-                target_path: temp
-                    .path()
+        let captured = vec![test_captured_output(
+            test_declared_output(
+                "proposal_current",
+                temp.path()
                     .join(".chainworks/proposals/current/proposal.json")
                     .to_string_lossy()
                     .into_owned(),
-                schema: None,
-                reuse_policy: None,
-                companion_output_name: None,
-                companion_path: None,
-            },
-            machine_bytes: Some(br#"{"proposal_id":"087"},"rollout":{}"#.to_vec()),
-            companion_bytes: None,
-        }];
+                None,
+            ),
+            br#"{"proposal_id":"087"},"rollout":{}"#.to_vec(),
+        )];
 
         let issue = proposal_current_freeze_readiness_issue(
             &captured,
@@ -25895,30 +25770,23 @@ plain progress line without gate evidence";
     #[test]
     fn proposal_current_freeze_readiness_rejects_missing_rollout_contract() {
         let temp = tempfile::tempdir().unwrap();
-        let captured = vec![CapturedOutput {
-            declared: DeclaredOutput {
-                output_name: "proposal_current".to_string(),
-                target_path: temp
-                    .path()
+        let captured = vec![test_captured_output(
+            test_declared_output(
+                "proposal_current",
+                temp.path()
                     .join(".chainworks/proposals/current/proposal.json")
                     .to_string_lossy()
                     .into_owned(),
-                schema: None,
-                reuse_policy: None,
-                companion_output_name: None,
-                companion_path: None,
-            },
-            machine_bytes: Some(
-                serde_json::json!({
+                None,
+            ),
+            serde_json::json!({
                     "schema_version": "proposal_document_v1",
                     "proposal_id": "087",
                     "proposal_revision_id": "p087-r6"
                 })
                 .to_string()
                 .into_bytes(),
-            ),
-            companion_bytes: None,
-        }];
+        )];
 
         let issue = proposal_current_freeze_readiness_issue(
             &captured,
@@ -26015,25 +25883,14 @@ plain progress line without gate evidence";
 
     #[test]
     fn quality_gate_runtime_contract_prompt_includes_validator_enums() {
-        let declared_outputs = vec![DeclaredOutput {
-            output_name: "quality_gate_blocker_assessment".to_string(),
-            target_path: "/workspace/.chainworks/quality-gate/blocker-assessment.json".to_string(),
-            schema: Some(workflow::plan::OutputSchema {
-                contract_id:
-                    crate::quality_gate_boundary::QUALITY_GATE_BLOCKER_ASSESSMENT_V1_CONTRACT_ID
-                        .to_string(),
-                format: "json".to_string(),
-                human_format: None,
-                machine_format: Some("json".to_string()),
-                validation_mode: Some("strict_structured".to_string()),
-                normalized_artifact_name: None,
-                raw_artifact_name: None,
-                required_fields: vec!["schema_version".to_string(), "blockers".to_string()],
-            }),
-            reuse_policy: None,
-            companion_output_name: None,
-            companion_path: None,
-        }];
+        let declared_outputs = vec![test_declared_output(
+            "quality_gate_blocker_assessment",
+            "/workspace/.chainworks/quality-gate/blocker-assessment.json",
+            Some((
+                crate::quality_gate_boundary::QUALITY_GATE_BLOCKER_ASSESSMENT_V1_CONTRACT_ID,
+                &["schema_version", "blockers"],
+            )),
+        )];
         let prompt = prompt_with_runtime_invocation_contract(
             "Assess blockers.".to_string(),
             RuntimeInvocationContractInput {
@@ -26163,14 +26020,7 @@ plain progress line without gate evidence";
     fn proposal_053_engine_settlement_uses_discovery_filesystem_fake_for_exact_path() {
         let target_path = "/workspace/run/proposal_review.json";
         let root_path = "/workspace/run";
-        let declared = DeclaredOutput {
-            output_name: "proposal_review".to_string(),
-            target_path: target_path.to_string(),
-            schema: None,
-            reuse_policy: None,
-            companion_output_name: None,
-            companion_path: None,
-        };
+        let declared = test_declared_output("proposal_review", target_path.to_string(), None);
         let mut specs = build_expected_output_specs(&[declared], root_path, None, None, false);
         specs[0].authorized_roots = vec![domain::discovery::AuthorizedRoot {
             root_class: OutputRootClass::Worktree,
@@ -26186,12 +26036,12 @@ plain progress line without gate evidence";
                     size_bytes: 34,
                 },
             );
-        let discovered = vec![acp::DiscoveredArtifact {
-            name: "proposal_review".to_string(),
-            content: br#"{"summary":"new","status":"green"}"#.to_vec(),
-            source_path: Some(target_path.to_string()),
-            source_kind: acp::DiscoveredArtifactSourceKind::ExactPath,
-        }];
+        let discovered = vec![test_discovered_artifact(
+            "proposal_review",
+            br#"{"summary":"new","status":"green"}"#.to_vec(),
+            Some(target_path.to_string()),
+            acp::DiscoveredArtifactSourceKind::ExactPath,
+        )];
 
         let settlement = build_declared_output_discovery_settlement_with_filesystem(
             &specs,
@@ -26215,14 +26065,7 @@ plain progress line without gate evidence";
         let target_path = "/workspace/run/proposal_review.json";
         let root_path = "/workspace/run";
         let bytes = br#"{"summary":"stale","status":"green"}"#.to_vec();
-        let declared = DeclaredOutput {
-            output_name: "proposal_review".to_string(),
-            target_path: target_path.to_string(),
-            schema: None,
-            reuse_policy: None,
-            companion_output_name: None,
-            companion_path: None,
-        };
+        let declared = test_declared_output("proposal_review", target_path.to_string(), None);
         let mut specs = build_expected_output_specs(&[declared], root_path, None, None, false);
         specs[0].authorized_roots = vec![domain::discovery::AuthorizedRoot {
             root_class: OutputRootClass::Worktree,
@@ -26308,20 +26151,7 @@ plain progress line without gate evidence";
             failure_kinds: vec!["provider_quota".into()],
             max_settlement: "valid_outputs_from_failed_execution".into(),
         };
-        let validation = TaskValidationSummary {
-            output_results: vec![domain::validation::OutputValidationResult {
-                output_name: "prepush_review_v1".into(),
-                contract_id: Some("prepush_review_v1".into()),
-                status: domain::validation::ValidationStatus::Passed,
-                missing_fields: vec![],
-                validation_error: None,
-                raw_payload_size: 32,
-            }],
-            contract_metadata: vec![],
-            raw_output_exists: true,
-            failure_class: None,
-            failure_summary: None,
-        };
+        let validation = passed_prepush_validation();
 
         assert!(degraded_policy_allows_valid_failed_outputs(
             &policy,
@@ -26361,18 +26191,37 @@ plain progress line without gate evidence";
         ));
     }
 
+    fn no_output_validation_failure() -> TaskValidationSummary {
+        validation_summary(
+            vec![],
+            false,
+            Some(domain::validation::ValidationFailureClass::NoOutputProduced),
+            Some("required output was not produced"),
+        )
+    }
+
+    fn passed_prepush_validation() -> TaskValidationSummary {
+        validation_summary(
+            vec![domain::validation::OutputValidationResult {
+                output_name: "prepush_review_v1".into(),
+                contract_id: Some("prepush_review_v1".into()),
+                status: domain::validation::ValidationStatus::Passed,
+                missing_fields: vec![],
+                validation_error: None,
+                raw_payload_size: 32,
+            }],
+            true,
+            None,
+            None,
+        )
+    }
+
     #[test]
     fn provider_quota_observation_overrides_no_output_validation_failure() {
         let retry_after = chrono::DateTime::parse_from_rfc3339("2026-04-26T19:45:06Z")
             .unwrap()
             .with_timezone(&chrono::Utc);
-        let validation = TaskValidationSummary {
-            output_results: vec![],
-            contract_metadata: vec![],
-            raw_output_exists: false,
-            failure_class: Some(domain::validation::ValidationFailureClass::NoOutputProduced),
-            failure_summary: Some("required output was not produced".into()),
-        };
+        let validation = no_output_validation_failure();
 
         let facts = runtime_facts_for_execution_result(
             domain::ids::AgentExecutionId::new(),
@@ -26403,27 +26252,13 @@ plain progress line without gate evidence";
 
     #[test]
     fn provider_quota_runtime_receipt_overrides_no_output_validation_failure() {
-        let validation = TaskValidationSummary {
-            output_results: vec![],
-            contract_metadata: vec![],
-            raw_output_exists: false,
-            failure_class: Some(domain::validation::ValidationFailureClass::NoOutputProduced),
-            failure_summary: Some("required output was not produced".into()),
-        };
+        let validation = no_output_validation_failure();
         let mut receipt = sample_runtime_receipt(
             acp::AcpRuntimeReceiptCounters {
                 total_messages: 2,
                 session_update_count: 1,
-                permission_request_count: 0,
-                permission_grant_sent_count: 0,
-                permission_grant_failed_count: 0,
-                agent_message_chunk_count: 0,
-                agent_thought_chunk_count: 0,
-                tool_call_count: 0,
-                tool_call_update_count: 0,
-                plan_update_count: 0,
-                meaningful_progress_count: 0,
                 unknown_notification_count: 1,
+                ..Default::default()
             },
             Some("provider_quota"),
         );
@@ -26462,27 +26297,13 @@ plain progress line without gate evidence";
         let expected_retry_after = chrono::DateTime::parse_from_rfc3339("2026-08-30T10:10:00Z")
             .unwrap()
             .with_timezone(&chrono::Utc);
-        let validation = TaskValidationSummary {
-            output_results: vec![],
-            contract_metadata: vec![],
-            raw_output_exists: false,
-            failure_class: Some(domain::validation::ValidationFailureClass::NoOutputProduced),
-            failure_summary: Some("required output was not produced".into()),
-        };
+        let validation = no_output_validation_failure();
         let mut receipt = sample_runtime_receipt(
             acp::AcpRuntimeReceiptCounters {
                 total_messages: 2,
                 session_update_count: 1,
-                permission_request_count: 0,
-                permission_grant_sent_count: 0,
-                permission_grant_failed_count: 0,
-                agent_message_chunk_count: 0,
-                agent_thought_chunk_count: 0,
-                tool_call_count: 0,
-                tool_call_update_count: 0,
-                plan_update_count: 0,
-                meaningful_progress_count: 0,
                 unknown_notification_count: 1,
+                ..Default::default()
             },
             Some("provider_quota"),
         );
@@ -26520,42 +26341,22 @@ plain progress line without gate evidence";
             failure_class: Some(domain::validation::ValidationFailureClass::NoOutputProduced),
             failure_summary: Some("proposal_review_ui: required output was not produced".into()),
         };
-        let capture = acp::AcpCompletionTextCaptureMetadata {
-            capture_status: acp::AcpCompletionCaptureStatus::Captured,
-            capture_source: Some(acp::AcpCompletionCaptureSource::StreamedUpdateTail),
-            captured_text: Some(
-                r#"{"CHAINWORKS_OUTPUT":{"/tmp/ui.json":{"decision":"approve"}}"#.into(),
-            ),
-            raw_byte_limit: 1024,
-            captured_byte_count: 64,
-            completion_text_truncated: false,
-            extraction_input_truncated: false,
-            extraction_input_sha256: None,
-            absence_reason: None,
-        };
+        let capture = test_captured_completion(
+            acp::AcpCompletionCaptureSource::StreamedUpdateTail,
+            r#"{"CHAINWORKS_OUTPUT":{"/tmp/ui.json":{"decision":"approve"}}"#,
+            1024,
+        );
 
         classify_malformed_chainworks_output_when_capture_exists(
             &mut validation,
             &capture,
             None,
             &[],
-            &[DeclaredOutput {
-                output_name: "proposal_review_ui".into(),
-                target_path: "/tmp/ui.json".into(),
-                schema: Some(workflow::plan::OutputSchema {
-                    contract_id: "proposal_review_v1".into(),
-                    format: "json".into(),
-                    human_format: None,
-                    machine_format: Some("json".into()),
-                    validation_mode: Some("strict_structured".into()),
-                    normalized_artifact_name: None,
-                    raw_artifact_name: None,
-                    required_fields: vec!["decision".into()],
-                }),
-                reuse_policy: None,
-                companion_output_name: None,
-                companion_path: None,
-            }],
+            &[test_declared_output(
+                "proposal_review_ui",
+                "/tmp/ui.json",
+                Some(("proposal_review_v1", &["decision"])),
+            )],
         );
 
         assert_eq!(
@@ -26580,17 +26381,7 @@ plain progress line without gate evidence";
         let mut receipt = sample_runtime_receipt(
             acp::AcpRuntimeReceiptCounters {
                 total_messages: 1,
-                session_update_count: 0,
-                permission_request_count: 0,
-                permission_grant_sent_count: 0,
-                permission_grant_failed_count: 0,
-                agent_message_chunk_count: 0,
-                agent_thought_chunk_count: 0,
-                tool_call_count: 0,
-                tool_call_update_count: 0,
-                plan_update_count: 0,
-                meaningful_progress_count: 0,
-                unknown_notification_count: 0,
+                ..Default::default()
             },
             Some("provider_quota"),
         );
@@ -26808,13 +26599,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added")
 
     #[test]
     fn acp_initialize_no_output_failure_is_not_missing_required_outputs() {
-        let validation = TaskValidationSummary {
-            output_results: vec![],
-            contract_metadata: vec![],
-            raw_output_exists: false,
-            failure_class: Some(domain::validation::ValidationFailureClass::NoOutputProduced),
-            failure_summary: Some("required output was not produced".into()),
-        };
+        let validation = no_output_validation_failure();
         let classification = classify_observation(
             crate::failure_classifier::RuntimeFailureObservation::AcpInitializeHandshakeFailed,
         );
@@ -26885,13 +26670,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added")
             Some("session_identity_conflict")
         );
 
-        let validation = TaskValidationSummary {
-            output_results: vec![],
-            contract_metadata: vec![],
-            raw_output_exists: false,
-            failure_class: Some(domain::validation::ValidationFailureClass::NoOutputProduced),
-            failure_summary: Some("required output was not produced".into()),
-        };
+        let validation = no_output_validation_failure();
         let facts = runtime_facts_for_execution_result(
             domain::ids::AgentExecutionId::new(),
             AgentStatus::Failed,
@@ -26963,17 +26742,8 @@ SELECT * FROM changed UNION ALL SELECT * FROM added")
         let receipt = sample_runtime_receipt(
             acp::AcpRuntimeReceiptCounters {
                 total_messages: 2,
-                session_update_count: 0,
                 permission_request_count: 1,
-                permission_grant_sent_count: 0,
-                permission_grant_failed_count: 0,
-                agent_message_chunk_count: 0,
-                agent_thought_chunk_count: 0,
-                tool_call_count: 0,
-                tool_call_update_count: 0,
-                plan_update_count: 0,
-                meaningful_progress_count: 0,
-                unknown_notification_count: 0,
+                ..Default::default()
             },
             Some("idle_timeout"),
         );
@@ -27005,14 +26775,13 @@ SELECT * FROM changed UNION ALL SELECT * FROM added")
                 session_update_count: 12,
                 permission_request_count: 1,
                 permission_grant_sent_count: 1,
-                permission_grant_failed_count: 0,
                 agent_message_chunk_count: 1,
                 agent_thought_chunk_count: 1,
                 tool_call_count: 1,
                 tool_call_update_count: 9,
                 plan_update_count: 1,
                 meaningful_progress_count: 11,
-                unknown_notification_count: 0,
+                ..Default::default()
             },
             Some("progress_timeout"),
         );
@@ -27044,14 +26813,9 @@ SELECT * FROM changed UNION ALL SELECT * FROM added")
                 session_update_count: 1776,
                 permission_request_count: 2,
                 permission_grant_sent_count: 2,
-                permission_grant_failed_count: 0,
-                agent_message_chunk_count: 0,
-                agent_thought_chunk_count: 0,
-                tool_call_count: 0,
-                tool_call_update_count: 0,
-                plan_update_count: 0,
                 meaningful_progress_count: 1716,
                 unknown_notification_count: 1776,
+                ..Default::default()
             },
             Some("read_poll_elapsed_without_message"),
         );
@@ -27108,14 +26872,9 @@ SELECT * FROM changed UNION ALL SELECT * FROM added")
                 session_update_count: 1776,
                 permission_request_count: 2,
                 permission_grant_sent_count: 2,
-                permission_grant_failed_count: 0,
-                agent_message_chunk_count: 0,
-                agent_thought_chunk_count: 0,
-                tool_call_count: 0,
-                tool_call_update_count: 0,
-                plan_update_count: 0,
                 meaningful_progress_count: 1716,
                 unknown_notification_count: 1776,
+                ..Default::default()
             },
             Some("read_poll_elapsed_without_message"),
         );
@@ -27196,51 +26955,19 @@ SELECT * FROM changed UNION ALL SELECT * FROM added")
         agent_executions::insert(
             pool,
             &domain::agent::AgentExecution {
-                id: agent_execution_id,
-                stage_execution_id: None,
-                agent_id: "code_writer".into(),
-                provider: "junie".into(),
-                model: Some("junie".into()),
-                status: AgentStatus::Running,
-                started_at: now,
-                completed_at: None,
-                owner_execution_lineage_id: None,
-                session_lineage_id: None,
                 session_generation_id: Some(session_generation_id),
-                rehydrated_from_checkpoint_artifact_id: None,
                 invocation_owner_key: Some("code_writer".into()),
-                session_reuse_scope: None,
-                session_family_id: None,
                 session_reuse_disposition: Some("fresh".into()),
-                session_reset_reason: None,
-                backend_profile_id: None,
-                requested_mcp_extensions_json: None,
-                predicted_mcp_extensions_json: None,
-                predicted_mcp_runtime_ids_json: None,
-                actual_mcp_extensions_json: None,
-                actual_mcp_runtime_ids_json: None,
-                denied_mcp_extensions_json: None,
-                mcp_blocking_issues_json: None,
-                actual_mcp_observation_json: None,
-                actual_xcode_runtime_observation_json: None,
-                mcp_session_startup_latency_ms: None,
                 owner_kind: Some("lead_conflict_mediation".into()),
                 owner_id: Some("mediation-p090".into()),
-                lead_mediation_record_id: None,
-                origin_stage_execution_id: None,
-                total_cost_cents: None,
-                input_tokens: None,
-                output_tokens: None,
-                cached_input_tokens: None,
-                transcript_artifact_id: None,
-                actual_toolchain_mapping_diagnostics_json: None,
-                escalation_policy_id: None,
-                escalation_policy_hash: None,
-                escalation_tier_id: None,
-                escalation_tier_kind_raw: None,
-                escalation_trigger_raw: None,
-                escalation_digest_version: None,
-                escalation_ledger_id: None,
+                ..blank_agent_execution(
+                    agent_execution_id,
+                    None,
+                    "code_writer".into(),
+                    "junie".into(),
+                    Some("junie".into()),
+                    now,
+                )
             },
         )
         .await
@@ -27635,17 +27362,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added")
 
     #[test]
     fn proposal_088_completion_capture_status_uses_proposal_vocabulary() {
-        let captured = acp::AcpCompletionTextCaptureMetadata {
-            capture_status: acp::AcpCompletionCaptureStatus::Captured,
-            capture_source: Some(acp::AcpCompletionCaptureSource::TerminalFinalResponse),
-            captured_text: Some("done".to_string()),
-            raw_byte_limit: 4096,
-            captured_byte_count: 4,
-            completion_text_truncated: false,
-            extraction_input_truncated: false,
-            extraction_input_sha256: None,
-            absence_reason: None,
-        };
+        let captured = test_captured_completion(acp::AcpCompletionCaptureSource::TerminalFinalResponse, "done".to_string(), 4096);
         let absent = acp::AcpCompletionTextCaptureMetadata::default();
         let storage_failed = acp::AcpCompletionTextCaptureMetadata {
             captured_text: Some("redacted text persisted".to_string()),
@@ -27800,20 +27517,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added")
 
     #[test]
     fn proposal_058_close_after_valid_output_records_nonblocking_runtime_fact() {
-        let validation = TaskValidationSummary {
-            output_results: vec![domain::validation::OutputValidationResult {
-                output_name: "prepush_review_v1".into(),
-                contract_id: Some("prepush_review_v1".into()),
-                status: domain::validation::ValidationStatus::Passed,
-                missing_fields: vec![],
-                validation_error: None,
-                raw_payload_size: 32,
-            }],
-            contract_metadata: vec![],
-            raw_output_exists: true,
-            failure_class: None,
-            failure_summary: None,
-        };
+        let validation = passed_prepush_validation();
         let close_diagnostic = acp::AcpCloseDiagnostic {
             transport_error_code: Some("EPIPE".into()),
             provider_exit_status: Some(141),
@@ -27891,20 +27595,13 @@ SELECT * FROM changed UNION ALL SELECT * FROM added")
     fn p039_report_writer_materializes_only_accepted_output_with_canonical_lineage() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("run-report.json");
-        let declared = DeclaredOutput {
-            output_name: "run_report".into(),
-            target_path: path.to_string_lossy().into_owned(),
-            schema: None,
-            reuse_policy: None,
-            companion_output_name: None,
-            companion_path: None,
-        };
-        let discovered = vec![acp::DiscoveredArtifact {
-            name: "run_report".into(),
-            content: br#"{"summary":"actual report","continued_as_run_id":"forged"}"#.to_vec(),
-            source_path: None,
-            source_kind: acp::DiscoveredArtifactSourceKind::ProviderEnvelope,
-        }];
+        let declared = test_declared_output("run_report", path.to_string_lossy().into_owned(), None);
+        let discovered = vec![test_discovered_artifact(
+            "run_report",
+            br#"{"summary":"actual report","continued_as_run_id":"forged"}"#.to_vec(),
+            None,
+            acp::DiscoveredArtifactSourceKind::ProviderEnvelope,
+        )];
         let specs = build_expected_output_specs(
             &[declared.clone()],
             tmp.path().to_str().unwrap(),
@@ -27983,18 +27680,18 @@ SELECT * FROM changed UNION ALL SELECT * FROM added")
             companion_path: Some(companion_path.to_string_lossy().into_owned()),
         };
         let discovered = vec![
-            acp::DiscoveredArtifact {
-                name: "proposal_review".to_string(),
-                content: br#"{"status":"green"}"#.to_vec(),
-                source_path: None,
-                source_kind: acp::DiscoveredArtifactSourceKind::ProviderEnvelope,
-            },
-            acp::DiscoveredArtifact {
-                name: "proposal_review_raw".to_string(),
-                content: b"# Review\n".to_vec(),
-                source_path: None,
-                source_kind: acp::DiscoveredArtifactSourceKind::ProviderEnvelope,
-            },
+            test_discovered_artifact(
+                "proposal_review",
+                br#"{"status":"green"}"#.to_vec(),
+                None,
+                acp::DiscoveredArtifactSourceKind::ProviderEnvelope,
+            ),
+            test_discovered_artifact(
+                "proposal_review_raw",
+                b"# Review\n".to_vec(),
+                None,
+                acp::DiscoveredArtifactSourceKind::ProviderEnvelope,
+            ),
         ];
         let specs = build_expected_output_specs(
             &[declared.clone()],
@@ -28248,20 +27945,17 @@ SELECT * FROM changed UNION ALL SELECT * FROM added")
     fn materialize_declared_outputs_accepts_target_path_keys_from_json_envelope() {
         let tmp = tempfile::tempdir().unwrap();
         let machine_path = tmp.path().join("implementation/self-assessment.json");
-        let declared = DeclaredOutput {
-            output_name: "implementation_self_assessment".to_string(),
-            target_path: machine_path.to_string_lossy().into_owned(),
-            schema: None,
-            reuse_policy: None,
-            companion_output_name: None,
-            companion_path: None,
-        };
-        let discovered = vec![acp::DiscoveredArtifact {
-            name: machine_path.to_string_lossy().into_owned(),
-            content: br#"{"seemingly_complete":true}"#.to_vec(),
-            source_path: None,
-            source_kind: acp::DiscoveredArtifactSourceKind::ProviderEnvelope,
-        }];
+        let declared = test_declared_output(
+            "implementation_self_assessment",
+            machine_path.to_string_lossy().into_owned(),
+            None,
+        );
+        let discovered = vec![test_discovered_artifact(
+            machine_path.to_string_lossy().into_owned(),
+            br#"{"seemingly_complete":true}"#.to_vec(),
+            None,
+            acp::DiscoveredArtifactSourceKind::ProviderEnvelope,
+        )];
         let specs = build_expected_output_specs(
             &[declared.clone()],
             tmp.path().to_str().unwrap(),
@@ -28333,12 +28027,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added")
     }
 
     fn direct_file_discovered(name: String, manifest: serde_json::Value) -> Vec<acp::DiscoveredArtifact> {
-        vec![acp::DiscoveredArtifact {
-            name,
-            content: serde_json::to_vec(&manifest).unwrap(),
-            source_path: None,
-            source_kind: acp::DiscoveredArtifactSourceKind::ChainworksOutput,
-        }]
+        vec![test_discovered_artifact(name, serde_json::to_vec(&manifest).unwrap(), None, acp::DiscoveredArtifactSourceKind::ChainworksOutput)]
     }
 
     fn run_direct_file_settlement(
@@ -28553,14 +28242,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added")
         let tmp = tempfile::tempdir().unwrap();
         let articles_dir = tmp.path().join("articles");
         let target_path = format!("{}/", articles_dir.to_string_lossy());
-        let declared = DeclaredOutput {
-            output_name: "system_articles".to_string(),
-            target_path: target_path.clone(),
-            schema: None,
-            reuse_policy: None,
-            companion_output_name: None,
-            companion_path: None,
-        };
+        let declared = test_declared_output("system_articles", target_path.clone(), None);
         let specs = build_expected_output_specs(
             &[declared.clone()],
             tmp.path().to_str().unwrap(),
@@ -28633,12 +28315,12 @@ SELECT * FROM changed UNION ALL SELECT * FROM added")
         let machine_path = tmp.path().join("proposal_review.json");
         let declared = test_declared_output("proposal_review", machine_path.to_string_lossy().into_owned(), None);
         let specs = build_expected_output_specs(std::slice::from_ref(&declared), tmp.path().to_str().unwrap(), None, None, false);
-        let discovered = vec![acp::DiscoveredArtifact {
-            name: "proposal_review".to_string(),
-            content: br#"{"status":"green"}"#.to_vec(),
-            source_path: None,
-            source_kind: acp::DiscoveredArtifactSourceKind::ProviderEnvelope,
-        }];
+        let discovered = vec![test_discovered_artifact(
+            "proposal_review",
+            br#"{"status":"green"}"#.to_vec(),
+            None,
+            acp::DiscoveredArtifactSourceKind::ProviderEnvelope,
+        )];
         let mut pre = PrePromptExpectedOutputMetadata::absent(&specs[0], &p053_metadata_ctx());
         pre.attempt_number = 2;
         pre.session_generation_id = "session-gen-1".to_string();
@@ -28670,12 +28352,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added")
             let mut specs = build_expected_output_specs(std::slice::from_ref(&declared), tmp.path().to_str().unwrap(), None, None, false);
             specs[0].max_bytes = 8;
             specs[0].aggregate_acceptance_cap_bytes = 64;
-            let discovered = vec![acp::DiscoveredArtifact {
-                name: "proposal_review".to_string(),
-                content: br#"{"summary":"new","status":"green"}"#.to_vec(),
-                source_path: None,
-                source_kind,
-            }];
+            let discovered = vec![test_discovered_artifact("proposal_review", br#"{"summary":"new","status":"green"}"#.to_vec(), None, source_kind)];
             let settlement = build_declared_output_discovery_settlement(&specs, &discovered, &[]);
             assert_eq!(settlement.decisions[0].status, OutputDiscoveryStatus::Rejected);
             assert_eq!(settlement.decisions[0].reason, expected_reason);
@@ -28759,12 +28436,12 @@ SELECT * FROM changed UNION ALL SELECT * FROM added")
                 root_class: OutputRootClass::Worktree,
                 root_path: allowed_root.to_string_lossy().into_owned(),
             }];
-            let discovered = vec![acp::DiscoveredArtifact {
-                name: "proposal_review".to_string(),
-                content: br#"{"summary":"new","status":"green"}"#.to_vec(),
-                source_path: Some(target.to_string_lossy().into_owned()),
-                source_kind: acp::DiscoveredArtifactSourceKind::ExactPath,
-            }];
+            let discovered = vec![test_discovered_artifact(
+                "proposal_review",
+                br#"{"summary":"new","status":"green"}"#.to_vec(),
+                Some(target.to_string_lossy().into_owned()),
+                acp::DiscoveredArtifactSourceKind::ExactPath,
+            )];
             let settlement = build_declared_output_discovery_settlement(&specs, &discovered, &[]);
             assert_eq!(settlement.decisions[0].status, OutputDiscoveryStatus::Rejected);
             assert_eq!(settlement.decisions[0].reason, expected);
@@ -29637,14 +29314,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added")
     fn sec_p079_settlement_001_materialize_bails_on_missing_payload() {
         let tmp = tempfile::tempdir().unwrap();
         let target = tmp.path().join("output.json");
-        let declared = DeclaredOutput {
-            output_name: "out".to_string(),
-            target_path: target.to_string_lossy().into_owned(),
-            schema: None,
-            reuse_policy: None,
-            companion_output_name: None,
-            companion_path: None,
-        };
+        let declared = test_declared_output("out", target.to_string_lossy().into_owned(), None);
         let validation = TaskValidationSummary {
             output_results: vec![domain::validation::OutputValidationResult {
                 output_name: "out".to_string(),

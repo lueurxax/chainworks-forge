@@ -2,7 +2,7 @@
 //! Every repository and its archive use a marked disposable PostgreSQL instance.
 use anyhow::{Context, Result};
 use db::repos::workflow_outputs::{self as outputs, CommitOutputs};
-use domain::ids::{IdeaId, RunId, StageExecutionId};
+use domain::ids::{RunId, StageExecutionId};
 use sqlx::PgPool;
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -10,15 +10,9 @@ use std::{collections::BTreeMap, sync::Arc};
 mod grouped_publication;
 #[path = "review_storage/prefetch_cost.rs"]
 mod prefetch_cost;
-
-async fn begin_commit_tx(pool: &PgPool, key: &str) -> Result<db::writer::QueuedTransaction> {
-    let op = db::writer::class_a_operation(
-        "workflow_outputs.commit",
-        db::write_class::WriteLane::CriticalBarrier,
-        key,
-    );
-    db::writer::begin_registered_immediate_transaction(pool, op, "test").await
-}
+#[path = "support/review_harness.rs"]
+mod review_harness;
+use review_harness::{begin_commit_tx, seed_review_run_and_stage as seed_run};
 
 async fn setup_pg_file(filename: &str, max_conns: u32) -> Result<(tempfile::TempDir, String, PgPool, RunId, String, PgPool)> {
     let directory = tempfile::tempdir()?;
@@ -32,21 +26,7 @@ async fn setup_pg_file(filename: &str, max_conns: u32) -> Result<(tempfile::Temp
 }
 
 async fn commit_single(pool: &PgPool, run: RunId, stage: &str, key: &str, base: i64, name: &str, body: &str) -> Result<i64> {
-    let values = BTreeMap::from([(name.to_owned(), body.to_owned())]);
-    outputs::commit(pool, &request(run, stage, key, base, &[], &values)).await
-}
-
-async fn seed_run(pool: &PgPool, title: &str) -> Result<(RunId, String)> {
-    let run = RunId::new();
-    let idea = IdeaId::new().to_string();
-    let stage = StageExecutionId::new().to_string();
-    sqlx::query("INSERT INTO ideas(id,title,body,created_at) VALUES ($1,$2,'test','now')")
-        .bind(&idea).bind(title).execute(pool).await?;
-    sqlx::query("INSERT INTO runs(id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at,current_state) VALUES ($1,$2,'running','wf','wf','unused','unused','now','review')")
-        .bind(run.to_string()).bind(idea).execute(pool).await?;
-    sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at) VALUES ($1,$2,'review','review','running','now')")
-        .bind(&stage).bind(run.to_string()).execute(pool).await?;
-    Ok((run, stage))
+    review_harness::commit_output(pool, run, stage, None, base, key, &[], name, body).await
 }
 
 async fn setup() -> Result<(PgPool, RunId, String)> {
@@ -651,10 +631,7 @@ async fn postgres_embedded_decision_history_keeps_original_local_and_indexes_exa
         canonical
     );
     db::review_storage::search::project_event(&pool, event).await?;
-    let recipient = db::repos::review_source_access::Recipient::Principal {
-        run_id: run,
-        principal_id: "operator".to_owned(),
-    };
+    let recipient = review_harness::principal(run, "operator");
     let page = db::review_storage::search::search(
         &pool,
         &recipient,
@@ -722,21 +699,8 @@ async fn postgres_history_preserves_receipts_and_absences_across_cold_recovery()
         producing_generation: 1,
         source_sha256: db::evidence_spool::sha256_hex(b"legacy finding"),
     };
-    let recipient = db::repos::review_source_access::Recipient::Principal {
-        run_id: run,
-        principal_id: "alice".to_owned(),
-    };
-    db::repos::review_source_access::configure(
-        &pool,
-        run,
-        0,
-        &[db::repos::review_source_access::PolicyRule {
-            recipient: recipient.clone(),
-            source_name: source.name.clone(),
-            allowed: false,
-        }],
-    )
-    .await?;
+    let recipient = review_harness::principal(run, "alice");
+    review_harness::deny_source(&pool, run, 0, &recipient, &source.name).await?;
     let path=directory.path().join("sealed");
     let point=db::review_storage::recovery::cold::seal_owned(&pool,&path,None).await?;
     crate::pg_fixture::reject_other_backend(&pool,run).await?;

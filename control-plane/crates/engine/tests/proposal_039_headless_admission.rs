@@ -7,12 +7,14 @@
 mod repository;
 #[path = "p039_fixture/successor.rs"]
 mod successor;
+#[path = "support/headless_host.rs"]
+mod headless_host;
 
 use acp::{
     execution_root::resolve_execution_root,
     xcode_coordinator::{CoordinatorLimits, FixtureJournalAuthority, WorkspaceAccessCoordinator},
     xcode_headless::{HeadlessPeer, HeadlessPeerFactory, HeadlessWorkspaceController},
-    xcode_headless_host::{HeadlessHostInspector, HostSnapshot, ServiceGeneration, TrustedProject},
+    xcode_headless_host::{HeadlessHostInspector, HostSnapshot, TrustedProject},
     xcode_headless_runtime::{HeadlessPreparationInput, HeadlessProjectTrust, HeadlessRuntime},
     xcode_project_trust::ProjectTrustStore,
     ExecutionRequest, XcodeEffectJournal,
@@ -312,24 +314,11 @@ impl Fixture {
         let successor_project =
             TrustedProject::resolve(succ_root, Some(PROJECT), acp::current_process_uid()).unwrap();
         let host = Arc::new(FixtureHost {
-            snapshot: Mutex::new(HostSnapshot {
-                generation: ServiceGeneration {
-                    uid: acp::current_process_uid(),
-                    pid: 42,
-                    start_sec: 10,
-                    start_usec: 1,
-                    boot_id: "fixture-boot".into(),
-                    developer_dir: "/fixture/Developer".into(),
-                    executable: "/fixture/Xcode Service".into(),
-                    bundle_id: "com.apple.dt.mcp-server".into(),
-                    build: "fixture".into(),
-                    xcode_build: "27A266a".into(),
-                },
-                operator_home: base.clone(),
-                account_name: "fixture".into(),
-                darwin_tmpdir: base.clone(),
-                open_projects: vec![source.join(PROJECT), main.join(PROJECT)],
-            }),
+            snapshot: Mutex::new(headless_host::fixture_host_snapshot(
+                base.clone(),
+                base.clone(),
+                vec![source.join(PROJECT), main.join(PROJECT)],
+            )),
             calls: Mutex::new(Calls::default()),
             pool: pool.clone(),
         });

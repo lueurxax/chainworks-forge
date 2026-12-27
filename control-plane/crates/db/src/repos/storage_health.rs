@@ -178,50 +178,57 @@ pub async fn record_live_write_pressure_rollup(
     Ok(snapshot)
 }
 
-fn merge_write_pressure_payload(existing: Value, incoming: Value) -> Value {
+fn merge_object_fields(
+    existing: Value,
+    incoming: Value,
+    mut merge_entry: impl FnMut(&mut serde_json::Map<String, Value>, String, Value),
+) -> Value {
     let (mut existing, incoming) = match (existing, incoming) {
         (Value::Object(existing), Value::Object(incoming)) => (existing, incoming),
         (_, incoming) => return incoming,
     };
-
     for (key, incoming_value) in incoming {
+        merge_entry(&mut existing, key, incoming_value);
+    }
+    Value::Object(existing)
+}
+
+fn merge_write_pressure_payload(existing: Value, incoming: Value) -> Value {
+    merge_object_fields(existing, incoming, |existing, key, incoming_value| {
         if key == "rollup" {
             let existing_rollup = existing.remove("rollup").unwrap_or(Value::Null);
             existing.insert(key, merge_rollup_payload(existing_rollup, incoming_value));
         } else {
             existing.insert(key, incoming_value);
         }
-    }
+    })
+}
 
-    Value::Object(existing)
+fn merge_counter_or_gauge(
+    existing: &mut serde_json::Map<String, Value>,
+    key: String,
+    incoming_value: Value,
+) {
+    if is_additive_counter(&key) {
+        let sum = number_as_u64(existing.get(&key)) + number_as_u64(Some(&incoming_value));
+        existing.insert(key, json!(sum));
+    } else if is_max_gauge(&key) {
+        let max = number_as_u64(existing.get(&key)).max(number_as_u64(Some(&incoming_value)));
+        existing.insert(key, json!(max));
+    } else {
+        existing.insert(key, incoming_value);
+    }
 }
 
 fn merge_rollup_payload(existing: Value, incoming: Value) -> Value {
-    let (mut existing, incoming) = match (existing, incoming) {
-        (Value::Object(existing), Value::Object(incoming)) => (existing, incoming),
-        (_, incoming) => return incoming,
-    };
-
-    for (key, incoming_value) in incoming {
+    merge_object_fields(existing, incoming, |existing, key, incoming_value| {
         if key == "lanes" {
             let existing_lanes = existing.remove("lanes").unwrap_or(Value::Null);
             existing.insert(key, merge_lane_payloads(existing_lanes, incoming_value));
-        } else if is_additive_counter(&key) {
-            existing.insert(
-                key.clone(),
-                json!(number_as_u64(existing.get(&key)) + number_as_u64(Some(&incoming_value))),
-            );
-        } else if is_max_gauge(&key) {
-            existing.insert(
-                key.clone(),
-                json!(number_as_u64(existing.get(&key)).max(number_as_u64(Some(&incoming_value)))),
-            );
         } else {
-            existing.insert(key, incoming_value);
+            merge_counter_or_gauge(existing, key, incoming_value);
         }
-    }
-
-    Value::Object(existing)
+    })
 }
 
 fn merge_lane_payloads(existing: Value, incoming: Value) -> Value {
@@ -251,26 +258,7 @@ fn merge_lane_payloads(existing: Value, incoming: Value) -> Value {
 }
 
 fn merge_lane_payload(existing: Value, incoming: Value) -> Value {
-    let (mut existing, incoming) = match (existing, incoming) {
-        (Value::Object(existing), Value::Object(incoming)) => (existing, incoming),
-        (_, incoming) => return incoming,
-    };
-    for (key, incoming_value) in incoming {
-        if is_additive_counter(&key) {
-            existing.insert(
-                key.clone(),
-                json!(number_as_u64(existing.get(&key)) + number_as_u64(Some(&incoming_value))),
-            );
-        } else if is_max_gauge(&key) {
-            existing.insert(
-                key.clone(),
-                json!(number_as_u64(existing.get(&key)).max(number_as_u64(Some(&incoming_value)))),
-            );
-        } else {
-            existing.insert(key, incoming_value);
-        }
-    }
-    Value::Object(existing)
+    merge_object_fields(existing, incoming, merge_counter_or_gauge)
 }
 
 fn is_additive_counter(key: &str) -> bool {
@@ -321,6 +309,21 @@ pub fn reset_read_path_metrics_for_tests() {
     crate::metrics::reset_read_path_metrics_for_tests();
 }
 
+async fn run_subquery<T>(
+    section: &'static str,
+    failures: &mut Vec<Value>,
+    fallback: T,
+    fut: impl std::future::Future<Output = Result<T>>,
+) -> T {
+    match fut.await {
+        Ok(value) => value,
+        Err(err) => {
+            failures.push(storage_health_subquery_failure(section, &err));
+            fallback
+        }
+    }
+}
+
 pub async fn storage_health_with_writer(
     pool: &PgPool,
     writer_heartbeat: Option<&DbWriterHeartbeat>,
@@ -332,63 +335,53 @@ pub async fn storage_health_with_writer(
     let writer_snapshot = writer_heartbeat.map(DbWriterHeartbeat::snapshot);
     let lock_metrics = crate::pool::write_lock_metrics_snapshot();
     let mut subquery_failures = Vec::new();
-    let (pending_invalidations, projection_lag_ms) = match projection_invalidation_stats(pool).await
-    {
-        Ok(stats) => stats,
-        Err(err) => {
-            subquery_failures.push(storage_health_subquery_failure(
-                "projectionInvalidationStats",
-                &err,
-            ));
-            (0, None)
-        }
-    };
-    let projection_freshness = match projection_freshness_summary(pool).await {
-        Ok(rows) => rows,
-        Err(err) => {
-            subquery_failures.push(storage_health_subquery_failure("projectionFreshness", &err));
-            Vec::new()
-        }
-    };
-    let hot_read_guards = match hot_read_circuit_summary(pool).await {
-        Ok(rows) => rows,
-        Err(err) => {
-            subquery_failures.push(storage_health_subquery_failure("hotReadGuards", &err));
-            Vec::new()
-        }
-    };
-    let maintenance_operations = match maintenance_operations_summary(pool).await {
-        Ok(rows) => rows,
-        Err(err) => {
-            subquery_failures.push(storage_health_subquery_failure(
-                "maintenanceOperations",
-                &err,
-            ));
-            Vec::new()
-        }
-    };
-    let artifact_noise_projection = match artifact_noise_projection(pool).await {
-        Ok(value) => value,
-        Err(err) => {
-            subquery_failures.push(storage_health_subquery_failure(
-                "artifactNoiseProjection",
-                &err,
-            ));
-            unavailable_projection("artifact_noise_projection.v1")
-        }
-    };
-    let rollout = match rollout_readback(pool).await {
-        Ok(value) => value,
-        Err(err) => {
-            subquery_failures.push(storage_health_subquery_failure("rollout", &err));
-            json!({
-                "p087_storage_tiering_status": "degraded",
-                "p087_rollout_contract_status": "hold",
-                "p087_failure_reasons": [STORAGE_HEALTH_SUBQUERY_UNAVAILABLE],
-                "p087_hold_conditions": [STORAGE_HEALTH_SUBQUERY_UNAVAILABLE],
-            })
-        }
-    };
+    let (pending_invalidations, projection_lag_ms) = run_subquery(
+        "projectionInvalidationStats",
+        &mut subquery_failures,
+        (0, None),
+        projection_invalidation_stats(pool),
+    )
+    .await;
+    let projection_freshness = run_subquery(
+        "projectionFreshness",
+        &mut subquery_failures,
+        Vec::new(),
+        projection_freshness_summary(pool),
+    )
+    .await;
+    let hot_read_guards = run_subquery(
+        "hotReadGuards",
+        &mut subquery_failures,
+        Vec::new(),
+        hot_read_circuit_summary(pool),
+    )
+    .await;
+    let maintenance_operations = run_subquery(
+        "maintenanceOperations",
+        &mut subquery_failures,
+        Vec::new(),
+        maintenance_operations_summary(pool),
+    )
+    .await;
+    let artifact_noise_projection = run_subquery(
+        "artifactNoiseProjection",
+        &mut subquery_failures,
+        unavailable_projection("artifact_noise_projection.v1"),
+        artifact_noise_projection(pool),
+    )
+    .await;
+    let rollout = run_subquery(
+        "rollout",
+        &mut subquery_failures,
+        json!({
+            "p087_storage_tiering_status": "degraded",
+            "p087_rollout_contract_status": "hold",
+            "p087_failure_reasons": [STORAGE_HEALTH_SUBQUERY_UNAVAILABLE],
+            "p087_hold_conditions": [STORAGE_HEALTH_SUBQUERY_UNAVAILABLE],
+        }),
+        rollout_readback(pool),
+    )
+    .await;
 
     let is_pressure_stale = latest_pressure
         .as_ref()
@@ -588,11 +581,11 @@ async fn evaluate_p087_metrics(
             let critical = t["critical"].as_f64().unwrap_or(0.0);
 
             let value = match metric {
-                "mcp_hot_read_violation_total" => crate::metrics::get_counter(metric) as f64,
-                "storage_maintenance_reaper_sla_breach_total" => {
-                    crate::metrics::get_counter(metric) as f64
-                }
-                "projection_invalidation_coalesce_near_capacity_total" => {
+                "mcp_hot_read_violation_total"
+                | "storage_maintenance_reaper_sla_breach_total"
+                | "projection_invalidation_coalesce_near_capacity_total"
+                | "hot_read_circuit_open_total"
+                | "projection_invalidation_backlog_exceeded_total" => {
                     crate::metrics::get_counter(metric) as f64
                 }
                 "write_lock_wait_p95_ms" => crate::pool::write_lock_metrics_snapshot()
@@ -609,10 +602,6 @@ async fn evaluate_p087_metrics(
                 }
                 "projection_lag_ms" => {
                     crate::metrics::get_projection_lag_p95("global").unwrap_or(0) as f64
-                }
-                "hot_read_circuit_open_total" => crate::metrics::get_counter(metric) as f64,
-                "projection_invalidation_backlog_exceeded_total" => {
-                    crate::metrics::get_counter(metric) as f64
                 }
                 _ => 0.0,
             };
@@ -954,8 +943,12 @@ pub async fn runtime_health_projection(pool: &PgPool) -> Result<Value> {
 async fn rollout_readback(pool: &PgPool) -> Result<Value> {
     let mode = crate::hot_read_guard::LivenessMode::current();
     let mode_raw = std::env::var("CHAINWORKS_STORAGE_TIERING_READ_PATH_LIVENESS_MODE").ok();
+    let mode_is_valid = matches!(
+        mode_raw.as_deref(),
+        Some("observe" | "enforce" | "disabled")
+    );
     let mode_configured_value = match mode_raw.as_deref() {
-        Some("observe" | "enforce" | "disabled") => mode_raw.clone(),
+        Some(_) if mode_is_valid => mode_raw.clone(),
         Some(_) => Some("invalid".to_string()),
         None => None,
     };
@@ -965,10 +958,7 @@ async fn rollout_readback(pool: &PgPool) -> Result<Value> {
         || std::env::var("CHAINWORKS_ENV")
             .map(|value| value.eq_ignore_ascii_case("production"))
             .unwrap_or(false);
-    let invalid_mode = matches!(
-        mode_raw.as_deref(),
-        Some(value) if !matches!(value, "observe" | "enforce" | "disabled")
-    );
+    let invalid_mode = mode_raw.is_some() && !mode_is_valid;
     let mode_str = match mode {
         crate::hot_read_guard::LivenessMode::Enforce => "enforce",
         crate::hot_read_guard::LivenessMode::Disabled => "disabled",
@@ -1077,34 +1067,31 @@ async fn rollout_readback(pool: &PgPool) -> Result<Value> {
     // Collect all hold conditions; every criterion must pass before the contract is ready.
     let mut hold_conditions: Vec<&str> = Vec::new();
     let mut failure_reasons: Vec<&str> = Vec::new();
+    let mut push_hold = |cond: &'static str| {
+        hold_conditions.push(cond);
+        failure_reasons.push(cond);
+    };
 
     if status != "active" {
-        hold_conditions.push(status);
-        failure_reasons.push(status);
+        push_hold(status);
     }
     if invalid_mode {
-        hold_conditions.push("invalid_liveness_mode_config");
-        failure_reasons.push("invalid_liveness_mode_config");
+        push_hold("invalid_liveness_mode_config");
     }
     if !promotion_budget.promotion_budget_met {
-        hold_conditions.push("p087_hot_read_promotion_budget_pending");
-        failure_reasons.push("p087_hot_read_promotion_budget_pending");
+        push_hold("p087_hot_read_promotion_budget_pending");
     }
     if projection_freshness_degraded {
-        hold_conditions.push("p087_projection_freshness_degraded");
-        failure_reasons.push("p087_projection_freshness_degraded");
+        push_hold("p087_projection_freshness_degraded");
     }
     if !projection_freshness_window_met {
-        hold_conditions.push("p087_projection_freshness_window_not_met");
-        failure_reasons.push("p087_projection_freshness_window_not_met");
+        push_hold("p087_projection_freshness_window_not_met");
     }
     if backlog_exceeded {
-        hold_conditions.push("p087_projection_invalidation_backlog_exceeded");
-        failure_reasons.push("p087_projection_invalidation_backlog_exceeded");
+        push_hold("p087_projection_invalidation_backlog_exceeded");
     }
     if production_mode && mode != crate::hot_read_guard::LivenessMode::Enforce {
-        hold_conditions.push("p087_liveness_mode_not_enforced_in_production");
-        failure_reasons.push("p087_liveness_mode_not_enforced_in_production");
+        push_hold("p087_liveness_mode_not_enforced_in_production");
     }
 
     let is_ready = hold_conditions.is_empty();
@@ -1235,20 +1222,14 @@ async fn compute_promotion_budget(pool: &PgPool) -> Result<PromotionBudget> {
         (String, i64, i64, Option<i64>, Option<i64>),
     > = std::collections::HashMap::new();
     for row in &rows {
-        let surface: String = row.get("governed_surface");
-        let circuit_status: String = row.get("circuit_status");
-        let total_requests: i64 = row.get("total_requests");
-        let total_would_open: i64 = row.get("total_would_open");
-        let last_state_change: Option<i64> = row.get("last_state_change_at_ms");
-        let first_observed: Option<i64> = row.get("first_observed_at_ms");
         row_map.insert(
-            surface,
+            row.get::<String, _>("governed_surface"),
             (
-                circuit_status,
-                total_requests,
-                total_would_open,
-                last_state_change,
-                first_observed,
+                row.get::<String, _>("circuit_status"),
+                row.get::<i64, _>("total_requests"),
+                row.get::<i64, _>("total_would_open"),
+                row.get::<Option<i64>, _>("last_state_change_at_ms"),
+                row.get::<Option<i64>, _>("first_observed_at_ms"),
             ),
         );
     }
@@ -1507,11 +1488,11 @@ fn write_pressure_snapshot_json(snapshot: &StorageWritePressureSnapshot) -> Valu
 }
 
 async fn wal_health(pool: &PgPool) -> Value {
-    let unavailable = |reason: &str| {
+    let wal_payload = |available: bool, reason: Option<&str>, size_bytes: Option<i64>| {
         json!({
-            "available": false,
+            "available": available,
             "unavailableReason": reason,
-            "sizeBytes": null,
+            "sizeBytes": size_bytes,
             "warnSizeBytes": WARN_WAL_SIZE_BYTES,
             "criticalSizeBytes": CRITICAL_WAL_SIZE_BYTES,
             "lastCheckpointAt": null,
@@ -1521,22 +1502,15 @@ async fn wal_health(pool: &PgPool) -> Value {
 
     // pg_ls_waldir requires a monitoring grant. Do not elevate the runtime
     // role or substitute cumulative WAL bytes for the directory footprint.
-    let size_bytes=match sqlx::query_scalar::<_,i64>(
-        "SELECT coalesce(sum(size),0)::bigint FROM pg_catalog.pg_ls_waldir()")
-        .fetch_one(pool).await {
-        Ok(value)=>value,
-        Err(_)=>return unavailable("wal_size_probe_failed"),
-    };
-
-    json!({
-        "available": true,
-        "unavailableReason": null,
-        "sizeBytes": size_bytes,
-        "warnSizeBytes": WARN_WAL_SIZE_BYTES,
-        "criticalSizeBytes": CRITICAL_WAL_SIZE_BYTES,
-        "lastCheckpointAt": null,
-        "checkpointDurationP95Ms": null
-    })
+    match sqlx::query_scalar::<_, i64>(
+        "SELECT coalesce(sum(size),0)::bigint FROM pg_catalog.pg_ls_waldir()",
+    )
+    .fetch_one(pool)
+    .await
+    {
+        Ok(value) => wal_payload(true, None, Some(value)),
+        Err(_) => wal_payload(false, Some("wal_size_probe_failed"), None),
+    }
 }
 
 fn live_write_pressure_json(updated_at: DateTime<Utc>, snapshot: &DbWriterHealthSnapshot) -> Value {
@@ -1798,6 +1772,25 @@ SELECT * FROM changed UNION ALL SELECT * FROM added";
         }
     }
 
+    fn find_json_row<'a>(items: &'a Value, field: &str, expected: &str) -> &'a Value {
+        items
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row[field] == expected)
+            .unwrap_or_else(|| panic!("missing row with {field}={expected}"))
+    }
+
+    fn assert_hold_condition(fields: &Value, expected: &str) {
+        let hold_conditions = fields["rollout_contract_hold_conditions"]
+            .as_array()
+            .expect("rollout_contract_hold_conditions must be an array");
+        assert!(
+            hold_conditions.iter().any(|c| c.as_str() == Some(expected)),
+            "hold_conditions must include {expected}, got: {hold_conditions:?}"
+        );
+    }
+
     fn assert_writer_latency_metrics(health: &serde_json::Value) {
         let w = &health["writer"];
         assert_eq!(w["alive"], true);
@@ -2017,12 +2010,8 @@ SELECT * FROM changed UNION ALL SELECT * FROM added";
         .await;
 
         let health = storage_health(&pool).await.unwrap();
-        let row = health["projectionFreshness"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|row| row["projectionName"] == "runs_home" && row["sourceName"] == "runs")
-            .expect("projection freshness row must be present");
+        let row = find_json_row(&health["projectionFreshness"], "projectionName", "runs_home");
+        assert_eq!(row["sourceName"], "runs");
         assert_eq!(row["isPoisoned"], true);
         assert_eq!(row["lastError"], "projection_invalidation_backlog_exceeded");
         assert!(row["throttledUntilMs"].as_i64().is_some());
@@ -2054,12 +2043,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added";
         .await;
 
         let health = storage_health(&pool).await.unwrap();
-        let operation = health["maintenanceOperations"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|row| row["operationKind"] == "repair_slot")
-            .expect("repair operation should be returned");
+        let operation = find_json_row(&health["maintenanceOperations"], "operationKind", "repair_slot");
         let public_id = operation["id"].as_str().unwrap();
         assert_ne!(public_id, "raw-maintenance-operation-id");
         assert!(public_id.starts_with("maintenance_operation:"), "operation id must be an opaque public reference");
@@ -2088,12 +2072,8 @@ SELECT * FROM changed UNION ALL SELECT * FROM added";
         .await;
 
         let health = storage_health(&pool).await.unwrap();
-        let row = health["projectionFreshness"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|row| row["projectionName"] == "runs_home" && row["sourceName"] == "runs")
-            .expect("projection freshness row must be present");
+        let row = find_json_row(&health["projectionFreshness"], "projectionName", "runs_home");
+        assert_eq!(row["sourceName"], "runs");
         assert_eq!(row["lastError"], "projection_error");
     }
 
@@ -2126,12 +2106,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added";
         .await;
 
         let health = storage_health(&pool).await.unwrap();
-        let row = health["projectionFreshness"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|row| row["projectionName"] == "runs_home")
-            .unwrap();
+        let row = find_json_row(&health["projectionFreshness"], "projectionName", "runs_home");
         assert_eq!(row["lastError"], "projection_error");
         assert_ne!(row["lastError"], "github_pat_secretvalue");
 
@@ -2211,12 +2186,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added";
         .unwrap();
 
         let health = storage_health(&pool).await.unwrap();
-        let guard = health["hotReadGuards"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|row| row["governedSurface"] == "storage.health")
-            .expect("storage.health guard should be returned");
+        let guard = find_json_row(&health["hotReadGuards"], "governedSurface", "storage.health");
         assert_eq!(guard["lastViolationKind"], "timeout");
         let rendered = guard["lastViolationKind"].to_string();
         assert!(!rendered.contains("/Users/user"));
@@ -2403,13 +2373,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added";
         assert_eq!(fields["p087_promotion_budget_met"], false);
         assert_eq!(fields["rollout_contract_status"], "hold");
         assert_eq!(fields["rollout_contract_decision"], "hold");
-        let hold_conditions = fields["rollout_contract_hold_conditions"]
-            .as_array()
-            .expect("rollout_contract_hold_conditions must be an array");
-        assert!(
-            hold_conditions.iter().any(|c| c.as_str() == Some("p087_hot_read_promotion_budget_pending")),
-            "hold_conditions must include p087_hot_read_promotion_budget_pending, got: {hold_conditions:?}"
-        );
+        assert_hold_condition(&fields, "p087_hot_read_promotion_budget_pending");
     }
 
     #[tokio::test]
@@ -2425,13 +2389,11 @@ SELECT * FROM changed UNION ALL SELECT * FROM added";
         let budget = compute_promotion_budget(&pool).await.unwrap();
         assert!(!budget.promotion_budget_met, "promotion_budget_met must be false when a canonical circuit is open");
         assert_eq!(budget.aggregate_circuit_state, "open");
-        let open_surface = budget
-            .per_surface
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|s| s["governed_surface"] == CANONICAL_HOT_READ_SURFACES[0])
-            .unwrap();
+        let open_surface = find_json_row(
+            &budget.per_surface,
+            "governed_surface",
+            CANONICAL_HOT_READ_SURFACES[0],
+        );
         assert!(!open_surface["promotion_ready"].as_bool().unwrap_or(true), "open surface must not be promotion_ready");
         assert_eq!(open_surface["circuit_status"], "open");
     }
@@ -2470,13 +2432,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added";
         let fields = p087_rollout_readback_fields(&pool).await;
         assert_eq!(fields["p087_per_projection_freshness"], "window_pending");
         assert_eq!(fields["rollout_contract_status"], "hold");
-        let hold_conditions = fields["rollout_contract_hold_conditions"]
-            .as_array()
-            .expect("hold_conditions must be an array");
-        assert!(
-            hold_conditions.iter().any(|c| c.as_str() == Some("p087_projection_freshness_window_not_met")),
-            "hold_conditions must include p087_projection_freshness_window_not_met: {hold_conditions:?}"
-        );
+        assert_hold_condition(&fields, "p087_projection_freshness_window_not_met");
     }
 
     #[tokio::test]

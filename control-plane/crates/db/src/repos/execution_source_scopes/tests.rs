@@ -3,6 +3,7 @@ use std::{collections::BTreeMap, sync::Arc};
 use std::{path::PathBuf, time::Duration};
 
 use crate::repos::workflow_outputs::{self as outputs, CommitOutputs};
+use crate::test_harness::{clear_store_tables, stop_shared_writer};
 use crate::writer::{register_shared_writer, DbWriter};
 use anyhow::Result;
 use domain::ids::{AgentExecutionId, IdeaId, RunId, StageExecutionId};
@@ -159,20 +160,13 @@ async fn temp_pool(name: &str) -> Result<(tempfile::TempDir, String, PgPool)> {
 }
 
 async fn close_pool(p: &PgPool) {
-    if let Some(writer) = crate::writer::shared_writer_for(p).await {
-        writer.shutdown().await;
-    }
-    p.close().await;
+    stop_shared_writer(p).await;
 }
 
 async fn hold_connections(
     p: &PgPool,
 ) -> Result<Vec<sqlx::pool::PoolConnection<sqlx::Postgres>>> {
-    let mut held = Vec::new();
-    for _ in 0..p.options().get_max_connections() {
-        held.push(p.acquire().await?);
-    }
-    Ok(held)
+    crate::test_harness::hold_connections(p, 0).await
 }
 
 async fn plan_creation(
@@ -510,14 +504,7 @@ async fn bound_scope_revocation_and_provider_ownership_respect_publication_order
         .bind(next.scope_id()).fetch_one(&detached).await?;
     assert_eq!(completed, 1);
     close_pool(&detached).await;
-    let mut cleanup = restored.begin().await?;
-    for sql in [
-        "DELETE FROM public.run_progress WHERE store_id=$1",
-        "DELETE FROM public.session_stores WHERE store_id=$1",
-    ] {
-        sqlx::query(sql).bind(&store.id).execute(&mut *cleanup).await?;
-    }
-    cleanup.commit().await?;
+    clear_store_tables(&restored, &store.id, &["run_progress", "session_stores"]).await?;
     restored.close().await;
     Ok(())
 }

@@ -222,6 +222,21 @@ pub async fn insert_event_tx(tx: &mut Transaction<'_, Postgres>, event: &Session
     Ok(())
 }
 
+async fn list_generations_for_lineage_exec<'e>(
+    executor: impl sqlx::Executor<'e, Database = Postgres>,
+    lineage_id: &str,
+) -> Result<Vec<SessionGeneration>> {
+    let rows = sqlx::query(select_generation!(
+        "WHERE lineage_id = $1 ORDER BY generation ASC"
+    ))
+    .bind(lineage_id)
+    .fetch_all(executor)
+    .await
+    .context("list session_generations for lineage")?;
+
+    rows.into_iter().map(parse_generation_row).collect()
+}
+
 pub async fn list_generations_for_lineage(
     pool: &PgPool,
     lineage_id: &str,
@@ -229,30 +244,42 @@ pub async fn list_generations_for_lineage(
     if let Some(reader) = Reader::installed(pool).await? {
         return reader.generations(Generations::All(lineage_id)).await;
     }
-    let rows = sqlx::query(
-        select_generation!("WHERE lineage_id = $1 ORDER BY generation ASC"),
-    )
-    .bind(lineage_id)
-    .fetch_all(pool)
-    .await
-    .context("list session_generations for lineage")?;
-
-    rows.into_iter().map(parse_generation_row).collect()
+    list_generations_for_lineage_exec(pool, lineage_id).await
 }
 
 pub async fn list_generations_for_lineage_tx(
     tx: &mut Transaction<'_, Postgres>,
     lineage_id: &str,
 ) -> Result<Vec<SessionGeneration>> {
-    let rows = sqlx::query(
-        select_generation!("WHERE lineage_id = $1 ORDER BY generation ASC"),
-    )
-    .bind(lineage_id)
-    .fetch_all(&mut **tx)
-    .await
-    .context("list session_generations for lineage")?;
+    list_generations_for_lineage_exec(&mut **tx, lineage_id).await
+}
 
-    rows.into_iter().map(parse_generation_row).collect()
+async fn find_lineage_by_run_and_key_exec<'e>(
+    executor: impl sqlx::Executor<'e, Database = Postgres>,
+    run_id: &str,
+    lineage_key: &str,
+) -> Result<Option<SessionLineage>> {
+    let row = sqlx::query(select_lineage!("WHERE run_id = $1 AND lineage_id = $2"))
+        .bind(run_id)
+        .bind(lineage_key)
+        .fetch_optional(executor)
+        .await
+        .context("find session_lineage by run and key")?;
+
+    row.map(parse_lineage_row).transpose()
+}
+
+async fn find_lineage_by_id_exec<'e>(
+    executor: impl sqlx::Executor<'e, Database = Postgres>,
+    lineage_row_id: &str,
+) -> Result<Option<SessionLineage>> {
+    let row = sqlx::query(select_lineage!("WHERE id = $1"))
+        .bind(lineage_row_id)
+        .fetch_optional(executor)
+        .await
+        .context("find session_lineage by id")?;
+
+    row.map(parse_lineage_row).transpose()
 }
 
 pub async fn find_lineage_by_run_and_key(
@@ -261,18 +288,9 @@ pub async fn find_lineage_by_run_and_key(
     lineage_key: &str,
 ) -> Result<Option<SessionLineage>> {
     if let Some(reader) = Reader::installed(pool).await? {
-        return reader.lineage(run_id,Some(lineage_key)).await;
+        return reader.lineage(run_id, Some(lineage_key)).await;
     }
-    let row = sqlx::query(
-        select_lineage!("WHERE run_id = $1 AND lineage_id = $2"),
-    )
-    .bind(run_id)
-    .bind(lineage_key)
-    .fetch_optional(pool)
-    .await
-    .context("find session_lineage by run and key")?;
-
-    row.map(parse_lineage_row).transpose()
+    find_lineage_by_run_and_key_exec(pool, run_id, lineage_key).await
 }
 
 pub async fn find_lineage_by_id(
@@ -280,17 +298,9 @@ pub async fn find_lineage_by_id(
     lineage_row_id: &str,
 ) -> Result<Option<SessionLineage>> {
     if let Some(reader) = Reader::installed(pool).await? {
-        return reader.lineage(lineage_row_id,None).await;
+        return reader.lineage(lineage_row_id, None).await;
     }
-    let row = sqlx::query(
-        select_lineage!("WHERE id = $1"),
-    )
-    .bind(lineage_row_id)
-    .fetch_optional(pool)
-    .await
-    .context("find session_lineage by id")?;
-
-    row.map(parse_lineage_row).transpose()
+    find_lineage_by_id_exec(pool, lineage_row_id).await
 }
 
 pub async fn find_lineage_by_run_and_key_tx(
@@ -298,31 +308,42 @@ pub async fn find_lineage_by_run_and_key_tx(
     run_id: &str,
     lineage_key: &str,
 ) -> Result<Option<SessionLineage>> {
-    let row = sqlx::query(
-        select_lineage!("WHERE run_id = $1 AND lineage_id = $2"),
-    )
-    .bind(run_id)
-    .bind(lineage_key)
-    .fetch_optional(&mut **tx)
-    .await
-    .context("find session_lineage by run and key")?;
-
-    row.map(parse_lineage_row).transpose()
+    find_lineage_by_run_and_key_exec(&mut **tx, run_id, lineage_key).await
 }
 
 pub async fn find_lineage_by_id_tx(
     tx: &mut Transaction<'_, Postgres>,
     lineage_row_id: &str,
 ) -> Result<Option<SessionLineage>> {
-    let row = sqlx::query(
-        select_lineage!("WHERE id = $1"),
-    )
-    .bind(lineage_row_id)
-    .fetch_optional(&mut **tx)
-    .await
-    .context("find session_lineage by id")?;
+    find_lineage_by_id_exec(&mut **tx, lineage_row_id).await
+}
 
-    row.map(parse_lineage_row).transpose()
+async fn find_active_generation_exec<'e>(
+    executor: impl sqlx::Executor<'e, Database = Postgres>,
+    lineage_id: &str,
+) -> Result<Option<SessionGeneration>> {
+    let row = sqlx::query(select_generation_g!(
+        "INNER JOIN session_lineages l ON l.active_generation_id = g.id WHERE l.id = $1"
+    ))
+    .bind(lineage_id)
+    .fetch_optional(executor)
+    .await
+    .context("find active session_generation")?;
+
+    row.map(parse_generation_row).transpose()
+}
+
+async fn find_generation_by_id_exec<'e>(
+    executor: impl sqlx::Executor<'e, Database = Postgres>,
+    generation_id: &str,
+) -> Result<Option<SessionGeneration>> {
+    let row = sqlx::query(select_generation!("WHERE id = $1"))
+        .bind(generation_id)
+        .fetch_optional(executor)
+        .await
+        .context("find session_generation by id")?;
+
+    row.map(parse_generation_row).transpose()
 }
 
 pub async fn find_active_generation(
@@ -332,17 +353,7 @@ pub async fn find_active_generation(
     if let Some(reader) = Reader::installed(pool).await? {
         return Ok(reader.generations(Generations::Active(lineage_id)).await?.pop());
     }
-    let row = sqlx::query(
-        select_generation_g!(
-            "INNER JOIN session_lineages l ON l.active_generation_id = g.id WHERE l.id = $1"
-        ),
-    )
-    .bind(lineage_id)
-    .fetch_optional(pool)
-    .await
-    .context("find active session_generation")?;
-
-    row.map(parse_generation_row).transpose()
+    find_active_generation_exec(pool, lineage_id).await
 }
 
 pub async fn find_generation_by_id(
@@ -352,67 +363,25 @@ pub async fn find_generation_by_id(
     if let Some(reader) = Reader::installed(pool).await? {
         return Ok(reader.generations(Generations::Id(generation_id)).await?.pop());
     }
-    let row = sqlx::query(
-        select_generation!("WHERE id = $1"),
-    )
-    .bind(generation_id)
-    .fetch_optional(pool)
-    .await
-    .context("find session_generation by id")?;
-
-    row.map(parse_generation_row).transpose()
+    find_generation_by_id_exec(pool, generation_id).await
 }
 
 pub async fn find_active_generation_tx(
     tx: &mut Transaction<'_, Postgres>,
     lineage_id: &str,
 ) -> Result<Option<SessionGeneration>> {
-    let row = sqlx::query(
-        select_generation_g!(
-            "INNER JOIN session_lineages l ON l.active_generation_id = g.id WHERE l.id = $1"
-        ),
-    )
-    .bind(lineage_id)
-    .fetch_optional(&mut **tx)
-    .await
-    .context("find active session_generation")?;
-
-    row.map(parse_generation_row).transpose()
+    find_active_generation_exec(&mut **tx, lineage_id).await
 }
 
 pub async fn find_generation_by_id_tx(
     tx: &mut Transaction<'_, Postgres>,
     generation_id: &str,
 ) -> Result<Option<SessionGeneration>> {
-    let row = sqlx::query(
-        select_generation!("WHERE id = $1"),
-    )
-    .bind(generation_id)
-    .fetch_optional(&mut **tx)
-    .await
-    .context("find session_generation by id")?;
-
-    row.map(parse_generation_row).transpose()
+    find_generation_by_id_exec(&mut **tx, generation_id).await
 }
 
-pub async fn next_generation_number(pool: &PgPool, lineage_id: &str) -> Result<i64> {
-    if let Some(reader) = Reader::installed(pool).await? {
-        return reader.next(lineage_id).await;
-    }
-    let row = sqlx::query(
-        r#"SELECT COALESCE(MAX(generation), 0) + 1 AS next_generation
-           FROM session_generations
-           WHERE lineage_id = $1"#,
-    )
-    .bind(lineage_id)
-    .fetch_one(pool)
-    .await
-    .context("compute next session generation number")?;
-    Ok(row.get("next_generation"))
-}
-
-pub async fn next_generation_number_tx(
-    tx: &mut Transaction<'_, Postgres>,
+async fn next_generation_number_exec<'e>(
+    executor: impl sqlx::Executor<'e, Database = Postgres>,
     lineage_id: &str,
 ) -> Result<i64> {
     let row = sqlx::query(
@@ -421,10 +390,24 @@ pub async fn next_generation_number_tx(
            WHERE lineage_id = $1"#,
     )
     .bind(lineage_id)
-    .fetch_one(&mut **tx)
+    .fetch_one(executor)
     .await
     .context("compute next session generation number")?;
     Ok(row.get("next_generation"))
+}
+
+pub async fn next_generation_number(pool: &PgPool, lineage_id: &str) -> Result<i64> {
+    if let Some(reader) = Reader::installed(pool).await? {
+        return reader.next(lineage_id).await;
+    }
+    next_generation_number_exec(pool, lineage_id).await
+}
+
+pub async fn next_generation_number_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    lineage_id: &str,
+) -> Result<i64> {
+    next_generation_number_exec(&mut **tx, lineage_id).await
 }
 
 pub async fn set_active_generation(
@@ -696,14 +679,11 @@ pub async fn touch_generation_activity(
     Ok(())
 }
 
-pub async fn count_generation_events(
-    pool: &PgPool,
+async fn count_generation_events_exec<'e>(
+    executor: impl sqlx::Executor<'e, Database = Postgres>,
     generation_id: &str,
     event_type: SessionEventType,
 ) -> Result<i64> {
-    if let Some(reader) = Reader::installed(pool).await? {
-        return reader.count(generation_id,session_event_type_to_str(&event_type),None).await;
-    }
     let row = sqlx::query(
         r#"SELECT COUNT(*) AS event_count
            FROM session_events
@@ -712,10 +692,21 @@ pub async fn count_generation_events(
     )
     .bind(generation_id)
     .bind(session_event_type_to_str(&event_type))
-    .fetch_one(pool)
+    .fetch_one(executor)
     .await
     .context("count session generation events")?;
     Ok(row.get("event_count"))
+}
+
+pub async fn count_generation_events(
+    pool: &PgPool,
+    generation_id: &str,
+    event_type: SessionEventType,
+) -> Result<i64> {
+    if let Some(reader) = Reader::installed(pool).await? {
+        return reader.count(generation_id, session_event_type_to_str(&event_type), None).await;
+    }
+    count_generation_events_exec(pool, generation_id, event_type).await
 }
 
 pub async fn count_generation_events_for_agent_execution(
@@ -748,18 +739,7 @@ pub async fn count_generation_events_tx(
     generation_id: &str,
     event_type: SessionEventType,
 ) -> Result<i64> {
-    let row = sqlx::query(
-        r#"SELECT COUNT(*) AS event_count
-           FROM session_events
-           WHERE generation_id = $1
-             AND event_type = $2"#,
-    )
-    .bind(generation_id)
-    .bind(session_event_type_to_str(&event_type))
-    .fetch_one(&mut **tx)
-    .await
-    .context("count session generation events")?;
-    Ok(row.get("event_count"))
+    count_generation_events_exec(&mut **tx, generation_id, event_type).await
 }
 
 pub async fn update_generation_runtime_session(
