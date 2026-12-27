@@ -292,44 +292,15 @@ pub async fn sweep_evidence_orphans(
     let runs_root = canonical_artifact_root.join("evidence").join("runs");
 
     // Use symlink_metadata (no-follow) to check existence without following symlinks (H-002).
-    match std::fs::symlink_metadata(&runs_root) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(OrphanSweepReport::default());
-        }
-        Err(e) => return Err(anyhow::Error::from(e).context("stat evidence/runs for sweep")),
-        Ok(meta) if meta.file_type().is_symlink() => {
-            return Err(anyhow::anyhow!(
-                "evidence/runs is a symlink; refusing sweep traversal (P075-SEC-H002)"
-            ));
-        }
-        Ok(meta) if !meta.is_dir() => {
-            return Err(anyhow::anyhow!(
-                "evidence/runs exists but is not a directory"
-            ));
-        }
-        Ok(_) => {}
+    if !verify_sweep_dir(&runs_root, "evidence/runs", "stat evidence/runs for sweep")? {
+        return Ok(OrphanSweepReport::default());
     }
 
     let root = if let Some(run_id) = run_id {
         let scoped_root = runs_root.join(run_id);
-        match std::fs::symlink_metadata(&scoped_root) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                return Ok(OrphanSweepReport::default());
-            }
-            Err(e) => {
-                return Err(anyhow::Error::from(e).context("stat scoped evidence/run for sweep"))
-            }
-            Ok(meta) if meta.file_type().is_symlink() => {
-                return Err(anyhow::anyhow!(
-                    "evidence/runs/{run_id} is a symlink; refusing sweep traversal (P075-SEC-H002)"
-                ));
-            }
-            Ok(meta) if !meta.is_dir() => {
-                return Err(anyhow::anyhow!(
-                    "evidence/runs/{run_id} exists but is not a directory"
-                ));
-            }
-            Ok(_) => {}
+        let label = format!("evidence/runs/{run_id}");
+        if !verify_sweep_dir(&scoped_root, &label, "stat scoped evidence/run for sweep")? {
+            return Ok(OrphanSweepReport::default());
         }
         scoped_root
     } else {
@@ -533,6 +504,35 @@ struct EvidenceLayout<'a> {
     kind: EvidenceKind,
 }
 
+fn verify_sweep_dir(path: &Path, label: &str, stat_ctx: &'static str) -> Result<bool> {
+    match std::fs::symlink_metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(anyhow::Error::from(e).context(stat_ctx)),
+        Ok(meta) if meta.file_type().is_symlink() => Err(anyhow::anyhow!(
+            "{label} is a symlink; refusing sweep traversal (P075-SEC-H002)"
+        )),
+        Ok(meta) if !meta.is_dir() => {
+            Err(anyhow::anyhow!("{label} exists but is not a directory"))
+        }
+        Ok(_) => Ok(true),
+    }
+}
+
+fn validate_spool_dir_meta(
+    meta: &std::fs::Metadata,
+    path: &Path,
+    symlink_msg: &str,
+    non_dir_msg: &str,
+) -> Result<()> {
+    if meta.file_type().is_symlink() {
+        return Err(anyhow::anyhow!("{symlink_msg}: {}", path.display()));
+    }
+    if !meta.is_dir() {
+        return Err(anyhow::anyhow!("{non_dir_msg}: {}", path.display()));
+    }
+    Ok(())
+}
+
 fn parse_evidence_layout(relative_path: &str) -> Option<EvidenceLayout<'_>> {
     let mut segments = relative_path.split('/');
     if segments.next()? != "evidence" || segments.next()? != "runs" {
@@ -615,22 +615,12 @@ pub(crate) async fn create_spool_parent_safe(
         }
 
         match tokio::fs::symlink_metadata(&current).await {
-            Ok(meta) if meta.file_type().is_symlink() => {
-                return Err(anyhow::anyhow!(
-                    "spool path component is a symlink; not permitted in evidence tree \
-                     (P075-SEC-H001): {}",
-                    current.display()
-                ));
-            }
-            Ok(meta) if meta.is_dir() => {
-                // Existing real directory — continue.
-            }
-            Ok(_) => {
-                return Err(anyhow::anyhow!(
-                    "spool path component exists but is not a directory (P075-SEC-H001): {}",
-                    current.display()
-                ));
-            }
+            Ok(meta) => validate_spool_dir_meta(
+                &meta,
+                &current,
+                "spool path component is a symlink; not permitted in evidence tree (P075-SEC-H001)",
+                "spool path component exists but is not a directory (P075-SEC-H001)",
+            )?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 #[cfg(unix)]
                 let create_result = tokio::fs::DirBuilder::new()
@@ -650,26 +640,15 @@ pub(crate) async fn create_spool_parent_safe(
                 // Post-create verify: confirm we actually created a real directory.
                 // Guards against a race where another process created the directory
                 // or swapped in a symlink between our symlink_metadata check and mkdir.
-                match tokio::fs::symlink_metadata(&current).await {
-                    Ok(m) if m.file_type().is_symlink() => {
-                        return Err(anyhow::anyhow!(
-                            "spool directory became a symlink after mkdir; \
-                             concurrent filesystem race detected (P075-SEC-001): {}",
-                            current.display()
-                        ));
-                    }
-                    Ok(m) if m.is_dir() => {} // confirmed real directory
-                    Ok(_) => {
-                        return Err(anyhow::anyhow!(
-                            "spool path is not a directory after mkdir (P075-SEC-001): {}",
-                            current.display()
-                        ));
-                    }
-                    Err(e) => {
-                        return Err(anyhow::Error::from(e)
-                            .context(format!("post-mkdir stat of {}", current.display())));
-                    }
-                }
+                let meta = tokio::fs::symlink_metadata(&current)
+                    .await
+                    .with_context(|| format!("post-mkdir stat of {}", current.display()))?;
+                validate_spool_dir_meta(
+                    &meta,
+                    &current,
+                    "spool directory became a symlink after mkdir; concurrent filesystem race detected (P075-SEC-001)",
+                    "spool path is not a directory after mkdir (P075-SEC-001)",
+                )?;
             }
             Err(e) => {
                 return Err(anyhow::Error::from(e)
@@ -809,6 +788,10 @@ async fn check_existing_spool_file(
     ))
 }
 
+fn hex_encode_digest(digest: &[u8]) -> String {
+    digest.iter().map(|b| format!("{b:02x}")).collect()
+}
+
 /// Stream-hash a file in 64 KiB chunks, returning 64 lowercase hex characters.
 /// Avoids reading the entire file into memory (SEC-002).
 fn sha256_file_streaming(path: &Path) -> std::io::Result<String> {
@@ -825,19 +808,14 @@ fn sha256_file_streaming(path: &Path) -> std::io::Result<String> {
         }
         hasher.update(&buf[..n]);
     }
-    Ok(hasher
-        .finalize()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect())
+    Ok(hex_encode_digest(hasher.finalize().as_slice()))
 }
 
 /// Compute SHA-256 and return 64 lowercase hex characters.
 pub fn sha256_hex(data: &[u8]) -> String {
     let mut hasher = sha2::Sha256::new();
     hasher.update(data);
-    let hash = hasher.finalize();
-    hash.iter().map(|b| format!("{b:02x}")).collect()
+    hex_encode_digest(hasher.finalize().as_slice())
 }
 
 // ─── Tests ────────────────────────────────────────────────────────────────────
@@ -847,18 +825,33 @@ mod tests {
     use super::*;
     use tempfile::TempDir;
 
+    fn spool_rel(run: &str, kind_dir: &str, file: &str) -> String {
+        format!("evidence/runs/{run}/stages/s-1/agents/a-1/{kind_dir}/{file}")
+    }
+
+    async fn write_sample(
+        dir: &TempDir,
+        run: &str,
+        kind_dir: &str,
+        file: &str,
+        content: &[u8],
+    ) -> SpoolFileOutput {
+        write_spool_file(dir.path(), run, &spool_rel(run, kind_dir, file), content)
+            .await
+            .expect("write_spool_file should succeed")
+    }
+
+    #[cfg(unix)]
+    fn perm_mode(path: &Path) -> u32 {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(path).unwrap().permissions().mode() & 0o777
+    }
+
     #[tokio::test]
     async fn write_spool_file_produces_correct_checksum_and_size() {
         let dir = TempDir::new().unwrap();
         let content = b"hello evidence spool";
-        let output = write_spool_file(
-            dir.path(),
-            "run-test",
-            "evidence/runs/run-test/stages/s-1/agents/a-1/transcripts/test.bin",
-            content,
-        )
-        .await
-        .expect("write_spool_file should succeed");
+        let output = write_sample(&dir, "run-test", "transcripts", "test.bin", content).await;
 
         assert_eq!(output.size_bytes, content.len() as u64);
         assert_eq!(output.checksum_algorithm, "sha256");
@@ -874,16 +867,11 @@ mod tests {
     #[tokio::test]
     async fn write_spool_file_leaves_no_temp_file_on_success() {
         let dir = TempDir::new().unwrap();
-        let spool_path = "evidence/runs/run-test/stages/s-1/agents/a-1/transcripts/clean.bin";
-        write_spool_file(dir.path(), "run-test", spool_path, b"data")
-            .await
-            .unwrap();
+        let output = write_sample(&dir, "run-test", "transcripts", "clean.bin", b"data").await;
         // No .tmp.* files should remain after success.
         let mut tmp_count = 0usize;
-        let leaf_dir = dir
-            .path()
-            .join("evidence/runs/run-test/stages/s-1/agents/a-1/transcripts");
-        let mut rd = tokio::fs::read_dir(&leaf_dir).await.unwrap();
+        let leaf_dir = output.absolute_path.parent().unwrap();
+        let mut rd = tokio::fs::read_dir(leaf_dir).await.unwrap();
         while let Some(entry) = rd.next_entry().await.unwrap() {
             if entry.file_name().to_string_lossy().contains(".tmp.") {
                 tmp_count += 1;
@@ -895,15 +883,7 @@ mod tests {
     #[tokio::test]
     async fn verify_spool_file_ok_when_matches() {
         let dir = TempDir::new().unwrap();
-        let content = b"verify me";
-        let output = write_spool_file(
-            dir.path(),
-            "run-v",
-            "evidence/runs/run-v/stages/s-1/agents/a-1/receipts/check.bin",
-            content,
-        )
-        .await
-        .unwrap();
+        let output = write_sample(&dir, "run-v", "receipts", "check.bin", b"verify me").await;
         let result = verify_spool_file(&output.absolute_path, &output.checksum)
             .await
             .unwrap();
@@ -921,14 +901,7 @@ mod tests {
     #[tokio::test]
     async fn verify_spool_file_mismatch_when_content_changed() {
         let dir = TempDir::new().unwrap();
-        let output = write_spool_file(
-            dir.path(),
-            "run-t",
-            "evidence/runs/run-t/stages/s-1/agents/a-1/stdout/tamper.bin",
-            b"original",
-        )
-        .await
-        .unwrap();
+        let output = write_sample(&dir, "run-t", "stdout", "tamper.bin", b"original").await;
         // Overwrite with different content.
         tokio::fs::write(&output.absolute_path, b"tampered")
             .await
@@ -1023,7 +996,7 @@ mod tests {
         let result = write_spool_file(
             artifact_dir.path(),
             "run-1",
-            "evidence/runs/run-1/stages/s-1/agents/a-1/transcripts/secret.bin",
+            &spool_rel("run-1", "transcripts", "secret.bin"),
             b"data",
         )
         .await;
@@ -1058,23 +1031,16 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn write_spool_file_creates_files_with_mode_0600() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = TempDir::new().unwrap();
-
-        let output = write_spool_file(
-            dir.path(),
+        let output = write_sample(
+            &dir,
             "run-p",
-            "evidence/runs/run-p/stages/s-1/agents/a-1/transcripts/perm-test.bin",
+            "transcripts",
+            "perm-test.bin",
             b"mode check",
         )
-        .await
-        .expect("write must succeed");
-
-        let mode = std::fs::metadata(&output.absolute_path)
-            .unwrap()
-            .permissions()
-            .mode()
-            & 0o777;
+        .await;
+        let mode = perm_mode(&output.absolute_path);
         assert_eq!(mode, 0o600, "spool file must be 0600, got {:o}", mode);
     }
 
@@ -1082,24 +1048,22 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn write_spool_file_creates_directories_with_mode_0700() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = TempDir::new().unwrap();
-
-        write_spool_file(
-            dir.path(),
+        write_sample(
+            &dir,
             "run-d",
-            "evidence/runs/run-d/stages/s-1/agents/a-1/stdout/perm-test.bin",
+            "stdout",
+            "perm-test.bin",
             b"dir mode check",
         )
-        .await
-        .expect("write must succeed");
+        .await;
 
         let ev_dir = dir.path().join("evidence");
-        let ev_mode = std::fs::metadata(&ev_dir).unwrap().permissions().mode() & 0o777;
+        let ev_mode = perm_mode(&ev_dir);
         assert_eq!(ev_mode, 0o700, "evidence/ must be 0700, got {:o}", ev_mode);
 
         let runs_dir = ev_dir.join("runs");
-        let runs_mode = std::fs::metadata(&runs_dir).unwrap().permissions().mode() & 0o777;
+        let runs_mode = perm_mode(&runs_dir);
         assert_eq!(
             runs_mode, 0o700,
             "evidence/runs/ must be 0700, got {:o}",
@@ -1154,7 +1118,7 @@ mod tests {
         let result = write_spool_file(
             artifact_dir.path(),
             "run-leaf",
-            "evidence/runs/run-leaf/stages/s-1/agents/a-1/transcripts/leaf.bin",
+            &spool_rel("run-leaf", "transcripts", "leaf.bin"),
             b"attacker-content",
         )
         .await;
@@ -1218,7 +1182,7 @@ mod tests {
         let result = write_spool_file(
             artifact_dir.path(),
             "run-cap",
-            "evidence/runs/run-cap/stages/s-1/agents/a-1/transcripts/huge.bin",
+            &spool_rel("run-cap", "transcripts", "huge.bin"),
             b"new-content",
         )
         .await;
@@ -1244,7 +1208,7 @@ mod tests {
         let result = write_spool_file(
             dir.path(),
             "run-a",
-            "evidence/runs/run-b/stages/s-1/agents/a-1/transcripts/secret.bin",
+            &spool_rel("run-b", "transcripts", "secret.bin"),
             b"data",
         )
         .await;
