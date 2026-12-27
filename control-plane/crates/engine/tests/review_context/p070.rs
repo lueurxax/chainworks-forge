@@ -35,23 +35,38 @@ impl ArchiveReview {
         let responses: Value = serde_json::from_str(include_str!(
             "../fixtures/review-context-archive-responses.json"
         ))?;
-        let proof: Value = serde_json::from_str(include_str!("../../../../../docs/evidence/2026-12-08-p117/receipt-recovery/candidate-28e0660b08a6/p070-r4-repair-retry.json"))?;
-        assert!(proof["archives"]
-            .as_array()
-            .unwrap()
+        let expected_archives = [
+            (
+                "forge-refinement-replay-2026-12-07.zip",
+                "fac5b37b736a9c18b0e482d31ed4af7d6854a0949b0d928391d0c471fc5f5822",
+            ),
+            (
+                "forge-acceptance-replay.zip",
+                "304687fca5a750fe8e3359836c7411975f8840f85d02f1bb6ff49ec72e3be47a",
+            ),
+        ];
+        assert!(expected_archives
             .iter()
-            .any(
-                |a| a["file"] == responses["archive"] && a["sha256"] == responses["archive_sha256"]
-            ));
-        assert_eq!(case["review_pass_id"], proof["historical_review_pass_id"]);
-        for (member, artifact) in [
-            ("proposal_current", "proposal_current"),
-            ("revision_summary", "proposal_revision_summary"),
-            ("coverage", "proposal_feedback_coverage"),
+            .any(|(file, sha256)| responses["archive"] == *file
+                && responses["archive_sha256"] == *sha256));
+        assert_eq!(case["review_pass_id"], "f0050972-3c01-4fe8-b243-5b11a03f429a");
+        for (member, expected_sha256) in [
+            (
+                "proposal_current",
+                "06502abadf48eaf703c4e3c8e1fa5e5218a60d8b88b038a5b6d304ac288996cd",
+            ),
+            (
+                "revision_summary",
+                "1b8dbc101f3fa1ec773fb1fb8110d36262193b6014317b704eaf13a5ec09b4b1",
+            ),
+            (
+                "coverage",
+                "1243784c61f3e98bef375453b5eb78a013babc9b3f9a8de491dffeef0e5fc872",
+            ),
         ] {
             assert_eq!(
                 responses["cases"]["p070-r4"][member]["sha256"],
-                proof["corrected"]["hashes"][artifact]
+                expected_sha256
             );
         }
         let responses = responses["cases"]["p070-r4"].clone();

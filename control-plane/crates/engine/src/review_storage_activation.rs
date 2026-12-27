@@ -149,7 +149,7 @@ pub fn validate_measured_budgets_against_recovery(
 pub(crate) const REVISION: &str = "review-storage-postgresql-only-v6";
 pub(crate) const DECLARATION: &str = "9f6665c255ae849311a583b929cdc9fe819bd23a07dff34a080a72b6a0bf3adb";
 const REFERENCE_SHA: &str = "dc3e4e04a34d4627d8d905983190ae74030750a9cb188c413cc2cc8e57e6f267";
-const REFERENCE: &[u8] = include_bytes!("../../../../docs/evidence/review-storage/postgres-transition/postgresql-reference-v1.json");
+const REFERENCE: &[u8] = include_bytes!("review_storage_activation/postgresql-reference-v1.json");
 
 fn digest_shape(value: &Value) -> bool {
     value.as_str().is_some_and(|s| s.len() == 64 && s.bytes().all(|c| c.is_ascii_hexdigit()))
@@ -965,12 +965,12 @@ mod tests {
             "scripts/review_storage_fixture.py",
             "scripts/review_storage_pg/approval.py",
             "scripts/review-storage-installation.py",
-            "docs/evidence/2026-12-08-p117/native-cutover/source_fixture.py",
+            "scripts/review_storage_pg/source_fixture.py",
             "control-plane/crates/db/src/session_store/reader/migration_checks.sql",
             "control-plane/crates/db/src/session_store/relational/catalog.json",
             "control-plane/crates/db/src/repos/rollout_contract_checks.rs",
-            "docs/evidence/2026-12-08-p117/native-cutover/peer.py",
-            "docs/evidence/review-storage/postgres-transition/postgresql-reference-v1.json",
+            "scripts/review_storage_pg/peer.py",
+            "control-plane/crates/engine/src/review_storage_activation/postgresql-reference-v1.json",
         ] {
             let path = root.path().join(input);
             std::fs::create_dir_all(path.parent().unwrap())?;
@@ -981,10 +981,10 @@ mod tests {
         }
         let current = source_fingerprint(root.path())?;
         for retired in [
-            "docs/evidence/2026-12-08-p117/db/forge_fixture.py",
+            "docs/evidence/retired/inert_fixture.py",
             "control-plane/crates/db/migrations/087_p083_001_artifact_lineage_report_kind.sql",
             "control-plane/crates/db/historical-migrations/137_human_files.sql",
-            "docs/evidence/review-storage/postgres-advance/gate-76/receipt.json",
+            "docs/evidence/retired/receipt.json",
         ] {
             let path = root.path().join(retired);
             std::fs::create_dir_all(path.parent().unwrap())?;

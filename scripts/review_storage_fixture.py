@@ -17,7 +17,7 @@ import uuid
 
 import re, math
 REPO = Path(__file__).resolve().parents[1]
-HERE = REPO / 'docs/evidence/2026-12-08-p117/native-cutover'
+HERE = REPO / 'scripts/review_storage_pg'
 sys.path.insert(0,str(HERE))
 from source_fixture import Relay, expected_task_providers
 
@@ -110,7 +110,7 @@ class Fixture:
         for directory in ("agents", "steward"):
             (self.root / "examples" / directory).mkdir(parents=True)
         (self.root / "examples/agents/agents.yaml").write_text('{"schema_version":1,"agents":[]}')
-        steward_source = HERE.parents[3] / "examples/steward/steward_config.yaml"
+        steward_source = REPO / "examples/steward/steward_config.yaml"
         (self.root / "examples/steward/steward_config.yaml").write_text(
             steward_source.read_text().replace("enabled: true", "enabled: false"))
         self.process = None

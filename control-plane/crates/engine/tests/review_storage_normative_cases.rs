@@ -943,7 +943,7 @@ async fn case_expired_lease_and_binary_scope_cleanup() -> Result<()> {
 #[test]
 fn case_placement_primary_interval_controls_decision() -> Result<()> {
     let reference: Value = serde_json::from_slice(
-        include_bytes!("../../../../docs/evidence/review-storage/postgres-transition/postgresql-reference-v1.json"),
+        include_bytes!("../src/review_storage_activation/postgresql-reference-v1.json"),
     )?;
     let err = activation::validate_placement_comparison_json(&json!({"passed": true, "windows": []})).unwrap_err();
     assert!(matches!(err.downcast_ref::<ActivationError>(), Some(ActivationError::PlacementMetricRegression)));
