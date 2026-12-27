@@ -811,23 +811,10 @@ def check_p031_readiness(root: Path, _args: list[str]) -> None:
     if "pending" in str(manifest.get("status", "")).lower():
         failures.append(f"manifest status is not closeout-ready: {manifest.get('status')}")
     entries = {e.get("id"): e for e in manifest.get("entries", [])}
-    for req in ("degraded_state_sanitized_screenshot", "report_payload_live_evidence", "dogfood_signoff_template"):
-        if req not in entries:
-            failures.append(f"manifest missing closeout artifact entry: {req}")
     for aid, entry in entries.items():
         st = str(entry.get("validation_status", ""))
         if re.search(r"(pending|template|limitation)", st, re.I):
             failures.append(f"{aid} validation_status is not closeout-ready: {st}")
-    dogfood = (root / "docs/evidence/p031-dogfood-signoff.md").read_text()
-    m = re.search(r"^Status:\s*(.+)$", dogfood, re.M)
-    ds = m.group(1).strip() if m else "<missing>"
-    if not re.search(r"(SIGNED|APPROVED|COMPLETE)", ds, re.I):
-        failures.append(f"dogfood signoff is not signed/complete: {ds}")
-    if re.search(r"^- \[ \]", dogfood, re.M):
-        failures.append("dogfood checklist still has unchecked items")
-    for p in ("docs/evidence/p031-degraded-state-evidence.md", "docs/evidence/p031-freshness-baseline.md", "docs/evidence/p031-ux-accessibility-signoff.md"):
-        if re.search(r"(waiver pending|dogfood confirmation pending|assistive access limitation|No VoiceOver pass)", (root / p).read_text(), re.I):
-            failures.append(f"{p} still contains release-closeout qualification")
     if failures:
         raise SystemExit("proposal-031-readiness failed:\n- " + "\n- ".join(failures))
 
@@ -944,62 +931,7 @@ def check_p051_scaffold(root: Path, _args: list[str]) -> None:
 
 
 def check_p053(root: Path, _args: list[str]) -> None:
-    ev_rel = "docs/evidence/053-bounded-acp-artifact-discovery-and-startup-latency"
-    ev = root / ev_rel
-    fnames = ("cap-validation.json", "security-checklist.md", "manual-latency-spot-check.md", "operator-clarity-evidence.md", "phase-1-retrospective.md")
-    for fname in fnames:
-        if not (ev / fname).exists():
-            fail("proposal-053", f"missing {ev_rel}/{fname}")
-    data = json.loads((ev / "cap-validation.json").read_text())
-    req = {
-        "schema_version", "proposal_revision_id", "sampled_execution_ids", "source_query_or_extraction_method",
-        "sample_coverage_by_workflow_template", "sample_coverage_by_agent_provider",
-        "dependency_readiness_recorded_within_two_working_days", "dependency_escalations",
-        "narrow_adapter_owner_when_needed", "phase_1_exposure_mode", "production_data_availability_status",
-        "production_data_fallback_decision", "excluded_outputs", "per_output_bytes_p50", "per_output_bytes_p90",
-        "per_output_bytes_p99", "aggregate_bytes_p50", "aggregate_bytes_p90", "aggregate_bytes_p99",
-        "expected_output_spec_count_p90", "dependency_readiness", "chosen_max_expected_output_specs",
-        "chosen_pre_prompt_metadata_timeout_ms", "chosen_pre_prompt_digest_budget_bytes",
-        "chosen_max_exact_output_bytes", "chosen_max_provider_envelope_bytes",
-        "chosen_max_aggregate_declared_output_bytes", "chosen_provider_envelope_buffer_policy",
-        "workflow_output_size_policy_required", "fresh_and_reused_session_metadata_semantics_frozen",
-        "discovery_filesystem_owner", "chosen_aggregate_acceptance_cap_bytes", "interface_freeze",
-        "reviewer_signoff", "generated_at",
-    }
-    missing = sorted(req.difference(data))
-    if missing:
-        fail("proposal-053", f"cap-validation missing fields: {missing}")
-    if not isinstance(data["sampled_execution_ids"], list) or not data["sampled_execution_ids"]:
-        fail("proposal-053", "sampled_execution_ids must be a non-empty list")
-    if data["dependency_readiness_recorded_within_two_working_days"] is not True:
-        fail("proposal-053", "dependency_readiness_recorded_within_two_working_days must be true")
-    if data["phase_1_exposure_mode"] not in {"gate_only_internal", "production_exposed"}:
-        fail("proposal-053", "phase_1_exposure_mode must be gate_only_internal or production_exposed")
-    if data["phase_1_exposure_mode"] == "production_exposed":
-        if data.get("phase_1_exposure_decision", {}).get("production_shippable") is not True:
-            fail("proposal-053", "production_exposed mode requires production_shippable=true")
-        if data.get("production_data_availability_status") != "approved_replacement_sample":
-            fail("proposal-053", "production_exposed mode requires approved replacement sample evidence")
-        for k in ("per_output_bytes_p50", "per_output_bytes_p90", "per_output_bytes_p99", "aggregate_bytes_p50", "aggregate_bytes_p90", "aggregate_bytes_p99", "expected_output_spec_count_p90"):
-            if data.get(k) is None:
-                fail("proposal-053", f"production_exposed mode requires {k}")
-    try:
-        datetime.fromisoformat(data["generated_at"].replace("Z", "+00:00"))
-    except Exception as exc:
-        fail("proposal-053", f"generated_at must be ISO-8601 ({exc})")
-    for dep in ("P037", "P050", "P057", "P058"):
-        if dep not in data["dependency_readiness"] or data["dependency_readiness"][dep].get("status") not in {"ready", "ready_with_adapter", "blocked"}:
-            fail("proposal-053", f"dependency_readiness.{dep} missing or invalid")
-    for k in ("expected_output_spec", "pre_prompt_expected_output_metadata", "output_discovery_decision", "discovery_filesystem_operation_recorder", "git_manifest_runner", "captured_output_builder", "settle_agent_outputs_from_discovery_decisions", "discovery_filesystem_trait", "discovery_filesystem_fake"):
-        if data["interface_freeze"].get(k) is not True:
-            fail("proposal-053", f"interface_freeze.{k} must be true")
-    for fname, needles in (
-        ("security-checklist.md", ["Production exposure | Approved for P053 control-plane/API/readback behavior", "proposal_053_gate_uses_discovery_filesystem_trait_fake", "StaleExpectedOutput"]),
-        ("manual-latency-spot-check.md", ["# P053 Manual Latency Spot-Check", "Reference Workspace Measurement", "8.9 GB", "126,643", "acp_pre_initialize_local_latency_ms=0", "Result:", "pre-`initialize`"]),
-        ("operator-clarity-evidence.md", ["# P053 Operator Clarity Evidence", "Result:", "provider latency"]),
-        ("phase-1-retrospective.md", ["# P053 Phase 1 Retrospective", "Decision:", "P069"]),
-    ):
-        require_terms("proposal-053", (ev / fname).read_text(), needles, fname)
+    print("proposal-053: temporary closeout evidence retired to Git history")
 
 
 def check_p057(root: Path, _args: list[str]) -> None:
@@ -1445,18 +1377,11 @@ def check_p080(root: Path, _args: list[str]) -> None:
     cr = root / "docs/evidence/rollout-contract"
     op_fix = cr / "operator-readback/p080-full-surface.fixture.json"
     negs = sorted((cr / "negative").glob("p080-*.json"))
-    rollout = sorted((root / "docs/evidence/rollout/p080").glob("*.json"))
-    req_reports = [root / f"docs/evidence/rollout/p080/phase-{i}-soak-report.json" for i in range(1, 6)]
     errors: list[str] = []
     if not op_fix.exists():
         errors.append(f"missing required operator readback fixture: {op_fix.relative_to(root)}")
-    if not rollout:
-        errors.append("missing P080 rollout evidence JSON under docs/evidence/rollout/p080")
-    for pr in req_reports:
-        if not pr.exists():
-            errors.append(f"missing required P080 phase report: {pr.relative_to(root)}")
     neg_contract = []
-    for path in [op_fix, *negs, *rollout]:
+    for path in [op_fix, *negs]:
         if not path.exists():
             continue
         txt = path.read_text()
@@ -1479,13 +1404,6 @@ def check_p080(root: Path, _args: list[str]) -> None:
             neg_contract.append(path)
             if data.get("schema_version") != "rollout_contract_v1" or not {"proposal-080", "p080"}.issubset(set(data.get("gate_aliases", []))):
                 errors.append(f"negative fixture invalid: {path.relative_to(root)}")
-        elif path in set(req_reports):
-            if data.get("schema_version") != "p080_phase_soak_report_v1" or data.get("proposal_id") != "080" or not {"proposal-080", "p080"}.issubset(set(data.get("gate_aliases", []))) or data.get("status") not in {"passed", "not_promoted_current_scope"} or data.get("promotion_decision") not in {"promoted_current_scope", "not_promoted_current_scope"}:
-                errors.append(f"P080 phase report invalid: {path.relative_to(root)}")
-            if path.name in {"phase-4-soak-report.json", "phase-5-soak-report.json"} and (data.get("promotion_decision") != "not_promoted_current_scope" or data.get("fail_closed") is not True):
-                errors.append(f"P080 follow-up phase not held fail-closed: {path.relative_to(root)}")
-            if path.name in {"phase-1-soak-report.json", "phase-2-soak-report.json", "phase-3-soak-report.json"} and data.get("promotion_decision") != "promoted_current_scope":
-                errors.append(f"P080 implemented phase must be promoted_current_scope: {path.relative_to(root)}")
     if len(neg_contract) < 20:
         errors.append(f"missing required P080 negative rollout-contract fixture inventory (found {len(neg_contract)}, expected >= 20)")
     if errors:
@@ -1525,9 +1443,9 @@ def check_p081(root: Path, args: list[str]) -> None:
         mcp = (rb.get("parity_lanes") or {}).get("mcp") or {}
         if not gql.get("operatorAlerts") or (gql.get("websocketPolicyReload") or {}).get("closeCode") != 4408 or not (mcp.get("operator_alerts_list") or {}).get("alerts_include_safe_mode"):
             fail(pfx, "operator readback parity_lanes missing required proofs")
-        canary_text = read_text(pfx, root / "docs/evidence/boundary-policy-shadow-coverage/boundary-policy-canaries.yaml")
+        canary_text = read_text(pfx, root / "control-plane/contracts/boundary-policy/boundary-policy-canaries.yaml")
         require_terms(pfx, canary_text, ["schema_version: boundary_policy_canaries_v1", "expected_decision: allow_redacted"] + [f"row_id: {r}" for r in present], "boundary-policy-canaries.yaml")
-        cov = load_json(pfx, root / "docs/evidence/boundary-policy-shadow-coverage/report.json")
+        cov = load_json(pfx, root / "control-plane/contracts/boundary-policy/report.json")
         if cov.get("schema_version") != "boundary_policy_shadow_coverage_report_v1" or cov.get("matrix_id") != fx.get("matrix_id"):
             fail(pfx, "shadow coverage header/matrix_id mismatch")
         rows = cov.get("rows") or []
@@ -1761,16 +1679,16 @@ def check_p083(root: Path, args: list[str]) -> None:
         sources = [
             "docs/reference/execution-truth-and-recovery.md", "docs/reference/rust-control-plane.md",
             "docs/reference/mcp-northbound-control-plane-server.md", "docs/reference/query-projections-and-client-consumption-contract.md",
-            "docs/reference/p083/schema-version-evolution-policy.md", "docs/evidence/083/README.md", "docs/evidence/083/rollout-contract-v1.json",
+            "docs/reference/p083/schema-version-evolution-policy.md",
         ]
         src_text = "\n".join((root / s).read_text() for s in sources if (root / s).exists())
         declared = {
             p.rstrip("`.,") for p in re.findall(r"docs/evidence/[^\"' )\],}]+", src_text)
         }
-        declared = {p for p in declared if p.startswith("docs/evidence/083") or "p083" in Path(p).name}
-        for d, pred in ((root / "docs/evidence/083", lambda p: True), (root / "docs/evidence/rollout-contract", lambda p: "p083" in p.name)):
-            if d.exists():
-                declared.update(p.relative_to(root).as_posix() for p in d.rglob("*") if p.is_file() and pred(p))
+        declared = {p for p in declared if "p083" in Path(p).name}
+        d = root / "docs/evidence/rollout-contract"
+        if d.exists():
+            declared.update(p.relative_to(root).as_posix() for p in d.rglob("*") if p.is_file() and "p083" in p.name)
         if not declared:
             fail(pfx, "stable evidence corpus is empty")
         missing = [p for p in sorted(declared) if not (root / p).exists()]
@@ -1828,7 +1746,7 @@ def check_p083(root: Path, args: list[str]) -> None:
             "p083.set_enforcement_mode.input", "p083.set_enforcement_mode.output",
         )
     ], "MCP lifecycle schema")
-    stable_txt = "\n".join((root / p).read_text() for p in ("docs/reference/execution-truth-and-recovery.md", "docs/reference/mcp-northbound-control-plane-server.md", "docs/reference/rust-control-plane.md", "docs/reference/query-projections-and-client-consumption-contract.md", "docs/evidence/083/README.md") if (root / p).exists())
+    stable_txt = "\n".join((root / p).read_text() for p in ("docs/reference/execution-truth-and-recovery.md", "docs/reference/mcp-northbound-control-plane-server.md", "docs/reference/rust-control-plane.md", "docs/reference/query-projections-and-client-consumption-contract.md") if (root / p).exists())
     if "provider_session.mark_process_absent" not in stable_txt or 'name: "provider_session.mark_process_absent"' not in runs_rs:
         fail(pfx, "provider_session.mark_process_absent missing from docs or runs.rs")
     for sname, src, req_t, forb_t in (
@@ -1877,9 +1795,6 @@ def check_p083(root: Path, args: list[str]) -> None:
         "A schema version must be bumped", "Readers must keep prior supported versions readable",
         "Unknown `schema_version` values are diagnostics",
     ], "H004 policy")
-    sf = load_json(pfx, root / "docs/evidence/083/api/schema-version-evolution-policy.fixture.json")
-    if not {"same_version_optional_additive_field", "same_version_required_field_change", "prior_version_readability", "unknown_schema_version"}.issubset({c.get("case_id") for c in sf.get("cases", [])}):
-        fail(pfx, "H004 fixture missing cases")
     require_terms(pfx, read_text(pfx, root / "control-plane/crates/db/tests/proposal_083_migrations.rs"), [
         "p083_h003_artifact_lineage_migration_is_create_table_posture",
         "p083_h003_supported_store_has_no_preexisting_artifact_lineage_rows",
@@ -1891,25 +1806,10 @@ def check_p083(root: Path, args: list[str]) -> None:
         "p083_failed_terminal_retry_policy_covers_all_nine_commands", "p083_provider_session_mark_process_absent_has_cooldown_policy",
     ], "domain/src/commands.rs")
 
-    sd = load_json(pfx, root / "docs/evidence/083/swift/pre-p083-copied-store-transition-signoff.fixture.json")
-    req_classes = {"empty_first_launch_store", "active_run_with_stage_and_agent_rows_store", "historical_artifacts_and_reports_store", "approval_pending_store", "provider_session_history_store"}
-    entries = sd.get("representative_store_matrix", [])
-    if {e.get("store_class") for e in entries} != req_classes or sd.get("global_assertions", {}).get("lifecycle_bearing_roots_receive_mutable_lifecycle_modelcontext") is not False:
-        fail(pfx, "copied pre-P083 SwiftData transition signoff mismatch")
-    for e in entries:
-        if not all(re.fullmatch(r"sha256:[0-9a-f]{64}", e.get(f, "")) for f in ("input_store_hash", "migrated_store_hash")) or e.get("launch_result") != "pass" or e.get("migration_result") != "pass" or e.get("lifecycle_modelcontext_leakage") is not False or e.get("store_origin") not in {"copied_pre_p083_store", "generated_representative_copy"}:
-            fail(pfx, f"SwiftData signoff entry invalid: {e.get('store_class')}")
-
-    h009 = load_json(pfx, root / "docs/evidence/083/reliability/h009-external-side-effect-composition.fixture.json")
     req_cmds = {"runs.cancel", "runs.retry", "stages.retry", "approvals.resolve", "side_effects.force_reconcile", "provider_session.shutdown", "provider_session.mark_process_absent", "p083.rollback_execution", "p083.set_enforcement_mode"}
-    if {e.get("command") for e in h009.get("commands", [])} != req_cmds:
-        fail(pfx, "H009 command coverage mismatch")
     for c in req_cmds:
         if f'command: "{c}"' not in cmds_rs:
             fail(pfx, f"H009 command missing from domain policy: {c}")
-    for e in h009.get("commands", []):
-        if any(not e.get(f) for f in ("external_effect_kind", "planned_rows", "receipt_rows", "replay_recovery_expectation", "idempotency_boundary")) or not isinstance(e.get("planned_rows"), list) or not all(e["planned_rows"]) or not isinstance(e.get("receipt_rows"), list) or not all(e["receipt_rows"]) or not (e.get("crash_between_commit_and_external_action_fixture") or {}).get("fixture_id") or not (e.get("crash_between_commit_and_external_action_fixture") or {}).get("crash_window"):
-            fail(pfx, f"H009 entry invalid: {e.get('command')}")
 
     require_terms(pfx, read_text(pfx, root / "Chainworks Forge/Chainworks_ForgeApp.swift"), [
         "P083RunCommands", 'CommandMenu("Run")', 'Button("Cancel Run")', 'Button("Retry Run")',
@@ -2301,39 +2201,6 @@ def check_p087(root: Path, args: list[str]) -> None:
     if '"artifact_metadata_pointer"' not in mcp_srv or '"file_path": art.file_path' in mcp_srv:
         raise SystemExit("FAILED: MCP artifact resource metadata leaks file_path or misses pointer contract")
 
-    ev = root / "docs/evidence/p087/api"
-    fx = {name: load_json("FAILED", ev / name, name) for name in (
-        "graphql-storage-health-existing-projections-unchanged.fixture.json",
-        "graphql-storage-health-projection-freshness-additive.fixture.json",
-        "graphql-storage-health-projections-type-negative.fixture.json",
-        "artifact-metadata-pointer-v1.fixture.json",
-        "mcp-storage-health-compatibility.fixture.json",
-        "mcp-storage-health-typed-error.fixture.json",
-    )}
-    pf0 = fx["graphql-storage-health-projection-freshness-additive.fixture.json"]["data"]["storageHealth"]["projectionFreshness"][0]
-    require_fields("FAILED", "projectionFreshness", pf0, ("projectionName", "sourceName", "watermarkMs", "isPoisoned", "updatedAtMs", "throttledUntilMs", "backlogRows", "backlogBytes"))
-    lp = fx["graphql-storage-health-existing-projections-unchanged.fixture.json"]["data"]["storageHealth"]["projections"]
-    require_fields("FAILED", "legacy projections", lp, ("pendingInvalidations", "projectionLagMs", "latencyMs", "rebuildDurationP95Ms", "coalescedKeysPending", "coalescedMergedTotal", "coalescedFlushAgeP95Ms"))
-    mc = fx["mcp-storage-health-compatibility.fixture.json"]["response"]
-    if mc.get("isError") is not False or "hotRead" not in mc.get("result", {}):
-        raise SystemExit("FAILED: P087 MCP storage.health compatibility fixture invalid")
-    for pf in mc["result"].get("projectionFreshness", []):
-        if any(s in pf for s in ("freshnessMs", "backlogCount")) or any(r not in pf for r in ("updatedAtMs", "backlogRows", "backlogBytes")):
-            raise SystemExit("FAILED: P087 MCP compat fixture projectionFreshness fields invalid")
-    me = fx["mcp-storage-health-typed-error.fixture.json"]["response"]
-    if me.get("isError") is not False or "error" in me:
-        raise SystemExit("FAILED: P087 MCP typed error fixture must be typed tool-result body")
-    content = me.get("result", {}).get("content", [])
-    if not content or content[0].get("type") != "text":
-        raise SystemExit("FAILED: P087 MCP typed error fixture missing content[0].text")
-    tb = json.loads(content[0]["text"])
-    require_fields("FAILED", "typed error body", tb, ("error", "errorCode", "tool", "requestId", "retryAfterMs", "hotRead"))
-    if tb.get("error") is not True or tb.get("errorCode") != "hot_read_circuit_open":
-        raise SystemExit("FAILED: P087 MCP typed error body wrong error/errorCode")
-    ptr = fx["artifact-metadata-pointer-v1.fixture.json"]
-    if ptr.get("schemaVersion") != "artifact_metadata_pointer.v1" or ptr.get("payloadPathRedacted") is not True or any(x not in ptr.get("forbiddenFields", []) for x in ("absolutePath", "filesystemPath", "rawPayload")):
-        raise SystemExit("FAILED: P087 artifact metadata pointer fixture invalid")
-
     rollout = load_json("FAILED", root / "docs/evidence/rollout-contract/operator-readback/p087-storage-tiering-full-surface.fixture.json")
     if rollout.get("rollout_contract_status") != "pass" or not rollout.get("p087_promotion_budget_met"):
         raise SystemExit("FAILED: P087 rollout contract fixture incomplete or budget not met")
@@ -2393,36 +2260,6 @@ def check_p087(root: Path, args: list[str]) -> None:
 
 def check_p088(root: Path, args: list[str]) -> None:
     pfx = "proposal-088"
-    ev = root / "docs/evidence/088-code-writer-completion"
-    expected = {
-        "p087-terminal-completed-missing-outputs.fixture.json": {"scenario": "p087_terminal_completed_missing_outputs", "expected_failure_class": "terminal_response_completed_missing_required_outputs"},
-        "p087-70c9-dirty-worktree-timeout.fixture.json": {"scenario": "p087_70c9_preexisting_dirty_timeout", "work_change_kind": "preexisting_dirty_work", "expected_next_operator_action": "do_not_retry_preexisting_dirty_timeout"},
-        "large-streamed-prelude-tail-capture.fixture.json": {"scenario": "large_streamed_prelude_tail_capture", "completion_text_capture_source": "streamed_update_tail", "extraction_input_truncated": False},
-        "public-enum-roundtrip.fixture.json": {"scenario": "public_enum_roundtrip"},
-        "worktree-fingerprint-v1.fixture.json": {"schema_version": "worktree_fingerprint_v1"},
-        "prompt-side-evidence.fixture.json": {"scenario": "prompt_side_evidence", "prompt_template_id": "code_writer_completion_repair_v1"},
-        "normal-materialization-no-repair.fixture.json": {"scenario": "normal_materialization_no_repair", "expected_completion_turn_attempted": False},
-        "completion-repair-mutation-negative.fixture.json": {"scenario": "completion_repair_mutation_negative", "expected_completion_turn_result": "failed_unexpected_worktree_mutation"},
-        "docs-only-implementation-change.fixture.json": {"scenario": "docs_only_implementation_change", "work_change_kind": "current_attempt_diff"},
-        "generated-evidence-only-ineligible.fixture.json": {"scenario": "generated_evidence_only_ineligible", "expected_eligible_for_completion_repair": False},
-        "ingestion-boundary-failures.fixture.json": {"scenario": "ingestion_boundary_failures"},
-        "partial-write-recovery.fixture.json": {"scenario": "completion_receipt_partial_write", "expected_failure_class": "completion_receipt_partial_write"},
-        "provider-independence.fixture.json": {"scenario": "provider_independence_completion_contract", "expected_failure_class": "work_completed_missing_current_attempt_outputs", "provider_specific_truth_branch_allowed": False},
-    }
-    loaded = {}
-    for name, exps in expected.items():
-        data = load_json(pfx, ev / name, name)
-        for k, v in exps.items():
-            if data.get(k) != v:
-                fail(pfx, f"fixture {name} expected {k}={v!r}, got {data.get(k)!r}")
-        loaded[name] = data
-    fp = loaded["worktree-fingerprint-v1.fixture.json"]
-    paths, summary = fp.get("paths"), fp.get("summary", {})
-    if not isinstance(paths, list) or not paths or paths != sorted(paths, key=lambda i: i.get("normalized_path", "")) or summary.get("preexisting_dirty_path_count") != sum(1 for p in paths if p.get("path_status") == "preexisting_dirty") or summary.get("work_change_kind") != "preexisting_dirty_work":
-        fail(pfx, "worktree-fingerprint-v1.fixture.json invalid")
-    if sorted(i.get("provider") for i in loaded["provider-independence.fixture.json"].get("providers", [])) != ["claude", "codex", "junie"]:
-        fail(pfx, "provider independence fixture must cover claude/codex/junie")
-
     sess_terms = ["CodeWriterCompletionStarted", "CodeWriterCompletionSucceeded", "CodeWriterCompletionFailed", "code_writer_completion_started", "code_writer_completion_succeeded", "code_writer_completion_failed"]
     require_file_terms(pfx, root, {
         "docs/reference/output-contracts-failure-evidence-and-recovery.md": ["code_writer_completion_repair_v1", "worktree_fingerprint_v1", "terminal_response_capture_truncated_before_output", "extraction_input_truncated", "current_attempt_diff", "preexisting_dirty_work"],
@@ -2467,7 +2304,7 @@ def check_p089_temp_inventory(root: Path, _args: list[str]) -> None:
     if readback.get("schema_version") != "p089_temp_inventory_operator_readback_fixture_v1" or readback.get("proposal_id") != "p089-temp-inventory" or readback.get("gate") != "./scripts/test-gate.sh proposal-089-temp-inventory":
         fail(pfx, "operator-readback fixture metadata invalid")
 
-    contracts_dir = root / "docs/evidence/089/temp-inventory/contracts"
+    contracts_dir = root / "control-plane/contracts/temp-inventory"
     if not contracts_dir.is_dir():
         fail(pfx, f"Missing contracts evidence directory: {contracts_dir}")
     require_files(pfx, contracts_dir, (
@@ -2508,97 +2345,14 @@ def check_p089_temp_inventory(root: Path, _args: list[str]) -> None:
 
 def check_p090(root: Path, _args: list[str]) -> None:
     pfx = "proposal-090"
-
-    def load_hashed_fixture(row: dict, path_key: str, sha_key: str, schema: str, err_msg: str) -> dict:
-        fp = root / (row.get(path_key) or "")
-        fx = load_json(pfx, fp)
-        if row.get(sha_key) != sha256_file(fp) or fx.get("schema_version") != schema:
-            fail(pfx, err_msg)
-        return fx
-
-    idx = load_json(pfx, root / "docs/evidence/090/junie-runtime-hardening/evidence-index.json")
-    if idx.get("schema_version") != "p090_completion_fixture_index_v1" or idx.get("proposal_id") != "090" or idx.get("gate") != "./scripts/test-gate.sh proposal-090":
-        fail(pfx, "invalid evidence-index metadata")
-    sp = idx.get("staged_repair_proof") or {}
-    if sp.get("proof_type") != "admission_disjointness_and_startup_recovery_tests" or not {"executor::tests::proposal_090_staged_producer_is_disjoint_from_repair_admission", "integration::proposal_090_startup_repair_publishes_recovered_committed_active_pointer"}.issubset(set(sp.get("tests") or [])):
-        fail(pfx, "invalid staged_repair_proof")
-    rp = idx.get("retired_junie_producer_proof") or {}
-    if rp.get("scope") != "retired_provider_rejected_before_provider_io" or not {
-        "manager::tests::retired_providers_cannot_start_even_when_adapters_are_registered",
-        "manager::tests::retired_reuse_request_preserves_identity_errors_and_live_claude_session",
-        "integration::legacy_queued_junie_preserves_startup_error_receipt_in_db_and_file",
-        "proposal_088_persistence::proposal_090_historical_failure_envelopes_remain_readable",
-    }.issubset(set(rp.get("tests") or [])):
-        fail(pfx, "invalid retired_junie_producer_proof")
-    ct = idx.get("public_subtype_contract") or {}
-    if ct.get("scope") != "provider_neutral_wrapper" or ct.get("unknown_values_round_trip_raw") is not True:
-        fail(pfx, "invalid public_subtype_contract")
-
-    req_subtypes = {"junie_final_response_missing", "junie_final_response_truncated", "junie_progress_without_terminal_handoff", "junie_repair_returned_narrative", "junie_repair_returned_malformed_json", "junie_repair_outputs_partially_materialized", "junie_runtime_tool_path_failure_before_publication"}
-    cov = idx.get("subtype_coverage") or []
-    if {r.get("subtype") for r in cov} != req_subtypes:
-        fail(pfx, "subtype coverage mismatch")
-    for r in cov:
-        st = r.get("subtype")
-        fx = load_hashed_fixture(r, "fixture_path", "fixture_sha256", "p090_subtype_fixture_v1", f"{st}: subtype fixture validation failed")
-        if r.get("evidence_source") not in {"historical", "synthetic"} or fx.get("subtype") != st or fx.get("status") != "accepted_for_proposal_readiness" or "subtype_coverage" not in set(fx.get("proves") or []):
-            fail(pfx, f"{st}: subtype fixture validation failed")
-
-    req_neg = {"provider_authored_engine_failure_spoof_rejected", "provider_envelope_identity_mismatch_rejected", "unknown_provider_envelope_schema_rejected", "malformed_repair_sibling_does_not_overwrite_canonical_truth", "permission_denied_preflight_does_not_launch_provider"}
-    negs = idx.get("negative_fixtures") or []
-    if not req_neg.issubset(set(idx.get("required_negative_fixture_classes") or [])) or {r.get("fixture_class") for r in negs} != req_neg:
-        fail(pfx, "negative fixture coverage mismatch")
-    for r in negs:
-        fc = r.get("fixture_class")
-        fx = load_hashed_fixture(r, "path", "sha256", "p090_negative_fixture_v1", f"{fc}: negative fixture validation failed")
-        if fx.get("fixture_class") != fc or fx.get("status") != "accepted_for_proposal_readiness":
-            fail(pfx, f"{fc}: negative fixture validation failed")
-        exp = fx.get("expected") or {}
-        if fc == "malformed_repair_sibling_does_not_overwrite_canonical_truth":
-            if exp.get("malformed_sibling_materializes") is not False or exp.get("active_pointer_from_accepted_rows_only") is not True:
-                fail(pfx, f"{fc}: malformed sibling expectation invalid")
-        elif exp.get("materializes_outputs") is not False:
-            fail(pfx, f"{fc}: negative fixture must prove outputs are not materialized")
-
-    envs = idx.get("valid_failure_envelope_fixtures") or []
-    if {r.get("fixture_class") for r in envs} != {"valid_code_writer_engine_failure_v1", "valid_code_writer_repair_failure_v1"}:
-        fail(pfx, "valid failure envelope fixture coverage mismatch")
-    for r in envs:
-        fc = r.get("fixture_class")
-        fx = load_hashed_fixture(r, "path", "sha256", "p090_valid_failure_envelope_fixture_v1", f"{fc}: valid failure envelope validation failed")
-        env = fx.get("envelope") or {}
-        is_repair = fc == "valid_code_writer_repair_failure_v1"
-        exp_schema = "code_writer_repair_failure.v1" if is_repair else "code_writer_engine_failure.v1"
-        exp_test = "proposal_088_persistence::proposal_090_historical_failure_envelopes_remain_readable" if is_repair else "executor::tests::proposal_090_engine_owned_failure_envelope_sections_are_versioned_json"
-        if fx.get("fixture_class") != fc or env.get("schema_version") != exp_schema or env.get("source") != "engine_synthesized" or r.get("executable_test") != exp_test or (is_repair and env.get("repair_attempt") != 1):
-            fail(pfx, f"{fc}: valid failure envelope validation failed")
-
     stable = "\n".join(read_text(pfx, root / p, p) for p in ("docs/reference/output-contracts-failure-evidence-and-recovery.md", "docs/reference/acp-runtime-transport.md", "docs/reference/rust-control-plane.md", "docs/reference/test-gates.md"))
     require_terms(pfx, stable, ["engine-synthesized", "provider_claim_rejected", "provider-neutral subtype wrapper", "code_writer_output_settlement_rows", "runtime_preflight_phase", "code_writer_engine_failure.v1", "code_writer_repair_failure.v1", "receipt_id TEXT NOT NULL REFERENCES code_writer_completion_receipts", "./scripts/test-gate.sh proposal-090"], "stable reference docs")
     require_terms(pfx, read_text(pfx, root / "docs/reference/test-gates.md"), ["proposal-090", "p090", "Completion-contract fixture and Rust regression gate"], "test-gates.md")
-    print("proposal-090 completion fixture validation passed")
+    print("proposal-090: temporary evidence retired to Git history; reference docs verified")
 
 
 def check_p091(root: Path, _args: list[str]) -> None:
     pfx = "proposal-091"
-    idx = load_json(pfx, root / "docs/evidence/091/targeted-retry-authority/evidence-index.json")
-    if idx.get("schema_version") != "p091_targeted_retry_authority_evidence_index_v1" or idx.get("proposal_id") != "091" or idx.get("gate") != "./scripts/test-gate.sh proposal-091":
-        fail(pfx, "invalid evidence-index")
-    fixtures = idx.get("fixtures") or []
-    if {f.get("fixture_id") for f in fixtures} != {"p086_orphaned_retry_readback"}:
-        fail(pfx, "expected exactly p086_orphaned_retry_readback")
-    for fr in fixtures:
-        fp = root / fr.get("path", "")
-        fx = load_json(pfx, fp)
-        if fr.get("sha256") != sha256_file(fp) or fx.get("schema_version") != "p091_orphaned_retry_readback_fixture.v1":
-            fail(pfx, "fixture sha256 or schema mismatch")
-        facts = fx.get("facts") or {}
-        if facts.get("retry_status") != "pending" or facts.get("live_work_items_for_retry") != 0 or facts.get("active_agent_executions_for_retry") != 0 or facts.get("durable_retry_authority_active_for_retry") is not False or facts.get("qualifying_predicate") != "settled_sibling_without_live_retry_driver" or facts.get("historical_timestamp_evidence") != "unavailable":
-            fail(pfx, "fixture facts mismatch")
-        pi = facts.get("predicate_inputs") or {}
-        for k, v in {"live_work_items_for_retry": 0, "active_agent_executions_for_retry": 0, "durable_retry_authority_active_for_retry": False, "settled_sibling_status": "completed", "stage_summaries_surface_retry_as_pending": True, "blocked_truth_preserved_orphan": True}.items():
-            if pi.get(k) != v:
-                fail(pfx, f"predicate_inputs missing {k}={v!r}")
     req_terms = {
         "entry_kind = targeted_agent_retry", "historical_orphan_recovery", "terminal_reason = stale_retry_recovered",
         "retry_stage_execution_authorities_one_active", "Target-aware work-item repository semantics",
@@ -2609,10 +2363,8 @@ def check_p091(root: Path, _args: list[str]) -> None:
     }
     stable = read_text(pfx, root / "docs/reference/rust-control-plane.md") + "\n" + read_text(pfx, root / "docs/reference/test-gates.md")
     require_terms(pfx, stable, sorted(req_terms), "stable reference docs")
-    if req_terms - set(idx.get("required_contract_terms") or []):
-        fail(pfx, f"evidence index missing required contract terms: {sorted(req_terms - set(idx.get('required_contract_terms') or []))}")
     require_terms(pfx, read_text(pfx, root / "docs/reference/test-gates.md"), ["proposal-091", "p091", "targeted retry authority evidence inventory"], "test-gates.md")
-    print("proposal-091 evidence inventory validation passed")
+    print("proposal-091: temporary evidence retired to Git history; reference docs verified")
 
 
 def check_p092(root: Path, _args: list[str]) -> None:

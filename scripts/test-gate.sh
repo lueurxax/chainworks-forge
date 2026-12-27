@@ -1899,9 +1899,6 @@ prepare_test_source_snapshot() {
     "Chainworks Forge/Views/RunsHomeView.swift"
     "Chainworks Forge/Models/RunsWorkbenchPresentationModel.swift"
     "Chainworks Forge/Support/P031ThinGraphQLReadBoundary.swift"
-    "docs/evidence/macos-operator-navigation/dogfood-validation-2026-05-21.json"
-    "docs/evidence/macos-operator-navigation/remote-ui-accessibility-proof-2026-05-21.json"
-    "docs/evidence/macos-operator-navigation/rollout-readback-live-2026-05-21.json"
   )
 
   rm -rf "$snapshot"
@@ -2319,7 +2316,7 @@ Available gates:
   xcode-headless-host-startup  Offline opt-in service-startup policy fixtures
   proposal-094|p094  Proposal 094 workflow-owned blocker-boundary contract/readback gate
   proposal-096|p096  Proposal 096 bounded tool output and safe-search guard retained alias gate
-  proposal-089|p089  Retired Junie canary alias; see docs/evidence/junie-canary-archive.md
+  proposal-089|p089  Retired Junie canary alias; see Git history
   proposal-089-temp-inventory|p089-temp-inventory
                   Proposal 089 managed temporary artifact inventory smoke gate (read-only inventory, disabled-mode, contract fixtures, mutation guard)
   proposal-090|p090  Completion-contract fixture and Rust regression gate
@@ -3162,8 +3159,6 @@ PY
 
     (
       cd "$ROOT_DIR"
-      git ls-files --error-unmatch docs/evidence/p031-runtime/report-payload-live-evidence-2026-04-25.json >/dev/null
-      git ls-files --error-unmatch docs/evidence/p031-runtime/p031-runtime-ui-chainworks-restored-db-degraded-sanitized-2026-04-24.png >/dev/null
       gate_check p031-readiness
     )
     log "Thin UI readiness gate passed"
@@ -3770,7 +3765,7 @@ PY
     # authority / notarization / Gatekeeper, verify the Team ID
     # matches the release-host-owned allow list, and run a
     # launch-to-Ready proof on the packaged daemon. Each run writes an
-    # evidence log under `docs/evidence/042-local-daemon-lifecycle/`
+    # evidence log under `.chainworks/packaging-logs/042-local-daemon-lifecycle/`
     # so a release can be audited after the fact.
     #
     # Safety interlock: the lane refuses to run unless the release
@@ -3802,7 +3797,7 @@ PY
       exit 1
     fi
 
-    evidence_dir="$ROOT_DIR/docs/evidence/042-local-daemon-lifecycle"
+    evidence_dir="${CHAINWORKS_PACKAGING_LOG_DIR:-$ROOT_DIR/.chainworks/packaging-logs/042-local-daemon-lifecycle}"
     mkdir -p "$evidence_dir"
     evidence_stamp="$(date -u +%Y%m%dT%H%M%SZ)"
     evidence_log="$evidence_dir/release-gate-${evidence_stamp}.log"
@@ -4314,13 +4309,13 @@ JSON
     log "Proposal 088 gate passed"
     ;;
   proposal-089|p089)
-    log "Proposal 089 Junie canary is retired. See docs/evidence/junie-canary-archive.md for the original proof."
+    log "Proposal 089 Junie canary is retired. See Git history for the original proof."
     exit 2
     ;;
   proposal-090|p090)
     log "Proposal 090 gate: completion-contract fixtures and Rust regressions"
     if [[ "${CHAINWORKS_PROPOSAL_090_LIVE:-0}" == "1" ]]; then
-      log "Proposal 090 live Junie canary is retired. See docs/evidence/junie-canary-archive.md for the original proof."
+      log "Proposal 090 live Junie canary is retired. See Git history for the original proof."
       exit 2
     fi
     gate_check p090
@@ -4400,7 +4395,6 @@ JSON
       cargo test -p graphql-server approval_mutations -- --nocapture &&
       cargo test -p mcp-server p083_mcp_ -- --nocapture
     )
-    "$ROOT_DIR/scripts/lint-rollout-contract" "$ROOT_DIR/docs/evidence/083/rollout-contract-v1.json"
     gate_check p083
     log "Execution-truth retained gate passed"
     ;;
