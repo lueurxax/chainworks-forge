@@ -315,22 +315,12 @@ async fn production_declared_output_persistence_feeds_successor_input_without_me
             .unwrap()
             .valid_required_outputs
     );
-    let res = res_in(&f, &run, &m, "proposal_current")
-        .await
-        .unwrap()
-        .unwrap();
+    let res = res_in(&f, &run, &m, "proposal_current").await.unwrap().unwrap();
     assert_eq!(
         (res.content.as_bytes(), res.origin, res.artifact_id),
-        (
-            bytes.as_slice(),
-            InputOrigin::ProviderOutput,
-            Some(produced.id)
-        )
+        (bytes.as_slice(), InputOrigin::ProviderOutput, Some(produced.id))
     );
-    assert!(matches!(
-        pred(&f, &run, &m, "proposal_current").await.unwrap(),
-        OutputResolution::Output(_)
-    ));
+    assert!(matches!(pred(&f, &run, &m, "proposal_current").await.unwrap(), OutputResolution::Output(_)));
     for (chg, rst) in [
         ("UPDATE agent_executions SET status='failed' WHERE id=?", "UPDATE agent_executions SET status='completed' WHERE id=?"),
         ("UPDATE agent_execution_runtime_facts SET failure_kind='provider_error' WHERE agent_execution_id=?", "UPDATE agent_execution_runtime_facts SET failure_kind=NULL WHERE agent_execution_id=?"),
@@ -340,21 +330,9 @@ async fn production_declared_output_persistence_feeds_successor_input_without_me
         assert!(matches!(pred(&f, &run, &m, "proposal_current").await.unwrap(), OutputResolution::Missing));
         sqlx::query(sqlx::AssertSqlSafe(rst)).bind(agent.to_string()).execute(&f.pool).await.unwrap();
     }
-    pg_test_support::execute!(
-        &f.pool,
-        "UPDATE stage_executions SET stage_id='state_7_implementation_started' WHERE id=?",
-        stage.to_string()
-    );
-    assert!(pred(&f, &run, &m, "proposal_current")
-        .await
-        .unwrap_err()
-        .to_string()
-        .contains("undeclared plain output"));
-    pg_test_support::execute!(
-        &f.pool,
-        "UPDATE stage_executions SET stage_id='state_5_proposal_refined' WHERE id=?",
-        stage.to_string()
-    );
+    pg_test_support::execute!(&f.pool, "UPDATE stage_executions SET stage_id='state_7_implementation_started' WHERE id=?", stage.to_string());
+    assert!(pred(&f, &run, &m, "proposal_current").await.err().expect("undeclared plain output").to_string().contains("undeclared plain output"));
+    pg_test_support::execute!(&f.pool, "UPDATE stage_executions SET stage_id='state_5_proposal_refined' WHERE id=?", stage.to_string());
     fs::write(&path, b"unregistered changed proposal").unwrap();
     assert!(pred(&f, &run, &m, "proposal_current").await.is_err());
 }
@@ -364,20 +342,9 @@ async fn production_mixed_review_outputs_feed_the_gate_without_aggregate_fact_re
     for bad_sibling in [None, Some("missing"), Some("invalid")] {
         let (f, m, run) = activated().await;
         let st = "state_4_proposal_reviewed";
-        let task = m.target.plan.states[st]
-            .tasks
-            .iter()
-            .find(|t| t.task_name == "aggregate_proposal_reviews")
-            .unwrap();
+        let task = m.target.plan.states[st].tasks.iter().find(|t| t.task_name == "aggregate_proposal_reviews").unwrap();
         let (stage, agent) = insert_stage_and_agent(
-            &f.pool,
-            run.id,
-            st,
-            "Review",
-            "completed",
-            &task.agent.agent_id,
-            &task.agent.provider,
-            "running",
+            &f.pool, run.id, st, "Review", "completed", &task.agent.agent_id, &task.agent.provider, "running",
         )
         .await;
         let summary = json!({"average_score":10,"aggregate_score":10,"min_individual_score":10,"blocker_count":0,"blocking_issues":[],"blocking_required_changes":[],"advisory_follow_ups":[],"recurring_themes":[],"summary":"Fresh review passed","decision":"approved","pass":true});
@@ -391,11 +358,7 @@ async fn production_mixed_review_outputs_feed_the_gate_without_aggregate_fact_re
         let (mut outputs, mut captured) = (Vec::new(), Vec::new());
         for name in &task.outputs {
             assert!(payloads.get(name).is_some(), "missing fixture: {name}");
-            let path = resolve_path_template(
-                &m.target.plan.artifact_paths[name],
-                &run.workspace_root,
-                run.chainworks_meta_root.as_deref(),
-            );
+            let path = resolve_path_template(&m.target.plan.artifact_paths[name], &run.workspace_root, run.chainworks_meta_root.as_deref());
             fs::create_dir_all(Path::new(&path).parent().unwrap()).unwrap();
             let output = DeclaredOutput {
                 output_name: name.clone(),
@@ -413,67 +376,29 @@ async fn production_mixed_review_outputs_feed_the_gate_without_aggregate_fact_re
             if let Some(b) = &bytes {
                 fs::write(&path, b).unwrap();
             }
-            captured.push(CapturedOutput {
-                declared: output.clone(),
-                machine_bytes: bytes,
-                companion_bytes: None,
-            });
+            captured.push(CapturedOutput { declared: output.clone(), machine_bytes: bytes, companion_bytes: None });
             outputs.push(output);
         }
         assert!(outputs.iter().any(|o| o.schema.is_none()));
         let (exec, orch) = make_executor(&f.pool);
         let claim = stage_claim(&run, stage, agent, "mixed-review");
-        import_out(
-            &exec,
-            &run,
-            st,
-            &task.agent.agent_id,
-            &task.agent.provider,
-            None,
-            stage,
-            agent,
-            "mixed-review",
-            &claim,
-            None,
-            &outputs,
-            &captured,
-        )
-        .await;
-        assert!(
-            !db::repos::agent_execution_runtime_facts::find_by_execution_id(&f.pool, agent)
-                .await
-                .unwrap()
-                .unwrap()
-                .valid_required_outputs
-        );
+        import_out(&exec, &run, st, &task.agent.agent_id, &task.agent.provider, None, stage, agent, "mixed-review", &claim, None, &outputs, &captured).await;
+        assert!(!db::repos::agent_execution_runtime_facts::find_by_execution_id(&f.pool, agent).await.unwrap().unwrap().valid_required_outputs);
         let resolved = pred(&f, &run, &m, "proposal_review_summary").await.unwrap();
         if bad_sibling.is_some() {
             assert!(matches!(resolved, OutputResolution::Missing));
             continue;
         }
-        let OutputResolution::Output(resolved) = resolved else {
-            panic!("summary missing")
-        };
-        assert_eq!(
-            (
-                resolved.origin,
-                serde_json::from_str::<Value>(&resolved.content).unwrap()
-            ),
-            (InputOrigin::ProviderOutput, summary)
-        );
+        let OutputResolution::Output(resolved) = resolved else { panic!("summary missing") };
+        assert_eq!((resolved.origin, serde_json::from_str::<Value>(&resolved.content).unwrap()), (InputOrigin::ProviderOutput, summary));
         orch.advance_run(run.id).await.unwrap();
-        let next = db::repos::runs::find_by_id(&f.pool, run.id)
-            .await
-            .unwrap()
-            .unwrap()
-            .current_state;
-        assert_eq!(next.as_deref(), Some("state_6_implementation_approval"));
+        assert_eq!(
+            db::repos::runs::find_by_id(&f.pool, run.id).await.unwrap().unwrap().current_state.as_deref(),
+            Some("state_6_implementation_approval")
+        );
         let artifact = resolved.artifact_id.unwrap();
         pg_test_support::execute!(&f.pool, "DELETE FROM active_artifact_contracts WHERE run_id=? AND contract_id='proposal_review_summary_v2'", run.id.to_string());
-        assert!(
-            pred(&f, &run, &m, "proposal_review_summary").await.is_err(),
-            "{artifact}"
-        );
+        assert!(pred(&f, &run, &m, "proposal_review_summary").await.is_err(), "{artifact}");
     }
 }
 
@@ -669,15 +594,9 @@ async fn installed_input_tamper_and_reference_alias_cannot_become_normal_input()
     let task = &m.target.plan.states["state_4_proposal_reviewed"].tasks[0];
     let reference = p039_fixture::input_by_role(&m, EntryRole::ReferenceOnly);
     sqlx::query("UPDATE run_continuation_inputs SET target_relative_path='proposals/current/proposal.md' WHERE input_id=?")
-        .bind(reference.input_id.to_string()).execute(&f.pool).await.expect_err("unique operation path");
-    pg_test_support::execute!(
-        &f.pool,
-        "UPDATE run_continuation_inputs SET source_schema='unknown' WHERE input_id=?",
-        reference.input_id.to_string()
-    );
-    assert!(resolve_task_inputs(&f.pool, &run, &m.target.plan, task)
-        .await
-        .is_err());
+        .bind(reference.input_id.to_string()).execute(&f.pool).await.err().expect("unique operation path");
+    pg_test_support::execute!(&f.pool, "UPDATE run_continuation_inputs SET source_schema='unknown' WHERE input_id=?", reference.input_id.to_string());
+    assert!(resolve_task_inputs(&f.pool, &run, &m.target.plan, task).await.is_err());
 }
 
 #[tokio::test]
@@ -686,68 +605,30 @@ async fn missing_uninstalled_changed_and_symlinked_seed_fail_closed() {
     let seed = p039_fixture::input_by_role(&m, EntryRole::ExecutionSeed);
     let path = m.workspace.metadata_root.join(&seed.target_relative_path);
     let original = fs::read(&path).unwrap();
-    let sel = resolve_execution_input(&f.pool, &run, &m.target.plan, "proposal_current")
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(
-        (sel.origin, sel.content.as_bytes()),
-        (InputOrigin::ExecutionSeed, original.as_slice())
-    );
-    assert!(
-        resolve_execution_input(&f.pool, &run, &m.target.plan, "audit_report")
-            .await
-            .unwrap()
-            .is_none()
-    );
+    let sel = res_in(&f, &run, &m, "proposal_current").await.unwrap().unwrap();
+    assert_eq!((sel.origin, sel.content.as_bytes()), (InputOrigin::ExecutionSeed, original.as_slice()));
+    assert!(res_in(&f, &run, &m, "audit_report").await.unwrap().is_none());
     let mut wrong_root = run.clone();
     wrong_root.chainworks_meta_root = Some(f.metadata.to_string_lossy().into_owned());
-    assert!(
-        resolve_execution_input(&f.pool, &wrong_root, &m.target.plan, "proposal_current")
-            .await
-            .is_err()
-    );
+    assert!(res_in(&f, &wrong_root, &m, "proposal_current").await.is_err());
     fs::write(&path, "changed without a validated new output").unwrap();
-    assert!(
-        resolve_execution_input(&f.pool, &run, &m.target.plan, "proposal_current")
-            .await
-            .is_err()
-    );
+    assert!(res_in(&f, &run, &m, "proposal_current").await.is_err());
     fs::remove_file(&path).unwrap();
-    assert!(
-        resolve_execution_input(&f.pool, &run, &m.target.plan, "proposal_current")
-            .await
-            .is_err()
-    );
+    assert!(res_in(&f, &run, &m, "proposal_current").await.is_err());
     let outside = f.owned.join("outside-seed.txt");
     fs::write(&outside, &original).unwrap();
     std::os::unix::fs::symlink(&outside, &path).unwrap();
-    assert!(
-        resolve_execution_input(&f.pool, &run, &m.target.plan, "proposal_current")
-            .await
-            .is_err()
-    );
+    assert!(res_in(&f, &run, &m, "proposal_current").await.is_err());
     fs::remove_file(&path).unwrap();
     fs::write(&path, &original).unwrap();
-    pg_test_support::execute!(
-        &f.pool,
-        "UPDATE run_continuation_inputs SET installed=0,successor_run_id=NULL WHERE input_id=?",
-        seed.input_id.to_string()
-    );
-    assert!(
-        resolve_execution_input(&f.pool, &run, &m.target.plan, "proposal_current")
-            .await
-            .is_err()
-    );
+    pg_test_support::execute!(&f.pool, "UPDATE run_continuation_inputs SET installed=0,successor_run_id=NULL WHERE input_id=?", seed.input_id.to_string());
+    assert!(res_in(&f, &run, &m, "proposal_current").await.is_err());
 }
 
 #[tokio::test]
 async fn requested_valid_new_output_need_not_be_an_installed_logical_name() {
     let (f, m, run) = activated().await;
-    assert!(!m
-        .inputs
-        .iter()
-        .any(|i| i.target_logical_name == "implementation_plan"));
+    assert!(!m.inputs.iter().any(|i| i.target_logical_name == "implementation_plan"));
     let path = m.workspace.metadata_root.join("implementation/plan.md");
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     let bytes = b"# Current implementation plan\nValidated in the successor.\n";
@@ -756,15 +637,9 @@ async fn requested_valid_new_output_need_not_be_an_installed_logical_name() {
     pg_test_support::execute!(&f.pool, "UPDATE artifacts SET name='implementation_plan',contract_id='implementation_plan' WHERE id=?", id);
     let mut task = m.target.plan.states["state_7_implementation_started"].tasks[0].clone();
     task.inputs = vec!["implementation_plan".into(), "approved_proposal".into()];
-    let ctx = resolve_task_inputs(&f.pool, &run, &m.target.plan, &task)
-        .await
-        .unwrap()
-        .unwrap();
+    let ctx = resolve_task_inputs(&f.pool, &run, &m.target.plan, &task).await.unwrap().unwrap();
     let input = ctx.inputs["implementation_plan"].as_ref().unwrap();
-    assert_eq!(
-        (input.origin, input.content.as_bytes()),
-        (InputOrigin::ProviderOutput, bytes.as_slice())
-    );
+    assert_eq!((input.origin, input.content.as_bytes()), (InputOrigin::ProviderOutput, bytes.as_slice()));
     assert!(ctx.inputs["approved_proposal"].is_none());
 }
 
@@ -773,14 +648,6 @@ async fn mandatory_reference_content_is_hash_bound_and_never_silently_omitted() 
     let (f, m, run) = activated().await;
     let task = &m.target.plan.states["state_4_proposal_reviewed"].tasks[0];
     let reference = p039_fixture::input_by_role(&m, EntryRole::ReferenceOnly);
-    fs::write(
-        m.workspace
-            .metadata_root
-            .join(&reference.target_relative_path),
-        "findings removed",
-    )
-    .unwrap();
-    assert!(resolve_task_inputs(&f.pool, &run, &m.target.plan, task)
-        .await
-        .is_err());
+    fs::write(m.workspace.metadata_root.join(&reference.target_relative_path), "findings removed").unwrap();
+    assert!(resolve_task_inputs(&f.pool, &run, &m.target.plan, task).await.is_err());
 }

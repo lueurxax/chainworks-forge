@@ -91,19 +91,64 @@ fn p086_lead_auto_admission(
     }
 }
 
+async fn set_status(pool: &sqlx::PgPool, id: &str, status: &str) {
+    sqlx::query("UPDATE agent_work_continuations SET status=$1 WHERE id=$2")
+        .bind(status)
+        .bind(id)
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
+async fn claim_worker(
+    pool: &sqlx::PgPool,
+    id: &str,
+    daemon: &str,
+    session_gen: &str,
+) -> ContinuationClaimOutcome {
+    agent_work_continuations::claim_for_continuation_worker(pool, id, 4242, daemon, session_gen)
+        .await
+        .unwrap()
+}
+
+async fn insert_send_ledger(pool: &sqlx::PgPool, id: &str) {
+    agent_work_continuations::insert_side_effect_ledger_row(
+        pool,
+        id,
+        &format!("key-{id}"),
+        "provider_send",
+        3,
+        "committed",
+        Some(&"a".repeat(64)),
+        None,
+    )
+    .await
+    .unwrap();
+}
+
+async fn record_metric(pool: &sqlx::PgPool, name: &str, labels: serde_json::Value, value: i64) {
+    agent_work_continuations::record_p086_continuation_metric_event(
+        pool,
+        Some("run-1"),
+        Some("stage-exec-1"),
+        Some("agent-exec-1"),
+        Some("cont-metrics"),
+        name,
+        labels,
+        value,
+    )
+    .await
+    .unwrap();
+}
+
 #[tokio::test]
 async fn p086_side_effect_guard_detects_unresolved_stage_effects() {
     let pool = test_pool().await;
     seed_minimal_continuation(&pool, "cont-side-effect-guard").await;
-
     assert!(
-        !agent_work_continuations::has_unresolved_side_effects_for_stage(
-            &pool,
-            "run-1",
-            "stage-exec-1",
-        )
-        .await
-        .unwrap(),
+        !agent_work_continuations::has_unresolved_side_effects_for_stage(&pool, "run-1", "stage-exec-1")
+            .await
+            .unwrap(),
         "stage should start with no unresolved P078 side effects"
     );
 
@@ -119,52 +164,29 @@ async fn p086_side_effect_guard_detects_unresolved_stage_effects() {
         "2026-05-22T00:00:00Z",
         "2026-05-22T00:00:00Z",
     );
-
     assert!(
-        agent_work_continuations::has_unresolved_side_effects_for_stage(
-            &pool,
-            "run-1",
-            "stage-exec-1",
-        )
-        .await
-        .unwrap(),
+        agent_work_continuations::has_unresolved_side_effects_for_stage(&pool, "run-1", "stage-exec-1")
+            .await
+            .unwrap(),
         "unresolved P078 side effects must block P086 continuation admission"
     );
 }
 
 #[tokio::test]
 async fn p086_lead_auto_limits_count_terminal_rows_atomically() {
+    use agent_work_continuations::{admit_continuation_atomic as admit, AtomicAdmissionOutcome as Outcome};
     let pool = test_pool().await;
     seed_minimal_continuation(&pool, "cont-seed").await;
-    sqlx::query("UPDATE agent_work_continuations SET status='succeeded' WHERE id='cont-seed'")
-        .execute(&pool)
-        .await
-        .unwrap();
+    set_status(&pool, "cont-seed", "succeeded").await;
 
     let first = p086_lead_auto_admission("cont-lead-1", "agent-exec-1", "lead-key-1", 'b');
-    let outcome = agent_work_continuations::admit_continuation_atomic(&pool, &first, "{}")
-        .await
-        .unwrap();
-    assert!(matches!(
-        outcome,
-        agent_work_continuations::AtomicAdmissionOutcome::Accepted
-    ));
-    sqlx::query("UPDATE agent_work_continuations SET status='succeeded' WHERE id='cont-lead-1'")
-        .execute(&pool)
-        .await
-        .unwrap();
+    assert!(matches!(admit(&pool, &first, "{}").await.unwrap(), Outcome::Accepted));
+    set_status(&pool, "cont-lead-1", "succeeded").await;
 
     let same_agent = p086_lead_auto_admission("cont-lead-2", "agent-exec-1", "lead-key-2", 'c');
-    let outcome = agent_work_continuations::admit_continuation_atomic(&pool, &same_agent, "{}")
-        .await
-        .unwrap();
     assert!(matches!(
-        outcome,
-        agent_work_continuations::AtomicAdmissionOutcome::LeadAutoLimitExceeded {
-            scope: "agent_execution",
-            current_count: 1,
-            max_count: 1
-        }
+        admit(&pool, &same_agent, "{}").await.unwrap(),
+        Outcome::LeadAutoLimitExceeded { scope: "agent_execution", current_count: 1, max_count: 1 }
     ));
 
     for agent_execution_id in ["agent-exec-2", "agent-exec-3"] {
@@ -178,32 +200,14 @@ async fn p086_lead_auto_limits_count_terminal_rows_atomically() {
         );
     }
 
-    let second_stage =
-        p086_lead_auto_admission("cont-lead-stage-2", "agent-exec-2", "lead-key-3", 'd');
-    let outcome = agent_work_continuations::admit_continuation_atomic(&pool, &second_stage, "{}")
-        .await
-        .unwrap();
-    assert!(matches!(
-        outcome,
-        agent_work_continuations::AtomicAdmissionOutcome::Accepted
-    ));
-    pg_test_support::execute!(
-        &pool,
-        "UPDATE agent_work_continuations SET status='succeeded' WHERE id='cont-lead-stage-2'",
-    );
+    let second_stage = p086_lead_auto_admission("cont-lead-stage-2", "agent-exec-2", "lead-key-3", 'd');
+    assert!(matches!(admit(&pool, &second_stage, "{}").await.unwrap(), Outcome::Accepted));
+    set_status(&pool, "cont-lead-stage-2", "succeeded").await;
 
-    let third_stage =
-        p086_lead_auto_admission("cont-lead-stage-3", "agent-exec-3", "lead-key-4", 'e');
-    let outcome = agent_work_continuations::admit_continuation_atomic(&pool, &third_stage, "{}")
-        .await
-        .unwrap();
+    let third_stage = p086_lead_auto_admission("cont-lead-stage-3", "agent-exec-3", "lead-key-4", 'e');
     assert!(matches!(
-        outcome,
-        agent_work_continuations::AtomicAdmissionOutcome::LeadAutoLimitExceeded {
-            scope: "stage_execution",
-            current_count: 2,
-            max_count: 2
-        }
+        admit(&pool, &third_stage, "{}").await.unwrap(),
+        Outcome::LeadAutoLimitExceeded { scope: "stage_execution", current_count: 2, max_count: 2 }
     ));
 }
 
@@ -211,61 +215,28 @@ async fn p086_lead_auto_limits_count_terminal_rows_atomically() {
 async fn p086_claim_refuses_prompt_sent_replay_before_provider_io() {
     let pool = test_pool().await;
     seed_minimal_continuation(&pool, "cont-replay").await;
-
-    agent_work_continuations::insert_side_effect_ledger_row(
-        &pool,
-        "cont-replay",
-        "key-cont-replay",
-        "provider_send",
-        3,
-        "committed",
-        Some(&"a".repeat(64)),
-        None,
-    )
-    .await
-    .unwrap();
+    insert_send_ledger(&pool, "cont-replay").await;
     agent_work_continuations::update_continuation_status(&pool, "cont-replay", "prompt_sent", None)
         .await
         .unwrap();
 
-    let claim = agent_work_continuations::claim_for_continuation_worker(
-        &pool,
-        "cont-replay",
-        4242,
-        "daemon-gen-1",
-        "session-gen-1",
-    )
-    .await
-    .unwrap();
-
-    assert!(matches!(
-        claim,
-        ContinuationClaimOutcome::PromptAlreadySent(_)
-    ));
+    let claim = claim_worker(&pool, "cont-replay", "daemon-gen-1", "session-gen-1").await;
+    assert!(matches!(claim, ContinuationClaimOutcome::PromptAlreadySent(_)));
     let status: String =
         sqlx::query_scalar("SELECT status FROM agent_work_continuations WHERE id='cont-replay'")
             .fetch_one(&pool)
             .await
             .unwrap();
-    assert_eq!(
-        status, "prompt_sent",
-        "claim must not rewind prompt_sent rows to queued"
-    );
+    assert_eq!(status, "prompt_sent", "claim must not rewind prompt_sent rows to queued");
 }
 
 #[tokio::test]
 async fn p086_terminal_settlement_persists_artifact_ids_and_response_hash() {
     let pool = test_pool().await;
     seed_minimal_continuation(&pool, "cont-terminal").await;
-
+    let hash = "b".repeat(64);
     agent_work_continuations::settle_with_artifacts(
-        &pool,
-        "cont-terminal",
-        "succeeded",
-        None,
-        "response-artifact-id",
-        &"b".repeat(64),
-        "result-artifact-id",
+        &pool, "cont-terminal", "succeeded", None, "response-artifact-id", &hash, "result-artifact-id",
     )
     .await
     .unwrap();
@@ -277,221 +248,91 @@ async fn p086_terminal_settlement_persists_artifact_ids_and_response_hash() {
     .fetch_one(&pool)
     .await
     .unwrap();
-
     assert_eq!(row.get::<String, _>("status"), "succeeded");
-    assert_eq!(
-        row.get::<String, _>("response_artifact_id"),
-        "response-artifact-id"
-    );
-    assert_eq!(
-        row.get::<String, _>("response_fingerprint_sha256"),
-        "b".repeat(64)
-    );
-    assert_eq!(
-        row.get::<String, _>("result_or_no_progress_artifact_id"),
-        "result-artifact-id"
-    );
+    assert_eq!(row.get::<String, _>("response_artifact_id"), "response-artifact-id");
+    assert_eq!(row.get::<String, _>("response_fingerprint_sha256"), hash);
+    assert_eq!(row.get::<String, _>("result_or_no_progress_artifact_id"), "result-artifact-id");
 }
 
 #[tokio::test]
 async fn p086_durable_metric_events_are_recorded_and_summarized() {
+    use serde_json::json;
     let pool = test_pool().await;
     seed_minimal_continuation(&pool, "cont-metrics").await;
 
-    for (metric_name, labels, value) in [
-        (
-            "continuation_settlement_total",
-            serde_json::json!({
-                "mode": "live_handle_continuation",
-                "trigger_kind": "operator_mcp",
-                "terminal_status": "succeeded"
-            }),
-            1,
-        ),
-        (
-            "provider_session_resurrection_prompt_sent_total",
-            serde_json::json!({"mode": "provider_session_resurrection", "outcome": "prompt_sent"}),
-            1,
-        ),
-        (
-            "continuation_fresh_session_avoided_total",
-            serde_json::json!({"outcome": "reused_existing_session"}),
-            1,
-        ),
-        (
-            "continuation_changed_files_total",
-            serde_json::json!({"terminal_status": "succeeded"}),
-            3,
-        ),
-        (
-            "continuation_tests_or_gates_total",
-            serde_json::json!({"terminal_status": "succeeded"}),
-            2,
-        ),
-        (
-            "continuation_tests_passed_total",
-            serde_json::json!({"terminal_status": "succeeded"}),
-            1,
-        ),
-        (
-            "continuation_useful_progress_total",
-            serde_json::json!({"terminal_status": "succeeded"}),
-            1,
-        ),
-        (
-            "continuation_followup_validation_total",
-            serde_json::json!({"validation_outcome": "success"}),
-            1,
-        ),
-        (
-            "continuation_time_saved_seconds",
-            serde_json::json!({"estimate_source": "fresh_retry_estimate_seconds"}),
-            120,
-        ),
-        (
-            "continuation_provider_session_budget_input_tokens_total",
-            serde_json::json!({"budget_dimension": "input_tokens"}),
-            100,
-        ),
-        (
-            "continuation_provider_session_budget_output_tokens_total",
-            serde_json::json!({"budget_dimension": "output_tokens"}),
-            40,
-        ),
-        (
-            "continuation_provider_session_budget_cached_input_tokens_total",
-            serde_json::json!({"budget_dimension": "cached_input_tokens"}),
-            20,
-        ),
-        (
-            "continuation_provider_session_budget_cost_cents_total",
-            serde_json::json!({"budget_dimension": "cost_cents"}),
-            7,
-        ),
-        (
-            "continuation_resurrection_total",
-            serde_json::json!({"resurrection_status": "unsupported"}),
-            1,
-        ),
-        (
-            "provider_session_resurrection_attach_success_total",
-            serde_json::json!({"mode": "provider_session_resurrection", "outcome": "attached"}),
-            1,
-        ),
-        (
-            "provider_session_resurrection_attach_failure_total",
-            serde_json::json!({
-                "mode": "provider_session_resurrection",
-                "failure_class": "actual_session_mismatch",
-                "outcome": "failed_closed"
-            }),
-            1,
-        ),
+    for (name, labels, value) in [
+        ("continuation_settlement_total", json!({"mode": "live_handle_continuation", "trigger_kind": "operator_mcp", "terminal_status": "succeeded"}), 1),
+        ("provider_session_resurrection_prompt_sent_total", json!({"mode": "provider_session_resurrection", "outcome": "prompt_sent"}), 1),
+        ("continuation_fresh_session_avoided_total", json!({"outcome": "reused_existing_session"}), 1),
+        ("continuation_changed_files_total", json!({"terminal_status": "succeeded"}), 3),
+        ("continuation_tests_or_gates_total", json!({"terminal_status": "succeeded"}), 2),
+        ("continuation_tests_passed_total", json!({"terminal_status": "succeeded"}), 1),
+        ("continuation_useful_progress_total", json!({"terminal_status": "succeeded"}), 1),
+        ("continuation_followup_validation_total", json!({"validation_outcome": "success"}), 1),
+        ("continuation_time_saved_seconds", json!({"estimate_source": "fresh_retry_estimate_seconds"}), 120),
+        ("continuation_provider_session_budget_input_tokens_total", json!({"budget_dimension": "input_tokens"}), 100),
+        ("continuation_provider_session_budget_output_tokens_total", json!({"budget_dimension": "output_tokens"}), 40),
+        ("continuation_provider_session_budget_cached_input_tokens_total", json!({"budget_dimension": "cached_input_tokens"}), 20),
+        ("continuation_provider_session_budget_cost_cents_total", json!({"budget_dimension": "cost_cents"}), 7),
+        ("continuation_resurrection_total", json!({"resurrection_status": "unsupported"}), 1),
+        ("provider_session_resurrection_attach_success_total", json!({"mode": "provider_session_resurrection", "outcome": "attached"}), 1),
+        ("provider_session_resurrection_attach_failure_total", json!({"mode": "provider_session_resurrection", "failure_class": "actual_session_mismatch", "outcome": "failed_closed"}), 1),
     ] {
-        agent_work_continuations::record_p086_continuation_metric_event(
-            &pool,
-            Some("run-1"),
-            Some("stage-exec-1"),
-            Some("agent-exec-1"),
-            Some("cont-metrics"),
-            metric_name,
-            labels,
-            value,
-        )
-        .await
-        .unwrap();
+        record_metric(&pool, name, labels, value).await;
     }
 
-    let events =
-        agent_work_continuations::list_p086_continuation_metric_events_for_run(&pool, "run-1", 50)
-            .await
-            .unwrap();
-    assert!(
-        events
-            .iter()
-            .any(|event| event.metric_name == "continuation_admission_total"),
-        "admission metric must be emitted by atomic admission"
-    );
-    assert!(
-        events
-            .iter()
-            .any(|event| event.metric_name == "continuation_settlement_total"),
-        "settlement metric must be durable"
-    );
-    assert!(
-        events.iter().any(|event| {
-            event.metric_name == "provider_session_resurrection_attach_failure_total"
-                && event
-                    .labels_json
-                    .get("failure_class")
-                    .and_then(|value| value.as_str())
-                    == Some("actual_session_mismatch")
-        }),
-        "attach failure metrics must retain typed failure_class labels"
-    );
+    let events = agent_work_continuations::list_p086_continuation_metric_events_for_run(&pool, "run-1", 50)
+        .await
+        .unwrap();
+    assert!(events.iter().any(|e| e.metric_name == "continuation_admission_total"));
+    assert!(events.iter().any(|e| e.metric_name == "continuation_settlement_total"));
+    assert!(events.iter().any(|e| {
+        e.metric_name == "provider_session_resurrection_attach_failure_total"
+            && e.labels_json.get("failure_class").and_then(|v| v.as_str()) == Some("actual_session_mismatch")
+    }));
 
-    let summary =
-        agent_work_continuations::p086_continuation_metrics_summary_for_run(&pool, "run-1")
-            .await
-            .unwrap();
-    assert_eq!(summary.admission_total, 1);
-    assert_eq!(summary.accepted_total, 1);
-    assert_eq!(summary.success_total, 1);
-    assert_eq!(summary.fresh_session_avoided_total, 1);
-    assert_eq!(summary.changed_files_total, 3);
-    assert_eq!(summary.terminal_total, 1);
-    assert_eq!(summary.useful_progress_total, 1);
-    assert_eq!(summary.useful_progress_rate, 1.0);
-    assert_eq!(summary.no_progress_rate, 0.0);
-    assert_eq!(summary.tests_or_gates_total, 2);
-    assert_eq!(summary.tests_passed_after_continuation_total, 1);
-    assert_eq!(summary.followup_validation_total, 1);
-    assert_eq!(summary.followup_validation_success_total, 1);
-    assert_eq!(summary.followup_validation_success_rate, 1.0);
-    assert_eq!(summary.operator_mcp_success_total, 1);
-    assert_eq!(summary.operator_mcp_success_rate, 1.0);
-    assert_eq!(summary.time_saved_seconds_total, 120);
-    assert_eq!(summary.time_saved_sample_count, 1);
-    assert_eq!(summary.average_time_saved_seconds, 120.0);
-    assert_eq!(summary.provider_session_budget_input_tokens_total, 100);
-    assert_eq!(summary.provider_session_budget_output_tokens_total, 40);
+    let s = agent_work_continuations::p086_continuation_metrics_summary_for_run(&pool, "run-1")
+        .await
+        .unwrap();
     assert_eq!(
-        summary.provider_session_budget_cached_input_tokens_total,
-        20
-    );
-    assert_eq!(summary.provider_session_budget_cost_cents_total, 7);
-    assert_eq!(
-        summary.provider_session_resurrection_attach_success_total,
-        1
+        (s.admission_total, s.accepted_total, s.success_total, s.fresh_session_avoided_total, s.changed_files_total, s.terminal_total),
+        (1, 1, 1, 1, 3, 1)
     );
     assert_eq!(
-        summary.provider_session_resurrection_attach_failure_total,
-        2
+        (s.useful_progress_total, s.useful_progress_rate, s.no_progress_rate, s.tests_or_gates_total, s.tests_passed_after_continuation_total),
+        (1, 1.0, 0.0, 2, 1)
     );
-    assert_eq!(summary.provider_session_resurrection_prompt_sent_total, 1);
-    assert_eq!(summary.resurrection_unsupported_total, 1);
+    assert_eq!(
+        (s.followup_validation_total, s.followup_validation_success_total, s.followup_validation_success_rate, s.operator_mcp_success_total, s.operator_mcp_success_rate),
+        (1, 1, 1.0, 1, 1.0)
+    );
+    assert_eq!(
+        (s.time_saved_seconds_total, s.time_saved_sample_count, s.average_time_saved_seconds),
+        (120, 1, 120.0)
+    );
+    assert_eq!(
+        (s.provider_session_budget_input_tokens_total, s.provider_session_budget_output_tokens_total, s.provider_session_budget_cached_input_tokens_total, s.provider_session_budget_cost_cents_total),
+        (100, 40, 20, 7)
+    );
+    assert_eq!(
+        (s.provider_session_resurrection_attach_success_total, s.provider_session_resurrection_attach_failure_total, s.provider_session_resurrection_prompt_sent_total, s.resurrection_unsupported_total),
+        (1, 2, 1, 1)
+    );
 }
 
 #[tokio::test]
 async fn p086_worker_can_attach_canonical_request_artifact_id() {
     let pool = test_pool().await;
     seed_minimal_continuation(&pool, "cont-request-artifact").await;
-
     agent_work_continuations::set_canonical_request_artifact(
-        &pool,
-        "cont-request-artifact",
-        "canonical-request-artifact-id",
+        &pool, "cont-request-artifact", "canonical-request-artifact-id",
     )
     .await
     .unwrap();
-
     let artifact_id: String = pg_test_support::scalar!(
         &pool,
-        "SELECT canonical_request_artifact_id
-         FROM agent_work_continuations
-         WHERE id = 'cont-request-artifact'",
+        "SELECT canonical_request_artifact_id FROM agent_work_continuations WHERE id = 'cont-request-artifact'",
     );
-
     assert_eq!(artifact_id, "canonical-request-artifact-id");
 }
 
@@ -499,20 +340,12 @@ async fn p086_worker_can_attach_canonical_request_artifact_id() {
 async fn p086_lists_terminal_rows_missing_artifacts_for_repair() {
     let pool = test_pool().await;
     seed_minimal_continuation(&pool, "cont-missing-artifacts").await;
-
     agent_work_continuations::update_continuation_status(
-        &pool,
-        "cont-missing-artifacts",
-        "failed",
-        Some("admission_timeout"),
+        &pool, "cont-missing-artifacts", "failed", Some("admission_timeout"),
     )
     .await
     .unwrap();
-
-    let rows = agent_work_continuations::list_terminal_missing_artifacts(&pool, 10)
-        .await
-        .unwrap();
-
+    let rows = agent_work_continuations::list_terminal_missing_artifacts(&pool, 10).await.unwrap();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].id, "cont-missing-artifacts");
     assert_eq!(rows[0].status, "failed");
@@ -522,51 +355,13 @@ async fn p086_lists_terminal_rows_missing_artifacts_for_repair() {
 async fn p086_side_effect_lookup_and_worker_release_are_durable() {
     let pool = test_pool().await;
     seed_minimal_continuation(&pool, "cont-release").await;
-
-    let claim = agent_work_continuations::claim_for_continuation_worker(
-        &pool,
-        "cont-release",
-        4242,
-        "daemon-gen-release",
-        "session-gen-release",
-    )
-    .await
-    .unwrap();
+    let claim = claim_worker(&pool, "cont-release", "daemon-gen-release", "session-gen-release").await;
     assert!(matches!(claim, ContinuationClaimOutcome::Claimed(_)));
-
-    assert!(!agent_work_continuations::has_side_effect_ledger_row(
-        &pool,
-        "cont-release",
-        "provider_send"
-    )
-    .await
-    .unwrap());
-
-    agent_work_continuations::insert_side_effect_ledger_row(
-        &pool,
-        "cont-release",
-        "key-cont-release",
-        "provider_send",
-        3,
-        "committed",
-        Some(&"a".repeat(64)),
-        None,
-    )
-    .await
-    .unwrap();
-    assert!(agent_work_continuations::has_side_effect_ledger_row(
-        &pool,
-        "cont-release",
-        "provider_send"
-    )
-    .await
-    .unwrap());
-
+    assert!(!agent_work_continuations::has_side_effect_ledger_row(&pool, "cont-release", "provider_send").await.unwrap());
+    insert_send_ledger(&pool, "cont-release").await;
+    assert!(agent_work_continuations::has_side_effect_ledger_row(&pool, "cont-release", "provider_send").await.unwrap());
     let released = agent_work_continuations::release_supervised_worker(
-        &pool,
-        "cont-release",
-        "completed",
-        Some(r#"{"reason":"test"}"#),
+        &pool, "cont-release", "completed", Some(r#"{"reason":"test"}"#),
     )
     .await
     .unwrap();
@@ -577,61 +372,29 @@ async fn p086_side_effect_lookup_and_worker_release_are_durable() {
 async fn p086_evidence_artifact_ids_are_readback_fields() {
     let pool = test_pool().await;
     seed_minimal_continuation(&pool, "cont-evidence-fields").await;
-
     agent_work_continuations::set_evidence_artifact_ids(
-        &pool,
-        "cont-evidence-fields",
-        Some("attach-artifact"),
-        Some("evidence-artifact"),
-        Some("worktree-artifact"),
-        Some("report-artifact"),
+        &pool, "cont-evidence-fields", Some("attach-artifact"), Some("evidence-artifact"),
+        Some("worktree-artifact"), Some("report-artifact"),
     )
     .await
     .unwrap();
-
-    let record = agent_work_continuations::find_by_id(&pool, "cont-evidence-fields")
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(
-        record.attach_receipt_artifact_id.as_deref(),
-        Some("attach-artifact")
-    );
-    assert_eq!(
-        record.evidence_bundle_artifact_id.as_deref(),
-        Some("evidence-artifact")
-    );
-    assert_eq!(
-        record.worktree_readback_artifact_id.as_deref(),
-        Some("worktree-artifact")
-    );
-    assert_eq!(
-        record.continuation_report_artifact_id.as_deref(),
-        Some("report-artifact")
-    );
+    let record = agent_work_continuations::find_by_id(&pool, "cont-evidence-fields").await.unwrap().unwrap();
+    assert_eq!(record.attach_receipt_artifact_id.as_deref(), Some("attach-artifact"));
+    assert_eq!(record.evidence_bundle_artifact_id.as_deref(), Some("evidence-artifact"));
+    assert_eq!(record.worktree_readback_artifact_id.as_deref(), Some("worktree-artifact"));
+    assert_eq!(record.continuation_report_artifact_id.as_deref(), Some("report-artifact"));
 }
 
 #[tokio::test]
 async fn p086_stale_supervised_workers_are_detected_and_released() {
     let pool = test_pool().await;
     seed_minimal_continuation(&pool, "cont-stale-worker").await;
-
-    let claim = agent_work_continuations::claim_for_continuation_worker(
-        &pool,
-        "cont-stale-worker",
-        4242,
-        "daemon-old",
-        "session-gen-stale",
-    )
-    .await
-    .unwrap();
-    assert!(matches!(claim, ContinuationClaimOutcome::Claimed(_)));
-
+    assert!(matches!(
+        claim_worker(&pool, "cont-stale-worker", "daemon-old", "session-gen-stale").await,
+        ContinuationClaimOutcome::Claimed(_)
+    ));
     let stale = agent_work_continuations::list_stale_supervised_workers(
-        &pool,
-        "daemon-current",
-        "2099-01-01T00:00:00Z",
-        10,
+        &pool, "daemon-current", "2099-01-01T00:00:00Z", 10,
     )
     .await
     .unwrap();
@@ -639,74 +402,45 @@ async fn p086_stale_supervised_workers_are_detected_and_released() {
     assert_eq!(stale[0].continuation_id, "cont-stale-worker");
 
     agent_work_continuations::release_supervised_worker(
-        &pool,
-        "cont-stale-worker",
-        "stale_generation",
-        Some(r#"{"outcome":"released_stale_generation"}"#),
+        &pool, "cont-stale-worker", "stale_generation", Some(r#"{"outcome":"released_stale_generation"}"#),
     )
     .await
     .unwrap();
-    let stale_after = agent_work_continuations::list_stale_supervised_workers(
-        &pool,
-        "daemon-current",
-        "2099-01-01T00:00:00Z",
-        10,
-    )
-    .await
-    .unwrap();
-    assert!(stale_after.is_empty());
+    assert!(
+        agent_work_continuations::list_stale_supervised_workers(
+            &pool, "daemon-current", "2099-01-01T00:00:00Z", 10,
+        )
+        .await
+        .unwrap()
+        .is_empty()
+    );
 }
 
 #[tokio::test]
 async fn p086_post_provider_settlement_does_not_overwrite_cancelling() {
     let pool = test_pool().await;
     seed_minimal_continuation(&pool, "cont-cancel-race").await;
-
     agent_work_continuations::update_continuation_status(
-        &pool,
-        "cont-cancel-race",
-        "cancelling",
-        Some("run_cancel_requested"),
+        &pool, "cont-cancel-race", "cancelling", Some("run_cancel_requested"),
     )
     .await
     .unwrap();
 
     let changed = agent_work_continuations::update_continuation_status_unless_cancelling(
-        &pool,
-        "cont-cancel-race",
-        "observing",
-        None,
+        &pool, "cont-cancel-race", "observing", None,
     )
     .await
     .unwrap();
-    assert_eq!(
-        changed, 0,
-        "post-provider status transitions must not erase cancelling"
-    );
+    assert_eq!(changed, 0, "post-provider status transitions must not erase cancelling");
 
     let settled = agent_work_continuations::settle_with_artifacts_unless_cancelling(
-        &pool,
-        "cont-cancel-race",
-        "succeeded",
-        None,
-        "response-artifact",
-        &"b".repeat(64),
-        "result-artifact",
+        &pool, "cont-cancel-race", "succeeded", None, "response-artifact", &"b".repeat(64), "result-artifact",
     )
     .await
     .unwrap();
-    assert_eq!(
-        settled, 0,
-        "late provider terminal settlement must not erase cancelling"
-    );
+    assert_eq!(settled, 0, "late provider terminal settlement must not erase cancelling");
 
-    let record = agent_work_continuations::find_by_id(&pool, "cont-cancel-race")
-        .await
-        .unwrap()
-        .expect("record");
+    let record = agent_work_continuations::find_by_id(&pool, "cont-cancel-race").await.unwrap().expect("record");
     assert_eq!(record.status, "cancelling");
-    assert_eq!(
-        record.failure_reason.as_deref(),
-        Some("run_cancel_requested")
-    );
+    assert_eq!(record.failure_reason.as_deref(), Some("run_cancel_requested"));
 }

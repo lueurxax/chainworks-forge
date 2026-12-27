@@ -20,43 +20,36 @@ nonisolated enum YAMLParserError: Error, LocalizedError {
 
 struct YAMLParser: Sendable {
     nonisolated static func loadAgentCatalog(from url: URL) throws -> AgentCatalog {
-        let yamlString = try readFile(at: url)
-        do {
-            return try YAMLDecoder().decode(AgentCatalog.self, from: yamlString)
-        } catch {
-            throw YAMLParserError.decodingFailed(url.path, error)
-        }
+        try load(AgentCatalog.self, from: url)
     }
 
     nonisolated static func loadWorkflow(from url: URL) throws -> WorkflowDefinition {
         let yamlString = try readFile(at: url)
-        do {
-            var workflow = try YAMLDecoder().decode(WorkflowDefinition.self, from: yamlString)
-            if let node = try? Yams.compose(yaml: yamlString),
-               let statesMapping = node["states"]?.mapping {
-                workflow.stateOrder = statesMapping.compactMap { $0.key.string }
-            }
-            return workflow
-        } catch {
-            throw YAMLParserError.decodingFailed(url.path, error)
+        var workflow = try decode(WorkflowDefinition.self, from: yamlString, path: url.path)
+        if let node = try? Yams.compose(yaml: yamlString),
+           let statesMapping = node["states"]?.mapping {
+            workflow.stateOrder = statesMapping.compactMap { $0.key.string }
         }
+        return workflow
     }
 
     nonisolated static func loadCompactWorkflow(from url: URL) throws -> CompactWorkflowDefinition {
-        let yamlString = try readFile(at: url)
-        do {
-            return try YAMLDecoder().decode(CompactWorkflowDefinition.self, from: yamlString)
-        } catch {
-            throw YAMLParserError.decodingFailed(url.path, error)
-        }
+        try load(CompactWorkflowDefinition.self, from: url)
     }
 
     nonisolated static func loadStewardConfig(from url: URL) throws -> StewardConfig {
-        let yamlString = try readFile(at: url)
+        try load(StewardConfig.self, from: url)
+    }
+
+    private nonisolated static func load<T: Decodable>(_ type: T.Type, from url: URL) throws -> T {
+        try decode(type, from: try readFile(at: url), path: url.path)
+    }
+
+    private nonisolated static func decode<T: Decodable>(_ type: T.Type, from yamlString: String, path: String) throws -> T {
         do {
-            return try YAMLDecoder().decode(StewardConfig.self, from: yamlString)
+            return try YAMLDecoder().decode(type, from: yamlString)
         } catch {
-            throw YAMLParserError.decodingFailed(url.path, error)
+            throw YAMLParserError.decodingFailed(path, error)
         }
     }
 

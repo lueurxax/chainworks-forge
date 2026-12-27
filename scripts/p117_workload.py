@@ -20,7 +20,7 @@ COMMANDS = 20
 
 
 def protocol():
-    return {'version':'p117_load_postgresql_v6',
+    return {'version':'p117_load_postgresql_v7', 'build_profile':'release, as embedded by scripts/embed-control-plane-daemon.sh',
             'preparation':'both transports require completed startup read projections for all imported targets and the paused run before provider release', 'orders':ORDERS, 'waves':WAVES, 'commands_per_kind':COMMANDS,
             'db1':{'start_ms':1000, 'alternating_command_interval_ms':120, 'reader_release_ms':4000,
                    'outcome':'first committed journal and bound domain state, 25ms monotonic polling',

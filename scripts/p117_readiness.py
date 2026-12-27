@@ -19,7 +19,7 @@ from p117_evidence import ROOT, manifest_digest, sha256, source_manifest, verify
 from p117_observer_calibration import inspect as inspect_calibration
 from p117_workload import verify_windows
 from p117_study import STUDY
-from p117_observer_calibration import CALIBRATOR, PROBE
+from p117_observer_calibration import LAUNCHER, PROBE
 
 
 def require(condition, reason):
@@ -206,7 +206,7 @@ def check_logs(gate, report):
     rows = indexed(report['checks'], 'id')
     required = {k for k,_ in driver['TESTS']} | {
         'declaration','receiver-oracle','gate-evidence','response-oracle','load-oracle',
-        'editor-protocol','readiness-oracle','current-daemon-build','current-binary-acceptance-trials'}
+        'editor-protocol','readiness-oracle','file-trace-oracle','current-daemon-build','current-binary-acceptance-trials'}
     require(rows.keys() == required, 'incomplete check list')
     for key, row in rows.items():
         name = 'acceptance' if key == 'current-binary-acceptance-trials' else key
@@ -216,6 +216,8 @@ def check_logs(gate, report):
         if name == 'acceptance':
             continue  # Assess the complete trial population separately.
         require(row['exit_code'] == 0, 'failed check '+key)
+        if key == 'current-daemon-build':
+            require('--release' in row['command'], 'candidate is not the shipped build profile')
         if key in ('declaration','current-daemon-build'):
             continue
         log = path.read_text(errors='replace')
@@ -441,7 +443,7 @@ def routes(matrix, supplement, adapters):
 
 def calibration(directory, manifest):
     record = load(directory/'observer.json')
-    paths = (CALIBRATOR, PROBE, Path('scripts/p117_observer_calibration.py'))
+    paths = (LAUNCHER, PROBE, Path('scripts/p117_observer_calibration.py'))
     require(record['inputs'] == {str(p):manifest[str(p)] for p in paths}, 'probe source mismatch')
     require(inspect_calibration(record['runs'])['continuous'], 'calibration missing events')
 

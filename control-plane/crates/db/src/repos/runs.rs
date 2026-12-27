@@ -286,6 +286,22 @@ pub async fn update_status(pool: &PgPool, id: RunId, status: RunStatus) -> Resul
     Ok(())
 }
 
+/// Whether the run still matches the image an advance was planned from. A
+/// cancel or another transition committed since then must win over that plan.
+pub async fn unchanged_tx(tx: &mut Transaction<'_, Postgres>, seen: &Run) -> Result<bool> {
+    sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM runs WHERE id=$1 AND status=$2
+           AND current_state IS NOT DISTINCT FROM $3 AND completed_at IS NULL
+           AND cancellation_requested_at IS NULL AND cancellation_settled_at IS NULL)",
+    )
+    .bind(seen.id.to_string())
+    .bind(seen.status.to_string())
+    .bind(&seen.current_state)
+    .fetch_one(&mut **tx)
+    .await
+    .context("recheck planned run")
+}
+
 pub async fn update_status_tx(
     tx: &mut Transaction<'_, Postgres>,
     id: RunId,

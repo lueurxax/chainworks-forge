@@ -552,6 +552,98 @@ async fn boundary_assessment_with_legacy_file(outage: bool) {
     assert!(view["blocker_boundary_approval_request"].is_null());
 }
 
+/// The engine itself holds a release while verification is not green. In a
+/// versioned run both the assessment it reads and the review it writes are
+/// accepted records, and no workflow file appears.
+#[tokio::test]
+async fn p117_blocked_review_is_synthesized_from_the_exact_accepted_assessment() {
+    use db::repos::workflow_outputs::{self, CommitOutputs};
+
+    let pool = test_pool().await;
+    let orchestrator = Orchestrator::new(
+        pool.clone(),
+        crate::event_bus::new_bus(16),
+        WorkQueue::new(pool.clone()),
+    );
+    let repo = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    let plan = workflow::compiler::compile(
+        repo.join("examples/workflows/workflow.yaml").to_str().unwrap(),
+        repo.join("examples/agents/agents.yaml").to_str().unwrap(),
+    )
+    .unwrap();
+    assert!(plan.versioned_outputs);
+    let temp = tempfile::tempdir().unwrap();
+    let mut run = test_run(RunId::new());
+    run.workspace_root = temp.path().to_str().unwrap().into();
+    run.artifact_root = temp.path().join("artifacts").to_str().unwrap().into();
+    set_snapshot_quartet(&mut run, &plan.workflow_snapshot_json, &plan.catalog_snapshot_json);
+    ideas::insert(&pool, &test_idea(run.idea_id)).await.unwrap();
+    runs::insert(&pool, &run).await.unwrap();
+
+    let (name, refined) = ("implementation_self_assessment", "state_10_implementation_refined");
+    let source = StageExecutionId::new();
+    sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at) VALUES($1,$2,$3,'Refined','running',$4)")
+        .bind(source.to_string()).bind(run.id.to_string()).bind(refined).bind(Utc::now().to_rfc3339())
+        .execute(&pool).await.unwrap();
+    let declared: Vec<_> = plan.states[refined]
+        .tasks
+        .iter()
+        .flat_map(|task| build_declared_outputs(task, &plan, &run))
+        .filter(|output| output.output_name == name)
+        .take(1)
+        .collect();
+    assert_eq!(declared.len(), 1);
+    let agent = claim_agent_output(&pool, run.id, source, name, 0).await;
+    let assessment = serde_json::json!({
+        "contract_id": "implementation_self_assessment_v2",
+        "implementation_complete": true, "verification_green": false,
+        "remaining_code_tasks": [], "handoff_tasks": [], "known_risks": [],
+        "tests_run": ["cargo test: blocked"], "docs_impacted": []
+    });
+    let (stage_id, outputs) = (
+        source.to_string(),
+        std::collections::BTreeMap::from([(name.to_owned(), assessment.to_string())]),
+    );
+    let request = CommitOutputs {
+        run_id: run.id, stage_execution_id: &stage_id, agent_execution_id: Some(&agent),
+        expected_generation: 0, idempotency_key: "assessment", inputs: &[], outputs: &outputs,
+    };
+    let prepared = workflow_outputs::prepare(&pool, &request).await.unwrap();
+    let mut tx = db::writer::begin_repository_transaction(&pool, "workflow_outputs.commit").await.unwrap();
+    let generation = workflow_outputs::commit_prepared_tx(&mut tx, &prepared).await.unwrap();
+    crate::workflow_records::index_accepted(&mut tx, &request, generation, &declared).await.unwrap();
+    tx.commit().await.unwrap();
+
+    let review = StageExecutionId::new();
+    sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at) VALUES($1,$2,'state_9_implementation_reviewed','Review','running',$3)")
+        .bind(review.to_string()).bind(run.id.to_string()).bind(Utc::now().to_rfc3339()).execute(&pool).await.unwrap();
+    let stage = stages::find_by_id(&pool, review).await.unwrap().unwrap();
+    let state = &plan.states["state_9_implementation_reviewed"];
+    assert!(orchestrator
+        .synthesize_blocked_implementation_review_if_needed(run.id, &stage, state, &plan, &run)
+        .await
+        .unwrap());
+
+    let output = "implementation_review_summary";
+    let artifact = artifacts::list_by_run(&pool, run.id)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|artifact| artifact.name == output)
+        .expect("engine review is indexed");
+    assert_eq!(
+        artifact.file_path,
+        format!("chainworks://runs/{}/workflow-outputs/{}/{output}", run.id, generation + 1)
+    );
+    let record = workflow_outputs::read_artifact_uri(&pool, run.id, &artifact.file_path).await.unwrap();
+    let body: serde_json::Value = serde_json::from_str(&record.content).unwrap();
+    assert_eq!(body["status"], "release_evidence_blocked");
+    assert_eq!(body["implementation_self_assessment_status"], "blocked");
+    assert_eq!(body["tests_run"], assessment["tests_run"]);
+    assert_eq!(record.agent_execution_id, None);
+    assert_eq!(std::fs::read_dir(temp.path()).unwrap().count(), 0, "no workflow file or directory");
+}
+
 #[tokio::test]
 async fn p117_only_the_finalizer_run_report_is_published_for_humans() -> anyhow::Result<()> {
     use db::repos::{

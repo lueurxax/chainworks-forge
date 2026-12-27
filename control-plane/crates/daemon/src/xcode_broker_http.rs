@@ -971,55 +971,27 @@ mod tests {
     #[tokio::test]
     async fn wire_maps_typed_runtime_errors_without_retry_or_private_context() {
         use HeadlessRuntimeError as E;
-        async fn check(error: fn() -> HeadlessRuntimeError, reason: &str, state: &str, msg: &str) {
+        for (error, reason, state, msg) in [
+            ((|| E::PermissionDenied) as fn() -> HeadlessRuntimeError, "permission_denied", "action_required", "Xcode permission denied"),
+            (|| E::InactiveInvocation, "workspace_stale", "revoked", "Xcode invocation inactive"),
+            (|| E::ProjectHeld, "outcome_unknown", "action_required", "Xcode project held"),
+            (|| E::OutcomeUnknown, "outcome_unknown", "action_required", "Xcode effect outcome unknown"),
+            (|| E::AlreadyRecorded, "operation_conflict", "unknown", "Xcode effect already recorded"),
+        ] {
             let (status, rpc) = if reason == "permission_denied" {
                 (StatusCode::FORBIDDEN, -32004)
             } else {
                 (StatusCode::OK, -32003)
             };
             let h = WireHarness::with_backend(WireBackend::new(None, false, Some(error))).await;
-            let req = r#"{"jsonrpc":"2.0","id":"correlated","method":"ping"}"#;
-            let body = h.err(req, status, json!("correlated"), rpc, reason).await;
+            let body = h
+                .err(r#"{"jsonrpc":"2.0","id":"correlated","method":"ping"}"#, status, json!("correlated"), rpc, reason)
+                .await;
             assert_eq!(body["error"]["data"]["retry"], "never");
             assert_eq!(body["error"]["data"]["binding_state"], state);
             assert_eq!(body["error"]["message"], msg);
             assert!(!body.to_string().contains(&h.lease) && h.calls() == 1);
         }
-        check(
-            || E::PermissionDenied,
-            "permission_denied",
-            "action_required",
-            "Xcode permission denied",
-        )
-        .await;
-        check(
-            || E::InactiveInvocation,
-            "workspace_stale",
-            "revoked",
-            "Xcode invocation inactive",
-        )
-        .await;
-        check(
-            || E::ProjectHeld,
-            "outcome_unknown",
-            "action_required",
-            "Xcode project held",
-        )
-        .await;
-        check(
-            || E::OutcomeUnknown,
-            "outcome_unknown",
-            "action_required",
-            "Xcode effect outcome unknown",
-        )
-        .await;
-        check(
-            || E::AlreadyRecorded,
-            "operation_conflict",
-            "unknown",
-            "Xcode effect already recorded",
-        )
-        .await;
     }
 
     #[tokio::test]
@@ -1196,23 +1168,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn xcode_mcp_route_rejects_oversized_unauthenticated_body() {
-        let (_pool, app, lease_id, _) = route_pool(false, None).await;
-        let body = "x".repeat(XCODE_BROKER_BODY_LIMIT_BYTES + 1);
-        assert_eq!(
-            post_req(&app, &lease_id, None, body).await.status(),
-            StatusCode::PAYLOAD_TOO_LARGE
-        );
-    }
-
-    #[tokio::test]
-    async fn xcode_mcp_route_rejects_oversized_authenticated_body() {
+    async fn xcode_mcp_route_rejects_oversized_bodies() {
         let (_pool, app, lease_id, auth) = route_pool(false, None).await;
         let body = "x".repeat(XCODE_BROKER_BODY_LIMIT_BYTES + 1);
-        assert_eq!(
-            post_req(&app, &lease_id, Some(&auth), body).await.status(),
-            StatusCode::PAYLOAD_TOO_LARGE
-        );
+        for bearer in [None, Some(auth.as_str())] {
+            assert_eq!(
+                post_req(&app, &lease_id, bearer, body.clone()).await.status(),
+                StatusCode::PAYLOAD_TOO_LARGE
+            );
+        }
     }
 
     async fn response_json(response: Response) -> Value {

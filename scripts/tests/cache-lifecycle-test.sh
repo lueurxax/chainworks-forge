@@ -194,6 +194,30 @@ if [[ "$large_process_status" -ne 75 ]]; then
     exit 1
 fi
 
+# Jobs share one Cargo wrapper. A job that starts while another reinstalls it
+# must reach the real Cargo: an empty script exits 0 and looks like a pass.
+WRAPPER_HOME="$SCRATCH/shared-wrapper"
+mkdir -p "$WRAPPER_HOME"
+printf '%s\n' '#!/bin/sh' 'echo reached' > "$WRAPPER_HOME/real"
+chmod +x "$WRAPPER_HOME/real"
+(
+    export CHAINWORKS_REAL_CARGO="$WRAPPER_HOME/real" CHAINWORKS_CARGO_WRAPPER_DIR="$WRAPPER_HOME/bin"
+    export CHAINWORKS_CARGO_CACHE_REPO_ROOT="$WRAPPER_HOME" CHAINWORKS_CARGO_SCCACHE=0
+    source "$ROOT_DIR/scripts/cargo-cache-env.sh"
+    for _ in 1 2 3; do
+        (while [[ ! -e "$WRAPPER_HOME/stop" ]]; do chainworks_install_cargo_wrapper; done) &
+    done
+    for _ in {1..30}; do
+        [[ "$("$WRAPPER_HOME/bin/cargo" test 2>/dev/null)" == reached ]] || : > "$WRAPPER_HOME/lost"
+    done
+    : > "$WRAPPER_HOME/stop"
+    wait
+)
+if [[ -e "$WRAPPER_HOME/lost" ]]; then
+    printf 'a concurrent wrapper install let Cargo exit without running\n' >&2
+    exit 1
+fi
+
 # Every test-gate entry point also services the bounded cache lifecycle.
 rm -f "$COUNT_FILE"
 env \

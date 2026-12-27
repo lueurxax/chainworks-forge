@@ -1,6 +1,8 @@
 //! A second escalation copies an already executed attempt. The ledger may
 //! have advanced to a new tier. Only the execution's own durable attribution
-//! identifies the profile that was valid for the source mission.
+//! identifies the profile that was valid for the source mission. The payload
+//! is checked as it stands: the mission validator reads the tier's profile
+//! from the frozen plan, so the copy must keep the fields of its own tier.
 use anyhow::{ensure, Context, Result};
 use domain::{
     agent::AgentExecution,
@@ -10,22 +12,21 @@ use domain::{
     run::Run,
 };
 use serde_json::{json, Value};
-use std::borrow::Cow;
 use workflow::plan::RunPlan;
 
-pub(super) async fn source_mission<'a>(
+pub(super) async fn verify(
     pool: &sqlx::PgPool,
     plan: &RunPlan,
     run: &Run,
     ledger: &EscalationLedger,
     metadata: &EscalationExecutionMetadata,
     execution: &AgentExecution,
-    payload: &'a Value,
-) -> Result<Cow<'a, Value>> {
+    payload: &Value,
+) -> Result<()> {
     let retry = &payload["targeted_retry"];
     let fallback = &retry["provider_fallback"];
     if fallback["reason"] != "p058_backend_profile_tier" {
-        return Ok(Cow::Borrowed(payload));
+        return Ok(());
     }
     let invalid = "frozen_snapshot_contract_incompatible: mismatched P058 source authority";
     let stage = execution.stage_execution_id.context(invalid)?.to_string();
@@ -93,7 +94,8 @@ pub(super) async fn source_mission<'a>(
         .context(invalid)?;
     let expected = crate::executor::frozen_escalation_claim(run, source, json!({}))?;
     let provider = expected["provider"].as_str().context(invalid)?;
-    let agent = crate::agent_mission_context::frozen_assignment_agent(
+    // A dynamic assignment must name a binding of the frozen plan.
+    crate::agent_mission_context::frozen_assignment_agent(
         plan,
         &execution.agent_id,
         payload["p060_binding_id"].as_str(),
@@ -121,15 +123,5 @@ pub(super) async fn source_mission<'a>(
     ] {
         ensure!(payload.get(key) == expected.get(key), invalid);
     }
-    // The six tier-specific fields have now been checked independently. The
-    // normal validator must still bind the unchanged prompt, task, permissions,
-    // contracts and mediation truth to the original frozen assignment.
-    let mut mission = payload.clone();
-    mission["backend_profile_id"] = json!(agent.backend_profile_id);
-    mission["provider"] = json!(agent.provider);
-    mission["model"] = json!(agent.model);
-    mission["effort"] = json!(agent.effort);
-    mission["max_turns"] = json!(agent.max_turns);
-    mission["temperature"] = json!(agent.temperature);
-    Ok(Cow::Owned(mission))
+    Ok(())
 }

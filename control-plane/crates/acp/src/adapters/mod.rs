@@ -1177,13 +1177,13 @@ pub trait AcpAdapter: Send + Sync {
             Err(err) => {
                 let _ = session
                     .close_with_behavior(AcpSessionCloseBehavior::ArchiveFailure(
-                        archive_context_for_failed_request(&req, "acp_prompt_error"),
+                        archive_context_for_request(&req, None, None, "acp_prompt_error"),
                     ))
                     .await;
                 return Err(err);
             }
         };
-        let capture_context = archive_context_for_failed_request(&req, "pending_settlement");
+        let capture_context = archive_context_for_request(&req, None, None, "pending_settlement");
         let staged_capture = session
             .stage_provider_session_store_for_outcome(&capture_context)
             .await?;
@@ -1199,8 +1199,10 @@ pub trait AcpAdapter: Send + Sync {
     }
 }
 
-fn archive_context_for_failed_request(
+pub(crate) fn archive_context_for_request(
     req: &ExecutionRequest,
+    session_generation_id: Option<&str>,
+    provider_session_id: Option<String>,
     failure_kind: &str,
 ) -> ProviderSessionStoreArchiveContext {
     ProviderSessionStoreArchiveContext {
@@ -1209,8 +1211,10 @@ fn archive_context_for_failed_request(
         stage_id: req.stage_id.clone(),
         agent_id: req.agent_id.clone(),
         agent_execution_id: req.agent_execution_id.as_ref().map(ToString::to_string),
-        session_generation_id: req.session_generation_id.clone(),
-        provider_session_id: req.provider_session_id.clone(),
+        session_generation_id: session_generation_id
+            .map(ToString::to_string)
+            .or_else(|| req.session_generation_id.clone()),
+        provider_session_id: provider_session_id.or_else(|| req.provider_session_id.clone()),
         failure_kind: failure_kind.to_string(),
     }
 }

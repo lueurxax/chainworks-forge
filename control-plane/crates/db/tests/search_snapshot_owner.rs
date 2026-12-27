@@ -39,7 +39,87 @@ fn query(text: &str, cursor: Option<String>) -> search::SearchRequest {
     }
 }
 
+fn rule(recipient: &Recipient, source_name: &str, allowed: bool) -> PolicyRule {
+    PolicyRule {
+        recipient: recipient.clone(),
+        source_name: source_name.into(),
+        allowed,
+    }
+}
+
+macro_rules! assert_err_is {
+    ($err:expr, $ty:ty, $pat:pat) => {{
+        let err = &$err;
+        assert!(matches!(err.downcast_ref::<$ty>(), Some($pat)), "{:#}", err);
+    }};
+}
+
 impl Fixture {
+    async fn open_handles(url: &str, index: &PgPool) -> Result<(PgPool, Arc<DbWriter>, PgPool)> {
+        let pool = crate::pg_fixture::registered(url).await?;
+        let writer = db::writer::shared_writer_for(&pool)
+            .await
+            .context("missing writer")?;
+        let owner = storage::backend_for(&pool)
+            .await?
+            .context("missing owner")?;
+        storage::install_backend(&pool, index.clone()).await?;
+        crate::pg_fixture::require_owner(&pool, owner.clone()).await?;
+        Ok((pool, writer, owner))
+    }
+
+    async fn stage_id(&self) -> Result<String> {
+        Ok(
+            sqlx::query_scalar("SELECT id FROM stage_executions WHERE run_id=$1")
+                .bind(self.run.to_string())
+                .fetch_one(&self.pool)
+                .await?,
+        )
+    }
+
+    async fn commit_output(
+        &self,
+        stage: &str,
+        agent: Option<&str>,
+        expected_generation: i64,
+        idempotency_key: &str,
+        inputs: &[String],
+        name: &str,
+        body: &str,
+    ) -> Result<()> {
+        let values = BTreeMap::from([(name.to_owned(), body.to_owned())]);
+        outputs::commit(
+            &self.pool,
+            &CommitOutputs {
+                run_id: self.run,
+                stage_execution_id: stage,
+                agent_execution_id: agent,
+                expected_generation,
+                idempotency_key,
+                inputs,
+                outputs: &values,
+            },
+        )
+        .await?;
+        Ok(())
+    }
+
+    async fn enable_search(&self) -> Result<()> {
+        let mut tx = begin_repository_transaction(&self.pool, "review_storage.route").await?;
+        sqlx::query("UPDATE review_storage_admission SET search_enabled=1,revision=1")
+            .execute(&mut **tx)
+            .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    async fn search_err(&self, who: &Recipient, req: &search::SearchRequest) -> String {
+        search::search(&self.pool, who, req)
+            .await
+            .unwrap_err()
+            .to_string()
+    }
+
     async fn new(remote_index: bool, hits: usize) -> Result<Self> {
         let fixture = Self::unprojected(remote_index, hits).await?;
         let events: Vec<i64> = sqlx::query_scalar(
@@ -144,6 +224,28 @@ impl Fixture {
         Ok(())
     }
 
+    async fn swap_guard(&self, pool: &PgPool, sql: &'static str, from: &str, to: &str) -> Result<()> {
+        let changed = sqlx::query(sql)
+            .bind(&self.store)
+            .bind(self.run.to_string())
+            .bind(to)
+            .bind(from)
+            .execute(pool)
+            .await?;
+        assert_eq!(changed.rows_affected(), 1);
+        Ok(())
+    }
+
+    async fn search_complete(&self, who: &Recipient, req: &search::SearchRequest) -> Result<search::SearchPage> {
+        let page = search::search(&self.pool, who, req).await?;
+        assert_eq!(page.coverage, "complete");
+        Ok(page)
+    }
+
+    async fn deny_source(&self, who: &Recipient, version: i64, name: &str) -> Result<i64> {
+        access::configure(&self.pool, self.run, version, &[rule(who, name, false)]).await
+    }
+
     async fn finish(self) -> Result<()> {
         self.writer.shutdown().await;
         self.pool.close().await;
@@ -172,19 +274,13 @@ async fn bound_search_replays_after_owner_outage_and_restart_on_both_indexes() -
         let second = search::search(&f.pool, &who, &resume).await?;
         assert!(second.next_cursor.is_some());
         assert_eq!(second.position, page.position);
-        let payload: String = sqlx::query_scalar(
-            "SELECT payload_json FROM public.review_storage_search_snapshots WHERE store_id=$1",
-        )
-        .bind(&f.store)
-        .fetch_one(&f.index)
-        .await?;
+        let payload: String = sqlx::query_scalar("SELECT payload_json FROM public.review_storage_search_snapshots WHERE store_id=$1")
+            .bind(&f.store).fetch_one(&f.index).await?;
         assert!(!payload.contains("privatebody"));
         assert_eq!(f.counts().await?, (1, 2));
         f.no_local_copy().await?;
         f.owner.close().await;
-        assert!(search::latest_snapshot_metadata(&f.pool, f.run)
-            .await
-            .is_err());
+        assert!(search::latest_snapshot_metadata(&f.pool, f.run).await.is_err());
         for request in [&initial, &resume] {
             assert!(search::search(&f.pool, &who, request).await.is_err());
         }
@@ -194,11 +290,7 @@ async fn bound_search_replays_after_owner_outage_and_restart_on_both_indexes() -
         f.writer.shutdown().await;
         f.pool.close().await;
         assert!(search::search(&f.pool, &who, &resume).await.is_err());
-        f.pool = crate::pg_fixture::registered(&f.url).await?;
-        f.writer = db::writer::shared_writer_for(&f.pool).await.context("missing writer")?;
-        f.owner = storage::backend_for(&f.pool).await?.context("missing owner")?;
-        storage::install_backend(&f.pool, f.index.clone()).await?;
-        crate::pg_fixture::require_owner(&f.pool, f.owner.clone()).await?;
+        (f.pool, f.writer, f.owner) = Fixture::open_handles(&f.url, &f.index).await?;
         f.no_local_copy().await?;
         let replay = search::search(&f.pool, &who, &resume).await?;
         assert_eq!(replay.position, second.position);
@@ -214,58 +306,20 @@ async fn bound_search_replays_after_owner_outage_and_restart_on_both_indexes() -
             Some(cursor.clone())
         );
         assert_eq!(f.counts().await?, (1, 2));
-        for (reader, request) in [
-            (f.reader("other"), resume.clone()),
-            (who.clone(), query("other", Some(cursor))),
-        ] {
-            assert_eq!(
-                search::search(&f.pool, &reader, &request)
-                    .await
-                    .unwrap_err()
-                    .to_string(),
-                "search_snapshot_expired"
-            );
+        for (reader, request) in [(f.reader("other"), resume.clone()), (who.clone(), query("other", Some(cursor)))] {
+            assert_eq!(f.search_err(&reader, &request).await, "search_snapshot_expired");
         }
-        access::configure(
-            &f.pool,
-            f.run,
-            0,
-            &[PolicyRule {
-                recipient: who.clone(),
-                source_name: "proposal_review_cursor_0".into(),
-                allowed: false,
-            }],
-        )
-        .await?;
-        assert_eq!(
-            search::search(&f.pool, &who, &resume)
-                .await
-                .unwrap_err()
-                .to_string(),
-            "search_snapshot_expired"
-        );
-        assert!(search::latest_snapshot_metadata(&f.pool, f.run)
-            .await?
-            .is_none());
+        f.deny_source(&who, 0, "proposal_review_cursor_0").await?;
+        assert_eq!(f.search_err(&who, &resume).await, "search_snapshot_expired");
+        assert!(search::latest_snapshot_metadata(&f.pool, f.run).await?.is_none());
         let reduced = search::search(&f.pool, &who, &initial).await?;
         assert_eq!(reduced.total, 3);
         let mut tx = begin_repository_transaction(&f.pool, "review_storage.route").await?;
-        sqlx::query("UPDATE review_storage_routes SET epoch=epoch+1 WHERE run_id=$1")
-            .bind(f.run.to_string())
-            .execute(&mut **tx)
-            .await?;
+        sqlx::query("UPDATE review_storage_routes SET epoch=epoch+1 WHERE run_id=$1").bind(f.run.to_string()).execute(&mut **tx).await?;
         tx.commit().await?;
         let changed = query("finding", reduced.next_cursor);
-        assert!(search::latest_snapshot_metadata(&f.pool, f.run)
-            .await?
-            .is_none());
-        assert_eq!(
-            search::search(&f.pool, &who, &changed)
-                .await
-                .unwrap_err()
-                .to_string(),
-            "search_snapshot_expired"
-        );
+        assert!(search::latest_snapshot_metadata(&f.pool, f.run).await?.is_none());
+        assert_eq!(f.search_err(&who, &changed).await, "search_snapshot_expired");
         f.finish().await?;
     }
     Ok(())
@@ -283,10 +337,7 @@ async fn search_waits_for_confirmed_control_commit_before_selecting_a_route() ->
             "PERFORM pg_advisory_xact_lock(hashtextextended(NEW.store_id, 115083))", true,
         ).await?;
         let mut lock = f.index.begin().await?;
-        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 115083))")
-            .bind(&f.store)
-            .execute(&mut *lock)
-            .await?;
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 115083))").bind(&f.store).execute(&mut *lock).await?;
         let mut tx = begin_repository_transaction(&f.pool, "review_storage.route").await?;
         let updated = sqlx::query("UPDATE runs SET current_state='review' WHERE id=$1")
             .bind(f.run.to_string())
@@ -529,11 +580,11 @@ async fn bound_search_rechecks_policy_and_admission_after_postgres_commit() -> R
         .await??;
         assert!(!task.is_finished());
         if revoke {
-            let rules = serde_json::to_string(&[PolicyRule {
-                recipient: f.reader("reader"),
-                source_name: "proposal_review_cursor_0".into(),
-                allowed: false,
-            }])?;
+            let rules = serde_json::to_string(&[rule(
+                &f.reader("reader"),
+                "proposal_review_cursor_0",
+                false,
+            )])?;
             sqlx::query(
                 "INSERT INTO review_source_access_policies(run_id,version,rules_json,updated_at)
                          VALUES($1,1,$2,'now')",
@@ -570,20 +621,10 @@ async fn bound_search_expiry_and_concurrent_budget_are_store_scoped() -> Result<
     let request = query("finding", None);
     let first = search::search(&f.pool, &who, &request).await?;
     let first_cursor = first.next_cursor.context("missing cursor")?;
-    let expires: i64 = sqlx::query_scalar(
-        "SELECT expires_at_ms FROM public.review_storage_search_snapshots WHERE store_id=$1",
-    )
-    .bind(&f.store)
-    .fetch_one(&f.index)
-    .await?;
-    let reused = search::search(&f.pool, &who, &request).await?;
-    assert_eq!(reused.position, first.position);
-    let deadline: i64 = sqlx::query_scalar(
-        "SELECT expires_at_ms FROM public.review_storage_search_snapshots WHERE store_id=$1",
-    )
-    .bind(&f.store)
-    .fetch_one(&f.index)
-    .await?;
+    let expires_sql = "SELECT expires_at_ms FROM public.review_storage_search_snapshots WHERE store_id=$1";
+    let expires: i64 = sqlx::query_scalar(expires_sql).bind(&f.store).fetch_one(&f.index).await?;
+    assert_eq!(search::search(&f.pool, &who, &request).await?.position, first.position);
+    let deadline: i64 = sqlx::query_scalar(expires_sql).bind(&f.store).fetch_one(&f.index).await?;
     assert_eq!(deadline, expires);
     sqlx::query(
         "UPDATE public.review_storage_search_snapshots SET expires_at_ms=0 WHERE store_id=$1",
@@ -592,10 +633,8 @@ async fn bound_search_expiry_and_concurrent_budget_are_store_scoped() -> Result<
     .execute(&f.index)
     .await?;
     assert_eq!(
-        search::search(&f.pool, &who, &query("finding", Some(first_cursor)))
-            .await
-            .unwrap_err()
-            .to_string(),
+        f.search_err(&who, &query("finding", Some(first_cursor)))
+            .await,
         "search_snapshot_expired"
     );
     for i in 0..127 {
@@ -668,12 +707,8 @@ impl Fixture {
         self.pool.close().await;
         self.owner.close().await;
         self.index.close().await;
-        self.pool = crate::pg_fixture::registered(&self.url).await?;
-        self.writer = db::writer::shared_writer_for(&self.pool).await.context("missing writer")?;
-        self.owner = storage::backend_for(&self.pool).await?.context("missing owner")?;
         self.index = postgres().await?;
-        storage::install_backend(&self.pool, self.index.clone()).await?;
-        crate::pg_fixture::require_owner(&self.pool, self.owner.clone()).await?;
+        (self.pool, self.writer, self.owner) = Self::open_handles(&self.url, &self.index).await?;
         Ok(())
     }
 }
@@ -716,9 +751,8 @@ async fn bound_project_event_keeps_a_contiguous_remote_prefix_across_owner_loss_
     f.no_local_ack().await?;
     f.reopen().await?;
     assert_eq!(f.remote_progress(&database).await?, complete);
-    let page = search::search(&f.pool, &who, &query("privatebody", None)).await?;
+    let page = f.search_complete(&who, &query("privatebody", None)).await?;
     assert_eq!(page.total, 2);
-    assert_eq!(page.coverage, "complete");
     assert_eq!(page.hits[0].run_id, f.run.to_string());
     f.no_local_ack().await?;
     f.finish().await
@@ -750,9 +784,8 @@ async fn bound_search_projector_recovers_a_missing_event_and_tail_without_local_
     replay.context("worker did not close the remote gap with the local pool held")??;
     stopped.context("worker shutdown required a local connection")??;
     f.no_local_ack().await?;
-    let page = search::search(&f.pool, &f.reader("reader"), &query("finding", None)).await?;
+    let page = f.search_complete(&f.reader("reader"), &query("finding", None)).await?;
     assert_eq!(page.total, 3);
-    assert_eq!(page.coverage, "complete");
     assert_eq!(f.remote_progress(&database).await?, expected);
     f.finish().await
 }
@@ -766,10 +799,7 @@ async fn bound_projector_rejects_a_divergent_fragment_and_indexes_exact_sources_
 
     let f = Fixture::unprojected(true, 0).await?;
     let database = f.stream().await?;
-    let stage: String = sqlx::query_scalar("SELECT id FROM stage_executions WHERE run_id=$1")
-        .bind(f.run.to_string())
-        .fetch_one(&f.pool)
-        .await?;
+    let stage = f.stage_id().await?;
     let proposal = "ordinaryunindexed";
     let source = SourceReference {
         run_id: f.run,
@@ -805,17 +835,14 @@ async fn bound_projector_rejects_a_divergent_fragment_and_indexes_exact_sources_
         (&source, proposal, vec![]),
         (&review_source, review.as_str(), vec![source.name.clone()]),
     ] {
-        outputs::commit(
-            &f.pool,
-            &CommitOutputs {
-                run_id: f.run,
-                stage_execution_id: &stage,
-                agent_execution_id: None,
-                expected_generation: reference.producing_generation - 1,
-                idempotency_key: &reference.name,
-                inputs: &inputs,
-                outputs: &BTreeMap::from([(reference.name.clone(), body.to_owned())]),
-            },
+        f.commit_output(
+            &stage,
+            None,
+            reference.producing_generation - 1,
+            &reference.name,
+            &inputs,
+            &reference.name,
+            body,
         )
         .await?;
     }
@@ -825,46 +852,19 @@ async fn bound_projector_rejects_a_divergent_fragment_and_indexes_exact_sources_
         tokio::time::timeout(PROJECT_DEADLINE, search::project_event(&f.pool, 1)).await??,
         1
     );
-    // Alter only the accepted fragment digest. The body and manifest remain intact.
-    let change = "UPDATE public.publication_decisions SET sha256=$4
+    let change = "UPDATE public.publication_decisions SET sha256=$3
                   WHERE store_id=$1 AND run_id=$2 AND generation=2
                     AND decision_id='decision-a' AND selector='/review_item_decisions/0'
-                    AND sha256=$3";
+                    AND sha256=$4";
     let corrupt = "0".repeat(64);
-    let changed = sqlx::query(change)
-        .bind(&f.store)
-        .bind(f.run.to_string())
-        .bind(&fragment_hash)
-        .bind(&corrupt)
-        .execute(&f.index)
-        .await?;
-    assert_eq!(changed.rows_affected(), 1);
-    let error = tokio::time::timeout(PROJECT_DEADLINE, search::project_event(&f.pool, 2))
-        .await?
-        .unwrap_err();
-    assert!(
-        matches!(
-            error.downcast_ref::<storage::StorageError>(),
-            Some(storage::StorageError::Integrity)
-        ),
-        "{error:#}"
-    );
+    f.swap_guard(&f.index, change, &fragment_hash, &corrupt).await?;
+    let error = tokio::time::timeout(PROJECT_DEADLINE, search::project_event(&f.pool, 2)).await?.unwrap_err();
+    assert_err_is!(error, storage::StorageError, storage::StorageError::Integrity);
     assert_eq!(f.remote_progress(&database).await?, (1, vec![1], vec![1]));
-    let indexed: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM review_storage_search_segments WHERE run_id=$1")
-            .bind(f.run.to_string())
-            .fetch_one(&f.index)
-            .await?;
+    let indexed: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM review_storage_search_segments WHERE run_id=$1")
+        .bind(f.run.to_string()).fetch_one(&f.index).await?;
     assert_eq!(indexed, 0);
-
-    let restored = sqlx::query(change)
-        .bind(&f.store)
-        .bind(f.run.to_string())
-        .bind(&corrupt)
-        .bind(&fragment_hash)
-        .execute(&f.index)
-        .await?;
-    assert_eq!(restored.rows_affected(), 1);
+    f.swap_guard(&f.index, change, &corrupt, &fragment_hash).await?;
     assert_eq!(
         tokio::time::timeout(PROJECT_DEADLINE, search::project_event(&f.pool, 2)).await??,
         2
@@ -910,17 +910,7 @@ async fn bound_projector_rejects_a_divergent_fragment_and_indexes_exact_sources_
     let page = search::search(&f.pool, &who, &request).await?;
     assert_eq!(page.total, 1);
     assert_eq!(page.hits[0].sources, expected_sources);
-    access::configure(
-        &f.pool,
-        f.run,
-        0,
-        &[PolicyRule {
-            recipient: who.clone(),
-            source_name: source.name,
-            allowed: false,
-        }],
-    )
-    .await?;
+    f.deny_source(&who, 0, &source.name).await?;
     let denied = search::search(&f.pool, &who, &request).await?;
     assert_eq!(denied.total, 0);
     assert!(denied.hits.is_empty());
@@ -949,11 +939,7 @@ async fn bound_search_releases_with_all_command_connections_occupied_and_rejects
     assert_eq!(page.hits.len(), 1);
     assert_eq!(page.hits[0].run_id, f.run.to_string());
 
-    let mut rule = PolicyRule {
-        recipient: reader.clone(),
-        source_name: "proposal_review_cursor_0".into(),
-        allowed: true,
-    };
+    let mut rule = rule(&reader, "proposal_review_cursor_0", true);
     let version = access::configure(&f.pool, f.run, 0, std::slice::from_ref(&rule)).await?;
     let original = serde_json::to_string(std::slice::from_ref(&rule))?;
     rule.allowed = false;
@@ -1002,8 +988,7 @@ async fn comparison_index_reset_redelivers_the_original_accepted_prefix() -> Res
     let f = Fixture::new(true, 3).await?;
     let who = f.reader("reader");
     let request = query("finding", None);
-    let initial = search::search(&f.pool, &who, &request).await?;
-    assert_eq!(initial.coverage, "complete");
+    let initial = f.search_complete(&who, &request).await?;
     assert_eq!(initial.total, 3);
     crate::pg_fixture::interrupt_epoch(&f.pool,f.run).await?;
     let cursor = query("finding", initial.next_cursor);
@@ -1038,11 +1023,7 @@ async fn cold_search_rebuilds_an_empty_index_and_rechecks_revoked_sources() -> R
     };
     let mut f = Fixture::unprojected(true, 3).await?;
     let who = f.reader("cold-reader");
-    let mut tx = begin_repository_transaction(&f.pool, "review_storage.route").await?;
-    sqlx::query("UPDATE review_storage_admission SET search_enabled=1,revision=1")
-        .execute(&mut **tx)
-        .await?;
-    tx.commit().await?;
+    f.enable_search().await?;
     session_store::flush_execution(&f.pool).await?;
     let digest: String =
         sqlx::query_scalar("SELECT import_sha256 FROM public.session_stores WHERE store_id=$1")
@@ -1086,11 +1067,7 @@ async fn cold_search_rebuilds_an_empty_index_and_rechecks_revoked_sources() -> R
     };
     assert!(native.accepted_list(&who, &list).await?.items.is_empty());
     let current = native.authorize(&who, &[]).await?.policy_version;
-    let denial = [PolicyRule {
-        recipient: who.clone(),
-        source_name: "proposal_review_cursor_1".into(),
-        allowed: false,
-    }];
+    let denial = [rule(&who, "proposal_review_cursor_1", false)];
     native.configure(f.run, current, &denial).await?;
     drop(native);
     let reopened = Execution::open(f.owner.clone(), &identity, &objects).await?;
@@ -1123,11 +1100,7 @@ async fn public_search_requires_an_exact_enabled_owner_grant() -> Result<()> {
             .await?,
         0
     );
-    let mut tx = begin_repository_transaction(&f.pool, "review_storage.route").await?;
-    sqlx::query("UPDATE review_storage_admission SET search_enabled=1,revision=1")
-        .execute(&mut **tx)
-        .await?;
-    tx.commit().await?;
+    f.enable_search().await?;
     // Exhaust the control pool before even the first route and policy lookup.
     // No part of a bound PostgreSQL search, including release, may check it out.
     let held = f.hold_local().await?;
@@ -1200,10 +1173,7 @@ async fn bound_search_authorizes_producer_admissions_and_inherited_retry_denials
     use domain::ids::AgentExecutionId;
     use domain::review_context::SourceReference;
     let mut f = Fixture::new(true, 1).await?;
-    let stage: String = sqlx::query_scalar("SELECT id FROM stage_executions WHERE run_id=$1")
-        .bind(f.run.to_string())
-        .fetch_one(&f.pool)
-        .await?;
+    let stage = f.stage_id().await?;
     let producer = AgentExecutionId::new().to_string();
     let failed = AgentExecutionId::new().to_string();
     let retry = AgentExecutionId::new().to_string();
@@ -1262,20 +1232,14 @@ async fn bound_search_authorizes_producer_admissions_and_inherited_retry_denials
     tx.commit().await?;
     // No declared edge or source in the text. The producer's previously
     // delivered assignment is the only link to the revoked source.
-    outputs::commit(
-        &f.pool,
-        &CommitOutputs {
-            run_id: f.run,
-            stage_execution_id: &stage,
-            agent_execution_id: Some(&producer),
-            expected_generation: 1,
-            idempotency_key: "admitted-output",
-            inputs: &[],
-            outputs: &BTreeMap::from([(
-                "proposal_review_followup".into(),
-                "hiddenadmission".into(),
-            )]),
-        },
+    f.commit_output(
+        &stage,
+        Some(&producer),
+        1,
+        "admitted-output",
+        &[],
+        "proposal_review_followup",
+        "hiddenadmission",
     )
     .await?;
     assert_eq!(search::project_event(&f.pool, 2).await?, 2);
@@ -1286,11 +1250,7 @@ async fn bound_search_authorizes_producer_admissions_and_inherited_retry_denials
             .await??;
     drop(held);
     assert_eq!(visible.total, 1);
-    let deny = PolicyRule {
-        recipient: predecessor,
-        source_name: source.name.clone(),
-        allowed: false,
-    };
+    let deny = rule(&predecessor, &source.name, false);
     access::configure(&f.pool, f.run, 0, std::slice::from_ref(&deny)).await?;
     f.reopen().await?;
     let held = f.hold_local().await?;
@@ -1298,35 +1258,15 @@ async fn bound_search_authorizes_producer_admissions_and_inherited_retry_denials
         .await??;
     drop(held);
     assert!(denied.hits.is_empty() && denied.total == 0 && denied.next_cursor.is_none());
-    let grant = PolicyRule {
-        recipient: reader.clone(),
-        source_name: source.name,
-        allowed: true,
-    };
+    let grant = rule(&reader, &source.name, true);
     access::configure(&f.pool, f.run, 1, &[deny, grant]).await?;
     assert_eq!(search::search(&f.pool, &reader, &request).await?.total, 1);
-    // A valid but substituted read set could otherwise pass every policy
-    // rule and supply a different graph from the one accepted at commit.
     let change = "UPDATE public.workflow_output_generations SET inputs_json=$3
                 WHERE store_id=$1 AND run_id=$2 AND generation=2 AND inputs_json=$4";
     let replacement = r#"["proposal_review_cursor_0"]"#;
-    let changed = sqlx::query(change)
-        .bind(&f.store)
-        .bind(f.run.to_string())
-        .bind(replacement)
-        .bind("[]")
-        .execute(&f.owner)
-        .await?;
-    assert_eq!(changed.rows_affected(), 1);
+    f.swap_guard(&f.owner, change, "[]", replacement).await?;
     let result = search::search(&f.pool, &reader, &request).await;
-    let restored = sqlx::query(change)
-        .bind(&f.store)
-        .bind(f.run.to_string())
-        .bind("[]")
-        .bind(replacement)
-        .execute(&f.owner)
-        .await?;
-    assert_eq!(restored.rows_affected(), 1);
+    f.swap_guard(&f.owner, change, replacement, "[]").await?;
     assert_eq!(result?.total, 0);
     assert_eq!(search::search(&f.pool, &reader, &request).await?.total, 1);
     f.finish().await
@@ -1404,18 +1344,7 @@ async fn bound_references_and_recipient_graph_require_the_exact_owner_prefix() -
         &f.pool,
         f.run,
         0,
-        &[
-            PolicyRule {
-                recipient: reader.clone(),
-                source_name: name.into(),
-                allowed: false,
-            },
-            PolicyRule {
-                recipient: reader.clone(),
-                source_name: "idea".into(),
-                allowed: false,
-            },
-        ],
+        &[rule(&reader, name, false), rule(&reader, "idea", false)],
     )
     .await?;
     f.reopen().await?;
@@ -1427,10 +1356,7 @@ async fn bound_references_and_recipient_graph_require_the_exact_owner_prefix() -
             source
         );
         let denied = access::authorize(&f.pool, &reader, refs).await.unwrap_err();
-        assert!(matches!(
-            denied.downcast_ref::<AccessError>(),
-            Some(AccessError::NotFound)
-        ));
+        assert_err_is!(denied, AccessError, AccessError::NotFound);
         assert!(access::authorize_sources(&f.pool, &reader, &[seed])
             .await
             .is_err());
@@ -1493,32 +1419,14 @@ async fn bound_file_mirror_and_legacy_receipts_recheck_drift_and_revocation() ->
     let change = "UPDATE public.workflow_output_versions SET sha256=$4
                  WHERE store_id=$1 AND run_id=$2 AND generation=1 AND name=$3 AND sha256=$5";
     let substituted = "0".repeat(64);
-    let changed = sqlx::query(change)
-        .bind(&f.store)
-        .bind(f.run.to_string())
-        .bind(name)
-        .bind(&substituted)
-        .bind(&digest)
-        .execute(&f.owner)
-        .await?;
+    let changed = sqlx::query(change).bind(&f.store).bind(f.run.to_string()).bind(name).bind(&substituted).bind(&digest).execute(&f.owner).await?;
     assert_eq!(changed.rows_affected(), 1);
     let bad = access::admit_source_release(&f.pool, &reader, &old[0].sources, Some(&old[0])).await;
-    let restored = sqlx::query(change)
-        .bind(&f.store)
-        .bind(f.run.to_string())
-        .bind(name)
-        .bind(&digest)
-        .bind(&substituted)
-        .execute(&f.owner)
-        .await?;
+    let restored = sqlx::query(change).bind(&f.store).bind(f.run.to_string()).bind(name).bind(&digest).bind(&substituted).execute(&f.owner).await?;
     assert_eq!(restored.rows_affected(), 1);
     assert!(bad.is_err());
 
-    let mut rule = PolicyRule {
-        recipient: reader.clone(),
-        source_name: name.into(),
-        allowed: true,
-    };
+    let mut rule = rule(&reader, name, true);
     access::configure(&f.pool, f.run, 0, std::slice::from_ref(&rule)).await?;
     assert!(!access::legacy_artifact_access_allowed(&f.pool, f.run).await?);
     assert!(
@@ -1529,10 +1437,7 @@ async fn bound_file_mirror_and_legacy_receipts_recheck_drift_and_revocation() ->
     let stale = access::admit_source_release(&f.pool, &reader, &old[0].sources, Some(&old[0]))
         .await
         .unwrap_err();
-    assert!(matches!(
-        stale.downcast_ref::<AccessError>(),
-        Some(AccessError::StaleAuthorization)
-    ));
+    assert_err_is!(stale, AccessError, AccessError::StaleAuthorization);
     let fresh = access::admit_source_release(&f.pool, &reader, &[file], None).await?;
     assert_eq!(fresh.policy_version, 1);
     rule.allowed = false;

@@ -33,20 +33,24 @@ struct ValidationIssueRow: View {
     }
 }
 
+func validationIssueSummary(_ issues: [ValidationIssue]) -> (errors: Int, warnings: Int, color: Color) {
+    let errors = issues.filter { $0.severity == .error }.count
+    let warnings = issues.filter { $0.severity == .warning }.count
+    return (errors, warnings, errors > 0 ? .red : (warnings > 0 ? .yellow : .green))
+}
+
 struct YAMLValidationSummaryStrip: View {
     let summaryText: String, summaryID: String, issues: [ValidationIssue]
     var body: some View {
-        let errorCount = issues.filter { $0.severity == .error }.count
-        let warnCount = issues.filter { $0.severity == .warning }.count
-        let color: Color = errorCount > 0 ? .red : (warnCount > 0 ? .yellow : .green)
+        let summary = validationIssueSummary(issues)
         HStack {
-            Image(systemName: errorCount > 0 ? "xmark.circle.fill" : "checkmark.circle.fill").foregroundStyle(color)
+            Image(systemName: summary.errors > 0 ? "xmark.circle.fill" : "checkmark.circle.fill").foregroundStyle(summary.color)
             Text(summaryText).accessibilityIdentifier(summaryID)
             Spacer()
-            if errorCount > 0 || warnCount > 0 { Text("\(errorCount) errors, \(warnCount) warnings").foregroundStyle(color) }
+            if summary.errors > 0 || summary.warnings > 0 { Text("\(summary.errors) errors, \(summary.warnings) warnings").foregroundStyle(summary.color) }
         }
         .accessibilityElement(children: .contain)
-        .font(.caption).padding(.horizontal).padding(.vertical, 6).background(color.opacity(0.1))
+        .font(.caption).padding(.horizontal).padding(.vertical, 6).background(summary.color.opacity(0.1))
     }
 }
 

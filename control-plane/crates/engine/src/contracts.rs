@@ -160,19 +160,21 @@ pub fn validate_output(
     }
 
     if machine_format(schema) == "json" {
+        // boundary-no-op: refactor-only error builder; contract validation semantics unchanged
+        let failed = |validation_error: String| OutputValidationResult {
+            output_name: output_name.to_string(),
+            contract_id: Some(schema.contract_id.clone()),
+            status: ValidationStatus::Failed,
+            missing_fields: Vec::new(),
+            validation_error: Some(validation_error),
+            raw_payload_size: content.len(),
+        };
         let parsed = serde_json::from_slice::<serde_json::Value>(content)
             .ok()
             .and_then(|value| value.as_object().cloned());
 
         let Some(obj) = parsed else {
-            return OutputValidationResult {
-                output_name: output_name.to_string(),
-                contract_id: Some(schema.contract_id.clone()),
-                status: ValidationStatus::Failed,
-                missing_fields: Vec::new(),
-                validation_error: Some("not valid JSON or not a JSON object".to_string()),
-                raw_payload_size: content.len(),
-            };
+            return failed("not valid JSON or not a JSON object".to_string());
         };
 
         if schema.contract_id == IMPLEMENTATION_SELF_ASSESSMENT_V2_CONTRACT_ID {
@@ -204,28 +206,14 @@ pub fn validate_output(
                     })
                     .collect::<Vec<_>>()
                     .join("; ");
-                return OutputValidationResult {
-                    output_name: output_name.to_string(),
-                    contract_id: Some(schema.contract_id.clone()),
-                    status: ValidationStatus::Failed,
-                    missing_fields: Vec::new(),
-                    validation_error: Some(validation_error),
-                    raw_payload_size: content.len(),
-                };
+                return failed(validation_error);
             }
         }
         if schema.contract_id == PROPOSAL_REVIEW_SUMMARY_V2_CONTRACT_ID {
             if let Some(validation_error) =
                 proposal_review_summary_v2_validation_error(&serde_json::Value::Object(obj.clone()))
             {
-                return OutputValidationResult {
-                    output_name: output_name.to_string(),
-                    contract_id: Some(schema.contract_id.clone()),
-                    status: ValidationStatus::Failed,
-                    missing_fields: Vec::new(),
-                    validation_error: Some(validation_error),
-                    raw_payload_size: content.len(),
-                };
+                return failed(validation_error);
             }
         }
         if schema.contract_id == "quality_gate_blocker_assessment_v1" {
@@ -246,26 +234,10 @@ pub fn validate_output(
                         .map(|error| error.chars().take(256).collect::<String>())
                         .collect::<Vec<_>>()
                         .join("; ");
-                    return OutputValidationResult {
-                        output_name: output_name.to_string(),
-                        contract_id: Some(schema.contract_id.clone()),
-                        status: ValidationStatus::Failed,
-                        missing_fields: Vec::new(),
-                        validation_error: Some(validation_error),
-                        raw_payload_size: content.len(),
-                    };
+                    return failed(validation_error);
                 }
                 Err(error) => {
-                    return OutputValidationResult {
-                        output_name: output_name.to_string(),
-                        contract_id: Some(schema.contract_id.clone()),
-                        status: ValidationStatus::Failed,
-                        missing_fields: Vec::new(),
-                        validation_error: Some(
-                            error.to_string().chars().take(256).collect::<String>(),
-                        ),
-                        raw_payload_size: content.len(),
-                    };
+                    return failed(error.to_string().chars().take(256).collect::<String>());
                 }
                 Ok(_) => {}
             }
@@ -905,16 +877,24 @@ mod tests {
         assert_eq!(specs[1].companion_of.as_deref(), Some("proposal_review"));
     }
 
-    #[test]
-    fn expected_output_specs_authorize_write_enabled_worktree_outputs() {
-        let declared = DeclaredOutput {
-            output_name: "changed_files_manifest".to_string(),
-            target_path: "/workspace/.chainworks/worktrees/impl/changed-files.json".to_string(),
-            schema: None,
+    fn test_declared(output_name: &str, target_path: &str, schema: Option<OutputSchema>) -> DeclaredOutput {
+        DeclaredOutput {
+            output_name: output_name.to_string(),
+            target_path: target_path.to_string(),
+            schema,
             reuse_policy: None,
             companion_output_name: None,
             companion_path: None,
-        };
+        }
+    }
+
+    #[test]
+    fn expected_output_specs_authorize_write_enabled_worktree_outputs() {
+        let declared = test_declared(
+            "changed_files_manifest",
+            "/workspace/.chainworks/worktrees/impl/changed-files.json",
+            None,
+        );
 
         let specs = build_expected_output_specs(
             &[declared],
@@ -941,14 +921,11 @@ mod tests {
 
     #[test]
     fn expected_output_specs_recognize_frozen_run_state_without_schema() {
-        let declared = DeclaredOutput {
-            output_name: "run_state".into(),
-            target_path: "/workspace/.chainworks/runs/run-1/state/run-state.json".into(),
-            schema: None,
-            reuse_policy: None,
-            companion_output_name: None,
-            companion_path: None,
-        };
+        let declared = test_declared(
+            "run_state",
+            "/workspace/.chainworks/runs/run-1/state/run-state.json",
+            None,
+        );
         let before = serde_json::to_value(&declared).unwrap();
         let specs = build_expected_output_specs(
             &[declared.clone()],
@@ -972,14 +949,11 @@ mod tests {
     fn expected_output_specs_recognize_explicit_run_state_projection_schema() {
         let mut schema = structured_schema();
         schema.contract_id = "run_state_projection_v1".into();
-        let declared = DeclaredOutput {
-            output_name: "run_state".into(),
-            target_path: "/workspace/.chainworks/runs/run-1/state/run-state.json".into(),
-            schema: Some(schema),
-            reuse_policy: None,
-            companion_output_name: None,
-            companion_path: None,
-        };
+        let declared = test_declared(
+            "run_state",
+            "/workspace/.chainworks/runs/run-1/state/run-state.json",
+            Some(schema),
+        );
         let specs = build_expected_output_specs(
             &[declared],
             "/workspace",
@@ -1019,14 +993,7 @@ mod tests {
                 None,
             ),
         ] {
-            let declared = DeclaredOutput {
-                output_name: "run_state".into(),
-                target_path: target_path.into(),
-                schema,
-                reuse_policy: None,
-                companion_output_name: None,
-                companion_path: None,
-            };
+            let declared = test_declared("run_state", target_path, schema);
             let specs =
                 build_expected_output_specs(&[declared], "/workspace", None, meta_root, false);
 
@@ -1126,14 +1093,7 @@ mod tests {
         std::fs::write(&target_path, br#"{"summary":"stale","status":"green"}"#)
             .expect("write stale target");
 
-        let declared = DeclaredOutput {
-            output_name: "proposal_review".to_string(),
-            target_path: target_path.to_string_lossy().into_owned(),
-            schema: Some(structured_schema()),
-            reuse_policy: None,
-            companion_output_name: None,
-            companion_path: None,
-        };
+        let declared = test_declared("proposal_review", &target_path.to_string_lossy(), Some(structured_schema()));
         let decisions = vec![domain::discovery::OutputDiscoveryDecision {
             output_name: declared.output_name.clone(),
             target_path: declared.target_path.clone(),
@@ -1168,14 +1128,7 @@ mod tests {
 
     #[test]
     fn discovery_decision_builder_uses_only_accepted_payload_refs() {
-        let declared = DeclaredOutput {
-            output_name: "proposal_review".to_string(),
-            target_path: "/tmp/proposal_review.json".to_string(),
-            schema: Some(structured_schema()),
-            reuse_policy: None,
-            companion_output_name: None,
-            companion_path: None,
-        };
+        let declared = test_declared("proposal_review", "/tmp/proposal_review.json", Some(structured_schema()));
         let decisions = vec![domain::discovery::OutputDiscoveryDecision {
             output_name: declared.output_name.clone(),
             target_path: declared.target_path.clone(),

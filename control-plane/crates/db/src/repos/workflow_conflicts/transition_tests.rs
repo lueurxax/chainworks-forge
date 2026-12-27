@@ -322,21 +322,38 @@ async fn seeded_and_updated_transitions_match_control_rows_without_local_connect
 
 #[tokio::test]
 #[ignore = "isolated PostgreSQL"]
-async fn p117_pg_gate_blocker_waits_for_control_publication() -> Result<()> {
+async fn p117_pg_gate_blocker_waits_only_for_a_landing_publication() -> Result<()> {
     let f = Fixture::new().await?;
-    let tx = writer::begin_repository_transaction(
+    let store = session_store::get(&f.db).context("bound owner")?;
+    let landing = || session_store::authority::native::require_confirmed(&store).is_err();
+    let slow = crate::pg_fixture::WriteProbe::at_commit(
+        &f.db, "publication_guards", "INSERT OR UPDATE",
+        "NEW.relation='control_workflow_conflicts'", "PERFORM pg_sleep(1)", true,
+    ).await?;
+    let mut tx = writer::begin_repository_transaction(
         &f.db, "workflow_conflicts.upsert_transition_cursor",
     ).await?;
-    {
-        let read = get_current_blocking_conflict(&f.db, f.run);
-        tokio::pin!(read);
-        assert!(
-            tokio::time::timeout(Duration::from_millis(80), &mut read).await.is_err(),
-            "a blocker must not be decided across a control publication"
-        );
-        tx.rollback().await?;
-        assert_eq!(read.await?.as_ref(), Some(&f.conflict));
-    }
+    super::transition_conflict_status_tx(
+        &mut tx, &f.conflict.conflict_id, WorkflowConflictStatus::Resolved,
+        chrono::Utc::now(), None, None, None,
+    ).await?;
+    let open = tokio::time::timeout(
+        Duration::from_secs(1), get_current_blocking_conflict(&f.db, f.run),
+    ).await.context("an open writer delayed the committed blocker")??;
+    assert_eq!(open.as_ref(), Some(&f.conflict));
+
+    let commit = tokio::spawn(tx.commit());
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while !landing() {
+            tokio::task::yield_now().await;
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    }).await.context("commit was never in flight")?;
+    let decided = get_current_blocking_conflict(&f.db, f.run).await?;
+    assert!(!landing(), "a blocker was decided across a control publication");
+    assert_eq!(decided, None);
+    commit.await??;
+    slow.remove().await?;
     f.finish().await
 }
 

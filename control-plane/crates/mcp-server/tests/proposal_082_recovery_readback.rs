@@ -173,9 +173,17 @@ async fn insert_running_work_item(pool: &sqlx::PgPool, id: &str, run_id: RunId, 
     .execute(pool).await.unwrap();
 }
 
+// boundary-no-op: test-only helper compression; no boundary auth contract change.
+fn non_op(class: auth::PrincipalClass) -> auth::Principal {
+    auth::Principal::new("test-non-operator", class)
+}
+
+const AGENT_AND_OBSERVER: [auth::PrincipalClass; 2] =
+    [auth::PrincipalClass::Agent, auth::PrincipalClass::Observer];
+
 async fn assert_reports_require_operator(run: &ReadbackRun, classes: &[auth::PrincipalClass]) {
     for class in classes {
-        let err = run.get_report(&auth::Principal::new("test-non-operator", class.clone()))
+        let err = run.get_report(&non_op(class.clone()))
             .await.expect_err("reports.get must reject non-Operator").to_string();
         assert!(err.contains("requires Operator"));
     }
@@ -252,38 +260,41 @@ impl ReadbackRun {
         next_action: &str,
         now: chrono::DateTime<Utc>,
     ) {
+        self.record_requeue_with(tag, kind, next_action, now, &[]).await;
+    }
+
+    async fn record_requeue_with(&self, tag: &str, kind: &str, next_action: &str, now: chrono::DateTime<Utc>, extras: &[(&str, Value)]) {
         let repair_id = format!("p082-requeue:cj-{tag}:{}:1", self.id);
-        let rb = startup_requeue_readback(
-            &repair_id,
-            &format!("wi-{tag}"),
-            &format!("cj-{tag}"),
-            next_action,
-            &now.to_rfc3339(),
-        );
-        self.record_repair(&repair_id, kind, now, &requeue_notes(&rb))
-            .await
-            .expect("seed startup_repair");
+        let mut rb = startup_requeue_readback(&repair_id, &format!("wi-{tag}"), &format!("cj-{tag}"), next_action, &now.to_rfc3339());
+        if !extras.is_empty() {
+            let obj = rb.as_object_mut().unwrap();
+            for (k, v) in extras { obj.insert((*k).into(), v.clone()); }
+        }
+        self.record_repair(&repair_id, kind, now, &requeue_notes(&rb)).await.unwrap();
+    }
+
+    async fn assert_singular_matches_latest(&self) -> Value {
+        let result = self.get_run(&op()).await.unwrap();
+        let latest = latest_applicable(&result);
+        assert_eq!(&result["p082_recovery_matrix_readback"], latest);
+        result
     }
 
     async fn seed_run_report(&self, file_path: &str, now: chrono::DateTime<Utc>) {
-        artifacts::insert(
-            &self.pool,
-            &Artifact {
-                stage_id: "state_12_workflow_complete".into(),
-                agent_id: "lead_orchestrator".into(),
-                name: "run_report".into(),
-                contract_id: "run_report_v1".into(),
-                file_path: file_path.into(),
-                size_bytes: Some(2),
-                provider: "system".into(),
-                created_at: now,
-                report_kind: Some("run_report".into()),
-                report_version: Some(1),
-                ..crate::test_records::test_artifact(self.id)
-            },
-        )
-        .await
-        .expect("insert run_report artifact");
+        self.insert_artifact("state_12_workflow_complete", "lead_orchestrator", "run_report", "run_report_v1", file_path, Some(2), "system", now, Some("run_report"), Some(1)).await;
+    }
+
+    async fn insert_artifact(&self, stage: &str, agent: &str, name: &str, contract: &str, path: &str, size: Option<i64>, provider: &str, at: chrono::DateTime<Utc>, rk: Option<&str>, rv: Option<i64>) {
+        artifacts::insert(&self.pool, &Artifact {
+            stage_id: stage.into(), agent_id: agent.into(), name: name.into(), contract_id: contract.into(),
+            file_path: path.into(), size_bytes: size, provider: provider.into(), created_at: at,
+            report_kind: rk.map(str::to_string), report_version: rv, ..crate::test_records::test_artifact(self.id)
+        }).await.unwrap();
+    }
+
+    async fn rejected_retry(&self, journal_id: &str, stage: &str, caller: Option<&str>, now: chrono::DateTime<Utc>, reason: &str, msg: &str, rb: Value) -> String {
+        self.record_retry_journal(journal_id, stage, caller, now).await;
+        recovery_matrix::build_rejected_command_error_envelope(reason, "RetryStage", msg, rb)
     }
 
     async fn record_retry_journal(
@@ -391,10 +402,8 @@ async fn p082_runs_get_singular_matches_latest_plural_dynamic_readback() {
     .await
     .unwrap();
 
-    let result = run.get_run(&op()).await.unwrap();
-    let latest = latest_applicable(&result);
-    assert_eq!(latest["scenario_id"].as_str(), Some("P082-R06"));
-    assert_eq!(&result["p082_recovery_matrix_readback"], latest);
+    let result = run.assert_singular_matches_latest().await;
+    assert_eq!(result["p082_recovery_matrix_readback"]["scenario_id"].as_str(), Some("P082-R06"));
 }
 
 #[tokio::test]
@@ -556,10 +565,8 @@ async fn p082_runs_get_singular_is_latest_row_from_same_plural_snapshot() {
     )
     .await;
 
-    let result = run.get_run(&op()).await.unwrap();
-    let singular = &result["p082_recovery_matrix_readback"];
-    assert_eq!(singular, latest_applicable(&result));
-    assert_eq!(singular["scenario_id"].as_str(), Some("P082-R05"));
+    let result = run.assert_singular_matches_latest().await;
+    assert_eq!(result["p082_recovery_matrix_readback"]["scenario_id"].as_str(), Some("P082-R05"));
 }
 
 #[tokio::test]
@@ -567,27 +574,13 @@ async fn p082_runs_get_returns_readback_from_command_journal_rejected_envelope()
     let run = ReadbackRun::new().await;
     let now = Utc::now();
     let journal_id = format!("p082-mcp-rejected-{}", run.id);
-    run.record_retry_journal(&journal_id, "implement", Some("operator-1"), now)
-        .await;
     let readback = recovery_matrix::build_readback_v1(
-        "P082-R02",
-        "rejected",
-        "no_mutation",
-        recovery_matrix::REASON_INVALID_STAGE_FOR_RETRY,
-        "Stage is not in a retryable status. No mutation was performed.",
-        "command_journal",
-        "command_journal, stages",
-        &journal_id,
-        Some("command_journal.error.p082_recovery_matrix_readback"),
-        "valid",
-        &now.to_rfc3339(),
+        "P082-R02", "rejected", "no_mutation", recovery_matrix::REASON_INVALID_STAGE_FOR_RETRY,
+        "Stage is not in a retryable status. No mutation was performed.", "command_journal",
+        "command_journal, stages", &journal_id, Some("command_journal.error.p082_recovery_matrix_readback"),
+        "valid", &now.to_rfc3339(),
     );
-    let envelope = recovery_matrix::build_rejected_command_error_envelope(
-        recovery_matrix::REASON_INVALID_STAGE_FOR_RETRY,
-        "RetryStage",
-        "Stage is not in a retryable status.",
-        readback,
-    );
+    let envelope = run.rejected_retry(&journal_id, "implement", Some("operator-1"), now, recovery_matrix::REASON_INVALID_STAGE_FOR_RETRY, "Stage is not in a retryable status.", readback).await;
     sqlx::query(
         r#"UPDATE command_journal SET result_status = 'rejected', error = $1, completed_at = $2 WHERE id = $3"#,
     )
@@ -653,28 +646,10 @@ async fn p082_runs_get_includes_legacy_fallback_row_with_unavailable_integrity()
 #[tokio::test]
 async fn p082_runs_get_strips_injected_sensitive_keys_from_startup_repair_notes() {
     let run = ReadbackRun::new().await;
-    let repair_id = format!("p082-requeue:cj-sec-mcp:{}:1", run.id);
-    let mut obj = startup_requeue_readback(
-        &repair_id,
-        "wi-sec-mcp",
-        "cj-sec-mcp",
-        "Startup requeue scheduled.",
-        "2026-05-21T10:03:01Z",
-    )
-    .as_object()
-    .cloned()
-    .unwrap();
-    obj.insert("access_token".into(), json!("leaked-bearer-token"));
-    obj.insert("raw_stderr".into(), json!("sensitive provider output"));
-    run.record_repair(
-        &repair_id,
-        "requeue_once",
-        Utc::now(),
-        &requeue_notes(&Value::Object(obj)),
-    )
-    .await
-    .unwrap();
-
+    run.record_requeue_with("sec-mcp", "requeue_once", "Startup requeue scheduled.", Utc::now(), &[
+        ("access_token", json!("leaked-bearer-token")),
+        ("raw_stderr", json!("sensitive provider output")),
+    ]).await;
     let result = run.get_run(&op()).await.unwrap();
     let plural = result["p082_recovery_matrix_readbacks"].as_array().unwrap();
     assert_eq!(plural.len(), 1);
@@ -693,31 +668,17 @@ async fn p082_runs_get_and_reports_get_readbacks_parity() {
         .await;
 
     let journal_id = format!("p082-parity-r07-{}", run.id);
-    run.record_retry_journal(&journal_id, "release", None, now)
-        .await;
     let r07 = recovery_matrix::set_readback_side_effect_hold(
         recovery_matrix::build_readback_v1(
-            "P082-R07",
-            "held",
-            "reconcile_side_effects",
-            recovery_matrix::REASON_REQUIRES_EFFECT_RECONCILIATION,
-            "Reconcile unresolved side effects before retrying.",
-            "side_effects, command_journal",
-            "side_effects, command_journal",
-            &journal_id,
-            Some("command_journal.error.p082_recovery_matrix_readback"),
-            "valid",
-            &now.to_rfc3339(),
+            "P082-R07", "held", "reconcile_side_effects", recovery_matrix::REASON_REQUIRES_EFFECT_RECONCILIATION,
+            "Reconcile unresolved side effects before retrying.", "side_effects, command_journal",
+            "side_effects, command_journal", &journal_id, Some("command_journal.error.p082_recovery_matrix_readback"),
+            "valid", &now.to_rfc3339(),
         ),
         "unresolved_side_effect_entries",
         "Retry blocked: unresolved side-effect ledger entries exist.",
     );
-    let envelope = recovery_matrix::build_rejected_command_error_envelope(
-        recovery_matrix::REASON_REQUIRES_EFFECT_RECONCILIATION,
-        "RetryStage",
-        "Retry blocked due to side effects.",
-        r07,
-    );
+    let envelope = run.rejected_retry(&journal_id, "release", None, now, recovery_matrix::REASON_REQUIRES_EFFECT_RECONCILIATION, "Retry blocked due to side effects.", r07).await;
     command_journal::fail_entry(&run.pool, &journal_id, now, &envelope)
         .await
         .unwrap();
@@ -753,20 +714,10 @@ async fn p082_runs_get_agent_principal_receives_null_and_empty_readbacks() {
     )
     .await;
 
-    for (name, class) in [
-        ("test-agent", auth::PrincipalClass::Agent),
-        ("test-observer", auth::PrincipalClass::Observer),
-    ] {
-        let res = run
-            .get_run(&auth::Principal::new(name, class))
-            .await
-            .unwrap();
-        assert!(res
-            .get("p082_recovery_matrix_readback")
-            .map_or(true, Value::is_null));
-        assert!(res["p082_recovery_matrix_readbacks"]
-            .as_array()
-            .map_or(true, Vec::is_empty));
+    for class in AGENT_AND_OBSERVER {
+        let res = run.get_run(&non_op(class)).await.unwrap();
+        assert!(res.get("p082_recovery_matrix_readback").map_or(true, Value::is_null));
+        assert!(res["p082_recovery_matrix_readbacks"].as_array().map_or(true, Vec::is_empty));
     }
 
     let op_res = run.get_run(&op()).await.unwrap();
@@ -830,56 +781,20 @@ async fn p082_reports_get_run_report_artifact_empty_for_agent_and_observer() {
     run.seed_run_report("/tmp/p082-run-report-agent.json", now)
         .await;
 
-    assert_reports_require_operator(&run, &[auth::PrincipalClass::Agent, auth::PrincipalClass::Observer]).await;
+    assert_reports_require_operator(&run, &AGENT_AND_OBSERVER).await;
 }
 
 #[tokio::test]
 async fn p082_runs_get_redacts_embedded_absolute_paths_in_allowed_fields() {
     let run = ReadbackRun::new().await;
-    let repair_id = format!("p082-requeue:cj-path-sec:{}:1", run.id);
-    let mut obj = startup_requeue_readback(
-        &repair_id,
-        "wi-path-sec",
-        "cj-path-sec",
-        "Inspect /Users/alice/Documents/run-output.txt for details.",
-        "2026-05-21T10:03:01Z",
-    )
-    .as_object()
-    .cloned()
-    .unwrap();
-    obj.insert(
-        "recovery_hold_conditions".into(),
-        json!([
-            "Resolve /home/user/project/lock before retrying.",
-            "Check path=/var/run/chainworks/state for stale locks.",
-        ]),
-    );
-    obj.insert(
-        "recovery_operator_message".into(),
-        json!("See file:///private/var/log/chainworks.log for context."),
-    );
-    run.record_repair(
-        &repair_id,
-        "p082_requeue_once",
-        Utc::now(),
-        &requeue_notes(&Value::Object(obj)),
-    )
-    .await
-    .unwrap();
-
+    run.record_requeue_with("path-sec", "p082_requeue_once", "Inspect /Users/alice/Documents/run-output.txt for details.", Utc::now(), &[
+        ("recovery_hold_conditions", json!(["Resolve /home/user/project/lock before retrying.", "Check path=/var/run/chainworks/state for stale locks."])),
+        ("recovery_operator_message", json!("See file:///private/var/log/chainworks.log for context.")),
+    ]).await;
     let result = run.get_run(&op()).await.unwrap();
     let reports_result = run.get_report(&op()).await.unwrap();
-    assert_eq!(
-        result["p082_recovery_matrix_readbacks"]
-            .as_array()
-            .unwrap()
-            .len(),
-        1
-    );
-    for rendered in [
-        serde_json::to_string(&result).unwrap(),
-        serde_json::to_string(&reports_result).unwrap(),
-    ] {
+    assert_eq!(result["p082_recovery_matrix_readbacks"].as_array().unwrap().len(), 1);
+    for rendered in [serde_json::to_string(&result).unwrap(), serde_json::to_string(&reports_result).unwrap()] {
         for forbidden in FORBIDDEN_PATHS {
             assert!(!rendered.contains(forbidden), "leaked {forbidden}");
         }
@@ -896,20 +811,7 @@ async fn p082_release_receipt_lane_includes_readbacks_and_no_command_affordances
         Utc::now(),
     )
     .await;
-    artifacts::insert(
-        &run.pool,
-        &Artifact {
-            stage_id: "state_release".into(),
-            agent_id: "release-agent".into(),
-            name: "delivery_receipt".into(),
-            contract_id: "delivery_receipt".into(),
-            file_path: "/tmp/p082-release-receipt-test.json".into(),
-            provider: "claude".into(),
-            ..crate::test_records::test_artifact(run.id)
-        },
-    )
-    .await
-    .unwrap();
+    run.insert_artifact("state_release", "release-agent", "delivery_receipt", "delivery_receipt", "/tmp/p082-release-receipt-test.json", None, "claude", Utc::now(), None, None).await;
 
     let (reports_before, receipt_before) = (
         requeue_metric("reports.get"),
@@ -1005,11 +907,8 @@ async fn sec_high_002_runs_get_redacts_sensitive_fields_for_non_operator() {
         "retry_authority_history",
         "p091_orphan_repair_readback",
     ];
-    for class in [auth::PrincipalClass::Agent, auth::PrincipalClass::Observer] {
-        let result = run
-            .get_run(&auth::Principal::new("test-non-op", class))
-            .await
-            .unwrap();
+    for class in AGENT_AND_OBSERVER {
+        let result = run.get_run(&non_op(class)).await.unwrap();
         for field in sensitive_fields {
             assert!(result.get(field).is_none(), "must not see {field}");
         }
@@ -1067,7 +966,7 @@ async fn sec_high_001_reports_get_omits_canonical_artifact_contracts_for_non_ope
     .await
     .unwrap();
 
-    assert_reports_require_operator(&run, &[auth::PrincipalClass::Agent, auth::PrincipalClass::Observer]).await;
+    assert_reports_require_operator(&run, &AGENT_AND_OBSERVER).await;
     let op_result = run.get_report(&op()).await.unwrap();
     let canonical = find_report(&op_result, "report_kind", "canonical_artifact_contracts");
     assert_eq!(

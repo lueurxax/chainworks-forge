@@ -73,17 +73,11 @@ pub(crate) fn intent(command: &RetryStageCmd) -> Result<String> {
 impl ManualRetry<'_> {
     fn validate(&self) -> Result<&str> {
         let c = self.command;
-        let request = c
-            .request_id
-            .as_deref()
-            .context("missing_retry_request_id")?;
-        let key = uuid::Uuid::parse_str(request)?;
-        ensure!(
-            key.to_string() == request
-                && key.get_version_num() == 4
-                && key.get_variant() == uuid::Variant::RFC4122,
-            "invalid_retry_request_id"
-        );
+        let request = operator::validate_request_id(
+            c.request_id.as_deref(),
+            "missing_retry_request_id",
+            "invalid_retry_request_id",
+        )?;
         ensure!(
             self.caller.principal_class == PrincipalClass::Operator
                 && !self.caller.principal_id.is_empty()

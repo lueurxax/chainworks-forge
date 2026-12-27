@@ -84,22 +84,40 @@ pub(super) async fn write_owned(store: &Arc<Store>, mutations: Vec<Mutation>) ->
     .await?
 }
 
+/// Nothing is durable before COMMIT is sent. A deadline in that phase has a
+/// known outcome: the dropped transaction rolls back and the same owner keeps
+/// serving. The caller still sees this write as failed; nothing replays it here.
+/// Only an unanswered COMMIT leaves the outcome unknown.
 async fn finish_write(store: &Arc<Store>, mutations: Vec<Mutation>) -> Result<bool> {
-    let written = tokio::time::timeout(
-        crate::review_storage::REMOTE_DEADLINE,
-        commit(store, mutations),
-    )
-    .await;
-    match written {
-        Ok(result) => result,
+    let deadline = crate::review_storage::REMOTE_DEADLINE;
+    let prepared = tokio::time::timeout(deadline, prepare(store, mutations))
+        .await
+        .context("session_write_timeout")??;
+    let Some((tx, _stripes)) = prepared else {
+        return Ok(false);
+    };
+    let unknown = "session_commit_unknown_restart_required";
+    match tokio::time::timeout(deadline, tx.commit()).await {
+        Ok(Ok(())) => Ok(true),
+        Ok(Err(error)) => {
+            store.failed.store(true, Ordering::Release);
+            Err(error).context(unknown)
+        }
         Err(_) => {
             store.failed.store(true, Ordering::Release);
-            anyhow::bail!("session_commit_unknown_restart_required")
+            anyhow::bail!(unknown)
         }
     }
 }
 
-async fn commit(store: &Arc<Store>, mutations: Vec<Mutation>) -> Result<bool> {
+type Prepared<'a> = (
+    sqlx::Transaction<'static, sqlx::Postgres>,
+    Vec<tokio::sync::MutexGuard<'a, ()>>,
+);
+
+/// Execute every mutation and keep its stripes locked for the commit.
+/// `None` means that a row no longer matched and nothing was changed.
+async fn prepare(store: &Store, mutations: Vec<Mutation>) -> Result<Option<Prepared<'_>>> {
     let stripes: BTreeSet<_> = mutations.iter().map(Mutation::stripe).collect();
     let mut guards = Vec::with_capacity(stripes.len());
     for idx in stripes {
@@ -132,15 +150,11 @@ async fn commit(store: &Arc<Store>, mutations: Vec<Mutation>) -> Result<bool> {
             .await?;
         let Some(row) = row else {
             tx.rollback().await?;
-            return Ok(false);
+            return Ok(None);
         };
         let _:Value = serde_json::from_str(&row)?;
     }
-    if let Err(error) = tx.commit().await {
-        store.failed.store(true, Ordering::Release);
-        return Err(error).context("session_commit_unknown_restart_required");
-    }
-    Ok(true)
+    Ok(Some((tx, guards)))
 }
 
 pub(crate) fn register_provider(
@@ -172,3 +186,7 @@ pub(crate) fn register_provider(
     }
     m
 }
+
+#[cfg(test)]
+#[path = "direct_tests.rs"]
+mod tests;

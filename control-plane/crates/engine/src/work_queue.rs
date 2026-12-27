@@ -46,7 +46,8 @@ pub(crate) struct StartupProjectionJobs {
     pub(crate) handles: Vec<tokio::task::JoinHandle<()>>,
     // Sticky across cancelled/resumed drains, including after a failed job was removed.
     pub(crate) join_failure: Option<String>,
-    pub(crate) closed: bool,
+    // Closing admission also ends the pauses of a rebuild that waits for its turn.
+    pub(crate) closed: tokio::sync::watch::Sender<bool>,
 }
 
 #[derive(Clone)]

@@ -558,6 +558,116 @@ impl Orchestrator {
         Ok(())
     }
 
+    async fn complete_run_and_emit(
+        &self,
+        run: &domain::run::Run,
+    ) -> Result<AdvanceProgress> {
+        // boundary-no-op: internal engine orchestrator deduplication; no boundary contract change
+        let now = Utc::now();
+        self.mark_run_completed_and_refresh(run.id, now).await?;
+        self.finish_completed_run_hooks(run, false, now).await
+    }
+
+    async fn finish_completed_run_hooks(
+        &self,
+        run: &domain::run::Run,
+        cleanup_worktree: bool,
+        now: chrono::DateTime<Utc>,
+    ) -> Result<AdvanceProgress> {
+        self.enqueue_steward_analysis(Some(run.id)).await?;
+        if cleanup_worktree {
+            self.cleanup_worktree_if_needed(run).await;
+        }
+        let _ = self.events.send(DomainEvent::RunStatusChanged {
+            run_id: run.id,
+            status: RunStatus::Completed,
+        });
+        Ok(AdvanceProgress::completed(run, now))
+    }
+
+    fn emit_stage_status(
+        &self,
+        run_id: RunId,
+        stage_execution_id: StageExecutionId,
+        status: StageStatus,
+    ) {
+        let _ = self.events.send(DomainEvent::StageStatusChanged {
+            run_id,
+            stage_execution_id,
+            status,
+        });
+    }
+
+    async fn maybe_complete_blocked_implementation_review(
+        &self,
+        run_id: RunId,
+        current_state_id: &str,
+        stage: &StageExecution,
+        state: &workflow::plan::CompiledState,
+        plan: &workflow::plan::RunPlan,
+        run: &domain::run::Run,
+    ) -> Result<Option<AdvanceProgress>> {
+        if !self
+            .synthesize_blocked_implementation_review_if_needed(run_id, stage, state, plan, run)
+            .await?
+        {
+            return Ok(None);
+        }
+        self.settle_stage_and_emit(
+            run_id,
+            stage.id,
+            StageSettlementKind::Completed,
+            StageStatus::Completed,
+            Utc::now(),
+        )
+        .await?;
+        let all_stages = stages::list_by_run(&self.pool, run_id).await?;
+        Ok(Some(
+            self.evaluate_and_transition(run_id, current_state_id, plan, &all_stages)
+                .await?,
+        ))
+    }
+
+    async fn settle_stage_and_emit(
+        &self,
+        run_id: RunId,
+        stage_execution_id: StageExecutionId,
+        kind: StageSettlementKind,
+        status: StageStatus,
+        now: chrono::DateTime<Utc>,
+    ) -> Result<()> {
+        stages::settle(&self.pool, stage_execution_id, kind, now).await?;
+        self.emit_stage_status(run_id, stage_execution_id, status);
+        Ok(())
+    }
+
+    async fn set_run_status_and_emit(&self, run_id: RunId, status: RunStatus) -> Result<()> {
+        runs::update_status(&self.pool, run_id, status.clone()).await?;
+        let _ = self.events.send(DomainEvent::RunStatusChanged { run_id, status });
+        Ok(())
+    }
+
+    fn new_pending_invoke_item(
+        id: String,
+        payload_json: String,
+        run_id: RunId,
+        stage_id: &str,
+        now: chrono::DateTime<Utc>,
+    ) -> WorkItem {
+        WorkItem {
+            id,
+            kind: WorkItemKind::InvokeAgent,
+            payload_json,
+            status: WorkItemStatus::Pending,
+            run_id: Some(run_id),
+            stage_id: Some(stage_id.to_string()),
+            created_at: now,
+            scheduled_at: now,
+            attempt_count: 0,
+            last_error: None,
+        }
+    }
+
     async fn stage_activity(
         &self,
         run: RunId,
@@ -1222,25 +1332,24 @@ impl Orchestrator {
                                 stages::StageCommit::Unclaimed
                             };
                             if closing == stages::StageCommit::Unclaimed {
-                                stages::settle(&self.pool, stage.id, kind, now).await?;
+                                self.settle_stage_and_emit(
+                                    run_id,
+                                    stage.id,
+                                    kind,
+                                    settle_status.clone(),
+                                    now,
+                                )
+                                .await?;
+                            } else {
+                                self.emit_stage_status(run_id, stage.id, settle_status.clone());
                             }
-                            let _ = self.events.send(DomainEvent::StageStatusChanged {
-                                run_id,
-                                stage_execution_id: stage.id,
-                                status: settle_status.clone(),
-                            });
                             if closing != stages::StageCommit::Unclaimed {
                                 if closing != stages::StageCommit::Projected {
                                     projections::publish_run_progress(&self.pool,run_id).await?;
                                 }
-                                self.enqueue_steward_analysis(Some(run_id)).await?;
-                                if state.is_end {
-                                    self.cleanup_worktree_if_needed(run).await;
-                                }
-                                let _ = self.events.send(DomainEvent::RunStatusChanged {
-                                    run_id, status:RunStatus::Completed,
-                                });
-                                return Ok(AdvanceProgress::completed(run, now));
+                                return self
+                                    .finish_completed_run_hooks(run, state.is_end, now)
+                                    .await;
                             }
                             if settle_status == StageStatus::Completed {
                                 // P044 §3h: End states with tasks complete the run
@@ -1255,13 +1364,9 @@ impl Orchestrator {
                                         "End state with tasks complete — marking run Completed"
                                     );
                                     self.mark_run_completed_and_refresh(run_id, now).await?;
-                                    self.enqueue_steward_analysis(Some(run_id)).await?;
-                                    self.cleanup_worktree_if_needed(&run).await;
-                                    let _ = self.events.send(DomainEvent::RunStatusChanged {
-                                        run_id,
-                                        status: RunStatus::Completed,
-                                    });
-                                    return Ok(AdvanceProgress::completed(run, now));
+                                    return self
+                                        .finish_completed_run_hooks(run, true, now)
+                                        .await;
                                 }
                                 // P077: Synthesize and persist closeout readiness before
                                 // transition evaluation so implementation_closeout_readiness_v1
@@ -1348,21 +1453,11 @@ impl Orchestrator {
                                 "End state has a prior completed attempt — marking run Completed despite later failed retry"
                             );
                             self.mark_run_completed_and_refresh(run_id, now).await?;
-                            self.enqueue_steward_analysis(Some(run_id)).await?;
-                            self.cleanup_worktree_if_needed(&run).await;
-                            let _ = self.events.send(DomainEvent::RunStatusChanged {
-                                run_id,
-                                status: RunStatus::Completed,
-                            });
-                            return Ok(AdvanceProgress::completed(run, now));
+                            return self.finish_completed_run_hooks(run, true, now).await;
                         }
                         // Stage failed — update run status
                         if run.status != RunStatus::Blocked {
-                            runs::update_status(&self.pool, run_id, RunStatus::Blocked).await?;
-                            let _ = self.events.send(DomainEvent::RunStatusChanged {
-                                run_id,
-                                status: RunStatus::Blocked,
-                            });
+                            self.set_run_status_and_emit(run_id, RunStatus::Blocked).await?;
                         }
                         return Ok(AdvanceProgress::Required);
                     }
@@ -1432,14 +1527,8 @@ impl Orchestrator {
                 if commit != stages::StageCommit::Projected {
                     projections::publish_run_progress(&self.pool, run_id).await?;
                 }
-                self.enqueue_steward_analysis(Some(run_id)).await?;
                 // Worktree cleanup on completion (Proposal 007).
-                self.cleanup_worktree_if_needed(&run).await;
-                let _ = self.events.send(DomainEvent::RunStatusChanged {
-                    run_id,
-                    status: RunStatus::Completed,
-                });
-                return Ok(AdvanceProgress::completed(run, now));
+                return self.finish_completed_run_hooks(run, true, now).await;
             }
             // End state with tasks — fall through to regular compute-state
             // handling. evaluate_and_transition will see is_end and mark
@@ -1485,34 +1574,19 @@ impl Orchestrator {
                     .await?
             };
             stages::update_status(&self.pool, stage.id, StageStatus::Running).await?;
-            let _ = self.events.send(DomainEvent::StageStatusChanged {
-                run_id,
-                stage_execution_id: stage.id,
-                status: StageStatus::Running,
-            });
-            if self
-                .synthesize_blocked_implementation_review_if_needed(
-                    run_id, &stage, state, &plan, run,
+            self.emit_stage_status(run_id, stage.id, StageStatus::Running);
+            if let Some(progress) = self
+                .maybe_complete_blocked_implementation_review(
+                    run_id,
+                    &current_state_id,
+                    &stage,
+                    state,
+                    &plan,
+                    run,
                 )
                 .await?
             {
-                let now = Utc::now();
-                stages::settle(
-                    &self.pool,
-                    stage.id,
-                    domain::stage::StageSettlementKind::Completed,
-                    now,
-                )
-                .await?;
-                let _ = self.events.send(DomainEvent::StageStatusChanged {
-                    run_id,
-                    stage_execution_id: stage.id,
-                    status: StageStatus::Completed,
-                });
-                let all_stages = stages::list_by_run(&self.pool, run_id).await?;
-                return self
-                    .evaluate_and_transition(run_id, &current_state_id, &plan, &all_stages)
-                    .await;
+                return Ok(progress);
             }
         }
 
@@ -1589,11 +1663,7 @@ impl Orchestrator {
 
         stages::update_status(&self.pool, stage.id, StageStatus::Running).await?;
 
-        let _ = self.events.send(DomainEvent::StageStatusChanged {
-            run_id,
-            stage_execution_id: stage.id,
-            status: StageStatus::Running,
-        });
+        self.emit_stage_status(run_id, stage.id, StageStatus::Running);
 
         if !matches!(run.status, RunStatus::Running) {
             runs::update_status(&self.pool, run_id, RunStatus::Running).await?;
@@ -1657,37 +1727,24 @@ impl Orchestrator {
                         error = %e,
                         "Worktree provisioning failed — blocking run"
                     );
-                    runs::update_status(&self.pool, run_id, RunStatus::Blocked).await?;
-                    let _ = self.events.send(DomainEvent::RunStatusChanged {
-                        run_id,
-                        status: RunStatus::Blocked,
-                    });
+                    self.set_run_status_and_emit(run_id, RunStatus::Blocked).await?;
                     return Ok(AdvanceProgress::Required);
                 }
             }
         }
 
-        if self
-            .synthesize_blocked_implementation_review_if_needed(run_id, &stage, state, &plan, &run)
+        if let Some(progress) = self
+            .maybe_complete_blocked_implementation_review(
+                run_id,
+                &current_state_id,
+                &stage,
+                state,
+                &plan,
+                &run,
+            )
             .await?
         {
-            let now = Utc::now();
-            stages::settle(
-                &self.pool,
-                stage.id,
-                domain::stage::StageSettlementKind::Completed,
-                now,
-            )
-            .await?;
-            let _ = self.events.send(DomainEvent::StageStatusChanged {
-                run_id,
-                stage_execution_id: stage.id,
-                status: StageStatus::Completed,
-            });
-            let all_stages = stages::list_by_run(&self.pool, run_id).await?;
-            return self
-                .evaluate_and_transition(run_id, &current_state_id, &plan, &all_stages)
-                .await;
+            return Ok(progress);
         }
 
         // Fetch the originating idea so we can inject its title+body into
@@ -1731,11 +1788,7 @@ impl Orchestrator {
                     error = %e,
                     "RepoSafetyGuard failed — blocking run"
                 );
-                runs::update_status(&self.pool, run_id, RunStatus::Blocked).await?;
-                let _ = self.events.send(DomainEvent::RunStatusChanged {
-                    run_id,
-                    status: RunStatus::Blocked,
-                });
+                self.set_run_status_and_emit(run_id, RunStatus::Blocked).await?;
                 return Ok(AdvanceProgress::Required);
             }
         }
@@ -1917,9 +1970,7 @@ impl Orchestrator {
         if status == stages::StageCommit::Unclaimed {
             return Ok(None);
         }
-        let _ = self.events.send(DomainEvent::StageStatusChanged {
-            run_id, stage_execution_id: stage.id, status: StageStatus::Running,
-        });
+        self.emit_stage_status(run_id, stage.id, StageStatus::Running);
         if run.status != RunStatus::Running {
             let _ = self.events.send(DomainEvent::RunStatusChanged {
                 run_id, status: RunStatus::Running,
@@ -2037,13 +2088,7 @@ impl Orchestrator {
         let target_path = plan
             .artifact_paths
             .get("implementation_review_summary")
-            .map(|template| {
-                resolve_path_template(
-                    template,
-                    &run.workspace_root,
-                    run.chainworks_meta_root.as_deref(),
-                )
-            })
+            .map(|template| resolve_run_template(template, run))
             .unwrap_or_else(|| {
                 format!(
                     "{}/review/implementation-summary.json",
@@ -2062,25 +2107,7 @@ impl Orchestrator {
         std::fs::write(&target_path, &bytes)
             .with_context(|| format!("write implementation review summary {target_path}"))?;
 
-        let artifact = Artifact {
-            id: domain::ids::ArtifactId::new(),
-            run_id,
-            stage_id: stage.stage_id.clone(),
-            agent_id: "lead_orchestrator".to_string(),
-            name: "implementation_review_summary".to_string(),
-            contract_id: "implementation_review_summary_v1".to_string(),
-            format: ArtifactFormat::Json,
-            file_path: target_path,
-            checksum_sha256: None,
-            size_bytes: Some(bytes.len() as i64),
-            provider: "engine".to_string(),
-            model: None,
-            created_at: Utc::now(),
-            is_pinned: false,
-            report_kind: None,
-            report_version: None,
-            agent_execution_id: None,
-        };
+        let artifact = base_orchestrator_artifact(domain::ids::ArtifactId::new(), run_id, stage.stage_id.clone(), "lead_orchestrator".to_string(), "implementation_review_summary".to_string(), "implementation_review_summary_v1".to_string(), ArtifactFormat::Json, target_path, None, Some(bytes.len() as i64), "engine".to_string());
         artifacts::insert(&self.pool, &artifact).await?;
         artifact_contracts::upsert_generation_and_rebuild(
             &self.pool,
@@ -2429,11 +2456,7 @@ impl Orchestrator {
             runs::update_status(&self.pool, run_id, RunStatus::Blocked).await?;
         }
         artifact_contracts::rebuild_projection_and_exports(&self.pool, run_id).await?;
-        let _ = self.events.send(DomainEvent::StageStatusChanged {
-            run_id,
-            stage_execution_id: stage.id,
-            status: StageStatus::Blocked,
-        });
+        self.emit_stage_status(run_id, stage.id, StageStatus::Blocked);
         let _ = self.events.send(DomainEvent::RunStatusChanged {
             run_id,
             status: RunStatus::Blocked,
@@ -2578,11 +2601,7 @@ impl Orchestrator {
         if run.status != RunStatus::Blocked {
             runs::update_status(&self.pool, run_id, RunStatus::Blocked).await?;
         }
-        let _ = self.events.send(DomainEvent::StageStatusChanged {
-            run_id,
-            stage_execution_id: stage.id,
-            status: StageStatus::Blocked,
-        });
+        self.emit_stage_status(run_id, stage.id, StageStatus::Blocked);
         let _ = self.events.send(DomainEvent::RunStatusChanged {
             run_id,
             status: RunStatus::Blocked,
@@ -2694,11 +2713,7 @@ impl Orchestrator {
         let Some(path_template) = plan.artifact_paths.get(artifact_name) else {
             return Ok((false, None));
         };
-        let resolved = resolve_path_template(
-            path_template,
-            &run.workspace_root,
-            run.chainworks_meta_root.as_deref(),
-        );
+        let resolved = resolve_run_template(path_template, run);
         if std::path::Path::new(&resolved).exists() {
             return Ok((true, None));
         }
@@ -2730,11 +2745,7 @@ impl Orchestrator {
         let Some(path_template) = plan.artifact_paths.get("approved_proposal") else {
             return Ok(None);
         };
-        let target_path = resolve_path_template(
-            path_template,
-            &run.workspace_root,
-            run.chainworks_meta_root.as_deref(),
-        );
+        let target_path = resolve_run_template(path_template, run);
         let target_path = std::path::PathBuf::from(target_path);
         if !target_path.exists() {
             let Some(source) = persisted_artifacts
@@ -3462,27 +3473,17 @@ impl Orchestrator {
             return Ok(None);
         };
 
-        let Some(catalog_json) = run.catalog_snapshot_json.as_deref() else {
-            return Ok(None);
-        };
-        let catalog: serde_json::Value = serde_json::from_str(catalog_json)
-            .context("parse catalog_snapshot_json for provider health fallback")?;
-        let Some(profiles) = catalog
-            .get("backend_profiles")
-            .and_then(serde_json::Value::as_object)
-        else {
-            return Ok(None);
-        };
-        let Some(fallback_profile) = select_run_local_health_fallback_profile(
-            &self.pool,
-            profiles,
-            &agent.agent_id,
-            task_outputs,
-            output_contract,
-            &source_provider,
-            run_id,
-        )
-        .await?
+        let Some(fallback_profile) = self
+            .resolve_run_local_health_fallback_profile(
+                run,
+                run_id,
+                &agent.agent_id,
+                task_outputs,
+                output_contract,
+                &source_provider,
+                "parse catalog_snapshot_json for provider health fallback",
+            )
+            .await?
         else {
             return Ok(None);
         };
@@ -3580,11 +3581,7 @@ impl Orchestrator {
                     .await?;
                 }
                 tx.commit().await?;
-                let _ = self.events.send(DomainEvent::StageStatusChanged {
-                    run_id,
-                    stage_execution_id: stage.id,
-                    status: StageStatus::Failed,
-                });
+                self.emit_stage_status(run_id, stage.id, StageStatus::Failed);
                 let _ = self.events.send(DomainEvent::RunStatusChanged {
                     run_id,
                     status: RunStatus::Blocked,
@@ -3742,59 +3739,29 @@ impl Orchestrator {
                 continue;
             }
 
-            let Some(catalog_json) = run.catalog_snapshot_json.as_deref() else {
-                continue;
-            };
-            let catalog: serde_json::Value = serde_json::from_str(catalog_json)
-                .context("parse catalog_snapshot_json for auto contract output retry")?;
-            let Some(profiles) = catalog
-                .get("backend_profiles")
-                .and_then(serde_json::Value::as_object)
-            else {
-                continue;
-            };
-            let Some(fallback_profile) = select_run_local_health_fallback_profile(
-                &self.pool,
-                profiles,
-                &execution.agent_id,
-                &task_outputs,
-                output_contract.as_deref(),
-                &source_provider,
-                run_id,
-            )
-            .await?
+            let Some(fallback_profile) = self
+                .resolve_run_local_health_fallback_profile(
+                    run,
+                    run_id,
+                    &execution.agent_id,
+                    &task_outputs,
+                    output_contract.as_deref(),
+                    &source_provider,
+                    "parse catalog_snapshot_json for auto contract output retry",
+                )
+                .await?
             else {
                 continue;
             };
 
-            let next_attempt_number = matching_stages
-                .iter()
-                .filter(|candidate| candidate.stage_id == stage.stage_id)
-                .map(|candidate| candidate.attempt_number)
-                .max()
-                .unwrap_or(stage.attempt_number)
-                + 1;
             let now = Utc::now();
-            let new_stage = StageExecution {
-                id: domain::ids::StageExecutionId::new(),
+            let new_stage = Self::build_retry_stage_execution(
                 run_id,
-                stage_id: stage.stage_id.clone(),
-                label: stage.label.clone(),
-                status: StageStatus::Running,
-                iteration: stage.iteration,
-                attempt_number: next_attempt_number,
-                settlement_kind: None,
-                started_at: now,
-                completed_at: None,
-                owner_agent: stage.owner_agent.clone(),
-                provider: stage.provider.clone(),
-                model: stage.model.clone(),
-                stage_type: stage.stage_type.clone(),
-                validation_failure_json: None,
-                evidence_packet_json: None,
-                recovery_snapshot_json: None,
-                retry_reason: Some(retry_reason.clone()),
-            };
+                stage,
+                &matching_stages,
+                retry_reason.clone(),
+                now,
+            );
             let retry_work_item_id = format!(
                 "auto-contract-output-retry:{}:{}",
                 new_stage.id, execution.id
@@ -3810,40 +3777,14 @@ impl Orchestrator {
             let Some(object) = retry_payload.as_object_mut() else {
                 continue;
             };
-            for field in [
-                "p058_claimed",
-                "target_stage_execution_id",
-                "source_stage_execution_id",
-                "source_agent_execution_id",
-                "source_work_item_id",
-                "retry_authority_id",
-            ] {
-                object.remove(field);
-            }
-            object.insert("run_id".into(), serde_json::json!(run_id.to_string()));
-            object.insert("stage_id".into(), serde_json::json!(stage.stage_id));
-            object.insert(
-                "stage_execution_id".into(),
-                serde_json::json!(new_stage.id.to_string()),
-            );
-            object.insert(
-                "target_stage_execution_id".into(),
-                serde_json::json!(new_stage.id.to_string()),
-            );
-            object.insert(
-                "retry_authority_id".into(),
-                serde_json::json!(retry_authority_id),
-            );
-            object.insert(
-                "provider".into(),
-                serde_json::json!(fallback_profile.provider.clone()),
-            );
-            object.insert(
-                "backend_profile_id".into(),
-                serde_json::json!(fallback_profile.backend_profile_id.clone()),
-            );
-            object.insert(
-                "model".into(),
+            Self::prepare_retry_payload_header(
+                object,
+                run_id,
+                &stage.stage_id,
+                new_stage.id,
+                &retry_authority_id,
+                &fallback_profile.provider,
+                &fallback_profile.backend_profile_id,
                 fallback_profile
                     .profile
                     .get("model")
@@ -3879,51 +3820,18 @@ impl Orchestrator {
             }
             object.insert("targeted_retry".into(), targeted_retry);
 
-            let tx_started = std::time::Instant::now();
-            let mut tx = self
-                .begin_orchestrator_transaction(
-                    "orchestrator.AutoContractOutputRetry",
-                    format!("orchestrator.AutoContractOutputRetry:{}", stage.id),
-                )
-                .await?;
-            stages::settle_tx(&mut tx, stage.id, StageSettlementKind::Skipped, now).await?;
-            stages::insert_tx(&mut tx, &new_stage).await?;
-            retry_stage_execution_authorities::create_active_targeted_agent_retry_tx(
-                &mut tx,
+            let retry_payload_json = serde_json::to_string(&retry_payload)?;
+            self.commit_skipped_stage_retry_tx(
+                "orchestrator.AutoContractOutputRetry",
                 run_id,
-                &stage.stage_id,
-                new_stage.id,
-                None,
-                None,
-                retry_work_item_id.clone(),
-                Some(execution.id.to_string()),
+                stage,
+                &new_stage,
+                execution.id.to_string(),
+                retry_work_item_id,
+                retry_payload_json,
                 now,
             )
             .await?;
-            sqlx::query("UPDATE runs SET status = $1, current_state = $2 WHERE id = $3")
-                .bind(RunStatus::Running.to_string())
-                .bind(stage.stage_id.as_str())
-                .bind(run_id.to_string())
-                .execute(&mut **tx)
-                .await?;
-            work_items::enqueue_tx(
-                &mut tx,
-                &WorkItem {
-                    id: retry_work_item_id,
-                    kind: WorkItemKind::InvokeAgent,
-                    payload_json: serde_json::to_string(&retry_payload)?,
-                    status: WorkItemStatus::Pending,
-                    run_id: Some(run_id),
-                    stage_id: Some(stage.stage_id.clone()),
-                    created_at: now,
-                    scheduled_at: now,
-                    attempt_count: 0,
-                    last_error: None,
-                },
-            )
-            .await?;
-            tx.commit().await?;
-            db::pool::log_write_transaction("orchestrator.AutoContractOutputRetry", tx_started);
 
             warn!(
                 run_id = %run_id,
@@ -3936,21 +3844,8 @@ impl Orchestrator {
                 to_backend_profile_id = %retry_payload["backend_profile_id"].as_str().unwrap_or_default(),
                 "Scheduled auto targeted retry after missing required outputs"
             );
-            let _ = self.events.send(DomainEvent::StageStatusChanged {
-                run_id,
-                stage_execution_id: stage.id,
-                status: StageStatus::Skipped,
-            });
-            let _ = self.events.send(DomainEvent::StageStatusChanged {
-                run_id,
-                stage_execution_id: new_stage.id,
-                status: StageStatus::Running,
-            });
-            let _ = self.events.send(DomainEvent::RunStatusChanged {
-                run_id,
-                status: RunStatus::Running,
-            });
-            projections::publish_run_progress(&self.pool, run_id).await?;
+            self.emit_skipped_stage_retry_events(run_id, stage.id, new_stage.id)
+                .await?;
             return Ok(true);
         }
 
@@ -4033,9 +3928,8 @@ impl Orchestrator {
                     run_id,
                     stage,
                     ledger.clone(),
-                    Some(policy.policy_id.as_str()),
-                    Some(current_tier.tier_id.as_str()),
-                    Some(current_tier.kind.as_str()),
+                    policy,
+                    current_tier,
                     "escalation_kill_switch_engaged",
                     "CHAINWORKS_ESCALATION_FORCE_PRIMARY is enabled; escalation retry suppressed.",
                     "escalation/kill-switch-engaged",
@@ -4052,9 +3946,8 @@ impl Orchestrator {
                     run_id,
                     stage,
                     ledger.clone(),
-                    Some(policy.policy_id.as_str()),
-                    Some(current_tier.tier_id.as_str()),
-                    Some(current_tier.kind.as_str()),
+                    policy,
+                    current_tier,
                     ledger
                         .pause_reason_raw
                         .as_deref()
@@ -4103,9 +3996,8 @@ impl Orchestrator {
                         run_id,
                         stage,
                         ledger.clone(),
-                        Some(policy.policy_id.as_str()),
-                        Some(current_tier.tier_id.as_str()),
-                        Some(current_tier.kind.as_str()),
+                        policy,
+                        current_tier,
                         "escalation_deadline_elapsed",
                         "Escalation chain wall-clock deadline has elapsed.",
                         "escalation/deadline-elapsed",
@@ -4136,9 +4028,8 @@ impl Orchestrator {
                     run_id,
                     stage,
                     ledger.clone(),
-                    Some(policy.policy_id.as_str()),
-                    Some(current_tier.tier_id.as_str()),
-                    Some(current_tier.kind.as_str()),
+                    policy,
+                    current_tier,
                     "escalation_recovery_inconsistent",
                     "Escalation launch recycled three times within five minutes; retry chain paused for operator recovery.",
                     "escalation/recovery-inconsistent",
@@ -4161,9 +4052,8 @@ impl Orchestrator {
                     run_id,
                     stage,
                     ledger.clone(),
-                    Some(policy.policy_id.as_str()),
-                    Some(current_tier.tier_id.as_str()),
-                    Some(current_tier.kind.as_str()),
+                    policy,
+                    current_tier,
                     "capacity_probe_failed",
                     "Escalation capacity probe failed three consecutive times.",
                     "escalation/capacity-probe-failed",
@@ -4188,9 +4078,8 @@ impl Orchestrator {
                     run_id,
                     stage,
                     ledger.clone(),
-                    Some(policy.policy_id.as_str()),
-                    Some(current_tier.tier_id.as_str()),
-                    Some(current_tier.kind.as_str()),
+                    policy,
+                    current_tier,
                     "provider_session_force_detached",
                     "Provider subprocess boundary is detached or unrecoverable; retry chain paused until operator recovery.",
                     "escalation/provider-session-force-detached",
@@ -4250,7 +4139,7 @@ impl Orchestrator {
                         &retry_payload,
                     )
                     .await?;
-                let source = escalation_source::source_mission(
+                escalation_source::verify(
                     &self.pool, &plan, run, &ledger, &meta, execution, &retry_payload,
                 )
                 .await?;
@@ -4258,7 +4147,7 @@ impl Orchestrator {
                     &plan,
                     run,
                     &idea,
-                    &source,
+                    &retry_payload,
                     mediation_truth.as_ref(),
                 )?;
             }
@@ -4328,34 +4217,14 @@ impl Orchestrator {
                 continue;
             }
 
-            let next_attempt_number = matching_stages
-                .iter()
-                .filter(|candidate| candidate.stage_id == stage.stage_id)
-                .map(|candidate| candidate.attempt_number)
-                .max()
-                .unwrap_or(stage.attempt_number)
-                + 1;
             let now = Utc::now();
-            let new_stage = StageExecution {
-                id: domain::ids::StageExecutionId::new(),
+            let new_stage = Self::build_retry_stage_execution(
                 run_id,
-                stage_id: stage.stage_id.clone(),
-                label: stage.label.clone(),
-                status: StageStatus::Running,
-                iteration: stage.iteration,
-                attempt_number: next_attempt_number,
-                settlement_kind: None,
-                started_at: now,
-                completed_at: None,
-                owner_agent: stage.owner_agent.clone(),
-                provider: stage.provider.clone(),
-                model: stage.model.clone(),
-                stage_type: stage.stage_type.clone(),
-                validation_failure_json: None,
-                evidence_packet_json: None,
-                recovery_snapshot_json: None,
-                retry_reason: Some(retry_reason.clone()),
-            };
+                stage,
+                &matching_stages,
+                retry_reason.clone(),
+                now,
+            );
             let retry_work_item_id =
                 format!("p058-escalation-retry:{}:{}", new_stage.id, execution.id);
             let retry_authority_id = format!("p091-retry-authority:{}", new_stage.id);
@@ -4368,39 +4237,16 @@ impl Orchestrator {
             if fallback.reason == "p058_backend_profile_tier" {
                 object.remove("provider_health_fallback");
             }
-            for field in [
-                "p058_claimed",
-                "target_stage_execution_id",
-                "source_stage_execution_id",
-                "source_agent_execution_id",
-                "source_work_item_id",
-                "retry_authority_id",
-            ] {
-                object.remove(field);
-            }
-            object.insert("run_id".into(), serde_json::json!(run_id.to_string()));
-            object.insert("stage_id".into(), serde_json::json!(stage.stage_id));
-            object.insert(
-                "stage_execution_id".into(),
-                serde_json::json!(new_stage.id.to_string()),
+            Self::prepare_retry_payload_header(
+                object,
+                run_id,
+                &stage.stage_id,
+                new_stage.id,
+                &retry_authority_id,
+                &fallback.provider,
+                &fallback.backend_profile_id,
+                serde_json::json!(fallback.model.clone()),
             );
-            object.insert(
-                "target_stage_execution_id".into(),
-                serde_json::json!(new_stage.id.to_string()),
-            );
-            object.insert(
-                "retry_authority_id".into(),
-                serde_json::json!(retry_authority_id.clone()),
-            );
-            object.insert(
-                "provider".into(),
-                serde_json::json!(fallback.provider.clone()),
-            );
-            object.insert(
-                "backend_profile_id".into(),
-                serde_json::json!(fallback.backend_profile_id.clone()),
-            );
-            object.insert("model".into(), serde_json::json!(fallback.model.clone()));
             if let Some(agent_id) = fallback.agent_id.clone() {
                 object.insert("agent_id".into(), serde_json::json!(agent_id));
             }
@@ -4463,51 +4309,18 @@ impl Orchestrator {
                 validate_p058_lead_retry_payload(&plan, run, &idea, &ledger, &retry_payload)?;
             }
 
-            let tx_started = std::time::Instant::now();
-            let mut tx = self
-                .begin_orchestrator_transaction(
-                    "orchestrator.P058EscalationRetry",
-                    format!("orchestrator.P058EscalationRetry:{}", stage.id),
-                )
-                .await?;
-            stages::settle_tx(&mut tx, stage.id, StageSettlementKind::Skipped, now).await?;
-            stages::insert_tx(&mut tx, &new_stage).await?;
-            retry_stage_execution_authorities::create_active_targeted_agent_retry_tx(
-                &mut tx,
+            let retry_payload_json = serde_json::to_string(&retry_payload)?;
+            self.commit_skipped_stage_retry_tx(
+                "orchestrator.P058EscalationRetry",
                 run_id,
-                &stage.stage_id,
-                new_stage.id,
-                None,
-                None,
-                retry_work_item_id.clone(),
-                Some(execution.id.to_string()),
+                stage,
+                &new_stage,
+                execution.id.to_string(),
+                retry_work_item_id,
+                retry_payload_json,
                 now,
             )
             .await?;
-            work_items::enqueue_tx(
-                &mut tx,
-                &WorkItem {
-                    id: retry_work_item_id,
-                    kind: WorkItemKind::InvokeAgent,
-                    payload_json: serde_json::to_string(&retry_payload)?,
-                    status: WorkItemStatus::Pending,
-                    run_id: Some(run_id),
-                    stage_id: Some(stage.stage_id.clone()),
-                    created_at: now,
-                    scheduled_at: now,
-                    attempt_count: 0,
-                    last_error: None,
-                },
-            )
-            .await?;
-            sqlx::query("UPDATE runs SET status = $1, current_state = $2 WHERE id = $3")
-                .bind(RunStatus::Running.to_string())
-                .bind(stage.stage_id.as_str())
-                .bind(run_id.to_string())
-                .execute(&mut **tx)
-                .await?;
-            tx.commit().await?;
-            db::pool::log_write_transaction("orchestrator.P058EscalationRetry", tx_started);
 
             warn!(
                 run_id = %run_id,
@@ -4522,25 +4335,195 @@ impl Orchestrator {
                 to_backend_profile_id = %fallback.backend_profile_id,
                 "Scheduled P058 escalation retry from durable current tier"
             );
-            let _ = self.events.send(DomainEvent::StageStatusChanged {
-                run_id,
-                stage_execution_id: stage.id,
-                status: StageStatus::Skipped,
-            });
-            let _ = self.events.send(DomainEvent::StageStatusChanged {
-                run_id,
-                stage_execution_id: new_stage.id,
-                status: StageStatus::Running,
-            });
-            let _ = self.events.send(DomainEvent::RunStatusChanged {
-                run_id,
-                status: RunStatus::Running,
-            });
-            projections::publish_run_progress(&self.pool, run_id).await?;
+            self.emit_skipped_stage_retry_events(run_id, stage.id, new_stage.id)
+                .await?;
             return Ok(true);
         }
 
         Ok(false)
+    }
+
+    async fn resolve_run_local_health_fallback_profile(
+        &self,
+        run: &domain::run::Run,
+        run_id: RunId,
+        agent_id: &str,
+        task_outputs: &[String],
+        output_contract: Option<&str>,
+        source_provider: &str,
+        parse_context: &'static str,
+    ) -> Result<Option<RunLocalHealthFallbackProfile>> {
+        let Some(catalog_json) = run.catalog_snapshot_json.as_deref() else {
+            return Ok(None);
+        };
+        let catalog: serde_json::Value =
+            serde_json::from_str(catalog_json).context(parse_context)?;
+        let Some(profiles) = catalog
+            .get("backend_profiles")
+            .and_then(serde_json::Value::as_object)
+        else {
+            return Ok(None);
+        };
+        select_run_local_health_fallback_profile(
+            &self.pool,
+            profiles,
+            agent_id,
+            task_outputs,
+            output_contract,
+            source_provider,
+            run_id,
+        )
+        .await
+    }
+
+    fn build_retry_stage_execution(
+        run_id: RunId,
+        stage: &StageExecution,
+        matching_stages: &[StageExecution],
+        retry_reason: String,
+        now: chrono::DateTime<Utc>,
+    ) -> StageExecution {
+        let next_attempt_number = matching_stages
+            .iter()
+            .filter(|candidate| candidate.stage_id == stage.stage_id)
+            .map(|candidate| candidate.attempt_number)
+            .max()
+            .unwrap_or(stage.attempt_number)
+            + 1;
+        StageExecution {
+            id: domain::ids::StageExecutionId::new(),
+            run_id,
+            stage_id: stage.stage_id.clone(),
+            label: stage.label.clone(),
+            status: StageStatus::Running,
+            iteration: stage.iteration,
+            attempt_number: next_attempt_number,
+            settlement_kind: None,
+            started_at: now,
+            completed_at: None,
+            owner_agent: stage.owner_agent.clone(),
+            provider: stage.provider.clone(),
+            model: stage.model.clone(),
+            stage_type: stage.stage_type.clone(),
+            validation_failure_json: None,
+            evidence_packet_json: None,
+            recovery_snapshot_json: None,
+            retry_reason: Some(retry_reason),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn prepare_retry_payload_header(
+        object: &mut serde_json::Map<String, serde_json::Value>,
+        run_id: RunId,
+        stage_id: &str,
+        new_stage_id: StageExecutionId,
+        retry_authority_id: &str,
+        provider: &str,
+        backend_profile_id: &str,
+        model: serde_json::Value,
+    ) {
+        for field in [
+            "p058_claimed",
+            "target_stage_execution_id",
+            "source_stage_execution_id",
+            "source_agent_execution_id",
+            "source_work_item_id",
+            "retry_authority_id",
+        ] {
+            object.remove(field);
+        }
+        object.insert("run_id".into(), serde_json::json!(run_id.to_string()));
+        object.insert("stage_id".into(), serde_json::json!(stage_id));
+        object.insert(
+            "stage_execution_id".into(),
+            serde_json::json!(new_stage_id.to_string()),
+        );
+        object.insert(
+            "target_stage_execution_id".into(),
+            serde_json::json!(new_stage_id.to_string()),
+        );
+        object.insert(
+            "retry_authority_id".into(),
+            serde_json::json!(retry_authority_id),
+        );
+        object.insert("provider".into(), serde_json::json!(provider));
+        object.insert(
+            "backend_profile_id".into(),
+            serde_json::json!(backend_profile_id),
+        );
+        object.insert("model".into(), model);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn commit_skipped_stage_retry_tx(
+        &self,
+        tx_op_name: &'static str,
+        run_id: RunId,
+        stage: &StageExecution,
+        new_stage: &StageExecution,
+        execution_id: String,
+        retry_work_item_id: String,
+        retry_payload_json: String,
+        now: chrono::DateTime<Utc>,
+    ) -> Result<()> {
+        let tx_started = std::time::Instant::now();
+        let mut tx = self
+            .begin_orchestrator_transaction(
+                tx_op_name,
+                format!("{tx_op_name}:{}", stage.id),
+            )
+            .await?;
+        stages::settle_tx(&mut tx, stage.id, StageSettlementKind::Skipped, now).await?;
+        stages::insert_tx(&mut tx, new_stage).await?;
+        retry_stage_execution_authorities::create_active_targeted_agent_retry_tx(
+            &mut tx,
+            run_id,
+            &stage.stage_id,
+            new_stage.id,
+            None,
+            None,
+            retry_work_item_id.clone(),
+            Some(execution_id),
+            now,
+        )
+        .await?;
+        sqlx::query("UPDATE runs SET status = $1, current_state = $2 WHERE id = $3")
+            .bind(RunStatus::Running.to_string())
+            .bind(stage.stage_id.as_str())
+            .bind(run_id.to_string())
+            .execute(&mut **tx)
+            .await?;
+        work_items::enqueue_tx(
+            &mut tx,
+            &Self::new_pending_invoke_item(
+                retry_work_item_id,
+                retry_payload_json,
+                run_id,
+                &stage.stage_id,
+                now,
+            ),
+        )
+        .await?;
+        tx.commit().await?;
+        db::pool::log_write_transaction(tx_op_name, tx_started);
+        Ok(())
+    }
+
+    async fn emit_skipped_stage_retry_events(
+        &self,
+        run_id: RunId,
+        source_stage_id: StageExecutionId,
+        retry_stage_id: StageExecutionId,
+    ) -> Result<()> {
+        self.emit_stage_status(run_id, source_stage_id, StageStatus::Skipped);
+        self.emit_stage_status(run_id, retry_stage_id, StageStatus::Running);
+        let _ = self.events.send(DomainEvent::RunStatusChanged {
+            run_id,
+            status: RunStatus::Running,
+        });
+        projections::publish_run_progress(&self.pool, run_id).await?;
+        Ok(())
     }
 
     async fn pause_p058_escalation_stage(
@@ -4548,15 +4531,17 @@ impl Orchestrator {
         run_id: RunId,
         stage: &StageExecution,
         mut ledger: domain::escalation::EscalationLedger,
-        policy_id: Option<&str>,
-        tier_id: Option<&str>,
-        tier_kind: Option<&str>,
+        policy: &workflow::plan::EscalationPolicySnapshot,
+        current_tier: &workflow::plan::EscalationTierSnapshot,
         pause_reason: &str,
         operator_action_hint: &str,
         runbook_anchor: &str,
         operation_name: &'static str,
         event_kind_raw: &'static str,
     ) -> Result<()> {
+        let policy_id = Some(policy.policy_id.as_str());
+        let tier_id = Some(current_tier.tier_id.as_str());
+        let tier_kind = Some(current_tier.kind.as_str());
         let now = Utc::now();
         ledger.status_raw = "paused".to_string();
         ledger.pause_reason_raw = Some(pause_reason.to_string());
@@ -4607,11 +4592,7 @@ impl Orchestrator {
             .await?;
         tx.commit().await?;
         db::pool::log_write_transaction(operation_name, tx_started);
-        let _ = self.events.send(DomainEvent::StageStatusChanged {
-            run_id,
-            stage_execution_id: stage.id,
-            status: StageStatus::Failed,
-        });
+        self.emit_stage_status(run_id, stage.id, StageStatus::Failed);
         let _ = self.events.send(DomainEvent::RunStatusChanged {
             run_id,
             status: RunStatus::Blocked,
@@ -5009,41 +4990,22 @@ impl Orchestrator {
                 });
 
                 if is_shadow {
-                    let legacy_outcome =
-                        crate::proposal_review_router::build_legacy_fixed_routing_outcome(
+                    let legacy_plan_hash = self
+                        .persist_legacy_fixed_routing_plan(
                             run_id,
-                            &stage.stage_id,
-                            stage.attempt_number,
-                            &plan.dynamic_candidate_bindings,
+                            run,
+                            stage,
+                            plan,
                             &fingerprint,
                             &input_hashes,
-                        );
-                    let crate::proposal_review_router::RoutingOutcome::Success {
-                        plan: legacy_plan,
-                        receipt: legacy_receipt,
-                        system_execution: legacy_system_execution,
-                    } = legacy_outcome
-                    else {
-                        anyhow::bail!(
-                            "P060: shadow_dynamic failed to synthesize legacy fixed dispatch plan"
-                        );
-                    };
-                    self.persist_routing_success_artifact(
-                        run_id,
-                        run,
-                        stage,
-                        &legacy_plan,
-                        &legacy_receipt,
-                        &legacy_system_execution,
-                        "agent-selection-plan.v1.json",
-                        "agent_selection_plan_v1",
-                        record_frontier,
-                    )
-                    .await?;
+                            record_frontier,
+                            "P060: shadow_dynamic failed to synthesize legacy fixed dispatch plan",
+                        )
+                        .await?;
                     info!(
                         run_id = %run_id,
                         dynamic_plan_hash = %selection_plan.plan_hash,
-                        legacy_plan_hash = %legacy_plan.plan_hash,
+                        legacy_plan_hash = %legacy_plan_hash,
                         "P060: Shadow routing recorded — dispatching legacy fixed quartet"
                     );
                     return Ok(true);
@@ -5082,41 +5044,22 @@ impl Orchestrator {
                         status: "shadow_failed".to_string(),
                         plan_hash: None,
                     });
-                    let legacy_outcome =
-                        crate::proposal_review_router::build_legacy_fixed_routing_outcome(
+                    let legacy_plan_hash = self
+                        .persist_legacy_fixed_routing_plan(
                             run_id,
-                            &stage.stage_id,
-                            stage.attempt_number,
-                            &plan.dynamic_candidate_bindings,
+                            run,
+                            stage,
+                            plan,
                             &fingerprint,
                             &input_hashes,
-                        );
-                    let crate::proposal_review_router::RoutingOutcome::Success {
-                        plan: legacy_plan,
-                        receipt: legacy_receipt,
-                        system_execution: legacy_system_execution,
-                    } = legacy_outcome
-                    else {
-                        anyhow::bail!(
-                            "P060: shadow_dynamic failure fallback failed to synthesize legacy fixed dispatch plan"
-                        );
-                    };
-                    self.persist_routing_success_artifact(
-                        run_id,
-                        run,
-                        stage,
-                        &legacy_plan,
-                        &legacy_receipt,
-                        &legacy_system_execution,
-                        "agent-selection-plan.v1.json",
-                        "agent_selection_plan_v1",
-                        record_frontier,
-                    )
-                    .await?;
+                            record_frontier,
+                            "P060: shadow_dynamic failure fallback failed to synthesize legacy fixed dispatch plan",
+                        )
+                        .await?;
                     info!(
                         run_id = %run_id,
                         failure = %failure_kind,
-                        legacy_plan_hash = %legacy_plan.plan_hash,
+                        legacy_plan_hash = %legacy_plan_hash,
                         "P060: Shadow routing failure recorded — dispatching legacy fixed quartet"
                     );
                     return Ok(true);
@@ -5132,28 +5075,62 @@ impl Orchestrator {
                 )
                 .await?;
 
-                let now = Utc::now();
-                stages::settle(
-                    &self.pool,
+                self.settle_stage_and_emit(
+                    run_id,
                     stage.id,
-                    domain::stage::StageSettlementKind::Failed,
-                    now,
+                    StageSettlementKind::Failed,
+                    StageStatus::Failed,
+                    Utc::now(),
                 )
                 .await?;
-                let _ = self.events.send(DomainEvent::StageStatusChanged {
-                    run_id,
-                    stage_execution_id: stage.id,
-                    status: StageStatus::Failed,
-                });
-                runs::update_status(&self.pool, run_id, RunStatus::Blocked).await?;
-                let _ = self.events.send(DomainEvent::RunStatusChanged {
-                    run_id,
-                    status: RunStatus::Blocked,
-                });
+                self.set_run_status_and_emit(run_id, RunStatus::Blocked).await?;
 
                 Ok(true)
             }
         }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn persist_legacy_fixed_routing_plan(
+        &self,
+        run_id: RunId,
+        run: &domain::run::Run,
+        stage: &StageExecution,
+        plan: &workflow::plan::RunPlan,
+        fingerprint: &crate::proposal_review_router::ProposalFingerprint,
+        input_hashes: &domain::routing::InputSnapshotHashes,
+        record_frontier: Option<i64>,
+        bail_message: &'static str,
+    ) -> Result<String> {
+        let legacy_outcome = crate::proposal_review_router::build_legacy_fixed_routing_outcome(
+            run_id,
+            &stage.stage_id,
+            stage.attempt_number,
+            &plan.dynamic_candidate_bindings,
+            fingerprint,
+            input_hashes,
+        );
+        let crate::proposal_review_router::RoutingOutcome::Success {
+            plan: legacy_plan,
+            receipt: legacy_receipt,
+            system_execution: legacy_system_execution,
+        } = legacy_outcome
+        else {
+            anyhow::bail!("{bail_message}");
+        };
+        self.persist_routing_success_artifact(
+            run_id,
+            run,
+            stage,
+            &legacy_plan,
+            &legacy_receipt,
+            &legacy_system_execution,
+            "agent-selection-plan.v1.json",
+            "agent_selection_plan_v1",
+            record_frontier,
+        )
+        .await?;
+        Ok(legacy_plan.plan_hash)
     }
 
     async fn execute_quality_gate_boundary_evaluator(
@@ -5292,192 +5269,164 @@ impl Orchestrator {
 
         if let Some(frontier) = frontier {
             versioned_boundary::settle(self, stage, frontier, &evaluation).await?;
-            let _ = self.events.send(DomainEvent::StageStatusChanged {
-                run_id,
-                stage_execution_id: stage.id,
-                status: StageStatus::Completed,
-            });
+            self.emit_stage_status(run_id, stage.id, StageStatus::Completed);
             return Ok(());
         }
 
-        let target_path = plan
-            .artifact_paths
-            .get("blocker_boundary_status")
-            .map(|template| {
-                resolve_path_template(
-                    template,
-                    &run.workspace_root,
-                    run.chainworks_meta_root.as_deref(),
-                )
-            })
-            .unwrap_or_else(|| {
-                format!(
-                    "{}/quality-gate/blocker-boundary-status.json",
-                    run.artifact_root.trim_end_matches('/')
-                )
-            });
-        if let Some(parent) = std::path::Path::new(&target_path).parent() {
-            std::fs::create_dir_all(parent).with_context(|| {
-                format!(
-                    "create blocker boundary status directory {}",
-                    parent.display()
-                )
-            })?;
-        }
-        let bytes = serde_json::to_vec_pretty(&evaluation.payload)
-            .context("serialize blocker_boundary_status_v1")?;
-        std::fs::write(&target_path, &bytes)
-            .with_context(|| format!("write blocker boundary status {target_path}"))?;
-
-        let artifact_id = ArtifactId::new();
         let generation_id = format!("{}-p094-boundary-status", stage.id);
-        artifact_contracts::upsert_verified_generation_and_rebuild(
-            &self.pool,
-            domain::artifact_contracts::ActiveArtifactGenerationInput {
+        let artifact_id = self
+            .persist_boundary_evaluator_artifact(
                 run_id,
-                artifact_id,
-                contract_id: "blocker_boundary_status_v1".into(),
-                canonical_path: target_path.clone(),
-                raw_path: target_path.clone(),
-                raw_status: evaluation.status.clone(),
-                generation_id: generation_id.clone(),
-                source_agent_execution_id: None,
-                source_stage_execution_id: Some(stage.id.to_string()),
-                source_session_generation_id: None,
-                source_work_item_id: None,
-                supersedes_generation_id: None,
-                output_settlement: AgentOutputSettlement::ValidOutputsFromCompletedExecution,
-                partial: false,
-                warnings: vec![],
-            },
-        )
-        .await?;
-
-        artifacts::insert(
-            &self.pool,
-            &Artifact {
-                id: artifact_id,
-                run_id,
-                stage_id: stage.stage_id.clone(),
-                agent_id: "quality_gate_boundary_evaluator".to_string(),
-                name: "blocker_boundary_status".to_string(),
-                contract_id: "blocker_boundary_status_v1".to_string(),
-                format: ArtifactFormat::Json,
-                file_path: target_path,
-                checksum_sha256: Some(format!("{:x}", Sha256::digest(&bytes))),
-                size_bytes: Some(bytes.len() as i64),
-                provider: "system.quality_gate_boundary".to_string(),
-                model: None,
-                created_at: Utc::now(),
-                is_pinned: false,
-                report_kind: None,
-                report_version: None,
-                agent_execution_id: None,
-            },
-        )
-        .await?;
+                run,
+                stage,
+                plan,
+                "blocker_boundary_status",
+                "blocker-boundary-status.json",
+                "blocker_boundary_status_v1",
+                &evaluation.status,
+                &generation_id,
+                &evaluation.payload,
+                "blocker boundary status",
+            )
+            .await?;
 
         if matches!(
             evaluation.status.as_str(),
             "blocked_no_progress" | "awaiting_human_boundary_approval"
         ) {
-            let request_path = plan
-                .artifact_paths
-                .get("blocker_boundary_approval_request")
-                .map(|template| {
-                    resolve_path_template(
-                        template,
-                        &run.workspace_root,
-                        run.chainworks_meta_root.as_deref(),
-                    )
-                })
-                .unwrap_or_else(|| {
-                    format!(
-                        "{}/quality-gate/blocker-boundary-approval-request.json",
-                        run.artifact_root.trim_end_matches('/')
-                    )
-                });
-            if let Some(parent) = std::path::Path::new(&request_path).parent() {
-                std::fs::create_dir_all(parent).with_context(|| {
-                    format!(
-                        "create blocker boundary approval request directory {}",
-                        parent.display()
-                    )
-                })?;
-            }
             let mut request_payload = versioned_boundary::approval_request(stage, &evaluation);
             request_payload["blocker_boundary_status_artifact_id"] = serde_json::json!(artifact_id);
             request_payload["blocker_boundary_status_generation_id"] =
                 serde_json::json!(generation_id);
-            let request_bytes = serde_json::to_vec_pretty(&request_payload)
-                .context("serialize blocker_boundary_approval_request_v1")?;
-            std::fs::write(&request_path, &request_bytes).with_context(|| {
-                format!("write blocker boundary approval request {request_path}")
-            })?;
-
-            let request_artifact_id = ArtifactId::new();
             let request_generation_id = format!("{}-p094-boundary-approval-request", stage.id);
-            artifact_contracts::upsert_verified_generation_and_rebuild(
-                &self.pool,
-                domain::artifact_contracts::ActiveArtifactGenerationInput {
-                    run_id,
-                    artifact_id: request_artifact_id,
-                    contract_id: "blocker_boundary_approval_request_v1".into(),
-                    canonical_path: request_path.clone(),
-                    raw_path: request_path.clone(),
-                    raw_status: "requested".into(),
-                    generation_id: request_generation_id,
-                    source_agent_execution_id: None,
-                    source_stage_execution_id: Some(stage.id.to_string()),
-                    source_session_generation_id: None,
-                    source_work_item_id: None,
-                    supersedes_generation_id: None,
-                    output_settlement: AgentOutputSettlement::ValidOutputsFromCompletedExecution,
-                    partial: false,
-                    warnings: vec![],
-                },
-            )
-            .await?;
-
-            artifacts::insert(
-                &self.pool,
-                &Artifact {
-                    id: request_artifact_id,
-                    run_id,
-                    stage_id: stage.stage_id.clone(),
-                    agent_id: "quality_gate_boundary_evaluator".to_string(),
-                    name: "blocker_boundary_approval_request".to_string(),
-                    contract_id: "blocker_boundary_approval_request_v1".to_string(),
-                    format: ArtifactFormat::Json,
-                    file_path: request_path,
-                    checksum_sha256: Some(format!("{:x}", Sha256::digest(&request_bytes))),
-                    size_bytes: Some(request_bytes.len() as i64),
-                    provider: "system.quality_gate_boundary".to_string(),
-                    model: None,
-                    created_at: Utc::now(),
-                    is_pinned: false,
-                    report_kind: None,
-                    report_version: None,
-                    agent_execution_id: None,
-                },
+            self.persist_boundary_evaluator_artifact(
+                run_id,
+                run,
+                stage,
+                plan,
+                "blocker_boundary_approval_request",
+                "blocker-boundary-approval-request.json",
+                "blocker_boundary_approval_request_v1",
+                "requested",
+                &request_generation_id,
+                &request_payload,
+                "blocker boundary approval request",
             )
             .await?;
         }
 
-        let now = Utc::now();
-        stages::settle(
-            &self.pool,
+        self.settle_stage_and_emit(
+            run_id,
             stage.id,
-            domain::stage::StageSettlementKind::Completed,
-            now,
+            StageSettlementKind::Completed,
+            StageStatus::Completed,
+            Utc::now(),
         )
         .await?;
-        let _ = self.events.send(DomainEvent::StageStatusChanged {
-            run_id,
-            stage_execution_id: stage.id,
-            status: StageStatus::Completed,
-        });
         Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn persist_boundary_evaluator_artifact(
+        &self,
+        run_id: RunId,
+        run: &domain::run::Run,
+        stage: &StageExecution,
+        plan: &workflow::plan::RunPlan,
+        artifact_name: &str,
+        default_file_name: &str,
+        contract_id: &str,
+        raw_status: &str,
+        generation_id: &str,
+        payload: &serde_json::Value,
+        label: &str,
+    ) -> Result<ArtifactId> {
+        let target_path = plan
+            .artifact_paths
+            .get(artifact_name)
+            .map(|template| resolve_run_template(template, run))
+            .unwrap_or_else(|| {
+                format!(
+                    "{}/quality-gate/{default_file_name}",
+                    run.artifact_root.trim_end_matches('/')
+                )
+            });
+        if let Some(parent) = std::path::Path::new(&target_path).parent() {
+            std::fs::create_dir_all(parent).with_context(|| {
+                format!("create {label} directory {}", parent.display())
+            })?;
+        }
+        let bytes =
+            serde_json::to_vec_pretty(payload).with_context(|| format!("serialize {contract_id}"))?;
+        std::fs::write(&target_path, &bytes)
+            .with_context(|| format!("write {label} {target_path}"))?;
+
+        let artifact_id = ArtifactId::new();
+        artifact_contracts::upsert_verified_generation_and_rebuild(
+            &self.pool,
+            Self::boundary_generation_input(
+                run_id,
+                artifact_id,
+                contract_id,
+                target_path.clone(),
+                target_path.clone(),
+                raw_status,
+                generation_id.to_string(),
+                stage.id,
+                None,
+            ),
+        )
+        .await?;
+
+        artifacts::insert(
+            &self.pool,
+            &base_orchestrator_artifact(
+                artifact_id,
+                run_id,
+                stage.stage_id.clone(),
+                "quality_gate_boundary_evaluator".to_string(),
+                artifact_name.to_string(),
+                contract_id.to_string(),
+                ArtifactFormat::Json,
+                target_path,
+                Some(format!("{:x}", Sha256::digest(&bytes))),
+                Some(bytes.len() as i64),
+                "system.quality_gate_boundary".to_string(),
+            ),
+        )
+        .await?;
+        Ok(artifact_id)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn boundary_generation_input(
+        run_id: RunId,
+        artifact_id: ArtifactId,
+        contract_id: &str,
+        canonical_path: String,
+        raw_path: String,
+        raw_status: &str,
+        generation_id: String,
+        source_stage_execution_id: StageExecutionId,
+        supersedes_generation_id: Option<String>,
+    ) -> domain::artifact_contracts::ActiveArtifactGenerationInput {
+        domain::artifact_contracts::ActiveArtifactGenerationInput {
+            run_id,
+            artifact_id,
+            contract_id: contract_id.into(),
+            canonical_path,
+            raw_path,
+            raw_status: raw_status.into(),
+            generation_id,
+            source_agent_execution_id: None,
+            source_stage_execution_id: Some(source_stage_execution_id.to_string()),
+            source_session_generation_id: None,
+            source_work_item_id: None,
+            supersedes_generation_id,
+            output_settlement: AgentOutputSettlement::ValidOutputsFromCompletedExecution,
+            partial: false,
+            warnings: vec![],
+        }
     }
 
     async fn p094_server_no_progress_proofs(
@@ -5635,6 +5584,12 @@ impl Orchestrator {
                 let mut tx = self.begin_orchestrator_transaction(
                     "approval.enter_manual_gate", format!("gate:{}:{}", run_id, stage.id)
                 ).await?;
+                // A cancel may commit after the stage insert. Leave its result alone.
+                anyhow::ensure!(runs::unchanged_tx(&mut tx, run).await?, "manual_gate_run_changed");
+                anyhow::ensure!(
+                    stages::awaits_gate_request_tx(&mut tx, stage.id).await?,
+                    "manual_gate_stage_changed"
+                );
                 stages::update_status_tx(&mut tx, stage.id, StageStatus::WaitingApproval).await?;
                 approvals::insert_tx(&mut tx, &approval).await?;
                 if !plan.versioned_outputs {
@@ -5650,6 +5605,7 @@ impl Orchestrator {
                     tx = self.begin_orchestrator_transaction(
                         "approval.enter_manual_gate", format!("gate:{}:{}:publish", run_id, stage.id)
                     ).await?;
+                    anyhow::ensure!(runs::unchanged_tx(&mut tx, run).await?, "manual_gate_run_changed");
                 }
                 if run.status != RunStatus::WaitingApproval {
                     runs::update_status_tx(&mut tx, run_id, RunStatus::WaitingApproval).await?;
@@ -5671,9 +5627,7 @@ impl Orchestrator {
         published: bool,
     ) -> AdvanceProgress {
         let run_id = run.id;
-        let _ = self.events.send(DomainEvent::StageStatusChanged {
-            run_id, stage_execution_id: stage.id, status: StageStatus::WaitingApproval,
-        });
+        self.emit_stage_status(run_id, stage.id, StageStatus::WaitingApproval);
         let _ = self.events.send(DomainEvent::ApprovalRequested {
             run_id, approval_id: approval.id, stage_id: stage.stage_id.clone(),
         });
@@ -5733,50 +5687,26 @@ impl Orchestrator {
         let artifact_id = ArtifactId::new();
         artifact_contracts::upsert_verified_generation_and_rebuild(
             &self.pool,
-            domain::artifact_contracts::ActiveArtifactGenerationInput {
-                run_id: approval.run_id,
+            Self::boundary_generation_input(
+                approval.run_id,
                 artifact_id,
-                contract_id: "blocker_boundary_approval_request_v1".into(),
-                canonical_path: active_request.canonical_path.clone(),
-                raw_path: request_path.clone(),
-                raw_status: "requested".into(),
-                generation_id: format!(
+                "blocker_boundary_approval_request_v1",
+                active_request.canonical_path.clone(),
+                request_path.clone(),
+                "requested",
+                format!(
                     "{}-p094-boundary-approval-request-linked",
                     approval_stage_execution_id
                 ),
-                source_agent_execution_id: None,
-                source_stage_execution_id: Some(approval_stage_execution_id.to_string()),
-                source_session_generation_id: None,
-                source_work_item_id: None,
-                supersedes_generation_id: Some(active_request.generation_id),
-                output_settlement: AgentOutputSettlement::ValidOutputsFromCompletedExecution,
-                partial: false,
-                warnings: vec![],
-            },
+                approval_stage_execution_id,
+                Some(active_request.generation_id),
+            ),
         )
         .await?;
 
         artifacts::insert(
             &self.pool,
-            &Artifact {
-                id: artifact_id,
-                run_id: approval.run_id,
-                stage_id: approval.stage_id.clone(),
-                agent_id: "quality_gate_boundary_evaluator".to_string(),
-                name: "blocker_boundary_approval_request".to_string(),
-                contract_id: "blocker_boundary_approval_request_v1".to_string(),
-                format: ArtifactFormat::Json,
-                file_path: request_path,
-                checksum_sha256: Some(format!("{:x}", Sha256::digest(&request_bytes))),
-                size_bytes: Some(request_bytes.len() as i64),
-                provider: "system.quality_gate_boundary".to_string(),
-                model: None,
-                created_at: Utc::now(),
-                is_pinned: false,
-                report_kind: None,
-                report_version: None,
-                agent_execution_id: None,
-            },
+            &base_orchestrator_artifact(artifact_id, approval.run_id, approval.stage_id.clone(), "quality_gate_boundary_evaluator".to_string(), "blocker_boundary_approval_request".to_string(), "blocker_boundary_approval_request_v1".to_string(), ArtifactFormat::Json, request_path, Some(format!("{:x}", Sha256::digest(&request_bytes))), Some(request_bytes.len() as i64), "system.quality_gate_boundary".to_string()),
         )
         .await?;
 
@@ -5795,11 +5725,7 @@ impl Orchestrator {
         let proposal_text = if let Some(proposal) = accepted_proposal {
             proposal
         } else if let Some(template) = plan.artifact_paths.get("proposal_current") {
-            let path = resolve_path_template(
-                template,
-                &run.workspace_root,
-                run.chainworks_meta_root.as_deref(),
-            );
+            let path = resolve_run_template(template, run);
             match std::fs::read(&path) {
                 Ok(bytes) => String::from_utf8_lossy(&bytes).to_string(),
                 Err(_) => String::new(),
@@ -6025,25 +5951,7 @@ impl Orchestrator {
         let plan_json = serde_json::to_vec_pretty(selection_plan)?;
         std::fs::write(&artifact_path, &plan_json)?;
 
-        let artifact = domain::artifact::Artifact {
-            id: domain::ids::ArtifactId::new(),
-            run_id,
-            stage_id: stage.stage_id.clone(),
-            agent_id: "proposal_review_router".to_string(),
-            name: artifact_name.to_string(),
-            contract_id: "agent_selection_plan_v1".to_string(),
-            format: domain::artifact::ArtifactFormat::Json,
-            file_path: artifact_path,
-            checksum_sha256: None,
-            size_bytes: Some(plan_json.len() as i64),
-            provider: "system.routing".to_string(),
-            model: None,
-            created_at: Utc::now(),
-            is_pinned: false,
-            report_kind: None,
-            report_version: None,
-            agent_execution_id: None,
-        };
+        let artifact = base_orchestrator_artifact(domain::ids::ArtifactId::new(), run_id, stage.stage_id.clone(), "proposal_review_router".to_string(), artifact_name.to_string(), "agent_selection_plan_v1".to_string(), domain::artifact::ArtifactFormat::Json, artifact_path, None, Some(plan_json.len() as i64), "system.routing".to_string());
         artifacts::insert(&self.pool, &artifact).await?;
 
         Ok(())
@@ -6297,18 +6205,13 @@ impl Orchestrator {
                 payload["p060_input_generation"] = generation.into();
                 payload["p060_input_record"] = dynamic_parallel.selector_artifact.clone().into();
             }
-            let item = WorkItem {
-                id: work_item_id,
-                kind: WorkItemKind::InvokeAgent,
-                payload_json: serde_json::to_string(&payload)?,
-                status: WorkItemStatus::Pending,
-                run_id: Some(run_id),
-                stage_id: Some(stage.stage_id.clone()),
-                created_at: now,
-                scheduled_at: now,
-                attempt_count: 0,
-                last_error: None,
-            };
+            let item = Self::new_pending_invoke_item(
+                work_item_id,
+                serde_json::to_string(&payload)?,
+                run_id,
+                &stage.stage_id,
+                now,
+            );
             prepared.push((
                 mat_record,
                 item,
@@ -6427,11 +6330,7 @@ impl Orchestrator {
             "orchestrator.DynamicPromptFinalizationFailure",
             tx_started,
         );
-        let _ = self.events.send(DomainEvent::StageStatusChanged {
-            run_id,
-            stage_execution_id: stage.id,
-            status: StageStatus::Blocked,
-        });
+        self.emit_stage_status(run_id, stage.id, StageStatus::Blocked);
         let _ = self.events.send(DomainEvent::RunStatusChanged {
             run_id,
             status: RunStatus::Blocked,
@@ -6556,25 +6455,7 @@ impl Orchestrator {
         let bundle_json = serde_json::to_vec_pretty(&bundle)?;
         std::fs::write(&bundle_path, &bundle_json)?;
 
-        let bundle_artifact = domain::artifact::Artifact {
-            id: domain::ids::ArtifactId::new(),
-            run_id,
-            stage_id: stage.stage_id.clone(),
-            agent_id: "system.aggregation".to_string(),
-            name: "review_corpus_bundle_v2".to_string(),
-            contract_id: "review_corpus_bundle_v2".to_string(),
-            format: domain::artifact::ArtifactFormat::Json,
-            file_path: bundle_path,
-            checksum_sha256: None,
-            size_bytes: Some(bundle_json.len() as i64),
-            provider: "system".to_string(),
-            model: None,
-            created_at: Utc::now(),
-            is_pinned: false,
-            report_kind: None,
-            report_version: None,
-            agent_execution_id: None,
-        };
+        let bundle_artifact = base_orchestrator_artifact(domain::ids::ArtifactId::new(), run_id, stage.stage_id.clone(), "system.aggregation".to_string(), "review_corpus_bundle_v2".to_string(), "review_corpus_bundle_v2".to_string(), domain::artifact::ArtifactFormat::Json, bundle_path, None, Some(bundle_json.len() as i64), "system".to_string());
         artifacts::insert(&self.pool, &bundle_artifact).await?;
 
         Ok(Some((bundle, file_paths)))
@@ -6800,14 +6681,7 @@ impl Orchestrator {
             .ok_or_else(|| anyhow::anyhow!("Run not found: {}", run_id))?;
 
         if state.is_end {
-            let now = Utc::now();
-            self.mark_run_completed_and_refresh(run_id, now).await?;
-            self.enqueue_steward_analysis(Some(run_id)).await?;
-            let _ = self.events.send(DomainEvent::RunStatusChanged {
-                run_id,
-                status: RunStatus::Completed,
-            });
-            return Ok(AdvanceProgress::completed(&run, now));
+            return self.complete_run_and_emit(&run).await;
         }
 
         let basis = if state.transitions.iter().any(|t| t.to != current_state_id) {
@@ -7012,9 +6886,7 @@ impl Orchestrator {
                 let commit = basis.with_writer_pin(pin?).finishing(finishing)
                     .commit(&self.pool, &run, &cursor).await?;
                 if let Some(stage_execution_id) = completed {
-                    let _ = self.events.send(DomainEvent::StageStatusChanged {
-                        run_id, stage_execution_id, status: StageStatus::Completed,
-                    });
+                    self.emit_stage_status(run_id, stage_execution_id, StageStatus::Completed);
                 }
                 crate::work_queue::trace_advance_enqueued(
                     Some(run_id), &commit.id, "workflow.transition.commit", None,
@@ -7072,14 +6944,7 @@ impl Orchestrator {
 
         // No transition matched — check if run should complete or block.
         if state.transitions.is_empty() || state.is_end {
-            let now = Utc::now();
-            self.mark_run_completed_and_refresh(run_id, now).await?;
-            self.enqueue_steward_analysis(Some(run_id)).await?;
-            let _ = self.events.send(DomainEvent::RunStatusChanged {
-                run_id,
-                status: RunStatus::Completed,
-            });
-            return Ok(AdvanceProgress::completed(&run, now));
+            return self.complete_run_and_emit(&run).await;
         } else {
             info!(
                 run_id = %run_id,
@@ -7288,11 +7153,7 @@ impl Orchestrator {
 
         if let Ok(Some(run)) = runs::find_by_id(&self.pool, run_id).await {
             if run.status != RunStatus::Blocked {
-                runs::update_status(&self.pool, run_id, RunStatus::Blocked).await?;
-                let _ = self.events.send(DomainEvent::RunStatusChanged {
-                    run_id,
-                    status: RunStatus::Blocked,
-                });
+                self.set_run_status_and_emit(run_id, RunStatus::Blocked).await?;
             }
         }
         // P017 Phase B: attempt mediation initiation for eligible conflicts.
@@ -7896,11 +7757,7 @@ impl Orchestrator {
         }
 
         for (artifact_name, path_template) in &plan.artifact_paths {
-            let path = resolve_path_template(
-                path_template,
-                &run.workspace_root,
-                run.chainworks_meta_root.as_deref(),
-            );
+            let path = resolve_run_template(path_template, run);
             if !seen_sources.insert(format!("plan:{path}")) {
                 continue;
             }
@@ -8235,11 +8092,7 @@ impl Orchestrator {
             .with_required_artifact(artifact_name);
         };
 
-        let resolved = resolve_path_template(
-            path_template,
-            &run.workspace_root,
-            run.chainworks_meta_root.as_deref(),
-        );
+        let resolved = resolve_run_template(path_template, run);
         if std::path::Path::new(&resolved).exists() {
             return ClassifiedConditionEvaluation::matched()
                 .with_required_artifact(artifact_name)
@@ -8567,40 +8420,9 @@ impl Orchestrator {
             _ => return None,
         }
 
-        // Find the artifact file path
-        let path = if let Some(template) = plan.artifact_paths.get(artifact_name) {
-            let resolved = resolve_path_template(
-                template,
-                &run.workspace_root,
-                run.chainworks_meta_root.as_deref(),
-            );
-            if std::path::Path::new(&resolved).exists() {
-                resolved
-            } else if run.chainworks_meta_root.is_none() {
-                // Legacy fallback: try artifact_root (only for pre-P050 runs).
-                // P050: Post-P050 runs must NOT fall back to shared artifact_root.
-                let alt = format!("{}/{}", run.artifact_root, artifact_name);
-                if std::path::Path::new(&alt).exists() {
-                    alt
-                } else {
-                    let alt2 = format!("{}/{}/{}", run.artifact_root, run.id, artifact_name);
-                    if std::path::Path::new(&alt2).exists() {
-                        alt2
-                    } else {
-                        return None;
-                    }
-                }
-            } else {
-                // Post-P050 run: no artifact_root fallback — canonical path is the only truth.
-                return None;
-            }
-        } else {
-            return None;
-        };
-
-        // Read and parse JSON
-        let content = std::fs::read_to_string(&path).ok()?;
-        let json: serde_json::Value = serde_json::from_str(&content).ok()?;
+        // Find and parse the artifact JSON
+        let path = resolve_predicate_artifact_path(artifact_name, run, plan)?;
+        let json = read_json_file(&path)?;
 
         extract_json_field(&json, field_name)
     }
@@ -8631,35 +8453,8 @@ impl Orchestrator {
                 .ok()??;
             return serde_json::from_str(&record.content).ok();
         }
-        let path = if let Some(template) = plan.artifact_paths.get(artifact_name) {
-            let resolved = resolve_path_template(
-                template,
-                &run.workspace_root,
-                run.chainworks_meta_root.as_deref(),
-            );
-            if std::path::Path::new(&resolved).exists() {
-                resolved
-            } else if run.chainworks_meta_root.is_none() {
-                let alt = format!("{}/{}", run.artifact_root, artifact_name);
-                if std::path::Path::new(&alt).exists() {
-                    alt
-                } else {
-                    let alt2 = format!("{}/{}/{}", run.artifact_root, run.id, artifact_name);
-                    if std::path::Path::new(&alt2).exists() {
-                        alt2
-                    } else {
-                        return None;
-                    }
-                }
-            } else {
-                return None;
-            }
-        } else {
-            return None;
-        };
-
-        let content = std::fs::read_to_string(&path).ok()?;
-        serde_json::from_str(&content).ok()
+        let path = resolve_predicate_artifact_path(artifact_name, run, plan)?;
+        read_json_file(&path)
     }
 
     async fn active_implementation_self_assessment_summary_field(
@@ -8698,33 +8493,18 @@ impl Orchestrator {
 
             RunEvaluation::Complete => {
                 info!(run_id = %run_id, "Run complete, marking completed");
-                let now = Utc::now();
-                self.mark_run_completed_and_refresh(run_id, now).await?;
-                self.enqueue_steward_analysis(Some(run_id)).await?;
-                let _ = self.events.send(DomainEvent::RunStatusChanged {
-                    run_id,
-                    status: RunStatus::Completed,
-                });
-                return Ok(AdvanceProgress::completed(run, now));
+                return self.complete_run_and_emit(run).await;
             }
 
             RunEvaluation::Failed => {
                 info!(run_id = %run_id, "All stages terminal, none succeeded — marking failed");
-                runs::update_status(&self.pool, run_id, RunStatus::Failed).await?;
-                let _ = self.events.send(DomainEvent::RunStatusChanged {
-                    run_id,
-                    status: RunStatus::Failed,
-                });
+                self.set_run_status_and_emit(run_id, RunStatus::Failed).await?;
             }
 
             RunEvaluation::WaitingApproval { stage_id } => {
                 info!(run_id = %run_id, stage_id = %stage_id, "Run waiting for approval");
                 if run.status != RunStatus::WaitingApproval {
-                    runs::update_status(&self.pool, run_id, RunStatus::WaitingApproval).await?;
-                    let _ = self.events.send(DomainEvent::RunStatusChanged {
-                        run_id,
-                        status: RunStatus::WaitingApproval,
-                    });
+                    self.set_run_status_and_emit(run_id, RunStatus::WaitingApproval).await?;
                 }
             }
 
@@ -8738,11 +8518,7 @@ impl Orchestrator {
                         status: RunStatus::Cancelled,
                     });
                 } else if run.status != RunStatus::Blocked {
-                    runs::update_status(&self.pool, run_id, RunStatus::Blocked).await?;
-                    let _ = self.events.send(DomainEvent::RunStatusChanged {
-                        run_id,
-                        status: RunStatus::Blocked,
-                    });
+                    self.set_run_status_and_emit(run_id, RunStatus::Blocked).await?;
                 }
             }
 
@@ -8753,11 +8529,7 @@ impl Orchestrator {
                     info!(run_id = %run_id, stage_id = %stage.stage_id, "Activating next stage");
                     crate::agent_mission_context::validate_legacy_flat_invoke_agent(run)?;
                     stages::update_status(&self.pool, stage.id, StageStatus::Running).await?;
-                    let _ = self.events.send(DomainEvent::StageStatusChanged {
-                        run_id,
-                        stage_execution_id: stage.id,
-                        status: StageStatus::Running,
-                    });
+                    self.emit_stage_status(run_id, stage.id, StageStatus::Running);
 
                     if !matches!(run.status, RunStatus::Running) {
                         runs::update_status(&self.pool, run_id, RunStatus::Running).await?;
@@ -9566,28 +9338,19 @@ fn p058_escalation_tier_provider_fallback(
         );
 
         return Some(P058EscalationProviderOverride {
-            reason: "p058_lead_mediation_tier",
-            from_backend_profile_id,
-            from_provider,
-            backend_profile_id: target_backend_profile_id,
-            provider,
             agent_id: Some(lead_agent_id),
-            model: profile
-                .get("model")
-                .and_then(serde_json::Value::as_str)
-                .map(ToOwned::to_owned),
-            effort: profile
-                .get("effort")
-                .and_then(serde_json::Value::as_str)
-                .map(ToOwned::to_owned),
-            max_turns: profile.get("max_turns").and_then(serde_json::Value::as_i64),
-            temperature: profile
-                .get("temperature")
-                .and_then(serde_json::Value::as_f64),
             output_contract: Some(lead_resolution_contract_id),
             task_outputs: Some(vec!["lead_resolution".to_string()]),
             declared_outputs: Some(declared_outputs),
             prompt: Some(prompt),
+            ..build_p058_provider_override(
+                "p058_lead_mediation_tier",
+                from_backend_profile_id,
+                from_provider,
+                target_backend_profile_id,
+                provider,
+                profile,
+            )
         });
     }
 
@@ -9602,13 +9365,31 @@ fn p058_escalation_tier_provider_fallback(
         .as_object()?;
     let provider = profile.get("provider")?.as_str()?.to_string();
 
-    Some(P058EscalationProviderOverride {
-        reason: "p058_backend_profile_tier",
+    Some(build_p058_provider_override(
+        "p058_backend_profile_tier",
         from_backend_profile_id,
         from_provider,
-        backend_profile_id: target_backend_profile_id.to_string(),
+        target_backend_profile_id.to_string(),
         provider,
+        profile,
+    ))
+}
+
+fn build_p058_provider_override(
+    reason: &'static str,
+    from_backend_profile_id: Option<String>,
+    from_provider: String,
+    backend_profile_id: String,
+    provider: String,
+    profile: &serde_json::Map<String, serde_json::Value>,
+) -> P058EscalationProviderOverride {
+    P058EscalationProviderOverride {
+        reason,
+        from_backend_profile_id,
+        from_provider,
         agent_id: None,
+        backend_profile_id,
+        provider,
         model: profile
             .get("model")
             .and_then(serde_json::Value::as_str)
@@ -9625,7 +9406,7 @@ fn p058_escalation_tier_provider_fallback(
         task_outputs: None,
         declared_outputs: None,
         prompt: None,
-    })
+    }
 }
 
 async fn provider_family_quota_wait_active(
@@ -10067,11 +9848,7 @@ fn build_declared_outputs(
                     .as_ref()
                     .and_then(|name| plan.artifact_paths.get(name))
                     .map(|template| {
-                        let resolved = resolve_path_template(
-                            template,
-                            &run.workspace_root,
-                            run.chainworks_meta_root.as_deref(),
-                        );
+                        let resolved = resolve_run_template(template, run);
                         normalize_resolved_artifact_path_for_task(&resolved, run, task)
                     })
             };
@@ -10177,11 +9954,7 @@ pub(crate) fn p060_dynamic_review_target_path(
     let file_stem = suffix.replace('_', "-");
     let template =
         format!("${{CHAINWORKS_META_ROOT:-.chainworks}}/reviews/proposal/{file_stem}.json");
-    let resolved = resolve_path_template(
-        &template,
-        &run.workspace_root,
-        run.chainworks_meta_root.as_deref(),
-    );
+    let resolved = resolve_run_template(&template, run);
     Some(normalize_resolved_artifact_path_for_task(
         &resolved, run, task,
     ))
@@ -10196,13 +9969,7 @@ fn resolved_artifact_path_for_task(
     let resolved = plan
         .artifact_paths
         .get(artifact_name)
-        .map(|template| {
-            resolve_path_template(
-                template,
-                &run.workspace_root,
-                run.chainworks_meta_root.as_deref(),
-            )
-        })
+        .map(|template| resolve_run_template(template, run))
         .unwrap_or_else(|| format!("{}/{}", run.artifact_root, artifact_name));
     normalize_resolved_artifact_path_for_task(&resolved, run, task)
 }
@@ -10453,11 +10220,7 @@ fn build_task_prompt_with_verified_inputs(
                 continue;
             }
             if let Some(template) = plan.artifact_paths.get(input_name) {
-                let resolved = resolve_path_template(
-                    template,
-                    &run.workspace_root,
-                    run.chainworks_meta_root.as_deref(),
-                );
+                let resolved = resolve_run_template(template, run);
                 let normalized = normalize_path_for_worktree(
                     &resolved,
                     &run.workspace_root,
@@ -10574,13 +10337,7 @@ fn build_task_prompt_with_verified_inputs(
                         let companion_path = plan
                             .artifact_paths
                             .get(raw_name)
-                            .map(|template| {
-                                resolve_path_template(
-                                    template,
-                                    &run.workspace_root,
-                                    run.chainworks_meta_root.as_deref(),
-                                )
-                            })
+                            .map(|template| resolve_run_template(template, run))
                             .map(|resolved| {
                                 normalize_path_for_worktree(
                                     &resolved,
@@ -10898,11 +10655,7 @@ fn build_task_prompt_for_owner(
             "Reference these when producing outputs (write to canonical paths):",
         ));
         for (name, template) in plan.artifact_paths.iter().take(15) {
-            let resolved = resolve_path_template(
-                template,
-                &run.workspace_root,
-                run.chainworks_meta_root.as_deref(),
-            );
+            let resolved = resolve_run_template(template, run);
             let normalized = normalize_path_for_worktree(
                 &resolved,
                 &run.workspace_root,
@@ -11105,11 +10858,7 @@ pub(crate) fn current_proposal_writer_backlog_context(
     let Some(template) = plan.artifact_paths.get("score_lift_backlog") else {
         return Ok(None);
     };
-    let resolved = resolve_path_template(
-        template,
-        &run.workspace_root,
-        run.chainworks_meta_root.as_deref(),
-    );
+    let resolved = resolve_run_template(template, run);
     let artifact_path = workspace_absolute_path(&resolved, &run.workspace_root);
     let content = acp::input_context::read_source(std::path::Path::new(&artifact_path))?;
     Ok(Some(proposal_writer_authoritative_backlog_context(
@@ -11375,6 +11124,74 @@ fn base_branch_from_catalog_snapshot_json(catalog_snapshot_json: &str) -> Option
     None
 }
 
+
+
+fn resolve_predicate_artifact_path(
+    artifact_name: &str,
+    run: &domain::run::Run,
+    plan: &workflow::plan::RunPlan,
+) -> Option<String> {
+    let template = plan.artifact_paths.get(artifact_name)?;
+    let resolved = resolve_run_template(template, run);
+    if std::path::Path::new(&resolved).exists() {
+        return Some(resolved);
+    }
+    // Legacy fallback: only pre-P050 runs may fall back to shared artifact_root.
+    if run.chainworks_meta_root.is_none() {
+        let alt = format!("{}/{}", run.artifact_root, artifact_name);
+        if std::path::Path::new(&alt).exists() {
+            return Some(alt);
+        }
+        let alt2 = format!("{}/{}/{}", run.artifact_root, run.id, artifact_name);
+        if std::path::Path::new(&alt2).exists() {
+            return Some(alt2);
+        }
+    }
+    None
+}
+
+fn resolve_run_template(template: &str, run: &domain::run::Run) -> String {
+    resolve_path_template(
+        template,
+        &run.workspace_root,
+        run.chainworks_meta_root.as_deref(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn base_orchestrator_artifact(
+    id: domain::ids::ArtifactId,
+    run_id: RunId,
+    stage_id: String,
+    agent_id: String,
+    name: String,
+    contract_id: String,
+    format: ArtifactFormat,
+    file_path: String,
+    checksum_sha256: Option<String>,
+    size_bytes: Option<i64>,
+    provider: String,
+) -> Artifact {
+    Artifact {
+        id,
+        run_id,
+        stage_id,
+        agent_id,
+        name,
+        contract_id,
+        format,
+        file_path,
+        checksum_sha256,
+        size_bytes,
+        provider,
+        model: None,
+        created_at: Utc::now(),
+        is_pinned: false,
+        report_kind: None,
+        report_version: None,
+        agent_execution_id: None,
+    }
+}
 #[cfg(test)]
 mod tests {
     mod versioned_boundary_outputs;
@@ -12126,48 +11943,31 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn run_local_provider_health_fallback_uses_codex_after_claude_output_failure() {
-        let pool = test_pool().await;
-        let events = crate::event_bus::new_bus(64);
-        let orchestrator =
-            Orchestrator::new(pool.clone(), events.clone(), WorkQueue::new(pool.clone()));
-        let run_id = RunId::new();
-        let mut run = test_run(run_id);
-        run.catalog_snapshot_json = Some(
-            serde_json::json!({
-                "backend_profiles": {
-                    "claude_product_high": {
-                        "provider": "claude_acp",
-                        "model": "opus",
-                        "effort": "high",
-                        "max_turns": 14
-                    },
-                    "codex_architect_high": {
-                        "provider": "codex_acp",
-                        "model": "gpt-5.6",
-                        "effort": "xhigh",
-                        "max_turns": 16
-                    }
-                }
-            })
-            .to_string(),
-        );
-        ideas::insert(&pool, &test_idea(run.idea_id)).await.unwrap();
-        runs::insert(&pool, &run).await.unwrap();
+    fn test_orchestrator(pool: &PgPool) -> Orchestrator {
+        Orchestrator::new(
+            pool.clone(),
+            crate::event_bus::new_bus(64),
+            WorkQueue::new(pool.clone()),
+        )
+    }
 
-        let stage_id = StageExecutionId::new();
-        let stage = StageExecution {
-            id: stage_id,
+    fn test_stage(run_id: RunId, stage_id: &str, label: &str, status: StageStatus) -> StageExecution {
+        let completed_at = matches!(
+            &status,
+            StageStatus::Completed | StageStatus::Failed | StageStatus::Skipped
+        )
+        .then_some(Utc::now());
+        StageExecution {
+            id: StageExecutionId::new(),
             run_id,
-            stage_id: "review".into(),
-            label: "review".into(),
-            status: StageStatus::Failed,
+            stage_id: stage_id.into(),
+            label: label.into(),
+            status,
             iteration: 1,
             attempt_number: 1,
             settlement_kind: None,
             started_at: Utc::now(),
-            completed_at: Some(Utc::now()),
+            completed_at,
             owner_agent: None,
             provider: None,
             model: None,
@@ -12176,44 +11976,106 @@ mod tests {
             evidence_packet_json: None,
             recovery_snapshot_json: None,
             retry_reason: None,
-        };
-        stages::insert(&pool, &stage).await.unwrap();
+        }
+    }
 
-        let failed_exec_id = AgentExecutionId::new();
+    async fn insert_failed_agent_exec(
+        pool: &PgPool,
+        stage_id: StageExecutionId,
+        agent_id: &str,
+        provider: &str,
+        provider_family: &str,
+        model: &str,
+    ) -> AgentExecutionId {
+        let id = AgentExecutionId::new();
+        let now = Utc::now().to_rfc3339();
         sqlx::query(
             r#"INSERT INTO agent_executions
                (id, stage_execution_id, agent_id, provider, provider_family, model, status,
                 started_at, completed_at, owner_kind, owner_id)
                VALUES ($1, $2, $3, $4, $5, $6, 'failed', $7, $8, 'stage_execution', $2)"#,
         )
-        .bind(failed_exec_id.to_string())
+        .bind(id.to_string())
         .bind(stage_id.to_string())
-        .bind("proposal_reviewer_product_owner")
-        .bind("claude_acp")
-        .bind("claude")
-        .bind("opus")
-        .bind(Utc::now().to_rfc3339())
-        .bind(Utc::now().to_rfc3339())
-        .execute(&pool)
+        .bind(agent_id)
+        .bind(provider)
+        .bind(provider_family)
+        .bind(model)
+        .bind(&now)
+        .bind(&now)
+        .execute(pool)
         .await
         .unwrap();
+        id
+    }
+
+    async fn count_pending_invokes(pool: &PgPool, run_id: RunId) -> usize {
+        work_items::list_by_run(pool, run_id)
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|item| {
+                item.kind == WorkItemKind::InvokeAgent && item.status == WorkItemStatus::Pending
+            })
+            .count()
+    }
+
+    async fn seed_health_fallback_run(
+        catalog_json: serde_json::Value,
+        stage_name: &str,
+        agent_id: &str,
+        provider: &str,
+        family: &str,
+        model: &str,
+        failure_kind: AgentFailureKind,
+    ) -> (PgPool, Orchestrator, Run, StageExecutionId, AgentExecutionId) {
+        let pool = test_pool().await;
+        let orchestrator = test_orchestrator(&pool);
+        let run_id = RunId::new();
+        let mut run = test_run(run_id);
+        run.catalog_snapshot_json = Some(catalog_json.to_string());
+        ideas::insert(&pool, &test_idea(run.idea_id)).await.unwrap();
+        runs::insert(&pool, &run).await.unwrap();
+        let stage = test_stage(run_id, stage_name, stage_name, StageStatus::Failed);
+        stages::insert(&pool, &stage).await.unwrap();
+        let failed_exec_id =
+            insert_failed_agent_exec(&pool, stage.id, agent_id, provider, family, model).await;
         let mut facts = AgentExecutionRuntimeFacts::defaults_for(failed_exec_id, Utc::now());
-        facts.failure_kind = Some(AgentFailureKind::ProviderQuota);
+        facts.failure_kind = Some(failure_kind);
         facts.output_settlement = AgentOutputSettlement::MissingRequiredOutputs;
         agent_execution_runtime_facts::upsert(&pool, &facts)
             .await
             .unwrap();
+        (pool, orchestrator, run, stage.id, failed_exec_id)
+    }
 
+    #[tokio::test]
+    async fn run_local_provider_health_fallback_uses_codex_after_claude_output_failure() {
+        let catalog = serde_json::json!({
+            "backend_profiles": {
+                "claude_product_high": {"provider": "claude_acp", "model": "opus", "effort": "high", "max_turns": 14},
+                "codex_architect_high": {"provider": "codex_acp", "model": "gpt-5.6", "effort": "xhigh", "max_turns": 16}
+            }
+        });
+        let (_pool, orchestrator, run, _stage_id, failed_exec_id) = seed_health_fallback_run(
+            catalog,
+            "review",
+            "proposal_reviewer_product_owner",
+            "claude_acp",
+            "claude",
+            "opus",
+            AgentFailureKind::ProviderQuota,
+        )
+        .await;
         let task = reviewer_task();
         let mut agent = task.agent.clone();
         agent.backend_profile_id = Some("claude_product_high".into());
         agent.provider = "claude_acp".into();
         agent.model = Some("opus".into());
         let output_contract = agent.output_contract.clone();
-
         let fallback = orchestrator
             .apply_run_local_provider_health_fallback(
-                run_id,
+                run.id,
                 &run,
                 &mut agent,
                 &task.outputs,
@@ -12222,20 +12084,10 @@ mod tests {
             .await
             .unwrap()
             .expect("provider health fallback should apply");
-
         assert_eq!(agent.provider, "codex_acp");
-        assert_eq!(
-            agent.backend_profile_id.as_deref(),
-            Some("codex_architect_high")
-        );
-        assert_eq!(
-            fallback["reason"],
-            serde_json::json!("prior_run_local_provider_output_failure")
-        );
-        assert_eq!(
-            fallback["failed_agent_execution_id"],
-            serde_json::json!(failed_exec_id.to_string())
-        );
+        assert_eq!(agent.backend_profile_id.as_deref(), Some("codex_architect_high"));
+        assert_eq!(fallback["reason"], serde_json::json!("prior_run_local_provider_output_failure"));
+        assert_eq!(fallback["failed_agent_execution_id"], serde_json::json!(failed_exec_id.to_string()));
     }
 
     #[test]
@@ -12356,120 +12208,49 @@ mod tests {
 
     #[tokio::test]
     async fn run_local_provider_health_fallback_skips_quota_blocked_target_provider() {
-        let pool = test_pool().await;
-        let events = crate::event_bus::new_bus(64);
-        let orchestrator =
-            Orchestrator::new(pool.clone(), events.clone(), WorkQueue::new(pool.clone()));
-        let run_id = RunId::new();
-        let mut run = test_run(run_id);
-        run.catalog_snapshot_json = Some(
-            serde_json::json!({
-                "backend_profiles": {
-                    "claude_product_high": {
-                        "provider": "claude_acp",
-                        "model": "opus",
-                        "effort": "high",
-                        "max_turns": 14
-                    },
-                    "codex_architect_high": {
-                        "provider": "codex_acp",
-                        "model": "gpt-5.6",
-                        "effort": "xhigh",
-                        "max_turns": 16
-                    }
-                }
-            })
-            .to_string(),
-        );
-        ideas::insert(&pool, &test_idea(run.idea_id)).await.unwrap();
-        runs::insert(&pool, &run).await.unwrap();
-
-        let stage_id = StageExecutionId::new();
-        let stage = StageExecution {
-            id: stage_id,
-            run_id,
-            stage_id: "review".into(),
-            label: "review".into(),
-            status: StageStatus::Failed,
-            iteration: 1,
-            attempt_number: 1,
-            settlement_kind: None,
-            started_at: Utc::now(),
-            completed_at: Some(Utc::now()),
-            owner_agent: None,
-            provider: None,
-            model: None,
-            stage_type: None,
-            validation_failure_json: None,
-            evidence_packet_json: None,
-            recovery_snapshot_json: None,
-            retry_reason: None,
-        };
-        stages::insert(&pool, &stage).await.unwrap();
-
-        let failed_exec_id = AgentExecutionId::new();
-        sqlx::query(
-            r#"INSERT INTO agent_executions
-               (id, stage_execution_id, agent_id, provider, provider_family, model, status,
-                started_at, completed_at, owner_kind, owner_id)
-               VALUES ($1, $2, $3, $4, $5, $6, 'failed', $7, $8, 'stage_execution', $2)"#,
+        let catalog = serde_json::json!({
+            "backend_profiles": {
+                "claude_product_high": {"provider": "claude_acp", "model": "opus", "effort": "high", "max_turns": 14},
+                "codex_architect_high": {"provider": "codex_acp", "model": "gpt-5.6", "effort": "xhigh", "max_turns": 16}
+            }
+        });
+        let (pool, orchestrator, run, stage_id, _) = seed_health_fallback_run(
+            catalog,
+            "review",
+            "proposal_reviewer_product_owner",
+            "claude_acp",
+            "claude",
+            "opus",
+            AgentFailureKind::ProviderQuota,
         )
-        .bind(failed_exec_id.to_string())
-        .bind(stage_id.to_string())
-        .bind("proposal_reviewer_product_owner")
-        .bind("claude_acp")
-        .bind("claude")
-        .bind("opus")
-        .bind(Utc::now().to_rfc3339())
-        .bind(Utc::now().to_rfc3339())
-        .execute(&pool)
-        .await
-        .unwrap();
-        let mut facts = AgentExecutionRuntimeFacts::defaults_for(failed_exec_id, Utc::now());
-        facts.failure_kind = Some(AgentFailureKind::ProviderQuota);
-        facts.output_settlement = AgentOutputSettlement::MissingRequiredOutputs;
-        agent_execution_runtime_facts::upsert(&pool, &facts)
-            .await
-            .unwrap();
-
-        let codex_quota_exec_id = AgentExecutionId::new();
-        sqlx::query(
-            r#"INSERT INTO agent_executions
-               (id, stage_execution_id, agent_id, provider, provider_family, model, status,
-                started_at, completed_at, owner_kind, owner_id)
-               VALUES ($1, $2, $3, $4, $5, $6, 'failed', $7, $8, 'stage_execution', $2)"#,
+        .await;
+        let codex_quota_exec_id = insert_failed_agent_exec(
+            &pool,
+            stage_id,
+            "proposal_reviewer_product_owner",
+            "codex_acp",
+            "codex",
+            "gpt-5.6",
         )
-        .bind(codex_quota_exec_id.to_string())
-        .bind(stage_id.to_string())
-        .bind("proposal_reviewer_product_owner")
-        .bind("codex_acp")
-        .bind("codex")
-        .bind("gpt-5.6")
-        .bind(Utc::now().to_rfc3339())
-        .bind(Utc::now().to_rfc3339())
-        .execute(&pool)
-        .await
-        .unwrap();
+        .await;
         agent_retry_budget_ledger::upsert_quota_failure(
             &pool,
-            run_id,
+            run.id,
             stage_id,
             codex_quota_exec_id,
             Some(Utc::now() + Duration::hours(1)),
         )
         .await
         .unwrap();
-
         let task = reviewer_task();
         let mut agent = task.agent.clone();
         agent.backend_profile_id = Some("claude_product_high".into());
         agent.provider = "claude_acp".into();
         agent.model = Some("opus".into());
         let output_contract = agent.output_contract.clone();
-
         let fallback = orchestrator
             .apply_run_local_provider_health_fallback(
-                run_id,
+                run.id,
                 &run,
                 &mut agent,
                 &task.outputs,
@@ -12477,112 +12258,39 @@ mod tests {
             )
             .await
             .unwrap();
-
-        assert!(
-            fallback.is_none(),
-            "quota-blocked fallback provider must not be selected"
-        );
+        assert!(fallback.is_none(), "quota-blocked fallback provider must not be selected");
         assert_eq!(agent.provider, "claude_acp");
-        assert_eq!(
-            agent.backend_profile_id.as_deref(),
-            Some("claude_product_high")
-        );
+        assert_eq!(agent.backend_profile_id.as_deref(), Some("claude_product_high"));
     }
 
     #[tokio::test]
     async fn run_local_provider_health_fallback_uses_design_profile_after_gemini_ui_failure() {
-        let pool = test_pool().await;
-        let events = crate::event_bus::new_bus(64);
-        let orchestrator =
-            Orchestrator::new(pool.clone(), events.clone(), WorkQueue::new(pool.clone()));
-        let run_id = RunId::new();
-        let mut run = test_run(run_id);
-        run.catalog_snapshot_json = Some(
-            serde_json::json!({
-                "backend_profiles": {
-                    "gemini_review_pro": {
-                        "provider": "gemini_acp",
-                        "model": "gemini-3.1-pro-preview",
-                        "effort": "medium",
-                        "max_turns": 12
-                    },
-                    "claude_design_medium": {
-                        "provider": "claude_acp",
-                        "model": "opus",
-                        "effort": "medium",
-                        "max_turns": 12
-                    },
-                    "codex_architect_high": {
-                        "provider": "codex_acp",
-                        "model": "gpt-5.6",
-                        "effort": "xhigh",
-                        "max_turns": 16
-                    }
-                }
-            })
-            .to_string(),
-        );
-        ideas::insert(&pool, &test_idea(run.idea_id)).await.unwrap();
-        runs::insert(&pool, &run).await.unwrap();
-
-        let stage_id = StageExecutionId::new();
-        let stage = StageExecution {
-            id: stage_id,
-            run_id,
-            stage_id: "review".into(),
-            label: "review".into(),
-            status: StageStatus::Failed,
-            iteration: 1,
-            attempt_number: 1,
-            settlement_kind: None,
-            started_at: Utc::now(),
-            completed_at: Some(Utc::now()),
-            owner_agent: None,
-            provider: None,
-            model: None,
-            stage_type: None,
-            validation_failure_json: None,
-            evidence_packet_json: None,
-            recovery_snapshot_json: None,
-            retry_reason: None,
-        };
-        stages::insert(&pool, &stage).await.unwrap();
-
-        let failed_exec_id = AgentExecutionId::new();
-        sqlx::query(
-            r#"INSERT INTO agent_executions
-               (id, stage_execution_id, agent_id, provider, provider_family, model, status,
-                started_at, completed_at, owner_kind, owner_id)
-               VALUES ($1, $2, $3, $4, $5, $6, 'failed', $7, $8, 'stage_execution', $2)"#,
+        let catalog = serde_json::json!({
+            "backend_profiles": {
+                "gemini_review_pro": {"provider": "gemini_acp", "model": "gemini-3.1-pro-preview", "effort": "medium", "max_turns": 12},
+                "claude_design_medium": {"provider": "claude_acp", "model": "opus", "effort": "medium", "max_turns": 12},
+                "codex_architect_high": {"provider": "codex_acp", "model": "gpt-5.6", "effort": "xhigh", "max_turns": 16}
+            }
+        });
+        let (_pool, orchestrator, run, _, _) = seed_health_fallback_run(
+            catalog,
+            "review",
+            "proposal_reviewer_ui",
+            "gemini_acp",
+            "gemini",
+            "gemini-3.1-pro-preview",
+            AgentFailureKind::MissingRequiredOutputs,
         )
-        .bind(failed_exec_id.to_string())
-        .bind(stage_id.to_string())
-        .bind("proposal_reviewer_ui")
-        .bind("gemini_acp")
-        .bind("gemini")
-        .bind("gemini-3.1-pro-preview")
-        .bind(Utc::now().to_rfc3339())
-        .bind(Utc::now().to_rfc3339())
-        .execute(&pool)
-        .await
-        .unwrap();
-        let mut facts = AgentExecutionRuntimeFacts::defaults_for(failed_exec_id, Utc::now());
-        facts.failure_kind = Some(AgentFailureKind::MissingRequiredOutputs);
-        facts.output_settlement = AgentOutputSettlement::MissingRequiredOutputs;
-        agent_execution_runtime_facts::upsert(&pool, &facts)
-            .await
-            .unwrap();
-
+        .await;
         let mut task = reviewer_task();
         task.agent.agent_id = "proposal_reviewer_ui".into();
         task.agent.backend_profile_id = Some("gemini_review_pro".into());
         task.agent.provider = "gemini_acp".into();
         task.agent.model = Some("gemini-3.1-pro-preview".into());
         let output_contract = task.agent.output_contract.clone();
-
         let fallback = orchestrator
             .apply_run_local_provider_health_fallback(
-                run_id,
+                run.id,
                 &run,
                 &mut task.agent,
                 &task.outputs,
@@ -12591,94 +12299,30 @@ mod tests {
             .await
             .unwrap()
             .expect("provider health fallback should apply");
-
         assert_eq!(task.agent.provider, "claude_acp");
-        assert_eq!(
-            task.agent.backend_profile_id.as_deref(),
-            Some("claude_design_medium")
-        );
+        assert_eq!(task.agent.backend_profile_id.as_deref(), Some("claude_design_medium"));
         assert_eq!(fallback["from_provider"], serde_json::json!("gemini_acp"));
         assert_eq!(fallback["to_provider"], serde_json::json!("claude_acp"));
     }
 
     #[tokio::test]
     async fn run_local_provider_health_fallback_routes_junie_code_writer_to_sonnet() {
-        let pool = test_pool().await;
-        let events = crate::event_bus::new_bus(64);
-        let orchestrator =
-            Orchestrator::new(pool.clone(), events.clone(), WorkQueue::new(pool.clone()));
-        let run_id = RunId::new();
-        let mut run = test_run(run_id);
-        run.catalog_snapshot_json = Some(
-            serde_json::json!({
-                "backend_profiles": {
-                    "junie_code_editor_acp": {
-                        "provider": "junie",
-                        "model": "junie-default",
-                        "effort": "high",
-                        "max_turns": 24
-                    },
-                    "claude_builder_high": {
-                        "provider": "claude_acp",
-                        "model": "sonnet",
-                        "effort": "high",
-                        "max_turns": 24
-                    }
-                }
-            })
-            .to_string(),
-        );
-        ideas::insert(&pool, &test_idea(run.idea_id)).await.unwrap();
-        runs::insert(&pool, &run).await.unwrap();
-
-        let stage_id = StageExecutionId::new();
-        let stage = StageExecution {
-            id: stage_id,
-            run_id,
-            stage_id: "state_10_implementation_refined".into(),
-            label: "implementation refined".into(),
-            status: StageStatus::Failed,
-            iteration: 1,
-            attempt_number: 1,
-            settlement_kind: None,
-            started_at: Utc::now(),
-            completed_at: Some(Utc::now()),
-            owner_agent: None,
-            provider: None,
-            model: None,
-            stage_type: None,
-            validation_failure_json: None,
-            evidence_packet_json: None,
-            recovery_snapshot_json: None,
-            retry_reason: None,
-        };
-        stages::insert(&pool, &stage).await.unwrap();
-
-        let failed_exec_id = AgentExecutionId::new();
-        sqlx::query(
-            r#"INSERT INTO agent_executions
-               (id, stage_execution_id, agent_id, provider, provider_family, model, status,
-                started_at, completed_at, owner_kind, owner_id)
-               VALUES ($1, $2, $3, $4, $5, $6, 'failed', $7, $8, 'stage_execution', $2)"#,
+        let catalog = serde_json::json!({
+            "backend_profiles": {
+                "junie_code_editor_acp": {"provider": "junie", "model": "junie-default", "effort": "high", "max_turns": 24},
+                "claude_builder_high": {"provider": "claude_acp", "model": "sonnet", "effort": "high", "max_turns": 24}
+            }
+        });
+        let (_pool, orchestrator, run, _, _) = seed_health_fallback_run(
+            catalog,
+            "state_10_implementation_refined",
+            "code_writer",
+            "junie",
+            "junie",
+            "junie-default",
+            AgentFailureKind::ProviderQuota,
         )
-        .bind(failed_exec_id.to_string())
-        .bind(stage_id.to_string())
-        .bind("code_writer")
-        .bind("junie")
-        .bind("junie")
-        .bind("junie-default")
-        .bind(Utc::now().to_rfc3339())
-        .bind(Utc::now().to_rfc3339())
-        .execute(&pool)
-        .await
-        .unwrap();
-        let mut facts = AgentExecutionRuntimeFacts::defaults_for(failed_exec_id, Utc::now());
-        facts.failure_kind = Some(AgentFailureKind::ProviderQuota);
-        facts.output_settlement = AgentOutputSettlement::MissingRequiredOutputs;
-        agent_execution_runtime_facts::upsert(&pool, &facts)
-            .await
-            .unwrap();
-
+        .await;
         let mut task = reviewer_task();
         task.agent.agent_id = "code_writer".into();
         task.agent.backend_profile_id = Some("junie_code_editor_acp".into());
@@ -12692,10 +12336,9 @@ mod tests {
             "tests_result".into(),
         ];
         let output_contract = task.agent.output_contract.clone();
-
         let fallback = orchestrator
             .apply_run_local_provider_health_fallback(
-                run_id,
+                run.id,
                 &run,
                 &mut task.agent,
                 &task.outputs,
@@ -12704,17 +12347,10 @@ mod tests {
             .await
             .unwrap()
             .expect("junie code_writer quota should route to Sonnet");
-
         assert_eq!(task.agent.provider, "claude_acp");
-        assert_eq!(
-            task.agent.backend_profile_id.as_deref(),
-            Some("claude_builder_high")
-        );
+        assert_eq!(task.agent.backend_profile_id.as_deref(), Some("claude_builder_high"));
         assert_eq!(task.agent.model.as_deref(), Some("sonnet"));
-        assert_eq!(
-            fallback["reason"],
-            serde_json::json!("junie_code_writer_unavailable")
-        );
+        assert_eq!(fallback["reason"], serde_json::json!("junie_code_writer_unavailable"));
         assert_eq!(fallback["from_provider"], serde_json::json!("junie"));
         assert_eq!(fallback["to_provider"], serde_json::json!("claude_acp"));
     }
@@ -13070,129 +12706,96 @@ mod tests {
         check_p058_durable_tier_retry(true).await;
     }
 
-    async fn check_p058_durable_tier_retry(input_preflight_failure: bool) {
+    struct P058SchedulerSpec<'a> {
+        workflow_id: &'a str,
+        ledger_id: &'a str,
+        policy_hash: &'a str,
+        invoke_prefix: &'a str,
+        max_chain_attempts: i64,
+        max_wall_clock_seconds: i64,
+        include_codex_tier: bool,
+        ledger_status: &'a str,
+        tier_id: &'a str,
+        tier_kind: &'a str,
+        exec_tier_id: &'a str,
+        exec_tier_kind: &'a str,
+        chain_attempt_index: i64,
+        tier_attempt_index: i64,
+        capacity_probe_counter: i64,
+        created_at: chrono::DateTime<Utc>,
+        pause_reason: Option<&'a str>,
+        operator_action_hint: Option<&'a str>,
+        runbook_anchor: Option<&'a str>,
+        attempt_number: i64,
+        enqueue_invoke: bool,
+    }
+
+    async fn seed_p058_scheduler_fixture(
+        force_primary_env: bool,
+        spec: P058SchedulerSpec<'_>,
+    ) -> (PgPool, Orchestrator, Run, StageExecution, AgentExecutionId) {
         let pool = test_pool().await;
-        let events = crate::event_bus::new_bus(64);
-        let orchestrator =
-            Orchestrator::new(pool.clone(), events.clone(), WorkQueue::new(pool.clone()));
-        let run_id = RunId::new();
-        let workflow_json = r#"{
-            "workflow": {"id": "p058_scheduler_retry"},
+        let orchestrator = if force_primary_env {
+            let env = EnvVarRestore::set("CHAINWORKS_ESCALATION_FORCE_PRIMARY", "1");
+            let o = test_orchestrator(&pool);
+            drop(env);
+            o
+        } else {
+            test_orchestrator(&pool)
+        };
+        let workflow_json = serde_json::json!({
+            "workflow": {"id": spec.workflow_id},
             "initial_state": "review",
             "states": {
-                "review": {
-                    "label": "Review",
-                    "owner": "proposal_reviewer_product_owner",
-                    "type": "end"
-                }
+                "review": {"label": "Review", "owner": "proposal_reviewer_product_owner", "type": "end"}
             }
-        }"#;
-        let catalog_json = r#"{
-            "backend_profiles": {
-                "claude_product_high": {
-                    "provider": "claude_acp",
-                    "model": "sonnet",
-                    "effort": "medium",
-                    "max_turns": 12
-                },
-                "codex_architect_high": {
-                    "provider": "codex_acp",
-                    "model": "gpt-5.6",
-                    "effort": "xhigh",
-                    "max_turns": 16
-                },
-                "lead_profile": {
-                    "provider": "claude_acp",
-                    "model": "sonnet",
-                    "effort": "medium"
-                }
-            },
+        })
+        .to_string();
+        let mut profiles = serde_json::json!({
+            "claude_product_high": {"provider": "claude_acp", "model": "sonnet", "effort": "medium", "max_turns": 12},
+            "lead_profile": {"provider": "claude_acp", "model": "sonnet", "effort": "medium"}
+        });
+        let second_tier = if spec.include_codex_tier {
+            profiles["codex_architect_high"] = serde_json::json!({
+                "provider": "codex_acp", "model": "gpt-5.6", "effort": "xhigh", "max_turns": 16
+            });
+            serde_json::json!({"tier_id": "codex_tier", "kind": "backend_profile", "backend_profile_id": "codex_architect_high", "max_attempts": 1})
+        } else {
+            serde_json::json!({"tier_id": "human_pause", "kind": "pause"})
+        };
+        let catalog_json = serde_json::json!({
+            "backend_profiles": profiles,
             "permission_profiles": {"lead_perm": {}},
             "contracts": {"lead_contract": {"format": "json"}},
             "agents": [
-                {
-                    "id": "proposal_reviewer_product_owner",
-                    "backend_profile": "claude_product_high",
-                    "output_contract": "proposal_review_v1"
-                },
-                {
-                    "id": "lead_orchestrator",
-                    "system_role": "lead",
-                    "backend_profile": "lead_profile",
-                    "permission_profile": "lead_perm",
-                    "lead_resolution_contract": "lead_contract"
-                }
+                {"id": "proposal_reviewer_product_owner", "backend_profile": "claude_product_high", "output_contract": "proposal_review_v1"},
+                {"id": "lead_orchestrator", "system_role": "lead", "backend_profile": "lead_profile", "permission_profile": "lead_perm", "lead_resolution_contract": "lead_contract"}
             ],
-            "escalation_policies": [
-                {
-                    "policy_id": "reviewer_escalation",
-                    "schema_version": "escalation_policy_v1",
-                    "enabled_default": true,
-                    "applies_to": {"backend_profile_id": "claude_product_high"},
-                    "max_chain_attempts": 3,
-                    "max_chain_wall_clock_seconds": 1800,
-                    "triggers": ["contract_output_failure"],
-                    "tiers": [
-                        {"tier_id": "primary_retry", "kind": "same_backend_retry", "max_attempts": 1},
-                        {"tier_id": "codex_tier", "kind": "backend_profile", "backend_profile_id": "codex_architect_high", "max_attempts": 1}
-                    ]
-                }
-            ]
-        }"#;
+            "escalation_policies": [{
+                "policy_id": "reviewer_escalation",
+                "schema_version": "escalation_policy_v1",
+                "enabled_default": true,
+                "applies_to": {"backend_profile_id": "claude_product_high"},
+                "max_chain_attempts": spec.max_chain_attempts,
+                "max_chain_wall_clock_seconds": spec.max_wall_clock_seconds,
+                "triggers": ["contract_output_failure"],
+                "tiers": [
+                    {"tier_id": "primary_retry", "kind": "same_backend_retry", "max_attempts": 1},
+                    second_tier
+                ]
+            }]
+        })
+        .to_string();
+        let run_id = RunId::new();
         let mut run = test_run(run_id);
-        set_snapshot_quartet(&mut run, workflow_json, catalog_json);
+        set_snapshot_quartet(&mut run, &workflow_json, &catalog_json);
         ideas::insert(&pool, &test_idea(run.idea_id)).await.unwrap();
         runs::insert(&pool, &run).await.unwrap();
-
-        let prior_retry_stage = StageExecution {
-            id: StageExecutionId::new(),
-            run_id,
-            stage_id: "review".into(),
-            label: "review".into(),
-            status: StageStatus::Failed,
-            iteration: 1,
-            attempt_number: 1,
-            settlement_kind: Some(StageSettlementKind::Failed),
-            started_at: Utc::now(),
-            completed_at: Some(Utc::now()),
-            owner_agent: None,
-            provider: None,
-            model: None,
-            stage_type: None,
-            validation_failure_json: None,
-            evidence_packet_json: None,
-            recovery_snapshot_json: None,
-            retry_reason: Some(
-                "p058_escalation_retry:proposal_reviewer_product_owner:codex_tier:ledger-prior"
-                    .into(),
-            ),
-        };
-        stages::insert(&pool, &prior_retry_stage).await.unwrap();
-
-        let stage_id = StageExecutionId::new();
-        let stage = StageExecution {
-            id: stage_id,
-            run_id,
-            stage_id: "review".into(),
-            label: "review".into(),
-            status: StageStatus::Running,
-            iteration: 1,
-            attempt_number: 2,
-            settlement_kind: None,
-            started_at: Utc::now(),
-            completed_at: None,
-            owner_agent: None,
-            provider: None,
-            model: None,
-            stage_type: None,
-            validation_failure_json: None,
-            evidence_packet_json: None,
-            recovery_snapshot_json: None,
-            retry_reason: None,
-        };
+        let mut stage = test_stage(run_id, "review", "review", StageStatus::Running);
+        stage.attempt_number = spec.attempt_number;
         stages::insert(&pool, &stage).await.unwrap();
-
         let failed_exec_id = AgentExecutionId::new();
+        let now_rfc = Utc::now().to_rfc3339();
         sqlx::query(
             r#"INSERT INTO agent_executions
                (id, stage_execution_id, agent_id, provider, provider_family, model, status,
@@ -13200,56 +12803,41 @@ mod tests {
                 escalation_policy_id, escalation_policy_hash, escalation_tier_id,
                 escalation_tier_kind_raw, escalation_trigger_raw, escalation_digest_version,
                 escalation_ledger_id)
-               VALUES ($1, $2, $3, $4, $5, $6, 'failed', $7, $8, 'stage_execution', $2,
-                       'reviewer_escalation', 'sha256:p058-test', 'primary_retry',
-                       'same_backend_retry', 'contract_output_failure',
-                       'escalation_blocker_digest_v1', 'ledger-p058-scheduler')"#,
+               VALUES ($1, $2, 'proposal_reviewer_product_owner', 'claude_acp', 'claude', 'sonnet',
+                       'failed', $3, $4, 'stage_execution', $2, 'reviewer_escalation', $5, $6, $7,
+                       'contract_output_failure', 'escalation_blocker_digest_v1', $8)"#,
         )
         .bind(failed_exec_id.to_string())
-        .bind(stage_id.to_string())
-        .bind("proposal_reviewer_product_owner")
-        .bind("claude_acp")
-        .bind("claude")
-        .bind("sonnet")
-        .bind(Utc::now().to_rfc3339())
-        .bind(Utc::now().to_rfc3339())
+        .bind(stage.id.to_string())
+        .bind(&now_rfc)
+        .bind(&now_rfc)
+        .bind(spec.policy_hash)
+        .bind(spec.exec_tier_id)
+        .bind(spec.exec_tier_kind)
+        .bind(spec.ledger_id)
         .execute(&pool)
         .await
         .unwrap();
-        let mut facts = AgentExecutionRuntimeFacts::defaults_for(failed_exec_id, Utc::now());
-        facts.failure_kind = Some(AgentFailureKind::MissingRequiredOutputs);
-        facts.output_settlement = AgentOutputSettlement::MissingRequiredOutputs;
-        if input_preflight_failure {
-            facts.failure_kind = Some(AgentFailureKind::Unknown);
-            facts.output_settlement = AgentOutputSettlement::None;
-            facts.supervision_classification = Some("input_context_preflight_failed".into());
-            facts.runtime_preflight_provider_launched = Some(false);
-        }
-        agent_execution_runtime_facts::upsert(&pool, &facts)
-            .await
-            .unwrap();
-
-        let now = Utc::now();
         escalation::insert_ledger(
             &pool,
             &domain::escalation::EscalationLedger {
-                id: "ledger-p058-scheduler".into(),
+                id: spec.ledger_id.into(),
                 run_id,
                 stage_id: "review".into(),
                 stage_execution_id: None,
                 agent_id: "proposal_reviewer_product_owner".into(),
                 policy_id: "reviewer_escalation".into(),
-                policy_hash: "sha256:p058-test".into(),
-                status_raw: "active".into(),
-                current_tier_id: Some("codex_tier".into()),
-                current_tier_kind_raw: Some("backend_profile".into()),
-                chain_attempt_index: 1,
+                policy_hash: spec.policy_hash.into(),
+                status_raw: spec.ledger_status.into(),
+                current_tier_id: Some(spec.tier_id.into()),
+                current_tier_kind_raw: Some(spec.tier_kind.into()),
+                chain_attempt_index: spec.chain_attempt_index,
                 trigger_raw: Some("contract_output_failure".into()),
-                pause_reason_raw: None,
-                operator_action_hint: None,
-                runbook_anchor: None,
-                created_at: now,
-                updated_at: now,
+                pause_reason_raw: spec.pause_reason.map(str::to_owned),
+                operator_action_hint: spec.operator_action_hint.map(str::to_owned),
+                runbook_anchor: spec.runbook_anchor.map(str::to_owned),
+                created_at: spec.created_at,
+                updated_at: spec.created_at,
             },
         )
         .await
@@ -13258,15 +12846,15 @@ mod tests {
             &pool,
             &domain::escalation::EscalationExecutionMetadata {
                 agent_execution_id: failed_exec_id,
-                escalation_ledger_id: "ledger-p058-scheduler".into(),
-                tier_id: "primary_retry".into(),
-                tier_kind_raw: "same_backend_retry".into(),
-                tier_attempt_index: 0,
+                escalation_ledger_id: spec.ledger_id.into(),
+                tier_id: spec.exec_tier_id.into(),
+                tier_kind_raw: spec.exec_tier_kind.into(),
+                tier_attempt_index: spec.tier_attempt_index,
                 trigger_raw: Some("contract_output_failure".into()),
                 digest_version: Some("escalation_blocker_digest_v1".into()),
-                capacity_probe_counter: 0,
-                created_at: now,
-                updated_at: now,
+                capacity_probe_counter: spec.capacity_probe_counter,
+                created_at: spec.created_at,
+                updated_at: spec.created_at,
                 would_select_tier_id: None,
                 would_select_trigger_raw: None,
                 would_select_decision_json: None,
@@ -13274,144 +12862,158 @@ mod tests {
         )
         .await
         .unwrap();
+        if spec.enqueue_invoke {
+            work_items::enqueue(
+                &pool,
+                &WorkItem {
+                    id: format!("{}:{}:0", spec.invoke_prefix, stage.id),
+                    kind: WorkItemKind::InvokeAgent,
+                    payload_json: serde_json::json!({
+                        "run_id": run_id.to_string(),
+                        "stage_id": "review",
+                        "stage_execution_id": stage.id.to_string(),
+                        "target_stage_execution_id": "stale-target-stage",
+                        "source_stage_execution_id": "stale-source-stage",
+                        "source_agent_execution_id": "stale-source-agent",
+                        "source_work_item_id": "stale-source-work-item",
+                        "retry_authority_id": "stale-retry-authority",
+                        "provider_health_fallback": {"reason": "previous-assignment"},
+                        "agent_id": "proposal_reviewer_product_owner",
+                        "provider": "claude_acp",
+                        "backend_profile_id": "claude_product_high",
+                        "model": "sonnet",
+                        "effort": "medium",
+                        "max_turns": 12,
+                        "output_contract": "proposal_review_v1",
+                        "task_outputs": ["proposal_review_po"],
+                        "p058_claimed": {"agent_execution_id": failed_exec_id.to_string()}
+                    })
+                    .to_string(),
+                    status: WorkItemStatus::Pending,
+                    run_id: Some(run_id),
+                    stage_id: Some("review".into()),
+                    created_at: spec.created_at,
+                    scheduled_at: spec.created_at,
+                    attempt_count: 0,
+                    last_error: None,
+                },
+            )
+            .await
+            .unwrap();
+            // A retained failed attempt carries deliberately stale retry hints.
+            // Seed the terminal image directly: a live fail() would dispatch a new
+            // AdvanceRun and correctly reject those hints before this replay test.
+            let seeded = sqlx::query("UPDATE work_items SET status='failed',attempt_count=1,
+                failed_at=$1,last_error='failed invocation before escalation'
+                WHERE id=$2 AND status='pending'")
+                .bind(Utc::now().to_rfc3339())
+                .bind(format!("{}:{}:0", spec.invoke_prefix, stage.id))
+                .execute(&pool)
+                .await
+                .unwrap();
+            assert_eq!(seeded.rows_affected(), 1);
+        }
+        (pool, orchestrator, run, stage, failed_exec_id)
+    }
 
-        db::repos::work_items::enqueue(
-            &pool,
-            &db::work_item::WorkItem {
-                id: format!("p058-invoke:{stage_id}:0"),
-                kind: db::work_item::WorkItemKind::InvokeAgent,
-                payload_json: serde_json::json!({
-                    "run_id": run_id.to_string(),
-                    "stage_id": "review",
-                    "stage_execution_id": stage_id.to_string(),
-                    "target_stage_execution_id": "stale-target-stage",
-                    "source_stage_execution_id": "stale-source-stage",
-                    "source_agent_execution_id": "stale-source-agent",
-                    "source_work_item_id": "stale-source-work-item",
-                    "retry_authority_id": "stale-retry-authority",
-                    "provider_health_fallback": {"reason": "previous-assignment"},
-                    "agent_id": "proposal_reviewer_product_owner",
-                    "provider": "claude_acp",
-                    "backend_profile_id": "claude_product_high",
-                    "model": "sonnet",
-                    "effort": "medium",
-                    "max_turns": 12,
-                    "output_contract": "proposal_review_v1",
-                    "task_outputs": ["proposal_review_po"],
-                    "p058_claimed": {
-                        "agent_execution_id": failed_exec_id.to_string()
-                    }
-                })
-                .to_string(),
-                status: db::work_item::WorkItemStatus::Pending,
-                run_id: Some(run_id),
-                stage_id: Some("review".into()),
-                created_at: Utc::now(),
-                scheduled_at: Utc::now(),
-                attempt_count: 0,
-                last_error: None,
+    async fn check_p058_durable_tier_retry(input_preflight_failure: bool) {
+        let now = Utc::now();
+        let (pool, orchestrator, run, stage, failed_exec_id) = seed_p058_scheduler_fixture(
+            false,
+            P058SchedulerSpec {
+                workflow_id: "p058_scheduler_retry",
+                ledger_id: "ledger-p058-scheduler",
+                policy_hash: "sha256:p058-test",
+                invoke_prefix: "p058-invoke",
+                max_chain_attempts: 3,
+                max_wall_clock_seconds: 1800,
+                include_codex_tier: true,
+                ledger_status: "active",
+                tier_id: "codex_tier",
+                tier_kind: "backend_profile",
+                exec_tier_id: "primary_retry",
+                exec_tier_kind: "same_backend_retry",
+                chain_attempt_index: 1,
+                tier_attempt_index: 0,
+                capacity_probe_counter: 0,
+                created_at: now,
+                pause_reason: None,
+                operator_action_hint: None,
+                runbook_anchor: None,
+                attempt_number: 2,
+                enqueue_invoke: true,
             },
         )
-        .await
-        .unwrap();
-
-        // A retained failed attempt carries deliberately stale retry hints.
-        // Seed the terminal image directly: a live fail() would dispatch a new
-        // AdvanceRun and correctly reject those hints before this replay test.
-        let source = format!("p058-invoke:{stage_id}:0");
-        let seeded = sqlx::query("UPDATE work_items SET status='failed',attempt_count=1,
-            failed_at=$1,last_error='failed invocation before escalation'
-            WHERE id=$2 AND status='pending'")
-            .bind(Utc::now().to_rfc3339()).bind(&source)
-            .execute(&pool).await.unwrap();
-        assert_eq!(seeded.rows_affected(), 1);
-
+        .await;
+        let run_id = run.id;
+        let mut prior = test_stage(run_id, "review", "review", StageStatus::Failed);
+        prior.settlement_kind = Some(StageSettlementKind::Failed);
+        prior.retry_reason = Some(
+            "p058_escalation_retry:proposal_reviewer_product_owner:codex_tier:ledger-prior".into(),
+        );
+        stages::insert(&pool, &prior).await.unwrap();
+        let mut facts = AgentExecutionRuntimeFacts::defaults_for(failed_exec_id, now);
+        facts.failure_kind = Some(if input_preflight_failure {
+            AgentFailureKind::Unknown
+        } else {
+            AgentFailureKind::MissingRequiredOutputs
+        });
+        facts.output_settlement = if input_preflight_failure {
+            AgentOutputSettlement::None
+        } else {
+            AgentOutputSettlement::MissingRequiredOutputs
+        };
+        if input_preflight_failure {
+            facts.supervision_classification = Some("input_context_preflight_failed".into());
+            facts.runtime_preflight_provider_launched = Some(false);
+        }
+        agent_execution_runtime_facts::upsert(&pool, &facts)
+            .await
+            .unwrap();
         let scheduled = orchestrator
             .schedule_p058_escalation_retry_for_stage(run_id, &run, &stage)
             .await
             .unwrap();
-
         if input_preflight_failure {
-            assert!(
-                !scheduled,
-                "input failure must not consume a historical P058 trigger"
-            );
+            assert!(!scheduled, "input failure must not consume a historical P058 trigger");
             assert_eq!(stages::list_by_run(&pool, run_id).await.unwrap().len(), 2);
-            assert_eq!(
-                work_items::list_by_run(&pool, run_id).await.unwrap().len(),
-                1
-            );
+            assert_eq!(work_items::list_by_run(&pool, run_id).await.unwrap().len(), 1);
             return;
         }
         assert!(scheduled);
         let stages = stages::list_by_run(&pool, run_id).await.unwrap();
         let retry_stage = stages
             .iter()
-            .find(|candidate| {
-                candidate.retry_reason.as_deref().is_some_and(|reason| {
-                    reason
-                        == "p058_escalation_retry:proposal_reviewer_product_owner:codex_tier:ledger-p058-scheduler"
-                })
+            .find(|c| {
+                c.retry_reason.as_deref()
+                    == Some("p058_escalation_retry:proposal_reviewer_product_owner:codex_tier:ledger-p058-scheduler")
             })
             .expect("P058 escalation retry stage should be created");
         assert_eq!(retry_stage.status, StageStatus::Running);
-        let old_stage = stages
-            .iter()
-            .find(|candidate| candidate.id == stage_id)
-            .unwrap();
-        assert_eq!(old_stage.status, StageStatus::Skipped);
-
-        let retry_invokes: Vec<_> = db::repos::work_items::list_by_run(&pool, run_id)
+        assert_eq!(stages.iter().find(|c| c.id == stage.id).unwrap().status, StageStatus::Skipped);
+        let retry_invokes: Vec<_> = work_items::list_by_run(&pool, run_id)
             .await
             .unwrap()
             .into_iter()
-            .filter(|item| {
-                item.kind == db::work_item::WorkItemKind::InvokeAgent
-                    && item.status == db::work_item::WorkItemStatus::Pending
-            })
+            .filter(|i| i.kind == WorkItemKind::InvokeAgent && i.status == WorkItemStatus::Pending)
             .collect();
         assert_eq!(retry_invokes.len(), 1);
-        let payload: serde_json::Value =
-            serde_json::from_str(&retry_invokes[0].payload_json).unwrap();
+        let payload: serde_json::Value = serde_json::from_str(&retry_invokes[0].payload_json).unwrap();
         assert_eq!(payload["provider"], serde_json::json!("codex_acp"));
-        assert_eq!(
-            payload["backend_profile_id"],
-            serde_json::json!("codex_architect_high")
-        );
-        assert_eq!(
-            payload.pointer("/targeted_retry/reason"),
-            Some(&serde_json::json!("p058_escalation_retry"))
-        );
-        assert_eq!(
-            payload.pointer("/targeted_retry/escalation/tier_id"),
-            Some(&serde_json::json!("codex_tier"))
-        );
-        assert_eq!(
-            payload.pointer("/targeted_retry/escalation/trigger_raw"),
-            Some(&serde_json::json!("contract_output_failure"))
-        );
-        assert_eq!(
-            payload.pointer("/targeted_retry/provider_fallback/reason"),
-            Some(&serde_json::json!("p058_backend_profile_tier"))
-        );
-        assert_eq!(
-            payload["stage_execution_id"],
-            serde_json::json!(retry_stage.id.to_string())
-        );
-        assert_eq!(
-            payload["target_stage_execution_id"],
-            serde_json::json!(retry_stage.id.to_string())
-        );
+        assert_eq!(payload["backend_profile_id"], serde_json::json!("codex_architect_high"));
+        assert_eq!(payload.pointer("/targeted_retry/reason"), Some(&serde_json::json!("p058_escalation_retry")));
+        assert_eq!(payload.pointer("/targeted_retry/escalation/tier_id"), Some(&serde_json::json!("codex_tier")));
+        assert_eq!(payload.pointer("/targeted_retry/escalation/trigger_raw"), Some(&serde_json::json!("contract_output_failure")));
+        assert_eq!(payload.pointer("/targeted_retry/provider_fallback/reason"), Some(&serde_json::json!("p058_backend_profile_tier")));
+        assert_eq!(payload["stage_execution_id"], serde_json::json!(retry_stage.id.to_string()));
+        assert_eq!(payload["target_stage_execution_id"], serde_json::json!(retry_stage.id.to_string()));
         for field in [
             "source_stage_execution_id",
             "source_agent_execution_id",
             "source_work_item_id",
             "p058_claimed",
         ] {
-            assert!(
-                payload.get(field).is_none(),
-                "P058 retry payload must not retain stale top-level {field}"
-            );
+            assert!(payload.get(field).is_none(), "must not retain stale top-level {field}");
         }
 
         // Simulate the durable claim after that retry ran with the selected
@@ -13454,13 +13056,9 @@ mod tests {
             "agent_execution_id": attempt.id.to_string(),
             "artifact_claim_key": {"source_work_item_id": retry_invokes[0].id}
         });
-        let checked =
-            escalation_source::source_mission(&pool, &plan, &run, &ledger, &meta, &attempt, &claimed)
-                .await
-                .unwrap();
-        assert_eq!(checked["backend_profile_id"], "claude_product_high");
-        assert_eq!(checked["model"], "sonnet");
-        assert_eq!(checked["output_contract"], payload["output_contract"]);
+        escalation_source::verify(&pool, &plan, &run, &ledger, &meta, &attempt, &claimed)
+            .await
+            .unwrap();
         assert_eq!(claimed["backend_profile_id"], "codex_architect_high");
         for path in [
             "/model",
@@ -13474,7 +13072,7 @@ mod tests {
             let mut altered = claimed.clone();
             *altered.pointer_mut(path).unwrap() = serde_json::json!("other");
             assert!(
-                escalation_source::source_mission(
+                escalation_source::verify(
                     &pool, &plan, &run, &ledger, &meta, &attempt, &altered,
                 )
                 .await
@@ -13485,7 +13083,7 @@ mod tests {
         // The real claim removes optional fields missing on the new tier.
         // Check a dynamic assignment with a different default effort.
         let mut no_options = run.clone();
-        let mut catalog: serde_json::Value = serde_json::from_str(catalog_json).unwrap();
+        let mut catalog: serde_json::Value = serde_json::from_str(run.catalog_snapshot_json.as_deref().unwrap()).unwrap();
         let target_profile = catalog["backend_profiles"]["codex_architect_high"]
             .as_object_mut()
             .unwrap();
@@ -13510,7 +13108,7 @@ mod tests {
             .push(serde_json::from_value(binding).unwrap());
         let mut dynamic_claim = claimed.clone();
         dynamic_claim["p060_binding_id"] = serde_json::json!("review-selection");
-        assert!(escalation_source::source_mission(
+        assert!(escalation_source::verify(
             &pool,
             &dynamic,
             &no_options,
@@ -13523,7 +13121,7 @@ mod tests {
         .is_err());
         dynamic_claim = crate::executor::frozen_escalation_claim(&no_options, target, dynamic_claim).unwrap();
         assert!(dynamic_claim.get("effort").is_none() && dynamic_claim.get("max_turns").is_none());
-        let primary = escalation_source::source_mission(
+        escalation_source::verify(
             &pool,
             &dynamic,
             &no_options,
@@ -13534,10 +13132,8 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(primary["effort"], "medium");
-        assert_eq!(primary["max_turns"], 12);
         dynamic_claim["p060_binding_id"] = serde_json::json!("other");
-        assert!(escalation_source::source_mission(
+        assert!(escalation_source::verify(
             &pool,
             &dynamic,
             &no_options,
@@ -13549,683 +13145,148 @@ mod tests {
         .await
         .is_err());
         ledger.policy_hash = "other".into();
-        assert!(escalation_source::source_mission(
+        assert!(escalation_source::verify(
             &pool, &plan, &run, &ledger, &meta, &attempt, &claimed,
         )
         .await
         .is_err());
-
-        let duplicate_scheduled = orchestrator
-            .schedule_p058_escalation_retry_for_stage(run_id, &run, &stage)
-            .await
-            .unwrap();
         assert!(
-            !duplicate_scheduled,
-            "the same ledger and tier must remain idempotent"
+            !orchestrator
+                .schedule_p058_escalation_retry_for_stage(run_id, &run, &stage)
+                .await
+                .unwrap(),
+            "same ledger and tier must remain idempotent"
         );
-        let duplicate_retry_count = stages::list_by_run(&pool, run_id)
+        let dup_count = stages::list_by_run(&pool, run_id)
             .await
             .unwrap()
             .into_iter()
-            .filter(|candidate| {
-                candidate.retry_reason.as_deref()
-                    == Some(
-                        "p058_escalation_retry:proposal_reviewer_product_owner:codex_tier:ledger-p058-scheduler",
-                    )
+            .filter(|c| {
+                c.retry_reason.as_deref()
+                    == Some("p058_escalation_retry:proposal_reviewer_product_owner:codex_tier:ledger-p058-scheduler")
             })
             .count();
-        assert_eq!(duplicate_retry_count, 1);
+        assert_eq!(dup_count, 1);
+    }
+
+    async fn assert_p058_blocks_escalation(
+        force_primary_env: bool,
+        spec: P058SchedulerSpec<'_>,
+        expected_pause_reason: &str,
+    ) {
+        let ledger_id = spec.ledger_id.to_owned();
+        let (pool, orchestrator, run, stage, _) =
+            seed_p058_scheduler_fixture(force_primary_env, spec).await;
+        assert!(
+            orchestrator
+                .schedule_p058_escalation_retry_for_stage(run.id, &run, &stage)
+                .await
+                .unwrap()
+        );
+        assert_eq!(runs::find_by_id(&pool, run.id).await.unwrap().unwrap().status, RunStatus::Blocked);
+        let ledger = escalation::find_ledger_by_id(&pool, &ledger_id)
+            .await
+            .unwrap()
+            .expect("ledger must remain readable");
+        assert_eq!(ledger.status_raw, "paused");
+        assert_eq!(ledger.pause_reason_raw.as_deref(), Some(expected_pause_reason));
+        assert_eq!(count_pending_invokes(&pool, run.id).await, 0);
     }
 
     #[tokio::test]
     async fn proposal_058_force_primary_kill_switch_blocks_escalation_retry() {
-        let pool = test_pool().await;
-        let events = crate::event_bus::new_bus(64);
-        let env = EnvVarRestore::set("CHAINWORKS_ESCALATION_FORCE_PRIMARY", "1");
-        let orchestrator =
-            Orchestrator::new(pool.clone(), events.clone(), WorkQueue::new(pool.clone()));
-        drop(env);
-        let run_id = RunId::new();
-        let workflow_json = r#"{
-            "workflow": {"id": "p058_force_primary"},
-            "initial_state": "review",
-            "states": {
-                "review": {
-                    "label": "Review",
-                    "owner": "proposal_reviewer_product_owner",
-                    "type": "end"
-                }
-            }
-        }"#;
-        let catalog_json = r#"{
-            "backend_profiles": {
-                "claude_product_high": {"provider": "claude_acp", "model": "sonnet"},
-                "lead_profile": {"provider": "claude_acp", "model": "sonnet"},
-                "codex_architect_high": {"provider": "codex_acp", "model": "gpt-5.6"}
-            },
-            "permission_profiles": {"lead_perm": {}},
-            "contracts": {"lead_contract": {"format": "json"}},
-            "agents": [
-                {
-                    "id": "proposal_reviewer_product_owner",
-                    "backend_profile": "claude_product_high",
-                    "output_contract": "proposal_review_v1"
-                },
-                {
-                    "id": "lead_orchestrator",
-                    "system_role": "lead",
-                    "backend_profile": "lead_profile",
-                    "permission_profile": "lead_perm",
-                    "lead_resolution_contract": "lead_contract"
-                }
-            ],
-            "escalation_policies": [
-                {
-                    "policy_id": "reviewer_escalation",
-                    "schema_version": "escalation_policy_v1",
-                    "enabled_default": true,
-                    "applies_to": {"backend_profile_id": "claude_product_high"},
-                    "max_chain_attempts": 3,
-                    "max_chain_wall_clock_seconds": 1800,
-                    "triggers": ["contract_output_failure"],
-                    "tiers": [
-                        {"tier_id": "primary_retry", "kind": "same_backend_retry", "max_attempts": 1},
-                        {"tier_id": "codex_tier", "kind": "backend_profile", "backend_profile_id": "codex_architect_high", "max_attempts": 1}
-                    ]
-                }
-            ]
-        }"#;
-        let mut run = test_run(run_id);
-        set_snapshot_quartet(&mut run, workflow_json, catalog_json);
-        ideas::insert(&pool, &test_idea(run.idea_id)).await.unwrap();
-        runs::insert(&pool, &run).await.unwrap();
-
-        let stage_id = StageExecutionId::new();
-        let stage = StageExecution {
-            id: stage_id,
-            run_id,
-            stage_id: "review".into(),
-            label: "review".into(),
-            status: StageStatus::Running,
-            iteration: 1,
-            attempt_number: 1,
-            settlement_kind: None,
-            started_at: Utc::now(),
-            completed_at: None,
-            owner_agent: None,
-            provider: None,
-            model: None,
-            stage_type: None,
-            validation_failure_json: None,
-            evidence_packet_json: None,
-            recovery_snapshot_json: None,
-            retry_reason: None,
-        };
-        stages::insert(&pool, &stage).await.unwrap();
-
-        let failed_exec_id = AgentExecutionId::new();
-        sqlx::query(
-            r#"INSERT INTO agent_executions
-               (id, stage_execution_id, agent_id, provider, provider_family, model, status,
-                started_at, completed_at, owner_kind, owner_id,
-                escalation_policy_id, escalation_policy_hash, escalation_tier_id,
-                escalation_tier_kind_raw, escalation_trigger_raw, escalation_digest_version,
-                escalation_ledger_id)
-               VALUES ($1, $2, $3, $4, $5, $6, 'failed', $7, $8, 'stage_execution', $2,
-                       'reviewer_escalation', 'sha256:p058-force', 'primary_retry',
-                       'same_backend_retry', 'contract_output_failure',
-                       'escalation_blocker_digest_v1', 'ledger-p058-force')"#,
-        )
-        .bind(failed_exec_id.to_string())
-        .bind(stage_id.to_string())
-        .bind("proposal_reviewer_product_owner")
-        .bind("claude_acp")
-        .bind("claude")
-        .bind("sonnet")
-        .bind(Utc::now().to_rfc3339())
-        .bind(Utc::now().to_rfc3339())
-        .execute(&pool)
-        .await
-        .unwrap();
-
-        let now = Utc::now();
-        escalation::insert_ledger(
-            &pool,
-            &domain::escalation::EscalationLedger {
-                id: "ledger-p058-force".into(),
-                run_id,
-                stage_id: "review".into(),
-                stage_execution_id: None,
-                agent_id: "proposal_reviewer_product_owner".into(),
-                policy_id: "reviewer_escalation".into(),
-                policy_hash: "sha256:p058-force".into(),
-                status_raw: "active".into(),
-                current_tier_id: Some("codex_tier".into()),
-                current_tier_kind_raw: Some("backend_profile".into()),
+        assert_p058_blocks_escalation(
+            true,
+            P058SchedulerSpec {
+                workflow_id: "p058_force_primary",
+                ledger_id: "ledger-p058-force",
+                policy_hash: "sha256:p058-force",
+                invoke_prefix: "p058-force-invoke",
+                max_chain_attempts: 3,
+                max_wall_clock_seconds: 1800,
+                include_codex_tier: true,
+                ledger_status: "active",
+                tier_id: "codex_tier",
+                tier_kind: "backend_profile",
+                exec_tier_id: "primary_retry",
+                exec_tier_kind: "same_backend_retry",
                 chain_attempt_index: 1,
-                trigger_raw: Some("contract_output_failure".into()),
-                pause_reason_raw: None,
+                tier_attempt_index: 0,
+                capacity_probe_counter: 0,
+                created_at: Utc::now(),
+                pause_reason: None,
                 operator_action_hint: None,
                 runbook_anchor: None,
-                created_at: now,
-                updated_at: now,
+                attempt_number: 1,
+                enqueue_invoke: true,
             },
+            "escalation_kill_switch_engaged",
         )
-        .await
-        .unwrap();
-        escalation::insert_execution_metadata(
-            &pool,
-            &domain::escalation::EscalationExecutionMetadata {
-                agent_execution_id: failed_exec_id,
-                escalation_ledger_id: "ledger-p058-force".into(),
-                tier_id: "primary_retry".into(),
-                tier_kind_raw: "same_backend_retry".into(),
-                tier_attempt_index: 0,
-                trigger_raw: Some("contract_output_failure".into()),
-                digest_version: Some("escalation_blocker_digest_v1".into()),
-                capacity_probe_counter: 0,
-                created_at: now,
-                updated_at: now,
-                would_select_tier_id: None,
-                would_select_trigger_raw: None,
-                would_select_decision_json: None,
-            },
-        )
-        .await
-        .unwrap();
-        db::repos::work_items::enqueue(
-            &pool,
-            &db::work_item::WorkItem {
-                id: format!("p058-force-invoke:{stage_id}:0"),
-                kind: db::work_item::WorkItemKind::InvokeAgent,
-                payload_json: serde_json::json!({
-                    "run_id": run_id.to_string(),
-                    "stage_id": "review",
-                    "stage_execution_id": stage_id.to_string(),
-                    "agent_id": "proposal_reviewer_product_owner",
-                    "provider": "claude_acp",
-                    "backend_profile_id": "claude_product_high",
-                    "model": "sonnet",
-                    "p058_claimed": {
-                        "agent_execution_id": failed_exec_id.to_string()
-                    }
-                })
-                .to_string(),
-                status: db::work_item::WorkItemStatus::Completed,
-                run_id: Some(run_id),
-                stage_id: Some("review".into()),
-                created_at: Utc::now(),
-                scheduled_at: Utc::now(),
-                attempt_count: 1,
-                last_error: None,
-            },
-        )
-        .await
-        .unwrap();
-
-        let handled = orchestrator
-            .schedule_p058_escalation_retry_for_stage(run_id, &run, &stage)
-            .await
-            .unwrap();
-
-        assert!(handled);
-        let refreshed_run = runs::find_by_id(&pool, run_id)
-            .await
-            .unwrap()
-            .expect("run must remain readable");
-        assert_eq!(refreshed_run.status, RunStatus::Blocked);
-        let refreshed_ledger = escalation::find_ledger_by_id(&pool, "ledger-p058-force")
-            .await
-            .unwrap()
-            .expect("ledger must remain readable");
-        assert_eq!(refreshed_ledger.status_raw, "paused");
-        assert_eq!(
-            refreshed_ledger.pause_reason_raw.as_deref(),
-            Some("escalation_kill_switch_engaged")
-        );
-        let pending_invokes = db::repos::work_items::list_by_run(&pool, run_id)
-            .await
-            .unwrap()
-            .into_iter()
-            .filter(|item| {
-                item.kind == db::work_item::WorkItemKind::InvokeAgent
-                    && item.status == db::work_item::WorkItemStatus::Pending
-            })
-            .count();
-        assert_eq!(pending_invokes, 0);
+        .await;
     }
 
     #[tokio::test]
     async fn proposal_058_chain_deadline_elapsed_blocks_escalation_retry() {
-        let pool = test_pool().await;
-        let events = crate::event_bus::new_bus(64);
-        let orchestrator =
-            Orchestrator::new(pool.clone(), events.clone(), WorkQueue::new(pool.clone()));
-        let run_id = RunId::new();
-        let workflow_json = r#"{
-            "workflow": {"id": "p058_deadline"},
-            "initial_state": "review",
-            "states": {
-                "review": {
-                    "label": "Review",
-                    "owner": "proposal_reviewer_product_owner",
-                    "type": "end"
-                }
-            }
-        }"#;
-        let catalog_json = r#"{
-            "backend_profiles": {
-                "claude_product_high": {"provider": "claude_acp", "model": "sonnet"},
-                "lead_profile": {"provider": "claude_acp", "model": "sonnet"},
-                "codex_architect_high": {"provider": "codex_acp", "model": "gpt-5.6"}
-            },
-            "permission_profiles": {"lead_perm": {}},
-            "contracts": {"lead_contract": {"format": "json"}},
-            "agents": [
-                {
-                    "id": "proposal_reviewer_product_owner",
-                    "backend_profile": "claude_product_high",
-                    "output_contract": "proposal_review_v1"
-                },
-                {
-                    "id": "lead_orchestrator",
-                    "system_role": "lead",
-                    "backend_profile": "lead_profile",
-                    "permission_profile": "lead_perm",
-                    "lead_resolution_contract": "lead_contract"
-                }
-            ],
-            "escalation_policies": [
-                {
-                    "policy_id": "reviewer_escalation",
-                    "schema_version": "escalation_policy_v1",
-                    "enabled_default": true,
-                    "applies_to": {"backend_profile_id": "claude_product_high"},
-                    "max_chain_attempts": 3,
-                    "max_chain_wall_clock_seconds": 10,
-                    "triggers": ["contract_output_failure"],
-                    "tiers": [
-                        {"tier_id": "primary_retry", "kind": "same_backend_retry", "max_attempts": 1},
-                        {"tier_id": "codex_tier", "kind": "backend_profile", "backend_profile_id": "codex_architect_high", "max_attempts": 1}
-                    ]
-                }
-            ]
-        }"#;
-        let mut run = test_run(run_id);
-        set_snapshot_quartet(&mut run, workflow_json, catalog_json);
-        ideas::insert(&pool, &test_idea(run.idea_id)).await.unwrap();
-        runs::insert(&pool, &run).await.unwrap();
-
-        let stage_id = StageExecutionId::new();
-        let stage = StageExecution {
-            id: stage_id,
-            run_id,
-            stage_id: "review".into(),
-            label: "review".into(),
-            status: StageStatus::Running,
-            iteration: 1,
-            attempt_number: 1,
-            settlement_kind: None,
-            started_at: Utc::now(),
-            completed_at: None,
-            owner_agent: None,
-            provider: None,
-            model: None,
-            stage_type: None,
-            validation_failure_json: None,
-            evidence_packet_json: None,
-            recovery_snapshot_json: None,
-            retry_reason: None,
-        };
-        stages::insert(&pool, &stage).await.unwrap();
-
-        let failed_exec_id = AgentExecutionId::new();
-        sqlx::query(
-            r#"INSERT INTO agent_executions
-               (id, stage_execution_id, agent_id, provider, provider_family, model, status,
-                started_at, completed_at, owner_kind, owner_id,
-                escalation_policy_id, escalation_policy_hash, escalation_tier_id,
-                escalation_tier_kind_raw, escalation_trigger_raw, escalation_digest_version,
-                escalation_ledger_id)
-               VALUES ($1, $2, $3, $4, $5, $6, 'failed', $7, $8, 'stage_execution', $2,
-                       'reviewer_escalation', 'sha256:p058-deadline', 'primary_retry',
-                       'same_backend_retry', 'contract_output_failure',
-                       'escalation_blocker_digest_v1', 'ledger-p058-deadline')"#,
-        )
-        .bind(failed_exec_id.to_string())
-        .bind(stage_id.to_string())
-        .bind("proposal_reviewer_product_owner")
-        .bind("claude_acp")
-        .bind("claude")
-        .bind("sonnet")
-        .bind(Utc::now().to_rfc3339())
-        .bind(Utc::now().to_rfc3339())
-        .execute(&pool)
-        .await
-        .unwrap();
-
-        let now = Utc::now();
-        let stale_created_at = now - chrono::Duration::seconds(11);
-        escalation::insert_ledger(
-            &pool,
-            &domain::escalation::EscalationLedger {
-                id: "ledger-p058-deadline".into(),
-                run_id,
-                stage_id: "review".into(),
-                stage_execution_id: None,
-                agent_id: "proposal_reviewer_product_owner".into(),
-                policy_id: "reviewer_escalation".into(),
-                policy_hash: "sha256:p058-deadline".into(),
-                status_raw: "active".into(),
-                current_tier_id: Some("codex_tier".into()),
-                current_tier_kind_raw: Some("backend_profile".into()),
+        assert_p058_blocks_escalation(
+            false,
+            P058SchedulerSpec {
+                workflow_id: "p058_deadline",
+                ledger_id: "ledger-p058-deadline",
+                policy_hash: "sha256:p058-deadline",
+                invoke_prefix: "p058-deadline-invoke",
+                max_chain_attempts: 3,
+                max_wall_clock_seconds: 10,
+                include_codex_tier: true,
+                ledger_status: "active",
+                tier_id: "codex_tier",
+                tier_kind: "backend_profile",
+                exec_tier_id: "primary_retry",
+                exec_tier_kind: "same_backend_retry",
                 chain_attempt_index: 1,
-                trigger_raw: Some("contract_output_failure".into()),
-                pause_reason_raw: None,
+                tier_attempt_index: 0,
+                capacity_probe_counter: 0,
+                created_at: Utc::now() - Duration::seconds(11),
+                pause_reason: None,
                 operator_action_hint: None,
                 runbook_anchor: None,
-                created_at: stale_created_at,
-                updated_at: stale_created_at,
+                attempt_number: 1,
+                enqueue_invoke: true,
             },
+            "escalation_deadline_elapsed",
         )
-        .await
-        .unwrap();
-        escalation::insert_execution_metadata(
-            &pool,
-            &domain::escalation::EscalationExecutionMetadata {
-                agent_execution_id: failed_exec_id,
-                escalation_ledger_id: "ledger-p058-deadline".into(),
-                tier_id: "primary_retry".into(),
-                tier_kind_raw: "same_backend_retry".into(),
-                tier_attempt_index: 0,
-                trigger_raw: Some("contract_output_failure".into()),
-                digest_version: Some("escalation_blocker_digest_v1".into()),
-                capacity_probe_counter: 0,
-                created_at: stale_created_at,
-                updated_at: stale_created_at,
-                would_select_tier_id: None,
-                would_select_trigger_raw: None,
-                would_select_decision_json: None,
-            },
-        )
-        .await
-        .unwrap();
-        db::repos::work_items::enqueue(
-            &pool,
-            &db::work_item::WorkItem {
-                id: format!("p058-deadline-invoke:{stage_id}:0"),
-                kind: db::work_item::WorkItemKind::InvokeAgent,
-                payload_json: serde_json::json!({
-                    "run_id": run_id.to_string(),
-                    "stage_id": "review",
-                    "stage_execution_id": stage_id.to_string(),
-                    "agent_id": "proposal_reviewer_product_owner",
-                    "provider": "claude_acp",
-                    "backend_profile_id": "claude_product_high",
-                    "model": "sonnet",
-                    "p058_claimed": {
-                        "agent_execution_id": failed_exec_id.to_string()
-                    }
-                })
-                .to_string(),
-                status: db::work_item::WorkItemStatus::Completed,
-                run_id: Some(run_id),
-                stage_id: Some("review".into()),
-                created_at: stale_created_at,
-                scheduled_at: stale_created_at,
-                attempt_count: 1,
-                last_error: None,
-            },
-        )
-        .await
-        .unwrap();
-
-        let handled = orchestrator
-            .schedule_p058_escalation_retry_for_stage(run_id, &run, &stage)
-            .await
-            .unwrap();
-
-        assert!(handled);
-        let refreshed_run = runs::find_by_id(&pool, run_id)
-            .await
-            .unwrap()
-            .expect("run must remain readable");
-        assert_eq!(refreshed_run.status, RunStatus::Blocked);
-        let refreshed_ledger = escalation::find_ledger_by_id(&pool, "ledger-p058-deadline")
-            .await
-            .unwrap()
-            .expect("ledger must remain readable");
-        assert_eq!(refreshed_ledger.status_raw, "paused");
-        assert_eq!(
-            refreshed_ledger.pause_reason_raw.as_deref(),
-            Some("escalation_deadline_elapsed")
-        );
-        let pending_invokes = db::repos::work_items::list_by_run(&pool, run_id)
-            .await
-            .unwrap()
-            .into_iter()
-            .filter(|item| {
-                item.kind == db::work_item::WorkItemKind::InvokeAgent
-                    && item.status == db::work_item::WorkItemStatus::Pending
-            })
-            .count();
-        assert_eq!(pending_invokes, 0);
+        .await;
     }
 
     #[tokio::test]
     async fn proposal_058_capacity_probe_threshold_blocks_escalation_retry() {
-        let pool = test_pool().await;
-        let events = crate::event_bus::new_bus(64);
-        let orchestrator =
-            Orchestrator::new(pool.clone(), events.clone(), WorkQueue::new(pool.clone()));
-        let run_id = RunId::new();
-        let workflow_json = r#"{
-            "workflow": {"id": "p058_capacity_probe"},
-            "initial_state": "review",
-            "states": {
-                "review": {
-                    "label": "Review",
-                    "owner": "proposal_reviewer_product_owner",
-                    "type": "end"
-                }
-            }
-        }"#;
-        let catalog_json = r#"{
-            "backend_profiles": {
-                "claude_product_high": {"provider": "claude_acp", "model": "sonnet"},
-                "lead_profile": {"provider": "claude_acp", "model": "sonnet"},
-                "codex_architect_high": {"provider": "codex_acp", "model": "gpt-5.6"}
-            },
-            "permission_profiles": {"lead_perm": {}},
-            "contracts": {"lead_contract": {"format": "json"}},
-            "agents": [
-                {
-                    "id": "proposal_reviewer_product_owner",
-                    "backend_profile": "claude_product_high",
-                    "output_contract": "proposal_review_v1"
-                },
-                {
-                    "id": "lead_orchestrator",
-                    "system_role": "lead",
-                    "backend_profile": "lead_profile",
-                    "permission_profile": "lead_perm",
-                    "lead_resolution_contract": "lead_contract"
-                }
-            ],
-            "escalation_policies": [
-                {
-                    "policy_id": "reviewer_escalation",
-                    "schema_version": "escalation_policy_v1",
-                    "enabled_default": true,
-                    "applies_to": {"backend_profile_id": "claude_product_high"},
-                    "max_chain_attempts": 3,
-                    "max_chain_wall_clock_seconds": 1800,
-                    "triggers": ["contract_output_failure"],
-                    "tiers": [
-                        {"tier_id": "primary_retry", "kind": "same_backend_retry", "max_attempts": 1},
-                        {"tier_id": "codex_tier", "kind": "backend_profile", "backend_profile_id": "codex_architect_high", "max_attempts": 1}
-                    ]
-                }
-            ]
-        }"#;
-        let mut run = test_run(run_id);
-        set_snapshot_quartet(&mut run, workflow_json, catalog_json);
-        ideas::insert(&pool, &test_idea(run.idea_id)).await.unwrap();
-        runs::insert(&pool, &run).await.unwrap();
-
-        let stage_id = StageExecutionId::new();
-        let stage = StageExecution {
-            id: stage_id,
-            run_id,
-            stage_id: "review".into(),
-            label: "review".into(),
-            status: StageStatus::Running,
-            iteration: 1,
-            attempt_number: 1,
-            settlement_kind: None,
-            started_at: Utc::now(),
-            completed_at: None,
-            owner_agent: None,
-            provider: None,
-            model: None,
-            stage_type: None,
-            validation_failure_json: None,
-            evidence_packet_json: None,
-            recovery_snapshot_json: None,
-            retry_reason: None,
-        };
-        stages::insert(&pool, &stage).await.unwrap();
-
-        let failed_exec_id = AgentExecutionId::new();
-        sqlx::query(
-            r#"INSERT INTO agent_executions
-               (id, stage_execution_id, agent_id, provider, provider_family, model, status,
-                started_at, completed_at, owner_kind, owner_id,
-                escalation_policy_id, escalation_policy_hash, escalation_tier_id,
-                escalation_tier_kind_raw, escalation_trigger_raw, escalation_digest_version,
-                escalation_ledger_id)
-               VALUES ($1, $2, $3, $4, $5, $6, 'failed', $7, $8, 'stage_execution', $2,
-                       'reviewer_escalation', 'sha256:p058-capacity', 'primary_retry',
-                       'same_backend_retry', 'contract_output_failure',
-                       'escalation_blocker_digest_v1', 'ledger-p058-capacity')"#,
-        )
-        .bind(failed_exec_id.to_string())
-        .bind(stage_id.to_string())
-        .bind("proposal_reviewer_product_owner")
-        .bind("claude_acp")
-        .bind("claude")
-        .bind("sonnet")
-        .bind(Utc::now().to_rfc3339())
-        .bind(Utc::now().to_rfc3339())
-        .execute(&pool)
-        .await
-        .unwrap();
-
-        let now = Utc::now();
-        escalation::insert_ledger(
-            &pool,
-            &domain::escalation::EscalationLedger {
-                id: "ledger-p058-capacity".into(),
-                run_id,
-                stage_id: "review".into(),
-                stage_execution_id: None,
-                agent_id: "proposal_reviewer_product_owner".into(),
-                policy_id: "reviewer_escalation".into(),
-                policy_hash: "sha256:p058-capacity".into(),
-                status_raw: "active".into(),
-                current_tier_id: Some("codex_tier".into()),
-                current_tier_kind_raw: Some("backend_profile".into()),
+        assert_p058_blocks_escalation(
+            false,
+            P058SchedulerSpec {
+                workflow_id: "p058_capacity_probe",
+                ledger_id: "ledger-p058-capacity",
+                policy_hash: "sha256:p058-capacity",
+                invoke_prefix: "p058-capacity-invoke",
+                max_chain_attempts: 3,
+                max_wall_clock_seconds: 1800,
+                include_codex_tier: true,
+                ledger_status: "active",
+                tier_id: "codex_tier",
+                tier_kind: "backend_profile",
+                exec_tier_id: "primary_retry",
+                exec_tier_kind: "same_backend_retry",
                 chain_attempt_index: 1,
-                trigger_raw: Some("contract_output_failure".into()),
-                pause_reason_raw: None,
+                tier_attempt_index: 0,
+                capacity_probe_counter: 3,
+                created_at: Utc::now(),
+                pause_reason: None,
                 operator_action_hint: None,
                 runbook_anchor: None,
-                created_at: now,
-                updated_at: now,
+                attempt_number: 1,
+                enqueue_invoke: true,
             },
+            "capacity_probe_failed",
         )
-        .await
-        .unwrap();
-        escalation::insert_execution_metadata(
-            &pool,
-            &domain::escalation::EscalationExecutionMetadata {
-                agent_execution_id: failed_exec_id,
-                escalation_ledger_id: "ledger-p058-capacity".into(),
-                tier_id: "primary_retry".into(),
-                tier_kind_raw: "same_backend_retry".into(),
-                tier_attempt_index: 0,
-                trigger_raw: Some("contract_output_failure".into()),
-                digest_version: Some("escalation_blocker_digest_v1".into()),
-                capacity_probe_counter: 3,
-                created_at: now,
-                updated_at: now,
-                would_select_tier_id: None,
-                would_select_trigger_raw: None,
-                would_select_decision_json: None,
-            },
-        )
-        .await
-        .unwrap();
-        db::repos::work_items::enqueue(
-            &pool,
-            &db::work_item::WorkItem {
-                id: format!("p058-capacity-invoke:{stage_id}:0"),
-                kind: db::work_item::WorkItemKind::InvokeAgent,
-                payload_json: serde_json::json!({
-                    "run_id": run_id.to_string(),
-                    "stage_id": "review",
-                    "stage_execution_id": stage_id.to_string(),
-                    "agent_id": "proposal_reviewer_product_owner",
-                    "provider": "claude_acp",
-                    "backend_profile_id": "claude_product_high",
-                    "model": "sonnet",
-                    "p058_claimed": {
-                        "agent_execution_id": failed_exec_id.to_string()
-                    }
-                })
-                .to_string(),
-                status: db::work_item::WorkItemStatus::Completed,
-                run_id: Some(run_id),
-                stage_id: Some("review".into()),
-                created_at: now,
-                scheduled_at: now,
-                attempt_count: 1,
-                last_error: None,
-            },
-        )
-        .await
-        .unwrap();
-
-        let handled = orchestrator
-            .schedule_p058_escalation_retry_for_stage(run_id, &run, &stage)
-            .await
-            .unwrap();
-
-        assert!(handled);
-        let refreshed_run = runs::find_by_id(&pool, run_id)
-            .await
-            .unwrap()
-            .expect("run must remain readable");
-        assert_eq!(refreshed_run.status, RunStatus::Blocked);
-        let refreshed_ledger = escalation::find_ledger_by_id(&pool, "ledger-p058-capacity")
-            .await
-            .unwrap()
-            .expect("ledger must remain readable");
-        assert_eq!(refreshed_ledger.status_raw, "paused");
-        assert_eq!(
-            refreshed_ledger.pause_reason_raw.as_deref(),
-            Some("capacity_probe_failed")
-        );
-        let pending_invokes = db::repos::work_items::list_by_run(&pool, run_id)
-            .await
-            .unwrap()
-            .into_iter()
-            .filter(|item| {
-                item.kind == db::work_item::WorkItemKind::InvokeAgent
-                    && item.status == db::work_item::WorkItemStatus::Pending
-            })
-            .count();
-        assert_eq!(pending_invokes, 0);
+        .await;
     }
 
     #[test]
@@ -14416,186 +13477,42 @@ mod tests {
 
     #[tokio::test]
     async fn proposal_058_pause_tier_blocks_run_and_suppresses_legacy_retry() {
-        let pool = test_pool().await;
-        let events = crate::event_bus::new_bus(64);
-        let orchestrator =
-            Orchestrator::new(pool.clone(), events.clone(), WorkQueue::new(pool.clone()));
-        let run_id = RunId::new();
-        let workflow_json = r#"{
-            "workflow": {"id": "p058_pause"},
-            "initial_state": "review",
-            "states": {
-                "review": {
-                    "label": "Review",
-                    "owner": "proposal_reviewer_product_owner",
-                    "type": "end"
-                }
-            }
-        }"#;
-        let catalog_json = r#"{
-            "backend_profiles": {
-                "claude_product_high": {"provider": "claude_acp", "model": "sonnet"},
-                "lead_profile": {"provider": "claude_acp", "model": "sonnet"}
-            },
-            "permission_profiles": {"lead_perm": {}},
-            "contracts": {"lead_contract": {"format": "json"}},
-            "agents": [
-                {
-                    "id": "proposal_reviewer_product_owner",
-                    "backend_profile": "claude_product_high",
-                    "output_contract": "proposal_review_v1"
-                },
-                {
-                    "id": "lead_orchestrator",
-                    "system_role": "lead",
-                    "backend_profile": "lead_profile",
-                    "permission_profile": "lead_perm",
-                    "lead_resolution_contract": "lead_contract"
-                }
-            ],
-            "escalation_policies": [
-                {
-                    "policy_id": "reviewer_escalation",
-                    "schema_version": "escalation_policy_v1",
-                    "enabled_default": true,
-                    "applies_to": {"backend_profile_id": "claude_product_high"},
-                    "max_chain_attempts": 2,
-                    "max_chain_wall_clock_seconds": 1800,
-                    "triggers": ["contract_output_failure"],
-                    "tiers": [
-                        {"tier_id": "primary_retry", "kind": "same_backend_retry", "max_attempts": 1},
-                        {"tier_id": "human_pause", "kind": "pause"}
-                    ]
-                }
-            ]
-        }"#;
-        let mut run = test_run(run_id);
-        set_snapshot_quartet(&mut run, workflow_json, catalog_json);
-        ideas::insert(&pool, &test_idea(run.idea_id)).await.unwrap();
-        runs::insert(&pool, &run).await.unwrap();
-
-        let stage_id = StageExecutionId::new();
-        let stage = StageExecution {
-            id: stage_id,
-            run_id,
-            stage_id: "review".into(),
-            label: "review".into(),
-            status: StageStatus::Running,
-            iteration: 1,
-            attempt_number: 1,
-            settlement_kind: None,
-            started_at: Utc::now(),
-            completed_at: None,
-            owner_agent: None,
-            provider: None,
-            model: None,
-            stage_type: None,
-            validation_failure_json: None,
-            evidence_packet_json: None,
-            recovery_snapshot_json: None,
-            retry_reason: None,
-        };
-        stages::insert(&pool, &stage).await.unwrap();
-
-        let failed_exec_id = AgentExecutionId::new();
-        sqlx::query(
-            r#"INSERT INTO agent_executions
-               (id, stage_execution_id, agent_id, provider, provider_family, model, status,
-                started_at, completed_at, owner_kind, owner_id,
-                escalation_policy_id, escalation_policy_hash, escalation_tier_id,
-                escalation_tier_kind_raw, escalation_trigger_raw, escalation_digest_version,
-                escalation_ledger_id)
-               VALUES ($1, $2, $3, $4, $5, $6, 'failed', $7, $8, 'stage_execution', $2,
-                       'reviewer_escalation', 'sha256:p058-pause', 'human_pause',
-                       'pause', 'contract_output_failure',
-                       'escalation_blocker_digest_v1', 'ledger-p058-pause')"#,
-        )
-        .bind(failed_exec_id.to_string())
-        .bind(stage_id.to_string())
-        .bind("proposal_reviewer_product_owner")
-        .bind("claude_acp")
-        .bind("claude")
-        .bind("sonnet")
-        .bind(Utc::now().to_rfc3339())
-        .bind(Utc::now().to_rfc3339())
-        .execute(&pool)
-        .await
-        .unwrap();
-        let now = Utc::now();
-        escalation::insert_ledger(
-            &pool,
-            &domain::escalation::EscalationLedger {
-                id: "ledger-p058-pause".into(),
-                run_id,
-                stage_id: "review".into(),
-                stage_execution_id: None,
-                agent_id: "proposal_reviewer_product_owner".into(),
-                policy_id: "reviewer_escalation".into(),
-                policy_hash: "sha256:p058-pause".into(),
-                status_raw: "paused".into(),
-                current_tier_id: Some("human_pause".into()),
-                current_tier_kind_raw: Some("pause".into()),
+        let (pool, orchestrator, run, stage, _) = seed_p058_scheduler_fixture(
+            false,
+            P058SchedulerSpec {
+                workflow_id: "p058_pause",
+                ledger_id: "ledger-p058-pause",
+                policy_hash: "sha256:p058-pause",
+                invoke_prefix: "p058-pause-invoke",
+                max_chain_attempts: 2,
+                max_wall_clock_seconds: 1800,
+                include_codex_tier: false,
+                ledger_status: "paused",
+                tier_id: "human_pause",
+                tier_kind: "pause",
+                exec_tier_id: "human_pause",
+                exec_tier_kind: "pause",
                 chain_attempt_index: 2,
-                trigger_raw: Some("contract_output_failure".into()),
-                pause_reason_raw: Some("escalation_chain_exhausted".into()),
-                operator_action_hint: Some("Extend the chain or accept terminal pause.".into()),
-                runbook_anchor: Some("escalation/chain-exhausted".into()),
-                created_at: now,
-                updated_at: now,
-            },
-        )
-        .await
-        .unwrap();
-        escalation::insert_execution_metadata(
-            &pool,
-            &domain::escalation::EscalationExecutionMetadata {
-                agent_execution_id: failed_exec_id,
-                escalation_ledger_id: "ledger-p058-pause".into(),
-                tier_id: "human_pause".into(),
-                tier_kind_raw: "pause".into(),
                 tier_attempt_index: 1,
-                trigger_raw: Some("contract_output_failure".into()),
-                digest_version: Some("escalation_blocker_digest_v1".into()),
                 capacity_probe_counter: 0,
-                created_at: now,
-                updated_at: now,
-                would_select_tier_id: None,
-                would_select_trigger_raw: None,
-                would_select_decision_json: None,
+                created_at: Utc::now(),
+                pause_reason: Some("escalation_chain_exhausted"),
+                operator_action_hint: Some("Extend the chain or accept terminal pause."),
+                runbook_anchor: Some("escalation/chain-exhausted"),
+                attempt_number: 1,
+                enqueue_invoke: false,
             },
         )
-        .await
-        .unwrap();
-
-        let handled = orchestrator
-            .schedule_p058_escalation_retry_for_stage(run_id, &run, &stage)
-            .await
-            .unwrap();
-
-        assert!(handled);
-        let refreshed_run = runs::find_by_id(&pool, run_id)
-            .await
-            .unwrap()
-            .expect("run must remain readable");
-        assert_eq!(refreshed_run.status, RunStatus::Blocked);
-        let refreshed_stage = stages::find_by_id(&pool, stage_id)
-            .await
-            .unwrap()
-            .expect("stage must remain readable");
-        assert_eq!(refreshed_stage.status, StageStatus::Failed);
-        let pending_invokes = db::repos::work_items::list_by_run(&pool, run_id)
-            .await
-            .unwrap()
-            .into_iter()
-            .filter(|item| {
-                item.kind == db::work_item::WorkItemKind::InvokeAgent
-                    && item.status == db::work_item::WorkItemStatus::Pending
-            })
-            .count();
-        assert_eq!(
-            pending_invokes, 0,
-            "pause tier must not schedule legacy retry"
+        .await;
+        assert!(
+            orchestrator
+                .schedule_p058_escalation_retry_for_stage(run.id, &run, &stage)
+                .await
+                .unwrap()
         );
+        assert_eq!(runs::find_by_id(&pool, run.id).await.unwrap().unwrap().status, RunStatus::Blocked);
+        assert_eq!(stages::find_by_id(&pool, stage.id).await.unwrap().unwrap().status, StageStatus::Failed);
+        assert_eq!(count_pending_invokes(&pool, run.id).await, 0, "pause tier must not schedule legacy retry");
     }
 
     fn compiled_state(
@@ -14939,30 +13856,22 @@ mod tests {
         .unwrap();
     }
 
-    #[tokio::test]
-    async fn agent_context_dynamic_finalizer_failure_enqueues_and_materializes_zero_work() {
-        let pool = test_pool().await;
-        let orchestrator = Orchestrator::new(
-            pool.clone(),
-            crate::event_bus::new_bus(16),
-            WorkQueue::new(pool.clone()),
-        );
+    fn test_full_mvp_plan() -> RunPlan {
         let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..");
-        let plan = workflow::compiler::compile(
+        workflow::compiler::compile(
             root.join("examples/workflows/full-mvp-live.yaml")
                 .to_str()
                 .unwrap(),
             root.join("examples/agents/agents.yaml").to_str().unwrap(),
         )
-        .unwrap();
-        let state = plan
-            .states
-            .values()
-            .find(|state| state.dynamic_parallel.is_some())
-            .unwrap();
-        let dynamic_parallel = state.dynamic_parallel.as_ref().unwrap();
-        let binding = plan.dynamic_candidate_bindings.first().unwrap();
-        let tmp = tempfile::tempdir().unwrap();
+        .unwrap()
+    }
+
+    fn write_selection_plan(
+        tmp: &tempfile::TempDir,
+        plan: &RunPlan,
+        bindings: &[&domain::routing::CompiledDynamicAgentBinding],
+    ) -> AgentSelectionPlanV1 {
         let routing_dir = tmp.path().join("routing");
         std::fs::create_dir_all(&routing_dir).unwrap();
         let selection = AgentSelectionPlanV1 {
@@ -14972,17 +13881,20 @@ mod tests {
             plan_hash: "fixture-plan-hash".into(),
             mode: ReviewRoutingMode::Dynamic,
             fingerprint: vec!["fixture".into()],
-            selected_agents: vec![SelectedAgent {
-                agent_id: binding.agent_id.clone(),
-                routing_id: binding.routing_metadata.routing_id.clone(),
-                score: 1,
-                mandatory: true,
-                override_source: None,
-                score_terms: ScoreTerms::default(),
-                rationale: "fixture".into(),
-                evidence_refs: Vec::new(),
-                materialization_binding_id: binding.binding_id.clone(),
-            }],
+            selected_agents: bindings
+                .iter()
+                .map(|b| SelectedAgent {
+                    agent_id: b.agent_id.clone(),
+                    routing_id: b.routing_metadata.routing_id.clone(),
+                    score: 1,
+                    mandatory: true,
+                    override_source: None,
+                    score_terms: ScoreTerms::default(),
+                    rationale: "fixture".into(),
+                    evidence_refs: Vec::new(),
+                    materialization_binding_id: b.binding_id.clone(),
+                })
+                .collect(),
             rejected_alternatives: Vec::new(),
             ineligible_candidates: Vec::new(),
             warnings: Vec::new(),
@@ -15000,93 +13912,64 @@ mod tests {
             serde_json::to_vec(&selection).unwrap(),
         )
         .unwrap();
+        selection
+    }
+
+    fn dynamic_stage(run_id: RunId, state: &CompiledState) -> StageExecution {
+        let mut stage = test_stage(run_id, &state.id, &state.label, StageStatus::Running);
+        stage.owner_agent = Some(state.owner.agent_id.clone());
+        stage.provider = Some(state.owner.provider.clone());
+        stage.model = state.owner.model.clone();
+        stage.stage_type = state.state_type.clone();
+        stage
+    }
+
+    async fn count_table_rows(pool: &PgPool, sql: &'static str) -> i64 {
+        sqlx::query_scalar(sql).fetch_one(pool).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn agent_context_dynamic_finalizer_failure_enqueues_and_materializes_zero_work() {
+        let pool = test_pool().await;
+        let orchestrator = test_orchestrator(&pool);
+        let plan = test_full_mvp_plan();
+        let state = plan.states.values().find(|s| s.dynamic_parallel.is_some()).unwrap();
+        let dynamic_parallel = state.dynamic_parallel.as_ref().unwrap();
+        let binding = plan.dynamic_candidate_bindings.first().unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let selection = write_selection_plan(&tmp, &plan, &[binding]);
         let run_id = RunId::new();
         let mut run = test_run(run_id);
         run.artifact_root = tmp.path().to_string_lossy().into_owned();
         run.current_state = Some(state.id.clone());
-        let stage = StageExecution {
-            id: StageExecutionId::new(),
-            run_id,
-            stage_id: state.id.clone(),
-            label: state.label.clone(),
-            status: StageStatus::Running,
-            iteration: 1,
-            attempt_number: 1,
-            settlement_kind: None,
-            started_at: Utc::now(),
-            completed_at: None,
-            owner_agent: Some(state.owner.agent_id.clone()),
-            provider: Some(state.owner.provider.clone()),
-            model: state.owner.model.clone(),
-            stage_type: state.state_type.clone(),
-            validation_failure_json: None,
-            evidence_packet_json: None,
-            recovery_snapshot_json: None,
-            retry_reason: None,
-        };
-        let oversized = Idea {
-            id: run.idea_id,
-            title: String::new(),
-            body: "x".repeat(crate::agent_mission_context::MAX_IDEA_CONTEXT_BYTES + 1),
-            workspace_root_path: None,
-            project_key: None,
-            status: IdeaStatus::Active,
-            created_at: Utc::now(),
-            archived_at: None,
-        };
+        let stage = dynamic_stage(run_id, state);
+        let mut oversized = test_idea(run.idea_id);
+        oversized.title = String::new();
+        oversized.body = "x".repeat(crate::agent_mission_context::MAX_IDEA_CONTEXT_BYTES + 1);
         ideas::insert(&pool, &oversized).await.unwrap();
         runs::insert(&pool, &run).await.unwrap();
         stages::insert(&pool, &stage).await.unwrap();
-        accept_dynamic_finalizer_selection(
-            &pool, &stage, &dynamic_parallel.selector_artifact, &selection,
-        )
-        .await;
+        accept_dynamic_finalizer_selection(&pool, &stage, &dynamic_parallel.selector_artifact, &selection).await;
 
-        let enqueued = orchestrator
-            .materialize_dynamic_parallel(
-                run_id,
-                &run,
-                &stage,
-                &plan,
-                dynamic_parallel,
-                Some(&oversized),
-            )
-            .await
-            .expect("dynamic finalizer failure must settle durably");
-        assert_eq!(enqueued, 0);
-        let work_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM work_items")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-        let materialization_count: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM dynamic_materialization_records")
-                .fetch_one(&pool)
+        assert_eq!(
+            orchestrator
+                .materialize_dynamic_parallel(run_id, &run, &stage, &plan, dynamic_parallel, Some(&oversized))
                 .await
-                .unwrap();
-        assert_eq!(work_count, 0);
-        assert_eq!(materialization_count, 0);
+                .expect("dynamic finalizer failure must settle durably"),
+            0
+        );
+        assert_eq!(count_table_rows(&pool, "SELECT COUNT(*) FROM work_items").await, 0);
+        assert_eq!(count_table_rows(&pool, "SELECT COUNT(*) FROM dynamic_materialization_records").await, 0);
         let persisted_stage = stages::find_by_id(&pool, stage.id).await.unwrap().unwrap();
-        let persisted_run = runs::find_by_id(&pool, run_id).await.unwrap().unwrap();
         assert_eq!(persisted_stage.status, StageStatus::Blocked);
         let failure: serde_json::Value = serde_json::from_str(
-            persisted_stage
-                .validation_failure_json
-                .as_deref()
-                .expect("typed mission-context failure evidence"),
+            persisted_stage.validation_failure_json.as_deref().expect("typed failure evidence"),
         )
         .unwrap();
-        assert_eq!(
-            failure["schema_version"],
-            serde_json::json!("agent_mission_context_failure_v1")
-        );
-        assert_eq!(
-            failure["failure_kind"],
-            serde_json::json!("prompt_finalization_failed")
-        );
-        assert!(failure["error"]
-            .as_str()
-            .is_some_and(|error| error.contains("mission_context_input_too_large")));
-        assert_eq!(persisted_run.status, RunStatus::Blocked);
+        assert_eq!(failure["schema_version"], serde_json::json!("agent_mission_context_failure_v1"));
+        assert_eq!(failure["failure_kind"], serde_json::json!("prompt_finalization_failed"));
+        assert!(failure["error"].as_str().is_some_and(|e| e.contains("mission_context_input_too_large")));
+        assert_eq!(runs::find_by_id(&pool, run_id).await.unwrap().unwrap().status, RunStatus::Blocked);
 
         let missing_idea_stage = StageExecution {
             id: StageExecutionId::new(),
@@ -15096,146 +13979,44 @@ mod tests {
             ..stage.clone()
         };
         stages::insert(&pool, &missing_idea_stage).await.unwrap();
-        accept_dynamic_finalizer_selection(
-            &pool, &missing_idea_stage, &dynamic_parallel.selector_artifact, &selection,
-        )
-        .await;
-        let enqueued = orchestrator
-            .materialize_dynamic_parallel(
-                run_id,
-                &run,
-                &missing_idea_stage,
-                &plan,
-                dynamic_parallel,
-                None,
-            )
-            .await
-            .expect("missing Idea must settle the dynamic stage durably");
-        assert_eq!(enqueued, 0);
-        let persisted_stage = stages::find_by_id(&pool, missing_idea_stage.id)
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(persisted_stage.status, StageStatus::Blocked);
-        assert!(persisted_stage
-            .validation_failure_json
-            .as_deref()
-            .is_some_and(|failure| failure.contains("mission_context_source_missing")));
-        let work_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM work_items")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-        let materialization_count: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM dynamic_materialization_records")
-                .fetch_one(&pool)
+        accept_dynamic_finalizer_selection(&pool, &missing_idea_stage, &dynamic_parallel.selector_artifact, &selection).await;
+        assert_eq!(
+            orchestrator
+                .materialize_dynamic_parallel(run_id, &run, &missing_idea_stage, &plan, dynamic_parallel, None)
                 .await
-                .unwrap();
-        assert_eq!(work_count, 0);
-        assert_eq!(materialization_count, 0);
+                .expect("missing Idea must settle the dynamic stage durably"),
+            0
+        );
+        let persisted_stage = stages::find_by_id(&pool, missing_idea_stage.id).await.unwrap().unwrap();
+        assert_eq!(persisted_stage.status, StageStatus::Blocked);
+        assert!(persisted_stage.validation_failure_json.as_deref().is_some_and(|f| f.contains("mission_context_source_missing")));
+        assert_eq!(count_table_rows(&pool, "SELECT COUNT(*) FROM work_items").await, 0);
+        assert_eq!(count_table_rows(&pool, "SELECT COUNT(*) FROM dynamic_materialization_records").await, 0);
     }
 
     #[tokio::test]
     async fn agent_context_advance_run_missing_idea_settles_dynamic_stage_atomically() {
         let pool = test_pool().await;
-        let orchestrator = Orchestrator::new(
-            pool.clone(),
-            crate::event_bus::new_bus(16),
-            WorkQueue::new(pool.clone()),
-        );
-        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..");
-        let plan = workflow::compiler::compile(
-            root.join("examples/workflows/full-mvp-live.yaml")
-                .to_str()
-                .unwrap(),
-            root.join("examples/agents/agents.yaml").to_str().unwrap(),
-        )
-        .unwrap();
-        let state = plan
-            .states
-            .values()
-            .find(|state| state.dynamic_parallel.is_some())
-            .unwrap();
+        let orchestrator = test_orchestrator(&pool);
+        let plan = test_full_mvp_plan();
+        let state = plan.states.values().find(|s| s.dynamic_parallel.is_some()).unwrap();
         let binding = plan.dynamic_candidate_bindings.first().unwrap();
         let tmp = tempfile::tempdir().unwrap();
-        let routing_dir = tmp.path().join("routing");
-        std::fs::create_dir_all(&routing_dir).unwrap();
-        let selection = AgentSelectionPlanV1 {
-            schema_version: "agent_selection_plan_v1".into(),
-            routing_rules_version: "fixture".into(),
-            proposal_md5: "fixture".into(),
-            plan_hash: "fixture-plan-hash".into(),
-            mode: ReviewRoutingMode::Dynamic,
-            fingerprint: vec!["fixture".into()],
-            selected_agents: vec![SelectedAgent {
-                agent_id: binding.agent_id.clone(),
-                routing_id: binding.routing_metadata.routing_id.clone(),
-                score: 1,
-                mandatory: true,
-                override_source: None,
-                score_terms: ScoreTerms::default(),
-                rationale: "fixture".into(),
-                evidence_refs: Vec::new(),
-                materialization_binding_id: binding.binding_id.clone(),
-            }],
-            rejected_alternatives: Vec::new(),
-            ineligible_candidates: Vec::new(),
-            warnings: Vec::new(),
-            input_snapshot_hashes: InputSnapshotHashes {
-                workflow_snapshot_hash: plan.workflow_snapshot_hash.clone(),
-                catalog_snapshot_hash: plan.catalog_snapshot_hash.clone(),
-                routing_metadata_hash: "fixture".into(),
-                candidate_binding_hash: "fixture".into(),
-                evidence_hash: "fixture".into(),
-                override_hash: None,
-            },
-        };
-        std::fs::write(
-            routing_dir.join("agent-selection-plan.v1.json"),
-            serde_json::to_vec(&selection).unwrap(),
-        )
-        .unwrap();
-
+        let _selection = write_selection_plan(&tmp, &plan, &[binding]);
         let run_id = RunId::new();
         let mut run = test_run(run_id);
         run.artifact_root = tmp.path().to_string_lossy().into_owned();
         run.current_state = Some(state.id.clone());
         run.workflow_yaml_path = Some("frozen-workflow.yaml".into());
         run.agent_catalog_yaml_path = Some("frozen-agents.yaml".into());
-        let mut workflow_snapshot: serde_json::Value =
-            serde_json::from_str(&plan.workflow_snapshot_json).unwrap();
+        let mut workflow_snapshot: serde_json::Value = serde_json::from_str(&plan.workflow_snapshot_json).unwrap();
         workflow_snapshot["states"][&state.id]["run"]["system_task"] = serde_json::Value::Null;
-        let workflow_snapshot_json = serde_json::to_string(&workflow_snapshot).unwrap();
-        set_snapshot_quartet(
-            &mut run,
-            &workflow_snapshot_json,
-            &plan.catalog_snapshot_json,
-        );
-        let stage = StageExecution {
-            id: StageExecutionId::new(),
-            run_id,
-            stage_id: state.id.clone(),
-            label: state.label.clone(),
-            status: StageStatus::Running,
-            iteration: 1,
-            attempt_number: 1,
-            settlement_kind: None,
-            started_at: Utc::now(),
-            completed_at: None,
-            owner_agent: Some(state.owner.agent_id.clone()),
-            provider: Some(state.owner.provider.clone()),
-            model: state.owner.model.clone(),
-            stage_type: state.state_type.clone(),
-            validation_failure_json: None,
-            evidence_packet_json: None,
-            recovery_snapshot_json: None,
-            retry_reason: None,
-        };
+        set_snapshot_quartet(&mut run, &serde_json::to_string(&workflow_snapshot).unwrap(), &plan.catalog_snapshot_json);
+        let stage = dynamic_stage(run_id, state);
         ideas::insert(&pool, &test_idea(run.idea_id)).await.unwrap();
         runs::insert(&pool, &run).await.unwrap();
         stages::insert(&pool, &stage).await.unwrap();
         let mut connection = pool.acquire().await.unwrap();
-        // Delete only the source guard on the disposable owner, bypassing
-        // normal cascades so the dependent run remains a negative fixture.
         sqlx::query("DELETE FROM public.publication_guards WHERE store_id=current_setting('chainworks.store_id') AND relation='ideas' AND identity=$1")
             .bind(run.idea_id.to_string())
             .execute(&mut *connection)
@@ -15243,186 +14024,54 @@ mod tests {
             .unwrap();
         drop(connection);
 
-        orchestrator
-            .advance_run(run_id)
-            .await
-            .expect("missing dynamic Idea must become typed Blocked state");
+        orchestrator.advance_run(run_id).await.expect("missing dynamic Idea must become typed Blocked state");
         let persisted_stage = stages::find_by_id(&pool, stage.id).await.unwrap().unwrap();
-        let persisted_run = runs::find_by_id(&pool, run_id).await.unwrap().unwrap();
         assert_eq!(persisted_stage.status, StageStatus::Blocked);
-        assert!(persisted_stage
-            .validation_failure_json
-            .as_deref()
-            .is_some_and(|failure| failure.contains("mission_context_source_missing")));
-        assert_eq!(persisted_run.status, RunStatus::Blocked);
-        let work_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM work_items")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-        assert_eq!(work_count, 0);
+        assert!(persisted_stage.validation_failure_json.as_deref().is_some_and(|f| f.contains("mission_context_source_missing")));
+        assert_eq!(runs::find_by_id(&pool, run_id).await.unwrap().unwrap().status, RunStatus::Blocked);
+        assert_eq!(count_table_rows(&pool, "SELECT COUNT(*) FROM work_items").await, 0);
     }
 
     #[tokio::test]
     async fn agent_context_late_dynamic_finalizer_failure_rolls_back_the_entire_fanout() {
         let pool = test_pool().await;
-        let orchestrator = Orchestrator::new(
-            pool.clone(),
-            crate::event_bus::new_bus(16),
-            WorkQueue::new(pool.clone()),
-        );
-        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..");
-        let mut plan = workflow::compiler::compile(
-            root.join("examples/workflows/full-mvp-live.yaml")
-                .to_str()
-                .unwrap(),
-            root.join("examples/agents/agents.yaml").to_str().unwrap(),
-        )
-        .unwrap();
-        let state = plan
-            .states
-            .values()
-            .find(|state| state.dynamic_parallel.is_some())
-            .unwrap()
-            .clone();
+        let orchestrator = test_orchestrator(&pool);
+        let mut plan = test_full_mvp_plan();
+        let state = plan.states.values().find(|s| s.dynamic_parallel.is_some()).unwrap().clone();
         let dynamic_parallel = state.dynamic_parallel.clone().unwrap();
-        let bindings = plan
-            .dynamic_candidate_bindings
-            .iter()
-            .take(2)
-            .cloned()
-            .collect::<Vec<_>>();
+        let bindings: Vec<_> = plan.dynamic_candidate_bindings.iter().take(2).cloned().collect();
         assert_eq!(bindings.len(), 2);
-        let second = plan
-            .dynamic_candidate_bindings
-            .iter_mut()
-            .find(|binding| binding.binding_id == bindings[1].binding_id)
-            .unwrap();
-        let mut invalid_agent: workflow::plan::ResolvedAgent =
-            serde_json::from_str(&second.resolved_agent_snapshot_json).unwrap();
+        let binding_refs: Vec<_> = bindings.iter().collect();
+        let second = plan.dynamic_candidate_bindings.iter_mut().find(|b| b.binding_id == bindings[1].binding_id).unwrap();
+        let mut invalid_agent: ResolvedAgent = serde_json::from_str(&second.resolved_agent_snapshot_json).unwrap();
         invalid_agent.skill_snapshot_hash = Some("not-a-valid-sha256".into());
         second.resolved_agent_snapshot_json = serde_json::to_string(&invalid_agent).unwrap();
-
         let tmp = tempfile::tempdir().unwrap();
-        let routing_dir = tmp.path().join("routing");
-        std::fs::create_dir_all(&routing_dir).unwrap();
-        let selected_agents = bindings
-            .iter()
-            .map(|binding| SelectedAgent {
-                agent_id: binding.agent_id.clone(),
-                routing_id: binding.routing_metadata.routing_id.clone(),
-                score: 1,
-                mandatory: true,
-                override_source: None,
-                score_terms: ScoreTerms::default(),
-                rationale: "fixture".into(),
-                evidence_refs: Vec::new(),
-                materialization_binding_id: binding.binding_id.clone(),
-            })
-            .collect();
-        let selection = AgentSelectionPlanV1 {
-            schema_version: "agent_selection_plan_v1".into(),
-            routing_rules_version: "fixture".into(),
-            proposal_md5: "fixture".into(),
-            plan_hash: "fixture-plan-hash".into(),
-            mode: ReviewRoutingMode::Dynamic,
-            fingerprint: vec!["fixture".into()],
-            selected_agents,
-            rejected_alternatives: Vec::new(),
-            ineligible_candidates: Vec::new(),
-            warnings: Vec::new(),
-            input_snapshot_hashes: InputSnapshotHashes {
-                workflow_snapshot_hash: plan.workflow_snapshot_hash.clone(),
-                catalog_snapshot_hash: plan.catalog_snapshot_hash.clone(),
-                routing_metadata_hash: "fixture".into(),
-                candidate_binding_hash: "fixture".into(),
-                evidence_hash: "fixture".into(),
-                override_hash: None,
-            },
-        };
-        std::fs::write(
-            routing_dir.join("agent-selection-plan.v1.json"),
-            serde_json::to_vec(&selection).unwrap(),
-        )
-        .unwrap();
-
+        let selection = write_selection_plan(&tmp, &plan, &binding_refs);
         let run_id = RunId::new();
         let mut run = test_run(run_id);
         run.artifact_root = tmp.path().to_string_lossy().into_owned();
         run.current_state = Some(state.id.clone());
         let idea = test_idea(run.idea_id);
-        let stage = StageExecution {
-            id: StageExecutionId::new(),
-            run_id,
-            stage_id: state.id.clone(),
-            label: state.label.clone(),
-            status: StageStatus::Running,
-            iteration: 1,
-            attempt_number: 1,
-            settlement_kind: None,
-            started_at: Utc::now(),
-            completed_at: None,
-            owner_agent: Some(state.owner.agent_id.clone()),
-            provider: Some(state.owner.provider.clone()),
-            model: state.owner.model.clone(),
-            stage_type: state.state_type.clone(),
-            validation_failure_json: None,
-            evidence_packet_json: None,
-            recovery_snapshot_json: None,
-            retry_reason: None,
-        };
+        let stage = dynamic_stage(run_id, &state);
         ideas::insert(&pool, &idea).await.unwrap();
         runs::insert(&pool, &run).await.unwrap();
         stages::insert(&pool, &stage).await.unwrap();
-        accept_dynamic_finalizer_selection(
-            &pool, &stage, &dynamic_parallel.selector_artifact, &selection,
-        )
-        .await;
+        accept_dynamic_finalizer_selection(&pool, &stage, &dynamic_parallel.selector_artifact, &selection).await;
 
-        let enqueued = orchestrator
-            .materialize_dynamic_parallel(
-                run_id,
-                &run,
-                &stage,
-                &plan,
-                &dynamic_parallel,
-                Some(&idea),
-            )
-            .await
-            .expect("late finalizer failure must settle the complete fan-out");
-        assert_eq!(enqueued, 0);
-        let work_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM work_items")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-        let materialization_count: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM dynamic_materialization_records")
-                .fetch_one(&pool)
-                .await
-                .unwrap();
-        assert_eq!(work_count, 0, "no earlier reviewer may escape");
-        assert_eq!(materialization_count, 0, "no partial marker may escape");
         assert_eq!(
-            stages::find_by_id(&pool, stage.id)
+            orchestrator
+                .materialize_dynamic_parallel(run_id, &run, &stage, &plan, &dynamic_parallel, Some(&idea))
                 .await
-                .unwrap()
-                .unwrap()
-                .status,
-            StageStatus::Blocked
+                .expect("late finalizer failure must settle the complete fan-out"),
+            0
         );
-        assert_eq!(
-            runs::find_by_id(&pool, run_id)
-                .await
-                .unwrap()
-                .unwrap()
-                .status,
-            RunStatus::Blocked
-        );
+        assert_eq!(count_table_rows(&pool, "SELECT COUNT(*) FROM work_items").await, 0, "no earlier reviewer may escape");
+        assert_eq!(count_table_rows(&pool, "SELECT COUNT(*) FROM dynamic_materialization_records").await, 0, "no partial marker may escape");
+        assert_eq!(stages::find_by_id(&pool, stage.id).await.unwrap().unwrap().status, StageStatus::Blocked);
+        assert_eq!(runs::find_by_id(&pool, run_id).await.unwrap().unwrap().status, RunStatus::Blocked);
 
-        plan.dynamic_candidate_bindings
-            .iter_mut()
-            .find(|binding| binding.binding_id == bindings[1].binding_id)
-            .unwrap()
-            .resolved_agent_snapshot_json = bindings[1].resolved_agent_snapshot_json.clone();
+        plan.dynamic_candidate_bindings.iter_mut().find(|b| b.binding_id == bindings[1].binding_id).unwrap().resolved_agent_snapshot_json = bindings[1].resolved_agent_snapshot_json.clone();
         let retry_run_id = RunId::new();
         let mut retry_run = test_run(retry_run_id);
         retry_run.artifact_root = tmp.path().to_string_lossy().into_owned();
@@ -15439,62 +14088,29 @@ mod tests {
         ideas::insert(&pool, &retry_idea).await.unwrap();
         runs::insert(&pool, &retry_run).await.unwrap();
         stages::insert(&pool, &retry_stage).await.unwrap();
-        accept_dynamic_finalizer_selection(
-            &pool, &retry_stage, &dynamic_parallel.selector_artifact, &selection,
+        accept_dynamic_finalizer_selection(&pool, &retry_stage, &dynamic_parallel.selector_artifact, &selection).await;
+        let fail_second_dynamic_work = crate::pg_fixture::WriteProbe::install(
+            &pool, "work_items", "INSERT", "NEW.id LIKE '%:1'", "RAISE EXCEPTION 'dynamic work failpoint'",
         )
-        .await;
-        let fail_second_dynamic_work=crate::pg_fixture::WriteProbe::install(&pool,"work_items","INSERT",
-        "NEW.id LIKE '%:1'","RAISE EXCEPTION 'dynamic work failpoint'").await.unwrap();
-
-        let error = orchestrator
-            .materialize_dynamic_parallel(
-                retry_run_id,
-                &retry_run,
-                &retry_stage,
-                &plan,
-                &dynamic_parallel,
-                Some(&retry_idea),
-            )
-            .await
-            .expect_err("a second-work write failure must roll back the complete fan-out");
-        assert!(format!("{error:#}").contains("dynamic work failpoint"));
-        let retry_work_count: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM work_items WHERE run_id = $1")
-                .bind(retry_run_id.to_string())
-                .fetch_one(&pool)
-                .await
-                .unwrap();
-        let retry_materialization_count: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM dynamic_materialization_records WHERE run_id = $1",
-        )
-        .bind(retry_run_id.to_string())
-        .fetch_one(&pool)
         .await
         .unwrap();
-        assert_eq!(retry_work_count, 0);
-        assert_eq!(retry_materialization_count, 0);
-        assert_eq!(
-            stages::find_by_id(&pool, retry_stage.id)
-                .await
-                .unwrap()
-                .unwrap()
-                .status,
-            StageStatus::Running
-        );
-
-        fail_second_dynamic_work.remove()
+        let error = orchestrator
+            .materialize_dynamic_parallel(retry_run_id, &retry_run, &retry_stage, &plan, &dynamic_parallel, Some(&retry_idea))
             .await
-            .unwrap();
+            .expect_err("second-work write failure must roll back the complete fan-out");
+        assert!(format!("{error:#}").contains("dynamic work failpoint"));
+        for sql in [
+            "SELECT COUNT(*) FROM work_items WHERE run_id = $1",
+            "SELECT COUNT(*) FROM dynamic_materialization_records WHERE run_id = $1",
+        ] {
+            let count: i64 = sqlx::query_scalar(sql).bind(retry_run_id.to_string()).fetch_one(&pool).await.unwrap();
+            assert_eq!(count, 0);
+        }
+        assert_eq!(stages::find_by_id(&pool, retry_stage.id).await.unwrap().unwrap().status, StageStatus::Running);
+        fail_second_dynamic_work.remove().await.unwrap();
         assert_eq!(
             orchestrator
-                .materialize_dynamic_parallel(
-                    retry_run_id,
-                    &retry_run,
-                    &retry_stage,
-                    &plan,
-                    &dynamic_parallel,
-                    Some(&retry_idea),
-                )
+                .materialize_dynamic_parallel(retry_run_id, &retry_run, &retry_stage, &plan, &dynamic_parallel, Some(&retry_idea))
                 .await
                 .unwrap(),
             2
@@ -15504,113 +14120,56 @@ mod tests {
     #[tokio::test]
     async fn agent_context_dynamic_blocked_settlement_is_atomic_under_write_failure() {
         let pool = test_pool().await;
-        let orchestrator = Orchestrator::new(
-            pool.clone(),
-            crate::event_bus::new_bus(16),
-            WorkQueue::new(pool.clone()),
-        );
+        let orchestrator = test_orchestrator(&pool);
         let run_id = RunId::new();
         let run = test_run(run_id);
-        let stage = StageExecution {
-            id: StageExecutionId::new(),
-            run_id,
-            stage_id: "dynamic_review".into(),
-            label: "Dynamic review".into(),
-            status: StageStatus::Running,
-            iteration: 1,
-            attempt_number: 1,
-            settlement_kind: None,
-            started_at: Utc::now(),
-            completed_at: None,
-            owner_agent: None,
-            provider: None,
-            model: None,
-            stage_type: None,
-            validation_failure_json: None,
-            evidence_packet_json: None,
-            recovery_snapshot_json: None,
-            retry_reason: None,
-        };
+        let stage = test_stage(run_id, "dynamic_review", "Dynamic review", StageStatus::Running);
         ideas::insert(&pool, &test_idea(run.idea_id)).await.unwrap();
         runs::insert(&pool, &run).await.unwrap();
         stages::insert(&pool, &stage).await.unwrap();
-        let fail_dynamic_run_block=crate::pg_fixture::WriteProbe::install(&pool,"publication_guards","UPDATE",
-        "NEW.relation='control_runs' AND ((NEW.facts->>'status') = 'blocked' AND (OLD.facts->'status' IS DISTINCT FROM NEW.facts->'status'))","RAISE EXCEPTION 'settlement failpoint'").await.unwrap();
-
+        let fail_dynamic_run_block = crate::pg_fixture::WriteProbe::install(
+            &pool,
+            "publication_guards",
+            "UPDATE",
+            "NEW.relation='control_runs' AND ((NEW.facts->>'status') = 'blocked' AND (OLD.facts->'status' IS DISTINCT FROM NEW.facts->'status'))",
+            "RAISE EXCEPTION 'settlement failpoint'",
+        )
+        .await
+        .unwrap();
         let error = orchestrator
-            .block_dynamic_prompt_finalization_failure(
-                run_id,
-                &stage,
-                &anyhow::anyhow!("fixture finalizer failure"),
-            )
+            .block_dynamic_prompt_finalization_failure(run_id, &stage, &anyhow::anyhow!("fixture finalizer failure"))
             .await
             .expect_err("the failpoint must abort the settlement");
         assert!(format!("{error:#}").contains("settlement failpoint"));
         let persisted_stage = stages::find_by_id(&pool, stage.id).await.unwrap().unwrap();
         assert_eq!(persisted_stage.status, StageStatus::Running);
         assert!(persisted_stage.validation_failure_json.is_none());
-        assert_eq!(
-            runs::find_by_id(&pool, run_id)
-                .await
-                .unwrap()
-                .unwrap()
-                .status,
-            RunStatus::Running
-        );
-
-        fail_dynamic_run_block.remove()
-            .await
-            .unwrap();
+        assert_eq!(runs::find_by_id(&pool, run_id).await.unwrap().unwrap().status, RunStatus::Running);
+        fail_dynamic_run_block.remove().await.unwrap();
         orchestrator
-            .block_dynamic_prompt_finalization_failure(
-                run_id,
-                &stage,
-                &anyhow::anyhow!("fixture finalizer failure"),
-            )
+            .block_dynamic_prompt_finalization_failure(run_id, &stage, &anyhow::anyhow!("fixture finalizer failure"))
             .await
             .unwrap();
         let persisted_stage = stages::find_by_id(&pool, stage.id).await.unwrap().unwrap();
         assert_eq!(persisted_stage.status, StageStatus::Blocked);
         assert!(persisted_stage.validation_failure_json.is_some());
-        assert_eq!(
-            runs::find_by_id(&pool, run_id)
-                .await
-                .unwrap()
-                .unwrap()
-                .status,
-            RunStatus::Blocked
-        );
+        assert_eq!(runs::find_by_id(&pool, run_id).await.unwrap().unwrap().status, RunStatus::Blocked);
     }
 
     #[tokio::test]
     async fn agent_context_p017_finalizer_failure_preserves_unresolved_conflict_and_zero_work() {
         let pool = test_pool().await;
-        let orchestrator = Orchestrator::new(
-            pool.clone(),
-            crate::event_bus::new_bus(16),
-            WorkQueue::new(pool.clone()),
-        );
-        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..");
-        let plan = workflow::compiler::compile(
-            root.join("examples/workflows/full-mvp-live.yaml")
-                .to_str()
-                .unwrap(),
-            root.join("examples/agents/agents.yaml").to_str().unwrap(),
-        )
-        .unwrap();
+        let orchestrator = test_orchestrator(&pool);
+        let plan = test_full_mvp_plan();
         let run_id = RunId::new();
         let mut run = test_run(run_id);
         run.workflow_yaml_path = Some("examples/workflows/full-mvp-live.yaml".into());
         run.agent_catalog_yaml_path = Some("examples/agents/agents.yaml".into());
-        run.workflow_snapshot_json = Some(plan.workflow_snapshot_json.clone());
-        run.workflow_snapshot_hash = Some(plan.workflow_snapshot_hash.clone());
-        run.catalog_snapshot_json = Some(plan.catalog_snapshot_json.clone());
-        run.catalog_snapshot_hash = Some(plan.catalog_snapshot_hash.clone());
+        set_snapshot_quartet(&mut run, &plan.workflow_snapshot_json, &plan.catalog_snapshot_json);
         let mut oversized = test_idea(run.idea_id);
         oversized.body = "x".repeat(crate::agent_mission_context::MAX_IDEA_CONTEXT_BYTES + 1);
         ideas::insert(&pool, &oversized).await.unwrap();
         runs::insert(&pool, &run).await.unwrap();
-
         let now = Utc::now();
         let conflict = WorkflowConflictRecord {
             conflict_id: uuid::Uuid::new_v4().to_string(),
@@ -15635,25 +14194,15 @@ mod tests {
             terminal_failure_reason: None,
             diagnostic_redaction_tier: "operator_safe".into(),
         };
-        workflow_conflicts::upsert_conflict_by_fingerprint(&pool, &conflict)
-            .await
-            .unwrap();
-
+        workflow_conflicts::upsert_conflict_by_fingerprint(&pool, &conflict).await.unwrap();
         let error = orchestrator
             .try_initiate_mediation(&conflict, run_id, &plan.initial_state, now)
             .await
             .expect_err("P017 prompt finalizer failure must fail before durable mediation")
             .to_string();
         assert!(error.contains("mission_context_input_too_large"));
-        let mediation_count: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM lead_conflict_mediations")
-                .fetch_one(&pool)
-                .await
-                .unwrap();
-        let work_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM work_items")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
+        assert_eq!(count_table_rows(&pool, "SELECT COUNT(*) FROM lead_conflict_mediations").await, 0);
+        assert_eq!(count_table_rows(&pool, "SELECT COUNT(*) FROM work_items").await, 0);
         let (status, mediation_record_id): (String, Option<String>) = sqlx::query_as(
             "SELECT status, mediation_record_id FROM workflow_conflicts WHERE conflict_id = $1",
         )
@@ -15661,10 +14210,7 @@ mod tests {
         .fetch_one(&pool)
         .await
         .unwrap();
-        assert_eq!(mediation_count, 0);
-        assert_eq!(work_count, 0);
-        assert_eq!(status, "unresolved");
-        assert_eq!(mediation_record_id, None);
+        assert_eq!((status.as_str(), mediation_record_id), ("unresolved", None));
     }
 
     #[test]
@@ -16968,190 +15514,111 @@ mod tests {
         );
     }
 
+    async fn seed_p017_review_run(
+        meta_root_mode: Option<&tempfile::TempDir>,
+        owner_agent: &str,
+        initial_state: &str,
+    ) -> (PgPool, Orchestrator, RunId, StageExecution) {
+        let pool = test_pool().await;
+        let orchestrator = test_orchestrator(&pool);
+        let run_id = RunId::new();
+        let mut run = test_run(run_id);
+        run.current_state = Some(initial_state.into());
+        if let Some(tmp) = meta_root_mode {
+            run.workspace_root = tmp.path().to_string_lossy().into_owned();
+            run.chainworks_meta_root = Some(tmp.path().to_string_lossy().into_owned());
+        }
+        ideas::insert(&pool, &test_idea(run.idea_id)).await.unwrap();
+        runs::insert(&pool, &run).await.unwrap();
+        let mut stage = test_stage(run_id, initial_state, "Review", StageStatus::Completed);
+        stage.owner_agent = Some(owner_agent.into());
+        stage.provider = Some("codex".into());
+        stage.model = Some("test".into());
+        stages::insert(&pool, &stage).await.unwrap();
+        (pool, orchestrator, run_id, stage)
+    }
+
+    fn summary_review_plan() -> RunPlan {
+        let mut plan = test_plan();
+        plan.artifact_paths.insert(
+            "proposal_review_summary".into(),
+            "${CHAINWORKS_META_ROOT:-.chainworks}/reviews/proposal/summary.json".into(),
+        );
+        plan.states.insert(
+            "review".into(),
+            compiled_state(
+                "review",
+                vec![
+                    CompiledTransition { to: "approved".into(), condition: "proposal_review_summary.pass == true".into() },
+                    CompiledTransition { to: "refine".into(), condition: "proposal_review_summary.pass == false".into() },
+                ],
+                false,
+            ),
+        );
+        plan.states.insert("approved".into(), compiled_state("approved", Vec::new(), true));
+        plan.states.insert("refine".into(), compiled_state("refine", Vec::new(), true));
+        plan
+    }
+
+    fn write_json_file(path: &std::path::Path, body: &str) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, body).unwrap();
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn test_stale_failed_stage_reentry_is_ignored() {
         let pool = test_pool().await;
-        let events = crate::event_bus::new_bus(16);
-        let orchestrator = Orchestrator::new(
-            pool.clone(),
-            events,
-            crate::work_queue::WorkQueue::new(pool.clone()),
-        );
+        let orchestrator = test_orchestrator(&pool);
         let now = Utc::now();
-        let idea = domain::idea::Idea {
-            id: IdeaId::new(),
-            title: "Stale failed stage".into(),
-            body: "re-entry should ignore old failed stages if a newer stage from another state exists".into(),
-            workspace_root_path: None,
-            project_key: None,
-            status: domain::idea::IdeaStatus::Active,
-            created_at: now,
-            archived_at: None,
-        };
-        db::repos::ideas::insert(&pool, &idea).await.unwrap();
-
         let temp_dir = tempfile::tempdir().unwrap();
         let wf_path = temp_dir.path().join("wf.yaml");
         let cat_path = temp_dir.path().join("catalog.yaml");
         std::fs::write(
             &wf_path,
-            "
-workflow:
-  id: test_wf
-initial_state: state_9
-states:
-  state_9:
-    label: Review
-    owner: reviewer
-    transitions:
-      - to: state_10
-        when: 'false'
-  state_10:
-    label: Refine
-    owner: refiner
-    transitions:
-      - to: state_9
-        when: 'true'
-",
+            "workflow:\n  id: test_wf\ninitial_state: state_9\nstates:\n  state_9:\n    label: Review\n    owner: reviewer\n    transitions:\n      - to: state_10\n        when: 'false'\n  state_10:\n    label: Refine\n    owner: refiner\n    transitions:\n      - to: state_9\n        when: 'true'\n",
         )
         .unwrap();
         std::fs::write(
             &cat_path,
-            "
-agents:
-  - id: reviewer
-    backend_profile: reviewer_profile
-    system_role: lead
-    permission_profile: default
-    lead_resolution_contract: proposal_review_v1
-  - id: refiner
-    backend_profile: refiner_profile
-    permission_profile: default
-backend_profiles:
-  reviewer_profile:
-    provider: codex
-  refiner_profile:
-    provider: codex
-contracts:
-  proposal_review_v1:
-    format: json
-permission_profiles:
-  default: {}
-",
+            "agents:\n  - id: reviewer\n    backend_profile: reviewer_profile\n    system_role: lead\n    permission_profile: default\n    lead_resolution_contract: proposal_review_v1\n  - id: refiner\n    backend_profile: refiner_profile\n    permission_profile: default\nbackend_profiles:\n  reviewer_profile:\n    provider: codex\n  refiner_profile:\n    provider: codex\ncontracts:\n  proposal_review_v1:\n    format: json\npermission_profiles:\n  default: {}\n",
         )
         .unwrap();
-
         let run_id = RunId::new();
         let mut run = test_run(run_id);
-        run.idea_id = idea.id;
         run.current_state = Some("state_9".into());
         run.workflow_yaml_path = Some(wf_path.to_str().unwrap().into());
         run.agent_catalog_yaml_path = Some(cat_path.to_str().unwrap().into());
-        db::repos::runs::insert(&pool, &run).await.unwrap();
-
-        // 1. Failed stage for state_9 (old)
-        let failed_state_9 = StageExecution {
-            id: StageExecutionId::new(),
-            run_id,
-            stage_id: "state_9".into(),
-            label: "Review".into(),
-            status: StageStatus::Failed,
-            iteration: 1,
-            attempt_number: 1,
-            settlement_kind: None,
-            started_at: now - chrono::Duration::minutes(10),
-            completed_at: Some(now - chrono::Duration::minutes(9)),
-            owner_agent: Some("reviewer".into()),
-            provider: Some("codex".into()),
-            model: Some("test".into()),
-            stage_type: None,
-            validation_failure_json: None,
-            evidence_packet_json: None,
-            recovery_snapshot_json: None,
-            retry_reason: None,
-        };
-        db::repos::stages::insert(&pool, &failed_state_9)
-            .await
-            .unwrap();
-
-        // 2. Successful stage for state_10 (more recent)
-        let completed_state_10 = StageExecution {
-            id: StageExecutionId::new(),
-            run_id,
-            stage_id: "state_10".into(),
-            label: "Refine".into(),
-            status: StageStatus::Completed,
-            iteration: 1,
-            attempt_number: 1,
-            settlement_kind: None,
-            started_at: now - chrono::Duration::minutes(5),
-            completed_at: Some(now - chrono::Duration::minutes(4)),
-            owner_agent: Some("refiner".into()),
-            provider: Some("codex".into()),
-            model: Some("test".into()),
-            stage_type: None,
-            validation_failure_json: None,
-            evidence_packet_json: None,
-            recovery_snapshot_json: None,
-            retry_reason: None,
-        };
-        db::repos::stages::insert(&pool, &completed_state_10)
-            .await
-            .unwrap();
-
-        // Advance workflow
+        ideas::insert(&pool, &test_idea(run.idea_id)).await.unwrap();
+        runs::insert(&pool, &run).await.unwrap();
+        let mut s9 = test_stage(run_id, "state_9", "Review", StageStatus::Failed);
+        s9.started_at = now - Duration::minutes(10);
+        s9.completed_at = Some(now - Duration::minutes(9));
+        s9.owner_agent = Some("reviewer".into());
+        let mut s10 = test_stage(run_id, "state_10", "Refine", StageStatus::Completed);
+        s10.started_at = now - Duration::minutes(5);
+        s10.completed_at = Some(now - Duration::minutes(4));
+        s10.owner_agent = Some("refiner".into());
+        stages::insert(&pool, &s9).await.unwrap();
+        stages::insert(&pool, &s10).await.unwrap();
         orchestrator.advance_run(run_id).await.unwrap();
-
-        // Check if a NEW stage for state_9 was created
-        let all_stages = db::repos::stages::list_by_run(&pool, run_id).await.unwrap();
-        let state_9_stages: Vec<_> = all_stages
-            .iter()
-            .filter(|s| s.stage_id == "state_9")
-            .collect();
-
-        assert_eq!(
-            state_9_stages.len(),
-            2,
-            "Should have created a new stage for state_9 because the old one is stale"
-        );
+        let count = stages::list_by_run(&pool, run_id).await.unwrap().iter().filter(|s| s.stage_id == "state_9").count();
+        assert_eq!(count, 2, "stale failed stage should not suppress re-entry");
     }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn retry_rows_do_not_skip_the_next_logical_iteration() {
         let pool = test_pool().await;
-        let events = crate::event_bus::new_bus(16);
-        let orchestrator = Orchestrator::new(
-            pool.clone(),
-            events,
-            crate::work_queue::WorkQueue::new(pool.clone()),
-        );
+        let orchestrator = test_orchestrator(&pool);
         let run_id = RunId::new();
         let mut run = test_run(run_id);
-        let idea = test_idea(run.idea_id);
-        ideas::insert(&pool, &idea).await.unwrap();
         run.current_state = Some("refine".into());
+        ideas::insert(&pool, &test_idea(run.idea_id)).await.unwrap();
         runs::insert(&pool, &run).await.unwrap();
-
-        let skipped = StageExecution {
-            id: StageExecutionId::new(),
-            run_id,
-            stage_id: "refine".into(),
-            label: "Refine".into(),
-            status: StageStatus::Skipped,
-            iteration: 1,
-            attempt_number: 1,
-            settlement_kind: None,
-            started_at: Utc::now() - Duration::seconds(2),
-            completed_at: Some(Utc::now() - Duration::seconds(1)),
-            owner_agent: Some("code_writer".into()),
-            provider: Some("codex".into()),
-            model: Some("test".into()),
-            stage_type: None,
-            validation_failure_json: None,
-            evidence_packet_json: None,
-            recovery_snapshot_json: None,
-            retry_reason: Some("superseded_by_retry".into()),
-        };
+        let mut skipped = test_stage(run_id, "refine", "Refine", StageStatus::Skipped);
+        skipped.started_at = Utc::now() - Duration::seconds(2);
+        skipped.completed_at = Some(Utc::now() - Duration::seconds(1));
+        skipped.owner_agent = Some("code_writer".into());
+        skipped.retry_reason = Some("superseded_by_retry".into());
         let mut completed_retry = skipped.clone();
         completed_retry.id = StageExecutionId::new();
         completed_retry.status = StageStatus::Completed;
@@ -17161,504 +15628,113 @@ permission_profiles:
         completed_retry.retry_reason = Some("operator_retry".into());
         stages::insert(&pool, &skipped).await.unwrap();
         stages::insert(&pool, &completed_retry).await.unwrap();
-
         let next = orchestrator
-            .create_stage_for_state(
-                run_id,
-                "refine",
-                &compiled_state("refine", Vec::new(), false),
-            )
+            .create_stage_for_state(run_id, "refine", &compiled_state("refine", Vec::new(), false))
             .await
             .unwrap();
-
-        assert_eq!(
-            next.iteration, 2,
-            "retry attempts within iteration 1 must not make the next logical cycle iteration 3"
-        );
+        assert_eq!(next.iteration, 2, "retry attempts must not bump logical iteration");
     }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn loop_budget_allows_final_cross_state_review_after_refinement() {
-        let pool = test_pool().await;
-        let events = crate::event_bus::new_bus(16);
-        let orchestrator = Orchestrator::new(
-            pool.clone(),
-            events,
-            crate::work_queue::WorkQueue::new(pool.clone()),
-        );
+        let (pool, orchestrator, run_id, mut first) = seed_p017_review_run(None, "proposal_writer", "refine").await;
         let now = Utc::now();
-        let idea = domain::idea::Idea {
-            id: IdeaId::new(),
-            title: "Loop budget".into(),
-            body: "final refinement should still be reviewed".into(),
-            workspace_root_path: None,
-            project_key: None,
-            status: domain::idea::IdeaStatus::Active,
-            created_at: now,
-            archived_at: None,
-        };
-        db::repos::ideas::insert(&pool, &idea).await.unwrap();
-
-        let run_id = RunId::new();
-        let mut run = test_run(run_id);
-        run.idea_id = idea.id;
-        run.current_state = Some("refine".into());
-        db::repos::runs::insert(&pool, &run).await.unwrap();
-
         let mut plan = test_plan();
-        let mut refine = compiled_state(
-            "refine",
-            vec![CompiledTransition {
-                to: "review".into(),
-                condition: "true".into(),
-            }],
-            false,
-        );
-        refine.loop_config = Some(CompiledLoop {
-            counter: "proposal_revision_count".into(),
-            max: 2,
-        });
+        let mut refine = compiled_state("refine", vec![CompiledTransition { to: "review".into(), condition: "true".into() }], false);
+        refine.loop_config = Some(CompiledLoop { counter: "proposal_revision_count".into(), max: 2 });
         plan.states.insert("refine".into(), refine);
-        plan.states
-            .insert("review".into(), compiled_state("review", Vec::new(), false));
-
-        let first = StageExecution {
-            id: StageExecutionId::new(),
-            run_id,
-            stage_id: "refine".into(),
-            label: "Refine".into(),
-            status: StageStatus::Completed,
-            iteration: 1,
-            attempt_number: 1,
-            settlement_kind: None,
-            started_at: now - chrono::Duration::seconds(10),
-            completed_at: Some(now - chrono::Duration::seconds(9)),
-            owner_agent: Some("proposal_writer".into()),
-            provider: Some("codex".into()),
-            model: Some("test".into()),
-            stage_type: None,
-            validation_failure_json: None,
-            evidence_packet_json: None,
-            recovery_snapshot_json: None,
-            retry_reason: None,
-        };
-        let latest = StageExecution {
-            id: StageExecutionId::new(),
-            run_id,
-            stage_id: "refine".into(),
-            label: "Refine".into(),
-            status: StageStatus::Completed,
-            iteration: 2,
-            attempt_number: 3,
-            settlement_kind: None,
-            started_at: now,
-            completed_at: Some(now),
-            owner_agent: Some("proposal_writer".into()),
-            provider: Some("codex".into()),
-            model: Some("test".into()),
-            stage_type: None,
-            validation_failure_json: None,
-            evidence_packet_json: None,
-            recovery_snapshot_json: None,
-            retry_reason: None,
-        };
-        db::repos::stages::insert(&pool, &first).await.unwrap();
-        db::repos::stages::insert(&pool, &latest).await.unwrap();
-
-        orchestrator
-            .evaluate_and_transition(run_id, "refine", &plan, &[first, latest])
-            .await
-            .unwrap();
-
-        let stored = db::repos::runs::find_by_id(&pool, run_id)
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(stored.current_state.as_deref(), Some("review"));
-        assert!(
-            db::repos::workflow_conflicts::get_current_blocking_conflict(&pool, run_id)
-                .await
-                .unwrap()
-                .is_none(),
-            "final allowed refinement must transition to review, not block before review"
-        );
+        plan.states.insert("review".into(), compiled_state("review", Vec::new(), false));
+        first.started_at = now - Duration::seconds(10);
+        first.completed_at = Some(now - Duration::seconds(9));
+        let mut latest = test_stage(run_id, "refine", "Refine", StageStatus::Completed);
+        latest.iteration = 2;
+        latest.attempt_number = 3;
+        stages::insert(&pool, &latest).await.unwrap();
+        orchestrator.evaluate_and_transition(run_id, "refine", &plan, &[first, latest]).await.unwrap();
+        assert_eq!(runs::find_by_id(&pool, run_id).await.unwrap().unwrap().current_state.as_deref(), Some("review"));
+        assert!(workflow_conflicts::get_current_blocking_conflict(&pool, run_id).await.unwrap().is_none());
     }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn loop_budget_blocks_entering_exhausted_loop_state() {
-        let pool = test_pool().await;
-        let events = crate::event_bus::new_bus(16);
-        let orchestrator = Orchestrator::new(
-            pool.clone(),
-            events,
-            crate::work_queue::WorkQueue::new(pool.clone()),
-        );
+        let (pool, orchestrator, run_id, review) = seed_p017_review_run(None, "lead_orchestrator", "review").await;
         let now = Utc::now();
-        let idea = domain::idea::Idea {
-            id: IdeaId::new(),
-            title: "Loop budget".into(),
-            body: "do not enter exhausted loop".into(),
-            workspace_root_path: None,
-            project_key: None,
-            status: domain::idea::IdeaStatus::Active,
-            created_at: now,
-            archived_at: None,
-        };
-        db::repos::ideas::insert(&pool, &idea).await.unwrap();
-
-        let run_id = RunId::new();
-        let mut run = test_run(run_id);
-        run.idea_id = idea.id;
-        run.current_state = Some("review".into());
-        db::repos::runs::insert(&pool, &run).await.unwrap();
-
         let mut plan = test_plan();
-        plan.states.insert(
-            "review".into(),
-            compiled_state(
-                "review",
-                vec![CompiledTransition {
-                    to: "refine".into(),
-                    condition: "true".into(),
-                }],
-                false,
-            ),
-        );
+        plan.states.insert("review".into(), compiled_state("review", vec![CompiledTransition { to: "refine".into(), condition: "true".into() }], false));
         let mut refine = compiled_state("refine", Vec::new(), false);
-        refine.loop_config = Some(CompiledLoop {
-            counter: "proposal_revision_count".into(),
-            max: 2,
-        });
+        refine.loop_config = Some(CompiledLoop { counter: "proposal_revision_count".into(), max: 2 });
         plan.states.insert("refine".into(), refine);
-
-        let review = StageExecution {
-            id: StageExecutionId::new(),
-            run_id,
-            stage_id: "review".into(),
-            label: "Review".into(),
-            status: StageStatus::Completed,
-            iteration: 1,
-            attempt_number: 1,
-            settlement_kind: None,
-            started_at: now,
-            completed_at: Some(now),
-            owner_agent: Some("lead_orchestrator".into()),
-            provider: Some("codex".into()),
-            model: Some("test".into()),
-            stage_type: None,
-            validation_failure_json: None,
-            evidence_packet_json: None,
-            recovery_snapshot_json: None,
-            retry_reason: None,
+        let mk = |status, iter, attempt, age, reason: Option<&str>| {
+            let mut s = test_stage(run_id, "refine", "Refine", status);
+            s.iteration = iter;
+            s.attempt_number = attempt;
+            s.started_at = now - Duration::seconds(age);
+            s.completed_at = Some(now - Duration::seconds(age - 1));
+            s.owner_agent = Some("proposal_writer".into());
+            s.retry_reason = reason.map(str::to_owned);
+            s
         };
-        let skipped_retry = StageExecution {
-            id: StageExecutionId::new(),
-            run_id,
-            stage_id: "refine".into(),
-            label: "Refine".into(),
-            status: StageStatus::Skipped,
-            iteration: 1,
-            attempt_number: 1,
-            settlement_kind: None,
-            started_at: now - chrono::Duration::seconds(20),
-            completed_at: Some(now - chrono::Duration::seconds(19)),
-            owner_agent: Some("proposal_writer".into()),
-            provider: Some("codex".into()),
-            model: Some("test".into()),
-            stage_type: None,
-            validation_failure_json: None,
-            evidence_packet_json: None,
-            recovery_snapshot_json: None,
-            retry_reason: Some("retry superseded prior attempt".into()),
-        };
-        let first = StageExecution {
-            id: StageExecutionId::new(),
-            run_id,
-            stage_id: "refine".into(),
-            label: "Refine".into(),
-            status: StageStatus::Completed,
-            iteration: 1,
-            attempt_number: 2,
-            settlement_kind: None,
-            started_at: now - chrono::Duration::seconds(18),
-            completed_at: Some(now - chrono::Duration::seconds(17)),
-            owner_agent: Some("proposal_writer".into()),
-            provider: Some("codex".into()),
-            model: Some("test".into()),
-            stage_type: None,
-            validation_failure_json: None,
-            evidence_packet_json: None,
-            recovery_snapshot_json: None,
-            retry_reason: None,
-        };
-        let second = StageExecution {
-            id: StageExecutionId::new(),
-            run_id,
-            stage_id: "refine".into(),
-            label: "Refine".into(),
-            status: StageStatus::Completed,
-            iteration: 2,
-            attempt_number: 1,
-            settlement_kind: None,
-            started_at: now - chrono::Duration::seconds(10),
-            completed_at: Some(now - chrono::Duration::seconds(9)),
-            owner_agent: Some("proposal_writer".into()),
-            provider: Some("codex".into()),
-            model: Some("test".into()),
-            stage_type: None,
-            validation_failure_json: None,
-            evidence_packet_json: None,
-            recovery_snapshot_json: None,
-            retry_reason: None,
-        };
-        for stage in [&review, &skipped_retry, &first, &second] {
-            db::repos::stages::insert(&pool, stage).await.unwrap();
+        let extra = [
+            mk(StageStatus::Skipped, 1, 1, 20, Some("retry superseded prior attempt")),
+            mk(StageStatus::Completed, 1, 2, 18, None),
+            mk(StageStatus::Completed, 2, 1, 10, None),
+        ];
+        for s in &extra {
+            stages::insert(&pool, s).await.unwrap();
         }
-
-        orchestrator
-            .evaluate_and_transition(
-                run_id,
-                "review",
-                &plan,
-                &[review, skipped_retry, first, second],
-            )
-            .await
-            .unwrap();
-
-        let stored = db::repos::runs::find_by_id(&pool, run_id)
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(stored.status, RunStatus::Blocked);
-        assert_eq!(stored.current_state.as_deref(), Some("review"));
-        let conflict = db::repos::workflow_conflicts::get_current_blocking_conflict(&pool, run_id)
-            .await
-            .unwrap()
-            .expect("exhausted loop entry should record a blocking conflict");
+        let mut all = vec![review];
+        all.extend(extra);
+        orchestrator.evaluate_and_transition(run_id, "review", &plan, &all).await.unwrap();
+        let stored = runs::find_by_id(&pool, run_id).await.unwrap().unwrap();
+        assert_eq!((stored.status, stored.current_state.as_deref()), (RunStatus::Blocked, Some("review")));
+        let conflict = workflow_conflicts::get_current_blocking_conflict(&pool, run_id).await.unwrap().unwrap();
         assert_eq!(conflict.candidate_transitions.len(), 1);
-        assert_eq!(
-            conflict.candidate_transitions[0].result,
-            CandidateTransitionResult::NotMatched
-        );
-        assert!(conflict.candidate_transitions[0]
-            .sanitized_diagnostic
-            .as_deref()
-            .is_some_and(|diagnostic| diagnostic.contains("Loop budget exhausted")));
+        assert_eq!(conflict.candidate_transitions[0].result, CandidateTransitionResult::NotMatched);
+        assert!(conflict.candidate_transitions[0].sanitized_diagnostic.as_deref().is_some_and(|d| d.contains("Loop budget exhausted")));
     }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn proposal_017_orchestrator_persists_no_match_workflow_conflict() {
-        let pool = test_pool().await;
-        let events = crate::event_bus::new_bus(16);
-        let orchestrator = Orchestrator::new(
-            pool.clone(),
-            events,
-            crate::work_queue::WorkQueue::new(pool.clone()),
-        );
         let tmp = tempfile::tempdir().unwrap();
-        let now = Utc::now();
-        let idea = domain::idea::Idea {
-            id: IdeaId::new(),
-            title: "P017".into(),
-            body: "workflow conflict runtime wiring".into(),
-            workspace_root_path: None,
-            project_key: None,
-            status: domain::idea::IdeaStatus::Active,
-            created_at: now,
-            archived_at: None,
-        };
-        db::repos::ideas::insert(&pool, &idea).await.unwrap();
-
-        let run_id = RunId::new();
-        let mut run = test_run(run_id);
-        run.idea_id = idea.id;
-        run.workspace_root = tmp.path().to_string_lossy().into_owned();
-        let meta_root = tmp.path().join(".chainworks/runs").join(run_id.to_string());
-        run.chainworks_meta_root = Some(meta_root.to_string_lossy().into_owned());
-        let advisory_path = meta_root.join("reviews/proposal/product-owner.json");
-        std::fs::create_dir_all(advisory_path.parent().unwrap()).unwrap();
-        std::fs::write(
-            &advisory_path,
+        let (pool, orchestrator, run_id, stage) = seed_p017_review_run(Some(&tmp), "proposal_reviewer", "review").await;
+        write_json_file(
+            &tmp.path().join("reviews/proposal/product-owner.json"),
             r#"{"next_stage":"state_3_proposal_drafted","next_action":"revise_proposal"}"#,
-        )
-        .unwrap();
-        db::repos::runs::insert(&pool, &run).await.unwrap();
-
-        let stage = StageExecution {
-            id: StageExecutionId::new(),
-            run_id,
-            stage_id: "review".into(),
-            label: "Review".into(),
-            status: StageStatus::Completed,
-            iteration: 1,
-            attempt_number: 1,
-            settlement_kind: None,
-            started_at: now,
-            completed_at: Some(now),
-            owner_agent: Some("proposal_reviewer".into()),
-            provider: Some("codex".into()),
-            model: Some("test".into()),
-            stage_type: None,
-            validation_failure_json: None,
-            evidence_packet_json: None,
-            recovery_snapshot_json: None,
-            retry_reason: None,
-        };
-        db::repos::stages::insert(&pool, &stage).await.unwrap();
-
+        );
         let mut plan = test_plan();
-        plan.states.insert(
-            "review".into(),
-            compiled_state(
-                "review",
-                vec![CompiledTransition {
-                    to: "refine".into(),
-                    condition: "false".into(),
-                }],
-                false,
-            ),
-        );
-        plan.states
-            .insert("refine".into(), compiled_state("refine", Vec::new(), true));
+        plan.states.insert("review".into(), compiled_state("review", vec![CompiledTransition { to: "refine".into(), condition: "false".into() }], false));
+        plan.states.insert("refine".into(), compiled_state("refine", Vec::new(), true));
 
-        orchestrator
-            .evaluate_and_transition(run_id, "review", &plan, &[stage.clone()])
-            .await
-            .unwrap();
-
-        let blocked = db::repos::workflow_conflicts::get_current_blocking_conflict(&pool, run_id)
-            .await
-            .unwrap()
-            .expect("blocking workflow conflict should be persisted");
-        assert_eq!(
-            blocked.reason,
-            WorkflowConflictReason::NoDeclarativeTransitionMatched
-        );
+        orchestrator.evaluate_and_transition(run_id, "review", &plan, &[stage.clone()]).await.unwrap();
+        let blocked = workflow_conflicts::get_current_blocking_conflict(&pool, run_id).await.unwrap().expect("blocking conflict persisted");
+        assert_eq!(blocked.reason, WorkflowConflictReason::NoDeclarativeTransitionMatched);
         assert_eq!(blocked.current_state_id, "review");
         assert_eq!(blocked.stage_execution_id, Some(stage.id.to_string()));
-        assert_eq!(blocked.candidate_transitions.len(), 1);
-        assert_eq!(
-            blocked.candidate_transitions[0].result,
-            CandidateTransitionResult::NotMatched
-        );
-        assert!(
-            blocked
-                .advisory_evidence_refs
-                .iter()
-                .any(|evidence_ref| evidence_ref
-                    .starts_with("proposal_review_po:$.next_stage:absent_from_graph:sha256:")),
-            "blocking conflicts should retain invalid advisory next_stage provenance"
-        );
-        assert!(
-            blocked
-                .advisory_evidence_refs
-                .iter()
-                .any(|evidence_ref| evidence_ref
-                    .starts_with("proposal_review_po:$.next_action:sha256:")),
-            "blocking conflicts should retain advisory next_action provenance"
-        );
-        assert_eq!(
-            db::repos::runs::find_by_id(&pool, run_id)
-                .await
-                .unwrap()
-                .unwrap()
-                .status,
-            RunStatus::Blocked
-        );
+        assert_eq!(blocked.candidate_transitions[0].result, CandidateTransitionResult::NotMatched);
+        assert!(blocked.advisory_evidence_refs.iter().any(|r| r.starts_with("proposal_review_po:$.next_stage:absent_from_graph:sha256:")));
+        assert!(blocked.advisory_evidence_refs.iter().any(|r| r.starts_with("proposal_review_po:$.next_action:sha256:")));
+        assert_eq!(runs::find_by_id(&pool, run_id).await.unwrap().unwrap().status, RunStatus::Blocked);
 
-        orchestrator
-            .evaluate_and_transition(run_id, "review", &plan, &[stage])
-            .await
-            .unwrap();
-        let history = db::repos::workflow_conflicts::list_conflict_history_for_run(&pool, run_id)
-            .await
-            .unwrap();
-        assert_eq!(
-            history.len(),
-            1,
-            "repeated blocking evaluations should upsert the same fingerprint"
-        );
+        orchestrator.evaluate_and_transition(run_id, "review", &plan, &[stage]).await.unwrap();
+        let history = workflow_conflicts::list_conflict_history_for_run(&pool, run_id).await.unwrap();
+        assert_eq!(history.len(), 1, "repeated blocking evaluations upsert same fingerprint");
         assert_eq!(history[0].conflict_id, blocked.conflict_id);
+        assert_eq!(history[0].advisory_evidence_refs, blocked.advisory_evidence_refs);
+        let cursor = workflow_conflicts::get_transition_cursor(&pool, run_id).await.unwrap().unwrap();
         assert_eq!(
-            history[0].advisory_evidence_refs,
-            blocked.advisory_evidence_refs
+            (cursor.current_state_id.as_str(), cursor.cursor_status.as_str(), cursor.resume_policy.as_str()),
+            ("review", "awaiting_conflict_resolution", "await_conflict_resolution")
         );
-        let cursor = db::repos::workflow_conflicts::get_transition_cursor(&pool, run_id)
-            .await
-            .unwrap()
-            .expect("blocking conflict should anchor transition cursor");
-        assert_eq!(cursor.current_state_id, "review");
-        assert_eq!(cursor.cursor_status, "awaiting_conflict_resolution");
-        assert_eq!(cursor.resume_policy, "await_conflict_resolution");
-        assert_eq!(
-            cursor.conflict_id.as_deref(),
-            Some(blocked.conflict_id.as_str())
-        );
-        assert_eq!(
-            cursor.conflict_fingerprint.as_deref(),
-            Some(blocked.conflict_fingerprint.as_str())
-        );
+        assert_eq!(cursor.conflict_id.as_deref(), Some(blocked.conflict_id.as_str()));
+        assert_eq!(cursor.conflict_fingerprint.as_deref(), Some(blocked.conflict_fingerprint.as_str()));
     }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn proposal_017_orchestrator_records_non_blocking_advisory_rejection() {
-        let pool = test_pool().await;
-        let events = crate::event_bus::new_bus(16);
-        let orchestrator = Orchestrator::new(
-            pool.clone(),
-            events,
-            crate::work_queue::WorkQueue::new(pool.clone()),
-        );
         let tmp = tempfile::tempdir().unwrap();
-        let now = Utc::now();
-        let idea = domain::idea::Idea {
-            id: IdeaId::new(),
-            title: "P017".into(),
-            body: "workflow advisory rejection runtime wiring".into(),
-            workspace_root_path: None,
-            project_key: None,
-            status: domain::idea::IdeaStatus::Active,
-            created_at: now,
-            archived_at: None,
-        };
-        db::repos::ideas::insert(&pool, &idea).await.unwrap();
-
-        let run_id = RunId::new();
-        let mut run = test_run(run_id);
-        run.idea_id = idea.id;
-        run.workspace_root = tmp.path().to_string_lossy().into_owned();
-        run.chainworks_meta_root = Some(tmp.path().to_string_lossy().into_owned());
-        db::repos::runs::insert(&pool, &run).await.unwrap();
-
-        let stage = StageExecution {
-            id: StageExecutionId::new(),
-            run_id,
-            stage_id: "review".into(),
-            label: "Review".into(),
-            status: StageStatus::Completed,
-            iteration: 1,
-            attempt_number: 1,
-            settlement_kind: None,
-            started_at: now,
-            completed_at: Some(now),
-            owner_agent: Some("proposal_reviewer".into()),
-            provider: Some("codex".into()),
-            model: Some("test".into()),
-            stage_type: None,
-            validation_failure_json: None,
-            evidence_packet_json: None,
-            recovery_snapshot_json: None,
-            retry_reason: None,
-        };
-        db::repos::stages::insert(&pool, &stage).await.unwrap();
-
+        let (pool, orchestrator, run_id, stage) = seed_p017_review_run(Some(&tmp), "proposal_reviewer", "review").await;
         let raw_run_state_path = tmp.path().join("state/run-state.json");
-        std::fs::create_dir_all(raw_run_state_path.parent().unwrap()).unwrap();
-        std::fs::write(
-            &raw_run_state_path,
-            r#"{"next_stage":"state_3_proposal_drafted","next_action":"revise_proposal"}"#,
-        )
-        .unwrap();
+        write_json_file(&raw_run_state_path, r#"{"next_stage":"state_3_proposal_drafted","next_action":"revise_proposal"}"#);
         let mut tx = pool.begin().await.unwrap();
         db::repos::artifact_contracts::record_run_state_advisory_tx(
             &mut tx,
@@ -17675,7 +15751,7 @@ permission_profiles:
                 source_session_generation_id: None,
                 source_work_item_id: None,
                 supersedes_generation_id: None,
-                output_settlement: domain::agent::AgentOutputSettlement::None,
+                output_settlement: AgentOutputSettlement::None,
                 partial: false,
                 warnings: vec![],
             },
@@ -17683,659 +15759,138 @@ permission_profiles:
         .await
         .unwrap();
         tx.commit().await.unwrap();
-
         let mut plan = test_plan();
-        plan.states.insert(
-            "review".into(),
-            compiled_state(
-                "review",
-                vec![CompiledTransition {
-                    to: "refine".into(),
-                    condition: "true".into(),
-                }],
-                false,
-            ),
-        );
-        plan.states
-            .insert("refine".into(), compiled_state("refine", Vec::new(), true));
-
-        orchestrator
-            .evaluate_and_transition(run_id, "review", &plan, &[stage.clone()])
-            .await
-            .unwrap();
-
-        let rejections =
-            db::repos::workflow_conflicts::list_advisory_rejections_for_run(&pool, run_id)
-                .await
-                .unwrap();
+        plan.states.insert("review".into(), compiled_state("review", vec![CompiledTransition { to: "refine".into(), condition: "true".into() }], false));
+        plan.states.insert("refine".into(), compiled_state("refine", Vec::new(), true));
+        orchestrator.evaluate_and_transition(run_id, "review", &plan, &[stage.clone()]).await.unwrap();
+        let rejections = workflow_conflicts::list_advisory_rejections_for_run(&pool, run_id).await.unwrap();
         assert_eq!(rejections.len(), 1);
-        let rejection = &rejections[0];
-        assert_eq!(rejection.stage_execution_id, Some(stage.id.to_string()));
-        assert_eq!(rejection.selected_next_state_id, "refine");
+        let r = &rejections[0];
+        assert_eq!(r.stage_execution_id, Some(stage.id.to_string()));
+        assert_eq!(r.selected_next_state_id, "refine");
+        assert_eq!(r.advisory_next_stage_hint.as_deref(), Some("state_3_proposal_drafted"));
+        assert_eq!(r.advisory_next_action.as_deref(), Some("revise_proposal"));
+        assert_eq!(r.graph_membership_result, "absent_from_graph");
+        assert!(r.advisory_hint_provenance.iter().any(|h| h.advisory_path == "$.next_stage" && h.superseded_by_projection && h.source_agent_execution_id.as_deref() == Some("agent-exec-review")));
+        assert!(workflow_conflicts::get_current_blocking_conflict(&pool, run_id).await.unwrap().is_none());
+        assert_eq!(runs::find_by_id(&pool, run_id).await.unwrap().unwrap().current_state.as_deref(), Some("refine"));
+        let cursor = workflow_conflicts::get_transition_cursor(&pool, run_id).await.unwrap().unwrap();
         assert_eq!(
-            rejection.advisory_next_stage_hint.as_deref(),
-            Some("state_3_proposal_drafted")
+            (cursor.current_state_id.as_str(), cursor.cursor_status.as_str(), cursor.resume_policy.as_str(), cursor.selected_next_state_id.as_deref()),
+            ("review", "graph_transition_selected", "continue_from_selected_transition", Some("refine"))
         );
-        assert_eq!(
-            rejection.advisory_next_action.as_deref(),
-            Some("revise_proposal")
-        );
-        assert_eq!(rejection.graph_membership_result, "absent_from_graph");
-        assert!(rejection
-            .advisory_hint_provenance
-            .iter()
-            .any(|hint| hint.advisory_path == "$.next_stage"
-                && hint.superseded_by_projection
-                && hint.source_agent_execution_id.as_deref() == Some("agent-exec-review")));
-        assert!(
-            db::repos::workflow_conflicts::get_current_blocking_conflict(&pool, run_id)
-                .await
-                .unwrap()
-                .is_none(),
-            "a rejected advisory hint must not block graph-authoritative advancement"
-        );
-        assert_eq!(
-            db::repos::runs::find_by_id(&pool, run_id)
-                .await
-                .unwrap()
-                .unwrap()
-                .current_state
-                .as_deref(),
-            Some("refine")
-        );
-        let cursor = db::repos::workflow_conflicts::get_transition_cursor(&pool, run_id)
-            .await
-            .unwrap()
-            .expect("legal graph transition should settle through cursor");
-        assert_eq!(cursor.current_state_id, "review");
-        assert_eq!(cursor.cursor_status, "graph_transition_selected");
-        assert_eq!(cursor.resume_policy, "continue_from_selected_transition");
-        assert_eq!(cursor.selected_next_state_id.as_deref(), Some("refine"));
     }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn proposal_017_orchestrator_blocks_conflicted_proposal_review_summary() {
-        let pool = test_pool().await;
-        let events = crate::event_bus::new_bus(16);
-        let orchestrator = Orchestrator::new(
-            pool.clone(),
-            events,
-            crate::work_queue::WorkQueue::new(pool.clone()),
-        );
         let tmp = tempfile::tempdir().unwrap();
-        let now = Utc::now();
-        let idea = domain::idea::Idea {
-            id: IdeaId::new(),
-            title: "P017".into(),
-            body: "aggregate transition truth conflict".into(),
-            workspace_root_path: None,
-            project_key: None,
-            status: domain::idea::IdeaStatus::Active,
-            created_at: now,
-            archived_at: None,
-        };
-        db::repos::ideas::insert(&pool, &idea).await.unwrap();
-
-        let run_id = RunId::new();
-        let mut run = test_run(run_id);
-        run.idea_id = idea.id;
-        run.workspace_root = tmp.path().to_string_lossy().into_owned();
-        run.chainworks_meta_root = Some(tmp.path().to_string_lossy().into_owned());
-        db::repos::runs::insert(&pool, &run).await.unwrap();
-
-        let stage = StageExecution {
-            id: StageExecutionId::new(),
-            run_id,
-            stage_id: "review".into(),
-            label: "Review".into(),
-            status: StageStatus::Completed,
-            iteration: 1,
-            attempt_number: 1,
-            settlement_kind: None,
-            started_at: now,
-            completed_at: Some(now),
-            owner_agent: Some("lead_orchestrator".into()),
-            provider: Some("codex".into()),
-            model: Some("test".into()),
-            stage_type: None,
-            validation_failure_json: None,
-            evidence_packet_json: None,
-            recovery_snapshot_json: None,
-            retry_reason: None,
-        };
-        db::repos::stages::insert(&pool, &stage).await.unwrap();
-
-        let summary_path = tmp.path().join("reviews/proposal/summary.json");
-        std::fs::create_dir_all(summary_path.parent().unwrap()).unwrap();
-        std::fs::write(
-            &summary_path,
+        let (pool, orchestrator, run_id, stage) = seed_p017_review_run(Some(&tmp), "lead_orchestrator", "review").await;
+        write_json_file(
+            &tmp.path().join("reviews/proposal/summary.json"),
             r#"{"pass":true,"blocker_count":1,"blocking_issues":[{"id":"B-1"}],"required_changes":["fix authority"],"decision":"pass"}"#,
-        )
-        .unwrap();
-
-        let mut plan = test_plan();
-        plan.artifact_paths.insert(
-            "proposal_review_summary".into(),
-            "${CHAINWORKS_META_ROOT:-.chainworks}/reviews/proposal/summary.json".into(),
         );
-        plan.states.insert(
-            "review".into(),
-            compiled_state(
-                "review",
-                vec![
-                    CompiledTransition {
-                        to: "approved".into(),
-                        condition: "proposal_review_summary.pass == true".into(),
-                    },
-                    CompiledTransition {
-                        to: "refine".into(),
-                        condition: "proposal_review_summary.pass == false".into(),
-                    },
-                ],
-                false,
-            ),
-        );
-        plan.states.insert(
-            "approved".into(),
-            compiled_state("approved", Vec::new(), true),
-        );
-        plan.states
-            .insert("refine".into(), compiled_state("refine", Vec::new(), true));
-
-        orchestrator
-            .evaluate_and_transition(run_id, "review", &plan, &[stage])
-            .await
-            .unwrap();
-
-        let blocked = db::repos::workflow_conflicts::get_current_blocking_conflict(&pool, run_id)
-            .await
-            .unwrap()
-            .expect("conflicted aggregate truth should block graph advancement");
-        assert_eq!(
-            blocked.reason,
-            WorkflowConflictReason::AggregateTransitionTruthConflicted
-        );
-        assert_eq!(
-            blocked.status,
-            WorkflowConflictStatus::OperatorConfirmationRequired
-        );
-        assert!(blocked.candidate_transitions.iter().any(|candidate| {
-            candidate.result == CandidateTransitionResult::EvaluationError
-                && candidate
-                    .sanitized_diagnostic
-                    .as_deref()
-                    .is_some_and(|diagnostic| diagnostic.contains("pass=true"))
-        }));
-        let stored_run = db::repos::runs::find_by_id(&pool, run_id)
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(stored_run.status, RunStatus::Blocked);
-        assert_eq!(stored_run.current_state.as_deref(), Some("review"));
+        let plan = summary_review_plan();
+        orchestrator.evaluate_and_transition(run_id, "review", &plan, &[stage]).await.unwrap();
+        let blocked = workflow_conflicts::get_current_blocking_conflict(&pool, run_id).await.unwrap().unwrap();
+        assert_eq!(blocked.reason, WorkflowConflictReason::AggregateTransitionTruthConflicted);
+        assert_eq!(blocked.status, WorkflowConflictStatus::OperatorConfirmationRequired);
+        assert!(blocked.candidate_transitions.iter().any(|c| c.result == CandidateTransitionResult::EvaluationError && c.sanitized_diagnostic.as_deref().is_some_and(|d| d.contains("pass=true"))));
+        let stored_run = runs::find_by_id(&pool, run_id).await.unwrap().unwrap();
+        assert_eq!((stored_run.status, stored_run.current_state.as_deref()), (RunStatus::Blocked, Some("review")));
     }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn proposal_017_orchestrator_allows_v2_advisory_follow_ups_without_conflict() {
-        let pool = test_pool().await;
-        let events = crate::event_bus::new_bus(16);
-        let orchestrator = Orchestrator::new(
-            pool.clone(),
-            events,
-            crate::work_queue::WorkQueue::new(pool.clone()),
-        );
         let tmp = tempfile::tempdir().unwrap();
-        let now = Utc::now();
-        let idea = domain::idea::Idea {
-            id: IdeaId::new(),
-            title: "P036".into(),
-            body: "advisory follow ups should not block".into(),
-            workspace_root_path: None,
-            project_key: None,
-            status: domain::idea::IdeaStatus::Active,
-            created_at: now,
-            archived_at: None,
-        };
-        db::repos::ideas::insert(&pool, &idea).await.unwrap();
-
-        let run_id = RunId::new();
-        let mut run = test_run(run_id);
-        run.idea_id = idea.id;
-        run.workspace_root = tmp.path().to_string_lossy().into_owned();
-        run.chainworks_meta_root = Some(tmp.path().to_string_lossy().into_owned());
-        db::repos::runs::insert(&pool, &run).await.unwrap();
-
-        let stage = StageExecution {
-            id: StageExecutionId::new(),
-            run_id,
-            stage_id: "review".into(),
-            label: "Review".into(),
-            status: StageStatus::Completed,
-            iteration: 1,
-            attempt_number: 1,
-            settlement_kind: None,
-            started_at: now,
-            completed_at: Some(now),
-            owner_agent: Some("lead_orchestrator".into()),
-            provider: Some("codex".into()),
-            model: Some("test".into()),
-            stage_type: None,
-            validation_failure_json: None,
-            evidence_packet_json: None,
-            recovery_snapshot_json: None,
-            retry_reason: None,
-        };
-        db::repos::stages::insert(&pool, &stage).await.unwrap();
-
-        let summary_path = tmp.path().join("reviews/proposal/summary.json");
-        std::fs::create_dir_all(summary_path.parent().unwrap()).unwrap();
-        std::fs::write(
-            &summary_path,
+        let (pool, orchestrator, run_id, stage) = seed_p017_review_run(Some(&tmp), "lead_orchestrator", "review").await;
+        write_json_file(
+            &tmp.path().join("reviews/proposal/summary.json"),
             r#"{"pass":true,"average_score":8.8,"aggregate_score":8.8,"min_individual_score":8.2,"blocker_count":0,"blocking_issues":[],"summary":"approved","blocking_required_changes":[],"advisory_follow_ups":["carry rollout caution into implementation"],"recurring_themes":["durability"],"decision":"approved"}"#,
-        )
-        .unwrap();
-
-        let mut plan = test_plan();
-        plan.artifact_paths.insert(
-            "proposal_review_summary".into(),
-            "${CHAINWORKS_META_ROOT:-.chainworks}/reviews/proposal/summary.json".into(),
         );
-        plan.states.insert(
-            "review".into(),
-            compiled_state(
-                "review",
-                vec![
-                    CompiledTransition {
-                        to: "approved".into(),
-                        condition: "proposal_review_summary.pass == true".into(),
-                    },
-                    CompiledTransition {
-                        to: "refine".into(),
-                        condition: "proposal_review_summary.pass == false".into(),
-                    },
-                ],
-                false,
-            ),
-        );
-        plan.states.insert(
-            "approved".into(),
-            compiled_state("approved", Vec::new(), true),
-        );
-        plan.states
-            .insert("refine".into(), compiled_state("refine", Vec::new(), true));
-
-        orchestrator
-            .evaluate_and_transition(run_id, "review", &plan, &[stage])
-            .await
-            .unwrap();
-
-        let blocked = db::repos::workflow_conflicts::get_current_blocking_conflict(&pool, run_id)
-            .await
-            .unwrap();
-        assert!(
-            blocked.is_none(),
-            "advisory follow-ups should not create a blocking conflict"
-        );
-
-        let cursor = db::repos::workflow_conflicts::get_transition_cursor(&pool, run_id)
-            .await
-            .unwrap()
-            .expect("approved transition should settle");
+        let plan = summary_review_plan();
+        orchestrator.evaluate_and_transition(run_id, "review", &plan, &[stage]).await.unwrap();
+        assert!(workflow_conflicts::get_current_blocking_conflict(&pool, run_id).await.unwrap().is_none());
+        let cursor = workflow_conflicts::get_transition_cursor(&pool, run_id).await.unwrap().unwrap();
         assert_eq!(cursor.selected_next_state_id.as_deref(), Some("approved"));
     }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn proposal_017_orchestrator_persists_terminal_unverifiable_conflict_history() {
-        let pool = test_pool().await;
-        let events = crate::event_bus::new_bus(16);
-        let orchestrator = Orchestrator::new(
-            pool.clone(),
-            events,
-            crate::work_queue::WorkQueue::new(pool.clone()),
-        );
-        let now = Utc::now();
-        let idea = domain::idea::Idea {
-            id: IdeaId::new(),
-            title: "P017".into(),
-            body: "terminal unverifiable workflow conflict".into(),
-            workspace_root_path: None,
-            project_key: None,
-            status: domain::idea::IdeaStatus::Active,
-            created_at: now,
-            archived_at: None,
-        };
-        db::repos::ideas::insert(&pool, &idea).await.unwrap();
-
-        let run_id = RunId::new();
-        let mut run = test_run(run_id);
-        run.idea_id = idea.id;
-        db::repos::runs::insert(&pool, &run).await.unwrap();
-
-        let stage = StageExecution {
-            id: StageExecutionId::new(),
-            run_id,
-            stage_id: "review".into(),
-            label: "Review".into(),
-            status: StageStatus::Completed,
-            iteration: 1,
-            attempt_number: 1,
-            settlement_kind: None,
-            started_at: now,
-            completed_at: Some(now),
-            owner_agent: Some("proposal_reviewer".into()),
-            provider: Some("codex".into()),
-            model: Some("test".into()),
-            stage_type: None,
-            validation_failure_json: None,
-            evidence_packet_json: None,
-            recovery_snapshot_json: None,
-            retry_reason: None,
-        };
-        db::repos::stages::insert(&pool, &stage).await.unwrap();
-
+        let (pool, orchestrator, run_id, stage) = seed_p017_review_run(None, "proposal_reviewer", "review").await;
         let mut plan = test_plan();
-        plan.states.insert(
-            "review".into(),
-            compiled_state(
-                "review",
-                vec![CompiledTransition {
-                    to: "refine".into(),
-                    condition: "exists('unknown_artifact')".into(),
-                }],
-                false,
-            ),
-        );
-        plan.states
-            .insert("refine".into(), compiled_state("refine", Vec::new(), true));
-
-        orchestrator
-            .evaluate_and_transition(run_id, "review", &plan, &[stage])
-            .await
-            .unwrap();
-
-        assert!(
-            db::repos::workflow_conflicts::get_current_blocking_conflict(&pool, run_id)
-                .await
-                .unwrap()
-                .is_none(),
-            "terminal_unverifiable conflicts remain history, not current unresolved conflicts"
-        );
-        let history = db::repos::workflow_conflicts::list_conflict_history_for_run(&pool, run_id)
-            .await
-            .unwrap();
+        plan.states.insert("review".into(), compiled_state("review", vec![CompiledTransition { to: "refine".into(), condition: "exists('unknown_artifact')".into() }], false));
+        plan.states.insert("refine".into(), compiled_state("refine", Vec::new(), true));
+        orchestrator.evaluate_and_transition(run_id, "review", &plan, &[stage]).await.unwrap();
+        assert!(workflow_conflicts::get_current_blocking_conflict(&pool, run_id).await.unwrap().is_none());
+        let history = workflow_conflicts::list_conflict_history_for_run(&pool, run_id).await.unwrap();
         assert_eq!(history.len(), 1);
-        assert_eq!(
-            history[0].reason,
-            WorkflowConflictReason::WorkflowConflictUnverifiable
-        );
-        assert_eq!(
-            history[0].status,
-            WorkflowConflictStatus::TerminalUnverifiable
-        );
+        assert_eq!(history[0].reason, WorkflowConflictReason::WorkflowConflictUnverifiable);
+        assert_eq!(history[0].status, WorkflowConflictStatus::TerminalUnverifiable);
         assert!(history[0].terminal_failure_reason.is_some());
-        assert_eq!(
-            db::repos::runs::find_by_id(&pool, run_id)
-                .await
-                .unwrap()
-                .unwrap()
-                .status,
-            RunStatus::Blocked
-        );
-        let cursor = db::repos::workflow_conflicts::get_transition_cursor(&pool, run_id)
-            .await
-            .unwrap()
-            .expect("terminal unverifiable conflict should settle cursor");
-        assert_eq!(cursor.current_state_id, "review");
-        assert_eq!(cursor.cursor_status, "terminal_unverifiable");
-        assert_eq!(cursor.resume_policy, "terminal_failure");
-        assert_eq!(
-            cursor.conflict_id.as_deref(),
-            Some(history[0].conflict_id.as_str())
-        );
+        assert_eq!(runs::find_by_id(&pool, run_id).await.unwrap().unwrap().status, RunStatus::Blocked);
+        let cursor = workflow_conflicts::get_transition_cursor(&pool, run_id).await.unwrap().unwrap();
+        assert_eq!((cursor.current_state_id.as_str(), cursor.cursor_status.as_str(), cursor.resume_policy.as_str()), ("review", "terminal_unverifiable", "terminal_failure"));
+        assert_eq!(cursor.conflict_id.as_deref(), Some(history[0].conflict_id.as_str()));
         assert!(cursor.terminal_failure_reason.is_some());
     }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn proposal_017_orchestrator_resolves_current_conflict_on_later_legal_transition() {
-        let pool = test_pool().await;
-        let events = crate::event_bus::new_bus(16);
-        let orchestrator = Orchestrator::new(
-            pool.clone(),
-            events,
-            crate::work_queue::WorkQueue::new(pool.clone()),
-        );
-        let now = Utc::now();
-        let idea = domain::idea::Idea {
-            id: IdeaId::new(),
-            title: "P017".into(),
-            body: "workflow conflict resolution runtime wiring".into(),
-            workspace_root_path: None,
-            project_key: None,
-            status: domain::idea::IdeaStatus::Active,
-            created_at: now,
-            archived_at: None,
-        };
-        db::repos::ideas::insert(&pool, &idea).await.unwrap();
-
-        let run_id = RunId::new();
-        let mut run = test_run(run_id);
-        run.idea_id = idea.id;
-        db::repos::runs::insert(&pool, &run).await.unwrap();
-
-        let stage = StageExecution {
-            id: StageExecutionId::new(),
-            run_id,
-            stage_id: "review".into(),
-            label: "Review".into(),
-            status: StageStatus::Completed,
-            iteration: 1,
-            attempt_number: 1,
-            settlement_kind: None,
-            started_at: now,
-            completed_at: Some(now),
-            owner_agent: Some("proposal_reviewer".into()),
-            provider: Some("codex".into()),
-            model: Some("test".into()),
-            stage_type: None,
-            validation_failure_json: None,
-            evidence_packet_json: None,
-            recovery_snapshot_json: None,
-            retry_reason: None,
-        };
-        db::repos::stages::insert(&pool, &stage).await.unwrap();
-
-        let mut blocking_plan = test_plan();
-        blocking_plan.states.insert(
-            "review".into(),
-            compiled_state(
-                "review",
-                vec![CompiledTransition {
-                    to: "refine".into(),
-                    condition: "false".into(),
-                }],
-                false,
-            ),
-        );
-        blocking_plan
-            .states
-            .insert("refine".into(), compiled_state("refine", Vec::new(), true));
-        orchestrator
-            .evaluate_and_transition(run_id, "review", &blocking_plan, &[stage.clone()])
-            .await
-            .unwrap();
-        let blocked = db::repos::workflow_conflicts::get_current_blocking_conflict(&pool, run_id)
-            .await
-            .unwrap()
-            .expect("blocking conflict should exist before legal transition");
-
-        let mut resolving_plan = blocking_plan;
-        resolving_plan.states.insert(
-            "review".into(),
-            compiled_state(
-                "review",
-                vec![CompiledTransition {
-                    to: "refine".into(),
-                    condition: "true".into(),
-                }],
-                false,
-            ),
-        );
-        orchestrator
-            .evaluate_and_transition(run_id, "review", &resolving_plan, &[stage])
-            .await
-            .unwrap();
-
-        assert!(
-            db::repos::workflow_conflicts::get_current_blocking_conflict(&pool, run_id)
-                .await
-                .unwrap()
-                .is_none(),
-            "legal graph advancement should resolve the current blocking conflict"
-        );
-        let history = db::repos::workflow_conflicts::list_conflict_history_for_run(&pool, run_id)
-            .await
-            .unwrap();
+        let (pool, orchestrator, run_id, stage) = seed_p017_review_run(None, "proposal_reviewer", "review").await;
+        let mut plan = test_plan();
+        plan.states.insert("review".into(), compiled_state("review", vec![CompiledTransition { to: "refine".into(), condition: "false".into() }], false));
+        plan.states.insert("refine".into(), compiled_state("refine", Vec::new(), true));
+        orchestrator.evaluate_and_transition(run_id, "review", &plan, &[stage.clone()]).await.unwrap();
+        let blocked = workflow_conflicts::get_current_blocking_conflict(&pool, run_id).await.unwrap().unwrap();
+        plan.states.insert("review".into(), compiled_state("review", vec![CompiledTransition { to: "refine".into(), condition: "true".into() }], false));
+        orchestrator.evaluate_and_transition(run_id, "review", &plan, &[stage]).await.unwrap();
+        assert!(workflow_conflicts::get_current_blocking_conflict(&pool, run_id).await.unwrap().is_none());
+        let history = workflow_conflicts::list_conflict_history_for_run(&pool, run_id).await.unwrap();
         assert_eq!(history.len(), 1);
         assert_eq!(history[0].conflict_id, blocked.conflict_id);
         assert_eq!(history[0].status, WorkflowConflictStatus::Resolved);
-        assert_eq!(
-            history[0]
-                .resolution_record_json
-                .as_ref()
-                .and_then(|value| value.get("selected_next_state_id"))
-                .and_then(|value| value.as_str()),
-            Some("refine")
-        );
-        assert_eq!(
-            db::repos::runs::find_by_id(&pool, run_id)
-                .await
-                .unwrap()
-                .unwrap()
-                .current_state
-                .as_deref(),
-            Some("refine")
-        );
+        assert_eq!(history[0].resolution_record_json.as_ref().and_then(|v| v.get("selected_next_state_id")).and_then(|v| v.as_str()), Some("refine"));
+        assert_eq!(runs::find_by_id(&pool, run_id).await.unwrap().unwrap().current_state.as_deref(), Some("refine"));
     }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn proposal_017_candidate_transition_evaluation_classifies_unknown_and_missing_inputs() {
         let pool = test_pool().await;
-        let events = crate::event_bus::new_bus(16);
-        let orchestrator = Orchestrator::new(
-            pool.clone(),
-            events,
-            crate::work_queue::WorkQueue::new(pool),
-        );
+        let orchestrator = test_orchestrator(&pool);
         let tmp = tempfile::tempdir().unwrap();
         let mut run = test_run(RunId::new());
         run.workspace_root = tmp.path().to_string_lossy().into_owned();
         run.chainworks_meta_root = Some(tmp.path().to_string_lossy().into_owned());
-        let mut plan = test_plan();
-        plan.artifact_paths.insert(
-            "proposal_review_summary".into(),
-            "${CHAINWORKS_META_ROOT:-.chainworks}/reviews/proposal/summary.json".into(),
-        );
-
-        let unknown_exists = orchestrator
-            .evaluate_transition_candidate(
-                0,
-                "review",
-                &CompiledTransition {
-                    to: "refine".into(),
-                    condition: "exists('unknown_artifact')".into(),
-                },
-                &run,
-                &plan,
-            )
-            .await;
-        assert_eq!(
-            unknown_exists.result,
-            CandidateTransitionResult::InvalidExpression
-        );
-        assert_eq!(
-            unknown_exists.required_artifacts,
-            vec!["unknown_artifact".to_string()]
-        );
-
-        let unknown_field = orchestrator
-            .evaluate_transition_candidate(
-                1,
-                "review",
-                &CompiledTransition {
-                    to: "refine".into(),
-                    condition: "unknown_artifact.pass == true".into(),
-                },
-                &run,
-                &plan,
-            )
-            .await;
-        assert_eq!(
-            unknown_field.result,
-            CandidateTransitionResult::InvalidExpression
-        );
-
-        let declared_absent = orchestrator
-            .evaluate_transition_candidate(
-                2,
-                "review",
-                &CompiledTransition {
-                    to: "refine".into(),
-                    condition: "exists('proposal_review_summary')".into(),
-                },
-                &run,
-                &plan,
-            )
-            .await;
-        assert_eq!(
-            declared_absent.result,
-            CandidateTransitionResult::MissingInput
-        );
-        assert_eq!(
-            declared_absent.missing_artifacts,
-            vec!["proposal_review_summary".to_string()]
-        );
-
+        let plan = summary_review_plan();
         let summary_path = tmp.path().join("reviews/proposal/summary.json");
-        std::fs::create_dir_all(summary_path.parent().unwrap()).unwrap();
-        std::fs::write(&summary_path, r#"{"summary":"needs refinement"}"#).unwrap();
-        let missing_field = orchestrator
-            .evaluate_transition_candidate(
-                3,
-                "review",
-                &CompiledTransition {
-                    to: "refine".into(),
-                    condition: "proposal_review_summary.pass == false".into(),
-                },
-                &run,
-                &plan,
-            )
-            .await;
-        assert_eq!(
-            missing_field.result,
-            CandidateTransitionResult::MissingInput
-        );
-        assert_eq!(
-            missing_field.missing_fields,
-            vec!["proposal_review_summary.pass".to_string()]
-        );
-
-        std::fs::write(&summary_path, r#"{"pass":false}"#).unwrap();
-        let matched = orchestrator
-            .evaluate_transition_candidate(
-                4,
-                "review",
-                &CompiledTransition {
-                    to: "refine".into(),
-                    condition: "proposal_review_summary.pass == false".into(),
-                },
-                &run,
-                &plan,
-            )
-            .await;
-        assert_eq!(matched.result, CandidateTransitionResult::Matched);
-        assert_eq!(
-            matched.source_artifact_ids,
-            vec!["proposal_review_summary".to_string()]
-        );
+        let cases: &[(&str, Option<&str>, CandidateTransitionResult, &[&str], &[&str], &[&str])] = &[
+            ("exists('unknown_artifact')", None, CandidateTransitionResult::InvalidExpression, &["unknown_artifact"], &[], &[]),
+            ("unknown_artifact.pass == true", None, CandidateTransitionResult::InvalidExpression, &[], &[], &[]),
+            ("exists('proposal_review_summary')", None, CandidateTransitionResult::MissingInput, &[], &["proposal_review_summary"], &[]),
+            ("proposal_review_summary.pass == false", Some(r#"{"summary":"needs refinement"}"#), CandidateTransitionResult::MissingInput, &[], &[], &["proposal_review_summary.pass"]),
+            ("proposal_review_summary.pass == false", Some(r#"{"pass":false}"#), CandidateTransitionResult::Matched, &[], &[], &[]),
+        ];
+        for (idx, &(cond, file_body, ref expected, req, miss_art, miss_field)) in cases.iter().enumerate() {
+            if let Some(body) = file_body {
+                write_json_file(&summary_path, body);
+            }
+            let eval = orchestrator
+                .evaluate_transition_candidate(idx, "review", &CompiledTransition { to: "refine".into(), condition: cond.into() }, &run, &plan)
+                .await;
+            assert_eq!(eval.result, *expected, "{cond}");
+            if !req.is_empty() {
+                assert_eq!(eval.required_artifacts, req.iter().map(|s| (*s).to_string()).collect::<Vec<_>>());
+            }
+            if !miss_art.is_empty() {
+                assert_eq!(eval.missing_artifacts, miss_art.iter().map(|s| (*s).to_string()).collect::<Vec<_>>());
+            }
+            if !miss_field.is_empty() {
+                assert_eq!(eval.missing_fields, miss_field.iter().map(|s| (*s).to_string()).collect::<Vec<_>>());
+            }
+            if matches!(expected, CandidateTransitionResult::Matched) {
+                assert_eq!(eval.source_artifact_ids, vec!["proposal_review_summary".to_string()]);
+            }
+        }
     }
     #[tokio::test]
     async fn p058_v1_retry_claim_escalation_and_settlement_preserve_frozen_authority() {

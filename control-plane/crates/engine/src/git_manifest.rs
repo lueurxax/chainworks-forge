@@ -108,31 +108,18 @@ impl GitManifestRunner {
         }
 
         let inside_worktree = match self
-            .run_git_text(&["rev-parse", "--is-inside-work-tree"])
+            .run_git_text_or_manifest(
+                &["rev-parse", "--is-inside-work-tree"],
+                "git rev-parse timed out",
+                Some(format!(
+                    "not a git repository: {}",
+                    self.worktree_root.display()
+                )),
+            )
             .await
         {
             Ok(output) => output.trim() == "true",
-            Err(GitCommandError::NotGitRepository(_)) => {
-                return Ok(ChangedFilesManifest::with_status(
-                    GitManifestStatus::NotGitRepository,
-                    vec![format!(
-                        "not a git repository: {}",
-                        self.worktree_root.display()
-                    )],
-                ));
-            }
-            Err(GitCommandError::Timeout) => {
-                return Ok(ChangedFilesManifest::with_status(
-                    GitManifestStatus::Timeout,
-                    vec!["git rev-parse timed out".to_string()],
-                ));
-            }
-            Err(GitCommandError::CommandFailed(message)) => {
-                return Ok(ChangedFilesManifest::with_status(
-                    GitManifestStatus::CommandFailed,
-                    vec![message],
-                ));
-            }
+            Err(manifest) => return Ok(manifest),
         };
         if !inside_worktree {
             return Ok(ChangedFilesManifest::with_status(
@@ -143,26 +130,16 @@ impl GitManifestRunner {
                 )],
             ));
         }
-        let git_top_level = match self.run_git_text(&["rev-parse", "--show-toplevel"]).await {
+        let git_top_level = match self
+            .run_git_text_or_manifest(
+                &["rev-parse", "--show-toplevel"],
+                "git rev-parse --show-toplevel timed out",
+                None,
+            )
+            .await
+        {
             Ok(output) => output.trim().to_string(),
-            Err(GitCommandError::Timeout) => {
-                return Ok(ChangedFilesManifest::with_status(
-                    GitManifestStatus::Timeout,
-                    vec!["git rev-parse --show-toplevel timed out".to_string()],
-                ));
-            }
-            Err(GitCommandError::NotGitRepository(message)) => {
-                return Ok(ChangedFilesManifest::with_status(
-                    GitManifestStatus::NotGitRepository,
-                    vec![message],
-                ));
-            }
-            Err(GitCommandError::CommandFailed(message)) => {
-                return Ok(ChangedFilesManifest::with_status(
-                    GitManifestStatus::CommandFailed,
-                    vec![message],
-                ));
-            }
+            Err(manifest) => return Ok(manifest),
         };
         let requested_root = std::fs::canonicalize(&self.worktree_root)
             .unwrap_or_else(|_| self.worktree_root.clone());
@@ -180,72 +157,30 @@ impl GitManifestRunner {
         }
 
         let status_output = match self
-            .run_git_bytes(&["status", "--porcelain=v1", "-z", "--untracked-files=all"])
+            .run_git_bytes_or_manifest(
+                &["status", "--porcelain=v1", "-z", "--untracked-files=all"],
+                "git status timed out",
+            )
             .await
         {
             Ok(output) => output,
-            Err(GitCommandError::Timeout) => {
-                return Ok(ChangedFilesManifest::with_status(
-                    GitManifestStatus::Timeout,
-                    vec!["git status timed out".to_string()],
-                ));
-            }
-            Err(GitCommandError::NotGitRepository(message)) => {
-                return Ok(ChangedFilesManifest::with_status(
-                    GitManifestStatus::NotGitRepository,
-                    vec![message],
-                ));
-            }
-            Err(GitCommandError::CommandFailed(message)) => {
-                return Ok(ChangedFilesManifest::with_status(
-                    GitManifestStatus::CommandFailed,
-                    vec![message],
-                ));
-            }
+            Err(manifest) => return Ok(manifest),
         };
 
-        let diff_names = match self.run_git_bytes(&["diff", "--name-only", "-z"]).await {
+        let diff_names = match self
+            .run_git_bytes_or_manifest(&["diff", "--name-only", "-z"], "git diff --name-only timed out")
+            .await
+        {
             Ok(output) => parse_nul_paths(&output),
-            Err(GitCommandError::Timeout) => {
-                return Ok(ChangedFilesManifest::with_status(
-                    GitManifestStatus::Timeout,
-                    vec!["git diff --name-only timed out".to_string()],
-                ));
-            }
-            Err(GitCommandError::NotGitRepository(message)) => {
-                return Ok(ChangedFilesManifest::with_status(
-                    GitManifestStatus::NotGitRepository,
-                    vec![message],
-                ));
-            }
-            Err(GitCommandError::CommandFailed(message)) => {
-                return Ok(ChangedFilesManifest::with_status(
-                    GitManifestStatus::CommandFailed,
-                    vec![message],
-                ));
-            }
+            Err(manifest) => return Ok(manifest),
         };
 
-        let diff_stat_text = match self.run_git_text(&["diff", "--stat"]).await {
+        let diff_stat_text = match self
+            .run_git_text_or_manifest(&["diff", "--stat"], "git diff --stat timed out", None)
+            .await
+        {
             Ok(output) => output,
-            Err(GitCommandError::Timeout) => {
-                return Ok(ChangedFilesManifest::with_status(
-                    GitManifestStatus::Timeout,
-                    vec!["git diff --stat timed out".to_string()],
-                ));
-            }
-            Err(GitCommandError::NotGitRepository(message)) => {
-                return Ok(ChangedFilesManifest::with_status(
-                    GitManifestStatus::NotGitRepository,
-                    vec![message],
-                ));
-            }
-            Err(GitCommandError::CommandFailed(message)) => {
-                return Ok(ChangedFilesManifest::with_status(
-                    GitManifestStatus::CommandFailed,
-                    vec![message],
-                ));
-            }
+            Err(manifest) => return Ok(manifest),
         };
 
         let mut manifest = parse_porcelain_status(&status_output);
@@ -254,6 +189,27 @@ impl GitManifestRunner {
         }
         manifest.diff_stat_text = diff_stat_text;
         Ok(manifest)
+    }
+
+    async fn run_git_text_or_manifest(
+        &self,
+        args: &[&str],
+        timeout_msg: &str,
+        not_git_msg: Option<String>,
+    ) -> Result<String, ChangedFilesManifest> {
+        self.run_git_text(args)
+            .await
+            .map_err(|error| git_err_to_manifest(error, timeout_msg, not_git_msg))
+    }
+
+    async fn run_git_bytes_or_manifest(
+        &self,
+        args: &[&str],
+        timeout_msg: &str,
+    ) -> Result<Vec<u8>, ChangedFilesManifest> {
+        self.run_git_bytes(args)
+            .await
+            .map_err(|error| git_err_to_manifest(error, timeout_msg, None))
     }
 
     async fn run_git_text(&self, args: &[&str]) -> Result<String, GitCommandError> {
@@ -272,15 +228,15 @@ impl GitManifestRunner {
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
             .spawn()
-            .map_err(|error| GitCommandError::CommandFailed(error.to_string()))?;
+            .map_err(command_failed)?;
         let mut stdout = child
             .stdout
             .take()
-            .ok_or_else(|| GitCommandError::CommandFailed("git stdout pipe missing".to_string()))?;
+            .ok_or_else(|| command_failed("git stdout pipe missing"))?;
         let mut stderr = child
             .stderr
             .take()
-            .ok_or_else(|| GitCommandError::CommandFailed("git stderr pipe missing".to_string()))?;
+            .ok_or_else(|| command_failed("git stderr pipe missing"))?;
         let stdout_task = tokio::spawn(async move {
             let mut bytes = Vec::new();
             stdout.read_to_end(&mut bytes).await.map(|_| bytes)
@@ -291,9 +247,7 @@ impl GitManifestRunner {
         });
 
         let status = match timeout(self.timeout, child.wait()).await {
-            Ok(output) => {
-                output.map_err(|error| GitCommandError::CommandFailed(error.to_string()))?
-            }
+            Ok(output) => output.map_err(command_failed)?,
             Err(_) => {
                 let _ = child.start_kill();
                 let _ = timeout(Duration::from_secs(1), child.wait()).await;
@@ -304,12 +258,12 @@ impl GitManifestRunner {
         };
         let stdout = stdout_task
             .await
-            .map_err(|error| GitCommandError::CommandFailed(error.to_string()))?
-            .map_err(|error| GitCommandError::CommandFailed(error.to_string()))?;
+            .map_err(command_failed)?
+            .map_err(command_failed)?;
         let stderr = stderr_task
             .await
-            .map_err(|error| GitCommandError::CommandFailed(error.to_string()))?
-            .map_err(|error| GitCommandError::CommandFailed(error.to_string()))?;
+            .map_err(command_failed)?
+            .map_err(command_failed)?;
 
         if status.success() {
             return Ok(stdout);
@@ -336,6 +290,26 @@ enum GitCommandError {
     Timeout,
     NotGitRepository(String),
     CommandFailed(String),
+}
+
+fn command_failed(error: impl ToString) -> GitCommandError {
+    GitCommandError::CommandFailed(error.to_string())
+}
+
+fn git_err_to_manifest(
+    error: GitCommandError,
+    timeout_msg: &str,
+    not_git_msg: Option<String>,
+) -> ChangedFilesManifest {
+    let (status, message) = match error {
+        GitCommandError::Timeout => (GitManifestStatus::Timeout, timeout_msg.to_string()),
+        GitCommandError::NotGitRepository(message) => (
+            GitManifestStatus::NotGitRepository,
+            not_git_msg.unwrap_or(message),
+        ),
+        GitCommandError::CommandFailed(message) => (GitManifestStatus::CommandFailed, message),
+    };
+    ChangedFilesManifest::with_status(status, vec![message])
 }
 
 impl ChangedFilesManifest {

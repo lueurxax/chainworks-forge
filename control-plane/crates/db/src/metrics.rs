@@ -424,6 +424,19 @@ fn p089_all_bounded(values: &[(&str, &[&str])]) -> bool {
     values.iter().all(|(value, domain)| domain.contains(value))
 }
 
+fn record_p089_bounded_counter(name: &str, labels: &[(&str, &str, &[&str])]) {
+    if !labels.iter().all(|(_, value, domain)| domain.contains(value)) {
+        record_p089_metric_health("fail");
+        return;
+    }
+    let suffix = labels
+        .iter()
+        .map(|(key, value, _)| format!("{key}={value}"))
+        .collect::<Vec<_>>()
+        .join(",");
+    increment_labeled_counter(name, &suffix);
+}
+
 pub fn record_p089_inventory_scan(status: &str, root_kind: &str, mode: &str, duration_ms: u64) {
     if !p089_all_bounded(&[
         (status, P089_STATUS_DOMAIN),
@@ -492,38 +505,26 @@ pub fn record_p089_scan_rejected(reason: &str, mode: &str) {
 }
 
 pub fn record_p089_cancel(source: &str, terminal_status: &str) {
-    let source = match source {
-        "explicit_operator" | "refresh_supersede" | "transport_close" | "daemon_shutdown" => source,
-        _ => {
-            record_p089_metric_health("fail");
-            return;
-        }
-    };
-    if !P089_STATUS_DOMAIN.contains(&terminal_status) {
-        record_p089_metric_health("fail");
-        return;
-    }
-    increment_labeled_counter(
+    const SOURCES: &[&str] = &[
+        "explicit_operator",
+        "refresh_supersede",
+        "transport_close",
+        "daemon_shutdown",
+    ];
+    record_p089_bounded_counter(
         "temp_artifact_inventory_cancel_total",
-        &format!("source={source},terminal_status={terminal_status}"),
+        &[
+            ("source", source, SOURCES),
+            ("terminal_status", terminal_status, P089_STATUS_DOMAIN),
+        ],
     );
 }
 
 pub fn record_p089_deadline_exceeded(phase: &str, mode: &str) {
-    let phase = match phase {
-        "queue_wait" | "enumeration" | "size_estimation" => phase,
-        _ => {
-            record_p089_metric_health("fail");
-            return;
-        }
-    };
-    if !P089_MODE_DOMAIN.contains(&mode) {
-        record_p089_metric_health("fail");
-        return;
-    }
-    increment_labeled_counter(
+    const PHASES: &[&str] = &["queue_wait", "enumeration", "size_estimation"];
+    record_p089_bounded_counter(
         "temp_artifact_inventory_deadline_exceeded_total",
-        &format!("phase={phase},mode={mode}"),
+        &[("phase", phase, PHASES), ("mode", mode, P089_MODE_DOMAIN)],
     );
 }
 
@@ -540,96 +541,64 @@ pub fn record_p089_queue_wait(mode: &str, queue_wait_ms: u64) {
 }
 
 pub fn record_p089_permit_reclaimed(scope: &str, reason: &str) {
-    let scope = match scope {
-        "context" | "global" => scope,
-        _ => {
-            record_p089_metric_health("fail");
-            return;
-        }
-    };
-    let reason = match reason {
-        "panic" | "unwind" | "shutdown_backstop" | "timeout" | "cancelled" => reason,
-        _ => {
-            record_p089_metric_health("fail");
-            return;
-        }
-    };
-    increment_labeled_counter(
+    const SCOPES: &[&str] = &["context", "global"];
+    const REASONS: &[&str] = &["panic", "unwind", "shutdown_backstop", "timeout", "cancelled"];
+    record_p089_bounded_counter(
         "temp_artifact_inventory_permit_reclaimed_total",
-        &format!("scope={scope},reason={reason}"),
+        &[("scope", scope, SCOPES), ("reason", reason, REASONS)],
     );
 }
 
 pub fn record_p089_dry_run_recommendation(recommendation: &str) {
-    if !P089_RECOMMENDATION_DOMAIN.contains(&recommendation) {
-        record_p089_metric_health("fail");
-        return;
-    }
-    increment_labeled_counter(
+    record_p089_bounded_counter(
         "temp_artifact_dry_run_recommendation_total",
-        &format!("recommendation={recommendation}"),
+        &[(
+            "recommendation",
+            recommendation,
+            P089_RECOMMENDATION_DOMAIN,
+        )],
     );
 }
 
 pub fn record_p089_scan_error(error_code: &str, root_kind: &str, mode: &str) {
-    if !p089_all_bounded(&[
-        (error_code, P089_ERROR_CODE_DOMAIN),
-        (root_kind, P089_ROOT_KIND_DOMAIN),
-        (mode, P089_MODE_DOMAIN),
-    ]) {
-        record_p089_metric_health("fail");
-        return;
-    }
-    increment_labeled_counter(
+    record_p089_bounded_counter(
         "temp_artifact_inventory_scan_error_total",
-        &format!("error_code={error_code},root_kind={root_kind},mode={mode}"),
+        &[
+            ("error_code", error_code, P089_ERROR_CODE_DOMAIN),
+            ("root_kind", root_kind, P089_ROOT_KIND_DOMAIN),
+            ("mode", mode, P089_MODE_DOMAIN),
+        ],
     );
 }
 
 pub fn record_p089_mutation_guard(guard_status: &str) {
-    if !P089_GUARD_STATUS_DOMAIN.contains(&guard_status) {
-        record_p089_metric_health("fail");
-        return;
-    }
-    increment_labeled_counter(
+    record_p089_bounded_counter(
         "temp_artifact_inventory_mutation_guard_total",
-        &format!("guard_status={guard_status}"),
+        &[("guard_status", guard_status, P089_GUARD_STATUS_DOMAIN)],
     );
 }
 
 pub fn record_p089_readback_parity(lane: &str, parity_status: &str) {
-    if !p089_all_bounded(&[
-        (lane, P089_LANE_DOMAIN),
-        (parity_status, P089_PARITY_STATUS_DOMAIN),
-    ]) {
-        record_p089_metric_health("fail");
-        return;
-    }
-    increment_labeled_counter(
+    record_p089_bounded_counter(
         "temp_artifact_inventory_readback_parity_total",
-        &format!("lane={lane},parity_status={parity_status}"),
+        &[
+            ("lane", lane, P089_LANE_DOMAIN),
+            ("parity_status", parity_status, P089_PARITY_STATUS_DOMAIN),
+        ],
     );
 }
 
 pub fn record_p089_redaction_failure(lane: &str) {
-    if !P089_LANE_DOMAIN.contains(&lane) {
-        record_p089_metric_health("fail");
-        return;
-    }
-    increment_labeled_counter(
+    record_p089_bounded_counter(
         "temp_artifact_inventory_redaction_failure_total",
-        &format!("lane={lane}"),
+        &[("lane", lane, P089_LANE_DOMAIN)],
     );
 }
 
 pub fn record_p089_remote_ui_accessibility(status: &str) {
-    if !P089_HEALTH_STATUS_DOMAIN.contains(&status) {
-        record_p089_metric_health("fail");
-        return;
-    }
-    increment_labeled_counter(
+    record_p089_bounded_counter(
         "temp_artifact_inventory_remote_ui_accessibility_total",
-        &format!("status={status}"),
+        &[("status", status, P089_HEALTH_STATUS_DOMAIN)],
     );
 }
 
@@ -1047,73 +1016,47 @@ pub fn record_escalation_event(
 ) {
     let payload =
         payload_json.and_then(|json| serde_json::from_str::<serde_json::Value>(json).ok());
-    match event_kind {
-        "escalation.chain_started" => increment_counter("escalation_chains_started_total"),
-        "escalation.tier_success" => {
-            increment_counter("escalation_tier_success_rate");
-            record_p058_rate_from_payload("escalation_tier_success_rate", payload.as_ref());
-        }
-        "escalation.false_positive" => {
-            increment_counter("false_escalation_rate");
-            record_p058_rate_from_payload("false_escalation_rate", payload.as_ref());
-        }
-        "escalation.policy_compile_failure" => increment_counter("policy_compile_failure_total"),
-        "escalation.shadow_match" => {
-            increment_counter("shadow_tier_selection_match_rate");
-            record_p058_rate_from_payload("shadow_tier_selection_match_rate", payload.as_ref());
-        }
-        "escalation.provider_force_detach" => {
-            increment_counter("provider_session_kill_latency_seconds");
-            record_p058_duration_from_payload(
-                "provider_session_kill_latency_seconds",
-                payload.as_ref(),
-            );
-        }
-        "escalation.daemon_outage_credit" => {
-            increment_counter("daemon_outage_credit_seconds_total");
-            record_p058_duration_from_payload(
-                "daemon_outage_credit_seconds_total",
-                payload.as_ref(),
-            );
-        }
-        "escalation.fan_out_blocked_dwell" => {
-            increment_counter("fan_out_blocked_dwell_seconds");
-            record_p058_duration_from_payload("fan_out_blocked_dwell_seconds", payload.as_ref());
-        }
-        "escalation.launch_recycle_storm" => increment_counter("launch_recycle_storm_total"),
-        "escalation.capacity_probe_failure" => increment_counter("capacity_probe_failure_total"),
+    let counter_spec = match event_kind {
+        "escalation.chain_started" => Some(("escalation_chains_started_total", 0)),
+        "escalation.tier_success" => Some(("escalation_tier_success_rate", 1)),
+        "escalation.false_positive" => Some(("false_escalation_rate", 1)),
+        "escalation.policy_compile_failure" => Some(("policy_compile_failure_total", 0)),
+        "escalation.shadow_match" => Some(("shadow_tier_selection_match_rate", 1)),
+        "escalation.provider_force_detach" => Some(("provider_session_kill_latency_seconds", 2)),
+        "escalation.daemon_outage_credit" => Some(("daemon_outage_credit_seconds_total", 2)),
+        "escalation.fan_out_blocked_dwell" => Some(("fan_out_blocked_dwell_seconds", 2)),
+        "escalation.launch_recycle_storm" => Some(("launch_recycle_storm_total", 0)),
+        "escalation.capacity_probe_failure" => Some(("capacity_probe_failure_total", 0)),
         "escalation.drift_pending_ack_dwell" => {
-            increment_counter("escalation_drift_pending_ack_dwell_seconds");
-            record_p058_duration_from_payload(
-                "escalation_drift_pending_ack_dwell_seconds",
-                payload.as_ref(),
-            );
+            Some(("escalation_drift_pending_ack_dwell_seconds", 2))
         }
-        "escalation.tier_dwell_share" => {
-            increment_counter("tier_dwell_share_of_chain");
-            record_p058_rate_from_payload("tier_dwell_share_of_chain", payload.as_ref());
+        "escalation.tier_dwell_share" => Some(("tier_dwell_share_of_chain", 1)),
+        "escalation.commit_contention" => Some(("escalation_commit_contention_total", 0)),
+        "escalation.retry_after_parse_anomaly" => {
+            Some(("escalation_retry_after_parse_anomaly_total", 0))
+        }
+        "escalation.provider_late_frame_after_detach" => {
+            Some(("escalation_provider_late_frame_after_detach_total", 0))
+        }
+        "escalation.time_to_success_recorded" => {
+            Some(("time_to_success_after_escalation_seconds", 2))
         }
         "escalation.chain_exhausted" => {
             increment_counter_with_label(
                 "chain_exhausted_total_by_terminal_tier_kind",
                 terminal_tier_kind.unwrap_or("unknown"),
             );
+            None
         }
-        "escalation.commit_contention" => increment_counter("escalation_commit_contention_total"),
-        "escalation.retry_after_parse_anomaly" => {
-            increment_counter("escalation_retry_after_parse_anomaly_total")
+        _ => None,
+    };
+    if let Some((metric_name, sample_kind)) = counter_spec {
+        increment_counter(metric_name);
+        match sample_kind {
+            1 => record_p058_rate_from_payload(metric_name, payload.as_ref()),
+            2 => record_p058_duration_from_payload(metric_name, payload.as_ref()),
+            _ => {}
         }
-        "escalation.provider_late_frame_after_detach" => {
-            increment_counter("escalation_provider_late_frame_after_detach_total")
-        }
-        "escalation.time_to_success_recorded" => {
-            increment_counter("time_to_success_after_escalation_seconds");
-            record_p058_duration_from_payload(
-                "time_to_success_after_escalation_seconds",
-                payload.as_ref(),
-            );
-        }
-        _ => {}
     }
 
     if let Some(reason) = pause_reason {

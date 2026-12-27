@@ -198,7 +198,12 @@ chainworks_install_cargo_wrapper() {
     mkdir -p "$CHAINWORKS_CARGO_WRAPPER_DIR" 2>/dev/null || return 0
 
     local wrapper_path="${CHAINWORKS_CARGO_WRAPPER_DIR%/}/cargo"
-    cat > "$wrapper_path" <<'CHAINWORKS_CARGO_WRAPPER'
+    # Every job on this host shares the wrapper. Replace it in one step: a job
+    # that starts while it is being rewritten would run an empty script, which
+    # exits 0 without building or testing anything.
+    local wrapper_draft
+    wrapper_draft="$(mktemp "${wrapper_path}.XXXXXX" 2>/dev/null)" || return 0
+    cat > "$wrapper_draft" <<'CHAINWORKS_CARGO_WRAPPER'
 #!/usr/bin/env bash
 set -euo pipefail
 
@@ -256,7 +261,10 @@ fi
 
 exec "$real_cargo" "$@"
 CHAINWORKS_CARGO_WRAPPER
-    chmod +x "$wrapper_path" 2>/dev/null || return 0
+    if ! chmod 755 "$wrapper_draft" 2>/dev/null || ! mv -f "$wrapper_draft" "$wrapper_path" 2>/dev/null; then
+        rm -f "$wrapper_draft"
+        return 0
+    fi
 
     if ! chainworks_path_has_dir "$CHAINWORKS_CARGO_WRAPPER_DIR"; then
         export PATH="${CHAINWORKS_CARGO_WRAPPER_DIR}:${PATH:-}"

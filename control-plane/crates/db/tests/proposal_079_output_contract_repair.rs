@@ -50,6 +50,38 @@ async fn seed_run(pool: &sqlx::PgPool) -> (RunId, StageExecutionId) {
     (run_id, stage_id)
 }
 
+async fn seed_event() -> (sqlx::PgPool, String, RunId, StageExecutionId, AgentExecutionId) {
+    let pool = setup_db().await;
+    let (run_id, stage_id) = seed_run(&pool).await;
+    let agent_exec_id = AgentExecutionId::new();
+    let event = make_event_row(run_id, stage_id, agent_exec_id);
+    let attempt_id = event.repair_attempt_id.clone();
+    ocr_repo::insert_repair_event(&pool, &event).await.unwrap();
+    (pool, attempt_id, run_id, stage_id, agent_exec_id)
+}
+
+async fn seed_event_and_lease() -> (sqlx::PgPool, String, String) {
+    let (pool, attempt_id, run_id, stage_id, agent_exec_id) = seed_event().await;
+    let lease = make_lease_row(&attempt_id, run_id, stage_id, agent_exec_id);
+    let lease_key = lease.lease_key.clone();
+    ocr_repo::insert_lease(&pool, &lease).await.unwrap();
+    (pool, attempt_id, lease_key)
+}
+
+async fn get_lease(pool: &sqlx::PgPool, lease_key: &str) -> OutputContractRepairLeaseRow {
+    ocr_repo::get_lease_by_key(pool, lease_key)
+        .await
+        .unwrap()
+        .unwrap()
+}
+
+async fn get_event(pool: &sqlx::PgPool, attempt_id: &str) -> OutputContractRepairEventRow {
+    ocr_repo::get_repair_event_by_repair_attempt_id(pool, attempt_id)
+        .await
+        .unwrap()
+        .unwrap()
+}
+
 fn make_event_row(
     run_id: RunId,
     stage_id: StageExecutionId,
@@ -161,22 +193,9 @@ async fn proposal_079_event_row_insert_and_fetch() {
 #[tokio::test]
 async fn proposal_079_lease_reserved_to_prompt_sent() {
     // REL-r2-1: reserved->prompt_sent transition commits dispatch_committed_at.
-    let pool = setup_db().await;
-    let (run_id, stage_id) = seed_run(&pool).await;
-    let agent_exec_id = AgentExecutionId::new();
+    let (pool, _attempt_id, lease_key) = seed_event_and_lease().await;
 
-    let event = make_event_row(run_id, stage_id, agent_exec_id);
-    let attempt_id = event.repair_attempt_id.clone();
-    ocr_repo::insert_repair_event(&pool, &event).await.unwrap();
-
-    let lease = make_lease_row(&attempt_id, run_id, stage_id, agent_exec_id);
-    let lease_key = lease.lease_key.clone();
-    ocr_repo::insert_lease(&pool, &lease).await.unwrap();
-
-    let fetched = ocr_repo::get_lease_by_key(&pool, &lease_key)
-        .await
-        .unwrap()
-        .unwrap();
+    let fetched = get_lease(&pool, &lease_key).await;
     assert_eq!(fetched.lease_state, LeaseState::Reserved);
     assert!(fetched.dispatch_committed_at.is_none());
 
@@ -185,10 +204,7 @@ async fn proposal_079_lease_reserved_to_prompt_sent() {
         .await
         .expect("reserved->prompt_sent should succeed");
 
-    let after = ocr_repo::get_lease_by_key(&pool, &lease_key)
-        .await
-        .unwrap()
-        .unwrap();
+    let after = get_lease(&pool, &lease_key).await;
     assert_eq!(after.lease_state, LeaseState::PromptSent);
     assert!(
         after.dispatch_committed_at.is_some(),
@@ -199,17 +215,7 @@ async fn proposal_079_lease_reserved_to_prompt_sent() {
 #[tokio::test]
 async fn proposal_079_settle_terminal_event_and_lease_atomic() {
     // DEFECT-004 fix: settle_terminal_event_and_lease uses a single transaction.
-    let pool = setup_db().await;
-    let (run_id, stage_id) = seed_run(&pool).await;
-    let agent_exec_id = AgentExecutionId::new();
-
-    let event = make_event_row(run_id, stage_id, agent_exec_id);
-    let attempt_id = event.repair_attempt_id.clone();
-    ocr_repo::insert_repair_event(&pool, &event).await.unwrap();
-
-    let lease = make_lease_row(&attempt_id, run_id, stage_id, agent_exec_id);
-    let lease_key = lease.lease_key.clone();
-    ocr_repo::insert_lease(&pool, &lease).await.unwrap();
+    let (pool, attempt_id, lease_key) = seed_event_and_lease().await;
 
     let now = Utc::now().to_rfc3339();
     // EXTRA-003 fix: unsafe_continuation maps to blocked_missing_required_outputs (approved schema)
@@ -229,20 +235,14 @@ async fn proposal_079_settle_terminal_event_and_lease_atomic() {
     .await
     .expect("settle_terminal_event_and_lease should succeed");
 
-    let event_after = ocr_repo::get_repair_event_by_repair_attempt_id(&pool, &attempt_id)
-        .await
-        .unwrap()
-        .unwrap();
+    let event_after = get_event(&pool, &attempt_id).await;
     assert_eq!(event_after.status, "failed");
     assert_eq!(
         event_after.final_output_settlement.as_deref(),
         Some("blocked_missing_required_outputs")
     );
 
-    let lease_after = ocr_repo::get_lease_by_key(&pool, &lease_key)
-        .await
-        .unwrap()
-        .unwrap();
+    let lease_after = get_lease(&pool, &lease_key).await;
     assert_eq!(lease_after.lease_state, LeaseState::Settled);
     assert_eq!(
         lease_after.settled_result.as_deref(),
@@ -253,17 +253,7 @@ async fn proposal_079_settle_terminal_event_and_lease_atomic() {
 #[tokio::test]
 async fn proposal_079_reclamation_reason_enum_values() {
     // Verify that the approved reclamation reason values are accepted.
-    let pool = setup_db().await;
-    let (run_id, stage_id) = seed_run(&pool).await;
-    let agent_exec_id = AgentExecutionId::new();
-
-    let event = make_event_row(run_id, stage_id, agent_exec_id);
-    let attempt_id = event.repair_attempt_id.clone();
-    ocr_repo::insert_repair_event(&pool, &event).await.unwrap();
-
-    let lease = make_lease_row(&attempt_id, run_id, stage_id, agent_exec_id);
-    let lease_key = lease.lease_key.clone();
-    ocr_repo::insert_lease(&pool, &lease).await.unwrap();
+    let (pool, _attempt_id, lease_key) = seed_event_and_lease().await;
 
     let mut tx = pool.begin().await.unwrap();
     // The approved proposal vocabulary is ttl_expired_reserved / ttl_expired_prompt_sent.
@@ -278,10 +268,7 @@ async fn proposal_079_reclamation_reason_enum_values() {
     .expect("ttl_expired_reserved must be a valid reclamation_reason value (DEFECT-006)");
     tx.commit().await.unwrap();
 
-    let lease_after = ocr_repo::get_lease_by_key(&pool, &lease_key)
-        .await
-        .unwrap()
-        .unwrap();
+    let lease_after = get_lease(&pool, &lease_key).await;
     assert_eq!(
         lease_after.reclamation_reason.as_deref(),
         Some("ttl_expired_reserved")
@@ -294,13 +281,7 @@ async fn proposal_079_unsafe_continuation_maps_to_approved_settlement() {
     // enum (api-contract-r3-001). Unsafe continuation must settle as blocked_missing_required_outputs
     // with initial_failure_subtype=unsafe_continuation. This test verifies the approved mapping
     // is accepted and that the old (rejected) value would fail the CHECK constraint.
-    let pool = setup_db().await;
-    let (run_id, stage_id) = seed_run(&pool).await;
-    let agent_exec_id = AgentExecutionId::new();
-
-    let event = make_event_row(run_id, stage_id, agent_exec_id);
-    let attempt_id = event.repair_attempt_id.clone();
-    ocr_repo::insert_repair_event(&pool, &event).await.unwrap();
+    let (pool, attempt_id, ..) = seed_event().await;
 
     let now = Utc::now().to_rfc3339();
     // Verify the approved settlement value for unsafe_continuation is accepted.
@@ -318,10 +299,7 @@ async fn proposal_079_unsafe_continuation_maps_to_approved_settlement() {
         "blocked_missing_required_outputs must be accepted for unsafe_continuation (EXTRA-003)",
     );
 
-    let fetched = ocr_repo::get_repair_event_by_repair_attempt_id(&pool, &attempt_id)
-        .await
-        .unwrap()
-        .unwrap();
+    let fetched = get_event(&pool, &attempt_id).await;
     assert_eq!(
         fetched.final_output_settlement.as_deref(),
         Some("blocked_missing_required_outputs"),
@@ -333,13 +311,7 @@ async fn proposal_079_unsafe_continuation_maps_to_approved_settlement() {
 async fn proposal_079_blocked_unsafe_continuation_rejected_by_schema() {
     // EXTRA-003 fix: blocked_unsafe_continuation is NOT an approved final_output_settlement value.
     // This regression test proves the DB CHECK constraint rejects it.
-    let pool = setup_db().await;
-    let (run_id, stage_id) = seed_run(&pool).await;
-    let agent_exec_id = AgentExecutionId::new();
-
-    let event = make_event_row(run_id, stage_id, agent_exec_id);
-    let attempt_id = event.repair_attempt_id.clone();
-    ocr_repo::insert_repair_event(&pool, &event).await.unwrap();
+    let (pool, attempt_id, ..) = seed_event().await;
 
     let now = Utc::now().to_rfc3339();
     let result = ocr_repo::update_repair_event_status(

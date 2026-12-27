@@ -166,11 +166,7 @@ pub struct DurableEffectCoordinator {
 
 impl DurableEffectCoordinator {
     pub fn new(pool: PgPool, instance_id: String) -> Self {
-        Self {
-            pool,
-            instance_id,
-            enabled: true,
-        }
+        Self::new_with_enabled(pool, instance_id)
     }
 
     /// Construct with the feature enabled (useful in tests).
@@ -343,7 +339,18 @@ impl DurableEffectCoordinator {
         effect_id: &SideEffectId,
         effect_kind: &EffectKind,
     ) -> Result<(bool, SideEffectAttemptId, DateTime<Utc>)> {
+        self.acquire_lease_with_deadline(effect_id, effect_kind, None)
+            .await
+    }
+
+    async fn acquire_lease_with_deadline(
+        &self,
+        effect_id: &SideEffectId,
+        effect_kind: &EffectKind,
+        requested_deadline: Option<DateTime<Utc>>,
+    ) -> Result<(bool, SideEffectAttemptId, DateTime<Utc>)> {
         let now = Utc::now();
+        let deadline = now + Duration::seconds(effect_kind.deadline_seconds());
         let attempt_id = SideEffectAttemptId::new();
         let params = ExecutorStartCasParams {
             effect_id,
@@ -351,7 +358,7 @@ impl DurableEffectCoordinator {
             attempt_id: &attempt_id,
             lease_acquired_at: now,
             lease_expires_at: now + Duration::seconds(effect_kind.lease_ttl_seconds()),
-            deadline_at: Some(now + Duration::seconds(effect_kind.deadline_seconds())),
+            deadline_at: Some(requested_deadline.unwrap_or(deadline).min(deadline)),
             now,
         };
         let won = executor_start_cas(&self.pool, &params).await?;
@@ -616,22 +623,9 @@ impl DurableEffectCoordinator {
         let requested_deadline = intent.deadline_at;
         let effect_id = self.prepare_effect(intent).await?;
 
-        let now = Utc::now();
-        let deadline = now + Duration::seconds(effect_kind.deadline_seconds());
-        let lease_ttl = Duration::seconds(effect_kind.lease_ttl_seconds());
-        let attempt_id = SideEffectAttemptId::new();
-
-        let params = ExecutorStartCasParams {
-            effect_id: &effect_id,
-            owner_instance_id: &self.instance_id,
-            attempt_id: &attempt_id,
-            lease_acquired_at: now,
-            lease_expires_at: now + lease_ttl,
-            deadline_at: Some(requested_deadline.unwrap_or(deadline).min(deadline)),
-            now,
-        };
-
-        let won = executor_start_cas(&self.pool, &params).await?;
+        let (won, attempt_id, now) = self
+            .acquire_lease_with_deadline(&effect_id, &effect_kind, requested_deadline)
+            .await?;
         if !won {
             return Err(anyhow!(
                 "executor_start_cas lost for effect {}; another instance may have acquired the lease",

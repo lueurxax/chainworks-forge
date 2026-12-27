@@ -64,6 +64,83 @@ class PostgresOwnershipTests(unittest.TestCase):
         self.assertEqual(len(closed), 3)
 
 
+class HostPortTests(unittest.TestCase):
+    """A ready server is useless to the tests until its published port forwards."""
+
+    def setUp(self):
+        import runpy
+        import socket
+        self.answers = runpy.run_path(str(SCRIPTS / 'review-storage-postgres.py'))['host_port_answers']
+        self.listener = socket.create_server(('127.0.0.1', 0))
+        self.addCleanup(self.listener.close)
+        self.port = self.listener.getsockname()[1]
+
+    def test_silent_or_closed_port_is_not_ready(self):
+        # The kernel accepts this connection, but nobody forwards the request.
+        self.assertFalse(self.answers(self.port, .2))
+        self.listener.close()
+        self.assertFalse(self.answers(self.port, .2))
+
+    def test_a_new_attempt_recovers_after_a_stuck_connection(self):
+        import threading
+        requests = []
+
+        def forward_second_connection():
+            stuck, _ = self.listener.accept()
+            with stuck, self.listener.accept()[0] as peer:
+                requests.append(peer.recv(8))
+                peer.sendall(b'N')
+
+        proxy = threading.Thread(target=forward_second_connection, daemon=True)
+        proxy.start()
+        self.assertFalse(self.answers(self.port, .2))
+        self.assertTrue(self.answers(self.port, 2))
+        proxy.join(2)
+        self.assertEqual(requests, [bytes.fromhex('0000000804d2162f')])
+
+
+class FixtureLifetimeTests(unittest.TestCase):
+    def setUp(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('review_storage_postgres', SCRIPTS / 'review-storage-postgres.py')
+        self.fixture = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.fixture)
+
+    def test_a_slow_docker_answer_is_a_missed_attempt_inside_the_same_deadline(self):
+        import subprocess
+        from unittest.mock import Mock, patch
+        slow = subprocess.TimeoutExpired('docker exec', 3)
+        with patch.object(self.fixture.subprocess, 'run', side_effect=[slow, Mock(returncode=1), Mock(returncode=0)]) as run, \
+                patch.object(self.fixture, 'host_port_answers', side_effect=[False, True]) as port:
+            self.fixture.await_server('cid', 5432)
+        self.assertEqual((run.call_count, port.call_count), (3, 2))
+        with patch.object(self.fixture.subprocess, 'run', side_effect=slow), \
+                self.assertRaisesRegex(RuntimeError, 'PostgreSQL startup timed out'):
+            self.fixture.await_server('cid', 5432, 0)
+        with patch.object(self.fixture.subprocess, 'run', return_value=Mock(returncode=0)), \
+                patch.object(self.fixture, 'host_port_answers', return_value=False), \
+                self.assertRaisesRegex(RuntimeError, 'PostgreSQL host port timed out'):
+            self.fixture.await_server('cid', 5432, 0)
+
+    def test_a_failed_stop_never_hides_the_failure_that_ended_the_fixture(self):
+        import contextlib
+        import io
+        import subprocess
+        stops = []
+
+        def stop():
+            stops.append(1)
+            raise subprocess.TimeoutExpired('docker stop', 30)
+        with contextlib.redirect_stderr(io.StringIO()) as said, self.assertRaisesRegex(ValueError, 'original'):
+            with self.fixture.stopped_after_use(stop):
+                raise ValueError('original')
+        self.assertIn('docker stop', said.getvalue())
+        with self.assertRaises(subprocess.TimeoutExpired):
+            with self.fixture.stopped_after_use(stop):
+                pass
+        self.assertEqual(len(stops), 2)
+
+
 class GateEvidenceTests(unittest.TestCase):
     def test_stock_workspace_uses_only_registered_rollout_fixtures(self):
         import hashlib
@@ -364,6 +441,33 @@ class GateEvidenceTests(unittest.TestCase):
                 trial = copy.deepcopy(arms)
                 trial[mode][name] = changed
                 self.assertFalse(all(acceptance.compare_release_arms(trial).values()))
+
+    def test_api_pair_is_judged_apart_from_the_file_control_and_poisoned_storage_fails(self):
+        import copy
+        import p117_acceptance as acceptance
+
+        def readback(freshness):
+            return {'delivery_receipt': {'rollout_contract_readback': {'p087_per_projection_freshness': freshness}}}
+        arm = dict({name: 'same' for name in acceptance.RELEASE_EQUALITIES}, canonical_results=readback('unproven'),
+                   checks={'complete': True}, outcome={'status': 'completed', 'state': 'state_12_workflow_complete'},
+                   receiver_verified=True, receiver_bytes_verified=True, receiver_updates=['commit'],
+                   independent_receiver_actions=1, independent_receiver_requests=1)
+        arms = {name: copy.deepcopy(arm) for name in acceptance.RELEASE_ARMS}
+        self.assertEqual(acceptance.failed_release_checks(acceptance.compare_release_arms(arms)), [])
+        # A disturbed file control still fails the release, never the independent API pair.
+        arms['files']['canonical_results'] = readback('degraded')
+        self.assertEqual(acceptance.failed_release_checks(acceptance.compare_release_arms(arms)),
+                         ['equal_canonical_results', 'projections_not_poisoned'])
+        self.assertTrue(all(acceptance.compare_release_arms(arms, acceptance.API_RELEASE_ARMS).values()))
+        # Equality alone would accept the same fault in every arm.
+        for name in arms:
+            arms[name]['canonical_results'] = readback('degraded')
+        for scope in (acceptance.RELEASE_ARMS, acceptance.API_RELEASE_ARMS):
+            self.assertEqual(acceptance.failed_release_checks(acceptance.compare_release_arms(arms, scope)),
+                             ['projections_not_poisoned'])
+        del arms['api-recovery']
+        with self.assertRaises(KeyError):
+            acceptance.compare_release_arms(arms, acceptance.API_RELEASE_ARMS)
 
     def test_release_rehashes_actual_receiver_archive_and_rejects_replaced_bytes(self):
         import hashlib
@@ -897,6 +1001,34 @@ class GateEvidenceTests(unittest.TestCase):
             self.assertIn('DB3',report['missing_acceptance'])
             self.assertIn('E4',report['missing_acceptance'])
             self.assertEqual(report['daemon_binary_sha256'],sha256(build))
+
+    def test_an_interrupted_gate_never_leaves_a_running_report(self):
+        import json
+        from unittest.mock import patch
+        import os
+        import signal
+        original = signal.getsignal(signal.SIGTERM)
+        for stage, field, number, cause in (
+                ('declaration', 'behavioral_status', signal.SIGINT, KeyboardInterrupt),
+                ('frozen-transport', 'behavioral_status', signal.SIGTERM, SystemExit),
+                ('current-daemon-build', 'acceptance_trial_status', signal.SIGTERM, SystemExit)):
+            with self.subTest(stage=stage), tempfile.TemporaryDirectory() as name:
+                out = Path(name)/'report'
+
+                def execute(command, cwd, log):
+                    if log.stem == stage:
+                        os.kill(os.getpid(), number)
+                    names = sorted({name for predicates,_ in gate.CASE_CHECKS.values() for owner,name in predicates if owner==log.stem})
+                    return {'exit_code':0,'passed_tests':names or ['other_test'],'executed_tests':len(names) or 1,'log':str(log)}
+                with (patch.object(gate, 'isolated_postgres', return_value=nullcontext()),
+                      patch.object(gate, 'run', execute), self.assertRaises(cause),
+                      patch.object(sys, 'argv', ['gate', '--acceptance-trials', '--out', str(out)])):
+                    gate.main()
+                report = json.loads((out/'report.json').read_text())
+                self.assertEqual((report[field], report['full_cutover_status']), ('interrupted', 'hold'))
+                self.assertEqual(report['interrupted_by'].split(':')[0], cause.__name__)
+                self.assertEqual(signal.getsignal(signal.SIGTERM), original)
+                self.assertNotIn('running', (report['behavioral_status'], report['acceptance_trial_status']))
 
     def test_top_level_count_excludes_child_harness(self):
         with tempfile.TemporaryDirectory() as name:

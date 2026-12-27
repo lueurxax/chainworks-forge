@@ -100,6 +100,18 @@ async fn evidence(
     })
 }
 
+async fn latest_stage(
+    pool: &PgPool,
+    run_id: RunId,
+    logical_stage: &str,
+) -> Result<Option<StageExecution>> {
+    Ok(stages::list_by_run(pool, run_id)
+        .await?
+        .into_iter()
+        .filter(|s| s.stage_id == logical_stage)
+        .last())
+}
+
 /// Only the declared gate of an activated successor needs this evidence.
 /// The durable waiting stage lets repair_missing recover an interrupted
 /// publication. The request, evidence and inbox must commit together.
@@ -161,11 +173,8 @@ pub async fn resolution_evidence(
     if manifest.target.profile.approval_state != logical_stage {
         return Ok(None);
     }
-    let stage = stages::list_by_run(pool, run_id)
+    let stage = latest_stage(pool, run_id, logical_stage)
         .await?
-        .into_iter()
-        .filter(|s| s.stage_id == logical_stage)
-        .last()
         .context("stale_approval_binding: stage missing")?;
     ensure!(
         stage.status == domain::stage::StageStatus::WaitingApproval,
@@ -199,12 +208,7 @@ pub async fn authorizes(
     if manifest.target.profile.approval_state != logical_stage {
         return Ok(None);
     }
-    let Some(stage) = stages::list_by_run(pool, run_id)
-        .await?
-        .into_iter()
-        .filter(|s| s.stage_id == logical_stage)
-        .last()
-    else {
+    let Some(stage) = latest_stage(pool, run_id, logical_stage).await? else {
         return Ok(Some(false));
     };
     let evidence = evidence(pool, &run, &operation, &manifest, None).await?;
@@ -227,11 +231,8 @@ pub async fn validate_transition(
     if from != manifest.target.profile.approval_state {
         return Ok(());
     }
-    let stage = stages::list_by_run(pool, run_id)
+    let stage = latest_stage(pool, run_id, from)
         .await?
-        .into_iter()
-        .filter(|s| s.stage_id == from)
-        .last()
         .context("stale_approval_binding: stage missing")?;
     let decision = if to == manifest.target.profile.preparation_state {
         ApprovalDecision::Granted
@@ -258,11 +259,8 @@ pub async fn authorize_snapshot(pool: &PgPool, stage: &StageExecution) -> Result
         .await?
         .context("stale_approval_binding: missing current entry")?;
     let gate: StageExecutionId = binding.stage_execution_id.parse()?;
-    let latest = stages::list_by_run(pool, run.id)
+    let latest = latest_stage(pool, run.id, &manifest.target.profile.approval_state)
         .await?
-        .into_iter()
-        .filter(|s| s.stage_id == manifest.target.profile.approval_state)
-        .last()
         .context("stale_approval_binding: gate missing")?;
     ensure!(
         gate == latest.id,
@@ -466,11 +464,8 @@ pub async fn consumed_entry_evidence(
     let binding = bindings::current(pool, run_id, &manifest.target.profile.approval_state)
         .await?
         .context("stale_approval_binding: missing current entry")?;
-    let stage = stages::list_by_run(pool, run_id)
+    let stage = latest_stage(pool, run_id, &manifest.target.profile.approval_state)
         .await?
-        .into_iter()
-        .filter(|s| s.stage_id == manifest.target.profile.approval_state)
-        .last()
         .context("stale_approval_binding: gate missing")?;
     let entry = format!(
         "post-gate:{}:{}",

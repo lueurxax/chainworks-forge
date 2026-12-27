@@ -1,0 +1,163 @@
+{
+ "note": "Diagnostic windows on the same candidate after every registered measurement. Not acceptance evidence.",
+ "windows": {
+  "diag1/w0-10-A": {
+   "approve": {
+    "p95": 116,
+    "p99": 169
+   },
+   "retry": {
+    "p95": 99,
+    "p99": 105
+   },
+   "load": [
+    5.6,
+    5.5
+   ]
+  },
+  "diag1/w1-10-F": {
+   "approve": {
+    "p95": 149,
+    "p99": 166
+   },
+   "retry": {
+    "p95": 142,
+    "p99": 154
+   },
+   "load": [
+    9.5,
+    6.9
+   ]
+  },
+  "diag1/w2-10-A": {
+   "approve": {
+    "p95": 113,
+    "p99": 131
+   },
+   "retry": {
+    "p95": 97,
+    "p99": 203
+   },
+   "load": [
+    8.0,
+    7.0
+   ]
+  },
+  "diag1/w3-10-F": {
+   "approve": {
+    "p95": 110,
+    "p99": 111
+   },
+   "retry": {
+    "p95": 107,
+    "p99": 109
+   },
+   "load": [
+    9.7,
+    7.8
+   ]
+  },
+  "diag1/w4-1-A": {
+   "approve": {
+    "p95": 45,
+    "p99": 53
+   },
+   "retry": {
+    "p95": 35,
+    "p99": 44
+   },
+   "load": [
+    7.6,
+    7.5
+   ]
+  },
+  "diag1/w5-10-A": {
+   "approve": {
+    "p95": 88,
+    "p99": 109
+   },
+   "retry": {
+    "p95": 63,
+    "p99": 120
+   },
+   "load": [
+    6.8,
+    7.3
+   ]
+  },
+  "diag2/w0-10-A": {
+   "approve": {
+    "p95": 117,
+    "p99": 140
+   },
+   "retry": {
+    "p95": 153,
+    "p99": 164
+   },
+   "load": [
+    5.4,
+    6.9
+   ]
+  }
+ },
+ "api_command_phases_ms_p50_p95": {
+  "10 runs, first window": {
+   "http": [
+    5,
+    15
+   ],
+   "engine preflight": [
+    7,
+    25
+   ],
+   "writer queue": [
+    1,
+    4
+   ],
+   "transaction before ordering": [
+    22,
+    41
+   ],
+   "statements": [
+    10,
+    23
+   ],
+   "commit": [
+    2,
+    6
+   ]
+  },
+  "1 run": {
+   "http": [
+    3,
+    7
+   ],
+   "engine preflight": [
+    6,
+    10
+   ],
+   "writer queue": [
+    1,
+    1
+   ],
+   "transaction before ordering": [
+    14,
+    20
+   ],
+   "statements": [
+    5,
+    10
+   ],
+   "commit": [
+    2,
+    4
+   ]
+  }
+ },
+ "reading": [
+  "In the versioned arm lock_wait_ms spans the whole transaction preparation up to the ordering mutex (operator.rs), so it is not comparable with the file arm; the mutex wait itself was 2 microseconds in both commands read by hand.",
+  "With statement logging above 2 ms, 1920 statements took 10.2 s in one 10.5 s window; 636 of them were COMMITs (median 4 ms, maximum 60 ms). No single statement dominates.",
+  "Whole-host CPU sampled once a second with timestamps: about 20 percent busy for the first two seconds of the window, 45-60 percent at 3-4 s, 75-86 percent from 5 s until 19 s after the window start. The slow commands sit in that busy part, where ten runs publish and start their next agents. The file arm was not sampled, so this does not compare the arms."
+ ],
+ "not_established": "the cause of the 290 ms pause of all activity in r8i1 tier-1 1-A"
+}

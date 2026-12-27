@@ -5,6 +5,57 @@ use domain::output_contract_repair::{
     LeaseState, OutputContractRepairEventRow, OutputContractRepairLeaseRow,
 };
 
+macro_rules! repair_event_columns {
+    () => {
+        "repair_attempt_id, schema_version,
+            run_id, stage_execution_id, agent_execution_id, session_generation_id,
+            role, provider_family, adapter_family, required_output_mode,
+            initial_failure_class, initial_failure_subtype,
+            status, presentation_category, recommended_next_action, final_output_settlement,
+            same_session_repair_json, transcript_recovery_json, provider_fallback_json,
+            provider_plan_evidence_json, required_outputs_json, permission_decisions_json,
+            repair_budget_consumed, fallback_budget_consumed,
+            repair_prompt_template_version, recovery_parser_version,
+            policy_feature_flags_json, evidence_artifact_path, lease_id,
+            evidence_version, projection_integrity, projection_stale_since,
+            projection_schema_version, projection_rebuild_attempts,
+            recorded_at, created_at, updated_at"
+    };
+}
+
+macro_rules! repair_lease_columns {
+    () => {
+        "lease_key, schema_version, repair_event_id, run_id, stage_execution_id,
+            parent_agent_execution_id,
+            lease_kind, lease_state, settled_result, reclamation_reason,
+            frozen_fallback_policy_hash, idempotency_token,
+            lease_owner_principal_id, lease_acquired_at, lease_expires_at, lease_seconds,
+            dispatch_committed_at, version, infra_retry_count, created_at, updated_at"
+    };
+}
+
+macro_rules! select_repair_events {
+    ($clause:literal) => {
+        concat!(
+            "SELECT ",
+            repair_event_columns!(),
+            " FROM output_contract_repair_events ",
+            $clause
+        )
+    };
+}
+
+macro_rules! select_repair_leases {
+    ($clause:literal) => {
+        concat!(
+            "SELECT ",
+            repair_lease_columns!(),
+            " FROM output_contract_repair_leases ",
+            $clause
+        )
+    };
+}
+
 fn record_transcript_recovery_metrics(transcript_recovery_json: Option<&str>) {
     let Some(raw) = transcript_recovery_json else {
         return;
@@ -30,28 +81,14 @@ fn record_transcript_recovery_metrics(transcript_recovery_json: Option<&str>) {
 // Repair events
 // ---------------------------------------------------------------------------
 
-pub async fn insert_repair_event(
-    pool: &PgPool,
+async fn insert_repair_event_tx(
+    tx: &mut Transaction<'_, Postgres>,
     row: &OutputContractRepairEventRow,
 ) -> Result<()> {
-    let mut command_tx=crate::writer::begin_repository_transaction(pool,"output_contract_repair.insert_repair_event").await?;
-    sqlx::query(
-        r#"
-        INSERT INTO output_contract_repair_events (
-            repair_attempt_id, schema_version,
-            run_id, stage_execution_id, agent_execution_id, session_generation_id,
-            role, provider_family, adapter_family, required_output_mode,
-            initial_failure_class, initial_failure_subtype,
-            status, presentation_category, recommended_next_action, final_output_settlement,
-            same_session_repair_json, transcript_recovery_json, provider_fallback_json,
-            provider_plan_evidence_json, required_outputs_json, permission_decisions_json,
-            repair_budget_consumed, fallback_budget_consumed,
-            repair_prompt_template_version, recovery_parser_version,
-            policy_feature_flags_json, evidence_artifact_path, lease_id,
-            evidence_version, projection_integrity, projection_stale_since,
-            projection_schema_version, projection_rebuild_attempts,
-            recorded_at, created_at, updated_at
-        ) VALUES (
+    sqlx::query(concat!(
+        "INSERT INTO output_contract_repair_events (",
+        repair_event_columns!(),
+        ") VALUES (
             $1, $2,
             $3, $4, $5, $6,
             $7, $8, $9, $10,
@@ -65,9 +102,8 @@ pub async fn insert_repair_event(
             $30, $31, $32,
             $33, $34,
             $35, $36, $37
-        )
-        "#,
-    )
+        )"
+    ))
     .bind(&row.repair_attempt_id)
     .bind(&row.schema_version)
     .bind(&row.run_id)
@@ -105,28 +141,29 @@ pub async fn insert_repair_event(
     .bind(&row.recorded_at)
     .bind(&row.created_at)
     .bind(&row.updated_at)
-    .execute(&mut **command_tx)
+    .execute(&mut **tx)
     .await?;
-    command_tx.commit().await?;
+    Ok(())
+}
+
+fn record_attempt_metrics(row: &OutputContractRepairEventRow) {
     crate::metrics::record_p079_output_repair_attempt(
         &row.provider_family,
         &row.initial_failure_class,
     );
     record_transcript_recovery_metrics(row.transcript_recovery_json.as_deref());
-    Ok(())
 }
 
-pub async fn update_repair_event_status(
-    pool: &PgPool,
+async fn update_repair_event_status_tx(
+    tx: &mut Transaction<'_, Postgres>,
     repair_attempt_id: &str,
     status: &str,
     presentation_category: &str,
     recommended_next_action: &str,
     final_output_settlement: Option<&str>,
     updated_at: &str,
-) -> Result<()> {
-    let mut command_tx=crate::writer::begin_repository_transaction(pool,"output_contract_repair.update_repair_event_status").await?;
-    let rows_affected = sqlx::query(
+) -> Result<u64> {
+    Ok(sqlx::query(
         r#"
         UPDATE output_contract_repair_events
         SET status = $1,
@@ -144,9 +181,42 @@ pub async fn update_repair_event_status(
     .bind(final_output_settlement)
     .bind(updated_at)
     .bind(repair_attempt_id)
-    .execute(&mut **command_tx)
+    .execute(&mut **tx)
     .await?
-    .rows_affected();
+    .rows_affected())
+}
+
+pub async fn insert_repair_event(
+    pool: &PgPool,
+    row: &OutputContractRepairEventRow,
+) -> Result<()> {
+    let mut command_tx=crate::writer::begin_repository_transaction(pool,"output_contract_repair.insert_repair_event").await?;
+    insert_repair_event_tx(&mut command_tx, row).await?;
+    command_tx.commit().await?;
+    record_attempt_metrics(row);
+    Ok(())
+}
+
+pub async fn update_repair_event_status(
+    pool: &PgPool,
+    repair_attempt_id: &str,
+    status: &str,
+    presentation_category: &str,
+    recommended_next_action: &str,
+    final_output_settlement: Option<&str>,
+    updated_at: &str,
+) -> Result<()> {
+    let mut command_tx=crate::writer::begin_repository_transaction(pool,"output_contract_repair.update_repair_event_status").await?;
+    let rows_affected = update_repair_event_status_tx(
+        &mut command_tx,
+        repair_attempt_id,
+        status,
+        presentation_category,
+        recommended_next_action,
+        final_output_settlement,
+        updated_at,
+    )
+    .await?;
     command_tx.commit().await?;
 
     if rows_affected == 0 {
@@ -348,28 +418,10 @@ pub async fn get_repair_event_by_agent_execution_id(
     pool: &PgPool,
     agent_execution_id: &str,
 ) -> Result<Option<OutputContractRepairEventRow>> {
-    let row = sqlx::query(
-        r#"
-        SELECT repair_attempt_id, schema_version,
-               run_id, stage_execution_id, agent_execution_id, session_generation_id,
-               role, provider_family, adapter_family, required_output_mode,
-               initial_failure_class, initial_failure_subtype,
-               status, presentation_category, recommended_next_action, final_output_settlement,
-               same_session_repair_json, transcript_recovery_json, provider_fallback_json,
-               provider_plan_evidence_json, required_outputs_json, permission_decisions_json,
-               repair_budget_consumed, fallback_budget_consumed,
-               repair_prompt_template_version, recovery_parser_version,
-               policy_feature_flags_json, evidence_artifact_path, lease_id,
-               evidence_version, projection_integrity, projection_stale_since,
-               projection_schema_version, projection_rebuild_attempts,
-               recorded_at, created_at, updated_at
-        FROM output_contract_repair_events
-        WHERE agent_execution_id = $1
-        "#,
-    )
-    .bind(agent_execution_id)
-    .fetch_optional(pool)
-    .await?;
+    let row = sqlx::query(select_repair_events!("WHERE agent_execution_id = $1"))
+        .bind(agent_execution_id)
+        .fetch_optional(pool)
+        .await?;
 
     Ok(row.map(map_event_row))
 }
@@ -378,28 +430,10 @@ pub async fn get_repair_event_by_repair_attempt_id(
     pool: &PgPool,
     repair_attempt_id: &str,
 ) -> Result<Option<OutputContractRepairEventRow>> {
-    let row = sqlx::query(
-        r#"
-        SELECT repair_attempt_id, schema_version,
-               run_id, stage_execution_id, agent_execution_id, session_generation_id,
-               role, provider_family, adapter_family, required_output_mode,
-               initial_failure_class, initial_failure_subtype,
-               status, presentation_category, recommended_next_action, final_output_settlement,
-               same_session_repair_json, transcript_recovery_json, provider_fallback_json,
-               provider_plan_evidence_json, required_outputs_json, permission_decisions_json,
-               repair_budget_consumed, fallback_budget_consumed,
-               repair_prompt_template_version, recovery_parser_version,
-               policy_feature_flags_json, evidence_artifact_path, lease_id,
-               evidence_version, projection_integrity, projection_stale_since,
-               projection_schema_version, projection_rebuild_attempts,
-               recorded_at, created_at, updated_at
-        FROM output_contract_repair_events
-        WHERE repair_attempt_id = $1
-        "#,
-    )
-    .bind(repair_attempt_id)
-    .fetch_optional(pool)
-    .await?;
+    let row = sqlx::query(select_repair_events!("WHERE repair_attempt_id = $1"))
+        .bind(repair_attempt_id)
+        .fetch_optional(pool)
+        .await?;
 
     Ok(row.map(map_event_row))
 }
@@ -408,26 +442,9 @@ pub async fn list_repair_events_for_run(
     pool: &PgPool,
     run_id: &str,
 ) -> Result<Vec<OutputContractRepairEventRow>> {
-    let rows = sqlx::query(
-        r#"
-        SELECT repair_attempt_id, schema_version,
-               run_id, stage_execution_id, agent_execution_id, session_generation_id,
-               role, provider_family, adapter_family, required_output_mode,
-               initial_failure_class, initial_failure_subtype,
-               status, presentation_category, recommended_next_action, final_output_settlement,
-               same_session_repair_json, transcript_recovery_json, provider_fallback_json,
-               provider_plan_evidence_json, required_outputs_json, permission_decisions_json,
-               repair_budget_consumed, fallback_budget_consumed,
-               repair_prompt_template_version, recovery_parser_version,
-               policy_feature_flags_json, evidence_artifact_path, lease_id,
-               evidence_version, projection_integrity, projection_stale_since,
-               projection_schema_version, projection_rebuild_attempts,
-               recorded_at, created_at, updated_at
-        FROM output_contract_repair_events
-        WHERE run_id = $1
-        ORDER BY created_at ASC
-        "#,
-    )
+    let rows = sqlx::query(select_repair_events!(
+        "WHERE run_id = $1 ORDER BY created_at ASC"
+    ))
     .bind(run_id)
     .fetch_all(pool)
     .await?;
@@ -481,28 +498,25 @@ fn map_event_row(row: sqlx::postgres::PgRow) -> OutputContractRepairEventRow {
 // Leases
 // ---------------------------------------------------------------------------
 
-/// Insert a new lease in 'reserved' state.
-/// MUST be called before any ACP prompt dispatch (durable-commit invariant REL-r2-1).
-pub async fn insert_lease(pool: &PgPool, row: &OutputContractRepairLeaseRow) -> Result<()> {
+fn ensure_initial_lease_reserved(caller: &str, row: &OutputContractRepairLeaseRow) -> Result<()> {
     if row.lease_state.to_string() != "reserved" {
         bail!(
-            "insert_lease: initial lease state must be 'reserved', got '{}'",
+            "{caller}: initial lease state must be 'reserved', got '{}'",
             row.lease_state
         );
     }
-    let mut command_tx=crate::writer::begin_repository_transaction(pool,"output_contract_repair.insert_lease").await?;
-    sqlx::query(
-        r#"
-        INSERT INTO output_contract_repair_leases (
-            lease_key, schema_version, repair_event_id, run_id, stage_execution_id,
-            parent_agent_execution_id,
-            lease_kind, lease_state, settled_result, reclamation_reason,
-            frozen_fallback_policy_hash, idempotency_token,
-            lease_owner_principal_id, lease_acquired_at, lease_expires_at, lease_seconds,
-            dispatch_committed_at, version, infra_retry_count, created_at, updated_at
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)
-        "#,
-    )
+    Ok(())
+}
+
+async fn insert_lease_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    row: &OutputContractRepairLeaseRow,
+) -> Result<()> {
+    sqlx::query(concat!(
+        "INSERT INTO output_contract_repair_leases (",
+        repair_lease_columns!(),
+        ") VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)"
+    ))
     .bind(&row.lease_key)
     .bind(&row.schema_version)
     .bind(&row.repair_event_id)
@@ -524,8 +538,17 @@ pub async fn insert_lease(pool: &PgPool, row: &OutputContractRepairLeaseRow) -> 
     .bind(row.infra_retry_count)
     .bind(&row.created_at)
     .bind(&row.updated_at)
-    .execute(&mut **command_tx)
+    .execute(&mut **tx)
     .await?;
+    Ok(())
+}
+
+/// Insert a new lease in 'reserved' state.
+/// MUST be called before any ACP prompt dispatch (durable-commit invariant REL-r2-1).
+pub async fn insert_lease(pool: &PgPool, row: &OutputContractRepairLeaseRow) -> Result<()> {
+    ensure_initial_lease_reserved("insert_lease", row)?;
+    let mut command_tx=crate::writer::begin_repository_transaction(pool,"output_contract_repair.insert_lease").await?;
+    insert_lease_tx(&mut command_tx, row).await?;
     command_tx.commit().await?;
     Ok(())
 }
@@ -539,126 +562,12 @@ pub async fn insert_repair_event_and_lease(
     event: &OutputContractRepairEventRow,
     lease: &OutputContractRepairLeaseRow,
 ) -> Result<()> {
-    if lease.lease_state.to_string() != "reserved" {
-        bail!(
-            "insert_repair_event_and_lease: initial lease state must be 'reserved', got '{}'",
-            lease.lease_state
-        );
-    }
+    ensure_initial_lease_reserved("insert_repair_event_and_lease", lease)?;
     let mut tx = crate::writer::begin_repository_transaction(pool, "output_contract_repair.insert_repair_event_and_lease").await?;
-    sqlx::query(
-        r#"
-        INSERT INTO output_contract_repair_events (
-            repair_attempt_id, schema_version,
-            run_id, stage_execution_id, agent_execution_id, session_generation_id,
-            role, provider_family, adapter_family, required_output_mode,
-            initial_failure_class, initial_failure_subtype,
-            status, presentation_category, recommended_next_action, final_output_settlement,
-            same_session_repair_json, transcript_recovery_json, provider_fallback_json,
-            provider_plan_evidence_json, required_outputs_json, permission_decisions_json,
-            repair_budget_consumed, fallback_budget_consumed,
-            repair_prompt_template_version, recovery_parser_version,
-            policy_feature_flags_json, evidence_artifact_path, lease_id,
-            evidence_version, projection_integrity, projection_stale_since,
-            projection_schema_version, projection_rebuild_attempts,
-            recorded_at, created_at, updated_at
-        ) VALUES (
-            $1, $2,
-            $3, $4, $5, $6,
-            $7, $8, $9, $10,
-            $11, $12,
-            $13, $14, $15, $16,
-            $17, $18, $19,
-            $20, $21, $22,
-            $23, $24,
-            $25, $26,
-            $27, $28, $29,
-            $30, $31, $32,
-            $33, $34,
-            $35, $36, $37
-        )
-        "#,
-    )
-    .bind(&event.repair_attempt_id)
-    .bind(&event.schema_version)
-    .bind(&event.run_id)
-    .bind(&event.stage_execution_id)
-    .bind(&event.agent_execution_id)
-    .bind(&event.session_generation_id)
-    .bind(&event.role)
-    .bind(&event.provider_family)
-    .bind(&event.adapter_family)
-    .bind(&event.required_output_mode)
-    .bind(&event.initial_failure_class)
-    .bind(&event.initial_failure_subtype)
-    .bind(&event.status)
-    .bind(&event.presentation_category)
-    .bind(&event.recommended_next_action)
-    .bind(&event.final_output_settlement)
-    .bind(&event.same_session_repair_json)
-    .bind(&event.transcript_recovery_json)
-    .bind(&event.provider_fallback_json)
-    .bind(&event.provider_plan_evidence_json)
-    .bind(&event.required_outputs_json)
-    .bind(&event.permission_decisions_json)
-    .bind(event.repair_budget_consumed as i64)
-    .bind(event.fallback_budget_consumed as i64)
-    .bind(&event.repair_prompt_template_version)
-    .bind(&event.recovery_parser_version)
-    .bind(&event.policy_feature_flags_json)
-    .bind(&event.evidence_artifact_path)
-    .bind(&event.lease_id)
-    .bind(event.evidence_version)
-    .bind(&event.projection_integrity)
-    .bind(&event.projection_stale_since)
-    .bind(&event.projection_schema_version)
-    .bind(event.projection_rebuild_attempts)
-    .bind(&event.recorded_at)
-    .bind(&event.created_at)
-    .bind(&event.updated_at)
-    .execute(&mut **tx)
-    .await?;
-    sqlx::query(
-        r#"
-        INSERT INTO output_contract_repair_leases (
-            lease_key, schema_version, repair_event_id, run_id, stage_execution_id,
-            parent_agent_execution_id,
-            lease_kind, lease_state, settled_result, reclamation_reason,
-            frozen_fallback_policy_hash, idempotency_token,
-            lease_owner_principal_id, lease_acquired_at, lease_expires_at, lease_seconds,
-            dispatch_committed_at, version, infra_retry_count, created_at, updated_at
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)
-        "#,
-    )
-    .bind(&lease.lease_key)
-    .bind(&lease.schema_version)
-    .bind(&lease.repair_event_id)
-    .bind(&lease.run_id)
-    .bind(&lease.stage_execution_id)
-    .bind(&lease.parent_agent_execution_id)
-    .bind(lease.lease_kind.to_string())
-    .bind("reserved")
-    .bind(&lease.settled_result)
-    .bind(&lease.reclamation_reason)
-    .bind(&lease.frozen_fallback_policy_hash)
-    .bind(&lease.idempotency_token)
-    .bind(&lease.lease_owner_principal_id)
-    .bind(&lease.lease_acquired_at)
-    .bind(&lease.lease_expires_at)
-    .bind(lease.lease_seconds)
-    .bind(&lease.dispatch_committed_at)
-    .bind(lease.version)
-    .bind(lease.infra_retry_count)
-    .bind(&lease.created_at)
-    .bind(&lease.updated_at)
-    .execute(&mut **tx)
-    .await?;
+    insert_repair_event_tx(&mut tx, event).await?;
+    insert_lease_tx(&mut tx, lease).await?;
     tx.commit().await?;
-    crate::metrics::record_p079_output_repair_attempt(
-        &event.provider_family,
-        &event.initial_failure_class,
-    );
-    record_transcript_recovery_metrics(event.transcript_recovery_json.as_deref());
+    record_attempt_metrics(event);
     Ok(())
 }
 
@@ -758,27 +667,16 @@ pub async fn settle_terminal_event_and_lease(
     let mut tx = crate::writer::begin_repository_transaction(pool, "output_contract_repair.settle_terminal_event_and_lease").await?;
 
     // 1. Update repair event to terminal status.
-    let rows = sqlx::query(
-        r#"
-        UPDATE output_contract_repair_events
-        SET status = $1,
-            presentation_category = $2,
-            recommended_next_action = $3,
-            final_output_settlement = $4,
-            evidence_version = evidence_version + 1,
-            updated_at = $5
-        WHERE repair_attempt_id = $6
-        "#,
+    let rows = update_repair_event_status_tx(
+        &mut tx,
+        repair_attempt_id,
+        status,
+        presentation_category,
+        recommended_next_action,
+        final_output_settlement,
+        updated_at,
     )
-    .bind(status)
-    .bind(presentation_category)
-    .bind(recommended_next_action)
-    .bind(final_output_settlement)
-    .bind(updated_at)
-    .bind(repair_attempt_id)
-    .execute(&mut **tx)
-    .await?
-    .rows_affected();
+    .await?;
 
     if rows == 0 {
         tx.rollback().await.ok();
@@ -810,31 +708,15 @@ pub async fn settle_lease_pool(
     updated_at: &str,
 ) -> Result<()> {
     let mut command_tx=crate::writer::begin_repository_transaction(pool,"output_contract_repair.settle_lease_pool").await?;
-    let rows_affected = sqlx::query(
-        r#"
-        UPDATE output_contract_repair_leases
-        SET lease_state = 'settled',
-            settled_result = $1,
-            reclamation_reason = $2,
-            dispatch_committed_at = COALESCE(dispatch_committed_at, $3),
-            version = version + 1,
-            updated_at = $4
-        WHERE lease_key = $5 AND lease_state != 'settled'
-        "#,
+    settle_lease_tx(
+        &mut command_tx,
+        lease_key,
+        settled_result,
+        reclamation_reason,
+        updated_at,
     )
-    .bind(settled_result)
-    .bind(reclamation_reason)
-    .bind(updated_at)
-    .bind(updated_at)
-    .bind(lease_key)
-    .execute(&mut **command_tx)
-    .await?
-    .rows_affected();
+    .await?;
     command_tx.commit().await?;
-
-    if rows_affected == 0 {
-        bail!("settle_lease_pool: lease_key={lease_key} not found or already settled");
-    }
     crate::metrics::record_p079_repair_lease("repair", settled_result);
     Ok(())
 }
@@ -843,21 +725,10 @@ pub async fn get_lease_by_key(
     pool: &PgPool,
     lease_key: &str,
 ) -> Result<Option<OutputContractRepairLeaseRow>> {
-    let row = sqlx::query(
-        r#"
-        SELECT lease_key, schema_version, repair_event_id, run_id, stage_execution_id,
-               parent_agent_execution_id,
-               lease_kind, lease_state, settled_result, reclamation_reason,
-               frozen_fallback_policy_hash, idempotency_token,
-               lease_owner_principal_id, lease_acquired_at, lease_expires_at, lease_seconds,
-               dispatch_committed_at, version, infra_retry_count, created_at, updated_at
-        FROM output_contract_repair_leases
-        WHERE lease_key = $1
-        "#,
-    )
-    .bind(lease_key)
-    .fetch_optional(pool)
-    .await?;
+    let row = sqlx::query(select_repair_leases!("WHERE lease_key = $1"))
+        .bind(lease_key)
+        .fetch_optional(pool)
+        .await?;
 
     row.map(map_lease_row).transpose()
 }
@@ -868,28 +739,14 @@ pub async fn list_leases_for_run(
     pool: &PgPool,
     run_id: &str,
 ) -> Result<Vec<OutputContractRepairLeaseRow>> {
-    let rows = sqlx::query(
-        r#"
-        SELECT lease_key, schema_version, repair_event_id, run_id, stage_execution_id,
-               parent_agent_execution_id,
-               lease_kind, lease_state, settled_result, reclamation_reason,
-               frozen_fallback_policy_hash, idempotency_token,
-               lease_owner_principal_id, lease_acquired_at, lease_expires_at, lease_seconds,
-               dispatch_committed_at, version, infra_retry_count, created_at, updated_at
-        FROM output_contract_repair_leases
-        WHERE run_id = $1
-        ORDER BY created_at ASC
-        "#,
-    )
+    let rows = sqlx::query(select_repair_leases!(
+        "WHERE run_id = $1 ORDER BY created_at ASC"
+    ))
     .bind(run_id)
     .fetch_all(pool)
     .await?;
 
-    let mut result = Vec::with_capacity(rows.len());
-    for row in rows {
-        result.push(map_lease_row(row)?);
-    }
-    Ok(result)
+    rows.into_iter().map(map_lease_row).collect()
 }
 
 /// Returns all active (non-settled) leases with expires_at in the past.
@@ -898,28 +755,14 @@ pub async fn list_expired_active_leases(
     pool: &PgPool,
     now_iso: &str,
 ) -> Result<Vec<OutputContractRepairLeaseRow>> {
-    let rows = sqlx::query(
-        r#"
-        SELECT lease_key, schema_version, repair_event_id, run_id, stage_execution_id,
-               parent_agent_execution_id,
-               lease_kind, lease_state, settled_result, reclamation_reason,
-               frozen_fallback_policy_hash, idempotency_token,
-               lease_owner_principal_id, lease_acquired_at, lease_expires_at, lease_seconds,
-               dispatch_committed_at, version, infra_retry_count, created_at, updated_at
-        FROM output_contract_repair_leases
-        WHERE lease_state != 'settled' AND lease_expires_at < $1
-        ORDER BY lease_expires_at ASC
-        "#,
-    )
+    let rows = sqlx::query(select_repair_leases!(
+        "WHERE lease_state != 'settled' AND lease_expires_at < $1 ORDER BY lease_expires_at ASC"
+    ))
     .bind(now_iso)
     .fetch_all(pool)
     .await?;
 
-    let mut result = Vec::with_capacity(rows.len());
-    for row in rows {
-        result.push(map_lease_row(row)?);
-    }
-    Ok(result)
+    rows.into_iter().map(map_lease_row).collect()
 }
 
 fn map_lease_row(row: sqlx::postgres::PgRow) -> Result<OutputContractRepairLeaseRow> {
@@ -1115,12 +958,75 @@ mod tests {
         }
     }
 
+    fn sample_lease(
+        lease_key: &str,
+        agent_execution_id: &str,
+        lease_kind: domain::output_contract_repair::LeaseKind,
+        frozen_fallback_policy_hash: Option<&str>,
+        idempotency_token: &str,
+        principal_id: &str,
+        acquired_at: &str,
+        expires_at: &str,
+    ) -> OutputContractRepairLeaseRow {
+        OutputContractRepairLeaseRow {
+            lease_key: lease_key.into(),
+            schema_version: "output_contract_repair_leases_v1".into(),
+            repair_event_id: format!("rep-{agent_execution_id}"),
+            run_id: "run-test-001".into(),
+            stage_execution_id: "stage-test-001".into(),
+            parent_agent_execution_id: agent_execution_id.into(),
+            lease_kind,
+            lease_state: domain::output_contract_repair::LeaseState::Reserved,
+            settled_result: None,
+            reclamation_reason: None,
+            frozen_fallback_policy_hash: frozen_fallback_policy_hash.map(str::to_string),
+            idempotency_token: idempotency_token.into(),
+            lease_owner_principal_id: principal_id.into(),
+            lease_acquired_at: acquired_at.into(),
+            lease_expires_at: expires_at.into(),
+            lease_seconds: 180,
+            dispatch_committed_at: None,
+            version: 0,
+            infra_retry_count: 0,
+            created_at: acquired_at.into(),
+            updated_at: acquired_at.into(),
+        }
+    }
+
+    async fn seed_event_and_lease(
+        pool: &PgPool,
+        lease_key: &str,
+        agent_id: &str,
+        kind: domain::output_contract_repair::LeaseKind,
+        policy_hash: Option<&str>,
+        idem: &str,
+        principal: &str,
+        acquired_at: &str,
+        expires_at: &str,
+    ) {
+        insert_repair_event(pool, &sample_event_row(agent_id)).await.unwrap();
+        let lease = sample_lease(lease_key, agent_id, kind, policy_hash, idem, principal, acquired_at, expires_at);
+        insert_lease(pool, &lease).await.unwrap();
+    }
+
+    async fn find_event(pool: &PgPool, repair_id: &str) -> OutputContractRepairEventRow {
+        get_repair_event_by_repair_attempt_id(pool, repair_id)
+            .await
+            .unwrap()
+            .expect("should find event")
+    }
+
+    async fn find_lease(pool: &PgPool, lease_key: &str) -> OutputContractRepairLeaseRow {
+        get_lease_by_key(pool, lease_key)
+            .await
+            .unwrap()
+            .expect("should find lease")
+    }
+
     #[tokio::test]
     async fn proposal_079_insert_and_retrieve_repair_event() {
         let pool = make_pool().await;
-        let row = sample_event_row("agent-001");
-        insert_repair_event(&pool, &row).await.unwrap();
-
+        insert_repair_event(&pool, &sample_event_row("agent-001")).await.unwrap();
         let found = get_repair_event_by_agent_execution_id(&pool, "agent-001")
             .await
             .unwrap()
@@ -1134,9 +1040,7 @@ mod tests {
     #[tokio::test]
     async fn proposal_079_update_status_increments_version() {
         let pool = make_pool().await;
-        let row = sample_event_row("agent-002");
-        insert_repair_event(&pool, &row).await.unwrap();
-
+        insert_repair_event(&pool, &sample_event_row("agent-002")).await.unwrap();
         update_repair_event_status(
             &pool,
             "rep-agent-002",
@@ -1148,11 +1052,7 @@ mod tests {
         )
         .await
         .unwrap();
-
-        let found = get_repair_event_by_repair_attempt_id(&pool, "rep-agent-002")
-            .await
-            .unwrap()
-            .expect("should find event");
+        let found = find_event(&pool, "rep-agent-002").await;
         assert_eq!(found.status, "recovered");
         assert_eq!(found.evidence_version, 2);
     }
@@ -1161,9 +1061,7 @@ mod tests {
     async fn proposal_079_repair_repo_emits_operational_metrics() {
         crate::metrics::reset_for_tests();
         let pool = make_pool().await;
-        let row = sample_event_row("agent-metrics");
-        insert_repair_event(&pool, &row).await.unwrap();
-
+        insert_repair_event(&pool, &sample_event_row("agent-metrics")).await.unwrap();
         update_repair_event_subobjects(
             &pool,
             "rep-agent-metrics",
@@ -1177,7 +1075,6 @@ mod tests {
         )
         .await
         .unwrap();
-
         update_repair_event_status(
             &pool,
             "rep-agent-metrics",
@@ -1189,13 +1086,16 @@ mod tests {
         )
         .await
         .unwrap();
-
-        assert!(crate::metrics::get_counter("p079_output_repair_attempt_total") > 0);
-        assert!(crate::metrics::get_counter("p079_repair_transport_outcome_total") > 0);
-        assert!(crate::metrics::get_counter("p079_transcript_recovery_total") > 0);
-        assert!(crate::metrics::get_counter("p079_repair_budget_exhausted_total") > 0);
-        assert!(crate::metrics::get_counter("p079_fallback_budget_exhausted_total") > 0);
-        assert!(crate::metrics::get_counter("p079_recovery_bound_exceeded_total") > 0);
+        for name in [
+            "p079_output_repair_attempt_total",
+            "p079_repair_transport_outcome_total",
+            "p079_transcript_recovery_total",
+            "p079_repair_budget_exhausted_total",
+            "p079_fallback_budget_exhausted_total",
+            "p079_recovery_bound_exceeded_total",
+        ] {
+            assert!(crate::metrics::get_counter(name) > 0, "counter {name}");
+        }
         assert_eq!(
             crate::metrics::get_gauge("p079_eligible_output_failures_recovered_percent"),
             Some(100)
@@ -1205,111 +1105,37 @@ mod tests {
     #[tokio::test]
     async fn proposal_079_list_for_run() {
         let pool = make_pool().await;
-        insert_repair_event(&pool, &sample_event_row("agent-003"))
-            .await
-            .unwrap();
-        insert_repair_event(&pool, &sample_event_row("agent-004"))
-            .await
-            .unwrap();
-
-        let rows = list_repair_events_for_run(&pool, "run-test-001")
-            .await
-            .unwrap();
-        assert_eq!(rows.len(), 2);
+        for agent in ["agent-003", "agent-004"] {
+            insert_repair_event(&pool, &sample_event_row(agent)).await.unwrap();
+        }
+        assert_eq!(list_repair_events_for_run(&pool, "run-test-001").await.unwrap().len(), 2);
     }
 
     #[tokio::test]
     async fn proposal_079_lease_reserved_to_prompt_sent() {
         use domain::output_contract_repair::{LeaseKind, LeaseState};
         let pool = make_pool().await;
+        seed_event_and_lease(&pool, "lk-001", "agent-005", LeaseKind::Repair, None, "idem-001", "principal-001", "2026-05-30T10:00:00Z", "2026-05-30T10:03:00Z").await;
 
-        let event_row = sample_event_row("agent-005");
-        insert_repair_event(&pool, &event_row).await.unwrap();
-
-        let lease = OutputContractRepairLeaseRow {
-            lease_key: "lk-001".into(),
-            schema_version: "output_contract_repair_leases_v1".into(),
-            repair_event_id: "rep-agent-005".into(),
-            run_id: "run-test-001".into(),
-            stage_execution_id: "stage-test-001".into(),
-            parent_agent_execution_id: "agent-005".into(),
-            lease_kind: LeaseKind::Repair,
-            lease_state: LeaseState::Reserved,
-            settled_result: None,
-            reclamation_reason: None,
-            frozen_fallback_policy_hash: None,
-            idempotency_token: "idem-001".into(),
-            lease_owner_principal_id: "principal-001".into(),
-            lease_acquired_at: "2026-05-30T10:00:00Z".into(),
-            lease_expires_at: "2026-05-30T10:03:00Z".into(),
-            lease_seconds: 180,
-            dispatch_committed_at: None,
-            version: 0,
-            infra_retry_count: 0,
-            created_at: "2026-05-30T10:00:00Z".into(),
-            updated_at: "2026-05-30T10:00:00Z".into(),
-        };
-        insert_lease(&pool, &lease).await.unwrap();
-
-        let found = get_lease_by_key(&pool, "lk-001").await.unwrap().unwrap();
+        let found = find_lease(&pool, "lk-001").await;
         assert_eq!(found.lease_state, LeaseState::Reserved);
         assert!(found.dispatch_committed_at.is_none());
 
-        transition_lease_to_prompt_sent(
-            &pool,
-            "lk-001",
-            "2026-05-30T10:00:01Z",
-            "2026-05-30T10:00:01Z",
-        )
-        .await
-        .unwrap();
-
-        let found2 = get_lease_by_key(&pool, "lk-001").await.unwrap().unwrap();
+        transition_lease_to_prompt_sent(&pool, "lk-001", "2026-05-30T10:00:01Z", "2026-05-30T10:00:01Z")
+            .await
+            .unwrap();
+        let found2 = find_lease(&pool, "lk-001").await;
         assert_eq!(found2.lease_state, LeaseState::PromptSent);
-        assert_eq!(
-            found2.dispatch_committed_at.as_deref(),
-            Some("2026-05-30T10:00:01Z")
-        );
+        assert_eq!(found2.dispatch_committed_at.as_deref(), Some("2026-05-30T10:00:01Z"));
         assert_eq!(found2.version, 1);
     }
 
     #[tokio::test]
     async fn proposal_079_expired_lease_enumeration() {
-        use domain::output_contract_repair::{LeaseKind, LeaseState};
+        use domain::output_contract_repair::LeaseKind;
         let pool = make_pool().await;
-
-        let event_row = sample_event_row("agent-006");
-        insert_repair_event(&pool, &event_row).await.unwrap();
-
-        let lease = OutputContractRepairLeaseRow {
-            lease_key: "lk-002".into(),
-            schema_version: "output_contract_repair_leases_v1".into(),
-            repair_event_id: "rep-agent-006".into(),
-            run_id: "run-test-001".into(),
-            stage_execution_id: "stage-test-001".into(),
-            parent_agent_execution_id: "agent-006".into(),
-            lease_kind: LeaseKind::Repair,
-            lease_state: LeaseState::Reserved,
-            settled_result: None,
-            reclamation_reason: None,
-            frozen_fallback_policy_hash: None,
-            idempotency_token: "idem-002".into(),
-            lease_owner_principal_id: "principal-002".into(),
-            lease_acquired_at: "2026-05-29T10:00:00Z".into(),
-            lease_expires_at: "2026-05-29T10:03:00Z".into(),
-            lease_seconds: 180,
-            dispatch_committed_at: None,
-            version: 0,
-            infra_retry_count: 0,
-            created_at: "2026-05-29T10:00:00Z".into(),
-            updated_at: "2026-05-29T10:00:00Z".into(),
-        };
-        insert_lease(&pool, &lease).await.unwrap();
-
-        // Now: 2026-05-30, lease expired yesterday
-        let expired = list_expired_active_leases(&pool, "2026-05-30T00:00:00Z")
-            .await
-            .unwrap();
+        seed_event_and_lease(&pool, "lk-002", "agent-006", LeaseKind::Repair, None, "idem-002", "principal-002", "2026-05-29T10:00:00Z", "2026-05-29T10:03:00Z").await;
+        let expired = list_expired_active_leases(&pool, "2026-05-30T00:00:00Z").await.unwrap();
         assert!(expired.iter().any(|l| l.lease_key == "lk-002"));
     }
 
@@ -1317,495 +1143,143 @@ mod tests {
     async fn proposal_079_settle_lease_pool_accepted() {
         use domain::output_contract_repair::{LeaseKind, LeaseState};
         let pool = make_pool().await;
+        seed_event_and_lease(&pool, "lk-003", "agent-007", LeaseKind::Repair, None, "idem-003", "principal-003", "2026-05-30T10:00:00Z", "2026-05-30T10:03:00Z").await;
+        transition_lease_to_prompt_sent(&pool, "lk-003", "2026-05-30T10:00:01Z", "2026-05-30T10:00:01Z").await.unwrap();
+        settle_lease_pool(&pool, "lk-003", "accepted", None, "2026-05-30T10:01:00Z").await.unwrap();
 
-        let event_row = sample_event_row("agent-007");
-        insert_repair_event(&pool, &event_row).await.unwrap();
-
-        let lease = OutputContractRepairLeaseRow {
-            lease_key: "lk-003".into(),
-            schema_version: "output_contract_repair_leases_v1".into(),
-            repair_event_id: "rep-agent-007".into(),
-            run_id: "run-test-001".into(),
-            stage_execution_id: "stage-test-001".into(),
-            parent_agent_execution_id: "agent-007".into(),
-            lease_kind: LeaseKind::Repair,
-            lease_state: LeaseState::Reserved,
-            settled_result: None,
-            reclamation_reason: None,
-            frozen_fallback_policy_hash: None,
-            idempotency_token: "idem-003".into(),
-            lease_owner_principal_id: "principal-003".into(),
-            lease_acquired_at: "2026-05-30T10:00:00Z".into(),
-            lease_expires_at: "2026-05-30T10:03:00Z".into(),
-            lease_seconds: 180,
-            dispatch_committed_at: None,
-            version: 0,
-            infra_retry_count: 0,
-            created_at: "2026-05-30T10:00:00Z".into(),
-            updated_at: "2026-05-30T10:00:00Z".into(),
-        };
-        insert_lease(&pool, &lease).await.unwrap();
-        transition_lease_to_prompt_sent(
-            &pool,
-            "lk-003",
-            "2026-05-30T10:00:01Z",
-            "2026-05-30T10:00:01Z",
-        )
-        .await
-        .unwrap();
-        settle_lease_pool(&pool, "lk-003", "accepted", None, "2026-05-30T10:01:00Z")
-            .await
-            .unwrap();
-
-        let found = get_lease_by_key(&pool, "lk-003").await.unwrap().unwrap();
+        let found = find_lease(&pool, "lk-003").await;
         assert_eq!(found.lease_state, LeaseState::Settled);
         assert_eq!(found.settled_result.as_deref(), Some("accepted"));
         assert_eq!(found.version, 2);
-
-        // Second settle is idempotent-ish (rows_affected=0 -> error, but no panic).
-        let second =
-            settle_lease_pool(&pool, "lk-003", "accepted", None, "2026-05-30T10:02:00Z").await;
-        assert!(second.is_err());
+        assert!(settle_lease_pool(&pool, "lk-003", "accepted", None, "2026-05-30T10:02:00Z").await.is_err());
     }
 
     #[tokio::test]
     async fn proposal_079_reclaim_reserved_lease_no_budget() {
         use domain::output_contract_repair::{LeaseKind, LeaseState};
         let pool = make_pool().await;
-
-        // Event row for the lease.
-        let event_row = sample_event_row("agent-008");
-        insert_repair_event(&pool, &event_row).await.unwrap();
-
-        let lease = OutputContractRepairLeaseRow {
-            lease_key: "lk-reclaim-reserved".into(),
-            schema_version: "output_contract_repair_leases_v1".into(),
-            repair_event_id: "rep-agent-008".into(),
-            run_id: "run-test-001".into(),
-            stage_execution_id: "stage-test-001".into(),
-            parent_agent_execution_id: "agent-008".into(),
-            lease_kind: LeaseKind::Repair,
-            lease_state: LeaseState::Reserved,
-            settled_result: None,
-            reclamation_reason: None,
-            frozen_fallback_policy_hash: None,
-            idempotency_token: "idem-reclaim-001".into(),
-            lease_owner_principal_id: "principal-001".into(),
-            lease_acquired_at: "2026-05-29T10:00:00Z".into(),
-            lease_expires_at: "2026-05-29T10:03:00Z".into(),
-            lease_seconds: 180,
-            dispatch_committed_at: None,
-            version: 0,
-            infra_retry_count: 0,
-            created_at: "2026-05-29T10:00:00Z".into(),
-            updated_at: "2026-05-29T10:00:00Z".into(),
-        };
-        insert_lease(&pool, &lease).await.unwrap();
-
+        seed_event_and_lease(&pool, "lk-reclaim-reserved", "agent-008", LeaseKind::Repair, None, "idem-reclaim-001", "principal-001", "2026-05-29T10:00:00Z", "2026-05-29T10:03:00Z").await;
         reclaim_expired_lease_and_event(
-            &pool,
-            "lk-reclaim-reserved",
-            "rep-agent-008",
-            "blocked",
-            "blocked",
-            "manual_investigation",
-            "ttl_expired_reserved",
-            false,
-            false,
-            "2026-05-30T10:00:00Z",
+            &pool, "lk-reclaim-reserved", "rep-agent-008", "blocked", "blocked",
+            "manual_investigation", "ttl_expired_reserved", false, false, "2026-05-30T10:00:00Z",
         )
         .await
         .unwrap();
 
-        let found_lease = get_lease_by_key(&pool, "lk-reclaim-reserved")
-            .await
-            .unwrap()
-            .unwrap();
+        let found_lease = find_lease(&pool, "lk-reclaim-reserved").await;
         assert_eq!(found_lease.lease_state, LeaseState::Settled);
         assert_eq!(found_lease.settled_result.as_deref(), Some("unavailable"));
-        assert_eq!(
-            found_lease.reclamation_reason.as_deref(),
-            Some("ttl_expired_reserved")
-        );
-
-        let found_event = get_repair_event_by_repair_attempt_id(&pool, "rep-agent-008")
-            .await
-            .unwrap()
-            .unwrap();
+        assert_eq!(found_lease.reclamation_reason.as_deref(), Some("ttl_expired_reserved"));
+        let found_event = find_event(&pool, "rep-agent-008").await;
         assert_eq!(found_event.status, "blocked");
-        assert!(
-            !found_event.repair_budget_consumed,
-            "reserved lease must not consume repair budget"
-        );
-        assert!(
-            !found_event.fallback_budget_consumed,
-            "reserved lease must not consume fallback budget"
-        );
+        assert!(!found_event.repair_budget_consumed && !found_event.fallback_budget_consumed);
     }
 
     #[tokio::test]
     async fn proposal_079_reclaim_prompt_sent_lease_consumes_budget() {
         use domain::output_contract_repair::{LeaseKind, LeaseState};
         let pool = make_pool().await;
-
-        let event_row = sample_event_row("agent-009");
-        insert_repair_event(&pool, &event_row).await.unwrap();
-
-        let lease = OutputContractRepairLeaseRow {
-            lease_key: "lk-reclaim-prompt-sent".into(),
-            schema_version: "output_contract_repair_leases_v1".into(),
-            repair_event_id: "rep-agent-009".into(),
-            run_id: "run-test-001".into(),
-            stage_execution_id: "stage-test-001".into(),
-            parent_agent_execution_id: "agent-009".into(),
-            lease_kind: LeaseKind::Repair,
-            lease_state: LeaseState::Reserved,
-            settled_result: None,
-            reclamation_reason: None,
-            frozen_fallback_policy_hash: None,
-            idempotency_token: "idem-reclaim-002".into(),
-            lease_owner_principal_id: "principal-002".into(),
-            lease_acquired_at: "2026-05-29T10:00:00Z".into(),
-            lease_expires_at: "2026-05-29T10:03:00Z".into(),
-            lease_seconds: 180,
-            dispatch_committed_at: None,
-            version: 0,
-            infra_retry_count: 0,
-            created_at: "2026-05-29T10:00:00Z".into(),
-            updated_at: "2026-05-29T10:00:00Z".into(),
-        };
-        insert_lease(&pool, &lease).await.unwrap();
-        transition_lease_to_prompt_sent(
-            &pool,
-            "lk-reclaim-prompt-sent",
-            "2026-05-29T10:00:01Z",
-            "2026-05-29T10:00:01Z",
-        )
-        .await
-        .unwrap();
-
+        seed_event_and_lease(&pool, "lk-reclaim-prompt-sent", "agent-009", LeaseKind::Repair, None, "idem-reclaim-002", "principal-002", "2026-05-29T10:00:00Z", "2026-05-29T10:03:00Z").await;
+        transition_lease_to_prompt_sent(&pool, "lk-reclaim-prompt-sent", "2026-05-29T10:00:01Z", "2026-05-29T10:00:01Z").await.unwrap();
         reclaim_expired_lease_and_event(
-            &pool,
-            "lk-reclaim-prompt-sent",
-            "rep-agent-009",
-            "failed",
-            "failed",
-            "manual_investigation",
-            "ttl_expired_prompt_sent",
-            true,
-            false,
-            "2026-05-30T10:00:00Z",
+            &pool, "lk-reclaim-prompt-sent", "rep-agent-009", "failed", "failed",
+            "manual_investigation", "ttl_expired_prompt_sent", true, false, "2026-05-30T10:00:00Z",
         )
         .await
         .unwrap();
 
-        let found_lease = get_lease_by_key(&pool, "lk-reclaim-prompt-sent")
-            .await
-            .unwrap()
-            .unwrap();
+        let found_lease = find_lease(&pool, "lk-reclaim-prompt-sent").await;
         assert_eq!(found_lease.lease_state, LeaseState::Settled);
-        assert_eq!(
-            found_lease.settled_result.as_deref(),
-            Some("failed_transport")
-        );
-        assert_eq!(
-            found_lease.reclamation_reason.as_deref(),
-            Some("ttl_expired_prompt_sent")
-        );
-
-        let found_event = get_repair_event_by_repair_attempt_id(&pool, "rep-agent-009")
-            .await
-            .unwrap()
-            .unwrap();
+        assert_eq!(found_lease.settled_result.as_deref(), Some("failed_transport"));
+        assert_eq!(found_lease.reclamation_reason.as_deref(), Some("ttl_expired_prompt_sent"));
+        let found_event = find_event(&pool, "rep-agent-009").await;
         assert_eq!(found_event.status, "failed");
-        assert!(
-            found_event.repair_budget_consumed,
-            "prompt_sent repair lease must consume repair budget"
-        );
-        assert!(
-            !found_event.fallback_budget_consumed,
-            "repair lease reclamation must not consume fallback budget"
-        );
+        assert!(found_event.repair_budget_consumed && !found_event.fallback_budget_consumed);
     }
 
     #[tokio::test]
     async fn proposal_079_reclaim_fallback_prompt_sent_lease_consumes_fallback_budget_only() {
-        // REL-r2-2 regression: a fallback lease reclaimed in prompt_sent state must set
-        // fallback_budget_consumed=true and must NOT set repair_budget_consumed=true.
         use domain::output_contract_repair::{LeaseKind, LeaseState};
         let pool = make_pool().await;
-
-        let event_row = sample_event_row("agent-010");
-        insert_repair_event(&pool, &event_row).await.unwrap();
-
-        let lease = OutputContractRepairLeaseRow {
-            lease_key: "lk-fallback-prompt-sent".into(),
-            schema_version: "output_contract_repair_leases_v1".into(),
-            repair_event_id: "rep-agent-010".into(),
-            run_id: "run-test-001".into(),
-            stage_execution_id: "stage-test-001".into(),
-            parent_agent_execution_id: "agent-010".into(),
-            lease_kind: LeaseKind::Fallback,
-            lease_state: LeaseState::Reserved,
-            settled_result: None,
-            reclamation_reason: None,
-            frozen_fallback_policy_hash: Some("hash-abc123".into()),
-            idempotency_token: "idem-fallback-001".into(),
-            lease_owner_principal_id: "principal-fb-001".into(),
-            lease_acquired_at: "2026-05-29T10:00:00Z".into(),
-            lease_expires_at: "2026-05-29T10:03:00Z".into(),
-            lease_seconds: 180,
-            dispatch_committed_at: None,
-            version: 0,
-            infra_retry_count: 0,
-            created_at: "2026-05-29T10:00:00Z".into(),
-            updated_at: "2026-05-29T10:00:00Z".into(),
-        };
-        insert_lease(&pool, &lease).await.unwrap();
-        transition_lease_to_prompt_sent(
-            &pool,
-            "lk-fallback-prompt-sent",
-            "2026-05-29T10:00:01Z",
-            "2026-05-29T10:00:01Z",
-        )
-        .await
-        .unwrap();
-
+        seed_event_and_lease(&pool, "lk-fallback-prompt-sent", "agent-010", LeaseKind::Fallback, Some("hash-abc123"), "idem-fallback-001", "principal-fb-001", "2026-05-29T10:00:00Z", "2026-05-29T10:03:00Z").await;
+        transition_lease_to_prompt_sent(&pool, "lk-fallback-prompt-sent", "2026-05-29T10:00:01Z", "2026-05-29T10:00:01Z").await.unwrap();
         reclaim_expired_lease_and_event(
-            &pool,
-            "lk-fallback-prompt-sent",
-            "rep-agent-010",
-            "failed",
-            "failed",
-            "manual_investigation",
-            "ttl_expired_prompt_sent",
-            false,
-            true,
-            "2026-05-30T10:00:00Z",
+            &pool, "lk-fallback-prompt-sent", "rep-agent-010", "failed", "failed",
+            "manual_investigation", "ttl_expired_prompt_sent", false, true, "2026-05-30T10:00:00Z",
         )
         .await
         .unwrap();
 
-        let found_lease = get_lease_by_key(&pool, "lk-fallback-prompt-sent")
-            .await
-            .unwrap()
-            .unwrap();
+        let found_lease = find_lease(&pool, "lk-fallback-prompt-sent").await;
         assert_eq!(found_lease.lease_state, LeaseState::Settled);
-        assert_eq!(
-            found_lease.settled_result.as_deref(),
-            Some("failed_transport")
-        );
-
-        let found_event = get_repair_event_by_repair_attempt_id(&pool, "rep-agent-010")
-            .await
-            .unwrap()
-            .unwrap();
+        assert_eq!(found_lease.settled_result.as_deref(), Some("failed_transport"));
+        let found_event = find_event(&pool, "rep-agent-010").await;
         assert_eq!(found_event.status, "failed");
-        assert!(
-            !found_event.repair_budget_consumed,
-            "fallback lease reclamation must not consume repair budget"
-        );
-        assert!(
-            found_event.fallback_budget_consumed,
-            "prompt_sent fallback lease must consume fallback budget"
-        );
+        assert!(!found_event.repair_budget_consumed && found_event.fallback_budget_consumed);
     }
 
-    // SEC-002 integration regression: the advisory-only fail-closed path must settle
-    // with enum values that satisfy the migration CHECK constraints. This test calls
-    // the real settle_terminal_event_and_lease and update_repair_event_status with
-    // "manual_investigation" and "skipped_ineligible" against a migrated SQLite pool.
-    // If the code uses an invalid value, SQLite will reject the UPDATE and the test fails.
     #[tokio::test]
     async fn proposal_079_advisory_failclosed_settle_satisfies_migration_check() {
         use domain::output_contract_repair::{LeaseKind, LeaseState};
         let pool = make_pool().await;
-
-        let event_row = sample_event_row("agent-advisory-settle");
-        insert_repair_event(&pool, &event_row).await.unwrap();
-
-        let lease = OutputContractRepairLeaseRow {
-            lease_key: "lk-advisory-settle".into(),
-            schema_version: "output_contract_repair_leases_v1".into(),
-            repair_event_id: "rep-agent-advisory-settle".into(),
-            run_id: "run-test-001".into(),
-            stage_execution_id: "stage-test-001".into(),
-            parent_agent_execution_id: "agent-advisory-settle".into(),
-            lease_kind: LeaseKind::Repair,
-            lease_state: LeaseState::Reserved,
-            settled_result: None,
-            reclamation_reason: None,
-            frozen_fallback_policy_hash: None,
-            idempotency_token: "idem-advisory-settle".into(),
-            lease_owner_principal_id: "principal-advisory".into(),
-            lease_acquired_at: "2026-06-09T10:00:00Z".into(),
-            lease_expires_at: "2026-06-09T10:03:00Z".into(),
-            lease_seconds: 180,
-            dispatch_committed_at: None,
-            version: 0,
-            infra_retry_count: 0,
-            created_at: "2026-06-09T10:00:00Z".into(),
-            updated_at: "2026-06-09T10:00:00Z".into(),
-        };
-        insert_lease(&pool, &lease).await.unwrap();
-
-        // This is the exact call the advisory fail-closed path makes when a lease exists.
-        // "manual_investigation" and "skipped_ineligible" must satisfy the migration CHECK.
-        // final_output_settlement is None because "advisory_posture_not_enforceable" is not
-        // a valid CHECK value; the reason is conveyed by recommended_next_action instead.
+        seed_event_and_lease(&pool, "lk-advisory-settle", "agent-advisory-settle", LeaseKind::Repair, None, "idem-advisory-settle", "principal-advisory", "2026-06-09T10:00:00Z", "2026-06-09T10:03:00Z").await;
         settle_terminal_event_and_lease(
-            &pool,
-            "rep-agent-advisory-settle",
-            "lk-advisory-settle",
-            "skipped",
-            "skipped",
-            "manual_investigation",
-            None,
-            "skipped_ineligible",
-            "2026-06-09T10:01:00Z",
+            &pool, "rep-agent-advisory-settle", "lk-advisory-settle", "skipped", "skipped",
+            "manual_investigation", None, "skipped_ineligible", "2026-06-09T10:01:00Z",
         )
         .await
-        .expect(
-            "advisory fail-closed settle must succeed against migrated SQLite CHECK constraints",
-        );
+        .expect("advisory fail-closed settle must satisfy CHECK constraints");
 
-        let found = get_repair_event_by_repair_attempt_id(&pool, "rep-agent-advisory-settle")
-            .await
-            .unwrap()
-            .unwrap();
+        let found = find_event(&pool, "rep-agent-advisory-settle").await;
         assert_eq!(found.status, "skipped");
         assert_eq!(found.recommended_next_action, "manual_investigation");
         assert!(found.final_output_settlement.is_none());
-        let found_lease = get_lease_by_key(&pool, "lk-advisory-settle")
-            .await
-            .unwrap()
-            .unwrap();
+        let found_lease = find_lease(&pool, "lk-advisory-settle").await;
         assert_eq!(found_lease.lease_state, LeaseState::Settled);
-        assert_eq!(
-            found_lease.settled_result.as_deref(),
-            Some("skipped_ineligible")
-        );
+        assert_eq!(found_lease.settled_result.as_deref(), Some("skipped_ineligible"));
     }
 
-    // SEC-002 integration regression: update_repair_event_status with "manual_investigation"
-    // (the advisory no-lease path) must satisfy the migration CHECK constraint.
     #[tokio::test]
     async fn proposal_079_advisory_failclosed_update_satisfies_migration_check() {
         let pool = make_pool().await;
-        let event_row = sample_event_row("agent-advisory-update");
-        insert_repair_event(&pool, &event_row).await.unwrap();
-
-        // final_output_settlement is None; "advisory_posture_not_enforceable" is not valid per CHECK.
+        insert_repair_event(&pool, &sample_event_row("agent-advisory-update")).await.unwrap();
         update_repair_event_status(
-            &pool,
-            "rep-agent-advisory-update",
-            "skipped",
-            "skipped",
-            "manual_investigation",
-            None,
-            "2026-06-09T10:01:00Z",
+            &pool, "rep-agent-advisory-update", "skipped", "skipped",
+            "manual_investigation", None, "2026-06-09T10:01:00Z",
         )
         .await
-        .expect(
-            "advisory fail-closed update must succeed against migrated SQLite CHECK constraints",
-        );
-
-        let found = get_repair_event_by_repair_attempt_id(&pool, "rep-agent-advisory-update")
-            .await
-            .unwrap()
-            .unwrap();
+        .expect("advisory fail-closed update must satisfy CHECK constraints");
+        let found = find_event(&pool, "rep-agent-advisory-update").await;
         assert_eq!(found.status, "skipped");
         assert_eq!(found.recommended_next_action, "manual_investigation");
     }
 
-    // DEFECT-001 regression: Junie provider_mode_mismatch skip must use
-    // "blocked_provider_mode_mismatch" (an allowed CHECK value), not the invalid
-    // "provider_mode_mismatch_risk" string that causes SQLite CHECK failure.
     #[tokio::test]
     async fn proposal_079_junie_mismatch_settle_uses_valid_final_output_settlement() {
-        use domain::output_contract_repair::{LeaseKind, LeaseState};
+        use domain::output_contract_repair::LeaseKind;
         let pool = make_pool().await;
-
-        let event_row = sample_event_row("agent-junie-mismatch");
-        insert_repair_event(&pool, &event_row).await.unwrap();
-
-        let lease = OutputContractRepairLeaseRow {
-            lease_key: "lk-junie-mismatch".into(),
-            schema_version: "output_contract_repair_leases_v1".into(),
-            repair_event_id: "rep-agent-junie-mismatch".into(),
-            run_id: "run-test-001".into(),
-            stage_execution_id: "stage-test-001".into(),
-            parent_agent_execution_id: "agent-junie-mismatch".into(),
-            lease_kind: LeaseKind::Repair,
-            lease_state: LeaseState::Reserved,
-            settled_result: None,
-            reclamation_reason: None,
-            frozen_fallback_policy_hash: None,
-            idempotency_token: "idem-junie-mismatch".into(),
-            lease_owner_principal_id: "principal-junie".into(),
-            lease_acquired_at: "2026-06-09T10:00:00Z".into(),
-            lease_expires_at: "2026-06-09T10:03:00Z".into(),
-            lease_seconds: 180,
-            dispatch_committed_at: None,
-            version: 0,
-            infra_retry_count: 0,
-            created_at: "2026-06-09T10:00:00Z".into(),
-            updated_at: "2026-06-09T10:00:00Z".into(),
-        };
-        insert_lease(&pool, &lease).await.unwrap();
-
-        // The Junie mode-mismatch skip path must use "blocked_provider_mode_mismatch" and
-        // "manual_investigation". No approval is pending on a mode-mismatch skip, so
-        // operator_resolve_approval would mislead the operator.
+        seed_event_and_lease(&pool, "lk-junie-mismatch", "agent-junie-mismatch", LeaseKind::Repair, None, "idem-junie-mismatch", "principal-junie", "2026-06-09T10:00:00Z", "2026-06-09T10:03:00Z").await;
         settle_terminal_event_and_lease(
-            &pool,
-            "rep-agent-junie-mismatch",
-            "lk-junie-mismatch",
-            "skipped",
-            "skipped",
-            "manual_investigation",
-            Some("blocked_provider_mode_mismatch"),
-            "skipped_ineligible",
-            "2026-06-09T10:01:00Z",
+            &pool, "rep-agent-junie-mismatch", "lk-junie-mismatch", "skipped", "skipped",
+            "manual_investigation", Some("blocked_provider_mode_mismatch"), "skipped_ineligible", "2026-06-09T10:01:00Z",
         )
         .await
-        .expect("Junie mode-mismatch skip must succeed: blocked_provider_mode_mismatch is a valid CHECK value");
+        .expect("Junie mode-mismatch skip must satisfy CHECK constraints");
 
-        let found = get_repair_event_by_repair_attempt_id(&pool, "rep-agent-junie-mismatch")
-            .await
-            .unwrap()
-            .unwrap();
+        let found = find_event(&pool, "rep-agent-junie-mismatch").await;
         assert_eq!(found.status, "skipped");
         assert_eq!(found.recommended_next_action, "manual_investigation");
-        assert_eq!(
-            found.final_output_settlement.as_deref(),
-            Some("blocked_provider_mode_mismatch")
-        );
+        assert_eq!(found.final_output_settlement.as_deref(), Some("blocked_provider_mode_mismatch"));
 
-        // Also verify the no-lease path (update_repair_event_status) accepts the same value.
-        let event_row2 = sample_event_row("agent-junie-mismatch-nolease");
-        insert_repair_event(&pool, &event_row2).await.unwrap();
+        insert_repair_event(&pool, &sample_event_row("agent-junie-mismatch-nolease")).await.unwrap();
         update_repair_event_status(
-            &pool,
-            "rep-agent-junie-mismatch-nolease",
-            "skipped",
-            "skipped",
-            "manual_investigation",
-            Some("blocked_provider_mode_mismatch"),
-            "2026-06-09T10:01:00Z",
+            &pool, "rep-agent-junie-mismatch-nolease", "skipped", "skipped",
+            "manual_investigation", Some("blocked_provider_mode_mismatch"), "2026-06-09T10:01:00Z",
         )
         .await
-        .expect(
-            "update_repair_event_status with blocked_provider_mode_mismatch must satisfy CHECK",
-        );
-
-        let found2 =
-            get_repair_event_by_repair_attempt_id(&pool, "rep-agent-junie-mismatch-nolease")
-                .await
-                .unwrap()
-                .unwrap();
+        .expect("update_repair_event_status with blocked_provider_mode_mismatch must satisfy CHECK");
         assert_eq!(
-            found2.final_output_settlement.as_deref(),
+            find_event(&pool, "rep-agent-junie-mismatch-nolease").await.final_output_settlement.as_deref(),
             Some("blocked_provider_mode_mismatch")
         );
     }

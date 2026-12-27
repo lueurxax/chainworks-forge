@@ -317,17 +317,6 @@ struct MCPProfile: Codable, Sendable, Equatable {
     var allRequestedExtensions: [String] { Array(Set(requiredExtensions + optionalExtensions)).sorted() }
 }
 
-struct ResolvedMCPProfile: Codable, Sendable, Equatable {
-    let profileID: String
-    let requiredExtensions, optionalExtensions, requestedExtensions: [String]
-    let fallbackPolicy: String
-
-    static let none = ResolvedMCPProfile(
-        profileID: "none", requiredExtensions: [], optionalExtensions: [], requestedExtensions: [],
-        fallbackPolicy: "allow_without_extensions"
-    )
-}
-
 extension AgentCatalog {
     func groupedAgents() -> [(label: String, agents: [AgentDefinition])] {
         func nonEmpty(_ s: String?) -> String? {

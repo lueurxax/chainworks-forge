@@ -149,12 +149,61 @@ def provision_disposable(container_id, port, *, restart_owner=None):
     return instance
 
 
+def host_port_answers(port, timeout=2):
+    """Complete the first PostgreSQL exchange from the host, on a new socket each time."""
+    import socket
+    import struct
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=timeout) as peer:
+            peer.settimeout(timeout)
+            peer.sendall(struct.pack("!II", 8, 80877103))  # SSLRequest
+            return peer.recv(1) in (b"N", b"S")
+    except OSError:
+        return False
+
+
+def await_server(cid, port, seconds=30):
+    """Wait inside one deadline. A slow Docker answer is a missed attempt, not a verdict."""
+    import time
+
+    def server_answers():
+        try:
+            return not subprocess.run(["docker","exec",cid,"pg_isready","-h","127.0.0.1","-U","postgres"],
+                                      stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=3).returncode
+        except subprocess.TimeoutExpired:
+            return False
+
+    until = time.monotonic()+seconds
+    # The first check runs inside the container. The tests connect through the
+    # published port, whose forwarding can lag behind the server itself.
+    for ready, message in ((server_answers,"PostgreSQL startup timed out"),
+                           (lambda: host_port_answers(port),"PostgreSQL host port timed out")):
+        while not ready():
+            if time.monotonic() >= until:
+                raise RuntimeError(message)
+            time.sleep(.2)
+
+
+@contextmanager
+def stopped_after_use(stop):
+    """A failed stop is an error of its own, but never replaces the failure that ended the fixture."""
+    import sys
+    try:
+        yield
+    except BaseException:
+        try:
+            stop()
+        except (OSError, subprocess.SubprocessError) as error:
+            print(f"PostgreSQL fixture was not stopped: {error}",file=sys.stderr,flush=True)
+        raise
+    stop()
+
+
 @contextmanager
 def temporary_cluster(directory, owner):
     """The same store can be restored only on physically different targets."""
     import os
     import runpy
-    import time
     import uuid
     import re
     contract = runpy.run_path(str(Path(__file__).with_name("review-storage-attestation.py")))
@@ -170,29 +219,24 @@ def temporary_cluster(directory, owner):
         raise RuntimeError("unconfirmed disposable PostgreSQL id")
     prior = os.environ.copy()
     changes = {}
-    try:
-        binding = docker("port",cid,"5432/tcp")
-        if not re.fullmatch(r"127\.0\.0\.1:[0-9]+", binding):
-            raise RuntimeError("unexpected disposable server port")
-        port = int(binding.split(":")[1])
-        until = time.monotonic()+30
-        while subprocess.run(["docker","exec",cid,"pg_isready","-h","127.0.0.1","-U","postgres"],
-                             stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=3).returncode:
-            if time.monotonic() >= until:
-                raise RuntimeError("PostgreSQL startup timed out")
-            time.sleep(.2)
-        url = f"postgres://postgres@127.0.0.1:{port}/review_storage"
-        changes = {"REVIEW_STORAGE_TEST_DATABASE_URL":url,"CHAINWORKS_REVIEW_STORAGE_TEST_POSTGRES":url}
-        changes["REVIEW_STORAGE_TEST_INSTANCE"]=provision_disposable(cid,port)
-        os.environ.update(changes)
-        yield cid,port
-    finally:
-        for key in changes:
-            if key in prior:
-                os.environ[key] = prior[key]
-            else:
-                os.environ.pop(key,None)
-        docker("stop","--time","3",cid)
+    with stopped_after_use(lambda: docker("stop","--time","3",cid)):
+        try:
+            binding = docker("port",cid,"5432/tcp")
+            if not re.fullmatch(r"127\.0\.0\.1:[0-9]+", binding):
+                raise RuntimeError("unexpected disposable server port")
+            port = int(binding.split(":")[1])
+            await_server(cid,port)
+            url = f"postgres://postgres@127.0.0.1:{port}/review_storage"
+            changes = {"REVIEW_STORAGE_TEST_DATABASE_URL":url,"CHAINWORKS_REVIEW_STORAGE_TEST_POSTGRES":url}
+            changes["REVIEW_STORAGE_TEST_INSTANCE"]=provision_disposable(cid,port)
+            os.environ.update(changes)
+            yield cid,port
+        finally:
+            for key in changes:
+                if key in prior:
+                    os.environ[key] = prior[key]
+                else:
+                    os.environ.pop(key,None)
 
 
 def role_check_sql(role):

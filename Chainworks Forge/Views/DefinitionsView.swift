@@ -54,17 +54,13 @@ struct DefinitionsView: View {
         .accessibilityIdentifier("definitions-view")
         // onAppear handles the initial value set before the view is created (e.g. from ContentView
         // init or a notification that fires before DefinitionsView is first displayed).
-        .onAppear {
-            if let seg = segmentRequest {
-                selectedSegment = seg
-                segmentRequest = nil
-            }
-        }
-        .onChange(of: segmentRequest) {
-            if let seg = segmentRequest {
-                selectedSegment = seg
-                segmentRequest = nil
-            }
-        }
+        .onAppear(perform: applySegmentRequest)
+        .onChange(of: segmentRequest) { applySegmentRequest() }
+    }
+
+    private func applySegmentRequest() {
+        guard let seg = segmentRequest else { return }
+        selectedSegment = seg
+        segmentRequest = nil
     }
 }

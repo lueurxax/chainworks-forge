@@ -1,0 +1,60 @@
+{
+ "note": "Full Rust workspace, one process per test binary, PostgreSQL fixtures. Totals are the libtest summaries. Taken before the last edits to direct.rs, review-storage-postgres.py and their tests.",
+ "main_commit": "2dd60e1fc5cf9486642e38ccaa118c239ede2144",
+ "binaries": 180,
+ "clean_main": {
+  "passed": 3812,
+  "failed": 598,
+  "ignored": 325
+ },
+ "merged": {
+  "passed": 4003,
+  "failed": 434,
+  "ignored": 329
+ },
+ "fails_in_main_passes_merged": 185,
+ "fails_in_both": 412,
+ "failed_only_in_merged_first_run": {
+  "passed_in_main": [
+   "db_lib_db repos::review_source_access::writer_metadata_tests::guards::queued_writer_guards_fall_back_after_many_exact_input_keys",
+   "db_lib_db repos::rollout_contract_checks::tests::terminal_upsert_records_bounded_rollout_metric_events",
+   "db_lib_db review_storage::lifecycle::tests::backup_final_manifest_io_respects_original_deadline_and_preserves_last_good",
+   "db_test_integration proposal_051_xcode_runtime_observation_append_enforces_event_and_byte_bounds",
+   "db_test_proposal_017_workflow_conflict_persistence workflow_conflict_read_keeps_uncommitted_state_inside_its_transaction",
+   "db_test_proposal_017_workflow_conflict_persistence workflow_conflict_read_returns_committed_record_while_unrelated_writer_is_held",
+   "db_test_review_source_access idea_paging::legacy_diagnostic_records_one_receipt_with_a_single_binding_check",
+   "engine_lib_engine orchestrator::tests::p058_v1_retry_claim_escalation_and_settlement_preserve_frozen_authority",
+   "engine_test_integration blocked_implementation_assessment_routes_back_to_refinement",
+   "engine_test_integration p017_mediation_cancel_run_cascade",
+   "engine_test_integration p017_mediation_execution_fields_equivalence",
+   "engine_test_integration targeted_blocked_review_synthesis_reuses_retry_stage",
+   "engine_test_integration test_override_legacy_discovery_policy_rolls_back_journal_on_duplicate_failure",
+   "graphql-server_lib_graphql_server schema::tests::proposal_031_freshness_state_is_derived_from_server_projection",
+   "mcp-server_lib_mcp_server tools::runs::tests::runs_start_persists_delivery_configuration_json"
+  ],
+  "absent_in_main": [
+   "engine_test_release p117_release_supervision::versioned_file_control_expired_dispatch_reaches_no_receiver",
+   "engine_test_release p117_release_supervision::versioned_file_control_p113_stale_settlement_preserves_receipt_frontier",
+   "engine_test_release p117_release_supervision::versioned_file_control_stale_settlement_rolls_back_both_outcomes",
+   "workflow_test_p117_admission p117_muse_new_run_and_frozen_writer_use_distinct_exact_pins",
+   "workflow_test_p117_admission p117_new_run_rejects_inherited_targeted_writer_without_enforced_permissions",
+   "workflow_test_p117_admission p117_new_run_rejects_targeted_escalation_without_enforced_permissions",
+   "workflow_test_p117_admission p117_production_repair_admission_preserves_ordinary_and_frozen_codex"
+  ]
+ },
+ "latest_result_of_those_22": "ok",
+ "without_summary": "daemon_test_historical_control (both trees)",
+ "main_moved_since": {
+  "to": "83397b8942d810d76cf5d04b767f958677980fd6",
+  "commits": 26
+ },
+ "after_gate_entry_fix": {
+  "binaries": 25,
+  "ok": 1658,
+  "failed": 180,
+  "new_failures": {
+   "p091_targeted_advance_uses_explicit_stage_execution_under_sibling_pressure": "a surplus latest-attempt condition in the fix; removed, passes",
+   "p117_release_supervision::versioned_stalled_build_releases_capacity_and_reaps_process_group": "PostgreSQL deadline under load; 6 of 6 pass alone"
+  }
+ }
+}

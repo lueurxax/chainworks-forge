@@ -16,9 +16,11 @@ If you are new to the repo, read these in order:
 ## Planning and Roadmap
 
 - [ROADMAP.md](ROADMAP.md) — short active sequencing index
-- [roadmap/](roadmap) — dated roadmap updates and planning context
-- [roadmap/2026-05-06-main-roadmap-update.md](roadmap/2026-05-06-main-roadmap-update.md) — historical May 2026 sequencing and June status note
-- [roadmap/2026-08-30-agent-mission-context-and-skills-hardening-program.md](roadmap/2026-08-30-agent-mission-context-and-skills-hardening-program.md) — bounded proposal sequence for deferred Agent Skills and eval hardening
+- [roadmap/](https://github.com/lueurxax/chainworks-forge/tree/3dc91e088504cee81510d40f468ecef246bf0913/docs/roadmap) — archived dated roadmap updates and planning context
+- [roadmap/2026-05-06-main-roadmap-update.md](https://github.com/lueurxax/chainworks-forge/blob/3dc91e088504cee81510d40f468ecef246bf0913/docs/roadmap/2026-05-06-main-roadmap-update.md) — archived historical May 2026 sequencing and June status note
+- [roadmap/2026-08-30-agent-mission-context-and-skills-hardening-program.md](https://github.com/lueurxax/chainworks-forge/blob/3dc91e088504cee81510d40f468ecef246bf0913/docs/roadmap/2026-08-30-agent-mission-context-and-skills-hardening-program.md) — archived bounded proposal sequence for deferred Agent Skills and eval hardening
+
+Historical [P113/P114 reviews and audits](https://github.com/lueurxax/chainworks-forge/tree/3dc91e088504cee81510d40f468ecef246bf0913/docs/reviews), [plans and specs](https://github.com/lueurxax/chainworks-forge/tree/3dc91e088504cee81510d40f468ecef246bf0913/docs/superpowers), [incident notes](https://github.com/lueurxax/chainworks-forge/tree/3dc91e088504cee81510d40f468ecef246bf0913/docs/incidents), and the [Nov 29 repository-size study](https://github.com/lueurxax/chainworks-forge/blob/3dc91e088504cee81510d40f468ecef246bf0913/docs/research/2026-11-29-repository-size-and-agent-context.md) are archived at `3dc91e088504cee81510d40f468ecef246bf0913`.
 
 Earlier implementation plans remain available in Git. See
 [P024 run surfaces](https://github.com/lueurxax/chainworks-forge/blob/ffce8f65b7e2b025e3f5e60dd34c9b97bd2d7d77/docs/superpowers/plans/2026-04-03-proposal-024-implementation.md),
@@ -78,7 +80,7 @@ Read the [output and recovery contract](reference/output-contracts-failure-evide
 
 ### Run control, delivery, and release
 
-Consult [repo-backed delivery](reference/full-mvp-delivery.md) and [sign-off](reference/mvp-sign-off.md) before publishing. [P064](proposals/064-run-worktree-main-sync-and-cross-run-knowledge-transfer.md) describes the design for main synchronization and cross-run knowledge transfer.
+Consult [repo-backed delivery](reference/full-mvp-delivery.md) and [sign-off](reference/mvp-sign-off.md) before publishing. [P064](https://github.com/lueurxax/chainworks-forge/blob/3dc91e088504cee81510d40f468ecef246bf0913/docs/proposals/064-run-worktree-main-sync-and-cross-run-knowledge-transfer.md) describes the design for main synchronization and cross-run knowledge transfer.
 
 ### Operator experience
 
@@ -100,13 +102,13 @@ See [workspace isolation risk](reference/workspace-isolation-risk.md) for write 
 
 Design intent and work-in-progress lives under [`proposals/`](proposals). When a proposal reaches implemented/ready status, its content is folded into `reference/` and the proposal file is retired.
 
-- Jev imported drafts: [P107 review-finding triage](proposals/107-jev-review-finding-triage-and-shadow-evaluation.md), [P108 supplementary context reranking](proposals/108-jev-supplementary-context-reranking.md), [P109 advisory semantic lint](proposals/109-jev-advisory-proposal-semantic-lint.md). Shared [overview and research](proposals/jev/README.md); sequencing is in [Roadmap](ROADMAP.md#parked--conditional).
+- Jev imported drafts: [P107 review-finding triage](https://github.com/lueurxax/chainworks-forge/blob/3dc91e088504cee81510d40f468ecef246bf0913/docs/proposals/107-jev-review-finding-triage-and-shadow-evaluation.md), [P108 supplementary context reranking](https://github.com/lueurxax/chainworks-forge/blob/3dc91e088504cee81510d40f468ecef246bf0913/docs/proposals/108-jev-supplementary-context-reranking.md), [P109 advisory semantic lint](https://github.com/lueurxax/chainworks-forge/blob/3dc91e088504cee81510d40f468ecef246bf0913/docs/proposals/109-jev-advisory-proposal-semantic-lint.md). Shared [overview and research](https://github.com/lueurxax/chainworks-forge/blob/3dc91e088504cee81510d40f468ecef246bf0913/docs/proposals/jev/README.md); sequencing is in [Roadmap](ROADMAP.md#parked--conditional).
 
-- [Proposal 106: Local Model Execution via OpenCode ACP and Ollama](proposals/106-local-model-execution-via-opencode-acp-and-ollama.md) - Draft / deferred; opt-in local execution design only, implementation not authorized.
+- [Proposal 106: Local Model Execution via OpenCode ACP and Ollama](https://github.com/lueurxax/chainworks-forge/blob/3dc91e088504cee81510d40f468ecef246bf0913/docs/proposals/106-local-model-execution-via-opencode-acp-and-ollama.md) - Draft / deferred; opt-in local execution design only, implementation not authorized.
 
 - [Proposal 110: Agent Evidence Automation](https://github.com/lueurxax/chainworks-forge/blob/b07ff5317a3ae33683ba027d2f3a3cbe0a60c113/docs/proposals/110-agent-evidence-automation/README.md) - Draft design only (`PASS_DESIGN_COHERENCE_ONLY`, not implementation-ready); implementation, owner decisions (`OPEN D1–D6`), and 38 `NOT_RUN_PROPOSED` acceptance cases remain open.
 
-- [P112 — Enforce role permissions for ACP execution](proposals/112-acp-role-permission-enforcement.md) — Deferred security work extracted from P111; independent of the Antigravity replacement.
+- [P112 — Enforce role permissions for ACP execution](https://github.com/lueurxax/chainworks-forge/blob/3dc91e088504cee81510d40f468ecef246bf0913/docs/proposals/112-acp-role-permission-enforcement.md) — Deferred security work extracted from P111; independent of the Antigravity replacement.
 
 - P116 covers immutable approval presentations. The [December replay and storage measurements](evidence/2026-12-07-agent-data/README.md) capture the original workload.
 
@@ -133,6 +135,6 @@ Runnable agent catalogs and workflow presets live under [`../examples`](../examp
 
 ## Brand
 
-- [brand/](brand) — brand assets and guidelines
+- [brand/](brand) — rendered PNG assets; HTML/CSS/JSX/MD brand prototype sources are archived at [3dc91e088/docs/brand](https://github.com/lueurxax/chainworks-forge/tree/3dc91e088504cee81510d40f468ecef246bf0913/docs/brand) (canonical design kit: [chainworks_forge_design_kit_v1.md](reference/chainworks_forge_design_kit_v1.md) and [design-system-and-brand-application.md](reference/design-system-and-brand-application.md))
 
 - [retained-proposal-drafts-and-repair.md](reference/retained-proposal-drafts-and-repair.md) — Opt-in private refinement history, bounded amendments and atomic accepted bundle publication

@@ -4,7 +4,37 @@ mod continuation_fixture;
 #[path = "fixtures/registered_pool.rs"]
 mod registered_pool;
 
+use db::repos::{run_continuation_commands::CommandIdentity, run_continuations as c};
 use sqlx::PgPool;
+
+fn cmd_id<'a>(request_id: &'a str, command: &'a str, intent: &'a str) -> CommandIdentity<'a> {
+    CommandIdentity {
+        caller_fingerprint: "operator",
+        caller_request_id: request_id,
+        command,
+        intent_sha256: intent,
+    }
+}
+
+fn assert_replay_matches(
+    accepted: &domain::run_carry_forward_api::RunContinuationCommandResultV1,
+    replay: &domain::run_carry_forward_api::RunContinuationCommandResultV1,
+    msg: &str,
+) {
+    assert_eq!(accepted.operation, replay.operation, "{msg}");
+    assert_eq!(accepted.journal_id, replay.journal_id);
+}
+
+async fn seed_reserved_fenced(pool: &PgPool) {
+    operation(pool, "op", "source", "reserved").await.unwrap();
+    fence(pool, "op", "source").await;
+}
+
+async fn abort_settled_op(pool: &PgPool, op_id: &str, generation: i64) {
+    c::settle_worker(pool, op_id, generation).await.unwrap();
+    let held = c::find(pool, op_id).await.unwrap().unwrap();
+    c::finish_abort(pool, op_id, held.version).await.unwrap();
+}
 
 async fn pool() -> PgPool {
     let pool = registered_pool::registered_pool().await;
@@ -75,8 +105,7 @@ async fn duplicate_source_or_idea_reservation_is_rejected() {
 #[tokio::test]
 async fn fenced_source_rejects_business_writes_but_retains_historical_reads() {
     let pool = pool().await;
-    operation(&pool, "op", "source", "reserved").await.unwrap();
-    fence(&pool, "op", "source").await;
+    seed_reserved_fenced(&pool).await;
     for sql in [
         "UPDATE runs SET status='running' WHERE id='source'",
         "INSERT INTO work_items(id,kind,payload_json,run_id,created_at,scheduled_at) VALUES ('work','advance_run','{}','source','now','now')",
@@ -97,8 +126,7 @@ async fn fenced_source_rejects_business_writes_but_retains_historical_reads() {
 #[tokio::test]
 async fn fence_cannot_be_released_until_explicit_abort_settles() {
     let pool = pool().await;
-    operation(&pool, "op", "source", "reserved").await.unwrap();
-    fence(&pool, "op", "source").await;
+    seed_reserved_fenced(&pool).await;
     assert!(sqlx::query("DELETE FROM run_execution_fences")
         .execute(&pool)
         .await
@@ -124,8 +152,7 @@ async fn fence_cannot_be_released_until_explicit_abort_settles() {
 #[tokio::test]
 async fn stale_step_generation_and_unknown_effects_cannot_authorize_abort() {
     let pool = pool().await;
-    operation(&pool, "op", "source", "reserved").await.unwrap();
-    fence(&pool, "op", "source").await;
+    seed_reserved_fenced(&pool).await;
     sqlx::query("INSERT INTO run_continuation_steps(operation_id,step_key,generation,status,intent_json,destination_identity,updated_at) VALUES ('op','copy',1,'dispatching','{}','owned','now')").execute(&pool).await.unwrap();
     sqlx::query("UPDATE run_continuations SET phase='aborting',version=2,generation=2 WHERE operation_id='op'").execute(&pool).await.unwrap();
     assert!(sqlx::query("UPDATE run_continuation_steps SET status='verified',receipt_sha256=? WHERE operation_id='op'").bind("d".repeat(64)).execute(&pool).await.is_err());
@@ -198,19 +225,15 @@ fn cassert_receipt_replay(receipt: &domain::run_carry_forward_api::RunContinuati
 
 #[tokio::test]
 async fn abort_command_replays_original_outcome_without_releasing_active_worker() {
-    use db::repos::{run_continuation_commands::CommandIdentity, run_continuations as c};
     let pool = pool().await;
     let op = c::reserve(&pool, &reservation()).await.unwrap();
     let claim = c::claim_preparation_for(&pool, &op.operation_id)
         .await
         .unwrap()
         .unwrap();
-    let id = CommandIdentity {
-        caller_fingerprint: "operator",
-        caller_request_id: &uuid::Uuid::new_v4().to_string(),
-        command: "runs.continuation_abort",
-        intent_sha256: &"e".repeat(64),
-    };
+    let request_id = uuid::Uuid::new_v4().to_string();
+    let intent = "e".repeat(64);
+    let id = cmd_id(&request_id, "runs.continuation_abort", &intent);
     let accepted = c::abort_command(&pool, &op.operation_id, claim.version, &id)
         .await
         .unwrap();
@@ -221,21 +244,15 @@ async fn abort_command_replays_original_outcome_without_releasing_active_worker(
     let held = c::find(&pool, &op.operation_id).await.unwrap().unwrap();
     assert!(held.worker_claimed);
     assert!(c::check_source_guard(&pool, "source").await.is_err());
-    c::settle_worker(&pool, &op.operation_id, claim.generation)
-        .await
-        .unwrap();
-    let held = c::find(&pool, &op.operation_id).await.unwrap().unwrap();
-    c::finish_abort(&pool, &op.operation_id, held.version)
-        .await
-        .unwrap();
+    abort_settled_op(&pool, &op.operation_id, claim.generation).await;
     let replay = c::abort_command(&pool, &op.operation_id, claim.version, &id)
         .await
         .unwrap();
-    assert_eq!(
-        accepted.operation, replay.operation,
-        "replay must not substitute the later aborted phase"
+    assert_replay_matches(
+        &accepted,
+        &replay,
+        "replay must not substitute the later aborted phase",
     );
-    assert_eq!(accepted.journal_id, replay.journal_id);
 }
 
 #[tokio::test]
@@ -261,7 +278,6 @@ async fn canonical_busy_work_prevents_reservation_without_partial_rows() {
 
 #[tokio::test]
 async fn preparation_claim_is_single_flight_and_restart_never_repeats_dispatched_step() {
-    use db::repos::run_continuations as c;
     let pool = pool().await;
     let request = reservation();
     let op = c::reserve(&pool, &request).await.unwrap();
@@ -307,7 +323,6 @@ async fn preparation_claim_is_single_flight_and_restart_never_repeats_dispatched
 
 #[tokio::test]
 async fn abort_revokes_worker_generation_before_any_fence_release() {
-    use db::repos::run_continuations as c;
     let pool = pool().await;
     let request = reservation();
     let op = c::reserve(&pool, &request).await.unwrap();
@@ -330,13 +345,7 @@ async fn abort_revokes_worker_generation_before_any_fence_release() {
     assert!(c::finish_abort(&pool, &op.operation_id, abort.version)
         .await
         .is_err());
-    c::settle_worker(&pool, &op.operation_id, claim.generation)
-        .await
-        .unwrap();
-    let settled = c::find(&pool, &op.operation_id).await.unwrap().unwrap();
-    c::finish_abort(&pool, &op.operation_id, settled.version)
-        .await
-        .unwrap();
+    abort_settled_op(&pool, &op.operation_id, claim.generation).await;
     c::check_source_guard(&pool, "source").await.unwrap();
     assert_eq!(
         pg_test_support::scalar!(String; &pool, "SELECT status FROM runs"),
@@ -350,7 +359,6 @@ fn reservation() -> db::repos::run_continuations::Reservation {
 
 #[tokio::test]
 async fn explicit_reconciliation_records_a_hold_without_retry_or_releasing_unknown_owner() {
-    use db::repos::{run_continuation_commands as receipt, run_continuations as c};
     let pool = pool().await;
     let op = c::reserve(&pool, &reservation()).await.unwrap();
     let claim = c::claim_preparation(&pool).await.unwrap().unwrap();
@@ -368,12 +376,7 @@ async fn explicit_reconciliation_records_a_hold_without_retry_or_releasing_unkno
     let before = c::find(&pool, &op.operation_id).await.unwrap().unwrap();
     let request = uuid::Uuid::new_v4().to_string();
     let intent = "f".repeat(64);
-    let identity = receipt::CommandIdentity {
-        caller_fingerprint: "operator",
-        caller_request_id: &request,
-        command: "runs.continuation_reconcile",
-        intent_sha256: &intent,
-    };
+    let identity = cmd_id(&request, "runs.continuation_reconcile", &intent);
     let accepted = c::reconcile_command(
         &pool,
         &op.operation_id,
@@ -392,8 +395,7 @@ async fn explicit_reconciliation_records_a_hold_without_retry_or_releasing_unkno
     )
     .await
     .unwrap();
-    assert_eq!(accepted.operation, replay.operation);
-    assert_eq!(accepted.journal_id, replay.journal_id);
+    assert_replay_matches(&accepted, &replay, "reconcile replay");
     let after = c::find(&pool, &op.operation_id).await.unwrap().unwrap();
     assert_eq!(after.phase, "needs_reconciliation");
     assert!(after.worker_claimed);
@@ -437,7 +439,6 @@ async fn ordinary_queue_does_not_claim_preparation_or_stall_other_ideas() {
 
 #[tokio::test]
 async fn activation_creates_exactly_one_successor_and_advance_with_historical_source() {
-    use db::repos::run_continuations as c;
     let pool = pool().await;
     let op = c::reserve(&pool, &reservation()).await.unwrap();
     let claim = c::claim_preparation(&pool).await.unwrap().unwrap();
@@ -460,12 +461,7 @@ async fn activation_creates_exactly_one_successor_and_advance_with_historical_so
     .await;
     let request = uuid::Uuid::new_v4().to_string();
     let intent = "e".repeat(64);
-    let identity = db::repos::run_continuation_commands::CommandIdentity {
-        caller_fingerprint: "operator",
-        caller_request_id: &request,
-        command: "runs.continuation_reconcile",
-        intent_sha256: &intent,
-    };
+    let identity = cmd_id(&request, "runs.continuation_reconcile", &intent);
     let inspected =
         c::reconcile_command(&pool, &op.operation_id, prepared.version, None, &identity)
             .await
@@ -483,12 +479,12 @@ async fn activation_creates_exactly_one_successor_and_advance_with_historical_so
     }))
     .unwrap();
     let activation_request = uuid::Uuid::new_v4().to_string();
-    let identity = db::repos::run_continuation_commands::CommandIdentity {
-        caller_fingerprint: "operator",
-        caller_request_id: &activation_request,
-        command: "runs.continuation_activate",
-        intent_sha256: &"e".repeat(64),
-    };
+    let activation_intent = "e".repeat(64);
+    let identity = cmd_id(
+        &activation_request,
+        "runs.continuation_activate",
+        &activation_intent,
+    );
     let accepted = c::activate_command(
         &pool,
         &op.operation_id,
@@ -509,8 +505,7 @@ async fn activation_creates_exactly_one_successor_and_advance_with_historical_so
     )
     .await
     .unwrap();
-    assert_eq!(accepted.operation, replay.operation);
-    assert_eq!(accepted.journal_id, replay.journal_id);
+    assert_replay_matches(&accepted, &replay, "activate replay");
     assert_eq!(
         replay.status,
         domain::run_carry_forward_api::ContinuationCommandStatus::Replayed

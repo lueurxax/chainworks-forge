@@ -133,11 +133,7 @@ func daemonJSONDecoder() -> JSONDecoder {
     decoder.dateDecodingStrategy = .custom { d in
         let container = try d.singleValueContainer()
         let string = try container.decode(String.self)
-        let f = ISO8601DateFormatter()
-        for opts: ISO8601DateFormatter.Options in [[.withInternetDateTime, .withFractionalSeconds], [.withInternetDateTime]] {
-            f.formatOptions = opts
-            if let date = f.date(from: string) { return date }
-        }
+        if let date = P031ReadBoundaryDateParser.date(from: string) { return date }
         throw DecodingError.dataCorruptedError(in: container, debugDescription: "expected ISO-8601 date; got \(string)")
     }
     return decoder
@@ -264,6 +260,48 @@ struct DaemonClientEndpoint: Sendable, Equatable {
     #endif
 }
 
+nonisolated enum DaemonGraphQLTransportError: Error {
+    case transport(Error), httpFailure(status: Int, body: String)
+}
+
+extension DaemonClientEndpoint {
+    nonisolated func graphqlWebSocketRequest() -> URLRequest {
+        var request = URLRequest(url: graphqlWSURL)
+        request.setValue("graphql-transport-ws", forHTTPHeaderField: "Sec-WebSocket-Protocol")
+        return request
+    }
+
+    nonisolated static func postGraphQL(to endpoint: DaemonClientEndpoint, body: Data, urlSession: URLSession) async throws -> Data {
+        var request = URLRequest(url: endpoint.graphqlURL)
+        request.httpMethod = "POST"
+        request.httpBody = body
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("Bearer \(endpoint.bearerToken)", forHTTPHeaderField: "Authorization")
+        let (data, response): (Data, URLResponse)
+        do { (data, response) = try await urlSession.data(for: request) }
+        catch { throw DaemonGraphQLTransportError.transport(error) }
+        guard let http = response as? HTTPURLResponse else {
+            throw DaemonGraphQLTransportError.httpFailure(status: -1, body: "no HTTP response")
+        }
+        guard (200..<300).contains(http.statusCode) else {
+            throw DaemonGraphQLTransportError.httpFailure(status: http.statusCode, body: String(data: data, encoding: .utf8) ?? "<binary>")
+        }
+        return data
+    }
+
+    nonisolated static func graphqlConnectionInitFrame(bearerToken: String) throws -> String {
+        try encodeJSONString(["type": "connection_init", "payload": ["Authorization": "Bearer \(bearerToken)"]])
+    }
+
+    nonisolated static func encodeJSONString(_ object: [String: Any]) throws -> String {
+        String(data: try JSONSerialization.data(withJSONObject: object), encoding: .utf8) ?? "{}"
+    }
+
+    nonisolated static func graphqlErrorMessages(from object: [String: Any]) -> [String] {
+        (object["payload"] as? [[String: Any]])?.compactMap { $0["message"] as? String } ?? []
+    }
+}
+
 struct DaemonLifecycleClient {
     var endpoint: DaemonClientEndpoint, urlSession: URLSession
 
@@ -272,19 +310,10 @@ struct DaemonLifecycleClient {
     }
 
     private func postGraphQL(query: String) async throws -> Data {
-        var request = URLRequest(url: endpoint.graphqlURL)
-        request.httpMethod = "POST"
-        request.httpBody = try JSONSerialization.data(withJSONObject: ["query": query])
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue("Bearer \(endpoint.bearerToken)", forHTTPHeaderField: "Authorization")
-
-        let (respData, response): (Data, URLResponse)
-        do { (respData, response) = try await urlSession.data(for: request) } catch { throw DaemonClientError.transport(error) }
-        guard let http = response as? HTTPURLResponse else { throw DaemonClientError.httpFailure(status: -1, body: "no HTTP response") }
-        guard (200..<300).contains(http.statusCode) else {
-            throw DaemonClientError.httpFailure(status: http.statusCode, body: String(data: respData, encoding: .utf8) ?? "<binary>")
-        }
-        return respData
+        let body = try JSONSerialization.data(withJSONObject: ["query": query])
+        do { return try await DaemonClientEndpoint.postGraphQL(to: endpoint, body: body, urlSession: urlSession) }
+        catch DaemonGraphQLTransportError.transport(let error) { throw DaemonClientError.transport(error) }
+        catch DaemonGraphQLTransportError.httpFailure(let status, let body) { throw DaemonClientError.httpFailure(status: status, body: body) }
     }
 
     func snapshot() async throws -> DaemonStatus { try Self.decodeSnapshot(await postGraphQL(query: Self.snapshotQuery)) }
@@ -391,9 +420,7 @@ struct DaemonLifecycleClient {
     }
 
     static func subscribeRequest(for endpoint: DaemonClientEndpoint) -> URLRequest {
-        var request = URLRequest(url: endpoint.graphqlWSURL)
-        request.setValue("graphql-transport-ws", forHTTPHeaderField: "Sec-WebSocket-Protocol")
-        return request
+        endpoint.graphqlWebSocketRequest()
     }
 }
 
@@ -421,7 +448,7 @@ final class DaemonSubscription {
     ) async {
         func failTransport(_ error: Error) { continuation.yield(.failure(.transport(error))); continuation.finish() }
         socket.resume()
-        do { try await socket.send(.string(encodeJSON(["type": "connection_init", "payload": ["Authorization": "Bearer \(bearerToken)"]]))) }
+        do { try await socket.send(.string(DaemonClientEndpoint.graphqlConnectionInitFrame(bearerToken: bearerToken))) }
         catch { failTransport(error); return }
 
         while !Task.isCancelled {
@@ -434,7 +461,7 @@ final class DaemonSubscription {
             switch type {
             case "connection_ack":
                 let subscribe: [String: Any] = ["id": "daemon-status-1", "type": "subscribe", "payload": ["query": "subscription { daemonStatusChanged { json } }"]]
-                do { try await socket.send(.string(encodeJSON(subscribe))) } catch { failTransport(error); return }
+                do { try await socket.send(.string(DaemonClientEndpoint.encodeJSONString(subscribe))) } catch { failTransport(error); return }
             case "next":
                 guard let payload = obj["payload"] as? [String: Any], let data = payload["data"] as? [String: Any],
                       let status = data["daemonStatusChanged"] as? [String: Any], let json = status["json"] as? String,
@@ -444,17 +471,15 @@ final class DaemonSubscription {
             case "complete":
                 continuation.finish(); return
             case "error":
-                let messages = (obj["payload"] as? [[String: Any]])?.compactMap { $0["message"] as? String } ?? []
+                let messages = DaemonClientEndpoint.graphqlErrorMessages(from: obj)
                 continuation.yield(.failure(.graphqlErrors(messages))); continuation.finish(); return
             case "ping":
-                _ = try? await socket.send(.string(encodeJSON(["type": "pong"])))
+                if let pong = try? DaemonClientEndpoint.encodeJSONString(["type": "pong"]) {
+                    _ = try? await socket.send(.string(pong))
+                }
             default: continue
             }
         }
-    }
-
-    private static func encodeJSON(_ value: [String: Any]) -> String {
-        String(data: (try? JSONSerialization.data(withJSONObject: value)) ?? Data(), encoding: .utf8) ?? "{}"
     }
 }
 

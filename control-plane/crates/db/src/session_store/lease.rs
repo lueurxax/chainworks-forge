@@ -4,8 +4,33 @@
 //! Neither reconnecting after a server restart nor a later owner with the same
 //! store UUID can give a surviving worker access to a new incarnation.
 use anyhow::{ensure, Result};
-use sqlx::{postgres::PgPoolOptions, PgConnection, PgPool};
+use sqlx::{postgres::PgPoolOptions, PgConnection, PgPool, Row};
 use uuid::Uuid;
+
+/// Discard a session that comes back with a transaction still open.
+///
+/// SQLx 0.9 counts a transaction only after the reply to BEGIN. When a deadline
+/// drops that wait, its rollback guard sees depth zero and does nothing. The next
+/// borrower would then run inside the abandoned transaction: its writes stay
+/// uncommitted and its advisory locks outlive the operation that took them.
+pub fn settled(options: PgPoolOptions) -> PgPoolOptions {
+    options.after_release(|conn, _| {
+        Box::pin(async move {
+            // A lone simple query opens its own transaction, so both clocks are
+            // the same reading. An aborted transaction rejects the query itself.
+            let settled: bool = sqlx::raw_sql(
+                "SELECT pg_catalog.transaction_timestamp()=pg_catalog.statement_timestamp()",
+            )
+            .fetch_one(conn)
+            .await?
+            .try_get(0)?;
+            if !settled {
+                tracing::warn!("Discarded a PostgreSQL session with an abandoned transaction");
+            }
+            Ok(settled)
+        })
+    })
+}
 
 #[derive(Clone, Copy)]
 pub struct Lease {
@@ -38,7 +63,7 @@ impl Lease {
     }
 
     pub fn pool(self, limit: u32) -> PgPoolOptions {
-        PgPoolOptions::new().max_connections(limit)
+        settled(PgPoolOptions::new()).max_connections(limit)
             .acquire_timeout(crate::review_storage::REMOTE_DEADLINE)
             .after_connect(move |conn, _| Box::pin(async move { self.join(conn).await }))
     }
@@ -58,3 +83,7 @@ impl Lease {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "lease_tests.rs"]
+mod tests;

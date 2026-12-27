@@ -49,8 +49,8 @@ def source_manifest():
         paths.update(folder.glob('*.py'))
     study = ROOT / 'docs/evidence/2026-12-12-p117-r5/blind-study'
     paths.update([study/'study.py', study/'supplier.py'])
-    from p117_observer_calibration import CALIBRATOR, PROBE
-    paths.update([ROOT / CALIBRATOR, ROOT / PROBE,
+    from p117_observer_calibration import PROBE
+    paths.update([ROOT / PROBE,
                   ROOT / 'docs/evidence/2026-12-22-p117-pg/final/postgres-costs.py'])
     native_inputs = PRIOR.parent / 'native/native-results.json'
     paths.update([ARCHIVE_REG, HISTORY, native_inputs, PRIOR/'candidate-d7752e27b912/clean.json'])

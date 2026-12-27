@@ -427,44 +427,26 @@ pub async fn find_by_stage_tx(
     rows.iter().map(parse_agent_execution_row).collect()
 }
 
+fn prefixed_select_cols(alias: &str) -> String {
+    SELECT_COLS
+        .split(',')
+        .map(|col| format!("{alias}.{}", col.trim()))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 pub async fn list_by_run(pool: &PgPool, run_id: RunId) -> Result<Vec<AgentExecution>> {
     if let Some(store) = crate::session_store::operator_owner(pool).await? {
         return Ok(postgres::read(&store, Filter::Run(run_id), false).await?.executions);
     }
-    // P017: Include both stage-owned and mediation-owned executions for a run.
-    let prefixed_select_cols = SELECT_COLS
-        .split(',')
-        .map(|col| format!("ae.{}", col.trim()))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let query = format!(
-        "SELECT {prefixed_select_cols}
-         FROM agent_executions ae
-         LEFT JOIN stage_executions se ON se.id = ae.stage_execution_id
-         LEFT JOIN lead_conflict_mediations lcm
-             ON ae.owner_kind = 'lead_conflict_mediation'
-             AND ae.lead_mediation_record_id = lcm.id
-         WHERE se.run_id = $1 OR lcm.run_id = $2
-         ORDER BY ae.started_at ASC"
-    );
-    let rows = sqlx::query(sqlx::AssertSqlSafe(query.as_str()))
-        .bind(run_id.to_string())
-        .bind(run_id.to_string())
-        .fetch_all(pool)
-        .await?;
-
-    rows.iter().map(parse_agent_execution_row).collect()
+    query_by_run(pool, run_id).await
 }
 
 pub async fn list_running_by_run(pool: &PgPool, run_id: RunId) -> Result<Vec<AgentExecution>> {
     if let Some(store) = crate::session_store::operator_owner(pool).await? {
         return Ok(postgres::read(&store, Filter::Running(run_id), false).await?.executions);
     }
-    let prefixed_select_cols = SELECT_COLS
-        .split(',')
-        .map(|col| format!("ae.{}", col.trim()))
-        .collect::<Vec<_>>()
-        .join(", ");
+    let prefixed_select_cols = prefixed_select_cols("ae");
     let query = format!(
         "SELECT {prefixed_select_cols}
          FROM agent_executions ae
@@ -494,11 +476,7 @@ async fn query_by_run<'e>(
     run_id: RunId,
 ) -> Result<Vec<AgentExecution>> {
     // P017: Include both stage-owned and mediation-owned executions for a run.
-    let prefixed_select_cols = SELECT_COLS
-        .split(',')
-        .map(|col| format!("ae.{}", col.trim()))
-        .collect::<Vec<_>>()
-        .join(", ");
+    let prefixed_select_cols = prefixed_select_cols("ae");
     let query = format!(
         "SELECT {prefixed_select_cols}
          FROM agent_executions ae
@@ -550,31 +528,13 @@ pub async fn cancel_running_by_run(
     run_id: RunId,
     completed_at: DateTime<Utc>,
 ) -> Result<()> {
-    // BLK-003: Cancel both stage-owned and mediation-owned executions for the run.
-    crate::execute_repository_write!(
+    let mut tx = crate::writer::begin_repository_transaction(
         pool,
         "agent_executions.cancel_running_by_run",
-        sqlx::query(
-            "UPDATE agent_executions
-         SET status = $1, completed_at = $2
-         WHERE status = $3 AND (
-             stage_execution_id IN (
-                 SELECT id FROM stage_executions WHERE run_id = $4
-             )
-             OR (
-                 owner_kind = 'lead_conflict_mediation'
-                 AND lead_mediation_record_id IN (
-                     SELECT id FROM lead_conflict_mediations WHERE run_id = $5
-                 )
-             )
-         )",
-        )
-        .bind(AgentStatus::Cancelled.to_string())
-        .bind(completed_at.to_rfc3339())
-        .bind(AgentStatus::Running.to_string())
-        .bind(run_id.to_string())
-        .bind(run_id.to_string())
-    )?;
+    )
+    .await?;
+    cancel_running_by_run_tx(&mut tx, run_id, completed_at).await?;
+    tx.commit().await?;
     Ok(())
 }
 

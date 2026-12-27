@@ -52,6 +52,31 @@ async fn pool(url: &str) -> Result<PgPool> {
     Ok(pool)
 }
 
+async fn read_content(pool: &PgPool, run: RunId, name: &str, generation: i64) -> Result<String> {
+    Ok(outputs::read_at(pool, run, name, generation)
+        .await?
+        .unwrap()
+        .content)
+}
+
+async fn set_cancel(pool: &PgPool, run: RunId, at: Option<&str>) -> Result<()> {
+    sqlx::query("UPDATE runs SET cancellation_requested_at=$2 WHERE id=$1")
+        .bind(run.to_string())
+        .bind(at)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+macro_rules! expect_output_err {
+    ($expr:expr, $pat:pat) => {
+        assert!(matches!(
+            $expr.err().and_then(|e| e.downcast::<OutputError>().ok()),
+            Some($pat)
+        ));
+    };
+}
+
 #[tokio::test]
 async fn p117_equal_review_and_ordinary_bytes_survive_a_cold_open() -> Result<()> {
     let dir = tempfile::tempdir()?;
@@ -95,32 +120,20 @@ async fn snapshot_bundle_cas_idempotency_scope_and_transaction_rollback() -> Res
         outputs::commit(&pool, &e.system_request("k", 0, &first)).await?,
         1
     );
-    assert!(matches!(
-        outputs::commit(&pool, &e.system_request("k", 0, &next))
-            .await
-            .unwrap_err()
-            .downcast_ref(),
-        Some(OutputError::IdempotencyConflict)
-    ));
+    expect_output_err!(
+        outputs::commit(&pool, &e.system_request("k", 0, &next)).await,
+        OutputError::IdempotencyConflict
+    );
     let mut stale = e.system_request("stale-input", 1, &next);
     let inputs = vec!["backlog".to_owned()];
     stale.inputs = &inputs;
-    assert!(matches!(
-        outputs::commit(&pool, &stale)
-            .await
-            .unwrap_err()
-            .downcast_ref(),
-        Some(OutputError::GenerationConflict)
-    ));
+    expect_output_err!(
+        outputs::commit(&pool, &stale).await,
+        OutputError::GenerationConflict
+    );
     let mut wrong = other.system_request("cross-stage", 0, &first);
     wrong.stage_execution_id = &e.stage;
-    assert!(matches!(
-        outputs::commit(&pool, &wrong)
-            .await
-            .unwrap_err()
-            .downcast_ref(),
-        Some(OutputError::Scope)
-    ));
+    expect_output_err!(outputs::commit(&pool, &wrong).await, OutputError::Scope);
     assert!(outputs::read_at(&pool, other.run, "a", 0).await?.is_none());
     assert!(outputs::read_at(&pool, e.run, "a", 3).await.is_err());
     let race_a = e.system_request("race-a", 2, &next);
@@ -134,20 +147,8 @@ async fn snapshot_bundle_cas_idempotency_scope_and_transaction_rollback() -> Res
         a.err().or(b.err()).unwrap().downcast_ref(),
         Some(OutputError::GenerationConflict)
     ));
-    assert_eq!(
-        outputs::read_at(&pool, e.run, "a", 1)
-            .await?
-            .unwrap()
-            .content,
-        "first"
-    );
-    assert_eq!(
-        outputs::read_at(&pool, e.run, "a", 3)
-            .await?
-            .unwrap()
-            .content,
-        "next"
-    );
+    assert_eq!(read_content(&pool, e.run, "a", 1).await?, "first");
+    assert_eq!(read_content(&pool, e.run, "a", 3).await?, "next");
     assert_eq!(
         outputs::read_at(&pool, e.run, "b", 3)
             .await?
@@ -164,13 +165,7 @@ async fn snapshot_bundle_cas_idempotency_scope_and_transaction_rollback() -> Res
             .is_err()
     );
     assert_eq!(outputs::current_generation(&pool, e.run).await?, 3);
-    assert_eq!(
-        outputs::read_at(&pool, e.run, "a", 3)
-            .await?
-            .unwrap()
-            .content,
-        "next"
-    );
+    assert_eq!(read_content(&pool, e.run, "a", 3).await?, "next");
     Ok(())
 }
 
@@ -253,21 +248,9 @@ async fn waiting_gate_requires_the_current_attempts_grant_at_dispatch_and_settle
         .await?;
     let req = retry.request("retry-release", 0, &outputs);
     outputs::submit(&pool, &req).await?;
-    sqlx::query("UPDATE runs SET cancellation_requested_at='now' WHERE id=$1")
-        .bind(&run)
-        .execute(&pool)
-        .await?;
-    assert!(matches!(
-        outputs::commit(&pool, &req)
-            .await
-            .unwrap_err()
-            .downcast_ref(),
-        Some(OutputError::Scope)
-    ));
-    sqlx::query("UPDATE runs SET cancellation_requested_at=NULL WHERE id=$1")
-        .bind(&run)
-        .execute(&pool)
-        .await?;
+    set_cancel(&pool, e.run, Some("now")).await?;
+    expect_output_err!(outputs::commit(&pool, &req).await, OutputError::Scope);
+    set_cancel(&pool, e.run, None).await?;
     assert_eq!(outputs::commit(&pool, &req).await?, 1);
     Ok(())
 }
@@ -350,10 +333,7 @@ async fn publication_rechecks_claim_and_cancellation_and_versions_optional_absen
             .bind(&e.agent)
             .execute(&pool)
             .await?;
-            sqlx::query("UPDATE runs SET cancellation_requested_at='now' WHERE id=$1")
-                .bind(e.run.to_string())
-                .execute(&pool)
-                .await?;
+            set_cancel(&pool, e.run, Some("now")).await?;
         }
         let mut tx =
             db::writer::begin_repository_transaction(&pool, "workflow_outputs.commit").await?;
@@ -367,16 +347,10 @@ async fn publication_rechecks_claim_and_cancellation_and_versions_optional_absen
         tx.rollback().await?;
         assert_eq!(outputs::current_generation(&pool, e.run).await?, 1);
     }
-    sqlx::query("UPDATE runs SET cancellation_requested_at=NULL WHERE id=$1")
-        .bind(e.run.to_string())
-        .execute(&pool)
-        .await?;
+    set_cancel(&pool, e.run, None).await?;
     assert_eq!(outputs::commit(&pool, &req).await?, 2);
     assert_eq!(
-        outputs::read_at(&pool, e.run, "human", 1)
-            .await?
-            .unwrap()
-            .content,
+        read_content(&pool, e.run, "human", 1).await?,
         "original companion"
     );
     assert!(outputs::read_at(&pool, e.run, "human", 2).await?.is_none());
@@ -384,21 +358,17 @@ async fn publication_rechecks_claim_and_cancellation_and_versions_optional_absen
     let mut stale = e.system_request("stale-companion-read", 1, &unrelated);
     let inputs = vec!["human".to_owned()];
     stale.inputs = &inputs;
-    let error = outputs::commit(&pool, &stale).await.unwrap_err();
-    assert!(matches!(
-        error.downcast_ref(),
-        Some(OutputError::GenerationConflict)
-    ));
+    expect_output_err!(
+        outputs::commit(&pool, &stale).await,
+        OutputError::GenerationConflict
+    );
     let restore = values(&[("human", "new companion")]);
     assert_eq!(
         outputs::commit(&pool, &e.system_request("restore", 2, &restore)).await?,
         3
     );
     assert_eq!(
-        outputs::read_at(&pool, e.run, "human", 3)
-            .await?
-            .unwrap()
-            .content,
+        read_content(&pool, e.run, "human", 3).await?,
         "new companion"
     );
     Ok(())

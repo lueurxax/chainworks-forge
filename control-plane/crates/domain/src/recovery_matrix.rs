@@ -356,13 +356,6 @@ const VALID_IDENTIFIER_KINDS: &[&str] = &[
     "retry_authority_id",
     "work_item_id",
 ];
-const VALID_PROVIDED_IDENTIFIER_KINDS: &[&str] = &[
-    "workflow_stage_id",
-    "stage_execution_uuid",
-    "retry_authority_id",
-    "work_item_id",
-    "unknown",
-];
 const VALID_LATE_OUTPUT_CLAIM_STATES: &[&str] = &["superseded", "closed", "ignored"];
 const VALID_LATE_OUTPUT_SETTLEMENTS: &[&str] = &["ignored", "quarantined"];
 const VALID_LATE_OUTPUT_TERMINAL_STATUSES: &[&str] = &["completed", "failed"];
@@ -396,6 +389,9 @@ fn obj_str_in<'a>(o: &'a Map<String, Value>, k: &str, allowed: &[&str]) -> Optio
 }
 fn obj_req_str(o: &Map<String, Value>, k: &str) -> bool {
     obj_str(o, k).is_some_and(|v| !v.is_empty())
+}
+fn obj_all_req_str(o: &Map<String, Value>, keys: &[&str]) -> bool {
+    keys.iter().all(|k| obj_req_str(o, k))
 }
 fn obj_str_or_null(o: &Map<String, Value>, k: &str) -> bool {
     o.get(k)
@@ -476,15 +472,9 @@ fn validate_sub_obj(
 
 fn validate_retry_identifier_guidance(value: &Value) -> bool {
     validate_sub_obj(value, SCHEMA_RETRY_IDENTIFIER_GUIDANCE_V1, |o| {
-        ["command", "provided_identifier"]
-            .iter()
-            .all(|f| obj_req_str(o, f))
-            && obj_str_in(
-                o,
-                "provided_identifier_kind",
-                VALID_PROVIDED_IDENTIFIER_KINDS,
-            )
-            .is_some()
+        obj_all_req_str(o, &["command", "provided_identifier"])
+            && obj_str(o, "provided_identifier_kind")
+                .is_some_and(|k| k == "unknown" || VALID_IDENTIFIER_KINDS.contains(&k))
             && obj_str_in(o, "expected_identifier_kind", VALID_IDENTIFIER_KINDS).is_some()
             && obj_str_arr(o, "valid_identifier_examples")
             && o.get("valid_identifier_examples")
@@ -496,15 +486,15 @@ fn validate_retry_identifier_guidance(value: &Value) -> bool {
 
 fn validate_late_output_settlement(value: &Value) -> bool {
     validate_sub_obj(value, SCHEMA_LATE_OUTPUT_SETTLEMENT_V1, |o| {
-        [
-            "source_agent_execution_id",
-            "source_work_item_id",
-            "source_session_generation_id",
-            "active_session_generation_id",
-        ]
-        .iter()
-        .all(|f| obj_req_str(o, f))
-            && obj_str_in(o, "claim_state", VALID_LATE_OUTPUT_CLAIM_STATES).is_some()
+        obj_all_req_str(
+            o,
+            &[
+                "source_agent_execution_id",
+                "source_work_item_id",
+                "source_session_generation_id",
+                "active_session_generation_id",
+            ],
+        ) && obj_str_in(o, "claim_state", VALID_LATE_OUTPUT_CLAIM_STATES).is_some()
             && obj_str_in(o, "output_settlement", VALID_LATE_OUTPUT_SETTLEMENTS).is_some()
             && obj_i64(o, "ignored_late_output_count").is_some()
             && obj_str_in(
@@ -520,22 +510,22 @@ fn validate_late_output_settlement(value: &Value) -> bool {
 
 fn validate_startup_repair_summary(value: &Value) -> bool {
     validate_sub_obj(value, SCHEMA_STARTUP_REPAIR_SUMMARY_V1, |o| {
-        [
-            "startup_repair_id",
-            "source_work_item_id",
-            "source_command_journal_id",
-            "stale_cutoff",
-            "backpressure_scope",
+        obj_all_req_str(
+            o,
+            &[
+                "startup_repair_id",
+                "source_work_item_id",
+                "source_command_journal_id",
+                "stale_cutoff",
+                "backpressure_scope",
+            ],
+        ) && [
+            "requeue_generation",
+            "max_requeue_generation",
+            "stale_after_ms",
         ]
         .iter()
-        .all(|f| obj_req_str(o, f))
-            && [
-                "requeue_generation",
-                "max_requeue_generation",
-                "stale_after_ms",
-            ]
-            .iter()
-            .all(|f| obj_i64(o, f).is_some())
+        .all(|f| obj_i64(o, f).is_some())
             && obj_i64(o, "max_requeue_generation") == Some(1)
             && ["replayed", "xcode_required"]
                 .iter()

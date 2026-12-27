@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import re
+import signal
 import subprocess
 import sys
 import time
@@ -42,6 +43,8 @@ TESTS = [
     ('preset-idea-authority', ['-p', 'mcp-server', '--test', 'review_evidence',
                                'p113_idea_seed_run_start_replays_and_new_requests_require_source_authority']),
     ('scheduler-refresh', ['-p', 'engine', '--test', 'proposal_061_backpressure', 'refresh']),
+    ('scheduler-capacity', ['-p', 'engine', '--test', 'proposal_061_backpressure',
+                            'p061_unpinned_scheduler_and_contention_matrix']),
     ('proof-http-boundary', ['-p', 'mcp-server', '--lib', 'p117_proof_http']),
     ('retained-draft-store', ['-p', 'db', '--test', 'p114_workflow_drafts']),
     ('retained-draft-executor', ['-p', 'engine', '--test', 'p114_executor']),
@@ -90,7 +93,7 @@ CASE_CHECKS = {
         ('admission','p117_new_run_rejects_inherited_targeted_writer_without_enforced_permissions'),
         ('admission','p117_new_run_rejects_targeted_escalation_without_enforced_permissions'),
         ('admission','p117_production_repair_admission_preserves_ordinary_and_frozen_codex'),
-        ('retained-draft-executor','unsupported_production_codex_fails_with_permission_diagnostic_before_dispatch'),
+        ('retained-draft-executor','p114_acceptance_redaction_permissions_and_initial_draft'),
         ('profile-inventory','p117_profile_matrix_covers_routes_and_real_adapters'),
         ('profile-adapters','p117_all_shipped_profiles_exchange_versioned_records_through_real_adapters'),
         ('admission','rejects_known_conditional_input_on_ordinary_task'),
@@ -115,13 +118,13 @@ CASE_CHECKS = {
         ('workflow-output-store','p117_proof_interrupt_retry_and_wrong_execution_never_link_by_hash'),
         ('proof-http-boundary','p117_proof_http_requires_live_capabilities_and_pinned_source'),
         ('workflow-output-store','snapshot_bundle_cas_idempotency_scope_and_transaction_rollback'),
-        ('retained-draft-executor','schema_valid_eight_of_nine_fails_while_corrected_nine_of_nine_is_accepted'),
-        ('retained-draft-executor','normal_executor_repairs_one_missing_field_without_regenerating_three_outputs')],
+        ('retained-draft-executor','p114_acceptance_redaction_permissions_and_initial_draft'),
+        ('retained-draft-executor','p114_repair_amendment_and_semantic_checks')],
         'Matched archived 9-ID repair, external wait and competing submission in the same trial'),
     'draft-and-accepted-response-crash-windows': ([
         ('mcp-versioned-read-write','p114_workflow_outputs_mcp_stages_privately_and_reads_verified_run_scoped_version'),
-        ('retained-draft-executor','restart_after_real_writer_staging_accepts_original_root_without_second_provider_call'),
-        ('retained-draft-executor','accepted_repaired_child_and_work_completion_commit_as_one_transaction')],
+        ('retained-draft-executor','p114_restart_readset_and_retry_preservation'),
+        ('retained-draft-executor','p114_repair_amendment_and_semantic_checks')],
         'Two archive crash windows and uninterrupted routes'),
     'approval-binding-and-external-reconciliation': ([
         ('versioned-engine','p117_verified_sandbox_requires_explicit_frozen_configuration'),
@@ -137,7 +140,9 @@ CASE_CHECKS = {
         ('versioned-engine','p117_boundary_approval_uses_exact_versions_without_workflow_files'),
         ('versioned-engine','p117_resume_post_approval_tasks_only_after_the_last_wait'),
         ('run-state-owner','run_state_rebuild_replaces_forged_or_missing_export_without_importing_it'),
-        ('postgres-approval','p117_pg_gate_blocker_waits_for_control_publication'),
+        ('postgres-approval','p117_pg_gate_blocker_waits_only_for_a_landing_publication'),
+        ('postgres-approval','p117_pg_gate_deadline_before_commit_is_retryable'),
+        ('postgres-approval','p117_pg_gate_unanswered_commit_fences_the_owner'),
         ('postgres-approval','p117_pg_gate_requires_approval_pin_after_proposal_publication'),
         ('postgres-receipt','postgres_history_has_one_live_body_and_a_verified_independent_archive'),
         ('versioned-engine','p117_post_approval_absence_is_bound_to_both_verified_snapshots_and_stage'),
@@ -148,7 +153,7 @@ CASE_CHECKS = {
         ('frozen-plan-cache','concurrent_frozen_replays_return_equal_independent_plans'),
         ('frozen-plan-cache','encoded_budget_and_duplicate_keys_do_not_expand_retention'),
         ('scheduler-refresh','p117_empty_queue_refresh_keeps_active_max_and_validates_running_work'),
-        ('scheduler-refresh','command_handler_refreshes_scheduler_projection_with_configured_capacity'),
+        ('scheduler-capacity','p061_unpinned_scheduler_and_contention_matrix'),
         ('release-recovery','versioned_connect_lost_acknowledgement_holds_without_another_upload'),
         ('versioned-engine','p117_approval_rejection_and_new_grant_follow_their_own_gate_attempts'),
         ('release-recovery','versioned_replay_rejects_republished_identical_git_or_connect_inputs'),
@@ -221,6 +226,11 @@ def write(path: Path, payload: dict) -> None:
     temp.replace(path)
 
 
+# scripts/embed-control-plane-daemon.sh ships this profile. Every acceptance
+# trial measures the daemon an operator runs, not its unoptimized test build.
+BUILD_PROFILE = ('--release',)
+
+
 def run(command: list[str], cwd: Path, log: Path) -> dict:
     started = time.monotonic()
     with log.open('wb') as output:
@@ -275,6 +285,26 @@ def main() -> int:
         report['missing_acceptance'] = [key for key, row in report['obligations'].items() if row['status'] != 'passed']
         write(destination, report)
 
+    def stopped(number, frame):
+        raise SystemExit('stopped by ' + signal.Signals(number).name)
+
+    # A plain SIGTERM would skip the report below and leave PostgreSQL running.
+    previous = signal.signal(signal.SIGTERM, stopped)
+    try:
+        return collect(args, out, supplied, archives, report, save)
+    except BaseException as error:
+        # An aborted gate states so. A report left at "running" looks alive forever.
+        for field in ('behavioral_status', 'acceptance_trial_status'):
+            if report[field] == 'running':
+                report[field] = 'interrupted'
+        report['interrupted_by'] = ': '.join(filter(None, (type(error).__name__, str(error))))
+        save()
+        raise
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+
+
+def collect(args, out, supplied, archives, report, save) -> int:
     save()
     print(f'P117 reports: {out}', flush=True)
     for name, command in [
@@ -284,6 +314,7 @@ def main() -> int:
         ('response-oracle',[sys.executable,'-E','-B',str(ROOT/'scripts/tests/p117_response_test.py')]),
         ('load-oracle',[sys.executable,'-E','-B',str(ROOT/'scripts/tests/p117_load_test.py')]),
         ('readiness-oracle',[sys.executable,'-E','-B',str(ROOT/'scripts/tests/p117_readiness_test.py')]),
+        ('file-trace-oracle',[sys.executable,'-E','-B',str(ROOT/'scripts/tests/p117_file_trace_test.py')]),
         ('editor-protocol',[sys.executable,'-E','-B',str(ROOT/'scripts/tests/p117_study_protocol_test.py')]),
     ]:
         result = run(command, ROOT, out / f'{name}.log')
@@ -318,7 +349,7 @@ def main() -> int:
         report['acceptance_trial_status'] = 'running'
         save()
         try:
-            build = run([str(ROOT/'scripts/cargo-managed'),'build','--locked','--offline','--message-format=json',
+            build = run([str(ROOT/'scripts/cargo-managed'),'build',*BUILD_PROFILE,'--locked','--offline','--message-format=json',
                          '-p','daemon','--bin','control-plane'], ROOT/'control-plane',out/'current-daemon-build.log')
             report['checks'].append({'id':'current-daemon-build',**build})
             if build['exit_code']:
@@ -359,7 +390,7 @@ def main() -> int:
             report['trial_failures'].append('source_changed_during_acceptance_trials')
             report['acceptance_trial_status'] = 'failed'
     save()
-    print(f"P117 behavioral {report['behavioral_status']}, acceptance trials {report['acceptance_trial_status']}, full cutover hold. {destination}", flush=True)
+    print(f"P117 behavioral {report['behavioral_status']}, acceptance trials {report['acceptance_trial_status']}, full cutover hold. {out / 'report.json'}", flush=True)
     if report['behavioral_failures'] or report['trial_failures']:
         return 1
     return 2 if args.acceptance_trials else 0

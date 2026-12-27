@@ -175,6 +175,10 @@ def verify_release_receiver(storage, arm, completed):
 
 
 RELEASE_ARMS = ('files', 'api', 'api-recovery')
+API_RELEASE_ARMS = RELEASE_ARMS[1:]
+RELEASE_EQUALITIES = ('base', 'receiver_parent', 'receiver_commit', 'tree',
+                      'workflow_without_transport_sha256', 'catalog_snapshot_sha256', 'logical_approvals',
+                      'logical_parents', 'logical_hashes', 'canonical_results')
 RELEASE_RULES = {
     'workflow': 'One controlled handoff and shipped release/finalizer. Compare all logical parents and provider outputs.',
     'identity': 'Check each run ID, its provisioned branch, worktree, repo and receiver against its frozen inputs.',
@@ -443,12 +447,20 @@ def controlled_receiver_bytes(storage, arm):
         return any(member.isfile() and Path(member.name) == Path('Fixture') and member.size > 0 for member in tar)
 
 
-def compare_release_arms(arms):
+def compare_release_arms(arms, names=RELEASE_ARMS):
+    """Match every named arm to the first. DB3 needs only the API pair whose stores it reuses."""
+    arms = {name: arms[name] for name in names}
+    control = arms[names[0]]
+
     def equal(key):
-        return all(key in arms[name] and arms[name][key] == arms['files'].get(key) for name in RELEASE_ARMS)
-    checks = {f'equal_{key}': equal(key) for key in ('base', 'receiver_parent', 'receiver_commit', 'tree',
-              'workflow_without_transport_sha256', 'catalog_snapshot_sha256', 'logical_approvals',
-              'logical_parents', 'logical_hashes', 'canonical_results')}
+        return all(key in arm and arm[key] == control.get(key) for arm in arms.values())
+
+    def freshness(arm):
+        receipt = arm.get('canonical_results', {}).get('delivery_receipt', {})
+        return receipt.get('rollout_contract_readback', {}).get('p087_per_projection_freshness')
+    checks = {f'equal_{key}': equal(key) for key in RELEASE_EQUALITIES}
+    # Equal arms can share one fault. A poisoned projection is never a valid control or result.
+    checks['projections_not_poisoned'] = all(freshness(arm) != 'degraded' for arm in arms.values())
     checks['all_completed'] = all(not arm.get('error') and arm.get('checks') and all(arm['checks'].values())
                                   and arm.get('outcome', {}).get('state') == 'state_12_workflow_complete'
                                   and arm['outcome']['status'] == 'completed' for arm in arms.values())
@@ -456,6 +468,10 @@ def compare_release_arms(arms):
                                            and arm['independent_receiver_actions'] == arm['independent_receiver_requests'] == 1
                                            and len(arm['receiver_updates']) == 1 for arm in arms.values())
     return checks
+
+
+def failed_release_checks(comparison):
+    return sorted(key for key, passed in comparison.items() if not passed)
 
 
 class DeliveryFixtures:
@@ -980,10 +996,11 @@ def execute_trial(trial, out, candidate, digest, retained=None):
     elif kind == 'release':
         result = release(candidate,out,digest,retained)
         if retained is not None:
-            retained.matched = result['controlled_release_passed']
+            retained.matched = not failed_release_checks(compare_release_arms(result['arms'], API_RELEASE_ARMS))
         write(out/'release.json',result)
         if not result['controlled_release_passed']:
-            raise ValueError('controlled release or independent receiver verification failed')
+            raise ValueError('controlled release or independent receiver verification failed: '
+                             + ', '.join(failed_release_checks(result['comparison'])))
     elif kind == 'db3':
         paired = retained is not None and retained.matched
         try:

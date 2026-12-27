@@ -12,14 +12,24 @@ from p117_observer_calibration import inspect
 
 
 def sample(parent):
-    phase = dict(ordered=[], controls=[], exit=0, unparsed=[], global_and_type_gaps=[])
-    count = {}
+    phase = dict(ordered=[], controls=[], exit=0, unparsed=0)
+    launcher = parent - 1
+    # The observer drops numbers while it settles, before the barrier only.
+    number, count = 29, {'lookup':12}
 
     def add(pid, kind, *names):
-        rows = phase['ordered']
-        rows.append([len(rows),count.get(kind,0),0,kind,pid,'',list(names)])
+        nonlocal number
+        phase['ordered'].append([number,count.get(kind,0),0,kind,pid,'',list(names)])
+        number += 1
         count[kind] = count.get(kind,0) + 1
 
+    add(launcher,'exec')
+    add(launcher,'lookup')
+    number, count['lookup'] = number + 11, count['lookup'] + 3
+    add(launcher,'lookup')
+    add(launcher,'lookup','p117-barrier')
+    add(launcher,'lookup','p117-barrier')
+    add(launcher,'fork')
     add(parent,'fork')
     for role, pid in [('parent',parent),('child',parent+1)]:
         phase['controls'].append(f'{role} {pid} parent_pid={pid-1} missing_stat=ENOENT operations=6')
@@ -42,14 +52,44 @@ class Acceptance(unittest.TestCase):
 
     def test_gaps_and_missing_descendant_cannot_pass(self):
         for field in (0,1):
-            partial = sample(200)
-            partial['ordered'][4][field] += 2
-            self.assertFalse(inspect([sample(100),partial])['continuous'])
+            for position in range(4,len(sample(200)['ordered'])):
+                partial = sample(200)
+                partial['ordered'][position][field] += 2
+                self.assertFalse(inspect([sample(100),partial])['continuous'], (field,position))
         restart = sample(200)
-        restart['ordered'] = [r for r in restart['ordered'] if r[4] == 200]
+        restart['ordered'] = [r for r in restart['ordered'] if r[4] != 201]
         self.assertFalse(inspect([sample(100),restart])['continuous'])
         with self.assertRaises(ValueError):
             inspect([sample(100),sample(100)])
+
+    def test_barrier_is_required_before_any_observed_process(self):
+        def without():
+            phase = sample(200)
+            phase['ordered'] = [r for r in phase['ordered'] if 'p117-barrier' not in r[6]]
+            return phase
+
+        def late():
+            phase = sample(200)
+            phase['ordered'][5][6] = []
+            phase['ordered'][-1][6] = ['p117-barrier']
+            phase['ordered'][-1][3] = 'lookup'
+            return phase
+
+        def early_process():
+            phase = sample(200)
+            phase['ordered'][0][4] = 200
+            return phase
+
+        def shared():
+            phase = sample(200)
+            phase['ordered'][4][4] = 300
+            return phase
+        for broken in (without(),late(),early_process(),shared()):
+            with self.assertRaises(ValueError):
+                inspect([sample(100),broken])
+        stranger = sample(200)
+        stranger['ordered'][-1][4] = 300
+        self.assertFalse(inspect([sample(100),stranger])['continuous'])
 
     def test_muse_pin_applies_to_author_and_masked_grader(self):
         import types

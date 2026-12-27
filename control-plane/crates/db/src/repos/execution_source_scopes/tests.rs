@@ -88,23 +88,30 @@ impl Execution {
 
     async fn prepare(&self, controller: &ScopeController) -> Result<ScopeRecord> {
         let runtime = layout(&controller.identity);
-        {
-            controller
-                .plan_creation(
-                    &runtime.scope_id,
-                    runtime.lifetime_label,
-                    &runtime.runtime_root,
-                    &controller.identity,
-                    &[1; 32],
-                )
-                .await?;
-        }
+        plan_creation(controller, &runtime, &[1; 32]).await?;
         ScopeRecord::prepare(
             controller,
             controller
                 .active_for_dispatch(self.run, &self.stage, &self.agent, &self.agent, 0)
                 .await?,
             runtime,
+        )
+        .await
+    }
+
+    async fn commit_system(
+        &self,
+        pool: &PgPool,
+        key: &str,
+        expected: i64,
+        data: &BTreeMap<String, String>,
+    ) -> Result<i64> {
+        outputs::commit(
+            pool,
+            &CommitOutputs {
+                agent_execution_id: None,
+                ..self.request(key, expected, data)
+            },
         )
         .await
     }
@@ -144,8 +151,74 @@ async fn pool(url: &str) -> Result<PgPool> {
     crate::pg_fixture::registered(url).await
 }
 
+async fn temp_pool(name: &str) -> Result<(tempfile::TempDir, String, PgPool)> {
+    let dir = tempfile::tempdir()?;
+    let url = format!("{}", dir.path().join(name).display());
+    let p = pool(&url).await?;
+    Ok((dir, url, p))
+}
+
+async fn close_pool(p: &PgPool) {
+    if let Some(writer) = crate::writer::shared_writer_for(p).await {
+        writer.shutdown().await;
+    }
+    p.close().await;
+}
+
+async fn hold_connections(
+    p: &PgPool,
+) -> Result<Vec<sqlx::pool::PoolConnection<sqlx::Postgres>>> {
+    let mut held = Vec::new();
+    for _ in 0..p.options().get_max_connections() {
+        held.push(p.acquire().await?);
+    }
+    Ok(held)
+}
+
+async fn plan_creation(
+    controller: &ScopeController,
+    runtime: &RuntimeLayout,
+    key: &[u8; 32],
+) -> Result<()> {
+    controller
+        .plan_creation(
+            &runtime.scope_id,
+            runtime.lifetime_label,
+            &runtime.runtime_root,
+            &controller.identity,
+            key,
+        )
+        .await
+}
+
+async fn scope_state(p: &PgPool, scope_id: &str) -> Result<String> {
+    Ok(sqlx::query_scalar(
+        "SELECT facts->>'state' FROM public.publication_guards WHERE store_id=current_setting('chainworks.store_id') AND relation='execution_source_scopes' AND identity=$1",
+    )
+    .bind(scope_id)
+    .fetch_one(p)
+    .await?)
+}
+
 // These are diagnostic fields written to an owned database. No native handle
 // exists in these tests and the helpers cannot construct one.
+async fn assert_handoff(p: &PgPool, record: &ScopeRecord, allowed: bool) -> Result<()> {
+    let mut handed_off = false;
+    let result = crate::repos::review_source_access::with_confined_source_handoff(
+        p,
+        record,
+        &[],
+        || {
+            handed_off = true;
+            Ok(())
+        },
+    )
+    .await;
+    assert_eq!(result.is_ok(), allowed, "{result:?}");
+    assert_eq!(handed_off, allowed);
+    Ok(())
+}
+
 fn identity(pid: u32) -> ProcessIdentity {
     ProcessIdentity {
         pid,
@@ -219,43 +292,13 @@ async fn cancelled_scope_revocation_never_readmits_a_live_handle() -> Result<()>
     drop(revoke);
     drop(permit);
 
-    let state: String =
-        sqlx::query_scalar("SELECT facts->>'state' FROM public.publication_guards WHERE store_id=current_setting('chainworks.store_id') AND relation='execution_source_scopes' AND identity=$1")
-            .bind(record.scope_id())
-            .fetch_one(&p)
-            .await?;
-    assert_eq!(
-        state, "observed",
-        "the revoke waiter should have stopped before persistence"
-    );
-    let permit = record.operation().await;
-    assert!(
-        permit.is_err(),
-        "cancelled revocation readmitted a native operation"
-    );
-    let error = record
-        .require_observed_tx(&mut *p.acquire().await?)
-        .await
-        .unwrap_err();
-    assert!(
-        matches!(error.downcast_ref(), Some(OutputError::Scope)),
-        "{error:?}"
-    );
-    let submit = record
-        .submit("after-close", &values(&[("a", "first")]), 1234)
-        .await;
-    assert!(submit.is_err(), "a closed scope published a result");
-    let mut handed_off = false;
-    let release =
-        crate::repos::review_source_access::with_confined_source_handoff(&p, &record, &[], || {
-            handed_off = true;
-            Ok(())
-        })
-        .await;
-    assert!(
-        release.is_err() && !handed_off,
-        "a closed scope released a source"
-    );
+    let state = scope_state(&p, record.scope_id()).await?;
+    assert_eq!(state, "observed", "the revoke waiter should have stopped before persistence");
+    assert!(record.operation().await.is_err(), "cancelled revocation readmitted a native operation");
+    let error = record.require_observed_tx(&mut *p.acquire().await?).await.unwrap_err();
+    assert!(matches!(error.downcast_ref(), Some(OutputError::Scope)), "{error:?}");
+    assert!(record.submit("after-close", &values(&[("a", "first")]), 1234).await.is_err(), "a closed scope published a result");
+    assert_handoff(&p, &record, false).await?;
 
     record.revoke().await?;
     record.revoke().await?;
@@ -297,10 +340,7 @@ async fn bound_scope_revocation_and_provider_ownership_respect_publication_order
     let planned = layout(&controller.identity);
     let unused = layout(&controller.identity);
     let reference = execution.active(&p).await?;
-    let mut occupied = Vec::new();
-    for _ in 0..p.options().get_max_connections() {
-        occupied.push(p.acquire().await?);
-    }
+    let occupied = hold_connections(&p).await?;
     let reload = |generation| {
         ActiveWorkflowExecution::for_dispatch(
             &p,
@@ -314,44 +354,17 @@ async fn bound_scope_revocation_and_provider_ownership_respect_publication_order
     let current = tokio::time::timeout(Duration::from_secs(3), reload(0)).await??;
     assert_eq!(current.facts(), reference.facts());
     assert_eq!(current.task_payload_json(), reference.task_payload_json());
-    assert_eq!(
-        current.workflow_snapshot_json(),
-        reference.workflow_snapshot_json()
-    );
-    assert_eq!(
-        current.catalog_snapshot_json(),
-        reference.catalog_snapshot_json()
-    );
+    assert_eq!(current.workflow_snapshot_json(), reference.workflow_snapshot_json());
+    assert_eq!(current.catalog_snapshot_json(), reference.catalog_snapshot_json());
     assert!(matches!(
-        reload(1)
-            .await
-            .err()
-            .expect("future generation rejected")
-            .downcast_ref::<outputs::OutputError>(),
+        reload(1).await.err().expect("future generation rejected").downcast_ref::<outputs::OutputError>(),
         Some(outputs::OutputError::GenerationConflict)
     ));
     let record = tokio::time::timeout(Duration::from_secs(5), async {
         for entry in [&planned, &unused, &planned] {
-            controller
-                .plan_creation(
-                    &entry.scope_id,
-                    entry.lifetime_label,
-                    &entry.runtime_root,
-                    &controller.identity,
-                    &[1; 32],
-                )
-                .await?;
+            plan_creation(&controller, entry, &[1; 32]).await?;
         }
-        assert!(controller
-            .plan_creation(
-                &planned.scope_id,
-                planned.lifetime_label,
-                &planned.runtime_root,
-                &controller.identity,
-                &[2; 32]
-            )
-            .await
-            .is_err());
+        assert!(plan_creation(&controller, &planned, &[2; 32]).await.is_err());
         let record = ScopeRecord::prepare(&controller, current, planned).await?;
         assert!(record.require_observed().await.is_err());
         let receipt = observation(&record)?;
@@ -365,22 +378,14 @@ async fn bound_scope_revocation_and_provider_ownership_respect_publication_order
             "UPDATE public.execution_source_custody
              SET observation_json='{}' WHERE store_id=$1 AND scope_id=$2 AND observation_json=$3",
         )
-        .bind(&store.id)
-        .bind(record.scope_id())
-        .bind(&saved)
-        .execute(&pg)
-        .await?;
+        .bind(&store.id).bind(record.scope_id()).bind(&saved).execute(&pg).await?;
         assert_eq!(changed.rows_affected(), 1);
         assert!(record.require_observed().await.is_err());
         sqlx::query(
             "UPDATE public.execution_source_custody SET observation_json=$3
              WHERE store_id=$1 AND scope_id=$2",
         )
-        .bind(&store.id)
-        .bind(record.scope_id())
-        .bind(saved)
-        .execute(&pg)
-        .await?;
+        .bind(&store.id).bind(record.scope_id()).bind(saved).execute(&pg).await?;
         record.require_observed().await?;
         assert!(controller.pending_creations().await?.is_empty());
         anyhow::Ok(record)
@@ -426,10 +431,7 @@ async fn bound_scope_revocation_and_provider_ownership_respect_publication_order
     assert_projected_once(&p, &record).await?;
 
     let next = execution.observed(&p).await?;
-    let mut connections = Vec::new();
-    for _ in 0..p.options().get_max_connections() {
-        connections.push(p.acquire().await?);
-    }
+    let connections = hold_connections(&p).await?;
     let owned = tokio::time::timeout(
         Duration::from_secs(5),
         host_interruption_owns_bound_attempt(&p, agent),
@@ -442,83 +444,41 @@ async fn bound_scope_revocation_and_provider_ownership_respect_publication_order
         "scheduler.insert_host_interruption_affected_execution",
     )
     .await?;
-    sqlx::query(
-        "INSERT INTO host_interruption_epochs(id,kind,started_at,created_at)
-                 VALUES('epoch','sleep','now','now')",
-    )
-    .execute(&mut **tx)
-    .await?;
+    sqlx::query("INSERT INTO host_interruption_epochs(id,kind,started_at,created_at) VALUES('epoch','sleep','now','now')")
+        .execute(&mut **tx).await?;
     sqlx::query(
         "INSERT INTO host_interruption_affected_executions
-                 (epoch_id,agent_execution_id,run_id,stage_execution_id,action,created_at)
-                 VALUES('epoch',$1,$2,$3,'retry','now')",
+         (epoch_id,agent_execution_id,run_id,stage_execution_id,action,created_at)
+         VALUES('epoch',$1,$2,$3,'retry','now')",
     )
-    .bind(&execution.agent)
-    .bind(execution.run.to_string())
-    .bind(&execution.stage)
-    .execute(&mut **tx)
-    .await?;
+    .bind(&execution.agent).bind(execution.run.to_string()).bind(&execution.stage)
+    .execute(&mut **tx).await?;
     let mut read = Box::pin(host_interruption_owns_bound_attempt(&p, agent));
-    let early = tokio::time::timeout(Duration::from_millis(100), &mut read).await;
-    assert!(
-        early.is_err(),
-        "read bypassed an unfinished host interruption"
-    );
+    assert!(tokio::time::timeout(Duration::from_millis(100), &mut read).await.is_err(), "read bypassed an unfinished host interruption");
     tx.commit().await?;
     let owned = tokio::time::timeout(Duration::from_secs(5), read).await??;
     assert_eq!(owned, Some(true), "read missed the committed host fence");
 
     store.pg.close().await;
-    let missing = host_interruption_owns_bound_attempt(&p, agent).await;
-    assert!(
-        missing.is_err(),
-        "host ownership fell back to the projection"
-    );
-    let revoke = next.revoke().await;
-    assert!(
-        revoke.is_err(),
-        "local revoke acknowledged without its owner"
-    );
-    let access = next.operation().await;
-    assert!(
-        access.is_err(),
-        "a failed durable revoke reopened the live handle"
-    );
-    let state: String =
-        sqlx::query_scalar("SELECT facts->>'state' FROM public.publication_guards WHERE store_id=current_setting('chainworks.store_id') AND relation='execution_source_scopes' AND identity=$1")
-            .bind(next.scope_id())
-            .fetch_one(&p)
-            .await?;
-    assert_eq!(state, "observed", "unaccepted revoke was projected");
-    if let Some(writer) = writer::shared_writer_for(&p).await {
-        writer.shutdown().await;
-    }
-    p.close().await;
+    assert!(host_interruption_owns_bound_attempt(&p, agent).await.is_err(), "host ownership fell back to the projection");
+    assert!(next.revoke().await.is_err(), "local revoke acknowledged without its owner");
+    assert!(next.operation().await.is_err(), "a failed durable revoke reopened the live handle");
+    assert_eq!(scope_state(&p, next.scope_id()).await?, "observed", "unaccepted revoke was projected");
+    close_pool(&p).await;
     let detached = pool(&file).await?;
-    assert!(host_interruption_owns_bound_attempt(&detached, agent)
-        .await?
-        .ok_or_else(||anyhow::anyhow!("restored host fence"))?);
+    assert!(host_interruption_owns_bound_attempt(&detached, agent).await?.ok_or_else(|| anyhow::anyhow!("restored host fence"))?);
     let restored = crate::pg_fixture::server().await?;
     crate::pg_fixture::require_owner(&detached, restored.clone()).await?;
-    let mut held = Vec::new();
-    for _ in 0..detached.options().get_max_connections() {
-        held.push(detached.acquire().await?);
-    }
+    let held = hold_connections(&detached).await?;
     assert!(ScopeController::requires_cleanup(&detached).await?);
     let new_owner = ScopeController::start(&detached, identity(1201)).await?;
     let pending = new_owner.pending_creations().await?;
     assert_eq!(pending.len(), 1);
     assert_eq!(pending[0].scope_id, unused.scope_id);
-    new_owner
-        .finish_creation_cleanup(&pending[0], false)
-        .await?;
+    new_owner.finish_creation_cleanup(&pending[0], false).await?;
     new_owner.finish_creation_cleanup(&pending[0], true).await?;
     let updated = new_owner.pending_creations().await?;
-    assert_eq!(
-        updated.len(),
-        1,
-        "stale cleanup must not acknowledge a later attempt"
-    );
+    assert_eq!(updated.len(), 1, "stale cleanup must not acknowledge a later attempt");
     assert!(updated[0].next_attempt_at > 0);
     new_owner.finish_creation_cleanup(&updated[0], true).await?;
     assert!(new_owner.pending_creations().await?.is_empty());
@@ -549,19 +509,14 @@ async fn bound_scope_revocation_and_provider_ownership_respect_publication_order
             WHERE g.store_id=s.store_id AND g.relation='execution_source_scopes' AND g.identity=s.scope_id)")
         .bind(next.scope_id()).fetch_one(&detached).await?;
     assert_eq!(completed, 1);
-    if let Some(writer) = writer::shared_writer_for(&detached).await {
-        writer.shutdown().await;
-    }
-    detached.close().await;
+    close_pool(&detached).await;
     let mut cleanup = restored.begin().await?;
-    sqlx::query("DELETE FROM public.run_progress WHERE store_id=$1")
-        .bind(&store.id)
-        .execute(&mut *cleanup)
-        .await?;
-    sqlx::query("DELETE FROM public.session_stores WHERE store_id=$1")
-        .bind(&store.id)
-        .execute(&mut *cleanup)
-        .await?;
+    for sql in [
+        "DELETE FROM public.run_progress WHERE store_id=$1",
+        "DELETE FROM public.session_stores WHERE store_id=$1",
+    ] {
+        sqlx::query(sql).bind(&store.id).execute(&mut *cleanup).await?;
+    }
     cleanup.commit().await?;
     restored.close().await;
     Ok(())
@@ -615,9 +570,7 @@ async fn scoped_replay_requires_live_claim_operator_replay_survives() -> Result<
 
 #[tokio::test]
 async fn dormant_observation_and_restart_preserve_closed_receipts() -> Result<()> {
-    let temp = tempfile::tempdir()?;
-    let url = format!("{}", temp.path().join("scopes.db").display());
-    let p = pool(&url).await?;
+    let (_temp, url, p) = temp_pool("scopes.db").await?;
     let e = Execution::seed(&p).await?;
     let old = ScopeController::start(&p, identity(1200)).await?;
     let scope = e.prepare(&old).await?;
@@ -722,9 +675,7 @@ async fn verifies_exact_work_generation_and_frozen_facts() -> Result<()> {
 
 #[tokio::test]
 async fn queued_submission_rechecks_scope_in_the_final_writer() -> Result<()> {
-    let temp = tempfile::tempdir()?;
-    let url = format!("{}", temp.path().join("race.db").display());
-    let p = pool(&url).await?;
+    let (_temp, _url, p) = temp_pool("race.db").await?;
     let e = Execution::seed(&p).await?;
     let scope = Arc::new(e.observed(&p).await?);
     scope.admit_sources(&[]).await?;
@@ -763,11 +714,7 @@ async fn execution_sources_pin_exact_version_and_close_on_declared_input_change(
     let p = pool("").await?;
     let e = Execution::seed(&p).await?;
     let data = values(&[("backlog", "basis")]);
-    let first = CommitOutputs {
-        agent_execution_id: None,
-        ..e.request("inputs", 0, &data)
-    };
-    assert_eq!(outputs::commit(&p, &first).await?, 1);
+    assert_eq!(e.commit_system(&p, "inputs", 0, &data).await?, 1);
     sqlx::query(
         "UPDATE work_items SET payload_json=(payload_json::jsonb||jsonb_build_object('workflow_output_generation',1,'task_inputs',json('[\"backlog\",\"idea\",\"missing_optional\"]')))::text WHERE id=$1",
     )
@@ -797,8 +744,7 @@ async fn execution_sources_pin_exact_version_and_close_on_declared_input_change(
     );
     let controller = ScopeController::start(&p, identity(1200)).await?;
     let runtime = layout(&controller.identity);
-    controller.plan_creation(&runtime.scope_id,runtime.lifetime_label,&runtime.runtime_root,
-        &controller.identity,&[1;32]).await?;
+    plan_creation(&controller, &runtime, &[1; 32]).await?;
     let scope = ScopeRecord::prepare(&controller, active, runtime).await?;
     scope.record_observation(&observation(&scope)?).await?;
     let source = scope.active().facts().visible_inputs["backlog"].clone();
@@ -814,11 +760,7 @@ async fn execution_sources_pin_exact_version_and_close_on_declared_input_change(
     assert_eq!(input.contents().await?.content, "basis");
     assert_eq!(input.metadata().await?.content, "");
     let changed = values(&[("backlog", "new")]);
-    let second = CommitOutputs {
-        agent_execution_id: None,
-        ..e.request("inputs-change", 1, &changed)
-    };
-    assert_eq!(outputs::commit(&p, &second).await?, 2);
+    assert_eq!(e.commit_system(&p, "inputs-change", 1, &changed).await?, 2);
     assert!(input.contents().await.is_err());
     assert!(matches!(
         scope
@@ -833,9 +775,7 @@ async fn execution_sources_pin_exact_version_and_close_on_declared_input_change(
 
 #[tokio::test]
 async fn durable_cleanup_queue_is_epoch_fenced_retryable_and_idempotent() -> Result<()> {
-    let dir = tempfile::tempdir()?;
-    let url = format!("{}", dir.path().join("restart.db").display());
-    let first = pool(&url).await?;
+    let (_dir, url, first) = temp_pool("restart.db").await?;
     let old = ScopeController::start(&first, identity(1200)).await?;
     let execution = Execution::seed(&first).await?;
     let record = execution.prepare(&old).await?;
@@ -871,8 +811,7 @@ async fn durable_cleanup_queue_is_epoch_fenced_retryable_and_idempotent() -> Res
 
 #[tokio::test]
 async fn cancelled_prepare_after_commit_submission_releases_same_epoch_slot() -> Result<()> {
-    let store = tempfile::tempdir()?;
-    let pool = pool(&format!("{}", store.path().join("scope.db").display())).await?;
+    let (_store, _url, pool) = temp_pool("scope.db").await?;
     let execution = Arc::new(Execution::seed(&pool).await?);
     let controller = Arc::new(ScopeController::start(&pool, identity(1337)).await?);
     let reached = Arc::new(tokio::sync::Notify::new());
@@ -923,19 +862,7 @@ async fn observed_scope_binds_grant_of_exact_attempt_through_final_handoff() -> 
         sqlx::query("INSERT INTO workflow_gate_approval_attempts(approval_id,stage_execution_id) VALUES($1,$2)")
             .bind(approval).bind(attempt).execute(&p).await?;
         assert_eq!(e.active(&p).await?.facts().approval_granted, expected);
-        let mut handed_off = false;
-        let result = crate::repos::review_source_access::with_confined_source_handoff(
-            &p,
-            &record,
-            &[],
-            || {
-                handed_off = true;
-                Ok(())
-            },
-        )
-        .await;
-        assert_eq!(result.is_err(), expected, "{result:?}");
-        assert_eq!(handed_off, !expected);
+        assert_handoff(&p, &record, !expected).await?;
     }
     Ok(())
 }
@@ -948,34 +875,9 @@ async fn creation_replay_and_transfer_preserve_exact_native_custody() -> Result<
     let mut native = layout(&controller.identity);
     let id = native.scope_id.clone();
     let label = native.lifetime_label;
-    controller
-        .plan_creation(
-            &id,
-            label,
-            &native.runtime_root,
-            &controller.identity,
-            &[1; 32],
-        )
-        .await?;
-    controller
-        .plan_creation(
-            &id,
-            label,
-            &native.runtime_root,
-            &controller.identity,
-            &[1; 32],
-        )
-        .await?;
-    assert!(controller
-        .plan_creation(
-            &id,
-            label,
-            &native.runtime_root,
-            &controller.identity,
-            &[2; 32]
-        )
-        .await
-        .is_err());
+    plan_creation(&controller, &native, &[1; 32]).await?;
+    plan_creation(&controller, &native, &[1; 32]).await?;
+    assert!(plan_creation(&controller, &native, &[2; 32]).await.is_err());
     let planned_root = native.runtime_root.clone();
     native.lifetime_label = AgentExecutionId::new();
     assert!(
@@ -1015,8 +917,7 @@ async fn creation_replay_and_transfer_preserve_exact_native_custody() -> Result<
 
 #[tokio::test]
 async fn cancelled_staging_ack_reports_only_the_original_first_byte() -> Result<()> {
-    let store = tempfile::tempdir()?;
-    let p = pool(&format!("{}", store.path().join("stage.db").display())).await?;
+    let (_store, _url, p) = temp_pool("stage.db").await?;
     let e = Execution::seed(&p).await?;
     let record = Arc::new(e.observed(&p).await?);
     record.admit_sources(&[]).await?;
@@ -1085,15 +986,7 @@ pub(crate) async fn cold_broker_submission(
     let active = load(req.expected_generation).await?;
     controller.preauthorize(&active, &[]).await?;
     let runtime = layout(&controller.identity);
-    controller
-        .plan_creation(
-            &runtime.scope_id,
-            runtime.lifetime_label,
-            &runtime.runtime_root,
-            &controller.identity,
-            &[1; 32],
-        )
-        .await?;
+    plan_creation(&controller, &runtime, &[1; 32]).await?;
     let scope = ScopeRecord::prepare(&controller, active, runtime).await?;
     assert!(scope.admit_sources(&[]).await.is_err());
     scope.record_observation(&observation(&scope)?).await?;
@@ -1113,16 +1006,13 @@ pub(crate) async fn cold_broker_submission(
     assert_eq!(arrivals.load(Ordering::SeqCst), 1);
     let next = execution.start_source_controller(identity(1202)).await?;
     assert!(scope.require_observed().await.is_err());
-    assert!(scope
-        .with_handoff::<()>(&[], || panic!("stale epoch handed off"))
-        .await
-        .is_err());
-    assert!(scope
-        .submit_with_agent_sources(req.idempotency_key, req.outputs, 1001, &[], || panic!(
-            "stale epoch replayed"
-        ),)
-        .await
-        .is_err());
+    assert!(scope.with_handoff::<()>(&[], || panic!("stale epoch handed off")).await.is_err());
+    assert!(
+        scope
+            .submit_with_agent_sources(req.idempotency_key, req.outputs, 1001, &[], || panic!("stale epoch replayed"))
+            .await
+            .is_err()
+    );
     scope.revoke().await?;
     assert!(scope.admit_sources(&[]).await.is_err());
     let jobs = next.pending_cleanup().await?;

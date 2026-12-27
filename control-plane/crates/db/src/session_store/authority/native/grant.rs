@@ -53,17 +53,11 @@ const OP: &str = "command.ResolveApproval";
 impl ApprovalGrant<'_> {
     fn validate(&self) -> Result<&str> {
         let c = self.command;
-        let request = c
-            .request_id
-            .as_deref()
-            .context("missing_operator_request_id")?;
-        let uuid = Uuid::parse_str(request)?;
-        ensure!(
-            uuid.get_version_num() == 4
-                && uuid.to_string() == request
-                && uuid.get_variant() == uuid::Variant::RFC4122,
-            "invalid_operator_request_id"
-        );
+        let request = super::operator::validate_request_id(
+            c.request_id.as_deref(),
+            "missing_operator_request_id",
+            "invalid_operator_request_id",
+        )?;
         ensure!(
             self.caller.principal_class == PrincipalClass::Operator
                 && !self.caller.principal_id.is_empty(),

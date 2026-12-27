@@ -173,7 +173,7 @@ impl GqlArtifact {
     }
 }
 
-fn artifact_metadata_pointer(
+pub(crate) fn artifact_metadata_pointer(
     artifact_id: &str,
     checksum_sha256: Option<&str>,
     size_bytes: Option<i64>,
@@ -216,10 +216,7 @@ impl GqlArtifact {
         }
 
         let pool = ctx.data::<PgPool>()?;
-        let artifact_id: domain::ids::ArtifactId = self
-            .id
-            .parse()
-            .map_err(|e: uuid::Error| Error::new(e.to_string()))?;
+        let artifact_id: domain::ids::ArtifactId = crate::types::parse_id(&self.id)?;
         let record = validation::find_by_artifact_id(pool, artifact_id).await?;
         if let Some(record) = record {
             let mut gql_record: GqlValidationFailureRecord = record.clone().into();

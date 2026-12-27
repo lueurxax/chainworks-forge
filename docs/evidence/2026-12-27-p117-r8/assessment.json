@@ -1,0 +1,76 @@
+{
+ "binary_sha256": "d5ef01ffbb2a618cfa822b289b5b00a63e29184b1db253ffba5b0f6b44929bbf",
+ "checks": {
+  "DB1": {
+   "passed": false,
+   "reason": "ValueError: db1_response_thresholds tier 1"
+  },
+  "DB2": {
+   "passed": false,
+   "reason": "ValueError: db2_thresholds tier 10"
+  },
+  "DB3": {
+   "passed": true
+  },
+  "E1": {
+   "passed": false,
+   "reason": "ValueError: missing or indirect traces.json"
+  },
+  "E1_calibration": {
+   "passed": true
+  },
+  "E2": {
+   "passed": true
+  },
+  "E2_E3_E4_stock": {
+   "passed": false,
+   "reason": "ValueError: stock route or replay incomplete"
+  },
+  "E3": {
+   "passed": true
+  },
+  "E4_receiver": {
+   "passed": true
+  },
+  "adapters": {
+   "passed": true
+  },
+  "behavior": {
+   "passed": true
+  },
+  "blind_study": {
+   "passed": false,
+   "reason": "ValueError: missing or indirect study-study-binding.json"
+  },
+  "candidate": {
+   "passed": true
+  },
+  "legacy": {
+   "passed": true
+  },
+  "population": {
+   "passed": false,
+   "reason": "ValueError: failed or skipped native trial"
+  },
+  "presets": {
+   "passed": true
+  },
+  "profile_matrix": {
+   "passed": false,
+   "reason": "ValueError: missing or indirect routes.json"
+  },
+  "remote_ui": {
+   "passed": false,
+   "reason": "ValueError: missing or indirect ui.json"
+  },
+  "stock_comparison": {
+   "passed": false,
+   "reason": "ValueError: missing or indirect stock-runs.json"
+  },
+  "storage_costs": {
+   "passed": true
+  }
+ },
+ "full_cutover_status": "hold",
+ "source_sha256": "01906049fa7d31c8b3403e29a335b0d088ec5c40b5ba9460664e8353f70ebb83"
+}

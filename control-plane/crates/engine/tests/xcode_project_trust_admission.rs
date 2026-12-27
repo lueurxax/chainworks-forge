@@ -155,171 +155,87 @@ async fn assert_trust_admission(cancel_during_check: bool, fail_open: bool) {
     })).await.unwrap();
     make_pending_items_due(&pool, run_id).await;
 
-    let error = executor
-        .process_next_item()
-        .await
-        .expect_err("untrusted project must reject invocation");
+    let error = executor.process_next_item().await.err().expect("untrusted project must reject invocation");
     if fail_open {
-        let execution = agent_executions::find_by_stage(&pool, stage_id)
-            .await
-            .unwrap()
-            .remove(0);
+        let execution = agent_executions::find_by_stage(&pool, stage_id).await.unwrap().remove(0);
         assert_eq!(execution.status, AgentStatus::Failed);
-        let facts = agent_execution_runtime_facts::find_by_execution_id(&pool, execution.id)
-            .await
-            .unwrap()
-            .unwrap();
-        let details: Value =
-            serde_json::from_str(facts.runtime_preflight_json.as_deref().unwrap()).unwrap();
+        let facts = agent_execution_runtime_facts::find_by_execution_id(&pool, execution.id).await.unwrap().unwrap();
+        let details: Value = serde_json::from_str(facts.runtime_preflight_json.as_deref().unwrap()).unwrap();
         assert_eq!(details["error_code"], "headless_open_outcome_unknown");
-        assert_eq!(
-            details["headless_preparation_failure"]["phase"],
-            "workspace_open"
-        );
+        assert_eq!(details["headless_preparation_failure"]["phase"], "workspace_open");
         assert_eq!(details["headless_preparation_failure"]["reason"], "io");
         assert_eq!(details["operator_disposition"], "reconcile_headless_effect");
         assert_eq!(details["automatic_retry_allowed"], false);
         assert_eq!(facts.runtime_preflight_provider_launched, Some(false));
         assert_eq!(host.opens.load(Ordering::SeqCst), 1);
         assert_eq!(provider_prepare_calls.load(Ordering::SeqCst), 0);
-        let effect: (String, String) =
-            sqlx::query_as("SELECT attempt_id, state FROM xcode_effect_attempts")
-                .fetch_one(&pool)
-                .await
-                .unwrap();
-        assert_eq!(effect.1, "unknown");
-        assert_eq!(
-            details["headless_preparation_failure"]["effect_attempt_id"],
-            effect.0
-        );
-        let hold_count: i64 = sqlx::query_scalar("SELECT count(*) FROM xcode_project_holds")
+        let effect: (String, String) = sqlx::query_as("SELECT attempt_id, state FROM xcode_effect_attempts")
             .fetch_one(&pool)
             .await
             .unwrap();
-        assert_eq!(hold_count, 1);
+        assert_eq!(effect.1, "unknown");
+        assert_eq!(details["headless_preparation_failure"]["effect_attempt_id"], effect.0);
+        assert_eq!(pg_test_support::scalar!(i64; &pool, "SELECT count(*) FROM xcode_project_holds"), 1);
         for observed in [
             format!("{error:#}"),
             facts.runtime_preflight_json.unwrap(),
             facts.failure_kind_raw_debug.unwrap_or_default(),
             facts.failure_message_redacted.unwrap_or_default(),
         ] {
-            assert!(
-                !observed.contains("fixture-secret"),
-                "raw upstream error leaked"
-            );
+            assert!(!observed.contains("fixture-secret"), "raw upstream error leaked");
         }
         make_pending_items_due(&pool, run_id).await;
         executor.process_next_item().await.unwrap();
         let failed_stage = stages::find_by_id(&pool, stage_id).await.unwrap().unwrap();
         assert_eq!(failed_stage.status, StageStatus::Failed);
-        let recovery: Value =
-            serde_json::from_str(failed_stage.recovery_snapshot_json.as_deref().unwrap()).unwrap();
+        let recovery: Value = serde_json::from_str(failed_stage.recovery_snapshot_json.as_deref().unwrap()).unwrap();
         assert_eq!(recovery["action"], "reconcile_xcode_effect_before_retry");
+        assert_eq!(runs::find_by_id(&pool, run_id).await.unwrap().unwrap().status, RunStatus::Blocked);
         assert_eq!(
-            runs::find_by_id(&pool, run_id)
-                .await
-                .unwrap()
-                .unwrap()
-                .status,
-            RunStatus::Blocked
-        );
-        assert_eq!(
-            work_items::list_by_run(&pool, run_id)
-                .await
-                .unwrap()
-                .iter()
-                .filter(|item| item.kind == WorkItemKind::InvokeAgent)
-                .count(),
+            work_items::list_by_run(&pool, run_id).await.unwrap().iter().filter(|i| i.kind == WorkItemKind::InvokeAgent).count(),
             1
         );
         assert_eq!(provider_prepare_calls.load(Ordering::SeqCst), 0);
-        assert_eq!(
-            pg_test_support::scalar!(i64; &pool, "SELECT count(*) FROM xcode_project_holds"),
-            1
-        );
+        assert_eq!(pg_test_support::scalar!(i64; &pool, "SELECT count(*) FROM xcode_project_holds"), 1);
         drop((executor, runtime));
         controller.shutdown().await;
         writer.shutdown().await;
         pool.close().await;
         return;
     }
-    assert!(
-        format!("{error:#}").contains("project_trust_required"),
-        "{error:#}"
-    );
-    assert!(
-        !trust_directory.exists(),
-        "read-only admission must not create a trust store"
-    );
+    assert!(format!("{error:#}").contains("project_trust_required"), "{error:#}");
+    assert!(!trust_directory.exists(), "read-only admission must not create a trust store");
     assert_eq!(provider_prepare_calls.load(Ordering::SeqCst), 0);
     assert_eq!(host.opens.load(Ordering::SeqCst), 0);
     assert_eq!(host.inspections.load(Ordering::SeqCst), 0);
     for (table, query) in [
-        (
-            "provider_sessions",
-            "SELECT count(*) FROM provider_sessions",
-        ),
-        (
-            "session_generations",
-            "SELECT count(*) FROM session_generations",
-        ),
+        ("provider_sessions", "SELECT count(*) FROM provider_sessions"),
+        ("session_generations", "SELECT count(*) FROM session_generations"),
         ("session_events", "SELECT count(*) FROM session_events"),
-        (
-            "xcode_effect_attempts",
-            "SELECT count(*) FROM xcode_effect_attempts",
-        ),
-        (
-            "xcode_project_holds",
-            "SELECT count(*) FROM xcode_project_holds",
-        ),
+        ("xcode_effect_attempts", "SELECT count(*) FROM xcode_effect_attempts"),
+        ("xcode_project_holds", "SELECT count(*) FROM xcode_project_holds"),
     ] {
-        let count: i64 = sqlx::query_scalar(query).fetch_one(&pool).await.unwrap();
-        assert_eq!(count, 0, "admission denial must not create {table}");
+        assert_eq!(sqlx::query_scalar::<_, i64>(query).fetch_one(&pool).await.unwrap(), 0, "admission denial must not create {table}");
     }
     while let Ok(event) = observed_events.try_recv() {
         if let domain::events::DomainEvent::RuntimeStatusChanged { event_kind, .. } = event {
-            assert_ne!(
-                event_kind, "session_started",
-                "no provider session event is allowed"
-            );
+            assert_ne!(event_kind, "session_started", "no provider session event is allowed");
         }
     }
 
-    let executions = agent_executions::find_by_stage(&pool, stage_id)
-        .await
-        .unwrap();
+    let executions = agent_executions::find_by_stage(&pool, stage_id).await.unwrap();
     assert_eq!(executions.len(), 1);
     let execution = &executions[0];
-    assert_eq!(
-        execution.status,
-        if cancel_during_check {
-            AgentStatus::Cancelled
-        } else {
-            AgentStatus::Failed
-        }
-    );
+    assert_eq!(execution.status, if cancel_during_check { AgentStatus::Cancelled } else { AgentStatus::Failed });
     assert!(execution.completed_at.is_some());
-    let facts = agent_execution_runtime_facts::find_by_execution_id(&pool, execution.id)
-        .await
-        .unwrap()
-        .unwrap();
+    let facts = agent_execution_runtime_facts::find_by_execution_id(&pool, execution.id).await.unwrap().unwrap();
     if cancel_during_check {
-        assert_eq!(
-            facts.supervision_classification.as_deref(),
-            Some("fixture_operator_cancelled")
-        );
-        assert_eq!(
-            facts.failure_message_redacted.as_deref(),
-            Some("Cancelled while trust admission was pending")
-        );
+        assert_eq!(facts.supervision_classification.as_deref(), Some("fixture_operator_cancelled"));
+        assert_eq!(facts.failure_message_redacted.as_deref(), Some("Cancelled while trust admission was pending"));
         assert_eq!(facts.runtime_preflight_phase, None);
         assert_eq!(facts.failure_kind, None);
         let items = work_items::list_by_run(&pool, run_id).await.unwrap();
-        assert_eq!(
-            items.len(),
-            1,
-            "stale trust completion must not enqueue advance or retry work"
-        );
+        assert_eq!(items.len(), 1, "stale trust completion must not enqueue advance or retry work");
         assert_eq!(items[0].kind, WorkItemKind::InvokeAgent);
         assert_ne!(items[0].status, WorkItemStatus::Pending);
         assert_eq!(items[0].attempt_count, 1);
@@ -330,99 +246,48 @@ async fn assert_trust_admission(cancel_during_check: bool, fail_open: bool) {
         pool.close().await;
         return;
     }
-    assert_eq!(
-        facts.failure_kind,
-        Some(AgentFailureKind::XcodeHostEnvironmentError)
-    );
-    assert_eq!(
-        facts.supervision_classification.as_deref(),
-        Some("xcode_headless_prelaunch_failed")
-    );
-    assert_eq!(
-        facts.runtime_preflight_phase.as_deref(),
-        Some("failed_no_launch")
-    );
+    assert_eq!(facts.failure_kind, Some(AgentFailureKind::XcodeHostEnvironmentError));
+    assert_eq!(facts.supervision_classification.as_deref(), Some("xcode_headless_prelaunch_failed"));
+    assert_eq!(facts.runtime_preflight_phase.as_deref(), Some("failed_no_launch"));
     assert_eq!(facts.runtime_preflight_provider_launched, Some(false));
     assert_eq!(facts.retry_after, None);
     assert_eq!(facts.output_settlement, AgentOutputSettlement::None);
-    let operator_message = facts
-        .failure_message_redacted
-        .as_deref()
-        .expect("actionable failure message")
-        .to_ascii_lowercase();
+    let operator_message = facts.failure_message_redacted.as_deref().expect("actionable failure message").to_ascii_lowercase();
     assert!(operator_message.contains("trust"), "{operator_message}");
     assert!(operator_message.contains("retry"), "{operator_message}");
     let preflight: Value = serde_json::from_str(
-        facts
-            .runtime_preflight_json
-            .as_deref()
-            .expect("structured admission diagnostics"),
+        facts.runtime_preflight_json.as_deref().expect("structured admission diagnostics"),
     )
     .unwrap();
     assert_eq!(preflight["schema_version"], 1);
     assert_eq!(preflight["boundary"], "xcode_project_trust");
     assert_eq!(preflight["error_code"], "project_trust_required");
     assert_eq!(preflight["root"], serde_json::to_value(&root).unwrap());
-    assert_eq!(
-        preflight["project_key"],
-        serde_json::to_value(project.key()).unwrap()
-    );
+    assert_eq!(preflight["project_key"], serde_json::to_value(project.key()).unwrap());
     assert!(preflight["project_selector"].is_null());
     assert_eq!(preflight["provider_launched"], false);
     assert_eq!(preflight["automatic_retry_allowed"], false);
-    assert_eq!(
-        preflight["operator_disposition"],
-        "review_exact_project_trust"
-    );
-    assert_eq!(
-        preflight["recovery"],
-        "explicit_trust_decision_then_stage_retry"
-    );
-    assert!(preflight["operator_message"]
-        .as_str()
-        .is_some_and(|message| !message.is_empty()));
+    assert_eq!(preflight["operator_disposition"], "review_exact_project_trust");
+    assert_eq!(preflight["recovery"], "explicit_trust_decision_then_stage_retry");
+    assert!(preflight["operator_message"].as_str().is_some_and(|m| !m.is_empty()));
 
     let items = work_items::list_by_run(&pool, run_id).await.unwrap();
-    assert!(items.iter().any(
-        |item| item.kind == WorkItemKind::InvokeAgent && item.status == WorkItemStatus::Failed
-    ));
-    assert!(items.iter().any(
-        |item| item.kind == WorkItemKind::AdvanceRun && item.status == WorkItemStatus::Pending
-    ));
+    assert!(items.iter().any(|i| i.kind == WorkItemKind::InvokeAgent && i.status == WorkItemStatus::Failed));
+    assert!(items.iter().any(|i| i.kind == WorkItemKind::AdvanceRun && i.status == WorkItemStatus::Pending));
     make_pending_items_due(&pool, run_id).await;
-    assert!(
-        executor.process_next_item().await.unwrap(),
-        "normal AdvanceRun must consume failure"
-    );
+    assert!(executor.process_next_item().await.unwrap(), "normal AdvanceRun must consume failure");
     let failed_stage = stages::find_by_id(&pool, stage_id).await.unwrap().unwrap();
     assert_eq!(failed_stage.status, StageStatus::Failed);
     let recovery: Value = serde_json::from_str(
-        failed_stage
-            .recovery_snapshot_json
-            .as_deref()
-            .expect("operator recovery snapshot"),
+        failed_stage.recovery_snapshot_json.as_deref().expect("operator recovery snapshot"),
     )
     .unwrap();
     assert_eq!(recovery["action"], "review_exact_project_trust_then_retry");
     assert_eq!(recovery["reason"], "xcode_project_trust_admission");
-    assert_eq!(
-        runs::find_by_id(&pool, run_id)
-            .await
-            .unwrap()
-            .unwrap()
-            .status,
-        RunStatus::Blocked
-    );
+    assert_eq!(runs::find_by_id(&pool, run_id).await.unwrap().unwrap().status, RunStatus::Blocked);
     let items = work_items::list_by_run(&pool, run_id).await.unwrap();
-    let invokes: Vec<_> = items
-        .iter()
-        .filter(|item| item.kind == WorkItemKind::InvokeAgent)
-        .collect();
-    assert_eq!(
-        invokes.len(),
-        1,
-        "no automatic provider retry may be enqueued"
-    );
+    let invokes: Vec<_> = items.iter().filter(|i| i.kind == WorkItemKind::InvokeAgent).collect();
+    assert_eq!(invokes.len(), 1, "no automatic provider retry may be enqueued");
     assert_eq!(invokes[0].attempt_count, 1);
     assert_eq!(invokes[0].status, WorkItemStatus::Failed);
     assert_eq!(stages::list_by_run(&pool, run_id).await.unwrap().len(), 1);
@@ -512,10 +377,7 @@ async fn assert_trust_admission(cancel_during_check: bool, fail_open: bool) {
         .expect("retry creates attempt two");
     assert_ne!(retry_stage.id, stage_id);
     make_pending_items_due(&pool, run_id).await;
-    let stopped = executor
-        .process_next_item()
-        .await
-        .expect_err("fixture stops at provider adapter boundary");
+    let stopped = executor.process_next_item().await.err().expect("fixture stops at provider adapter boundary");
     assert!(
         format!("{stopped:#}").contains("fixture_provider_launch_spec_reached"),
         "{stopped:#}"

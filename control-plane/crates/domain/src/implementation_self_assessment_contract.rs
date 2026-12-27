@@ -430,28 +430,23 @@ impl SummaryBuilder {
                 "/handoff_tasks",
             );
         }
-        let vague: Vec<_> = self
-            .remaining_code_tasks
-            .iter()
-            .filter(|t| is_vague_evidence(&t.evidence))
-            .map(|t| {
+        let code_vague = self.remaining_code_tasks.iter().filter_map(|t| {
+            is_vague_evidence(&t.evidence).then(|| {
                 (
                     format!("{}/evidence", t.source_pointer),
                     "remaining code task evidence is too vague for downstream triage",
                 )
             })
-            .chain(
-                self.handoff_tasks
-                    .iter()
-                    .filter(|t| is_vague_evidence(&t.evidence))
-                    .map(|t| {
-                        (
-                            format!("{}/evidence", t.source_pointer),
-                            "handoff task evidence is too vague for downstream triage",
-                        )
-                    }),
-            )
-            .collect();
+        });
+        let handoff_vague = self.handoff_tasks.iter().filter_map(|t| {
+            is_vague_evidence(&t.evidence).then(|| {
+                (
+                    format!("{}/evidence", t.source_pointer),
+                    "handoff task evidence is too vague for downstream triage",
+                )
+            })
+        });
+        let vague: Vec<_> = code_vague.chain(handoff_vague).collect();
         for (ptr, msg) in vague {
             self.warn("vague_evidence", msg, ptr);
         }

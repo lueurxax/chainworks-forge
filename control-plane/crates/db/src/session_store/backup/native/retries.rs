@@ -2,7 +2,7 @@
 use crate::repos::command_journal::RestoredRetry;
 use crate::session_store::authority::{advance, native::manual_retry as retry};
 use anyhow::{ensure, Context, Result};
-use domain::commands::{CallerContext, PrincipalClass, RetryStageCmd};
+use domain::commands::{CallerContext, RetryStageCmd};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 
@@ -201,63 +201,33 @@ pub(crate) fn reconcile(
     caller: &CallerContext,
     c: &RetryStageCmd,
 ) -> Result<Option<RestoredRetry>> {
-    ensure!(
-        caller.principal_class == PrincipalClass::Operator && !caller.principal_id.is_empty(),
-        "operator_required"
-    );
-    let request = c
-        .request_id
-        .as_deref()
-        .context("missing_retry_request_id")?;
-    let key = uuid::Uuid::parse_str(request)?;
-    ensure!(
-        key.get_version_num() == 4
-            && key.get_variant() == uuid::Variant::RFC4122
-            && key.to_string() == request,
-        "invalid_operator_request_id"
-    );
+    let request = super::operator::validate_operator_request(
+        caller,
+        c.request_id.as_deref(),
+        "missing_retry_request_id",
+        "operator_required",
+    )?;
     let intent = retry::intent(c)?;
-    let mut result = None;
-    for row in guards {
-        let lease = &row["facts"];
-        if lease["principal_id"] != caller.principal_id || lease["request_id"] != request {
-            continue;
-        }
-        ensure!(
-            row["relation"] != "control_command_request_aliases",
-            "original_request_required"
-        );
-        if row["relation"] != "control_command_idempotency" || lease["lease_state"] == "abandoned" {
-            continue;
-        }
-        ensure!(
-            result.is_none()
-                && lease["command"] == "stages.retry"
-                && lease["intent_hash"] == intent,
-            "REQUEST_INTENT_MISMATCH"
-        );
-        ensure!(
-            lease["lease_state"] == "committed",
-            "operator_outcome_not_committed"
-        );
-        let outcome = super::operator::data(lease, "outcome_json")?;
-        ensure!(
-            outcome["request_id"] == request
-                && outcome["run_id"] == c.run_id.to_string()
-                && outcome["stage_id"] == c.stage_id
-                && outcome["command"] == "stages.retry",
-            "REQUEST_INTENT_MISMATCH"
-        );
-        result = Some(RestoredRetry {
-            journal_id: outcome["journal_id"]
-                .as_str()
-                .context("missing_retry_journal")?
-                .into(),
-            advance_work_item_id: outcome["advance_work_item_id"]
-                .as_str()
-                .context("missing_retry_wake")?
-                .into(),
-        });
-    }
-    Ok(result)
+    let Some(outcome) =
+        super::operator::find_committed_outcome(guards, caller, request, "stages.retry", Some(&intent))?
+    else {
+        return Ok(None);
+    };
+    ensure!(
+        outcome["request_id"] == request
+            && outcome["run_id"] == c.run_id.to_string()
+            && outcome["stage_id"] == c.stage_id
+            && outcome["command"] == "stages.retry",
+        "REQUEST_INTENT_MISMATCH"
+    );
+    Ok(Some(RestoredRetry {
+        journal_id: outcome["journal_id"]
+            .as_str()
+            .context("missing_retry_journal")?
+            .into(),
+        advance_work_item_id: outcome["advance_work_item_id"]
+            .as_str()
+            .context("missing_retry_wake")?
+            .into(),
+    }))
 }

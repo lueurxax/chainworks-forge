@@ -219,6 +219,31 @@ async fn stop_startup_probe_server(server: StartupProbeServer) -> tokio::net::Tc
 
 mod source_dispatch;
 
+fn build_daemon_runtime() -> std::io::Result<tokio::runtime::Runtime> {
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .thread_stack_size(DAEMON_WORKER_STACK_BYTES)
+        .build()
+}
+
+fn read_only_safe_mode_policy() -> auth::boundary::BoundaryPolicy {
+    auth::boundary::BoundaryPolicy::from_embedded_with_mode(
+        auth::boundary::PolicyMode::ReadOnlySafeMode,
+    )
+    .expect("embedded fixture must always be valid")
+}
+
+fn env_or_bundled_resource_path(env_key: &str, mode: DaemonMode, resource: &str) -> Option<std::path::PathBuf> {
+    std::env::var(env_key)
+        .ok()
+        .map(std::path::PathBuf::from)
+        .or_else(|| {
+            mode.is_packaged()
+                .then(|| packaging::bundled_resource_path(resource))
+                .flatten()
+        })
+}
+
 pub(crate) fn main() -> Result<()> {
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("source-broker-stdio")) {
         let args: Vec<_> = std::env::args_os().skip(2).collect();
@@ -267,15 +292,10 @@ pub(crate) fn main() -> Result<()> {
         return Ok(());
     }
     if std::env::args().nth(1).as_deref()==Some("execution-admin") {
-        return tokio::runtime::Builder::new_multi_thread()
-            .enable_all().thread_stack_size(DAEMON_WORKER_STACK_BYTES)
-            .build()?.block_on(run_execution_admin());
+        return build_daemon_runtime()?.block_on(run_execution_admin());
     }
     if std::env::args().any(|arg| arg == "--xcode-admin") {
-        return tokio::runtime::Builder::new_multi_thread()
-            .enable_all()
-            .thread_stack_size(DAEMON_WORKER_STACK_BYTES)
-            .build()
+        return build_daemon_runtime()
             .context("build runtime for Xcode operator command")?
             .block_on(run_xcode_admin());
     }
@@ -283,18 +303,12 @@ pub(crate) fn main() -> Result<()> {
     // It seeds the rollout-control matrix (rejected if already seeded) and exits.
     // This implements the Phase0/1 explicit operator seed path from proposal §Feature Flags.
     if std::env::args().any(|a| a == "--p080-rollout-control-seed") {
-        return tokio::runtime::Builder::new_multi_thread()
-            .enable_all()
-            .thread_stack_size(DAEMON_WORKER_STACK_BYTES)
-            .build()
+        return build_daemon_runtime()
             .context("build tokio runtime for seed command")?
             .block_on(run_p080_rollout_control_seed());
     }
 
-    tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .thread_stack_size(DAEMON_WORKER_STACK_BYTES)
-        .build()
+    build_daemon_runtime()
         .context("build daemon tokio runtime")?
         .block_on(run_daemon(DaemonWiring::Normal))
 }
@@ -725,10 +739,7 @@ async fn run_daemon(wiring: DaemonWiring) -> Result<()> {
                 "CHAINWORKS_BOUNDARY_POLICY_PATH was set but path validation failed; \
                  entering read_only_safe_mode per P081 malformed-fixture contract"
             );
-            auth::boundary::BoundaryPolicy::from_embedded_with_mode(
-                auth::boundary::PolicyMode::ReadOnlySafeMode,
-            )
-            .expect("embedded fixture must always be valid")
+            read_only_safe_mode_policy()
         } else {
             match fixture_path {
                 Some(path) => {
@@ -764,10 +775,7 @@ async fn run_daemon(wiring: DaemonWiring) -> Result<()> {
                                 err = %e,
                                 "BoundaryPolicy: could not read deployed fixture; falling back to embedded + read_only_safe_mode"
                             );
-                            auth::boundary::BoundaryPolicy::from_embedded_with_mode(
-                                auth::boundary::PolicyMode::ReadOnlySafeMode,
-                            )
-                            .expect("embedded fixture must always be valid")
+                            read_only_safe_mode_policy()
                         }
                     }
                 }
@@ -950,22 +958,10 @@ async fn run_daemon(wiring: DaemonWiring) -> Result<()> {
     }
 
     // ── Steward runtime + control-plane wiring ─────────────────────────
-    let steward_config_path = std::env::var("STEWARD_CONFIG_PATH")
-        .ok()
-        .map(std::path::PathBuf::from)
-        .or_else(|| {
-            mode.is_packaged()
-                .then(|| packaging::bundled_resource_path("steward_config.yaml"))
-                .flatten()
-        });
-    let steward_catalog_path = std::env::var("AGENT_CATALOG_PATH")
-        .ok()
-        .map(std::path::PathBuf::from)
-        .or_else(|| {
-            mode.is_packaged()
-                .then(|| packaging::bundled_resource_path("agents.yaml"))
-                .flatten()
-        });
+    let steward_config_path =
+        env_or_bundled_resource_path("STEWARD_CONFIG_PATH", mode, "steward_config.yaml");
+    let steward_catalog_path =
+        env_or_bundled_resource_path("AGENT_CATALOG_PATH", mode, "agents.yaml");
     let steward_runtime_inputs = Arc::new(
         daemon::steward_runtime::bootstrap_steward_runtime(
             &pool,
@@ -1150,23 +1146,9 @@ async fn run_daemon(wiring: DaemonWiring) -> Result<()> {
     // mode has no HTTP bind, so `Ready` fires before `run_stdio` there.
     match transport {
         DaemonMode::Mcp => {
-            let executor_handle = executor.clone().start();
-            let _executor_watchdog_handle = spawn_background_executor_watchdog(
-                pool.clone(),
-                work_queue.clone(),
-                events.clone(),
-                db_writer.clone(),
-                reporter.clone(),
-                executor.clone(),
-                executor_handle,
+            let (_executor_watchdog_handle, _evidence_orphan_sweep) = start_executor_and_mark_ready(
+                &pool, &work_queue, &events, &db_writer, &reporter, &executor, &paths,
             );
-            info!("BackgroundExecutor started");
-            reporter.set_state(DaemonLifecycleState::Ready);
-            let _evidence_orphan_sweep =
-                daemon::storage_startup::spawn_startup_evidence_orphan_sweep(pool.clone());
-            if let Err(e) = packaging::write_build_sha(&paths) {
-                warn!(err = %e, "failed to write build-sha.txt (non-fatal)");
-            }
             let mcp = mcp_server::server::McpServer::new_with_storage_writer_and_boundary_policy(
                 pool.clone(),
                 cmd_handler.clone(),
@@ -1186,13 +1168,7 @@ async fn run_daemon(wiring: DaemonWiring) -> Result<()> {
             };
             engine::review_storage_activation::request_gate_shutdown();
             storage_workers.stop.request();
-            let source_drain = tokio::time::timeout(SHUTDOWN_DRAIN_DEADLINE, async {
-                executor.shutdown_source_dispatch().await?;
-                acp.close_all_sessions().await;
-                wait_source_drains().await;
-                if let Some(worker) = source_cleanup { worker.await?; }
-                Ok::<_, anyhow::Error>(())
-            }).await;
+            let source_drain = drain_and_wait_sources(&executor, &acp, source_cleanup).await;
             let advances_drained = executor.shutdown_advances(SHUTDOWN_DRAIN_DEADLINE).await;
             storage_workers.drain_or_exit().await;
             drain_review_storage_attestation_or_exit().await;
@@ -1318,30 +1294,14 @@ async fn run_daemon(wiring: DaemonWiring) -> Result<()> {
                 )
             };
 
-            let executor_handle = executor.clone().start();
-            let _executor_watchdog_handle = spawn_background_executor_watchdog(
-                pool.clone(),
-                work_queue.clone(),
-                events.clone(),
-                db_writer.clone(),
-                reporter.clone(),
-                executor.clone(),
-                executor_handle,
-            );
-            info!("BackgroundExecutor started");
-
             // §5.1: Ready only AFTER HTTP bind so a client receiving
             // `state=ready` is guaranteed it can connect.
-            reporter.set_state(DaemonLifecycleState::Ready);
-            let _evidence_orphan_sweep =
-                daemon::storage_startup::spawn_startup_evidence_orphan_sweep(pool.clone());
-
             // §9.4: write build-sha.txt after successful Ready so the
             // Swift diagnostics bundle only ever reports a sha for a
             // process that actually came up.
-            if let Err(e) = packaging::write_build_sha(&paths) {
-                warn!(err = %e, "failed to write build-sha.txt (non-fatal)");
-            }
+            let (_executor_watchdog_handle, _evidence_orphan_sweep) = start_executor_and_mark_ready(
+                &pool, &work_queue, &events, &db_writer, &reporter, &executor, &paths,
+            );
 
             // §6.2 crash-budget reset: after the daemon has been
             // continuously in `Ready` for `CRASH_BUDGET_RESET_AFTER_READY_SECS`,
@@ -1467,13 +1427,7 @@ async fn run_daemon(wiring: DaemonWiring) -> Result<()> {
             #[cfg(unix)]
             shutdown_xcode_shim_socket_service(xcode_shim_socket_service).await;
 
-            let source_drain = tokio::time::timeout(SHUTDOWN_DRAIN_DEADLINE, async {
-                executor.shutdown_source_dispatch().await?;
-                acp.close_all_sessions().await;
-                wait_source_drains().await;
-                if let Some(worker) = source_cleanup { worker.await?; }
-                Ok::<_, anyhow::Error>(())
-            }).await;
+            let source_drain = drain_and_wait_sources(&executor, &acp, source_cleanup).await;
             storage_workers.drain_or_exit().await;
             drain_review_storage_attestation_or_exit().await;
             drain_startup_projections_or_exit(&recovery).await;
@@ -1538,6 +1492,52 @@ async fn drain_review_storage_attestation_or_exit() {
         error!(%error, exit_code=EX_TEMPFAIL, "Review storage attestation cleanup unconfirmed");
         std::process::exit(EX_TEMPFAIL);
     }
+}
+
+fn start_executor_and_mark_ready(
+    pool: &PgPool,
+    work_queue: &WorkQueue,
+    events: &engine::event_bus::EventSender,
+    db_writer: &Arc<db::writer::DbWriter>,
+    reporter: &LifecycleReporter,
+    executor: &Arc<BackgroundExecutor>,
+    paths: &ModePaths,
+) -> (tokio::task::JoinHandle<()>, tokio::task::JoinHandle<()>) {
+    let executor_handle = executor.clone().start();
+    let watchdog = spawn_background_executor_watchdog(
+        pool.clone(),
+        work_queue.clone(),
+        events.clone(),
+        db_writer.clone(),
+        reporter.clone(),
+        executor.clone(),
+        executor_handle,
+    );
+    info!("BackgroundExecutor started");
+    reporter.set_state(DaemonLifecycleState::Ready);
+    let evidence_orphan_sweep =
+        daemon::storage_startup::spawn_startup_evidence_orphan_sweep(pool.clone());
+    if let Err(e) = packaging::write_build_sha(paths) {
+        warn!(err = %e, "failed to write build-sha.txt (non-fatal)");
+    }
+    (watchdog, evidence_orphan_sweep)
+}
+
+async fn drain_and_wait_sources(
+    executor: &BackgroundExecutor,
+    acp: &acp::AcpRuntimeManager,
+    source_cleanup: Option<tokio::task::JoinHandle<()>>,
+) -> std::result::Result<Result<()>, tokio::time::error::Elapsed> {
+    tokio::time::timeout(SHUTDOWN_DRAIN_DEADLINE, async {
+        executor.shutdown_source_dispatch().await?;
+        acp.close_all_sessions().await;
+        wait_source_drains().await;
+        if let Some(worker) = source_cleanup {
+            worker.await?;
+        }
+        Ok(())
+    })
+    .await
 }
 
 async fn wait_source_drains() {
@@ -1999,6 +1999,14 @@ fn init_tracing_for_mode(
         .and_then(|p| p.to_str().map(str::to_string))
         .unwrap_or_default();
 
+    let init_stderr = |home: String, filter: tracing_subscriber::EnvFilter| {
+        let writer = RedactingMakeWriter::new(std::io::stderr, home);
+        tracing_subscriber::fmt()
+            .with_writer(writer)
+            .with_env_filter(filter)
+            .init();
+    };
+
     match (mode.is_packaged(), log_path) {
         (true, Some(log_path)) => {
             // Ensure the log directory exists; if create_dir_all fails
@@ -2013,11 +2021,7 @@ fn init_tracing_for_mode(
                 );
                 // §9.2: every byte passes through the redactor before
                 // reaching the sink, even on the fallback path.
-                let writer = RedactingMakeWriter::new(std::io::stderr, home.clone());
-                tracing_subscriber::fmt()
-                    .with_writer(writer)
-                    .with_env_filter(filter)
-                    .init();
+                init_stderr(home, filter);
                 return None;
             }
             let file_name = log_path
@@ -2059,11 +2063,7 @@ fn init_tracing_for_mode(
             Some(guard)
         }
         _ => {
-            let writer = RedactingMakeWriter::new(std::io::stderr, home);
-            tracing_subscriber::fmt()
-                .with_writer(writer)
-                .with_env_filter(filter)
-                .init();
+            init_stderr(home, filter);
             None
         }
     }

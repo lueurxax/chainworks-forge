@@ -1,0 +1,103 @@
+{
+ "before": [
+  {
+   "behavioural": "50/50",
+   "cause": "session store fenced by a pre-commit deadline; fixed in direct.rs",
+   "run": "r8",
+   "source": "23e3bcff",
+   "trials": "interrupted by me after the first failed window; archives path was empty (my launch error)"
+  },
+  {
+   "behavioural": "50/50",
+   "cause": "Docker stalls (four of six overlapped my own fsync probe); archives path empty (my launch error)",
+   "run": "r8b",
+   "source": "064c9062",
+   "trials": "8 failed, 13 not run"
+  },
+  {
+   "behavioural": "failed: review-context-receipts",
+   "cause": "commit deadline under foreign disk load; 4/4 on repeat",
+   "run": "r8c",
+   "source": "064c9062",
+   "trials": "not run"
+  },
+  {
+   "behavioural": "failed: release-recovery",
+   "cause": "write_timeout under foreign disk load; 2/3 repeats green, the third failed under 139 MB/s",
+   "run": "r8d",
+   "source": "064c9062",
+   "trials": "not run"
+  },
+  {
+   "behavioural": "separate series on the r8b candidate",
+   "cause": "pmset: Clamshell Sleep 12:17:09, Maintenance Sleep 12:26:57",
+   "run": "r8s",
+   "source": "064c9062",
+   "trials": "22 of 30 observed; two windows cut by lid-close sleep, two verifications depend on them, four stock routes incomplete"
+  },
+  {
+   "behavioural": "failed: mcp-force-reconcile",
+   "cause": "host port of a ready PostgreSQL did not answer for 30 s; harness now waits for it",
+   "run": "r8e",
+   "source": "064c9062",
+   "trials": "not run"
+  },
+  {
+   "behavioural": "50/50",
+   "cause": "file control recorded projection freshness degraded under load 36-57",
+   "run": "r8f",
+   "source": "be50ade5",
+   "trials": "release failed, loaded-restart failed; interrupted by me"
+  },
+  {
+   "behavioural": "failed: retained-draft-store",
+   "cause": "load 370-436 from two foreign iOS simulators",
+   "run": "r8g",
+   "source": "be50ade5",
+   "trials": "not run"
+  }
+ ],
+ "supervised": [
+  {
+   "at": "2026-12-27T03:58:25Z",
+   "attempt": 0,
+   "result": "gate never started: the supervisor disk probe raised on the iostat header and was read as 999 MB/s, so no quiet period could ever be recognised (supervisor defect, not host load)",
+   "started": "2026-12-26T23:58:25Z"
+  },
+  {
+   "attempt": 1,
+   "ended": "2026-12-27T04:12:05Z",
+   "failures": [],
+   "result": "stopped before any trial: a code review found that a gate entry with a published proposal could overwrite a committed cancel; the sources must change",
+   "run": "r8h1",
+   "source": "6b84114a",
+   "started": "2026-12-27T04:03:26Z"
+  },
+  {
+   "attempt": 1,
+   "ended": "2026-12-27T05:19:25Z",
+   "exit": 1,
+   "failed_trials": [
+    "verify-load-1",
+    "verify-load-10",
+    "stock-p070-r14",
+    "stock-p070-r4",
+    "stock-p106-r5",
+    "stock-p106-r4"
+   ],
+   "peak_load1": 13.4,
+   "quiet_at_start": {
+    "disk_mb_s": 11,
+    "load": [
+     2.4,
+     4.3,
+     6.3
+    ]
+   },
+   "result": "series complete",
+   "run": "r8i1",
+   "source": "01906049",
+   "started": "2026-12-27T04:41:03Z"
+  }
+ ]
+}

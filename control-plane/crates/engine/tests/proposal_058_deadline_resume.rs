@@ -1,3 +1,4 @@
+// boundary-no-op: Wave O test-only compression; no boundary contract change.
 use chrono::{Duration, Utc};
 use db::repos::{agent_executions, escalation as escalation_repo, ideas, runs, stages, work_items};
 use db::work_item::{WorkItem, WorkItemKind, WorkItemStatus};
@@ -86,6 +87,23 @@ impl Fixture {
                 }),
                 caller,
             )
+            .await
+    }
+    async fn resume_deadline_op(
+        &self,
+        reason: &str,
+        idempotency_key: String,
+    ) -> anyhow::Result<engine::command_handler::Commanded> {
+        self.resume_deadline(operator_caller(), reason, idempotency_key).await
+    }
+    async fn resume_chain_op(
+        &self,
+        tier: &str,
+        reason: &str,
+        instruction: Option<&str>,
+        idempotency_key: String,
+    ) -> anyhow::Result<engine::command_handler::Commanded> {
+        self.resume_chain(chain_operator_caller(), tier, reason, instruction, idempotency_key)
             .await
     }
     async fn ledger(&self) -> EscalationLedger {
@@ -521,33 +539,15 @@ async fn p095_targeted_retry_refreshes_active_ledger_and_applies_its_backend_pro
 async fn p058_operator_resume_rejects_malformed_v1_source_prompt_without_mutation() {
     let fixture = setup_fixture("escalation_deadline_elapsed").await;
     enable_v1_catalog_snapshot(&fixture).await;
-    let stage_count_before = pg_test_support::scalar!(
-        i64;
-        &fixture.pool,
-        "SELECT COUNT(*) FROM stage_executions WHERE run_id = $1",
-        fixture.run_id.to_string(),
-    );
+    let stage_count_before = pg_test_support::scalar!(i64; &fixture.pool, "SELECT COUNT(*) FROM stage_executions WHERE run_id = $1", fixture.run_id.to_string());
     assert_err_contains(
-        fixture
-            .resume_deadline(
-                operator_caller(),
-                "Malformed V1 source prompt must remain paused",
-                uuid::Uuid::now_v7().to_string(),
-            )
-            .await,
+        fixture.resume_deadline_op("Malformed V1 source prompt must remain paused", uuid::Uuid::now_v7().to_string()).await,
         "V1 resume must reject a copied prompt without mission context",
         "P058_RESUME_SOURCE_WORK_INVALID",
     );
-    let stage_count_after = pg_test_support::scalar!(
-        i64;
-        &fixture.pool,
-        "SELECT COUNT(*) FROM stage_executions WHERE run_id = $1",
-        fixture.run_id.to_string(),
-    );
+    let stage_count_after = pg_test_support::scalar!(i64; &fixture.pool, "SELECT COUNT(*) FROM stage_executions WHERE run_id = $1", fixture.run_id.to_string());
     assert_eq!(stage_count_after, stage_count_before);
-    fixture
-        .assert_paused_unmutated(Some("escalation_deadline_elapsed"))
-        .await;
+    fixture.assert_paused_unmutated(Some("escalation_deadline_elapsed")).await;
 }
 
 async fn setup_exhausted_chain_fixture() -> Fixture {
@@ -565,11 +565,7 @@ async fn p058_operator_resume_creates_linked_window_and_queues_codex() {
     let fixture = setup_fixture("escalation_deadline_elapsed").await;
     let key = uuid::Uuid::now_v7().to_string();
     let cmd = fixture
-        .resume_deadline(
-            operator_caller(),
-            "Resume the frozen Codex fallback after operator validation",
-            key.clone(),
-        )
+        .resume_deadline_op("Resume the frozen Codex fallback after operator validation", key.clone())
         .await
         .unwrap();
     let CommandResult::EscalationDeadlineResumed {
@@ -598,10 +594,7 @@ async fn p058_operator_resume_creates_linked_window_and_queues_codex() {
         true,
     )
     .await;
-    assert_eq!(
-        payload["stage_execution_id"],
-        retry_stage_execution_id.to_string()
-    );
+    assert_eq!(payload["stage_execution_id"], retry_stage_execution_id.to_string());
     let source_stage = stages::find_by_id(&fixture.pool, fixture.source_stage_execution_id)
         .await
         .unwrap()
@@ -611,11 +604,7 @@ async fn p058_operator_resume_creates_linked_window_and_queues_codex() {
         (StageStatus::Failed, Some(StageSettlementKind::Failed))
     );
     let replay = fixture
-        .resume_deadline(
-            operator_caller(),
-            "Resume the frozen Codex fallback after operator validation",
-            key,
-        )
+        .resume_deadline_op("Resume the frozen Codex fallback after operator validation", key)
         .await
         .unwrap();
     assert!(matches!(
@@ -627,50 +616,26 @@ async fn p058_operator_resume_creates_linked_window_and_queues_codex() {
             ..
         } if w == &deadline_window_id && wi == &work_item_id
     ));
-    assert_eq!(
-        (
-            fixture.windows().await.len(),
-            fixture.pending_invocations().await.len()
-        ),
-        (1, 1)
-    );
+    assert_eq!((fixture.windows().await.len(), fixture.pending_invocations().await.len()), (1, 1));
 }
 
 #[tokio::test]
 async fn p058_resume_rejects_non_deadline_pause_without_mutation() {
     let fixture = setup_fixture("provider_session_force_detached").await;
     assert_err_contains(
-        fixture
-            .resume_deadline(
-                operator_caller(),
-                "Must remain denied",
-                uuid::Uuid::now_v7().to_string(),
-            )
-            .await,
+        fixture.resume_deadline_op("Must remain denied", uuid::Uuid::now_v7().to_string()).await,
         "only escalation_deadline_elapsed may be resumed",
         "P058_RESUME_REASON_NOT_ALLOWED",
     );
-    fixture
-        .assert_paused_unmutated(Some("provider_session_force_detached"))
-        .await;
+    fixture.assert_paused_unmutated(Some("provider_session_force_detached")).await;
 }
 
 #[tokio::test]
 async fn p058_resume_requires_operator_at_engine_boundary() {
     let fixture = setup_fixture("escalation_deadline_elapsed").await;
-    let caller = mcp_caller(
-        "agent-p058",
-        &PrincipalClass::Agent,
-        "runs.resume_escalation_deadline",
-    );
+    let caller = mcp_caller("agent-p058", &PrincipalClass::Agent, "runs.resume_escalation_deadline");
     assert_err_contains(
-        fixture
-            .resume_deadline(
-                caller,
-                "Agent must not resume",
-                uuid::Uuid::now_v7().to_string(),
-            )
-            .await,
+        fixture.resume_deadline(caller, "Agent must not resume", uuid::Uuid::now_v7().to_string()).await,
         "non-operator caller must be rejected",
         "requires operator principal",
     );
@@ -683,8 +648,7 @@ async fn p058_operator_resume_exhausted_chain_atomically_queues_explicit_tier() 
     let key = uuid::Uuid::now_v7().to_string();
     let instr = "Remove only fields rejected by the rollout contract validator.";
     let cmd = fixture
-        .resume_chain(
-            chain_operator_caller(),
+        .resume_chain_op(
             CURRENT_TIER_ID,
             "Open one audited recovery attempt after provider validation",
             Some(instr),
@@ -708,10 +672,7 @@ async fn p058_operator_resume_exhausted_chain_atomically_queues_explicit_tier() 
         (provider.as_str(), tier_id.as_str(), replayed),
         ("codex_acp", CURRENT_TIER_ID, false)
     );
-    let run = runs::find_by_id(&fixture.pool, fixture.run_id)
-        .await
-        .unwrap()
-        .unwrap();
+    let run = runs::find_by_id(&fixture.pool, fixture.run_id).await.unwrap().unwrap();
     assert_eq!(
         (run.status, run.current_state.as_deref()),
         (RunStatus::Running, Some("state_5_proposal_refined"))
@@ -728,10 +689,7 @@ async fn p058_operator_resume_exhausted_chain_atomically_queues_explicit_tier() 
     .await;
     let ledger = fixture.ledger().await;
     assert_eq!(
-        (
-            ledger.current_tier_id.as_deref(),
-            ledger.current_tier_kind_raw.as_deref()
-        ),
+        (ledger.current_tier_id.as_deref(), ledger.current_tier_kind_raw.as_deref()),
         (Some(CURRENT_TIER_ID), Some("backend_profile"))
     );
     let retry_stage = stages::find_by_id(&fixture.pool, retry_stage_execution_id)
@@ -739,22 +697,10 @@ async fn p058_operator_resume_exhausted_chain_atomically_queues_explicit_tier() 
         .unwrap()
         .unwrap();
     assert_eq!(retry_stage.status, StageStatus::Running);
-    assert!(retry_stage
-        .retry_reason
-        .as_deref()
-        .is_some_and(|r| r.starts_with("p058_chain_resume:")));
-    assert_eq!(
-        payload.pointer("/operator_retry_instruction/instruction"),
-        Some(&serde_json::json!(instr))
-    );
-    assert_eq!(
-        payload.pointer("/operator_retry_instruction/scope_kind"),
-        Some(&serde_json::json!("targeted_retry"))
-    );
-    assert_eq!(
-        payload.pointer("/targeted_retry/reason"),
-        Some(&serde_json::json!("p058_exhausted_chain_resume"))
-    );
+    assert!(retry_stage.retry_reason.as_deref().is_some_and(|r| r.starts_with("p058_chain_resume:")));
+    assert_eq!(payload.pointer("/operator_retry_instruction/instruction"), Some(&serde_json::json!(instr)));
+    assert_eq!(payload.pointer("/operator_retry_instruction/scope_kind"), Some(&serde_json::json!("targeted_retry")));
+    assert_eq!(payload.pointer("/targeted_retry/reason"), Some(&serde_json::json!("p058_exhausted_chain_resume")));
     let prompt = payload["prompt"].as_str().unwrap();
     assert!(
         prompt.rfind("review_pass_id: `current-review-pass`")
@@ -774,8 +720,7 @@ async fn p058_operator_resume_exhausted_chain_atomically_queues_explicit_tier() 
         1
     );
     let replay = fixture
-        .resume_chain(
-            chain_operator_caller(),
+        .resume_chain_op(
             CURRENT_TIER_ID,
             "Open one audited recovery attempt after provider validation",
             Some(instr),
@@ -783,10 +728,7 @@ async fn p058_operator_resume_exhausted_chain_atomically_queues_explicit_tier() 
         )
         .await
         .unwrap();
-    assert!(matches!(
-        replay.result,
-        CommandResult::EscalationChainResumed { replayed: true, .. }
-    ));
+    assert!(matches!(replay.result, CommandResult::EscalationChainResumed { replayed: true, .. }));
     assert_eq!(fixture.windows().await.len(), 1);
 }
 
@@ -794,36 +736,18 @@ async fn p058_operator_resume_exhausted_chain_atomically_queues_explicit_tier() 
 async fn p058_exhausted_chain_resume_rejects_invalid_tier_without_mutation() {
     let fixture = setup_exhausted_chain_fixture().await;
     assert_err_contains(
-        fixture
-            .resume_chain(
-                chain_operator_caller(),
-                "human_pause",
-                "Must remain denied",
-                None,
-                uuid::Uuid::now_v7().to_string(),
-            )
-            .await,
+        fixture.resume_chain_op("human_pause", "Must remain denied", None, uuid::Uuid::now_v7().to_string()).await,
         "pause tier must not be queued as a provider recovery",
         "P058_CHAIN_RESUME_TIER_NOT_SUPPORTED",
     );
-    fixture
-        .assert_paused_unmutated(Some("escalation_chain_exhausted"))
-        .await;
+    fixture.assert_paused_unmutated(Some("escalation_chain_exhausted")).await;
 }
 
 #[tokio::test]
 async fn p058_exhausted_chain_resume_rejects_invalid_instruction_without_mutation() {
     let fixture = setup_exhausted_chain_fixture().await;
     assert_err_contains(
-        fixture
-            .resume_chain(
-                chain_operator_caller(),
-                CURRENT_TIER_ID,
-                "Must remain denied",
-                Some("   "),
-                uuid::Uuid::now_v7().to_string(),
-            )
-            .await,
+        fixture.resume_chain_op(CURRENT_TIER_ID, "Must remain denied", Some("   "), uuid::Uuid::now_v7().to_string()).await,
         "blank operator instruction must be rejected",
         "operator_instruction validation",
     );
@@ -833,21 +757,9 @@ async fn p058_exhausted_chain_resume_rejects_invalid_instruction_without_mutatio
 #[tokio::test]
 async fn p058_exhausted_chain_resume_requires_operator_at_engine_boundary() {
     let fixture = setup_exhausted_chain_fixture().await;
-    let caller = mcp_caller(
-        "agent-p058",
-        &PrincipalClass::Agent,
-        "runs.resume_escalation_chain",
-    );
+    let caller = mcp_caller("agent-p058", &PrincipalClass::Agent, "runs.resume_escalation_chain");
     assert_err_contains(
-        fixture
-            .resume_chain(
-                caller,
-                CURRENT_TIER_ID,
-                "Agent must not resume",
-                None,
-                uuid::Uuid::now_v7().to_string(),
-            )
-            .await,
+        fixture.resume_chain(caller, CURRENT_TIER_ID, "Agent must not resume", None, uuid::Uuid::now_v7().to_string()).await,
         "non-operator caller must be rejected",
         "ResumeEscalationChain requires operator principal",
     );

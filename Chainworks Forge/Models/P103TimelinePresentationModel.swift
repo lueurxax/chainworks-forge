@@ -248,33 +248,34 @@ final class TimelineAttemptCorrelator: @unchecked Sendable {
         if isFinalizing {
             let allAttempts = recordedAttempts[k] ?? []
             let matchingAttempts = sessionGenerationID != nil ? (attemptGenerations[gk] ?? []) : []
-
+            func closeIfOpenAndAttribute(_ index: Int) -> TimelineAttemptAttribution {
+                if index == openAttemptIndices[k] { activeSessions.remove(k) }
+                return attributed(index)
+            }
             if isHistoryIncomplete {
                 let postReconnectAttempts = attemptsOpenedPostReconnect[k] ?? []
                 if !matchingAttempts.isEmpty {
-                    guard matchingAttempts.count == 1, let uniqueAttempt = matchingAttempts.first, postReconnectAttempts.contains(uniqueAttempt) else {
+                    guard matchingAttempts.count == 1, let unique = matchingAttempts.first, postReconnectAttempts.contains(unique) else {
                         return .unattributed(reason: "unproven_attempt_lineage")
                     }
-                    if uniqueAttempt == openAttemptIndices[k] { activeSessions.remove(k) }
-                    return attributed(uniqueAttempt)
+                    return closeIfOpenAndAttribute(unique)
                 }
                 if let openIndex = openAttemptIndices[k], postReconnectAttempts == [openIndex], allAttempts == [openIndex] {
-                    activeSessions.remove(k); return attributed(openIndex)
+                    return closeIfOpenAndAttribute(openIndex)
                 }
                 return .unattributed(reason: "unproven_attempt_lineage")
             }
-
             if !matchingAttempts.isEmpty {
-                guard matchingAttempts.count == 1, let uniqueAttempt = matchingAttempts.first else { return .unattributed(reason: "ambiguous_late_terminal") }
-                if uniqueAttempt == openAttemptIndices[k] { activeSessions.remove(k) }
-                return attributed(uniqueAttempt)
+                guard matchingAttempts.count == 1, let unique = matchingAttempts.first else { return .unattributed(reason: "ambiguous_late_terminal") }
+                return closeIfOpenAndAttribute(unique)
             }
             if allAttempts.count > 1 { return .unattributed(reason: "ambiguous_late_terminal") }
             if let singleAttempt = allAttempts.first, singleAttempt == openAttemptIndices[k] {
-                activeSessions.remove(k); return attributed(singleAttempt)
+                return closeIfOpenAndAttribute(singleAttempt)
             }
             if allAttempts.isEmpty, let openIndex = openAttemptIndices[k] {
-                activeSessions.remove(k); record(openIndex); return attributed(openIndex)
+                record(openIndex)
+                return closeIfOpenAndAttribute(openIndex)
             }
             return .unattributed(reason: "unproven_attempt_lineage")
         }
@@ -480,17 +481,11 @@ enum P103TimelineComposer {
     ) -> String {
         if !isLatest { return "superseded" }
         if let execStatus = executionStatus, !execStatus.isEmpty { return execStatus }
-        if stage.settled {
-            if signals.hasFailure { return "failed" }
-            if signals.hasCancel || stage.cancelled { return "cancelled" }
-            if signals.hasComplete { return "completed" }
-            return stage.failed ? "failed" : "completed"
-        }
-        if isAgentRunning { return "running" }
+        if !stage.settled && isAgentRunning { return "running" }
         if signals.hasFailure { return "failed" }
-        if signals.hasCancel { return "cancelled" }
+        if signals.hasCancel || (stage.settled && stage.cancelled) { return "cancelled" }
         if signals.hasComplete { return "completed" }
-        return defaultStatus
+        return stage.settled ? (stage.failed ? "failed" : "completed") : defaultStatus
     }
 
     private static func formattedLaneTitle(

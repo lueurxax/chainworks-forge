@@ -43,6 +43,26 @@ fn parse_json_or_string(raw: &str) -> Value {
     serde_json::from_str(raw).unwrap_or_else(|_| Value::String(raw.to_string()))
 }
 
+fn require_str_arg<'a>(params: &'a Value, key: &str, err: &str) -> Result<&'a str> {
+    params
+        .get(key)
+        .and_then(Value::as_str)
+        .ok_or_else(|| anyhow::anyhow!("{err}"))
+}
+
+fn canonicalize_under_root(
+    canonical_root: &Path,
+    path: &str,
+    label: &str,
+) -> Result<std::path::PathBuf> {
+    let canonical = std::fs::canonicalize(path)
+        .with_context(|| format!("cannot canonicalize {label}: {path}"))?;
+    if !canonical.starts_with(canonical_root) {
+        anyhow::bail!("{label} escapes artifact_root containment");
+    }
+    Ok(canonical)
+}
+
 fn readback_probe_spec(effect_kind: &EffectKind) -> ReadbackProbeSpec {
     let (matched_evidence_kind, relative_paths): (&'static str, &'static [&'static str]) =
         match effect_kind {
@@ -123,18 +143,14 @@ async fn build_reconciliation_readback(
         .iter()
         .find(|path| Path::new(path).is_file())
         .cloned();
+    let canonical_artifact_root = std::fs::canonicalize(&run.artifact_root)
+        .with_context(|| format!("cannot canonicalize artifact_root: {}", run.artifact_root))?;
     const MAX_EVIDENCE_BYTES: u64 = 1_048_576;
     let matched_payload = matched_path
         .as_ref()
         .map(|path| -> Result<Value> {
-            let canonical_root = std::fs::canonicalize(&run.artifact_root).with_context(|| {
-                format!("cannot canonicalize artifact_root: {}", run.artifact_root)
-            })?;
-            let canonical_path = std::fs::canonicalize(path)
-                .with_context(|| format!("cannot canonicalize evidence path: {path}"))?;
-            if !canonical_path.starts_with(&canonical_root) {
-                anyhow::bail!("evidence path escapes artifact_root containment");
-            }
+            let canonical_path =
+                canonicalize_under_root(&canonical_artifact_root, path, "evidence path")?;
             let meta = std::fs::metadata(&canonical_path)
                 .with_context(|| format!("stat evidence path: {path}"))?;
             if meta.len() > MAX_EVIDENCE_BYTES {
@@ -180,20 +196,14 @@ async fn build_reconciliation_readback(
         "generated_at": Utc::now().to_rfc3339(),
     });
 
-    let canonical_artifact_root = std::fs::canonicalize(&run.artifact_root)
-        .with_context(|| format!("cannot canonicalize artifact_root: {}", run.artifact_root))?;
     let report_dir = match effect
         .evidence_root
         .as_deref()
         .filter(|root| !root.trim().is_empty())
     {
         Some(root) => {
-            let canonical_evidence_root = std::fs::canonicalize(root)
-                .with_context(|| format!("cannot canonicalize evidence_root: {root}"))?;
-            if !canonical_evidence_root.starts_with(&canonical_artifact_root) {
-                anyhow::bail!("evidence_root escapes artifact_root containment");
-            }
-            canonical_evidence_root.join("reconciliation")
+            canonicalize_under_root(&canonical_artifact_root, root, "evidence_root")?
+                .join("reconciliation")
         }
         None => canonical_artifact_root
             .join("side-effects")
@@ -536,10 +546,7 @@ async fn visible_effect(
     params: &Value,
     principal: &auth::Principal,
 ) -> Result<SideEffect> {
-    let effect_id_str = params
-        .get("effect_id")
-        .and_then(Value::as_str)
-        .ok_or_else(|| anyhow::anyhow!(MCP_ERROR_EFFECT_NOT_FOUND))?;
+    let effect_id_str = require_str_arg(params, "effect_id", MCP_ERROR_EFFECT_NOT_FOUND)?;
     let effect_id = SideEffectId::from_str(effect_id_str);
     let effect = side_effects::find_by_id(pool, &effect_id)
         .await?
@@ -640,18 +647,9 @@ pub async fn handle_effects_reconcile(
 }
 
 fn parse_disposition_args<'a>(params: &'a Value) -> Result<(&'a str, SideEffectId, &'a str, &'a str, String)> {
-    let effect_id_str = params
-        .get("effect_id")
-        .and_then(Value::as_str)
-        .ok_or_else(|| anyhow::anyhow!(MCP_ERROR_EFFECT_NOT_FOUND))?;
-    let disposition_id = params
-        .get("disposition_id")
-        .and_then(Value::as_str)
-        .ok_or_else(|| anyhow::anyhow!("disposition_id is required"))?;
-    let decision_json = params
-        .get("decision_json")
-        .and_then(Value::as_str)
-        .ok_or_else(|| anyhow::anyhow!("decision_json is required"))?;
+    let effect_id_str = require_str_arg(params, "effect_id", MCP_ERROR_EFFECT_NOT_FOUND)?;
+    let disposition_id = require_str_arg(params, "disposition_id", "disposition_id is required")?;
+    let decision_json = require_str_arg(params, "decision_json", "decision_json is required")?;
     validate_uuid_format(effect_id_str, "effect_id")?;
     validate_uuid_format(disposition_id, "disposition_id")?;
     if decision_json.len() > DECISION_JSON_MAX_BYTES {
@@ -869,35 +867,24 @@ fn validate_decision_v1_schema(value: &Value) -> Result<()> {
     let obj = value.as_object().ok_or_else(|| {
         anyhow::anyhow!("insufficient_evidence: decision_json must be a JSON object")
     })?;
-    let schema_version = obj
-        .get("schema_version")
-        .and_then(Value::as_str)
-        .ok_or_else(|| {
-            anyhow::anyhow!(
-                "insufficient_evidence: decision_json missing required field 'schema_version'"
-            )
-        })?;
+    let req_field = |key: &str, msg: &str| {
+        obj.get(key)
+            .and_then(Value::as_str)
+            .ok_or_else(|| anyhow::anyhow!("insufficient_evidence: decision_json {msg}"))
+    };
+    let schema_version = req_field("schema_version", "missing required field 'schema_version'")?;
     if schema_version != "side_effect_decision_v1" {
         anyhow::bail!(
             "insufficient_evidence: decision_json schema_version must be 'side_effect_decision_v1', got '{schema_version}'"
         );
     }
-    let decision = obj.get("decision").and_then(Value::as_str).ok_or_else(|| {
-        anyhow::anyhow!("insufficient_evidence: decision_json 'decision' must be a non-null string")
-    })?;
+    let decision = req_field("decision", "'decision' must be a non-null string")?;
     if !ALLOWED_DECISION_VALUES.contains(&decision) {
         anyhow::bail!(
             "insufficient_evidence: decision_json 'decision' must be one of {ALLOWED_DECISION_VALUES:?}, got '{decision}'"
         );
     }
-    let notes = obj
-        .get("operator_notes")
-        .and_then(Value::as_str)
-        .ok_or_else(|| {
-            anyhow::anyhow!(
-                "insufficient_evidence: decision_json 'operator_notes' must be a non-null string"
-            )
-        })?;
+    let notes = req_field("operator_notes", "'operator_notes' must be a non-null string")?;
     if notes.trim().is_empty() {
         anyhow::bail!("insufficient_evidence: decision_json 'operator_notes' must not be empty");
     }

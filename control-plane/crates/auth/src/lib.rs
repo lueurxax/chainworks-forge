@@ -1233,169 +1233,72 @@ mod xcode_operator_tests {
         }]});
         std::fs::write(&path, serde_json::to_vec(&record).unwrap()).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
-        let table = PrincipalTable::load_or_bootstrap(&path).unwrap();
-        resolve_bearer(token, &table).unwrap()
+        resolve_bearer(token, &PrincipalTable::load_or_bootstrap(&path).unwrap()).unwrap()
     }
 
     #[test]
-    fn loaded_v3_explicit_global_xcode_admin_can_authorize_bootstrap() {
-        let principal = loaded_v3_operator(&["xcode.global_admin", "xcode.project_trust"], None);
-        assert!(principal.has_explicit_surface_policies);
-        assert!(principal
-            .tool_capabilities
-            .contains(&CapabilityToolId::XcodeGlobalAdmin));
-        require_xcode_operator(&principal, CapabilityToolId::XcodeProjectTrust, None).unwrap();
-        require_xcode_operator(
-            &principal,
-            CapabilityToolId::XcodeProjectTrust,
-            Some(uuid::Uuid::new_v4()),
-        )
-        .unwrap();
-        let marker_only = loaded_v3_operator(&["xcode.global_admin"], None);
-        assert!(
-            require_xcode_operator(&marker_only, CapabilityToolId::XcodeProjectTrust, None)
-                .is_err()
-        );
-        let specific_only = loaded_v3_operator(&["xcode.project_trust"], None);
-        assert!(
-            require_xcode_operator(&specific_only, CapabilityToolId::XcodeProjectTrust, None)
-                .is_err()
-        );
-        assert!(!Principal::new("legacy", PrincipalClass::Operator)
-            .tool_capabilities
-            .contains(&CapabilityToolId::XcodeGlobalAdmin));
+    fn loaded_v3_xcode_operator_authorization_matrix() {
+        let run = uuid::Uuid::new_v4();
+        let global = loaded_v3_operator(&["xcode.global_admin", "xcode.project_trust"], None);
+        assert!(global.has_explicit_surface_policies && global.tool_capabilities.contains(&CapabilityToolId::XcodeGlobalAdmin));
+        require_xcode_operator(&global, CapabilityToolId::XcodeProjectTrust, None).unwrap();
+        require_xcode_operator(&global, CapabilityToolId::XcodeProjectTrust, Some(run)).unwrap();
+        for tools in [&["xcode.global_admin"][..], &["xcode.project_trust"][..]] {
+            assert!(require_xcode_operator(&loaded_v3_operator(tools, None), CapabilityToolId::XcodeProjectTrust, None).is_err());
+        }
+        assert!(!Principal::new("legacy", PrincipalClass::Operator).tool_capabilities.contains(&CapabilityToolId::XcodeGlobalAdmin));
         let ui = Principal::from_entry(&default_operator_entry("fixture-ui-token".into()));
-        assert!(!ui
-            .tool_capabilities
-            .contains(&CapabilityToolId::XcodeGlobalAdmin));
+        assert!(!ui.tool_capabilities.contains(&CapabilityToolId::XcodeGlobalAdmin));
         assert!(require_xcode_operator(&ui, CapabilityToolId::XcodeProjectTrust, None).is_err());
-    }
 
-    #[test]
-    fn loaded_v3_run_scoped_operator_cannot_mutate_global_project_trust() {
-        let run = uuid::Uuid::new_v4();
-        for tools in [
-            vec!["xcode.project_trust"],
-            vec!["xcode.global_admin", "xcode.project_trust"],
-        ] {
-            let principal = loaded_v3_operator(&tools, Some(vec![run.to_string()]));
-            assert!(require_xcode_operator(
-                &principal,
-                CapabilityToolId::XcodeProjectTrust,
-                Some(run)
-            )
-            .is_err());
-            assert!(
-                require_xcode_operator(&principal, CapabilityToolId::XcodeProjectTrust, None)
-                    .is_err()
-            );
+        for tools in [&["xcode.project_trust"][..], &["xcode.global_admin", "xcode.project_trust"][..]] {
+            let scoped = loaded_v3_operator(tools, Some(vec![run.to_string()]));
+            assert!(require_xcode_operator(&scoped, CapabilityToolId::XcodeProjectTrust, Some(run)).is_err());
+            assert!(require_xcode_operator(&scoped, CapabilityToolId::XcodeProjectTrust, None).is_err());
         }
-        let diagnostic = loaded_v3_operator(&["xcode.effects.get"], Some(vec![run.to_string()]));
-        require_xcode_operator(
-            &diagnostic,
-            CapabilityToolId::XcodeEffectsDiagnostics,
-            Some(run),
-        )
-        .unwrap();
-        assert!(require_xcode_operator(
-            &diagnostic,
-            CapabilityToolId::XcodeEffectsDiagnostics,
-            None
-        )
-        .is_err());
+        let diag = loaded_v3_operator(&["xcode.effects.get"], Some(vec![run.to_string()]));
+        require_xcode_operator(&diag, CapabilityToolId::XcodeEffectsDiagnostics, Some(run)).unwrap();
+        assert!(require_xcode_operator(&diag, CapabilityToolId::XcodeEffectsDiagnostics, None).is_err());
     }
 
     #[test]
-    fn full_operator_has_distinct_xcode_administration_capabilities() {
+    fn xcode_operator_capability_isolation_matrix() {
         let operator = Principal::new("operator", PrincipalClass::Operator);
-        for capability in [
-            CapabilityToolId::XcodeEffectsDiagnostics,
-            CapabilityToolId::XcodeEffectsReconcile,
-            CapabilityToolId::XcodeProjectTrust,
-        ] {
-            require_xcode_operator(&operator, capability, None).unwrap();
+        for cap in [CapabilityToolId::XcodeEffectsDiagnostics, CapabilityToolId::XcodeEffectsReconcile, CapabilityToolId::XcodeProjectTrust] {
+            require_xcode_operator(&operator, cap, None).unwrap();
         }
-        assert!(is_tool_allowed(&operator, "xcode.effects.list"));
-        assert!(is_tool_allowed(&operator, "xcode.effects.get"));
-        assert!(is_tool_allowed(&operator, "xcode.effects.reconcile"));
-        assert!(is_tool_allowed(&operator, "xcode.project_trust"));
-    }
-
-    #[test]
-    fn restricted_operator_requires_specific_capability_and_explicit_matching_run() {
-        let run = uuid::Uuid::new_v4();
-        let mut operator = Principal::new("restricted", PrincipalClass::Operator);
-        operator.has_explicit_surface_policies = true;
-        operator.tool_capabilities = BTreeSet::from([CapabilityToolId::XcodeEffectsDiagnostics]);
-        assert!(require_xcode_operator(
-            &operator,
-            CapabilityToolId::XcodeEffectsDiagnostics,
-            Some(run)
-        )
-        .is_err());
-        operator.run_scope = Some(vec![run.to_string()]);
-        require_xcode_operator(
-            &operator,
-            CapabilityToolId::XcodeEffectsDiagnostics,
-            Some(run),
-        )
-        .unwrap();
-        assert!(
-            require_xcode_operator(&operator, CapabilityToolId::XcodeEffectsDiagnostics, None)
-                .is_err()
-        );
-        assert!(require_xcode_operator(
-            &operator,
-            CapabilityToolId::XcodeEffectsDiagnostics,
-            Some(uuid::Uuid::new_v4())
-        )
-        .is_err());
-        assert!(require_xcode_operator(
-            &operator,
-            CapabilityToolId::XcodeEffectsReconcile,
-            Some(run)
-        )
-        .is_err());
-        assert!(
-            require_xcode_operator(&operator, CapabilityToolId::XcodeProjectTrust, Some(run))
-                .is_err()
-        );
-    }
-
-    #[test]
-    fn non_operator_cannot_gain_xcode_administration_from_capability_bits() {
-        for class in [
-            PrincipalClass::Agent,
-            PrincipalClass::Observer,
-            PrincipalClass::ReadOnlyOperator,
-        ] {
-            let run = uuid::Uuid::new_v4();
-            let mut principal = Principal::new("not-operator", class);
-            principal.run_scope = Some(vec![run.to_string()]);
-            principal
-                .tool_capabilities
-                .insert(CapabilityToolId::XcodeEffectsReconcile);
-            assert!(require_xcode_operator(
-                &principal,
-                CapabilityToolId::XcodeEffectsReconcile,
-                Some(run)
-            )
-            .is_err());
-            assert!(!is_tool_allowed(&principal, "xcode.effects.reconcile"));
+        for tool in ["xcode.effects.list", "xcode.effects.get", "xcode.effects.reconcile", "xcode.project_trust"] {
+            assert!(is_tool_allowed(&operator, tool), "{tool}");
         }
-    }
 
-    #[test]
-    fn run_scope_alone_does_not_implicitly_grant_operator_admin_capabilities() {
         let run = uuid::Uuid::new_v4();
-        let mut principal = Principal::new("scoped-only", PrincipalClass::Operator);
-        principal.run_scope = Some(vec![run.to_string()]);
-        for capability in [
-            CapabilityToolId::XcodeEffectsDiagnostics,
-            CapabilityToolId::XcodeEffectsReconcile,
-            CapabilityToolId::XcodeProjectTrust,
+        let mut restricted = Principal::new("restricted", PrincipalClass::Operator);
+        restricted.has_explicit_surface_policies = true;
+        restricted.tool_capabilities = BTreeSet::from([CapabilityToolId::XcodeEffectsDiagnostics]);
+        assert!(require_xcode_operator(&restricted, CapabilityToolId::XcodeEffectsDiagnostics, Some(run)).is_err());
+        restricted.run_scope = Some(vec![run.to_string()]);
+        require_xcode_operator(&restricted, CapabilityToolId::XcodeEffectsDiagnostics, Some(run)).unwrap();
+        for (cap, target) in [
+            (CapabilityToolId::XcodeEffectsDiagnostics, None),
+            (CapabilityToolId::XcodeEffectsDiagnostics, Some(uuid::Uuid::new_v4())),
+            (CapabilityToolId::XcodeEffectsReconcile, Some(run)),
+            (CapabilityToolId::XcodeProjectTrust, Some(run)),
         ] {
-            assert!(require_xcode_operator(&principal, capability, Some(run)).is_err());
+            assert!(require_xcode_operator(&restricted, cap, target).is_err());
+        }
+
+        for class in [PrincipalClass::Agent, PrincipalClass::Observer, PrincipalClass::ReadOnlyOperator] {
+            let mut p = Principal::new("not-operator", class);
+            p.run_scope = Some(vec![run.to_string()]);
+            p.tool_capabilities.insert(CapabilityToolId::XcodeEffectsReconcile);
+            assert!(require_xcode_operator(&p, CapabilityToolId::XcodeEffectsReconcile, Some(run)).is_err());
+            assert!(!is_tool_allowed(&p, "xcode.effects.reconcile"));
+        }
+
+        let mut scoped_only = Principal::new("scoped-only", PrincipalClass::Operator);
+        scoped_only.run_scope = Some(vec![run.to_string()]);
+        for cap in [CapabilityToolId::XcodeEffectsDiagnostics, CapabilityToolId::XcodeEffectsReconcile, CapabilityToolId::XcodeProjectTrust] {
+            assert!(require_xcode_operator(&scoped_only, cap, Some(run)).is_err());
         }
     }
 }
@@ -1677,101 +1580,26 @@ mod tests {
     }
 
     fn mk_entry(token: &str, id: &str, class: C, sp: Option<SurfacePolicies>) -> PrincipalEntry {
-        PrincipalEntry {
-            token: token.into(),
-            id: id.into(),
-            class,
-            surface_policies: sp,
-            ..Default::default()
-        }
+        PrincipalEntry { token: token.into(), id: id.into(), class, surface_policies: sp, ..Default::default() }
     }
 
-    fn sp_gql(
-        q: bool,
-        s: bool,
-        muts: Vec<String>,
-        mcp: Option<&[&str]>,
-    ) -> Option<SurfacePolicies> {
+    fn sp_gql(q: bool, s: bool, muts: Vec<String>, mcp: Option<&[&str]>) -> Option<SurfacePolicies> {
         Some(SurfacePolicies {
             graphql: Some(graphql_policy(q, s, muts)),
-            mcp: mcp.map(|t| McpPolicy {
-                allowed_tools: t.iter().map(|s| (*s).into()).collect(),
-            }),
+            mcp: mcp.map(|t| McpPolicy { allowed_tools: t.iter().map(|s| (*s).into()).collect() }),
         })
     }
 
     fn sp_mcp(tools: &[&str]) -> Option<SurfacePolicies> {
         Some(SurfacePolicies {
             graphql: None,
-            mcp: Some(McpPolicy {
-                allowed_tools: tools.iter().map(|s| (*s).into()).collect(),
-            }),
+            mcp: Some(McpPolicy { allowed_tools: tools.iter().map(|s| (*s).into()).collect() }),
         })
     }
 
     fn assert_tools(p: &Principal, allowed: &[&str], denied: &[&str]) {
-        for t in allowed {
-            assert!(is_tool_allowed(p, t), "{} must allow {t}", p.id);
-        }
-        for t in denied {
-            assert!(!is_tool_allowed(p, t), "{} must deny {t}", p.id);
-        }
-    }
-
-    #[test]
-    fn bootstrap_token_is_base64url_and_256_bit() {
-        let (first, second) = (generate_bootstrap_token(), generate_bootstrap_token());
-        assert_eq!(first.len(), 43);
-        assert!(first
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'));
-        assert_ne!(first, second);
-    }
-
-    #[test]
-    fn principal_carries_typed_capability_sets() {
-        let p = Principal::new("op", C::Operator);
-        assert!(p.tool_capabilities.contains(&CapabilityToolId::RunsStart));
-        assert!(p
-            .tool_capabilities
-            .contains(&CapabilityToolId::StewardRunAnalysis));
-        assert!(p.resource_capabilities.contains(&R::StewardAnalysisEntity));
-    }
-
-    #[test]
-    fn typed_filters_and_resource_match_share_principal_sets() {
-        let observer = Principal::new("ob", C::Observer);
-        let filtered = filter_tools(
-            &observer,
-            &[
-                CapabilityToolId::RunsGet,
-                CapabilityToolId::RunsStart,
-                CapabilityToolId::StewardGetAnalysis,
-            ],
-        );
-        assert_eq!(
-            filtered,
-            vec![
-                CapabilityToolId::RunsGet,
-                CapabilityToolId::StewardGetAnalysis
-            ]
-        );
-        assert_eq!(
-            match_resource_uri(
-                &observer,
-                "server-owned-artifacts-uri",
-                test_resource_id_for_uri
-            ),
-            Some(R::ChainworksRunArtifacts)
-        );
-        assert_eq!(
-            match_resource_uri(
-                &Principal::new("ag", C::Agent),
-                "server-owned-steward-uri",
-                test_resource_id_for_uri
-            ),
-            None
-        );
+        for t in allowed { assert!(is_tool_allowed(p, t), "{} must allow {t}", p.id); }
+        for t in denied { assert!(!is_tool_allowed(p, t), "{} must deny {t}", p.id); }
     }
 
     fn test_resource_id_for_uri(uri: &str) -> Option<R> {
@@ -1779,877 +1607,6 @@ mod tests {
             "server-owned-artifacts-uri" => Some(R::ChainworksRunArtifacts),
             "server-owned-steward-uri" => Some(R::StewardAnalysisEntity),
             _ => None,
-        }
-    }
-
-    #[test]
-    fn operator_has_all_tools() {
-        assert_tools(
-            &Principal::new("op", C::Operator),
-            &[
-                "runs.start",
-                "runs.main_sync.request",
-                "approvals.resolve",
-                "stages.retry",
-                "runs.resume_escalation_deadline",
-                "runs.resume_escalation_chain",
-            ],
-            &[],
-        );
-    }
-
-    #[test]
-    fn agent_cannot_approve() {
-        assert_tools(
-            &Principal::new("ag", C::Agent),
-            &[],
-            &[
-                "runs.start",
-                "approvals.resolve",
-                "stages.retry",
-                "runs.main_sync.request",
-                "runs.cancel",
-                "runs.resume_escalation_deadline",
-                "runs.resume_escalation_chain",
-            ],
-        );
-    }
-
-    #[test]
-    fn observer_read_only() {
-        assert_tools(
-            &Principal::new("ob", C::Observer),
-            &["runs.list"],
-            &[
-                "reports.get",
-                "ideas.create",
-                "runs.start",
-                "runs.resume_escalation_deadline",
-                "runs.resume_escalation_chain",
-            ],
-        );
-    }
-
-    #[test]
-    fn reports_get_operator_only() {
-        assert!(is_tool_allowed(
-            &Principal::new("op", C::Operator),
-            "reports.get"
-        ));
-        assert!(!is_tool_allowed(
-            &Principal::new("ag", C::Agent),
-            "reports.get"
-        ));
-        assert!(!is_tool_allowed(
-            &Principal::new("ob", C::Observer),
-            "reports.get"
-        ));
-    }
-
-    #[test]
-    fn resolve_bearer_works() {
-        let table = PrincipalTable::single(mk_entry("tok-123", "test-op", C::Operator, None));
-        let p = resolve_bearer("tok-123", &table).unwrap();
-        assert_eq!((p.id.as_str(), p.class), ("test-op", C::Operator));
-        assert!(resolve_bearer("bad-token", &table).is_err());
-    }
-
-    #[test]
-    fn extract_bearer_token_works() {
-        let valid = "a".repeat(32);
-        assert_eq!(
-            extract_bearer_token(&format!("Bearer {valid}")).unwrap(),
-            valid
-        );
-        let mut ctl = "a".repeat(32);
-        ctl.push('\x01');
-        for bad in [
-            "Basic abc123".into(),
-            "Bearer ".into(),
-            "Bearer abc123".into(),
-            format!("Bearer {}", "a".repeat(4097)),
-            format!("Bearer {}a b{}", "a".repeat(15), "a".repeat(14)),
-            format!("Bearer {ctl}"),
-            format!("  Bearer {valid}"),
-        ] {
-            assert!(extract_bearer_token(&bad).is_err());
-        }
-    }
-
-    #[test]
-    fn operator_has_steward_tools() {
-        assert_tools(
-            &Principal::new("op", C::Operator),
-            &[
-                "steward.run_analysis",
-                "steward.list_analyses",
-                "steward.get_analysis",
-            ],
-            &[],
-        );
-    }
-
-    #[test]
-    fn observer_has_read_only_steward_tools() {
-        assert_tools(
-            &Principal::new("ob", C::Observer),
-            &["steward.list_analyses", "steward.get_analysis"],
-            &["steward.run_analysis"],
-        );
-    }
-
-    #[test]
-    fn steward_analysis_resource_policy() {
-        assert!(is_resource_allowed(
-            &Principal::new("op", C::Operator),
-            R::StewardAnalysisEntity
-        ));
-        assert!(!is_resource_allowed(
-            &Principal::new("ag", C::Agent),
-            R::StewardAnalysisEntity
-        ));
-        assert!(is_resource_allowed(
-            &Principal::new("ob", C::Observer),
-            R::StewardAnalysisEntity
-        ));
-    }
-
-    #[test]
-    fn agent_has_no_steward_tools() {
-        assert_tools(
-            &Principal::new("ag", C::Agent),
-            &[],
-            &[
-                "steward.run_analysis",
-                "steward.list_analyses",
-                "steward.get_analysis",
-            ],
-        );
-    }
-
-    #[test]
-    fn p086_agents_can_reach_continue_work_handler_for_lead_auto_validation() {
-        assert!(is_tool_allowed(
-            &Principal::new("agent-p086", C::Agent),
-            "agents.continue_work"
-        ));
-        assert!(!is_tool_allowed(
-            &Principal::new("observer-p086", C::Observer),
-            "agents.continue_work"
-        ));
-    }
-
-    #[test]
-    fn observer_has_all_read_resources() {
-        let ob = Principal::new("ob", C::Observer);
-        for allowed in [
-            R::RunEntity,
-            R::IdeaEntity,
-            R::StewardAnalysisEntity,
-            R::ChainworksRuns,
-            R::ChainworksIdeas,
-            R::ChainworksApprovalsInbox,
-            R::ChainworksRunStages,
-            R::ChainworksRunArtifacts,
-        ] {
-            assert!(is_resource_allowed(&ob, allowed));
-        }
-        for denied in [
-            R::ArtifactEntity,
-            R::ReportEntity,
-            R::ChainworksRunTempArtifactInventory,
-        ] {
-            assert!(!is_resource_allowed(&ob, denied));
-        }
-    }
-
-    #[test]
-    fn v2_validates_unified_ui_operator_table() {
-        let entries = vec![
-            mk_entry(
-                "tok-read",
-                "default-operator",
-                C::Operator,
-                sp_gql(true, true, approval_mutations(), Some(&[])),
-            ),
-            mk_entry(
-                "tok-write",
-                "ui_operator",
-                C::Operator,
-                sp_gql(true, true, approval_mutations(), Some(&[])),
-            ),
-        ];
-        assert!(validate_v2_principals(&entries).is_ok());
-    }
-
-    #[test]
-    fn legacy_default_operator_file_is_normalized_to_p072_ui_policy() {
-        let (_dir, path) = secure_principal_table_file(
-            r#"{"principals":[{"token":"legacy-token","id":"default-operator","class":"operator"}]}"#,
-        );
-        let table = PrincipalTable::load_or_bootstrap(&path).unwrap();
-        assert_eq!(
-            is_mutation_allowed_by_surface_policy(&table, "default-operator", "approveApproval"),
-            Some(true)
-        );
-        assert_eq!(
-            is_mutation_allowed_by_surface_policy(&table, "default-operator", "startRun"),
-            Some(false)
-        );
-        assert_eq!(
-            is_query_allowed_by_surface_policy(&table, "default-operator"),
-            Some(true)
-        );
-        assert_eq!(
-            is_subscription_allowed_by_surface_policy(&table, "default-operator"),
-            Some(true)
-        );
-    }
-
-    #[test]
-    fn test_fixture_uses_approval_only_graphql_policy() {
-        let table = PrincipalTable::test_fixture();
-        for m in ["approveApproval", "rejectApproval"] {
-            assert_eq!(
-                is_mutation_allowed_by_surface_policy(&table, "test-operator", m),
-                Some(true)
-            );
-        }
-        for m in [
-            "startRun",
-            "approveStage",
-            "rejectStage",
-            "retryStage",
-            "overrideLegacyDiscoveryPolicy",
-            "cancelRun",
-        ] {
-            assert_eq!(
-                is_mutation_allowed_by_surface_policy(&table, "test-operator", m),
-                Some(false),
-                "{m} must not be exposed by the default GraphQL test fixture"
-            );
-        }
-    }
-
-    #[test]
-    fn v2_rejects_duplicate_ids() {
-        let entries = vec![
-            mk_entry("tok-1", "same-id", C::Operator, None),
-            mk_entry("tok-2", "same-id", C::Operator, None),
-        ];
-        assert!(validate_v2_principals(&entries)
-            .unwrap_err()
-            .to_string()
-            .contains("duplicate principal id"));
-    }
-
-    #[test]
-    fn v2_rejects_duplicate_tokens() {
-        let entries = vec![
-            mk_entry("same-tok", "id-1", C::Operator, None),
-            mk_entry("same-tok", "id-2", C::Operator, None),
-        ];
-        assert!(validate_v2_principals(&entries)
-            .unwrap_err()
-            .to_string()
-            .contains("duplicate token"));
-    }
-
-    #[test]
-    fn v2_rejects_unknown_mutation_name() {
-        let entries = vec![mk_entry(
-            "tok",
-            "ui_operator",
-            C::Operator,
-            sp_gql(
-                true,
-                true,
-                vec![
-                    "approveApproval".into(),
-                    "rejectApproval".into(),
-                    "startRun".into(),
-                ],
-                None,
-            ),
-        )];
-        assert!(validate_v2_principals(&entries)
-            .unwrap_err()
-            .to_string()
-            .contains("unknown mutation"));
-    }
-
-    #[test]
-    fn v2_rejects_default_operator_with_non_approval_mutations() {
-        let entries = vec![mk_entry(
-            "tok",
-            "default-operator",
-            C::Operator,
-            sp_gql(true, true, vec!["approveApproval".into()], None),
-        )];
-        assert!(validate_v2_principals(&entries)
-            .unwrap_err()
-            .to_string()
-            .contains("default-operator must allow either the approval mutation set"));
-    }
-
-    #[test]
-    fn v2_rejects_ui_operator_with_wrong_mutations() {
-        let entries = vec![mk_entry(
-            "tok",
-            "ui_operator",
-            C::Operator,
-            sp_gql(false, false, vec!["approveApproval".into()], None),
-        )];
-        assert!(validate_v2_principals(&entries)
-            .unwrap_err()
-            .to_string()
-            .contains("ui_operator must allow exactly"));
-    }
-
-    #[test]
-    fn v2_rejects_ui_operator_with_mcp_tools() {
-        let entries = vec![mk_entry(
-            "tok",
-            "ui_operator",
-            C::Operator,
-            sp_gql(true, true, approval_mutations(), Some(&["runs.start"])),
-        )];
-        assert!(validate_v2_principals(&entries)
-            .unwrap_err()
-            .to_string()
-            .contains("must not allow MCP tools"));
-    }
-
-    #[test]
-    fn find_principal_by_id_returns_principal() {
-        let table = PrincipalTable {
-            entries: vec![
-                mk_entry("tok-1", "default-operator", C::Operator, None),
-                mk_entry("tok-2", "ui_operator", C::Operator, None),
-            ],
-        };
-        assert!(find_principal_by_id(&table, "default-operator").is_some());
-        assert!(find_principal_by_id(&table, "ui_operator").is_some());
-        assert!(find_principal_by_id(&table, "nonexistent").is_none());
-    }
-
-    #[test]
-    fn is_mutation_allowed_by_surface_policy_checks() {
-        let table = PrincipalTable {
-            entries: vec![
-                mk_entry(
-                    "tok-1",
-                    "default-operator",
-                    C::Operator,
-                    sp_gql(true, true, approval_mutations(), None),
-                ),
-                mk_entry(
-                    "tok-2",
-                    "ui_operator",
-                    C::Operator,
-                    sp_gql(true, true, approval_mutations(), None),
-                ),
-            ],
-        };
-        for (id, m, exp) in [
-            ("default-operator", "approveApproval", Some(true)),
-            ("default-operator", "startRun", Some(false)),
-            ("ui_operator", "approveApproval", Some(true)),
-            ("ui_operator", "rejectApproval", Some(true)),
-            ("ui_operator", "startRun", Some(false)),
-            ("nonexistent", "approveApproval", None),
-        ] {
-            assert_eq!(is_mutation_allowed_by_surface_policy(&table, id, m), exp);
-        }
-    }
-
-    #[test]
-    fn resolve_bearer_applies_v2_mcp_surface_policy() {
-        let table = PrincipalTable {
-            entries: vec![
-                mk_entry(
-                    "tok-read",
-                    "default-operator",
-                    C::Operator,
-                    sp_gql(
-                        true,
-                        true,
-                        approval_mutations(),
-                        Some(&["runs.list", "runs.get"]),
-                    ),
-                ),
-                mk_entry(
-                    "tok-ui",
-                    "ui_operator",
-                    C::Operator,
-                    sp_gql(true, true, approval_mutations(), Some(&[])),
-                ),
-            ],
-        };
-        assert_tools(
-            &resolve_bearer("tok-read", &table).unwrap(),
-            &["runs.list", "runs.get"],
-            &["runs.start"],
-        );
-        assert_tools(
-            &resolve_bearer("tok-ui", &table).unwrap(),
-            &[],
-            &["approvals.resolve", "runs.list"],
-        );
-    }
-
-    #[test]
-    fn v2_rejects_unknown_mcp_tool_name() {
-        let entries = vec![mk_entry(
-            "tok",
-            "default-operator",
-            C::Operator,
-            sp_gql(true, true, approval_mutations(), Some(&["runs.lsit"])),
-        )];
-        assert!(validate_v2_principals(&entries)
-            .unwrap_err()
-            .to_string()
-            .contains("unknown MCP tool"));
-    }
-
-    #[test]
-    fn v2_accepts_workflow_loop_budget_extend_mcp_tool_name() {
-        let entries = vec![mk_entry(
-            "tok",
-            "default-operator",
-            C::Operator,
-            sp_gql(
-                true,
-                true,
-                approval_mutations(),
-                Some(&["workflow_loop_budget.extend"]),
-            ),
-        )];
-        validate_v2_principals(&entries).unwrap();
-        assert!(is_tool_allowed(
-            &Principal::from_entry(&entries[0]),
-            "workflow_loop_budget.extend"
-        ));
-    }
-
-    #[test]
-    fn is_query_allowed_by_surface_policy_checks() {
-        let table = PrincipalTable {
-            entries: vec![
-                mk_entry(
-                    "tok-read",
-                    "default-operator",
-                    C::Operator,
-                    sp_gql(true, true, approval_mutations(), None),
-                ),
-                mk_entry(
-                    "tok-ui",
-                    "ui_operator",
-                    C::Operator,
-                    sp_gql(true, true, approval_mutations(), None),
-                ),
-                mk_entry("tok-v1", "v1-operator", C::Operator, None),
-            ],
-        };
-        for (id, exp) in [
-            ("default-operator", Some(true)),
-            ("ui_operator", Some(true)),
-            ("v1-operator", None),
-        ] {
-            assert_eq!(is_query_allowed_by_surface_policy(&table, id), exp);
-            assert_eq!(is_subscription_allowed_by_surface_policy(&table, id), exp);
-        }
-    }
-
-    #[test]
-    fn caller_class_derives_ui_operator_from_operator_principal() {
-        assert_eq!(
-            derive_caller_class(&Principal::new("op", C::Operator)),
-            CallerClass::UiOperator
-        );
-        assert_eq!(CallerClass::UiOperator.as_str(), "ui_operator");
-    }
-
-    #[test]
-    fn caller_class_derives_agent_operator_from_agent_principal() {
-        assert_eq!(
-            derive_caller_class(&Principal::new("ag", C::Agent)),
-            CallerClass::AgentOperator
-        );
-        assert_eq!(CallerClass::AgentOperator.as_str(), "agent_operator");
-    }
-
-    #[test]
-    fn caller_class_derives_observer_from_observer_principal() {
-        assert_eq!(
-            derive_caller_class(&Principal::new("ob", C::Observer)),
-            CallerClass::Observer
-        );
-        assert_eq!(CallerClass::Observer.as_str(), "observer");
-    }
-
-    #[test]
-    fn caller_class_resolve_for_token_derives_correctly() {
-        let table = PrincipalTable {
-            entries: vec![
-                mk_entry("tok-op", "default-operator", C::Operator, None),
-                mk_entry("tok-ag", "default-agent", C::Agent, None),
-                mk_entry("tok-ob", "default-observer", C::Observer, None),
-            ],
-        };
-        assert_eq!(
-            resolve_caller_class_for_token(&table, "tok-op"),
-            Some(CallerClass::UiOperator)
-        );
-        assert_eq!(
-            resolve_caller_class_for_token(&table, "tok-ag"),
-            Some(CallerClass::AgentOperator)
-        );
-        assert_eq!(
-            resolve_caller_class_for_token(&table, "tok-ob"),
-            Some(CallerClass::Observer)
-        );
-        assert_eq!(
-            resolve_caller_class_for_token(&table, "unknown-token"),
-            None
-        );
-    }
-
-    #[test]
-    fn v3_principal_table_rejects_unknown_schema_version() {
-        for bad in [0u32, 99u32] {
-            let (_dir, path) = secure_principal_table_file(&format!(
-                r#"{{"schema_version": {bad}, "principals": [{{"token": "t", "id": "i", "class": "operator"}}]}}"#
-            ));
-            let err = PrincipalTable::load_or_bootstrap(&path)
-                .unwrap_err()
-                .to_string();
-            assert!(
-                err.contains("unsupported schema_version")
-                    || err.contains("unknown schema_version"),
-                "{err}"
-            );
-        }
-    }
-
-    #[test]
-    fn v3_principal_table_derives_caller_class_not_stored() {
-        let (_dir, path) = secure_principal_table_file(
-            r#"{"schema_version":3,"principals":[{"token":"tok-auto-v3","id":"auto-agent","class":"agent","caller_class":"automation"}]}"#,
-        );
-        let err = PrincipalTable::load_or_bootstrap(&path)
-            .unwrap_err()
-            .to_string();
-        assert!(
-            err.contains("caller_class") || err.contains("unknown field"),
-            "{err}"
-        );
-    }
-
-    #[test]
-    fn v3_principal_without_surface_policies_is_rejected() {
-        let (_dir, path) = secure_principal_table_file(
-            r#"{"schema_version":3,"principals":[{"token":"tok-agent-v3","id":"agent-v3","class":"agent"}]}"#,
-        );
-        assert!(PrincipalTable::load_or_bootstrap(&path)
-            .unwrap_err()
-            .to_string()
-            .contains("surface_policies"));
-    }
-
-    #[test]
-    fn v3_principal_with_explicit_surface_policies_loads_as_agent_operator() {
-        let (_dir, path) = secure_principal_table_file(
-            r#"{"schema_version":3,"principals":[{"token":"tok-agent-v3","id":"agent-v3","class":"agent","surface_policies":{"mcp":{"allowed_tools":[]}}}]}"#,
-        );
-        let table = PrincipalTable::load_or_bootstrap(&path).unwrap();
-        assert_eq!(
-            resolve_caller_class_for_token(&table, "tok-agent-v3"),
-            Some(CallerClass::AgentOperator)
-        );
-    }
-
-    #[test]
-    fn existing_principal_load_does_not_create_missing_file_or_directory() {
-        // boundary-no-op: read-only loading forbids bootstrap; capability and caller-class policy remain unchanged.
-        let dir = tempfile::tempdir().unwrap();
-        let nested = dir.path().join("missing-auth/principals.json");
-        assert!(PrincipalTable::load_existing(&nested).is_err());
-        assert!(!nested.parent().unwrap().exists());
-        let path = dir.path().join("principals.json");
-        assert!(PrincipalTable::load_existing(&path).is_err());
-        assert!(!path.exists());
-        PrincipalTable::load_or_bootstrap(&path).unwrap();
-        let original = std::fs::read(&path).unwrap();
-        PrincipalTable::load_existing(&path).unwrap();
-        assert_eq!(std::fs::read(&path).unwrap(), original);
-        std::fs::remove_file(&path).unwrap();
-        assert!(PrincipalTable::load_existing(&path).is_err());
-        assert!(!path.exists());
-    }
-
-    #[test]
-    fn bootstrap_emits_schema_version_3() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("principals.json");
-        PrincipalTable::load_or_bootstrap(&path).unwrap();
-        let parsed: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        assert_eq!(parsed["schema_version"].as_u64(), Some(3));
-    }
-
-    #[test]
-    fn p083_bootstrap_uses_approval_only_and_full_set_still_loads() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("principals.json");
-        assert_eq!(
-            PrincipalTable::load_or_bootstrap(&path)
-                .unwrap()
-                .entries
-                .len(),
-            1
-        );
-        let table2 = PrincipalTable::load_or_bootstrap(&path).unwrap();
-        assert_eq!(table2.entries.len(), 1);
-        let mut mutations = table2.entries[0]
-            .surface_policies
-            .as_ref()
-            .and_then(|p| p.graphql.as_ref())
-            .map(|g| g.allowed_mutations.clone())
-            .unwrap_or_default();
-        mutations.sort();
-        assert_eq!(mutations, vec!["approveApproval", "rejectApproval"]);
-        assert!(!mutations.iter().any(|m| m == "providerSessionShutdown"));
-        #[cfg(unix)]
-        {
-            let (_dir2, path2) = secure_principal_table_file(
-                r#"{"schema_version":3,"principals":[{"token":"tok-operator-compat-xxxxxxxxxxxxxxxx","id":"default-operator","class":"operator","surface_policies":{"graphql":{"allow_queries":true,"allow_subscriptions":true,"allowed_mutations":["approveApproval","rejectApproval","providerSessionShutdown","p083MarkProviderSessionProcessAbsent","p083RollbackExecution","p083SetEnforcementMode"]},"mcp":{"allowed_tools":[]}}}]}"#,
-            );
-            assert_eq!(
-                PrincipalTable::load_or_bootstrap(&path2)
-                    .unwrap()
-                    .entries
-                    .len(),
-                1
-            );
-        }
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn p081_principals_file_rejects_hard_links_and_non_private_parent_dir() {
-        use std::os::unix::fs::PermissionsExt;
-        let (dir, path) = secure_principal_table_file(
-            r#"{"schema_version":3,"principals":[{"token":"tok-operator-v3-xxxxxxxxxxxxxxxx","id":"operator-v3","class":"operator","surface_policies":{"graphql":{"allowed_operations":["query","subscription"]},"mcp":{"allowed_tools":["runtime.health"]}}}]}"#,
-        );
-        let hard_link = dir.path().join("principals-hardlink.json");
-        std::fs::hard_link(&path, &hard_link).unwrap();
-        assert!(PrincipalTable::load_or_bootstrap(&path)
-            .unwrap_err()
-            .to_string()
-            .contains("hard-linked"));
-        std::fs::remove_file(hard_link).unwrap();
-        let public_dir = tempfile::tempdir().unwrap();
-        std::fs::set_permissions(public_dir.path(), std::fs::Permissions::from_mode(0o755))
-            .unwrap();
-        let public_path = public_dir.path().join("principals.json");
-        std::fs::copy(&path, &public_path).unwrap();
-        std::fs::set_permissions(&public_path, std::fs::Permissions::from_mode(0o600)).unwrap();
-        assert!(PrincipalTable::load_or_bootstrap(&public_path)
-            .unwrap_err()
-            .to_string()
-            .contains("parent directory must have mode 0700"));
-    }
-
-    #[test]
-    fn caller_class_display_matches_as_str() {
-        for cc in [
-            CallerClass::UiOperator,
-            CallerClass::AgentOperator,
-            CallerClass::Automation,
-            CallerClass::Observer,
-            CallerClass::DeveloperBreakGlass,
-        ] {
-            assert_eq!(cc.to_string(), cc.as_str());
-        }
-    }
-
-    #[test]
-    fn derive_caller_class_for_mcp_maps_operator_to_agent_operator() {
-        assert_eq!(
-            derive_caller_class_for_mcp(&Principal::new("op", C::Operator)),
-            CallerClass::AgentOperator
-        );
-        assert_eq!(
-            derive_caller_class_for_mcp(&Principal::new("ag", C::Agent)),
-            CallerClass::AgentOperator
-        );
-        assert_eq!(
-            derive_caller_class_for_mcp(&Principal::new("ob", C::Observer)),
-            CallerClass::Observer
-        );
-    }
-
-    #[test]
-    fn derive_caller_class_for_mcp_respects_override() {
-        let mut auto = Principal::new("auto-agent", C::Agent);
-        auto.caller_class_override = Some(CallerClass::Automation);
-        assert_eq!(derive_caller_class_for_mcp(&auto), CallerClass::Automation);
-        let mut bg = Principal::new("bg-op", C::Operator);
-        bg.caller_class_override = Some(CallerClass::DeveloperBreakGlass);
-        assert_eq!(
-            derive_caller_class_for_mcp(&bg),
-            CallerClass::DeveloperBreakGlass
-        );
-    }
-
-    #[test]
-    fn derive_caller_class_respects_override() {
-        let mut auto = Principal::new("auto-agent", C::Agent);
-        auto.caller_class_override = Some(CallerClass::Automation);
-        assert_eq!(derive_caller_class(&auto), CallerClass::Automation);
-    }
-
-    #[test]
-    fn p078_effects_tools_are_operator_only() {
-        let (op, ag, ob) = (
-            Principal::new("op", C::Operator),
-            Principal::new("ag", C::Agent),
-            Principal::new("ob", C::Observer),
-        );
-        let tools = [
-            "effects.list",
-            "effects.inspect",
-            "effects.reconcile",
-            "effects.mark_conflict",
-            "effects.mark_unrecoverable",
-            "effects.clear_after_manual_verification",
-        ];
-        assert_tools(&op, &tools, &[]);
-        assert_tools(&ag, &[], &tools);
-        assert_tools(&ob, &[], &tools);
-    }
-
-    #[test]
-    fn p089_temp_artifacts_inventory_preview_surface_policy() {
-        let tool = "temp_artifacts.inventory.preview";
-        assert!(is_tool_allowed(&Principal::new("op", C::Operator), tool));
-        assert!(!is_tool_allowed(&Principal::new("ob", C::Observer), tool));
-        assert!(!is_tool_allowed(&Principal::new("ag", C::Agent), tool));
-    }
-
-    #[test]
-    fn high_002_bootstrap_log_does_not_contain_token() {
-        use std::sync::{Arc, Mutex};
-        struct BufWriter(Arc<Mutex<Vec<u8>>>);
-        impl std::io::Write for BufWriter {
-            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-                self.0.lock().unwrap().extend_from_slice(buf);
-                Ok(buf.len())
-            }
-            fn flush(&mut self) -> std::io::Result<()> {
-                Ok(())
-            }
-        }
-        let log_buf: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
-        let w = log_buf.clone();
-        let _guard = tracing::subscriber::set_default(
-            tracing_subscriber::fmt::fmt()
-                .with_writer(move || BufWriter(w.clone()))
-                .finish(),
-        );
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("principals.json");
-        PrincipalTable::load_or_bootstrap(&path).unwrap();
-        let parsed: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        let token = parsed["principals"][0]["token"].as_str().unwrap();
-        assert!(!String::from_utf8_lossy(&log_buf.lock().unwrap()).contains(token));
-    }
-
-    #[test]
-    fn high_001_graphql_only_principal_has_no_mcp_tools() {
-        let table = PrincipalTable::single(mk_entry(
-            "tok-graphql-only",
-            "graphql-only-operator",
-            C::Operator,
-            sp_gql(true, true, approval_mutations(), None),
-        ));
-        assert!(resolve_bearer("tok-graphql-only", &table)
-            .unwrap()
-            .tool_capabilities
-            .is_empty());
-    }
-
-    #[test]
-    fn sec001_surface_policies_with_mcp_tools_controls_tool_capabilities() {
-        let table = PrincipalTable::single(mk_entry(
-            "tok-agent-mcp",
-            "agent-mcp",
-            C::Agent,
-            sp_mcp(&["runs.list"]),
-        ));
-        let p = resolve_bearer("tok-agent-mcp", &table).unwrap();
-        assert!(is_tool_allowed(&p, "runs.list"));
-        assert!(p.resource_capabilities.is_empty());
-    }
-
-    #[test]
-    fn sec001_surface_policies_without_mcp_zeros_tool_capabilities() {
-        let table = PrincipalTable::single(mk_entry(
-            "tok-graphql-only-res",
-            "graphql-only-res",
-            C::Operator,
-            sp_gql(true, true, approval_mutations(), None),
-        ));
-        let p = resolve_bearer("tok-graphql-only-res", &table).unwrap();
-        assert!(p.tool_capabilities.is_empty() && p.resource_capabilities.is_empty());
-    }
-
-    #[test]
-    fn high_001_test_fixture_has_no_mcp_tools() {
-        let table = PrincipalTable::test_fixture();
-        assert!(resolve_bearer("test-token-xxxxxxxxxxxxxxxxxxxxx", &table)
-            .unwrap()
-            .tool_capabilities
-            .is_empty());
-    }
-
-    #[test]
-    fn high_001_surface_policies_no_mcp_stanza_zeros_resources() {
-        let table = PrincipalTable::test_fixture();
-        assert!(resolve_bearer("test-token-xxxxxxxxxxxxxxxxxxxxx", &table)
-            .unwrap()
-            .resource_capabilities
-            .is_empty());
-    }
-
-    #[test]
-    fn high_001_default_operator_empty_tools_zeros_resources() {
-        let table = PrincipalTable::single(mk_entry(
-            "tok-default-op",
-            "default-operator",
-            C::Operator,
-            sp_gql(true, true, approval_mutations(), Some(&[])),
-        ));
-        let p = resolve_bearer("tok-default-op", &table).unwrap();
-        assert!(p.tool_capabilities.is_empty() && p.resource_capabilities.is_empty());
-    }
-
-    #[test]
-    fn sec004_observer_cannot_access_mcp_storage_diagnostics() {
-        let (ob, op) = (
-            Principal::new("observer-sec004", C::Observer),
-            Principal::new("operator-sec004", C::Operator),
-        );
-        for tool in [
-            CapabilityToolId::StorageHealth,
-            CapabilityToolId::StorageWritePressure,
-            CapabilityToolId::StorageEvidenceSpoolSummary,
-            CapabilityToolId::StorageReconcileEvidenceOrphans,
-        ] {
-            assert!(!ob.tool_capabilities.contains(&tool));
-            assert!(op.tool_capabilities.contains(&tool));
         }
     }
 
@@ -2664,217 +1621,364 @@ mod tests {
     }
 
     #[test]
-    fn sec_h001_expired_token_returns_unknown() {
-        let table = expiry_table(None, None, Some(-60_000));
-        assert!(matches!(resolve_bearer("tok-expiry-test", &table), Err(AuthError::UnknownToken)));
-    }
+    fn bootstrap_and_bearer_token_matrix() {
+        let (first, second) = (generate_bootstrap_token(), generate_bootstrap_token());
+        assert!(first.len() == 43 && first != second && first.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'));
+        let table = PrincipalTable::single(mk_entry("tok-123", "test-op", C::Operator, None));
+        let p = resolve_bearer("tok-123", &table).unwrap();
+        assert_eq!((p.id.as_str(), p.class), ("test-op", C::Operator));
+        assert!(resolve_bearer("bad-token", &table).is_err());
 
-    #[test]
-    fn sec_h001_disabled_token_returns_unknown() {
-        let table = expiry_table(Some(true), None, None);
-        assert!(matches!(resolve_bearer("tok-expiry-test", &table), Err(AuthError::UnknownToken)));
-    }
-
-    #[test]
-    fn sec_h001_not_yet_valid_token_returns_unknown() {
-        let table = expiry_table(None, Some(3_600_000), None);
-        assert!(matches!(resolve_bearer("tok-expiry-test", &table), Err(AuthError::UnknownToken)));
-    }
-
-    #[test]
-    fn sec_h001_valid_future_expiry_resolves() {
-        let table = expiry_table(None, None, Some(3_600_000));
-        assert!(resolve_bearer("tok-expiry-test", &table).is_ok());
-    }
-
-    #[test]
-    fn sec_p080_001_read_only_operator_has_no_resource_capabilities() {
-        let ro = Principal::new("p080-ro", C::ReadOnlyOperator);
-        for id in all_resource_templates() {
-            assert!(!is_resource_allowed(&ro, id));
-        }
-        assert!(ro.resource_capabilities.is_empty());
-    }
-
-    #[test]
-    fn sec_p080_read_only_operator_tool_capabilities() {
-        let ro = Principal::new("p080-ro", C::ReadOnlyOperator);
-        assert_tools(
-            &ro,
-            &["p080.diagnostics.get.v1", "p080.reconcile.request.v1"],
-            &[
-                "p080.clear_permanent_hold.v1",
-                "ideas.list",
-                "runs.list",
-                "runs.get",
-                "reports.get",
-                "runs.start",
-                "ideas.create",
-                "approvals.resolve",
-                "runs.cancel",
-            ],
-        );
-        assert_eq!(ro.tool_capabilities.len(), 2);
-    }
-
-    #[test]
-    fn sec_p080_001_read_only_operator_resource_isolation_from_operator() {
-        let (op, ro) = (
-            Principal::new("op", C::Operator),
-            Principal::new("p080-ro", C::ReadOnlyOperator),
-        );
-        for id in [R::RunEntity, R::ArtifactEntity, R::ReportEntity] {
-            assert!(is_resource_allowed(&op, id));
-        }
-        for id in [
-            R::RunEntity,
-            R::IdeaEntity,
-            R::ArtifactEntity,
-            R::ReportEntity,
-            R::ChainworksRuns,
-            R::ChainworksIdeas,
-            R::ChainworksApprovalsInbox,
-            R::ChainworksRunStages,
-            R::ChainworksRunArtifacts,
-            R::StewardAnalysisEntity,
+        let valid = "a".repeat(32);
+        assert_eq!(extract_bearer_token(&format!("Bearer {valid}")).unwrap(), valid);
+        let mut ctl = "a".repeat(32);
+        ctl.push('\x01');
+        for bad in [
+            "Basic abc123".into(), "Bearer ".into(), "Bearer abc123".into(),
+            format!("Bearer {}", "a".repeat(4097)),
+            format!("Bearer {}a b{}", "a".repeat(15), "a".repeat(14)),
+            format!("Bearer {ctl}"), format!("  Bearer {valid}"),
         ] {
-            assert!(!is_resource_allowed(&ro, id));
+            assert!(extract_bearer_token(&bad).is_err(), "{bad:?}");
+        }
+
+        for (disabled, nb, exp, ok) in [
+            (None, None, Some(-60_000), false),
+            (Some(true), None, None, false),
+            (None, Some(3_600_000), None, false),
+            (None, None, Some(3_600_000), true),
+        ] {
+            let res = resolve_bearer("tok-expiry-test", &expiry_table(disabled, nb, exp));
+            if ok { assert!(res.is_ok()); } else { assert!(matches!(res, Err(AuthError::UnknownToken))); }
         }
     }
 
+    #[test]
+    fn principal_class_capabilities_and_resources_matrix() {
+        let (op, ag, ob, ro) = (
+            Principal::new("op", C::Operator), Principal::new("ag", C::Agent),
+            Principal::new("ob", C::Observer), Principal::new("ro", C::ReadOnlyOperator),
+        );
+        assert!(op.tool_capabilities.contains(&CapabilityToolId::RunsStart) && op.tool_capabilities.contains(&CapabilityToolId::StewardRunAnalysis) && op.resource_capabilities.contains(&R::StewardAnalysisEntity));
+        assert_eq!(filter_tools(&ob, &[CapabilityToolId::RunsGet, CapabilityToolId::RunsStart, CapabilityToolId::StewardGetAnalysis]), vec![CapabilityToolId::RunsGet, CapabilityToolId::StewardGetAnalysis]);
+        assert_eq!(match_resource_uri(&ob, "server-owned-artifacts-uri", test_resource_id_for_uri), Some(R::ChainworksRunArtifacts));
+        assert_eq!(match_resource_uri(&ag, "server-owned-steward-uri", test_resource_id_for_uri), None);
+
+        assert_tools(&op, &["runs.start", "runs.main_sync.request", "approvals.resolve", "stages.retry", "runs.resume_escalation_deadline", "runs.resume_escalation_chain", "steward.run_analysis", "steward.list_analyses", "steward.get_analysis", "reports.get", "temp_artifacts.inventory.preview"], &[]);
+        assert_tools(&ag, &["agents.continue_work"], &["runs.start", "approvals.resolve", "stages.retry", "runs.main_sync.request", "runs.cancel", "runs.resume_escalation_deadline", "runs.resume_escalation_chain", "reports.get", "steward.run_analysis", "steward.list_analyses", "steward.get_analysis", "temp_artifacts.inventory.preview"]);
+        assert_tools(&ob, &["runs.list", "steward.list_analyses", "steward.get_analysis"], &["reports.get", "ideas.create", "runs.start", "runs.resume_escalation_deadline", "runs.resume_escalation_chain", "steward.run_analysis", "agents.continue_work", "temp_artifacts.inventory.preview"]);
+        let effects = ["effects.list", "effects.inspect", "effects.reconcile", "effects.mark_conflict", "effects.mark_unrecoverable", "effects.clear_after_manual_verification"];
+        assert_tools(&op, &effects, &[]);
+        assert_tools(&ag, &[], &effects);
+        assert_tools(&ob, &[], &effects);
+
+        assert!(is_resource_allowed(&op, R::StewardAnalysisEntity) && is_resource_allowed(&ob, R::StewardAnalysisEntity) && !is_resource_allowed(&ag, R::StewardAnalysisEntity));
+        for allowed in [R::RunEntity, R::IdeaEntity, R::StewardAnalysisEntity, R::ChainworksRuns, R::ChainworksIdeas, R::ChainworksApprovalsInbox, R::ChainworksRunStages, R::ChainworksRunArtifacts] {
+            assert!(is_resource_allowed(&ob, allowed));
+        }
+        for denied in [R::ArtifactEntity, R::ReportEntity, R::ChainworksRunTempArtifactInventory] {
+            assert!(!is_resource_allowed(&ob, denied));
+        }
+        for id in all_resource_templates() { assert!(!is_resource_allowed(&ro, id)); }
+        assert!(ro.resource_capabilities.is_empty());
+        assert_tools(&ro, &["p080.diagnostics.get.v1", "p080.reconcile.request.v1"], &["p080.clear_permanent_hold.v1", "ideas.list", "runs.list", "runs.get", "reports.get", "runs.start", "ideas.create", "approvals.resolve", "runs.cancel"]);
+        assert_eq!(ro.tool_capabilities.len(), 2);
+        for id in [R::RunEntity, R::ArtifactEntity, R::ReportEntity] { assert!(is_resource_allowed(&op, id)); }
+    }
+
+    #[test]
+    fn v2_validates_unified_ui_operator_table() {
+        let entries = vec![
+            mk_entry("tok-read", "default-operator", C::Operator, sp_gql(true, true, approval_mutations(), Some(&[]))),
+            mk_entry("tok-write", "ui_operator", C::Operator, sp_gql(true, true, approval_mutations(), Some(&[]))),
+        ];
+        assert!(validate_v2_principals(&entries).is_ok());
+    }
+
+    #[test]
+    fn legacy_and_fixture_surface_policy_matrix() {
+        let (_dir, path) = secure_principal_table_file(r#"{"principals":[{"token":"legacy-token","id":"default-operator","class":"operator"}]}"#);
+        let legacy = PrincipalTable::load_or_bootstrap(&path).unwrap();
+        assert_eq!(is_mutation_allowed_by_surface_policy(&legacy, "default-operator", "approveApproval"), Some(true));
+        assert_eq!(is_mutation_allowed_by_surface_policy(&legacy, "default-operator", "startRun"), Some(false));
+        assert_eq!(is_query_allowed_by_surface_policy(&legacy, "default-operator"), Some(true));
+        assert_eq!(is_subscription_allowed_by_surface_policy(&legacy, "default-operator"), Some(true));
+
+        let fixture = PrincipalTable::test_fixture();
+        for m in ["approveApproval", "rejectApproval"] {
+            assert_eq!(is_mutation_allowed_by_surface_policy(&fixture, "test-operator", m), Some(true));
+        }
+        for m in ["startRun", "approveStage", "rejectStage", "retryStage", "overrideLegacyDiscoveryPolicy", "cancelRun"] {
+            assert_eq!(is_mutation_allowed_by_surface_policy(&fixture, "test-operator", m), Some(false), "{m}");
+        }
+        let fp = resolve_bearer("test-token-xxxxxxxxxxxxxxxxxxxxx", &fixture).unwrap();
+        assert!(fp.tool_capabilities.is_empty() && fp.resource_capabilities.is_empty());
+
+        let t = PrincipalTable { entries: vec![
+            mk_entry("tok-read", "default-operator", C::Operator, sp_gql(true, true, approval_mutations(), Some(&["runs.list", "runs.get"]))),
+            mk_entry("tok-ui", "ui_operator", C::Operator, sp_gql(true, true, approval_mutations(), Some(&[]))),
+            mk_entry("tok-v1", "v1-operator", C::Operator, None),
+        ] };
+        assert!(find_principal_by_id(&t, "default-operator").is_some() && find_principal_by_id(&t, "ui_operator").is_some() && find_principal_by_id(&t, "nonexistent").is_none());
+        assert_tools(&resolve_bearer("tok-read", &t).unwrap(), &["runs.list", "runs.get"], &["runs.start"]);
+        assert_tools(&resolve_bearer("tok-ui", &t).unwrap(), &[], &["approvals.resolve", "runs.list"]);
+        for (id, exp) in [("default-operator", Some(true)), ("ui_operator", Some(true)), ("v1-operator", None)] {
+            assert_eq!((is_query_allowed_by_surface_policy(&t, id), is_subscription_allowed_by_surface_policy(&t, id)), (exp, exp));
+        }
+
+        // Explicit surface policies zero resources / constrain tools
+        for (sp, expected_tools, denied_tools) in [
+            (sp_gql(true, true, approval_mutations(), None), &[][..], &["runs.list"][..]),
+            (sp_gql(true, true, approval_mutations(), Some(&[])), &[][..], &["runs.list"][..]),
+            (sp_mcp(&["runs.list"]), &["runs.list"][..], &["runs.start"][..]),
+            (sp_mcp(&["p080.diagnostics.get.v1", "p080.reconcile.request.v1"]), &["p080.diagnostics.get.v1", "p080.reconcile.request.v1"][..], &["runs.start", "runs.list", "approvals.resolve"][..]),
+            (sp_mcp(&[]), &[][..], &["runs.list"][..]),
+        ] {
+            let p = resolve_bearer("tok-narrow-xxxxxxxxxxxxxxxxxxxxxxx", &PrincipalTable::single(mk_entry("tok-narrow-xxxxxxxxxxxxxxxxxxxxxxx", "narrow", C::Operator, sp))).unwrap();
+            assert_tools(&p, expected_tools, denied_tools);
+            assert!(all_resource_templates().into_iter().all(|id| !is_resource_allowed(&p, id)));
+        }
+    }
+
+    #[test]
+    fn v2_rejects_duplicate_ids() {
+        let e = vec![mk_entry("tok-1", "same-id", C::Operator, None), mk_entry("tok-2", "same-id", C::Operator, None)];
+        assert!(validate_v2_principals(&e).unwrap_err().to_string().contains("duplicate principal id"));
+    }
+    #[test]
+    fn v2_rejects_duplicate_tokens() {
+        let e = vec![mk_entry("same-tok", "id-1", C::Operator, None), mk_entry("same-tok", "id-2", C::Operator, None)];
+        assert!(validate_v2_principals(&e).unwrap_err().to_string().contains("duplicate token"));
+    }
+    #[test]
+    fn v2_rejects_unknown_mutation_name() {
+        let e = vec![mk_entry("tok", "ui_operator", C::Operator, sp_gql(true, true, vec!["approveApproval".into(), "rejectApproval".into(), "startRun".into()], None))];
+        assert!(validate_v2_principals(&e).unwrap_err().to_string().contains("unknown mutation"));
+    }
+    #[test]
+    fn v2_rejects_default_operator_with_non_approval_mutations() {
+        let e = vec![mk_entry("tok", "default-operator", C::Operator, sp_gql(true, true, vec!["approveApproval".into()], None))];
+        assert!(validate_v2_principals(&e).unwrap_err().to_string().contains("default-operator must allow either the approval mutation set"));
+    }
+    #[test]
+    fn v2_rejects_ui_operator_with_wrong_mutations() {
+        let e = vec![mk_entry("tok", "ui_operator", C::Operator, sp_gql(false, false, vec!["approveApproval".into()], None))];
+        assert!(validate_v2_principals(&e).unwrap_err().to_string().contains("ui_operator must allow exactly"));
+    }
+    #[test]
+    fn v2_rejects_ui_operator_with_mcp_tools() {
+        let e = vec![mk_entry("tok", "ui_operator", C::Operator, sp_gql(true, true, approval_mutations(), Some(&["runs.start"])))];
+        assert!(validate_v2_principals(&e).unwrap_err().to_string().contains("must not allow MCP tools"));
+    }
+    #[test]
+    fn v2_rejects_unknown_mcp_tool_name() {
+        let e = vec![mk_entry("tok", "default-operator", C::Operator, sp_gql(true, true, approval_mutations(), Some(&["runs.lsit"])))];
+        assert!(validate_v2_principals(&e).unwrap_err().to_string().contains("unknown MCP tool"));
+    }
+    #[test]
+    fn v2_accepts_workflow_loop_budget_extend_mcp_tool_name() {
+        let e = vec![mk_entry("tok", "default-operator", C::Operator, sp_gql(true, true, approval_mutations(), Some(&["workflow_loop_budget.extend"])))];
+        validate_v2_principals(&e).unwrap();
+        assert!(is_tool_allowed(&Principal::from_entry(&e[0]), "workflow_loop_budget.extend"));
+    }
+
+    #[test]
+    fn is_mutation_allowed_by_surface_policy_checks() {
+        let table = PrincipalTable { entries: vec![
+            mk_entry("tok-1", "default-operator", C::Operator, sp_gql(true, true, approval_mutations(), None)),
+            mk_entry("tok-2", "ui_operator", C::Operator, sp_gql(true, true, approval_mutations(), None)),
+        ] };
+        for (id, m, exp) in [
+            ("default-operator", "approveApproval", Some(true)), ("default-operator", "startRun", Some(false)),
+            ("ui_operator", "approveApproval", Some(true)), ("ui_operator", "rejectApproval", Some(true)),
+            ("ui_operator", "startRun", Some(false)), ("nonexistent", "approveApproval", None),
+        ] {
+            assert_eq!(is_mutation_allowed_by_surface_policy(&table, id, m), exp);
+        }
+    }
+
+    #[test]
+    fn caller_class_derives_ui_operator_from_operator_principal() {
+        assert_eq!((derive_caller_class(&Principal::new("op", C::Operator)), CallerClass::UiOperator.as_str()), (CallerClass::UiOperator, "ui_operator"));
+    }
+    #[test]
+    fn caller_class_derives_agent_operator_from_agent_principal() {
+        assert_eq!((derive_caller_class(&Principal::new("ag", C::Agent)), CallerClass::AgentOperator.as_str()), (CallerClass::AgentOperator, "agent_operator"));
+    }
+    #[test]
+    fn caller_class_derives_observer_from_observer_principal() {
+        assert_eq!((derive_caller_class(&Principal::new("ob", C::Observer)), CallerClass::Observer.as_str()), (CallerClass::Observer, "observer"));
+    }
+    #[test]
+    fn caller_class_resolve_for_token_derives_correctly() {
+        let table = PrincipalTable { entries: vec![
+            mk_entry("tok-op", "default-operator", C::Operator, None),
+            mk_entry("tok-ag", "default-agent", C::Agent, None),
+            mk_entry("tok-ob", "default-observer", C::Observer, None),
+        ] };
+        for (tok, want) in [("tok-op", Some(CallerClass::UiOperator)), ("tok-ag", Some(CallerClass::AgentOperator)), ("tok-ob", Some(CallerClass::Observer)), ("unknown-token", None)] {
+            assert_eq!(resolve_caller_class_for_token(&table, tok), want);
+        }
+    }
+    #[test]
+    fn caller_class_display_matches_as_str() {
+        for cc in [CallerClass::UiOperator, CallerClass::AgentOperator, CallerClass::Automation, CallerClass::Observer, CallerClass::DeveloperBreakGlass] {
+            assert_eq!(cc.to_string(), cc.as_str());
+        }
+    }
+    #[test]
+    fn derive_caller_class_for_mcp_maps_operator_to_agent_operator() {
+        for (class, want) in [(C::Operator, CallerClass::AgentOperator), (C::Agent, CallerClass::AgentOperator), (C::Observer, CallerClass::Observer)] {
+            assert_eq!(derive_caller_class_for_mcp(&Principal::new("p", class)), want);
+        }
+    }
+    #[test]
+    fn derive_caller_class_for_mcp_respects_override() {
+        for (class, ov, want) in [(C::Agent, CallerClass::Automation, CallerClass::Automation), (C::Operator, CallerClass::DeveloperBreakGlass, CallerClass::DeveloperBreakGlass)] {
+            let mut p = Principal::new("p", class);
+            p.caller_class_override = Some(ov);
+            assert_eq!(derive_caller_class_for_mcp(&p), want);
+        }
+    }
+    #[test]
+    fn derive_caller_class_respects_override() {
+        let mut p = Principal::new("auto-agent", C::Agent);
+        p.caller_class_override = Some(CallerClass::Automation);
+        assert_eq!(derive_caller_class(&p), CallerClass::Automation);
+    }
     #[test]
     fn sec_h001_caller_class_expired_token_returns_none() {
-        let table = expiry_table(None, None, Some(-60_000));
-        assert!(resolve_caller_class_for_token(&table, "tok-expiry-test").is_none());
+        assert!(resolve_caller_class_for_token(&expiry_table(None, None, Some(-60_000)), "tok-expiry-test").is_none());
     }
 
     #[test]
-    fn sec_high_001_narrow_tool_operator_gets_no_resource_access() {
-        let tok = "tok-p080-only-xxxxxxxxxxxxxxxxxxx";
-        let table = PrincipalTable::single(mk_entry(
-            tok,
-            "p080-diagnostic-only",
-            C::Operator,
-            sp_mcp(&["p080.diagnostics.get.v1", "p080.reconcile.request.v1"]),
-        ));
-        let p = resolve_bearer(tok, &table).unwrap();
-        assert_tools(
-            &p,
-            &["p080.diagnostics.get.v1", "p080.reconcile.request.v1"],
-            &["runs.start", "runs.list", "approvals.resolve"],
-        );
-        for id in all_resource_templates() {
-            assert!(!is_resource_allowed(&p, id));
+    fn v3_principal_table_rejects_unknown_schema_version() {
+        for bad in [0u32, 99u32] {
+            let (_dir, path) = secure_principal_table_file(&format!(r#"{{"schema_version": {bad}, "principals": [{{"token": "t", "id": "i", "class": "operator"}}]}}"#));
+            let err = PrincipalTable::load_or_bootstrap(&path).unwrap_err().to_string();
+            assert!(err.contains("unsupported schema_version") || err.contains("unknown schema_version"), "{err}");
         }
     }
-
     #[test]
-    fn sec_high_001_empty_tool_list_operator_gets_no_resource_access() {
-        let tok = "tok-empty-tools-xxxxxxxxxxxxxxxxxxx";
-        let table = PrincipalTable::single(mk_entry(
-            tok,
-            "empty-tools-operator",
-            C::Operator,
-            sp_mcp(&[]),
-        ));
-        let p = resolve_bearer(tok, &table).unwrap();
-        for id in all_resource_templates() {
-            assert!(!is_resource_allowed(&p, id));
-        }
+    fn v3_principal_table_derives_caller_class_not_stored() {
+        let (_dir, path) = secure_principal_table_file(r#"{"schema_version":3,"principals":[{"token":"tok-auto-v3","id":"auto-agent","class":"agent","caller_class":"automation"}]}"#);
+        let err = PrincipalTable::load_or_bootstrap(&path).unwrap_err().to_string();
+        assert!(err.contains("caller_class") || err.contains("unknown field"), "{err}");
     }
-
     #[test]
-    fn p080_run_scope_operator_always_allowed() {
-        let mut p = Principal::new("op", C::Operator);
-        p.run_scope = Some(vec!["run-a".into()]);
-        assert!(check_p080_run_scope(&p, Some("run-z")).is_ok());
-        assert!(check_p080_run_scope(&p, None).is_ok());
-    }
+    fn v3_surface_policy_and_bootstrap_matrix() {
+        let (_d1, p1) = secure_principal_table_file(r#"{"schema_version":3,"principals":[{"token":"tok-agent-v3","id":"agent-v3","class":"agent"}]}"#);
+        assert!(PrincipalTable::load_or_bootstrap(&p1).unwrap_err().to_string().contains("surface_policies"));
+        let (_d2, p2) = secure_principal_table_file(r#"{"schema_version":3,"principals":[{"token":"tok-agent-v3","id":"agent-v3","class":"agent","surface_policies":{"mcp":{"allowed_tools":[]}}}]}"#);
+        assert_eq!(resolve_caller_class_for_token(&PrincipalTable::load_or_bootstrap(&p2).unwrap(), "tok-agent-v3"), Some(CallerClass::AgentOperator));
 
-    #[test]
-    fn p080_run_scope_scoped_principal_allows_authorized_run() {
-        let mut p = Principal::new("ro", C::ReadOnlyOperator);
-        p.run_scope = Some(vec!["run-allowed".into(), "run-also-ok".into()]);
-        assert!(check_p080_run_scope(&p, Some("run-allowed")).is_ok());
-        assert!(check_p080_run_scope(&p, Some("run-also-ok")).is_ok());
-    }
-
-    #[test]
-    fn p080_run_scope_scoped_principal_rejects_unauthorized_run() {
-        let mut p = Principal::new("ro", C::ReadOnlyOperator);
-        p.run_scope = Some(vec!["run-allowed".into()]);
-        assert!(check_p080_run_scope(&p, Some("run-other")).is_err());
-    }
-
-    #[test]
-    fn p080_run_scope_scoped_principal_rejects_no_run_id() {
-        let mut p = Principal::new("ro", C::ReadOnlyOperator);
-        p.run_scope = Some(vec!["run-allowed".into()]);
-        assert!(check_p080_run_scope(&p, None).is_err());
-    }
-
-    #[test]
-    fn p080_run_scope_empty_scope_rejects_all() {
-        let mut p = Principal::new("agent", C::Agent);
-        p.run_scope = Some(vec![]);
-        assert!(check_p080_run_scope(&p, Some("any-run")).is_err());
-        assert!(check_p080_run_scope(&p, None).is_err());
-    }
-
-    #[test]
-    fn p080_run_scope_unscoped_restricted_principal_rejects() {
-        let p = Principal::new("ro", C::ReadOnlyOperator);
-        let err_none = check_p080_run_scope(&p, None);
-        assert!(err_none.is_err());
-        assert!(check_p080_run_scope(&p, Some("any-run")).is_err());
-        assert!(err_none.unwrap_err().contains("auth_scope_required"));
-        assert!(check_p080_run_scope(&Principal::new("agent1", C::Agent), Some("run-x")).is_err());
-    }
-
-    #[test]
-    fn p080_run_scope_round_trips_through_principal_table() {
-        let (_dir, path) = secure_principal_table_file(
-            r#"{"schema_version":3,"principals":[{"token":"ro-scoped-token-xxxxxxxxxxxxxxxxxx","id":"ro-scoped","class":"read_only_operator","surface_policies":{"mcp":{"allowed_tools":["p080.diagnostics.get.v1"]}},"run_scope":["run-abc-123"]}]}"#,
-        );
+        // load_existing never creates missing dirs/files
+        // boundary-no-op: read-only loading forbids bootstrap; capability and caller-class policy remain unchanged.
+        let dir = tempfile::tempdir().unwrap();
+        let nested = dir.path().join("missing-auth/principals.json");
+        assert!(PrincipalTable::load_existing(&nested).is_err() && !nested.parent().unwrap().exists());
+        let path = dir.path().join("principals.json");
+        assert!(PrincipalTable::load_existing(&path).is_err() && !path.exists());
         let table = PrincipalTable::load_or_bootstrap(&path).unwrap();
-        let p = resolve_bearer("ro-scoped-token-xxxxxxxxxxxxxxxxxx", &table).unwrap();
-        assert_eq!(
-            p.run_scope.as_deref(),
-            Some(["run-abc-123".to_string()].as_slice())
-        );
-        assert!(check_p080_run_scope(&p, Some("run-abc-123")).is_ok());
-        assert!(check_p080_run_scope(&p, Some("run-other")).is_err());
+        assert_eq!(table.entries.len(), 1);
+        let original = std::fs::read(&path).unwrap();
+        assert_eq!(PrincipalTable::load_existing(&path).unwrap().entries.len(), 1);
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+        let mut mutations = table.entries[0].surface_policies.as_ref().unwrap().graphql.as_ref().unwrap().allowed_mutations.clone();
+        mutations.sort();
+        assert_eq!(mutations, vec!["approveApproval", "rejectApproval"]);
+        std::fs::remove_file(&path).unwrap();
+        assert!(PrincipalTable::load_existing(&path).is_err() && !path.exists());
+
+        #[cfg(unix)]
+        {
+            let (_d3, compat) = secure_principal_table_file(r#"{"schema_version":3,"principals":[{"token":"tok-operator-compat-xxxxxxxxxxxxxxxx","id":"default-operator","class":"operator","surface_policies":{"graphql":{"allow_queries":true,"allow_subscriptions":true,"allowed_mutations":["approveApproval","rejectApproval","providerSessionShutdown","p083MarkProviderSessionProcessAbsent","p083RollbackExecution","p083SetEnforcementMode"]},"mcp":{"allowed_tools":[]}}}]}"#);
+            assert_eq!(PrincipalTable::load_or_bootstrap(&compat).unwrap().entries.len(), 1);
+        }
+    }
+
+    #[test]
+    fn bootstrap_emits_schema_version_3() {
+        use std::sync::{Arc, Mutex};
+        struct BufWriter(Arc<Mutex<Vec<u8>>>);
+        impl std::io::Write for BufWriter {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> { self.0.lock().unwrap().extend_from_slice(buf); Ok(buf.len()) }
+            fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
+        }
+        let log_buf: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
+        let w = log_buf.clone();
+        let _guard = tracing::subscriber::set_default(tracing_subscriber::fmt::fmt().with_writer(move || BufWriter(w.clone())).finish());
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("principals.json");
+        PrincipalTable::load_or_bootstrap(&path).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(parsed["schema_version"].as_u64(), Some(3));
+        let token = parsed["principals"][0]["token"].as_str().unwrap();
+        assert!(!String::from_utf8_lossy(&log_buf.lock().unwrap()).contains(token));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn p081_principals_file_rejects_hard_links_and_non_private_parent_dir() {
+        use std::os::unix::fs::PermissionsExt;
+        let (dir, path) = secure_principal_table_file(r#"{"schema_version":3,"principals":[{"token":"tok-operator-v3-xxxxxxxxxxxxxxxx","id":"operator-v3","class":"operator","surface_policies":{"graphql":{"allowed_operations":["query","subscription"]},"mcp":{"allowed_tools":["runtime.health"]}}}]}"#);
+        let hard_link = dir.path().join("principals-hardlink.json");
+        std::fs::hard_link(&path, &hard_link).unwrap();
+        assert!(PrincipalTable::load_or_bootstrap(&path).unwrap_err().to_string().contains("hard-linked"));
+        std::fs::remove_file(hard_link).unwrap();
+        let public_dir = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(public_dir.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let public_path = public_dir.path().join("principals.json");
+        std::fs::copy(&path, &public_path).unwrap();
+        std::fs::set_permissions(&public_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(PrincipalTable::load_or_bootstrap(&public_path).unwrap_err().to_string().contains("parent directory must have mode 0700"));
+    }
+
+    #[test]
+    fn sec004_observer_cannot_access_mcp_storage_diagnostics() {
+        let (ob, op) = (Principal::new("observer-sec004", C::Observer), Principal::new("operator-sec004", C::Operator));
+        for tool in [CapabilityToolId::StorageHealth, CapabilityToolId::StorageWritePressure, CapabilityToolId::StorageEvidenceSpoolSummary, CapabilityToolId::StorageReconcileEvidenceOrphans] {
+            assert!(!ob.tool_capabilities.contains(&tool) && op.tool_capabilities.contains(&tool));
+        }
+    }
+
+    #[test]
+    fn p080_run_scope_matrix() {
+        let mut op = Principal::new("op", C::Operator);
+        op.run_scope = Some(vec!["run-a".into()]);
+        assert!(check_p080_run_scope(&op, Some("run-z")).is_ok() && check_p080_run_scope(&op, None).is_ok());
+
+        let mut ro = Principal::new("ro", C::ReadOnlyOperator);
+        ro.run_scope = Some(vec!["run-allowed".into(), "run-also-ok".into()]);
+        assert!(check_p080_run_scope(&ro, Some("run-allowed")).is_ok() && check_p080_run_scope(&ro, Some("run-also-ok")).is_ok());
+        assert!(check_p080_run_scope(&ro, Some("run-other")).is_err() && check_p080_run_scope(&ro, None).is_err());
+
+        let mut empty = Principal::new("agent", C::Agent);
+        empty.run_scope = Some(vec![]);
+        assert!(check_p080_run_scope(&empty, Some("any-run")).is_err() && check_p080_run_scope(&empty, None).is_err());
+
+        let unscoped = Principal::new("ro", C::ReadOnlyOperator);
+        assert!(check_p080_run_scope(&unscoped, None).unwrap_err().contains("auth_scope_required"));
+        assert!(check_p080_run_scope(&unscoped, Some("any-run")).is_err());
+        assert!(check_p080_run_scope(&Principal::new("agent1", C::Agent), Some("run-x")).is_err());
+
+        let (_dir, path) = secure_principal_table_file(r#"{"schema_version":3,"principals":[{"token":"ro-scoped-token-xxxxxxxxxxxxxxxxxx","id":"ro-scoped","class":"read_only_operator","surface_policies":{"mcp":{"allowed_tools":["p080.diagnostics.get.v1"]}},"run_scope":["run-abc-123"]}]}"#);
+        let p = resolve_bearer("ro-scoped-token-xxxxxxxxxxxxxxxxxx", &PrincipalTable::load_or_bootstrap(&path).unwrap()).unwrap();
+        assert_eq!(p.run_scope.as_deref(), Some(["run-abc-123".to_string()].as_slice()));
+        assert!(check_p080_run_scope(&p, Some("run-abc-123")).is_ok() && check_p080_run_scope(&p, Some("run-other")).is_err());
     }
 
     #[test]
     fn live_principal_source_revalidates_revoked_disabled_and_rescoped_credentials() {
         let tok = "live-reload-token-xxxxxxxxxxxxxxx";
-        let source = LivePrincipalSource::new(PrincipalTable::test_fixture_with_class(
-            tok,
-            "live-operator",
-            C::Operator,
-        ));
+        let source = LivePrincipalSource::new(PrincipalTable::test_fixture_with_class(tok, "live-operator", C::Operator));
         assert_eq!(source.resolve_bearer(tok).unwrap().class, C::Operator);
         source.update(PrincipalTable { entries: vec![] });
-        assert!(matches!(
-            source.resolve_bearer(tok),
-            Err(AuthError::UnknownToken)
-        ));
-        source.update(PrincipalTable::test_fixture_disabled_token(
-            tok,
-            "disabled-operator",
-        ));
-        assert!(matches!(
-            source.resolve_bearer(tok),
-            Err(AuthError::UnknownToken)
-        ));
-        source.update(PrincipalTable::test_fixture_with_class(
-            tok,
-            "rescoped-agent",
-            C::Agent,
-        ));
+        assert!(matches!(source.resolve_bearer(tok), Err(AuthError::UnknownToken)));
+        source.update(PrincipalTable::test_fixture_disabled_token(tok, "disabled-operator"));
+        assert!(matches!(source.resolve_bearer(tok), Err(AuthError::UnknownToken)));
+        source.update(PrincipalTable::test_fixture_with_class(tok, "rescoped-agent", C::Agent));
         let rescoped = source.resolve_bearer(tok).unwrap();
-        assert_eq!(rescoped.class, C::Agent);
-        assert!(!is_tool_allowed(&rescoped, "approvals.resolve"));
+        assert!(rescoped.class == C::Agent && !is_tool_allowed(&rescoped, "approvals.resolve"));
     }
 }

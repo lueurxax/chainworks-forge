@@ -85,14 +85,6 @@ enum EscalationPresentationStyle {
     }
 }
 
-enum EscalationSymbolCatalog {
-    nonisolated static let requiredSymbolNames = [
-        "pause.circle.fill", "exclamationmark.triangle.fill", "clock.badge.exclamationmark",
-        "arrow.triangle.2.circlepath", "switch.2", "person.2.badge.gearshape",
-        "pause.circle", "eye", "terminal",
-    ]
-}
-
 struct EscalationStatusCapsulePresentation: Equatable {
     let stateLabel: String, tierLabel: String?, triggerLabel: String?, accessibilityLabel: String, helpText: String
 
@@ -703,107 +695,6 @@ enum EscalationTracePasteboardWriter {
         pasteboard.prepareForNewContents(with: .currentHostOnly)
         pasteboard.setString(redactedTraceJSON, forType: .string)
         pasteboard.setData(Data(redactedTraceJSON.utf8), forType: NSPasteboard.PasteboardType("public.json"))
-    }
-}
-
-struct DriftReviewPresentation: Equatable {
-    let rows: [DriftReviewRow], isEmpty: Bool, handoffDetails: String
-
-    static func presentation(
-        runID: String, frozenPolicyHash: String, currentPolicyHash: String, acknowledgementCommand: String,
-        frozenTierIds: [String] = [], currentTierIds: [String] = [],
-        frozenTriggers: [String] = [], currentTriggers: [String] = [],
-        frozenMaxChainAttempts: Int? = nil, currentMaxChainAttempts: Int? = nil
-    ) -> DriftReviewPresentation {
-        var rows = [
-            DriftReviewRow(label: "Run", frozen: runID, current: runID, badge: "context"),
-            DriftReviewRow(label: "Policy hash", frozen: frozenPolicyHash, current: currentPolicyHash, badge: frozenPolicyHash == currentPolicyHash ? "unchanged" : "changed"),
-        ]
-        rows += diffRows(label: "Tier", frozen: frozenTierIds, current: currentTierIds)
-        rows += diffRows(label: "Trigger", frozen: frozenTriggers, current: currentTriggers)
-        if frozenMaxChainAttempts != currentMaxChainAttempts {
-            rows.append(DriftReviewRow(
-                label: "Max chain attempts",
-                frozen: frozenMaxChainAttempts.map(String.init) ?? "unset",
-                current: currentMaxChainAttempts.map(String.init) ?? "unset",
-                badge: "changed"
-            ))
-        }
-        let handoff = [
-            "run_id=\(runID)", "frozen_policy_hash=\(frozenPolicyHash)",
-            "current_policy_hash=\(currentPolicyHash)", "acknowledgement_command=\(acknowledgementCommand)",
-        ].joined(separator: "\n")
-        return DriftReviewPresentation(rows: rows, isEmpty: rows.count <= 2 && frozenPolicyHash == currentPolicyHash, handoffDetails: handoff)
-    }
-
-    private static func diffRows(label: String, frozen: [String], current: [String]) -> [DriftReviewRow] {
-        let (f, c) = (Set(frozen), Set(current))
-        return f.subtracting(c).sorted().map { DriftReviewRow(label: label, frozen: $0, current: "missing", badge: "removed") }
-            + c.subtracting(f).sorted().map { DriftReviewRow(label: label, frozen: "missing", current: $0, badge: "added") }
-            + f.intersection(c).sorted().map { DriftReviewRow(label: label, frozen: $0, current: $0, badge: "unchanged") }
-    }
-}
-
-struct DriftReviewRow: Equatable, Identifiable {
-    var id: String { "\(label)-\(frozen)-\(current)-\(badge)" }
-    let label: String, frozen: String, current: String, badge: String
-}
-
-struct DriftReviewSheet: View {
-    var runID: String = "unknown"
-    let frozenPolicyHash: String, currentPolicyHash: String, acknowledgementCommand: String
-    var frozenTierIds: [String] = [], currentTierIds: [String] = []
-    var frozenTriggers: [String] = [], currentTriggers: [String] = []
-    var frozenMaxChainAttempts: Int?, currentMaxChainAttempts: Int?
-    var onClose: () -> Void
-    var onCopyCommand: ((String) -> Void)?
-    var onOpenExternalWorkflow: (() -> Void)?
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("Escalation policy drift").font(.title3.weight(.semibold))
-            if presentation.isEmpty {
-                Text("Drift cleared while this sheet was open.").foregroundStyle(.secondary)
-            } else {
-                Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 8) {
-                    GridRow {
-                        Text("Field").foregroundStyle(.secondary); Text("Frozen").foregroundStyle(.secondary)
-                        Text("Current").foregroundStyle(.secondary); Text("Delta").foregroundStyle(.secondary)
-                    }
-                    ForEach(presentation.rows) { row in
-                        GridRow {
-                            Text(row.label)
-                            Text(row.frozen).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
-                            Text(row.current).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
-                            escalationCapsuleBadge(row.badge, font: .caption.weight(.semibold))
-                        }
-                    }
-                }
-            }
-            Text("Acknowledgement is handled outside the macOS read surface.").foregroundStyle(.secondary)
-            Text(presentation.handoffDetails).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
-            HStack {
-                Button("Copy acknowledgement command") { onCopyCommand?(acknowledgementCommand) }
-                Button("Open external workflow") { onOpenExternalWorkflow?() }
-                Spacer()
-                Button("Close", action: onClose).keyboardShortcut(.cancelAction)
-            }
-        }
-        .padding(20)
-        .frame(minWidth: 520)
-        .interactiveDismissDisabled()
-        .accessibilityIdentifier("p058-drift-review-sheet")
-    }
-
-    var presentationForTesting: DriftReviewPresentation { presentation }
-
-    private var presentation: DriftReviewPresentation {
-        DriftReviewPresentation.presentation(
-            runID: runID, frozenPolicyHash: frozenPolicyHash, currentPolicyHash: currentPolicyHash,
-            acknowledgementCommand: acknowledgementCommand, frozenTierIds: frozenTierIds, currentTierIds: currentTierIds,
-            frozenTriggers: frozenTriggers, currentTriggers: currentTriggers,
-            frozenMaxChainAttempts: frozenMaxChainAttempts, currentMaxChainAttempts: currentMaxChainAttempts
-        )
     }
 }
 

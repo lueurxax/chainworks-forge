@@ -227,17 +227,15 @@ struct WorkflowInspectorView: View {
     }
 
     private func compactContent(_ compact: CompactWorkflowDefinition, issues: [ValidationIssue]) -> some View {
-        let errorCount = issues.filter { $0.severity == .error }.count
-        let warnCount = issues.filter { $0.severity == .warning }.count
-        let color: Color = errorCount > 0 ? .red : (warnCount > 0 ? .yellow : .green)
+        let summary = validationIssueSummary(issues)
 
         return VStack(spacing: 0) {
             HStack {
                 Image(systemName: "eye").foregroundStyle(.orange)
                 Text("Compact format \u{2014} preview only, not executable").font(.caption).foregroundStyle(.orange)
                 Spacer()
-                if errorCount > 0 || warnCount > 0 {
-                    Text("\(errorCount) errors, \(warnCount) warnings").font(.caption).foregroundStyle(color)
+                if summary.errors > 0 || summary.warnings > 0 {
+                    Text("\(summary.errors) errors, \(summary.warnings) warnings").font(.caption).foregroundStyle(summary.color)
                 }
             }
             .padding(.horizontal).padding(.vertical, 6).background(Color.orange.opacity(0.08))

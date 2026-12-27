@@ -254,18 +254,10 @@ pub struct StageSummaryRow {
     pub projection_lag: bool,
 }
 
-/// List all runs (active and terminal) via the projection layer.
-///
-/// Primary table is `runs`; `run_summaries` is LEFT-JOINed so that runs whose
-/// projection hasn't been rebuilt yet are still returned (with zero counts).
-/// Status is sourced from canonical `runs`; summary lag is exposed separately.
-/// Used by `runs.list` MCP tool — returns all runs so operators have full history.
-pub async fn list_all_projection(pool: &PgPool) -> Result<Vec<RunProjectionRow>> {
-    if let Some(owner) = postgres::owner(pool).await? {
-        return postgres::read(&owner, postgres::Selection::All).await;
-    }
-    let rows = sqlx::query(
-        r#"WITH live_approvals AS (
+macro_rules! run_projection_sql {
+    ($where_clause:literal) => {
+        concat!(
+            r#"WITH live_approvals AS (
              SELECT a.run_id, COUNT(*) AS count
              FROM approvals a
              JOIN runs ar ON ar.id = a.run_id
@@ -303,7 +295,25 @@ pub async fn list_all_projection(pool: &PgPool) -> Result<Vec<RunProjectionRow>>
            FROM runs r
            LEFT JOIN run_summaries rs ON rs.run_id = r.id
            LEFT JOIN live_approvals la ON la.run_id = r.id
-           ORDER BY r.started_at DESC"#,
+           "#,
+            $where_clause,
+            "ORDER BY r.started_at DESC"
+        )
+    };
+}
+
+/// List all runs (active and terminal) via the projection layer.
+///
+/// Primary table is `runs`; `run_summaries` is LEFT-JOINed so that runs whose
+/// projection hasn't been rebuilt yet are still returned (with zero counts).
+/// Status is sourced from canonical `runs`; summary lag is exposed separately.
+/// Used by `runs.list` MCP tool — returns all runs so operators have full history.
+pub async fn list_all_projection(pool: &PgPool) -> Result<Vec<RunProjectionRow>> {
+    if let Some(owner) = postgres::owner(pool).await? {
+        return postgres::read(&owner, postgres::Selection::All).await;
+    }
+    let rows = sqlx::query(
+        run_projection_sql!(""),
     )
     .fetch_all(pool)
     .await?;
@@ -365,46 +375,7 @@ pub async fn list_active_with_wait(pool: &PgPool, wait_us: &mut u64) -> Result<V
         return postgres::read_timed(&owner, postgres::Selection::Active, wait_us).await;
     }
     let rows = sqlx::query(
-        r#"WITH live_approvals AS (
-             SELECT a.run_id, COUNT(*) AS count
-             FROM approvals a
-             JOIN runs ar ON ar.id = a.run_id
-             WHERE a.decision IN ('pending', 'requested')
-               AND ar.status NOT IN ('completed', 'failed', 'cancelled')
-             GROUP BY a.run_id
-           )
-           SELECT r.id, r.idea_id,
-                  COALESCE(rs.workflow_id, r.workflow_id) AS workflow_id,
-                  COALESCE(rs.workflow_title, r.workflow_title) AS workflow_title,
-                  COALESCE(rs.workspace_root, r.workspace_root) AS workspace_root,
-                  COALESCE(rs.artifact_root, r.artifact_root) AS artifact_root,
-                  r.started_at,
-                  COALESCE(rs.completed_at, r.completed_at) AS completed_at,
-                  COALESCE(rs.cancellation_requested_at, r.cancellation_requested_at) AS cancellation_requested_at,
-                  COALESCE(rs.cancellation_settled_at, r.cancellation_settled_at) AS cancellation_settled_at,
-                  rs.cancellation_settlement_summary,
-                  rs.implementation_completion_json,
-                  rs.closeout_readiness_summary_json,
-                  r.status,
-                  COALESCE(rs.total_stages, 0) AS total_stages,
-                  COALESCE(rs.completed_stages, 0) AS completed_stages,
-                  COALESCE(rs.failed_stages, 0) AS failed_stages,
-                  COALESCE(la.count, 0) AS pending_approvals,
-                  COALESCE(rs.chainworks_meta_root, r.chainworks_meta_root) AS chainworks_meta_root,
-                  CASE WHEN rs.run_id IS NULL THEN 0 ELSE 1 END AS projection_present,
-                  rs.updated_at AS projection_updated_at,
-                  CASE WHEN rs.run_id IS NULL
-                            OR EXISTS (SELECT 1 FROM projection_invalidation_log pi
-                                  WHERE pi.projection_name = 'run_summaries' AND pi.source_name = 'runs'
-                                    AND pi.primary_key = r.id AND pi.is_consumed = 0)
-                            OR rs.status != r.status
-                            OR COALESCE(rs.pending_approvals, 0) != COALESCE(la.count, 0)
-                       THEN 1 ELSE 0 END AS projection_lag
-           FROM runs r
-           LEFT JOIN run_summaries rs ON rs.run_id = r.id
-           LEFT JOIN live_approvals la ON la.run_id = r.id
-           WHERE r.status NOT IN ('completed', 'failed', 'cancelled')
-           ORDER BY r.started_at DESC"#,
+        run_projection_sql!("WHERE r.status NOT IN ('completed', 'failed', 'cancelled') "),
     )
     .fetch_all(pool)
     .await?;
@@ -421,46 +392,7 @@ pub async fn list_by_idea_projection(
         return postgres::read(&owner, postgres::Selection::Idea(idea_id)).await;
     }
     let rows = sqlx::query(
-        r#"WITH live_approvals AS (
-             SELECT a.run_id, COUNT(*) AS count
-             FROM approvals a
-             JOIN runs ar ON ar.id = a.run_id
-             WHERE a.decision IN ('pending', 'requested')
-               AND ar.status NOT IN ('completed', 'failed', 'cancelled')
-             GROUP BY a.run_id
-           )
-           SELECT r.id, r.idea_id,
-                  COALESCE(rs.workflow_id, r.workflow_id) AS workflow_id,
-                  COALESCE(rs.workflow_title, r.workflow_title) AS workflow_title,
-                  COALESCE(rs.workspace_root, r.workspace_root) AS workspace_root,
-                  COALESCE(rs.artifact_root, r.artifact_root) AS artifact_root,
-                  r.started_at,
-                  COALESCE(rs.completed_at, r.completed_at) AS completed_at,
-                  COALESCE(rs.cancellation_requested_at, r.cancellation_requested_at) AS cancellation_requested_at,
-                  COALESCE(rs.cancellation_settled_at, r.cancellation_settled_at) AS cancellation_settled_at,
-                  rs.cancellation_settlement_summary,
-                  rs.implementation_completion_json,
-                  rs.closeout_readiness_summary_json,
-                  r.status,
-                  COALESCE(rs.total_stages, 0) AS total_stages,
-                  COALESCE(rs.completed_stages, 0) AS completed_stages,
-                  COALESCE(rs.failed_stages, 0) AS failed_stages,
-                  COALESCE(la.count, 0) AS pending_approvals,
-                  COALESCE(rs.chainworks_meta_root, r.chainworks_meta_root) AS chainworks_meta_root,
-                  CASE WHEN rs.run_id IS NULL THEN 0 ELSE 1 END AS projection_present,
-                  rs.updated_at AS projection_updated_at,
-                  CASE WHEN rs.run_id IS NULL
-                            OR EXISTS (SELECT 1 FROM projection_invalidation_log pi
-                                  WHERE pi.projection_name = 'run_summaries' AND pi.source_name = 'runs'
-                                    AND pi.primary_key = r.id AND pi.is_consumed = 0)
-                            OR rs.status != r.status
-                            OR COALESCE(rs.pending_approvals, 0) != COALESCE(la.count, 0)
-                       THEN 1 ELSE 0 END AS projection_lag
-           FROM runs r
-           LEFT JOIN run_summaries rs ON rs.run_id = r.id
-           LEFT JOIN live_approvals la ON la.run_id = r.id
-           WHERE r.idea_id = $1
-           ORDER BY r.started_at DESC"#,
+        run_projection_sql!("WHERE r.idea_id = $1 "),
     )
     .bind(idea_id)
     .fetch_all(pool)
@@ -688,22 +620,34 @@ async fn rebuild_run_summary_row(
     .await
 }
 
-async fn finish_run_summary_readbacks(pool: &PgPool, run_id: RunId, frontier: i64) -> Result<()> {
-    refresh_run_list_readbacks(pool, run_id).await?;
-
-    // P087: Mark invalidation log rows for this run as consumed
+async fn acknowledge_frontier_in_tx(
+    pool: &PgPool,
+    projection_name: &str,
+    source_name: &str,
+    entity_key: Option<&str>,
+    frontier: i64,
+) -> Result<()> {
     let mut tx =
         crate::writer::begin_repository_transaction(pool, "projection.invalidation.mark_consumed")
             .await?;
     projection_invalidation::acknowledge_frontier_tx(
         &mut tx,
-        "run_summaries",
-        "runs",
-        Some(&run_id.to_string()),
+        projection_name,
+        source_name,
+        entity_key,
         frontier,
     )
     .await?;
     tx.commit().await?;
+    Ok(())
+}
+
+async fn finish_run_summary_readbacks(pool: &PgPool, run_id: RunId, frontier: i64) -> Result<()> {
+    refresh_run_list_readbacks(pool, run_id).await?;
+
+    // P087: Mark invalidation log rows for this run as consumed
+    acknowledge_frontier_in_tx(pool, "run_summaries", "runs", Some(&run_id.to_string()), frontier)
+        .await?;
 
     info!(run_id = %run_id, "Rebuilt run_summary projection");
     Ok(())
@@ -1571,36 +1515,86 @@ pub(crate) async fn defer_checkpoint_summaries(tx: &mut Transaction<'_, Postgres
     Ok(())
 }
 
+/// Pauses before replaying a startup rebuild that only lost its turn in the
+/// writer queue. Startup repair competes with canonical writes for that lane.
+const RECOVERY_REPLAY_DELAYS: [std::time::Duration; 5] = [
+    std::time::Duration::from_millis(250),
+    std::time::Duration::from_millis(500),
+    std::time::Duration::from_secs(1),
+    std::time::Duration::from_secs(2),
+    std::time::Duration::from_secs(4),
+];
+
+/// Every projection write is last-writer-wins, so an expired one can be
+/// replayed. Any other failure may describe damaged data and must be reported.
+fn lost_queue_turn(error: &anyhow::Error) -> bool {
+    error.is::<crate::writer::UnitTransactionTimeout>()
+        || error.is::<crate::writer::QueuedTransactionDeadline>()
+}
+
+/// Rebuild after canonical recovery. No caller waits for this result, so a busy
+/// writer must not leave the run's cursor frozen until an operator clears it.
+/// `closed` ends the replays when the owner shuts down. The next start rebuilds
+/// every active run again, so an interrupted replay freezes nothing either.
+pub async fn rebuild_after_recovery(
+    pool: &PgPool,
+    run_id: RunId,
+    closed: impl std::future::Future<Output = ()>,
+) -> Result<()> {
+    tokio::pin!(closed);
+    let mut delays = RECOVERY_REPLAY_DELAYS.into_iter();
+    let result = loop {
+        let result = rebuild_recovered_run(pool, run_id).await;
+        match result {
+            Err(error) if lost_queue_turn(&error) => {
+                let Some(delay) = delays.next() else {
+                    break Err(error);
+                };
+                info!(
+                    %run_id,
+                    %error,
+                    delay_ms = delay.as_millis() as u64,
+                    "Startup projection rebuild will be replayed"
+                );
+                tokio::select! {
+                    biased;
+                    () = &mut closed => {
+                        return Err(error.context("startup projection replay stopped by shutdown"));
+                    }
+                    () = tokio::time::sleep(delay) => {}
+                }
+            }
+            result => break result,
+        }
+    };
+    finish_rebuild(pool, run_id, result).await
+}
+
 /// Only recovery can take this shortcut. Explicit rebuilds must also support
 /// file exports and rehydrating a damaged local readback.
-pub async fn rebuild_after_recovery(pool: &PgPool, run_id: RunId) -> Result<()> {
+async fn rebuild_recovered_run(pool: &PgPool, run_id: RunId) -> Result<()> {
     use crate::session_store::authority::native;
-    let result = async {
-        if let Some(tx) = native::begin(pool).await? {
-            return native::transition::readback::rebuild(tx, run_id, true).await;
-        }
-        Ok(false)
-    }.await;
-    match result {
-        Ok(false) => rebuild_all_for_run(pool, run_id).await,
-        Ok(true) => {
+    if let Some(tx) = native::begin(pool).await? {
+        if native::transition::readback::rebuild(tx, run_id, true).await? {
             info!(%run_id, "Startup projection rebuilt in PostgreSQL");
-            Ok(())
+            return Ok(());
         }
-        Err(error) => finish_rebuild(pool, run_id, Err(error)).await,
     }
+    rebuild_run_on_dedicated_stack(pool, run_id).await
 }
 
 /// Full projection rebuild for a run (all tables).
 pub async fn rebuild_all_for_run(pool: &PgPool, run_id: RunId) -> Result<()> {
-    let owner = pool;
+    let result = rebuild_run_on_dedicated_stack(pool, run_id).await;
+    finish_rebuild(pool, run_id, result).await
+}
+
+async fn rebuild_run_on_dedicated_stack(pool: &PgPool, run_id: RunId) -> Result<()> {
     let pool = pool.clone();
-    let result = run_projection_rebuild_on_dedicated_stack("all-for-run", move || async move {
+    run_projection_rebuild_on_dedicated_stack("all-for-run", move || async move {
         rebuild_all_for_run_on_current_thread(&pool, run_id).await
     })
-    .await;
-
-    finish_rebuild(owner, run_id, result).await
+    .await
 }
 
 async fn finish_rebuild(pool_for_freeze: &PgPool, run_id: RunId, result: Result<()>) -> Result<()> {
@@ -1731,20 +1725,14 @@ async fn drain_projection_source(
                 ("run_state_projections", "runs") => {
                     let frontier = projection_invalidation::frontier(pool).await?;
                     artifact_contracts::rebuild_projection_and_exports(pool, run_id).await?;
-                    let mut tx = crate::writer::begin_repository_transaction(
+                    acknowledge_frontier_in_tx(
                         pool,
-                        "projection.invalidation.mark_consumed",
-                    )
-                    .await?;
-                    projection_invalidation::acknowledge_frontier_tx(
-                        &mut tx,
                         projection_name,
                         source_name,
                         Some(&key),
                         frontier,
                     )
                     .await?;
-                    tx.commit().await?;
                 }
                 ("artifact_index", "artifacts") => {
                     upsert_artifact_index_entry(pool, run_id).await?
@@ -1857,17 +1845,16 @@ mod tests {
         Ok(())
     }
 
-    fn make_idea(idea_id: domain::ids::IdeaId) -> Idea {
-        Idea {
+    async fn seed_idea_and_run(pool: &PgPool, cancellation_log: Option<&str>) -> RunId {
+        let idea_id = domain::ids::IdeaId::new();
+        let run_id = RunId::new();
+        let idea = Idea {
             id: idea_id,
             title: "P087 projection drain".to_string(),
             body: "exercise projection invalidation consumer".to_string(),
             ..crate::test_records::test_idea()
-        }
-    }
-
-    fn make_run(run_id: RunId, idea_id: domain::ids::IdeaId) -> Run {
-        Run {
+        };
+        let run = Run {
             id: run_id,
             workflow_id: "wf-p087".to_string(),
             workflow_title: "P087".to_string(),
@@ -1876,38 +1863,26 @@ mod tests {
             current_state: Some("state_implementation".to_string()),
             workflow_yaml_path: Some("examples/workflows/full-mvp-live.yaml".to_string()),
             agent_catalog_yaml_path: Some("examples/agents/agents.yaml".to_string()),
+            cancellation_settlement_log: cancellation_log.map(str::to_string),
             ..crate::test_records::test_run(idea_id)
-        }
+        };
+        crate::repos::ideas::insert(pool, &idea).await.unwrap();
+        crate::repos::runs::insert(pool, &run).await.unwrap();
+        run_id
     }
 
     #[tokio::test]
     async fn proposal_087_drain_oldest_pending_invalidation_rebuilds_and_marks_consumed() {
         let pool = crate::pg_fixture::registered("").await.unwrap();
-        let idea_id = domain::ids::IdeaId::new();
-        let run_id = RunId::new();
-        crate::repos::ideas::insert(&pool, &make_idea(idea_id))
-            .await
-            .unwrap();
-        crate::repos::runs::insert(&pool, &make_run(run_id, idea_id))
-            .await
-            .unwrap();
-
+        let run_id = seed_idea_and_run(&pool, None).await;
         crate::repos::projection_invalidation::record_invalidation(
-            &pool,
-            "run_summaries",
-            "runs",
-            &run_id.to_string(),
-            "upsert",
-            None,
+            &pool, "run_summaries", "runs", &run_id.to_string(), "upsert", None,
         )
         .await
         .unwrap();
 
         let drained = drain_oldest_pending_invalidation(&pool).await.unwrap();
-        assert_eq!(
-            drained,
-            Some(("run_summaries".to_string(), "runs".to_string()))
-        );
+        assert_eq!(drained, Some(("run_summaries".to_string(), "runs".to_string())));
 
         let summary_count: i64 =
             sqlx::query_scalar("SELECT COUNT(*) FROM run_summaries WHERE run_id = $1")
@@ -1916,7 +1891,6 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(summary_count, 1);
-
         let pending: i64 = pg_test_support::scalar!(
             &pool,
             "SELECT COUNT(*) FROM projection_invalidation_log WHERE is_consumed = 0",
@@ -1928,12 +1902,7 @@ mod tests {
     async fn proposal_087_drain_unknown_invalidation_freezes_cursor() {
         let pool = crate::pg_fixture::registered("").await.unwrap();
         crate::repos::projection_invalidation::record_invalidation(
-            &pool,
-            "unknown_projection",
-            "unknown_source",
-            "key",
-            "upsert",
-            None,
+            &pool, "unknown_projection", "unknown_source", "key", "upsert", None,
         )
         .await
         .unwrap();
@@ -1941,12 +1910,8 @@ mod tests {
         let drained = drain_oldest_pending_invalidation(&pool).await.unwrap();
         assert_eq!(
             drained,
-            Some((
-                "unknown_projection".to_string(),
-                "unknown_source".to_string()
-            ))
+            Some(("unknown_projection".to_string(), "unknown_source".to_string()))
         );
-
         let poisoned: i64 = pg_test_support::scalar!(
             &pool,
             "SELECT is_poisoned FROM projection_cursors WHERE projection_name = 'unknown_projection' AND source_name = 'unknown_source'",
@@ -1964,7 +1929,6 @@ mod tests {
         .fetch_one(&pool)
         .await
         .unwrap();
-
         assert_eq!(
             index_exists, 1,
             "stage summary EXISTS(run_id, stage_id) must avoid a run-wide artifact scan"
@@ -1975,26 +1939,32 @@ mod tests {
     async fn p117_full_rebuild_publishes_one_run_list_readback_and_propagates_failures() {
         let pool = crate::pg_fixture::open("").await.unwrap();
         let writer = std::sync::Arc::new(crate::writer::DbWriter::new(pool.clone()));
-        crate::writer::register_shared_writer(&pool, writer.clone())
-            .await
-            .unwrap();
-        let idea_id = domain::ids::IdeaId::new();
-        let run_id = RunId::new();
-        let mut run = make_run(run_id, idea_id);
-        run.cancellation_settlement_log =
-            Some(r#"[{"terminal_status":"cancelled","session_close_succeeded":true}]"#.into());
-        crate::repos::ideas::insert(&pool, &make_idea(idea_id))
-            .await
-            .unwrap();
-        crate::repos::runs::insert(&pool, &run).await.unwrap();
-        let observed=crate::pg_fixture::WriteProbe::install(&pool,"publication_guards","UPDATE",
-           "NEW.relation='control_run_summaries' AND NEW.facts->'implementation_completion_json' IS DISTINCT FROM OLD.facts->'implementation_completion_json'",
-           "INSERT INTO @log@(entry) VALUES(NEW.identity)").await.unwrap();
+        crate::writer::register_shared_writer(&pool, writer.clone()).await.unwrap();
+        let run_id = seed_idea_and_run(
+            &pool,
+            Some(r#"[{"terminal_status":"cancelled","session_close_succeeded":true}]"#),
+        )
+        .await;
+
+        let observed = crate::pg_fixture::WriteProbe::install(
+            &pool,
+            "publication_guards",
+            "UPDATE",
+            "NEW.relation='control_run_summaries' AND NEW.facts->'implementation_completion_json' IS DISTINCT FROM OLD.facts->'implementation_completion_json'",
+            "INSERT INTO @log@(entry) VALUES(NEW.identity)",
+        )
+        .await
+        .unwrap();
         rebuild_all_for_run(&pool, run_id).await.unwrap();
-        let applications=observed.entries().await.unwrap().iter().filter(|v| **v==run_id.to_string()).count();
+        let applications = observed
+            .entries()
+            .await
+            .unwrap()
+            .iter()
+            .filter(|v| **v == run_id.to_string())
+            .count();
         let (cancellation, completion): (String, String) = sqlx::query_as(
-            "SELECT
-                    cancellation_settlement_summary, implementation_completion_json
+            "SELECT cancellation_settlement_summary, implementation_completion_json
              FROM run_summaries WHERE run_id = $1",
         )
         .bind(run_id.to_string())
@@ -2005,20 +1975,25 @@ mod tests {
         assert_eq!(cancellation, "1/1 agents settled, 1 sessions closed");
         assert!(serde_json::from_str::<serde_json::Value>(&completion).is_ok());
 
-        let fail_health_refresh=crate::pg_fixture::WriteProbe::install(&pool,"publication_guards","UPDATE",
-        "NEW.relation='control_runtime_health_summary'","RAISE EXCEPTION 'health projection unavailable'").await.unwrap();
+        let fail_health_refresh = crate::pg_fixture::WriteProbe::install(
+            &pool,
+            "publication_guards",
+            "UPDATE",
+            "NEW.relation='control_runtime_health_summary'",
+            "RAISE EXCEPTION 'health projection unavailable'",
+        )
+        .await
+        .unwrap();
         assert!(rebuild_all_for_run(&pool, run_id).await.is_err());
         let poisoned: i64 = sqlx::query_scalar(
             "SELECT is_poisoned FROM projection_cursors
-            WHERE projection_name='run_summaries' AND source_name='runs'",
+             WHERE projection_name='run_summaries' AND source_name='runs'",
         )
         .fetch_one(&pool)
         .await
         .unwrap();
         assert_eq!(poisoned, 1);
-        fail_health_refresh.remove()
-            .await
-            .unwrap();
+        fail_health_refresh.remove().await.unwrap();
         rebuild_all_for_run(&pool, run_id).await.unwrap();
         writer.shutdown().await;
     }

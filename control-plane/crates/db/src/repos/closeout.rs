@@ -77,7 +77,13 @@ pub async fn execute_closeout_transaction(
     .await?;
 
     // Step 1: Deactivate any previous active gate generation for this run.
-    deactivate_previous_gate_generation(&mut tx, &inputs.gate_result.run_id).await?;
+    deactivate_previous_generation(
+        &mut tx,
+        &inputs.gate_result.run_id,
+        PROPOSAL_GATE_RESULT_V1_CONTRACT_ID,
+        "deactivate previous gate generation",
+    )
+    .await?;
 
     // Step 2: Insert the new gate generation record.
     let gate_row_id = Uuid::new_v4().to_string();
@@ -105,7 +111,13 @@ pub async fn execute_closeout_transaction(
     .context("insert closeout gate generation")?;
 
     // Step 3: Deactivate any previous active readiness generation for this run.
-    deactivate_previous_readiness_generation(&mut tx, &inputs.readiness.run_id).await?;
+    deactivate_previous_generation(
+        &mut tx,
+        &inputs.readiness.run_id,
+        IMPLEMENTATION_CLOSEOUT_READINESS_V1_CONTRACT_ID,
+        "deactivate previous readiness generation",
+    )
+    .await?;
 
     // Step 4: Insert the new readiness generation record.
     let readiness_row_id = Uuid::new_v4().to_string();
@@ -481,20 +493,33 @@ async fn find_active_contract_status(
 /// implementation_closeout_readiness_v1 generation. Used as
 /// `previous_blocker_digest` on the next state-9 synthesis to detect
 /// soft-convergence (repeated identical blockers without diff or gate progress).
+async fn find_active_readiness_text_column(
+    pool: &PgPool,
+    run_id: &str,
+    sql: &'static str,
+    context: &'static str,
+) -> Result<Option<String>> {
+    let row: Option<Option<String>> = sqlx::query_scalar(sql)
+        .bind(run_id)
+        .bind(IMPLEMENTATION_CLOSEOUT_READINESS_V1_CONTRACT_ID)
+        .fetch_optional(pool)
+        .await
+        .context(context)?;
+    Ok(row.flatten())
+}
+
 pub async fn find_active_blocker_digest(pool: &PgPool, run_id: &str) -> Result<Option<String>> {
-    let row: Option<Option<String>> = sqlx::query_scalar(
+    find_active_readiness_text_column(
+        pool,
+        run_id,
         r#"SELECT blocker_digest
            FROM closeout_gate_generations
            WHERE run_id = $1 AND contract_id = $2 AND active = 1
            ORDER BY created_at DESC
            LIMIT 1"#,
+        "find_active_blocker_digest",
     )
-    .bind(run_id)
-    .bind(IMPLEMENTATION_CLOSEOUT_READINESS_V1_CONTRACT_ID)
-    .fetch_optional(pool)
     .await
-    .context("find_active_blocker_digest")?;
-    Ok(row.flatten())
 }
 
 /// P077: Read typed accepted risk lineage from the active closeout readiness
@@ -503,19 +528,18 @@ pub async fn find_active_accepted_risks(
     pool: &PgPool,
     run_id: &str,
 ) -> Result<Vec<RiskAcceptanceLineage>> {
-    let row: Option<Option<String>> = sqlx::query_scalar(
+    let raw = find_active_readiness_text_column(
+        pool,
+        run_id,
         r#"SELECT accepted_risks_json
            FROM closeout_gate_generations
            WHERE run_id = $1 AND contract_id = $2 AND active = 1
            ORDER BY created_at DESC
            LIMIT 1"#,
+        "find_active_accepted_risks",
     )
-    .bind(run_id)
-    .bind(IMPLEMENTATION_CLOSEOUT_READINESS_V1_CONTRACT_ID)
-    .fetch_optional(pool)
-    .await
-    .context("find_active_accepted_risks")?;
-    parse_accepted_risks_json(row.flatten().as_deref())
+    .await?;
+    parse_accepted_risks_json(raw.as_deref())
 }
 
 /// Return active artifact-contract generation IDs that feed closeout fingerprinting.
@@ -642,9 +666,11 @@ fn is_canonical_status_green(contract_id: &str, canonical_status: &str) -> bool 
     }
 }
 
-async fn deactivate_previous_gate_generation(
+async fn deactivate_previous_generation(
     tx: &mut Transaction<'_, Postgres>,
     run_id: &str,
+    contract_id: &str,
+    context: &'static str,
 ) -> Result<()> {
     sqlx::query(
         r#"
@@ -655,30 +681,10 @@ async fn deactivate_previous_gate_generation(
     )
     .bind(Utc::now().to_rfc3339())
     .bind(run_id)
-    .bind(PROPOSAL_GATE_RESULT_V1_CONTRACT_ID)
+    .bind(contract_id)
     .execute(&mut **tx)
     .await
-    .context("deactivate previous gate generation")?;
-    Ok(())
-}
-
-async fn deactivate_previous_readiness_generation(
-    tx: &mut Transaction<'_, Postgres>,
-    run_id: &str,
-) -> Result<()> {
-    sqlx::query(
-        r#"
-        UPDATE closeout_gate_generations
-        SET active = 0, updated_at = $1
-        WHERE run_id = $2 AND contract_id = $3 AND active = 1
-        "#,
-    )
-    .bind(Utc::now().to_rfc3339())
-    .bind(run_id)
-    .bind(IMPLEMENTATION_CLOSEOUT_READINESS_V1_CONTRACT_ID)
-    .execute(&mut **tx)
-    .await
-    .context("deactivate previous readiness generation")?;
+    .context(context)?;
     Ok(())
 }
 
@@ -722,6 +728,12 @@ mod tests {
             .await
             .expect("register shared DbWriter for test pool");
         pool
+    }
+
+    async fn setup_run() -> (PgPool, String) {
+        let pool = setup_test_db().await;
+        let run_id = insert_test_run(&pool).await;
+        (pool, run_id)
     }
 
     fn make_gate(run_id: &str, status: ProposalGateStatus) -> ProposalGateResult {
@@ -781,7 +793,6 @@ mod tests {
 
     async fn insert_test_run(pool: &PgPool) -> String {
         use domain::idea::Idea;
-
         use domain::run::Run;
 
         let idea = Idea {
@@ -805,150 +816,45 @@ mod tests {
         run_id
     }
 
-    #[tokio::test]
-    async fn closeout_transaction_commits_gate_and_readiness_atomically() {
-        let pool = setup_test_db().await;
-        let run_id = insert_test_run(&pool).await;
-
-        let gate = make_gate(&run_id, ProposalGateStatus::Passed);
-        let readiness = make_readiness(
-            &run_id,
-            CloseoutReadinessStatus::Ready,
-            CloseoutReadinessDecision::EnterManualRelease,
-        );
-
-        let result = execute_closeout_transaction(
-            &pool,
-            CloseoutTransactionInputs {
-                gate_result: &gate,
-                readiness: &readiness,
-                accepted_risks: &[],
-                blocker_digest: None,
-            },
-        )
-        .await
-        .unwrap();
-
-        assert_eq!(result.readiness_status, CloseoutReadinessStatus::Ready);
-        assert_eq!(
-            result.readiness_decision,
-            CloseoutReadinessDecision::EnterManualRelease
-        );
-
-        let active_gate = find_active_gate_generation(&pool, &run_id).await.unwrap();
-        assert!(active_gate.is_some());
-        assert_eq!(active_gate.unwrap().status, "passed");
-
-        let active_readiness = find_active_readiness_generation(&pool, &run_id)
-            .await
-            .unwrap();
-        assert!(active_readiness.is_some());
-        let active_readiness = active_readiness.unwrap();
-        assert_eq!(active_readiness.status, "ready");
-        assert_eq!(active_readiness.decision, "enter_manual_release");
-    }
-
-    #[tokio::test]
-    async fn second_closeout_transaction_supersedes_first() {
-        let pool = setup_test_db().await;
-        let run_id = insert_test_run(&pool).await;
-
-        let gate1 = make_gate(&run_id, ProposalGateStatus::Failed);
-        let readiness1 = make_readiness(
-            &run_id,
-            CloseoutReadinessStatus::NotReady,
-            CloseoutReadinessDecision::ReturnToCodeRefine,
-        );
+    async fn run_closeout(
+        pool: &PgPool,
+        gate_result: &ProposalGateResult,
+        readiness: &CloseoutReadiness,
+        accepted_risks: &[RiskAcceptanceLineage],
+        blocker_digest: Option<&str>,
+    ) -> CloseoutTransactionResult {
         execute_closeout_transaction(
-            &pool,
+            pool,
             CloseoutTransactionInputs {
-                gate_result: &gate1,
-                readiness: &readiness1,
-                accepted_risks: &[],
-                blocker_digest: Some("digest-attempt-1"),
+                gate_result,
+                readiness,
+                accepted_risks,
+                blocker_digest,
             },
         )
         .await
-        .unwrap();
+        .unwrap()
+    }
 
-        let gate2 = make_gate(&run_id, ProposalGateStatus::Passed);
-        let readiness2 = make_readiness(
-            &run_id,
-            CloseoutReadinessStatus::Ready,
-            CloseoutReadinessDecision::EnterManualRelease,
-        );
-        execute_closeout_transaction(
-            &pool,
+    async fn run_closeout_with_rebuild(
+        pool: &PgPool,
+        gate_result: &ProposalGateResult,
+        readiness: &CloseoutReadiness,
+        blocker_digest: Option<&str>,
+    ) -> CloseoutTransactionResult {
+        execute_closeout_transaction_with_projection_rebuild(
+            pool,
             CloseoutTransactionInputs {
-                gate_result: &gate2,
-                readiness: &readiness2,
+                gate_result,
+                readiness,
                 accepted_risks: &[],
-                blocker_digest: Some("digest-attempt-2"),
+                blocker_digest,
             },
         )
         .await
-        .unwrap();
-
-        let active_gate = find_active_gate_generation(&pool, &run_id)
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(active_gate.status, "passed");
-
-        let active_readiness = find_active_readiness_generation(&pool, &run_id)
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(active_readiness.status, "ready");
+        .unwrap()
     }
 
-    #[tokio::test]
-    async fn no_active_generation_returns_none() {
-        let pool = setup_test_db().await;
-        let run_id = insert_test_run(&pool).await;
-
-        let gate = find_active_gate_generation(&pool, &run_id).await.unwrap();
-        assert!(gate.is_none(), "no gate generation should exist yet");
-
-        let readiness = find_active_readiness_generation(&pool, &run_id)
-            .await
-            .unwrap();
-        assert!(
-            readiness.is_none(),
-            "no readiness generation should exist yet"
-        );
-    }
-
-    #[tokio::test]
-    async fn find_closeout_readiness_mode_returns_none_for_null_column() {
-        let pool = setup_test_db().await;
-        let run_id = insert_test_run(&pool).await;
-
-        let mode = find_closeout_readiness_mode(&pool, &run_id).await.unwrap();
-        assert!(mode.is_none(), "mode column should be NULL for new runs");
-    }
-
-    #[tokio::test]
-    async fn closeout_readiness_mode_can_be_set_on_run() {
-        let pool = setup_test_db().await;
-        let run_id = insert_test_run(&pool).await;
-
-        sqlx::query("UPDATE runs SET closeout_readiness_mode = 'enforcement' WHERE id = $1")
-            .bind(&run_id)
-            .execute(&pool)
-            .await
-            .unwrap();
-
-        let mode = find_closeout_readiness_mode(&pool, &run_id)
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(mode, "enforcement");
-    }
-
-    /// P077 BLK-006: helpers for inserting active artifact-contract generations
-    /// in tests. Bypasses the upsert API and writes directly so tests can
-    /// freely fixture the `compute_controlled_reports_green` matrix.
     async fn insert_active_contract(
         pool: &PgPool,
         run_id: &str,
@@ -972,7 +878,6 @@ mod tests {
             canonical_status,
             &now,
         );
-
         sqlx::query(
             r#"WITH proposed AS MATERIALIZED (
     SELECT ($1)::text AS run_id, ($2)::text AS contract_id, ($3)::text AS generation_id, ($4)::text AS updated_at
@@ -995,234 +900,229 @@ SELECT * FROM changed UNION ALL SELECT * FROM added"#,
         .unwrap();
     }
 
-    #[tokio::test]
-    async fn controlled_reports_green_is_none_when_all_missing() {
-        let pool = setup_test_db().await;
-        let run_id = insert_test_run(&pool).await;
+    async fn assert_reports_green(entries: &[(&str, &str)], expected: Option<bool>) {
+        let (pool, run_id) = setup_run().await;
+        for &(contract_id, status) in entries {
+            insert_active_contract(&pool, &run_id, contract_id, status).await;
+        }
+        assert_eq!(compute_controlled_reports_green(&pool, &run_id).await.unwrap(), expected);
+    }
 
-        let result = compute_controlled_reports_green(&pool, &run_id)
+    async fn projected_active(pool: &PgPool, run_id: domain::ids::RunId) -> serde_json::Value {
+        artifact_contracts::find_run_state_projection(pool, run_id)
             .await
-            .unwrap();
-        assert_eq!(result, None);
+            .unwrap()
+            .expect("projection must exist after rebuild")
+            .run_state_json["active_artifacts"]
+            .clone()
     }
 
     #[tokio::test]
-    async fn controlled_reports_green_is_some_true_when_all_green() {
-        let pool = setup_test_db().await;
-        let run_id = insert_test_run(&pool).await;
-
-        insert_active_contract(&pool, &run_id, "audit_report_v1", "implemented").await;
-        insert_active_contract(&pool, &run_id, "docs_report_v1", "pass").await;
-        insert_active_contract(&pool, &run_id, "security_report_v1", "pass").await;
-        insert_active_contract(&pool, &run_id, "prepush_review_v1", "pass").await;
-        insert_active_contract(&pool, &run_id, "tests_result_v1", "green").await;
-
-        let result = compute_controlled_reports_green(&pool, &run_id)
-            .await
-            .unwrap();
-        assert_eq!(result, Some(true));
-    }
-
-    #[tokio::test]
-    async fn controlled_reports_green_treats_docs_not_needed_as_green() {
-        let pool = setup_test_db().await;
-        let run_id = insert_test_run(&pool).await;
-
-        insert_active_contract(&pool, &run_id, "audit_report_v1", "implemented").await;
-        insert_active_contract(&pool, &run_id, "docs_report_v1", "not_needed").await;
-        insert_active_contract(&pool, &run_id, "security_report_v1", "pass").await;
-        insert_active_contract(&pool, &run_id, "prepush_review_v1", "pass").await;
-        insert_active_contract(&pool, &run_id, "tests_result_v1", "green").await;
-
-        let result = compute_controlled_reports_green(&pool, &run_id)
-            .await
-            .unwrap();
-        assert_eq!(result, Some(true));
-    }
-
-    #[tokio::test]
-    async fn controlled_reports_green_is_some_false_when_any_not_green() {
-        let pool = setup_test_db().await;
-        let run_id = insert_test_run(&pool).await;
-
-        insert_active_contract(&pool, &run_id, "audit_report_v1", "needs_code_fixes").await;
-        insert_active_contract(&pool, &run_id, "docs_report_v1", "pass").await;
-        insert_active_contract(&pool, &run_id, "security_report_v1", "pass").await;
-        insert_active_contract(&pool, &run_id, "prepush_review_v1", "pass").await;
-        insert_active_contract(&pool, &run_id, "tests_result_v1", "green").await;
-
-        let result = compute_controlled_reports_green(&pool, &run_id)
-            .await
-            .unwrap();
-        assert_eq!(result, Some(false));
-    }
-
-    #[tokio::test]
-    async fn closeout_summary_reads_audit_status_from_active_audit_report_contract() {
-        let pool = setup_test_db().await;
-        let run_id = insert_test_run(&pool).await;
-
+    async fn closeout_transaction_commits_gate_and_readiness_atomically() {
+        let (pool, run_id) = setup_run().await;
         let gate = make_gate(&run_id, ProposalGateStatus::Passed);
         let readiness = make_readiness(
             &run_id,
-            CloseoutReadinessStatus::NotReady,
-            CloseoutReadinessDecision::ReturnToCodeRefine,
-        );
-        execute_closeout_transaction(
-            &pool,
-            CloseoutTransactionInputs {
-                gate_result: &gate,
-                readiness: &readiness,
-                accepted_risks: &[],
-                blocker_digest: None,
-            },
-        )
-        .await
-        .unwrap();
-        insert_active_contract(&pool, &run_id, "audit_report_v1", "needs_code_fixes").await;
-
-        let summary = load_closeout_readiness_summary(&pool, &run_id)
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(summary.gate_status, ProposalGateStatus::Passed);
-        assert_eq!(summary.audit_status.as_deref(), Some("needs_code_fixes"));
-    }
-
-    #[tokio::test]
-    async fn closeout_summary_reads_accepted_risk_lineage_from_active_readiness_generation() {
-        let pool = setup_test_db().await;
-        let run_id = insert_test_run(&pool).await;
-        let risks = vec![make_risk_lineage()];
-
-        let gate = make_gate(&run_id, ProposalGateStatus::Waived);
-        let readiness = make_readiness(
-            &run_id,
-            CloseoutReadinessStatus::ReadyWithRisks,
+            CloseoutReadinessStatus::Ready,
             CloseoutReadinessDecision::EnterManualRelease,
         );
-        execute_closeout_transaction(
-            &pool,
-            CloseoutTransactionInputs {
-                gate_result: &gate,
-                readiness: &readiness,
-                accepted_risks: &risks,
-                blocker_digest: None,
-            },
-        )
-        .await
-        .unwrap();
-
-        let summary = load_closeout_readiness_summary(&pool, &run_id)
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(summary.accepted_risk_count, 1);
+        let result = run_closeout(&pool, &gate, &readiness, &[], None).await;
         assert_eq!(
-            find_active_accepted_risks(&pool, &run_id).await.unwrap(),
-            risks
+            (&result.readiness_status, &result.readiness_decision),
+            (&CloseoutReadinessStatus::Ready, &CloseoutReadinessDecision::EnterManualRelease),
         );
+        assert_eq!(find_active_gate_generation(&pool, &run_id).await.unwrap().unwrap().status, "passed");
+        let active_readiness = find_active_readiness_generation(&pool, &run_id).await.unwrap().unwrap();
+        assert_eq!((active_readiness.status.as_str(), active_readiness.decision.as_str()), ("ready", "enter_manual_release"));
     }
 
     #[tokio::test]
-    async fn controlled_reports_green_definitive_block_overrides_missing() {
-        let pool = setup_test_db().await;
-        let run_id = insert_test_run(&pool).await;
-
-        // tests are red; docs_report missing → block dominates over missing.
-        insert_active_contract(&pool, &run_id, "audit_report_v1", "implemented").await;
-        insert_active_contract(&pool, &run_id, "security_report_v1", "pass").await;
-        insert_active_contract(&pool, &run_id, "prepush_review_v1", "pass").await;
-        insert_active_contract(&pool, &run_id, "tests_result_v1", "red").await;
-
-        let result = compute_controlled_reports_green(&pool, &run_id)
-            .await
-            .unwrap();
-        assert_eq!(result, Some(false));
-    }
-
-    #[tokio::test]
-    async fn blocker_digest_persists_and_round_trips() {
-        let pool = setup_test_db().await;
-        let run_id = insert_test_run(&pool).await;
-
-        // No prior generation → None.
-        let digest = find_active_blocker_digest(&pool, &run_id).await.unwrap();
-        assert_eq!(digest, None);
-
-        // First attempt with a digest.
+    async fn second_closeout_transaction_supersedes_first() {
+        let (pool, run_id) = setup_run().await;
         let gate1 = make_gate(&run_id, ProposalGateStatus::Failed);
         let readiness1 = make_readiness(
             &run_id,
             CloseoutReadinessStatus::NotReady,
             CloseoutReadinessDecision::ReturnToCodeRefine,
         );
-        execute_closeout_transaction(
-            &pool,
-            CloseoutTransactionInputs {
-                gate_result: &gate1,
-                readiness: &readiness1,
-                accepted_risks: &[],
-                blocker_digest: Some("abc123"),
-            },
+        run_closeout(&pool, &gate1, &readiness1, &[], Some("digest-attempt-1")).await;
+
+        let gate2 = make_gate(&run_id, ProposalGateStatus::Passed);
+        let readiness2 = make_readiness(
+            &run_id,
+            CloseoutReadinessStatus::Ready,
+            CloseoutReadinessDecision::EnterManualRelease,
+        );
+        run_closeout(&pool, &gate2, &readiness2, &[], Some("digest-attempt-2")).await;
+
+        assert_eq!(find_active_gate_generation(&pool, &run_id).await.unwrap().unwrap().status, "passed");
+        assert_eq!(find_active_readiness_generation(&pool, &run_id).await.unwrap().unwrap().status, "ready");
+    }
+
+    #[tokio::test]
+    async fn no_active_generation_returns_none() {
+        let (pool, run_id) = setup_run().await;
+        assert!(find_active_gate_generation(&pool, &run_id).await.unwrap().is_none());
+        assert!(find_active_readiness_generation(&pool, &run_id).await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn find_closeout_readiness_mode_returns_none_for_null_column() {
+        let (pool, run_id) = setup_run().await;
+        assert!(find_closeout_readiness_mode(&pool, &run_id).await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn closeout_readiness_mode_can_be_set_on_run() {
+        let (pool, run_id) = setup_run().await;
+        sqlx::query("UPDATE runs SET closeout_readiness_mode = 'enforcement' WHERE id = $1")
+            .bind(&run_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(find_closeout_readiness_mode(&pool, &run_id).await.unwrap().as_deref(), Some("enforcement"));
+    }
+
+    #[tokio::test]
+    async fn controlled_reports_green_is_none_when_all_missing() {
+        assert_reports_green(&[], None).await;
+    }
+
+    #[tokio::test]
+    async fn controlled_reports_green_is_some_true_when_all_green() {
+        assert_reports_green(
+            &[
+                ("audit_report_v1", "implemented"),
+                ("docs_report_v1", "pass"),
+                ("security_report_v1", "pass"),
+                ("prepush_review_v1", "pass"),
+                ("tests_result_v1", "green"),
+            ],
+            Some(true),
         )
-        .await
-        .unwrap();
+        .await;
+    }
 
-        let digest = find_active_blocker_digest(&pool, &run_id).await.unwrap();
-        assert_eq!(digest.as_deref(), Some("abc123"));
+    #[tokio::test]
+    async fn controlled_reports_green_treats_docs_not_needed_as_green() {
+        assert_reports_green(
+            &[
+                ("audit_report_v1", "implemented"),
+                ("docs_report_v1", "not_needed"),
+                ("security_report_v1", "pass"),
+                ("prepush_review_v1", "pass"),
+                ("tests_result_v1", "green"),
+            ],
+            Some(true),
+        )
+        .await;
+    }
 
-        // Second attempt supersedes — only the active row is read.
+    #[tokio::test]
+    async fn controlled_reports_green_is_some_false_when_any_not_green() {
+        assert_reports_green(
+            &[
+                ("audit_report_v1", "needs_code_fixes"),
+                ("docs_report_v1", "pass"),
+                ("security_report_v1", "pass"),
+                ("prepush_review_v1", "pass"),
+                ("tests_result_v1", "green"),
+            ],
+            Some(false),
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn closeout_summary_reads_audit_status_from_active_audit_report_contract() {
+        let (pool, run_id) = setup_run().await;
+        let gate = make_gate(&run_id, ProposalGateStatus::Passed);
+        let readiness = make_readiness(
+            &run_id,
+            CloseoutReadinessStatus::NotReady,
+            CloseoutReadinessDecision::ReturnToCodeRefine,
+        );
+        run_closeout(&pool, &gate, &readiness, &[], None).await;
+        insert_active_contract(&pool, &run_id, "audit_report_v1", "needs_code_fixes").await;
+
+        let summary = load_closeout_readiness_summary(&pool, &run_id).await.unwrap().unwrap();
+        assert_eq!(summary.gate_status, ProposalGateStatus::Passed);
+        assert_eq!(summary.audit_status.as_deref(), Some("needs_code_fixes"));
+    }
+
+    #[tokio::test]
+    async fn closeout_summary_reads_accepted_risk_lineage_from_active_readiness_generation() {
+        let (pool, run_id) = setup_run().await;
+        let risks = vec![make_risk_lineage()];
+        let gate = make_gate(&run_id, ProposalGateStatus::Waived);
+        let readiness = make_readiness(
+            &run_id,
+            CloseoutReadinessStatus::ReadyWithRisks,
+            CloseoutReadinessDecision::EnterManualRelease,
+        );
+        run_closeout(&pool, &gate, &readiness, &risks, None).await;
+
+        let summary = load_closeout_readiness_summary(&pool, &run_id).await.unwrap().unwrap();
+        assert_eq!(summary.accepted_risk_count, 1);
+        assert_eq!(find_active_accepted_risks(&pool, &run_id).await.unwrap(), risks);
+    }
+
+    #[tokio::test]
+    async fn controlled_reports_green_definitive_block_overrides_missing() {
+        assert_reports_green(
+            &[
+                ("audit_report_v1", "implemented"),
+                ("security_report_v1", "pass"),
+                ("prepush_review_v1", "pass"),
+                ("tests_result_v1", "red"),
+            ],
+            Some(false),
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn blocker_digest_persists_and_round_trips() {
+        let (pool, run_id) = setup_run().await;
+        assert_eq!(find_active_blocker_digest(&pool, &run_id).await.unwrap(), None);
+
+        let gate1 = make_gate(&run_id, ProposalGateStatus::Failed);
+        let readiness1 = make_readiness(
+            &run_id,
+            CloseoutReadinessStatus::NotReady,
+            CloseoutReadinessDecision::ReturnToCodeRefine,
+        );
+        run_closeout(&pool, &gate1, &readiness1, &[], Some("abc123")).await;
+        assert_eq!(find_active_blocker_digest(&pool, &run_id).await.unwrap().as_deref(), Some("abc123"));
+
         let gate2 = make_gate(&run_id, ProposalGateStatus::Failed);
         let readiness2 = make_readiness(
             &run_id,
             CloseoutReadinessStatus::NotReady,
             CloseoutReadinessDecision::AwaitOperatorDecision,
         );
-        execute_closeout_transaction(
-            &pool,
-            CloseoutTransactionInputs {
-                gate_result: &gate2,
-                readiness: &readiness2,
-                accepted_risks: &[],
-                blocker_digest: Some("def456"),
-            },
-        )
-        .await
-        .unwrap();
-
-        let digest = find_active_blocker_digest(&pool, &run_id).await.unwrap();
-        assert_eq!(digest.as_deref(), Some("def456"));
+        run_closeout(&pool, &gate2, &readiness2, &[], Some("def456")).await;
+        assert_eq!(find_active_blocker_digest(&pool, &run_id).await.unwrap().as_deref(), Some("def456"));
     }
 
     #[tokio::test]
     async fn controlled_reports_green_is_none_when_partial() {
-        let pool = setup_test_db().await;
-        let run_id = insert_test_run(&pool).await;
-
-        insert_active_contract(&pool, &run_id, "audit_report_v1", "implemented").await;
-        insert_active_contract(&pool, &run_id, "docs_report_v1", "pass").await;
-        // security, prepush, tests missing.
-
-        let result = compute_controlled_reports_green(&pool, &run_id)
-            .await
-            .unwrap();
-        assert_eq!(result, None);
+        assert_reports_green(
+            &[
+                ("audit_report_v1", "implemented"),
+                ("docs_report_v1", "pass"),
+            ],
+            None,
+        )
+        .await;
     }
 
-    /// P077 projection parity: after execute_closeout_transaction_with_projection_rebuild,
-    /// the exported run-state active_artifacts map must contain both proposal_gate_result_v1
-    /// and implementation_closeout_readiness_v1 so downstream consumers (GraphQL, MCP runs.get)
-    /// observe P077 truth via the canonical projection path.
     #[tokio::test]
     async fn p077_projection_parity_after_closeout_transaction() {
         use domain::closeout_readiness::CloseoutFingerprint;
 
-        let pool = setup_test_db().await;
-        let run_id_str = insert_test_run(&pool).await;
+        let (pool, run_id_str) = setup_run().await;
         let run_id: domain::ids::RunId = run_id_str.parse().unwrap();
-
-        // Supply a fingerprint on the readiness so fingerprint_hash propagation can be asserted.
         let test_fingerprint = CloseoutFingerprint {
             proposal_or_freeze_digest: "sha256:aabbcc".into(),
             run_id: run_id_str.clone(),
@@ -1235,7 +1135,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added"#,
             computed_at: Utc::now(),
             latency_ms: 5,
         };
-        let expected_fingerprint_hash = test_fingerprint.short_hash();
+        let expected_fp = test_fingerprint.short_hash();
 
         let gate = make_gate(&run_id_str, ProposalGateStatus::Passed);
         let mut readiness = make_readiness(
@@ -1244,143 +1144,34 @@ SELECT * FROM changed UNION ALL SELECT * FROM added"#,
             CloseoutReadinessDecision::EnterManualRelease,
         );
         readiness.fingerprint = Some(test_fingerprint);
-        let gate_gen_id = gate.generation_id.clone();
-        let readiness_gen_id = readiness.generation_id.clone();
+        let (gate_gen_id, readiness_gen_id) = (gate.generation_id.clone(), readiness.generation_id.clone());
 
-        execute_closeout_transaction_with_projection_rebuild(
-            &pool,
-            CloseoutTransactionInputs {
-                gate_result: &gate,
-                readiness: &readiness,
-                accepted_risks: &[],
-                blocker_digest: None,
-            },
-        )
-        .await
-        .unwrap();
-
-        let projection = artifact_contracts::find_run_state_projection(&pool, run_id)
-            .await
-            .unwrap()
-            .expect("projection must exist after rebuild");
-
-        let active = projection
-            .run_state_json
-            .get("active_artifacts")
-            .expect("run_state_json must have active_artifacts");
-
-        assert!(
-            active.get("proposal_gate_result_v1").is_some(),
-            "proposal_gate_result_v1 must be present in projected active_artifacts"
-        );
-        assert!(
-            active.get("implementation_closeout_readiness_v1").is_some(),
-            "implementation_closeout_readiness_v1 must be present in projected active_artifacts"
-        );
-
-        // generation_id round-trip: projected generation_id must match what was committed.
+        run_closeout_with_rebuild(&pool, &gate, &readiness, None).await;
+        let active = projected_active(&pool, run_id).await;
         let gate_entry = &active["proposal_gate_result_v1"];
-        assert_eq!(
-            gate_entry.get("generation_id").and_then(|v| v.as_str()),
-            Some(gate_gen_id.as_str()),
-            "projected gate generation_id must round-trip through the transaction"
-        );
         let readiness_entry = &active["implementation_closeout_readiness_v1"];
-        assert_eq!(
-            readiness_entry
-                .get("generation_id")
-                .and_then(|v| v.as_str()),
-            Some(readiness_gen_id.as_str()),
-            "projected readiness generation_id must round-trip through the transaction"
-        );
+        assert_eq!(gate_entry.get("generation_id").and_then(|v| v.as_str()), Some(gate_gen_id.as_str()));
+        assert_eq!(readiness_entry.get("generation_id").and_then(|v| v.as_str()), Some(readiness_gen_id.as_str()));
+        assert_eq!(gate_entry.get("raw_status").and_then(|v| v.as_str()), Some("passed"));
+        assert_eq!(readiness_entry.get("decision").and_then(|v| v.as_str()), Some("enter_manual_release"));
+        assert_eq!(readiness_entry.get("fingerprint_hash").and_then(|v| v.as_str()), Some(expected_fp.as_str()));
+        assert!(gate_entry.get("fingerprint_hash").map(|v| v.is_null()).unwrap_or(true));
 
-        // Projected gate status and readiness decision must be correct.
-        assert_eq!(
-            gate_entry.get("raw_status").and_then(|v| v.as_str()),
-            Some("passed"),
-            "projected gate status must be 'passed'"
-        );
-        assert_eq!(
-            readiness_entry.get("decision").and_then(|v| v.as_str()),
-            Some("enter_manual_release"),
-            "projected readiness decision must be 'enter_manual_release'"
-        );
-
-        // fingerprint_hash propagation: readiness was given a fingerprint, so hash must appear.
-        assert_eq!(
-            readiness_entry
-                .get("fingerprint_hash")
-                .and_then(|v| v.as_str()),
-            Some(expected_fingerprint_hash.as_str()),
-            "projected readiness fingerprint_hash must match the committed fingerprint short_hash"
-        );
-        // Gate row has no fingerprint, so fingerprint_hash must be null/absent.
-        assert!(
-            gate_entry
-                .get("fingerprint_hash")
-                .map(|v| v.is_null())
-                .unwrap_or(true),
-            "projected gate fingerprint_hash must be null when no fingerprint was supplied"
-        );
-
-        // Supersession: a second closeout transaction must supersede the first pair in the projection.
         let gate2 = make_gate(&run_id_str, ProposalGateStatus::Waived);
         let readiness2 = make_readiness(
             &run_id_str,
             CloseoutReadinessStatus::ReadyWithRisks,
             CloseoutReadinessDecision::EnterManualRelease,
         );
-        let gate2_gen_id = gate2.generation_id.clone();
-        let readiness2_gen_id = readiness2.generation_id.clone();
+        let (gate2_gen_id, readiness2_gen_id) = (gate2.generation_id.clone(), readiness2.generation_id.clone());
 
-        execute_closeout_transaction_with_projection_rebuild(
-            &pool,
-            CloseoutTransactionInputs {
-                gate_result: &gate2,
-                readiness: &readiness2,
-                accepted_risks: &[],
-                blocker_digest: Some("digest-pass-2"),
-            },
-        )
-        .await
-        .unwrap();
-
-        let projection2 = artifact_contracts::find_run_state_projection(&pool, run_id)
-            .await
-            .unwrap()
-            .expect("projection must exist after second rebuild");
-
-        let active2 = projection2
-            .run_state_json
-            .get("active_artifacts")
-            .expect("run_state_json must have active_artifacts after second transaction");
-
-        // Second generation IDs must now be active.
-        let gate2_entry = &active2["proposal_gate_result_v1"];
-        assert_eq!(
-            gate2_entry.get("generation_id").and_then(|v| v.as_str()),
-            Some(gate2_gen_id.as_str()),
-            "second closeout transaction must supersede gate: projection must show new generation_id"
-        );
-        let readiness2_entry = &active2["implementation_closeout_readiness_v1"];
-        assert_eq!(
-            readiness2_entry.get("generation_id").and_then(|v| v.as_str()),
-            Some(readiness2_gen_id.as_str()),
-            "second closeout transaction must supersede readiness: projection must show new generation_id"
-        );
-
-        // First generation IDs must NOT appear in the projection (superseded, active=0).
-        assert_ne!(
-            gate2_entry.get("generation_id").and_then(|v| v.as_str()),
-            Some(gate_gen_id.as_str()),
-            "first gate generation_id must not appear after supersession"
-        );
-        assert_ne!(
-            readiness2_entry
-                .get("generation_id")
-                .and_then(|v| v.as_str()),
-            Some(readiness_gen_id.as_str()),
-            "first readiness generation_id must not appear after supersession"
-        );
+        run_closeout_with_rebuild(&pool, &gate2, &readiness2, Some("digest-pass-2")).await;
+        let active2 = projected_active(&pool, run_id).await;
+        let gate2_gen = active2["proposal_gate_result_v1"].get("generation_id").and_then(|v| v.as_str());
+        let readiness2_gen = active2["implementation_closeout_readiness_v1"].get("generation_id").and_then(|v| v.as_str());
+        assert_eq!(gate2_gen, Some(gate2_gen_id.as_str()));
+        assert_eq!(readiness2_gen, Some(readiness2_gen_id.as_str()));
+        assert_ne!(gate2_gen, Some(gate_gen_id.as_str()));
+        assert_ne!(readiness2_gen, Some(readiness_gen_id.as_str()));
     }
 }

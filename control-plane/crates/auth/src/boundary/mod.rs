@@ -76,26 +76,13 @@ const VALID_DENIAL_REASON_CODES: &[&str] = &[
     "IDEMPOTENCY_CONFLICT",
 ];
 
-// ── Client visibility enum (deny.client_visibility) ──────────────────────
-// Extends the denial_reason_code set with HTTP/GraphQL layer codes.
+// ── Client visibility codes (deny.client_visibility) ─────────────────────
+// Extends VALID_DENIAL_REASON_CODES with HTTP/GraphQL layer codes.
+// boundary-no-op: structural deduplication only; accepted code sets and decisions unchanged.
 
-const VALID_CLIENT_VISIBILITY_CODES: &[&str] = &[
-    "UNAUTHENTICATED",
-    "AMBIGUOUS_CALLER",
-    "CAPABILITY_OUT_OF_SCOPE",
-    "NON_APPROVAL_MUTATION",
-    "APPROVAL_NOT_ACTIONABLE",
-    "OBSERVER_SCOPE",
-    "BREAK_GLASS_DISABLED",
-    "MATRIX_NO_ROW",
-    "E_AUDIT_UNAVAILABLE",
-    "E_FIXTURE_DIGEST_MISMATCH",
-    "SQLITE_CONTENTION_RETRY_EXHAUSTED",
-    "IDEMPOTENCY_CONFLICT",
-    // HTTP/GraphQL layer codes for denial visibility at the response level.
-    "FORBIDDEN",
-    "UNAUTHORIZED",
-];
+fn is_valid_client_visibility(code: &str) -> bool {
+    VALID_DENIAL_REASON_CODES.contains(&code) || matches!(code, "FORBIDDEN" | "UNAUTHORIZED")
+}
 
 // ── Valid enum_casing values ─────────────────────────────────────────────
 
@@ -296,33 +283,25 @@ pub struct RedactionSpec {
 
 // ── Row ID grammar ───────────────────────────────────────────────────────
 
+fn is_ident_segment(s: &str) -> bool {
+    !s.is_empty()
+        && s.chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+}
+
 /// Validate row_id grammar:
 /// `^p081\.[a-z0-9_]+\.(transport_segment)\.[a-z0-9_]+$`
 /// Second segment must equal caller_class. Third segment must be a valid transport.
 /// All segments must match `[a-z0-9_]+`.
 fn validate_row_id_grammar(row_id: &str) -> Result<(String, String), FixtureErrorCode> {
     let parts: Vec<&str> = row_id.split('.').collect();
-    if parts.len() != 4 {
+    if parts.len() != 4 || parts[0] != "p081" || !parts.iter().all(|p| is_ident_segment(p)) {
         return Err(FixtureErrorCode::EInvalidRowId);
     }
-    if parts[0] != "p081" {
-        return Err(FixtureErrorCode::EInvalidRowId);
-    }
-    for part in &parts {
-        if part.is_empty()
-            || !part
-                .chars()
-                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
-        {
-            return Err(FixtureErrorCode::EInvalidRowId);
-        }
-    }
-    let caller_class_segment = parts[1];
-    let transport_segment = parts[2];
-    if !VALID_TRANSPORTS.contains(&transport_segment) {
-        return Err(FixtureErrorCode::EInvalidRowId);
-    }
-    if !VALID_CALLER_CLASSES.contains(&caller_class_segment) {
+    let (caller_class_segment, transport_segment) = (parts[1], parts[2]);
+    if !VALID_TRANSPORTS.contains(&transport_segment)
+        || !VALID_CALLER_CLASSES.contains(&caller_class_segment)
+    {
         return Err(FixtureErrorCode::EInvalidRowId);
     }
     Ok((
@@ -414,17 +393,17 @@ pub fn validate_fixture(fixture: &BoundaryMatrixFixture) -> FixtureValidationRes
                 );
             }
         }
-        if row.transports.is_empty() {
-            push(
-                E::ENullability,
-                format!("row '{}': transports must be non-empty", row.row_id),
-            );
-        }
-        if row.actions.is_empty() {
-            push(
-                E::ENullability,
-                format!("row '{}': actions must be non-empty", row.row_id),
-            );
+        for (field, empty) in [
+            ("transports", row.transports.is_empty()),
+            ("actions", row.actions.is_empty()),
+            ("required_tests", row.required_tests.is_empty()),
+        ] {
+            if empty {
+                push(
+                    E::ENullability,
+                    format!("row '{}': {field} must be non-empty", row.row_id),
+                );
+            }
         }
         for action in &row.actions {
             if action == "*" {
@@ -454,11 +433,7 @@ pub fn validate_fixture(fixture: &BoundaryMatrixFixture) -> FixtureValidationRes
                     );
                 }
                 let prefix = &action[..action.len() - 2];
-                if prefix.is_empty()
-                    || !prefix
-                        .chars()
-                        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
-                {
+                if !is_ident_segment(prefix) {
                     push(
                         E::EInvalidActionGrammar,
                         format!(
@@ -491,11 +466,6 @@ pub fn validate_fixture(fixture: &BoundaryMatrixFixture) -> FixtureValidationRes
                 VALID_DENIAL_REASON_CODES,
             ),
             (
-                "deny.client_visibility",
-                row.deny.client_visibility.as_str(),
-                VALID_CLIENT_VISIBILITY_CODES,
-            ),
-            (
                 "redaction.mode",
                 row.redaction.mode.as_str(),
                 VALID_REDACTION_MODES,
@@ -508,6 +478,15 @@ pub fn validate_fixture(fixture: &BoundaryMatrixFixture) -> FixtureValidationRes
                 );
             }
         }
+        if !is_valid_client_visibility(&row.deny.client_visibility) {
+            push(
+                E::EUnknownEnum,
+                format!(
+                    "row '{}': unknown deny.client_visibility '{}'",
+                    row.row_id, row.deny.client_visibility
+                ),
+            );
+        }
         if let Some(phase) = row.deprecated_after_phase.filter(|p| !(1..=6).contains(p)) {
             push(
                 E::ENullability,
@@ -515,12 +494,6 @@ pub fn validate_fixture(fixture: &BoundaryMatrixFixture) -> FixtureValidationRes
                     "row '{}': deprecated_after_phase {phase} is out of range 1..=6",
                     row.row_id
                 ),
-            );
-        }
-        if row.required_tests.is_empty() {
-            push(
-                E::ENullability,
-                format!("row '{}': required_tests must be non-empty", row.row_id),
             );
         }
         if !row.allow.conditions.is_empty() {

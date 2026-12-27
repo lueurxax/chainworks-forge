@@ -30,26 +30,19 @@ async fn postgres_preserves_expanded_ordinal_bound_to_512() {
     }
 
     // 2. Runs
-    sqlx::query("INSERT INTO runs(id, idea_id, status, workflow_id, workflow_title, workspace_root, artifact_root, started_at) VALUES ($1, $2, 'blocked', 'wf', 'WF', '/repo', '/meta', '2026-09-27T00:00:00Z')")
-        .bind(source_prep)
-        .bind(idea_prep)
-        .execute(&pool)
-        .await
-        .unwrap();
-
-    sqlx::query("INSERT INTO runs(id, idea_id, status, workflow_id, workflow_title, workspace_root, artifact_root, started_at) VALUES ($1, $2, 'blocked', 'wf', 'WF', '/repo', '/meta', '2026-09-27T00:00:00Z')")
-        .bind(source_act)
-        .bind(idea_act)
-        .execute(&pool)
-        .await
-        .unwrap();
-
-    sqlx::query("INSERT INTO runs(id, idea_id, status, workflow_id, workflow_title, workspace_root, artifact_root, started_at) VALUES ($1, $2, 'pending', 'wf', 'WF', '/repo', '/meta', '2026-09-27T00:00:00Z')")
-        .bind(successor_act)
-        .bind(idea_act)
-        .execute(&pool)
-        .await
-        .unwrap();
+    for (run_id, idea_id, status) in [
+        (source_prep, idea_prep, "blocked"),
+        (source_act, idea_act, "blocked"),
+        (successor_act, idea_act, "pending"),
+    ] {
+        sqlx::query("INSERT INTO runs(id, idea_id, status, workflow_id, workflow_title, workspace_root, artifact_root, started_at) VALUES ($1, $2, $3, 'wf', 'WF', '/repo', '/meta', '2026-09-27T00:00:00Z')")
+            .bind(run_id)
+            .bind(idea_id)
+            .bind(status)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
 
     // 3. Artifacts
     for (art_id, run_id, name, contract) in [
@@ -211,25 +204,12 @@ async fn postgres_preserves_expanded_ordinal_bound_to_512() {
     ];
 
     for row in &seeded_rows {
-        sqlx::query("INSERT INTO run_continuation_inputs(input_id, operation_id, ordinal, successor_run_id, role, source_kind, source_id, source_run_id, original_artifact_id, source_schema, content_sha256, target_logical_name, target_relative_path, installed, historical_relation_json) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)")
-            .bind(row.0)
-            .bind(row.1)
-            .bind(row.2)
-            .bind(row.3)
-            .bind(row.4)
-            .bind(row.5)
-            .bind(row.6)
-            .bind(row.7)
-            .bind(row.8)
-            .bind(row.9)
-            .bind(&row.10)
-            .bind(row.11)
-            .bind(row.12)
-            .bind(row.13)
-            .bind(row.14)
-            .execute(&pool)
-            .await
-            .unwrap();
+        insert_input(
+            &pool, row.0, row.1, row.2, row.3, row.4, row.5, row.6, row.7, row.8, row.9, &row.10,
+            row.11, row.12, row.13, row.14,
+        )
+        .await
+        .unwrap();
     }
 
     pool.close().await;
@@ -251,159 +231,121 @@ async fn postgres_preserves_expanded_ordinal_bound_to_512() {
             .fetch_one(&pool)
             .await
             .unwrap();
-
-        let operation_id: String = row.get("operation_id");
-        let ordinal: i64 = row.get("ordinal");
-        let successor_run_id: Option<String> = row.get("successor_run_id");
-        let role: String = row.get("role");
-        let source_kind: String = row.get("source_kind");
-        let source_id: String = row.get("source_id");
-        let source_run_id_val: String = row.get("source_run_id");
-        let original_artifact_id: String = row.get("original_artifact_id");
-        let source_schema: String = row.get("source_schema");
-        let content_sha256: String = row.get("content_sha256");
-        let target_logical_name: String = row.get("target_logical_name");
-        let target_relative_path: String = row.get("target_relative_path");
-        let installed: i64 = row.get("installed");
-        let historical_relation_json: String = row.get("historical_relation_json");
-
-        assert_eq!(operation_id, expected.1);
-        assert_eq!(ordinal, expected.2);
-        assert_eq!(successor_run_id.as_deref(), expected.3);
-        assert_eq!(role, expected.4);
-        assert_eq!(source_kind, expected.5);
-        assert_eq!(source_id, expected.6);
-        assert_eq!(source_run_id_val, expected.7);
-        assert_eq!(original_artifact_id, expected.8);
-        assert_eq!(source_schema, expected.9);
-        assert_eq!(content_sha256, expected.10);
-        assert_eq!(target_logical_name, expected.11);
-        assert_eq!(target_relative_path, expected.12);
-        assert_eq!(installed, expected.13);
-        assert_eq!(historical_relation_json, expected.14);
+        assert_eq!(row.get::<String, _>("operation_id"), expected.1);
+        assert_eq!(row.get::<i64, _>("ordinal"), expected.2);
+        assert_eq!(
+            row.get::<Option<String>, _>("successor_run_id").as_deref(),
+            expected.3
+        );
+        assert_eq!(row.get::<String, _>("role"), expected.4);
+        assert_eq!(row.get::<String, _>("source_kind"), expected.5);
+        assert_eq!(row.get::<String, _>("source_id"), expected.6);
+        assert_eq!(row.get::<String, _>("source_run_id"), expected.7);
+        assert_eq!(row.get::<String, _>("original_artifact_id"), expected.8);
+        assert_eq!(row.get::<String, _>("source_schema"), expected.9);
+        assert_eq!(row.get::<String, _>("content_sha256"), expected.10);
+        assert_eq!(row.get::<String, _>("target_logical_name"), expected.11);
+        assert_eq!(row.get::<String, _>("target_relative_path"), expected.12);
+        assert_eq!(row.get::<i64, _>("installed"), expected.13);
+        assert_eq!(row.get::<String, _>("historical_relation_json"), expected.14);
     }
 
-    // Verify PostgreSQL: ordinal 512 is accepted
-    let insert_512 = sqlx::query("INSERT INTO run_continuation_inputs(input_id, operation_id, ordinal, successor_run_id, role, source_kind, source_id, source_run_id, original_artifact_id, source_schema, content_sha256, target_logical_name, target_relative_path, installed, historical_relation_json) VALUES ('input-512', $1, 512, NULL, 'reference_only', 'artifact', $2, $3, $4, 'findings_v1', $5, 'findings_512', 'carry-forward/references/512/content', 0, '{}')")
-        .bind(op_prepared)
-        .bind(art_ref1_prep)
-        .bind(source_prep)
-        .bind(art_ref1_prep)
-        .bind("6".repeat(64))
-        .execute(&pool)
+    // Verify PostgreSQL CHECK, partial unique, UNIQUE, installed, and FK constraints.
+    for (id, op, ordinal, successor, role, art, schema, sha_ch, name, path, installed, ok, msg) in [
+        (
+            "input-512", op_prepared, 512, None, "reference_only", art_ref1_prep,
+            "findings_v1", "6", "findings_512", "carry-forward/references/512/content",
+            0, true, "PostgreSQL must accept ordinal 512",
+        ),
+        (
+            "input-513", op_prepared, 513, None, "reference_only", art_ref1_prep,
+            "findings_v1", "7", "findings_513", "carry-forward/references/513/content",
+            0, false, "PostgreSQL must reject ordinal 513",
+        ),
+        (
+            "input-neg", op_prepared, -1, None, "reference_only", art_ref1_prep,
+            "findings_v1", "8", "findings_neg", "carry-forward/references/neg/content",
+            0, false, "PostgreSQL must reject negative ordinal",
+        ),
+        (
+            "input-dup-seed", op_prepared, 2, None, "execution_seed", art_seed_prep,
+            "proposal_current", "a", "proposal_current", "proposals/current/another.md",
+            0, false, "run_continuation_input_seed partial unique index must deny duplicate execution_seed per operation",
+        ),
+        (
+            "input-dup-ord", op_prepared, 1, None, "reference_only", art_ref1_prep,
+            "findings_v1", "b", "findings_unique", "carry-forward/references/unique/content",
+            0, false, "UNIQUE(operation_id, ordinal) must deny duplicate ordinal",
+        ),
+        (
+            "input-dup-path", op_prepared, 10, None, "reference_only", art_ref1_prep,
+            "findings_v1", "c", "findings_1", "carry-forward/references/input-p1/content",
+            0, false, "UNIQUE(operation_id, target_relative_path) must deny duplicate path",
+        ),
+        (
+            "bad-inst-0", op_prepared, 20, Some(successor_act), "reference_only", art_ref1_prep,
+            "findings_v1", "d", "findings_bad", "carry-forward/references/bad0/content",
+            0, false, "installed=0 with successor_run_id must be denied",
+        ),
+        (
+            "bad-inst-1", op_prepared, 21, None, "reference_only", art_ref1_prep,
+            "findings_v1", "e", "findings_bad", "carry-forward/references/bad1/content",
+            1, false, "installed=1 with NULL successor_run_id must be denied",
+        ),
+        (
+            "bad-fk", "non-existent-op", 30, None, "reference_only", art_ref1_prep,
+            "findings_v1", "f", "findings_bad_fk", "carry-forward/references/badfk/content",
+            0, false, "Invalid foreign key operation_id must be denied",
+        ),
+    ] {
+        let sha = sha_ch.repeat(64);
+        let result = insert_input(
+            &pool, id, op, ordinal, successor, role, "artifact", art, source_prep, art, schema,
+            &sha, name, path, installed, "{}",
+        )
         .await;
-    assert!(
-        insert_512.is_ok(),
-        "PostgreSQL must accept ordinal 512: {:?}",
-        insert_512.err()
-    );
+        assert_eq!(result.is_ok(), ok, "{msg}: {:?}", result.err());
+    }
+}
 
-    // Verify PostgreSQL: ordinal 513 is denied by CHECK(ordinal>=0 AND ordinal<=512)
-    let insert_513 = sqlx::query("INSERT INTO run_continuation_inputs(input_id, operation_id, ordinal, successor_run_id, role, source_kind, source_id, source_run_id, original_artifact_id, source_schema, content_sha256, target_logical_name, target_relative_path, installed, historical_relation_json) VALUES ('input-513', $1, 513, NULL, 'reference_only', 'artifact', $2, $3, $4, 'findings_v1', $5, 'findings_513', 'carry-forward/references/513/content', 0, '{}')")
-        .bind(op_prepared)
-        .bind(art_ref1_prep)
-        .bind(source_prep)
-        .bind(art_ref1_prep)
-        .bind("7".repeat(64))
-        .execute(&pool)
-        .await;
-    assert!(insert_513.is_err(), "PostgreSQL must reject ordinal 513");
-
-    // Verify PostgreSQL: negative ordinal is denied
-    let insert_negative = sqlx::query("INSERT INTO run_continuation_inputs(input_id, operation_id, ordinal, successor_run_id, role, source_kind, source_id, source_run_id, original_artifact_id, source_schema, content_sha256, target_logical_name, target_relative_path, installed, historical_relation_json) VALUES ('input-neg', $1, -1, NULL, 'reference_only', 'artifact', $2, $3, $4, 'findings_v1', $5, 'findings_neg', 'carry-forward/references/neg/content', 0, '{}')")
-        .bind(op_prepared)
-        .bind(art_ref1_prep)
-        .bind(source_prep)
-        .bind(art_ref1_prep)
-        .bind("8".repeat(64))
-        .execute(&pool)
-        .await;
-    assert!(
-        insert_negative.is_err(),
-        "PostgreSQL must reject negative ordinal"
-    );
-
-    // Verify PostgreSQL: run_continuation_input_seed partial unique index is enforced
-    // op_prepared already has an execution_seed at ordinal 0. Attempting to add another execution_seed must fail.
-    let duplicate_seed = sqlx::query("INSERT INTO run_continuation_inputs(input_id, operation_id, ordinal, successor_run_id, role, source_kind, source_id, source_run_id, original_artifact_id, source_schema, content_sha256, target_logical_name, target_relative_path, installed, historical_relation_json) VALUES ('input-dup-seed', $1, 2, NULL, 'execution_seed', 'artifact', $2, $3, $4, 'proposal_current', $5, 'proposal_current', 'proposals/current/another.md', 0, '{}')")
-        .bind(op_prepared)
-        .bind(art_seed_prep)
-        .bind(source_prep)
-        .bind(art_seed_prep)
-        .bind("a".repeat(64))
-        .execute(&pool)
-        .await;
-    assert!(duplicate_seed.is_err(), "run_continuation_input_seed partial unique index must deny duplicate execution_seed per operation");
-
-    // Verify PostgreSQL: UNIQUE(operation_id, ordinal) is enforced
-    let duplicate_ordinal = sqlx::query("INSERT INTO run_continuation_inputs(input_id, operation_id, ordinal, successor_run_id, role, source_kind, source_id, source_run_id, original_artifact_id, source_schema, content_sha256, target_logical_name, target_relative_path, installed, historical_relation_json) VALUES ('input-dup-ord', $1, 1, NULL, 'reference_only', 'artifact', $2, $3, $4, 'findings_v1', $5, 'findings_unique', 'carry-forward/references/unique/content', 0, '{}')")
-        .bind(op_prepared)
-        .bind(art_ref1_prep)
-        .bind(source_prep)
-        .bind(art_ref1_prep)
-        .bind("b".repeat(64))
-        .execute(&pool)
-        .await;
-    assert!(
-        duplicate_ordinal.is_err(),
-        "UNIQUE(operation_id, ordinal) must deny duplicate ordinal"
-    );
-
-    // Verify PostgreSQL: UNIQUE(operation_id, target_relative_path) is enforced
-    let duplicate_path = sqlx::query("INSERT INTO run_continuation_inputs(input_id, operation_id, ordinal, successor_run_id, role, source_kind, source_id, source_run_id, original_artifact_id, source_schema, content_sha256, target_logical_name, target_relative_path, installed, historical_relation_json) VALUES ('input-dup-path', $1, 10, NULL, 'reference_only', 'artifact', $2, $3, $4, 'findings_v1', $5, 'findings_1', 'carry-forward/references/input-p1/content', 0, '{}')")
-        .bind(op_prepared)
-        .bind(art_ref1_prep)
-        .bind(source_prep)
-        .bind(art_ref1_prep)
-        .bind("c".repeat(64))
-        .execute(&pool)
-        .await;
-    assert!(
-        duplicate_path.is_err(),
-        "UNIQUE(operation_id, target_relative_path) must deny duplicate path"
-    );
-
-    // Verify PostgreSQL: installed constraint: installed=0 requires successor_run_id IS NULL
-    let invalid_installed_0 = sqlx::query("INSERT INTO run_continuation_inputs(input_id, operation_id, ordinal, successor_run_id, role, source_kind, source_id, source_run_id, original_artifact_id, source_schema, content_sha256, target_logical_name, target_relative_path, installed, historical_relation_json) VALUES ('bad-inst-0', $1, 20, $2, 'reference_only', 'artifact', $3, $4, $5, 'findings_v1', $6, 'findings_bad', 'carry-forward/references/bad0/content', 0, '{}')")
-        .bind(op_prepared)
-        .bind(successor_act)
-        .bind(art_ref1_prep)
-        .bind(source_prep)
-        .bind(art_ref1_prep)
-        .bind("d".repeat(64))
-        .execute(&pool)
-        .await;
-    assert!(
-        invalid_installed_0.is_err(),
-        "installed=0 with successor_run_id must be denied"
-    );
-
-    // Verify PostgreSQL: installed constraint: installed=1 requires successor_run_id IS NOT NULL
-    let invalid_installed_1 = sqlx::query("INSERT INTO run_continuation_inputs(input_id, operation_id, ordinal, successor_run_id, role, source_kind, source_id, source_run_id, original_artifact_id, source_schema, content_sha256, target_logical_name, target_relative_path, installed, historical_relation_json) VALUES ('bad-inst-1', $1, 21, NULL, 'reference_only', 'artifact', $2, $3, $4, 'findings_v1', $5, 'findings_bad', 'carry-forward/references/bad1/content', 1, '{}')")
-        .bind(op_prepared)
-        .bind(art_ref1_prep)
-        .bind(source_prep)
-        .bind(art_ref1_prep)
-        .bind("e".repeat(64))
-        .execute(&pool)
-        .await;
-    assert!(
-        invalid_installed_1.is_err(),
-        "installed=1 with NULL successor_run_id must be denied"
-    );
-
-    // Verify PostgreSQL: Foreign key checks still enforced
-    let invalid_fk = sqlx::query("INSERT INTO run_continuation_inputs(input_id, operation_id, ordinal, successor_run_id, role, source_kind, source_id, source_run_id, original_artifact_id, source_schema, content_sha256, target_logical_name, target_relative_path, installed, historical_relation_json) VALUES ('bad-fk', 'non-existent-op', 30, NULL, 'reference_only', 'artifact', $1, $2, $3, 'findings_v1', $4, 'findings_bad_fk', 'carry-forward/references/badfk/content', 0, '{}')")
-        .bind(art_ref1_prep)
-        .bind(source_prep)
-        .bind(art_ref1_prep)
-        .bind("f".repeat(64))
-        .execute(&pool)
-        .await;
-    assert!(
-        invalid_fk.is_err(),
-        "Invalid foreign key operation_id must be denied"
-    );
+#[allow(clippy::too_many_arguments)]
+async fn insert_input(
+    pool: &sqlx::PgPool,
+    input_id: &str,
+    operation_id: &str,
+    ordinal: i64,
+    successor_run_id: Option<&str>,
+    role: &str,
+    source_kind: &str,
+    source_id: &str,
+    source_run_id: &str,
+    original_artifact_id: &str,
+    source_schema: &str,
+    content_sha256: &str,
+    target_logical_name: &str,
+    target_relative_path: &str,
+    installed: i64,
+    historical_relation_json: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("INSERT INTO run_continuation_inputs(input_id, operation_id, ordinal, successor_run_id, role, source_kind, source_id, source_run_id, original_artifact_id, source_schema, content_sha256, target_logical_name, target_relative_path, installed, historical_relation_json) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)")
+        .bind(input_id)
+        .bind(operation_id)
+        .bind(ordinal)
+        .bind(successor_run_id)
+        .bind(role)
+        .bind(source_kind)
+        .bind(source_id)
+        .bind(source_run_id)
+        .bind(original_artifact_id)
+        .bind(source_schema)
+        .bind(content_sha256)
+        .bind(target_logical_name)
+        .bind(target_relative_path)
+        .bind(installed)
+        .bind(historical_relation_json)
+        .execute(pool)
+        .await
+        .map(|_| ())
 }
 
 #[cfg(test)]

@@ -375,17 +375,9 @@ pub async fn preview(
             {
                 return Ok(stale());
             }
-            return Ok(PreviewOutcome::Held {
-                holds: vec![PreviewHold { code }],
-            });
+            return Ok(held(code));
         }
-        Err(_) => {
-            return Ok(PreviewOutcome::Held {
-                holds: vec![PreviewHold {
-                    code: HoldCode::ContinuationBudgetExceeded,
-                }],
-            })
-        }
+        Err(_) => return Ok(held(HoldCode::ContinuationBudgetExceeded)),
     };
     if cursor
         .as_ref()
@@ -415,11 +407,7 @@ pub async fn preview(
         })
         .map_err(|_| PreviewError::InvalidInput("cursor serialization"))?;
         if cursor.len() > CURSOR_LIMIT {
-            return Ok(PreviewOutcome::Held {
-                holds: vec![PreviewHold {
-                    code: HoldCode::ContinuationBudgetExceeded,
-                }],
-            });
+            return Ok(held(HoldCode::ContinuationBudgetExceeded));
         }
         Some(cursor)
     } else {
@@ -434,6 +422,12 @@ pub async fn preview(
         next_cursor,
     };
     Ok(PreviewOutcome::Page { page, prepared })
+}
+
+fn held(code: HoldCode) -> PreviewOutcome {
+    PreviewOutcome::Held {
+        holds: vec![PreviewHold { code }],
+    }
 }
 
 fn classify(error: &anyhow::Error) -> HoldCode {

@@ -3,112 +3,108 @@ import Foundation
 // P079: Contract-Aware Output Repair and Provider Fallback (output_contract_repair.v1).
 // Unknown enum values map to .unknownDiagnostic(rawString) preserving the raw string.
 
-nonisolated private func p079Raw<T: Equatable>(_ value: T, _ cases: [(String, T)]) -> String {
-    cases.first { $0.1 == value }!.0
+nonisolated protocol P079RawStringCodable: Codable, Sendable, Equatable {
+    static var cases: [(String, Self)] { get }
+    static var exactMatch: Bool { get }
+    static func unknownDiagnostic(_ raw: String) -> Self
+    var unknownRawValue: String? { get }
 }
 
-nonisolated private func p079Decode<T>(_ decoder: Decoder, exact: Bool = false, _ cases: [(String, T)], fallback: (String) -> T) throws -> T {
-    let raw = try decoder.singleValueContainer().decode(String.self)
-    let key = exact ? raw : raw.lowercased()
-    return cases.first { $0.0 == key }?.1 ?? fallback(raw)
-}
+extension P079RawStringCodable {
+    nonisolated static var exactMatch: Bool { false }
+    nonisolated var rawValue: String { unknownRawValue ?? Self.cases.first { $0.1 == self }!.0 }
 
-nonisolated private func p079Encode(_ rawValue: String, to encoder: Encoder) throws {
-    var container = encoder.singleValueContainer()
-    try container.encode(rawValue)
+    nonisolated init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        let key = Self.exactMatch ? raw : raw.lowercased()
+        self = Self.cases.first { $0.0 == key }?.1 ?? Self.unknownDiagnostic(raw)
+    }
+
+    nonisolated func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
+    }
 }
 
 // MARK: - Top-level status & presentation enums (api-contract-r2-001, macos-r3-001)
 
-nonisolated enum OutputContractRepairStatus: Codable, Sendable, Equatable {
+nonisolated enum OutputContractRepairStatus: P079RawStringCodable {
     case notAttempted, inProgress, recovered, blocked, skipped, cancelled, failed
     case unknownDiagnostic(String)
-    private static let cases: [(String, Self)] = [
+    static let cases: [(String, Self)] = [
         ("not_attempted", .notAttempted), ("in_progress", .inProgress), ("recovered", .recovered),
         ("blocked", .blocked), ("skipped", .skipped), ("cancelled", .cancelled), ("failed", .failed),
     ]
-    var rawValue: String { if case .unknownDiagnostic(let raw) = self { return raw }; return p079Raw(self, Self.cases) }
-    init(from decoder: Decoder) throws { self = try p079Decode(decoder, Self.cases, fallback: Self.unknownDiagnostic) }
-    func encode(to encoder: Encoder) throws { try p079Encode(rawValue, to: encoder) }
+    var unknownRawValue: String? { if case .unknownDiagnostic(let raw) = self { return raw }; return nil }
 }
 
-nonisolated enum PresentationCategory: Codable, Sendable, Equatable {
+nonisolated enum PresentationCategory: P079RawStringCodable {
     case informational, recovered, blocked, skipped, failed, cancelled
     case unknownDiagnostic(String)
-    private static let cases: [(String, Self)] = [
+    static let cases: [(String, Self)] = [
         ("informational", .informational), ("recovered", .recovered), ("blocked", .blocked),
         ("skipped", .skipped), ("failed", .failed), ("cancelled", .cancelled),
     ]
-    var rawValue: String { if case .unknownDiagnostic(let raw) = self { return raw }; return p079Raw(self, Self.cases) }
-    init(from decoder: Decoder) throws { self = try p079Decode(decoder, Self.cases, fallback: Self.unknownDiagnostic) }
-    func encode(to encoder: Encoder) throws { try p079Encode(rawValue, to: encoder) }
+    var unknownRawValue: String? { if case .unknownDiagnostic(let raw) = self { return raw }; return nil }
 }
 
-nonisolated enum RecommendedNextAction: Codable, Sendable, Equatable {
+nonisolated enum RecommendedNextAction: P079RawStringCodable {
     case `continue`, inspectRepairEvidence, configureFallbackPolicy, operatorResolveApproval
     case operatorResolveWorkflowConflict, retryAfterTransportRestored, cancelAcknowledged, manualInvestigation
     case unknownDiagnostic(String)
-    private static let cases: [(String, Self)] = [
+    static let cases: [(String, Self)] = [
         ("continue", .continue), ("inspect_repair_evidence", .inspectRepairEvidence),
         ("configure_fallback_policy", .configureFallbackPolicy), ("operator_resolve_approval", .operatorResolveApproval),
         ("operator_resolve_workflow_conflict", .operatorResolveWorkflowConflict),
         ("retry_after_transport_restored", .retryAfterTransportRestored),
         ("cancel_acknowledged", .cancelAcknowledged), ("manual_investigation", .manualInvestigation),
     ]
-    var rawValue: String { if case .unknownDiagnostic(let raw) = self { return raw }; return p079Raw(self, Self.cases) }
-    init(from decoder: Decoder) throws { self = try p079Decode(decoder, Self.cases, fallback: Self.unknownDiagnostic) }
-    func encode(to encoder: Encoder) throws { try p079Encode(rawValue, to: encoder) }
+    var unknownRawValue: String? { if case .unknownDiagnostic(let raw) = self { return raw }; return nil }
 }
 
-nonisolated enum InitialFailureClass: Codable, Sendable, Equatable {
+nonisolated enum InitialFailureClass: P079RawStringCodable {
     case noOutputProduced, emptyOutput, missingRequiredOutputs, invalidRequiredOutputs
     case outputContractMismatch, providerModeMismatch
     case unknownDiagnostic(String)
-    private static let cases: [(String, Self)] = [
+    static let cases: [(String, Self)] = [
         ("no_output_produced", .noOutputProduced), ("empty_output", .emptyOutput),
         ("missing_required_outputs", .missingRequiredOutputs), ("invalid_required_outputs", .invalidRequiredOutputs),
         ("output_contract_mismatch", .outputContractMismatch), ("provider_mode_mismatch", .providerModeMismatch),
     ]
-    var rawValue: String { if case .unknownDiagnostic(let raw) = self { return raw }; return p079Raw(self, Self.cases) }
-    init(from decoder: Decoder) throws { self = try p079Decode(decoder, Self.cases, fallback: Self.unknownDiagnostic) }
-    func encode(to encoder: Encoder) throws { try p079Encode(rawValue, to: encoder) }
+    var unknownRawValue: String? { if case .unknownDiagnostic(let raw) = self { return raw }; return nil }
 }
 
 // MARK: - Adapter and provider family
 
-nonisolated enum OutputContractAdapterFamily: Codable, Sendable, Equatable {
+nonisolated enum OutputContractAdapterFamily: P079RawStringCodable {
     case codex, claude, junie, auggie, antigravity, fixture
     case unknownDiagnostic(String)
-    private static let cases: [(String, Self)] = [
+    static let exactMatch = true
+    static let cases: [(String, Self)] = [
         ("codex", .codex), ("claude", .claude), ("junie", .junie),
         ("auggie", .auggie), ("antigravity", .antigravity), ("fixture", .fixture),
     ]
-    var rawValue: String { if case .unknownDiagnostic(let raw) = self { return raw }; return p079Raw(self, Self.cases) }
-    init(from decoder: Decoder) throws { self = try p079Decode(decoder, exact: true, Self.cases, fallback: Self.unknownDiagnostic) }
-    func encode(to encoder: Encoder) throws { try p079Encode(rawValue, to: encoder) }
+    var unknownRawValue: String? { if case .unknownDiagnostic(let raw) = self { return raw }; return nil }
 }
 
-nonisolated enum OutputContractProviderFamily: Codable, Sendable, Equatable {
+nonisolated enum OutputContractProviderFamily: P079RawStringCodable {
     case codex, claude, junie, auggie, antigravity, fixture
     case unknownDiagnostic(String)
-    private static let cases: [(String, Self)] = [
+    static let exactMatch = true
+    static let cases: [(String, Self)] = [
         ("codex", .codex), ("claude", .claude), ("junie", .junie),
         ("auggie", .auggie), ("antigravity", .antigravity), ("fixture", .fixture),
     ]
-    var rawValue: String { if case .unknownDiagnostic(let raw) = self { return raw }; return p079Raw(self, Self.cases) }
-    init(from decoder: Decoder) throws { self = try p079Decode(decoder, exact: true, Self.cases, fallback: Self.unknownDiagnostic) }
-    func encode(to encoder: Encoder) throws { try p079Encode(rawValue, to: encoder) }
+    var unknownRawValue: String? { if case .unknownDiagnostic(let raw) = self { return raw }; return nil }
 }
 
 // MARK: - Lease, Budget, Required Output Binding
 
-nonisolated enum LeaseState: Codable, Sendable, Equatable {
+nonisolated enum LeaseState: P079RawStringCodable {
     case reserved, promptSent, settled
     case unknownDiagnostic(String)
-    private static let cases: [(String, Self)] = [("reserved", .reserved), ("prompt_sent", .promptSent), ("settled", .settled)]
-    var rawValue: String { if case .unknownDiagnostic(let raw) = self { return raw }; return p079Raw(self, Self.cases) }
-    init(from decoder: Decoder) throws { self = try p079Decode(decoder, Self.cases, fallback: Self.unknownDiagnostic) }
-    func encode(to encoder: Encoder) throws { try p079Encode(rawValue, to: encoder) }
+    static let cases: [(String, Self)] = [("reserved", .reserved), ("prompt_sent", .promptSent), ("settled", .settled)]
+    var unknownRawValue: String? { if case .unknownDiagnostic(let raw) = self { return raw }; return nil }
 }
 
 nonisolated struct OutputContractLease: Codable, Sendable, Equatable {
@@ -139,19 +135,17 @@ nonisolated struct RequiredOutputBinding: Codable, Sendable, Equatable {
 
 // MARK: - Same-session repair, Transcript recovery, Provider fallback
 
-nonisolated enum SameSessionRepairResult: Codable, Sendable, Equatable {
+nonisolated enum SameSessionRepairResult: P079RawStringCodable {
     case notNeeded, accepted, rejectedInvalid, unavailable, skippedIneligible
     case failedTransport, budgetExhausted, deadlineExceeded, cancelled, supersededIgnored
     case unknownDiagnostic(String)
-    private static let cases: [(String, Self)] = [
+    static let cases: [(String, Self)] = [
         ("not_needed", .notNeeded), ("accepted", .accepted), ("rejected_invalid", .rejectedInvalid),
         ("unavailable", .unavailable), ("skipped_ineligible", .skippedIneligible),
         ("failed_transport", .failedTransport), ("budget_exhausted", .budgetExhausted),
         ("deadline_exceeded", .deadlineExceeded), ("cancelled", .cancelled), ("superseded_ignored", .supersededIgnored),
     ]
-    var rawValue: String { if case .unknownDiagnostic(let raw) = self { return raw }; return p079Raw(self, Self.cases) }
-    init(from decoder: Decoder) throws { self = try p079Decode(decoder, Self.cases, fallback: Self.unknownDiagnostic) }
-    func encode(to encoder: Encoder) throws { try p079Encode(rawValue, to: encoder) }
+    var unknownRawValue: String? { if case .unknownDiagnostic(let raw) = self { return raw }; return nil }
 }
 
 nonisolated struct OutputContractRepairAttempt: Codable, Sendable, Equatable {
@@ -163,17 +157,15 @@ nonisolated struct OutputContractRepairAttempt: Codable, Sendable, Equatable {
     }
 }
 
-nonisolated enum TranscriptRecoveryResult: Codable, Sendable, Equatable {
+nonisolated enum TranscriptRecoveryResult: P079RawStringCodable {
     case notNeeded, accepted, rejectedInvalid, skippedIneligible, failedTransport, cancelled, unavailable
     case unknownDiagnostic(String)
-    private static let cases: [(String, Self)] = [
+    static let cases: [(String, Self)] = [
         ("not_needed", .notNeeded), ("accepted", .accepted), ("rejected_invalid", .rejectedInvalid),
         ("skipped_ineligible", .skippedIneligible), ("failed_transport", .failedTransport),
         ("cancelled", .cancelled), ("unavailable", .unavailable),
     ]
-    var rawValue: String { if case .unknownDiagnostic(let raw) = self { return raw }; return p079Raw(self, Self.cases) }
-    init(from decoder: Decoder) throws { self = try p079Decode(decoder, Self.cases, fallback: Self.unknownDiagnostic) }
-    func encode(to encoder: Encoder) throws { try p079Encode(rawValue, to: encoder) }
+    var unknownRawValue: String? { if case .unknownDiagnostic(let raw) = self { return raw }; return nil }
 }
 
 nonisolated struct OutputContractTranscriptRecovery: Codable, Sendable, Equatable {
@@ -189,11 +181,11 @@ nonisolated struct OutputContractTranscriptRecovery: Codable, Sendable, Equatabl
     }
 }
 
-nonisolated enum ProviderFallbackResult: Codable, Sendable, Equatable {
+nonisolated enum ProviderFallbackResult: P079RawStringCodable {
     case notNeeded, scheduled, accepted, rejectedInvalid, unavailable, skippedIneligible
     case failedTransport, deadlineExceeded, cancelled, budgetExhausted, leaseContended, supersededIgnored
     case unknownDiagnostic(String)
-    private static let cases: [(String, Self)] = [
+    static let cases: [(String, Self)] = [
         ("not_needed", .notNeeded), ("scheduled", .scheduled), ("accepted", .accepted),
         ("rejected_invalid", .rejectedInvalid), ("unavailable", .unavailable),
         ("skipped_ineligible", .skippedIneligible), ("failed_transport", .failedTransport),
@@ -201,9 +193,7 @@ nonisolated enum ProviderFallbackResult: Codable, Sendable, Equatable {
         ("budget_exhausted", .budgetExhausted), ("lease_contended", .leaseContended),
         ("superseded_ignored", .supersededIgnored),
     ]
-    var rawValue: String { if case .unknownDiagnostic(let raw) = self { return raw }; return p079Raw(self, Self.cases) }
-    init(from decoder: Decoder) throws { self = try p079Decode(decoder, Self.cases, fallback: Self.unknownDiagnostic) }
-    func encode(to encoder: Encoder) throws { try p079Encode(rawValue, to: encoder) }
+    var unknownRawValue: String? { if case .unknownDiagnostic(let raw) = self { return raw }; return nil }
 }
 
 nonisolated struct OutputContractProviderFallback: Codable, Sendable, Equatable {
@@ -232,13 +222,11 @@ nonisolated struct OutputContractPlanEvidence: Codable, Sendable, Equatable {
     }
 }
 
-nonisolated enum PermissionDecisionValue: Codable, Sendable, Equatable {
+nonisolated enum PermissionDecisionValue: P079RawStringCodable {
     case allowed, denied
     case unknownDiagnostic(String)
-    private static let cases: [(String, Self)] = [("allowed", .allowed), ("denied", .denied)]
-    var rawValue: String { if case .unknownDiagnostic(let raw) = self { return raw }; return p079Raw(self, Self.cases) }
-    init(from decoder: Decoder) throws { self = try p079Decode(decoder, Self.cases, fallback: Self.unknownDiagnostic) }
-    func encode(to encoder: Encoder) throws { try p079Encode(rawValue, to: encoder) }
+    static let cases: [(String, Self)] = [("allowed", .allowed), ("denied", .denied)]
+    var unknownRawValue: String? { if case .unknownDiagnostic(let raw) = self { return raw }; return nil }
 }
 
 nonisolated struct OutputContractPermissionDecision: Codable, Sendable, Equatable {
