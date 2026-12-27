@@ -6690,7 +6690,7 @@ impl BackgroundExecutor {
         acp.set_provider_launch_gate(Arc::new(DbAcpProviderLaunchGate {
             pool: pool.clone(),
         }));
-        let db_writer = Arc::new(DbWriter::new(pool.clone()));
+        let db_writer = db::writer::resolve_writer(&pool);
         Self {
             pool,
             work_queue,
@@ -6716,53 +6716,9 @@ impl BackgroundExecutor {
         events: EventSender,
         steward_runtime_inputs: Arc<crate::steward::config::StewardRuntimeInputs>,
     ) -> Self {
-        Self::new_with_steward_runtime_inputs_and_db_writer(
-            pool,
-            work_queue,
-            orchestrator,
-            acp,
-            events,
-            steward_runtime_inputs,
-            None,
-        )
-    }
-
-    pub fn new_with_steward_runtime_inputs_and_db_writer(
-        pool: PgPool,
-        work_queue: WorkQueue,
-        orchestrator: Arc<Orchestrator>,
-        acp: Arc<AcpRuntimeManager>,
-        events: EventSender,
-        steward_runtime_inputs: Arc<crate::steward::config::StewardRuntimeInputs>,
-        db_writer: Option<Arc<DbWriter>>,
-    ) -> Self {
-        acp.set_xcode_runtime_observation_sink(Arc::new(DbXcodeRuntimeObservationSink {
-            pool: pool.clone(),
-            events: events.clone(),
-        }));
-        acp.set_prompt_progress_sink(Arc::new(DbAcpPromptProgressSink {
-            pool: pool.clone(),
-            events: events.clone(),
-        }));
-        acp.set_provider_launch_gate(Arc::new(DbAcpProviderLaunchGate {
-            pool: pool.clone(),
-        }));
-        let db_writer = db_writer.unwrap_or_else(|| Arc::new(DbWriter::new(pool.clone())));
-        Self {
-            pool,
-            work_queue,
-            orchestrator,
-            acp,
-            events,
-            steward_runtime_inputs: Some(steward_runtime_inputs),
-            db_writer,
-            terminal_invoke_recovery_last_sweep: Arc::new(Mutex::new(None)),
-            source_dispatch: None,
-            advance_runtime: Arc::new(advance_ownership::AdvanceRuntime::default()),
-            #[cfg(test)]
-            after_transition_export: None,
-            continuation_readback: Default::default(),
-        }
+        let mut executor = Self::new(pool, work_queue, orchestrator, acp, events);
+        executor.steward_runtime_inputs = Some(steward_runtime_inputs);
+        executor
     }
 
     fn p086_lead_auto_json_str<'a>(value: &'a serde_json::Value, key: &str) -> Option<&'a str> {
@@ -15493,13 +15449,12 @@ impl BackgroundExecutor {
                         "P078 startup repair moved expired side effects to needs_reconciliation"
                     );
                 }
-                let recovery = RecoveryService::new_with_db_writer_and_acp(
+                let recovery = RecoveryService::new(
                     self.pool.clone(),
                     self.work_queue.clone(),
                     self.events.clone(),
-                    self.db_writer.clone(),
-                    self.acp.clone(),
-                );
+                )
+                .with_acp(self.acp.clone());
                 recovery.run_startup_repair_and_drain().await?;
                 Ok(())
             }),

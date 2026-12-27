@@ -96,14 +96,13 @@ async fn barrier(writer: &Arc<DbWriter>) -> Result<()> {
     );
     Ok(())
 }
-fn fresh_executor(pool: &PgPool, writer: &Arc<DbWriter>) -> Arc<BackgroundExecutor> {
+fn fresh_executor(pool: &PgPool) -> Arc<BackgroundExecutor> {
     let events = crate::event_bus::new_bus(64);
     let queue = WorkQueue::new(pool.clone());
-    let orchestrator = Arc::new(Orchestrator::new_with_db_writer(
+    let orchestrator = Arc::new(Orchestrator::new(
         pool.clone(),
         events.clone(),
         queue.clone(),
-        writer.clone(),
     ));
     Arc::new(BackgroundExecutor::new(
         pool.clone(),
@@ -131,7 +130,7 @@ async fn recover_original_ids(
         requeued == runs.len() as u64,
         "dead-process recovery did not retain the complete original prefix"
     );
-    let executor = fresh_executor(pool, writer);
+    let executor = fresh_executor(pool);
     let copy = executor.clone();
     let mut runner = tokio::spawn(async move { copy.run_loop().await });
     let completed = tokio::time::timeout(Duration::from_secs(30), async {

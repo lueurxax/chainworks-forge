@@ -227,6 +227,20 @@ pub struct HostInterruptionRecoverySummary {
 }
 
 impl HostInterruptionService {
+    fn build(
+        pool: PgPool,
+        work_queue: WorkQueue,
+        capacity_config: InvokeAgentCapacityConfig,
+        runtime_cleanup: Option<Arc<dyn HostInterruptionRuntimeCleanup>>,
+    ) -> Self {
+        Self {
+            work_queue,
+            capacity_config,
+            db_writer: db::writer::resolve_writer(&pool),
+            runtime_cleanup,
+        }
+    }
+
     pub fn new(pool: PgPool, work_queue: WorkQueue) -> Self {
         Self::with_capacity_config(pool, work_queue, InvokeAgentCapacityConfig::default())
     }
@@ -236,22 +250,7 @@ impl HostInterruptionService {
         work_queue: WorkQueue,
         capacity_config: InvokeAgentCapacityConfig,
     ) -> Self {
-        let db_writer = Arc::new(DbWriter::new(pool.clone()));
-        Self::with_capacity_config_and_db_writer(pool, work_queue, capacity_config, db_writer)
-    }
-
-    pub fn with_capacity_config_and_db_writer(
-        _pool: PgPool,
-        work_queue: WorkQueue,
-        capacity_config: InvokeAgentCapacityConfig,
-        db_writer: Arc<DbWriter>,
-    ) -> Self {
-        Self {
-            work_queue,
-            capacity_config,
-            db_writer,
-            runtime_cleanup: None,
-        }
+        Self::build(pool, work_queue, capacity_config, None)
     }
 
     pub fn with_capacity_config_and_runtime_cleanup(
@@ -260,29 +259,7 @@ impl HostInterruptionService {
         capacity_config: InvokeAgentCapacityConfig,
         runtime_cleanup: Arc<dyn HostInterruptionRuntimeCleanup>,
     ) -> Self {
-        let db_writer = Arc::new(DbWriter::new(pool.clone()));
-        Self::with_capacity_config_runtime_cleanup_and_db_writer(
-            pool,
-            work_queue,
-            capacity_config,
-            runtime_cleanup,
-            db_writer,
-        )
-    }
-
-    pub fn with_capacity_config_runtime_cleanup_and_db_writer(
-        _pool: PgPool,
-        work_queue: WorkQueue,
-        capacity_config: InvokeAgentCapacityConfig,
-        runtime_cleanup: Arc<dyn HostInterruptionRuntimeCleanup>,
-        db_writer: Arc<DbWriter>,
-    ) -> Self {
-        Self {
-            work_queue,
-            capacity_config,
-            db_writer,
-            runtime_cleanup: Some(runtime_cleanup),
-        }
+        Self::build(pool, work_queue, capacity_config, Some(runtime_cleanup))
     }
 
     async fn begin_transaction(

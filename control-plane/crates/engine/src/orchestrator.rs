@@ -51,9 +51,8 @@ use crate::synthesizers::closeout_readiness::{
 use crate::work_queue::WorkQueue;
 use crate::worktree::{effective_worktree_strategy_for_task, task_reads_implementation_worktree};
 use db::write_class::WriteLane;
-use db::writer::{class_a_operation, DbWriter};
+use db::writer::class_a_operation;
 use std::path::{Component, Path};
-use std::sync::Arc;
 
 mod versioned_boundary;
 mod versioned_review;
@@ -108,7 +107,6 @@ pub struct Orchestrator {
     pool: PgPool,
     events: EventSender,
     work_queue: WorkQueue,
-    db_writer: Arc<DbWriter>,
     p058_force_primary: bool,
 }
 
@@ -231,21 +229,10 @@ fn p094_apply_server_no_progress_proofs(
 
 impl Orchestrator {
     pub fn new(pool: PgPool, events: EventSender, work_queue: WorkQueue) -> Self {
-        let db_writer = Arc::new(DbWriter::new(pool.clone()));
-        Self::new_with_db_writer(pool, events, work_queue, db_writer)
-    }
-
-    pub fn new_with_db_writer(
-        pool: PgPool,
-        events: EventSender,
-        work_queue: WorkQueue,
-        db_writer: Arc<DbWriter>,
-    ) -> Self {
         Self {
             pool,
             events,
             work_queue,
-            db_writer,
             p058_force_primary: p058_force_primary_from_env(),
         }
     }
@@ -255,7 +242,7 @@ impl Orchestrator {
         operation_name: &'static str,
         idempotency_key: impl Into<String>,
     ) -> Result<db::writer::QueuedTransaction> {
-        self.db_writer
+        db::writer::resolve_writer(&self.pool)
             .begin_immediate_transaction(
                 class_a_operation(operation_name, WriteLane::CriticalBarrier, idempotency_key),
                 operation_name,
@@ -11642,7 +11629,7 @@ mod tests {
         let pool = crate::pg_fixture::open("")
             .await
             .expect("isolated PostgreSQL owner");
-        let writer = Arc::new(DbWriter::new(pool.clone()));
+        let writer = std::sync::Arc::new(db::writer::DbWriter::new(pool.clone()));
         db::writer::register_shared_writer(&pool, writer)
             .await
             .expect("test shared DbWriter registration failed");

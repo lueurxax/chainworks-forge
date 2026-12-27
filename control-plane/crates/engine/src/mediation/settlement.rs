@@ -15,7 +15,7 @@
 use anyhow::Result;
 use chrono::{DateTime, Utc};
 use db::write_class::WriteLane;
-use db::writer::{class_a_operation, DbWriter};
+use db::writer::class_a_operation;
 use sqlx::{Postgres, PgPool, Transaction};
 
 // ── Transaction-accepting settlement functions ────────────────────────
@@ -100,13 +100,12 @@ pub async fn settle_expired_tx(
 
 /// Engine-owned settlement service. All mediation settlements pass through here.
 pub struct MediationSettlementService {
-    db_writer: DbWriter,
+    pool: PgPool,
 }
 
 impl MediationSettlementService {
     pub fn new(pool: PgPool) -> Self {
-        let db_writer = DbWriter::new(pool.clone());
-        Self { db_writer }
+        Self { pool }
     }
 
     async fn begin_transaction(
@@ -114,7 +113,7 @@ impl MediationSettlementService {
         operation_name: &'static str,
         mediation_record_id: &str,
     ) -> Result<db::writer::QueuedTransaction> {
-        self.db_writer
+        db::writer::resolve_writer(&self.pool)
             .begin_immediate_transaction(
                 class_a_operation(
                     operation_name,

@@ -1252,11 +1252,10 @@ async fn advance_trace_rolled_back_retry_never_claims_committed_enqueue() {
 fn atomic_advance_executor(fixture: &Fixture) -> crate::executor::BackgroundExecutor {
     let queue = fixture.handler.work_queue.clone();
     let events = crate::event_bus::new_bus(64);
-    let orchestrator = Arc::new(crate::orchestrator::Orchestrator::new_with_db_writer(
+    let orchestrator = Arc::new(crate::orchestrator::Orchestrator::new(
         fixture.pool.clone(),
         events.clone(),
         queue.clone(),
-        fixture.writer.clone(),
     ));
     crate::executor::BackgroundExecutor::new(
         fixture.pool.clone(),

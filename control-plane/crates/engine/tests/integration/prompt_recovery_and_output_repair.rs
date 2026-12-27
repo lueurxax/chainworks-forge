@@ -66,11 +66,10 @@ async fn pr_seed_recovery_fixture(
 }
 
 fn pr_startup_recovery(pool: &sqlx::PgPool) -> RecoveryService {
-    RecoveryService::new_with_db_writer(
+    RecoveryService::new(
         pool.clone(),
         WorkQueue::new(pool.clone()),
         event_bus::new_bus(64),
-        Arc::new(db::writer::DbWriter::new(pool.clone())),
     )
 }
 
@@ -456,14 +455,13 @@ async fn assert_host_interruption_prompt_result(
     let acp = Arc::new(acp::AcpRuntimeManager::new_with_adapters(vec![adapter.clone()]));
     let (events, work_queue, orchestrator) = runtime_parts(&pool);
     let executor = Arc::new(if progress == HostRetryProgress::NonHostCancelledAtResultGate {
-        engine::executor::BackgroundExecutor::new_with_steward_runtime_inputs_and_db_writer(
+        engine::executor::BackgroundExecutor::new_with_steward_runtime_inputs(
             pool.clone(),
             work_queue.clone(),
             orchestrator,
             acp,
             events,
             Arc::new(steward_test_runtime_inputs()),
-            db::writer::shared_writer_for(&pool).await,
         )
     } else {
         engine::executor::BackgroundExecutor::new(pool.clone(), work_queue.clone(), orchestrator, acp, events)

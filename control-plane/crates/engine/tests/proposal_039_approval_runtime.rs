@@ -186,12 +186,11 @@ for line in sys.stdin:
 
     async fn restarted_orchestrator(&self) -> Orchestrator {
         let base = fs::canonicalize(self._temp.path()).unwrap();
-        let (pool, writer) = repository::open_pool(&base.join("fixture.db")).await;
-        Orchestrator::new_with_db_writer(
+        let (pool, _writer) = repository::open_pool(&base.join("fixture.db")).await;
+        Orchestrator::new(
             pool.clone(),
             engine::event_bus::new_bus(32),
             WorkQueue::new(pool),
-            writer,
         )
     }
 

@@ -101,11 +101,10 @@ impl Fixture {
     fn executor(&self) -> Arc<BackgroundExecutor> {
         let events = crate::event_bus::new_bus(64);
         let queue = WorkQueue::new(self.pool.clone());
-        let orchestrator = Arc::new(Orchestrator::new_with_db_writer(
+        let orchestrator = Arc::new(Orchestrator::new(
             self.pool.clone(),
             events.clone(),
             queue.clone(),
-            self.writer.clone(),
         ));
         Arc::new(BackgroundExecutor::new(
             self.pool.clone(),

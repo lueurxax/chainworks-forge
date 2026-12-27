@@ -19,7 +19,7 @@ use db::repos::{
 };
 use db::work_item::{WorkItemKind, WorkItemStatus};
 use db::write_class::WriteLane;
-use db::writer::{class_a_operation, DbWriter};
+use db::writer::class_a_operation;
 use domain::agent::{
     AgentExecutionRuntimeFacts, AgentFailureKind, AgentOutputSettlement, AgentStatus,
     OperatorActionHint,
@@ -45,7 +45,6 @@ pub struct RecoveryService {
     work_queue: WorkQueue,
     #[allow(dead_code)]
     events: EventSender,
-    db_writer: Arc<DbWriter>,
     acp: Option<Arc<AcpRuntimeManager>>,
 }
 
@@ -752,39 +751,17 @@ impl P091OrphanRepairPass {
 
 impl RecoveryService {
     pub fn new(pool: PgPool, work_queue: WorkQueue, events: EventSender) -> Self {
-        let db_writer = Arc::new(DbWriter::new(pool.clone()));
-        Self::new_with_db_writer(pool, work_queue, events, db_writer)
-    }
-
-    pub fn new_with_db_writer(
-        pool: PgPool,
-        work_queue: WorkQueue,
-        events: EventSender,
-        db_writer: Arc<DbWriter>,
-    ) -> Self {
         Self {
             pool,
             work_queue,
             events,
-            db_writer,
             acp: None,
         }
     }
 
-    pub fn new_with_db_writer_and_acp(
-        pool: PgPool,
-        work_queue: WorkQueue,
-        events: EventSender,
-        db_writer: Arc<DbWriter>,
-        acp: Arc<AcpRuntimeManager>,
-    ) -> Self {
-        Self {
-            pool,
-            work_queue,
-            events,
-            db_writer,
-            acp: Some(acp),
-        }
+    pub fn with_acp(mut self, acp: Arc<AcpRuntimeManager>) -> Self {
+        self.acp = Some(acp);
+        self
     }
 
     pub fn new_with_capacity(
@@ -798,8 +775,7 @@ impl RecoveryService {
             events.clone(),
             invoke_agent_capacity,
         );
-        let db_writer = Arc::new(DbWriter::new(pool.clone()));
-        Self::new_with_db_writer(pool, work_queue, events, db_writer)
+        Self::new(pool, work_queue, events)
     }
 
     async fn spawn_startup_read_projection(&self, run_id: domain::ids::RunId) -> Result<()> {
@@ -849,7 +825,7 @@ impl RecoveryService {
         operation_name: &'static str,
         idempotency_key: impl Into<String>,
     ) -> Result<db::writer::QueuedTransaction> {
-        self.db_writer
+        db::writer::resolve_writer(&self.pool)
             .begin_immediate_transaction(
                 class_a_operation(operation_name, WriteLane::CriticalBarrier, idempotency_key),
                 operation_name,

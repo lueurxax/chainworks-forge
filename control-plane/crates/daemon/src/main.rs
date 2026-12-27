@@ -1000,13 +1000,12 @@ async fn run_daemon(wiring: DaemonWiring) -> Result<()> {
         spawn_storage_write_pressure_rollup(pool.clone(), db_writer.heartbeat.clone());
     let (audit_stop, audit_task) = spawn_audit_checkpoint_task(pool.clone());
     let cmd_handler = Arc::new(
-        CommandHandler::new_with_acp_capacity_and_db_writer(
+        CommandHandler::new_with_acp_and_capacity(
             pool.clone(),
             events.clone(),
             work_queue.clone(),
             acp.clone(),
             capacity_config.clone(),
-            Some(db_writer.clone()),
         )
         .with_versioned_admission_paused(
             std::env::var_os("CHAINWORKS_P117_PAUSE_NEW_RUNS")
@@ -1017,29 +1016,26 @@ async fn run_daemon(wiring: DaemonWiring) -> Result<()> {
         .with_boundary_policy(Arc::clone(&boundary_policy)),
     );
     let _quota_auto_resume_handle = spawn_quota_auto_resume_task(cmd_handler.clone());
-    let orchestrator = Arc::new(Orchestrator::new_with_db_writer(
+    let orchestrator = Arc::new(Orchestrator::new(
         pool.clone(),
         events.clone(),
         work_queue.clone(),
-        db_writer.clone(),
     ));
     let executor = Arc::new(
-        BackgroundExecutor::new_with_steward_runtime_inputs_and_db_writer(
+        BackgroundExecutor::new_with_steward_runtime_inputs(
             pool.clone(),
             work_queue.clone(),
             orchestrator.clone(),
             acp.clone(),
             events.clone(),
             steward_runtime_inputs.clone(),
-            Some(db_writer.clone()),
         ).with_continuation_readback(continuation_readback).with_source_dispatch(source_dispatch),
     );
     // Startup recovery: repair any run left mid-flight by a previous crash.
-    let recovery = RecoveryService::new_with_db_writer(
+    let recovery = RecoveryService::new(
         pool.clone(),
         work_queue.clone(),
         events.clone(),
-        db_writer.clone(),
     );
     reporter.set_startup_phase("startup_recovery");
     let (xcode_authority, xcode_authority_failure) = match daemon::xcode_admin::owner_marker(&pool, false)
@@ -1123,12 +1119,11 @@ async fn run_daemon(wiring: DaemonWiring) -> Result<()> {
     let _maintenance_reaper = db::repos::maintenance::spawn_maintenance_reaper(pool.clone());
     reporter.set_startup_phase("host_interruption_monitors");
     let host_interruption_service =
-        HostInterruptionService::with_capacity_config_runtime_cleanup_and_db_writer(
+        HostInterruptionService::with_capacity_config_and_runtime_cleanup(
             pool.clone(),
             work_queue.clone(),
             capacity_config,
             acp.clone(),
-            db_writer.clone(),
         );
     let _runtime_heartbeat_monitor =
         spawn_runtime_heartbeat_monitor(host_interruption_service.clone());
@@ -1147,7 +1142,7 @@ async fn run_daemon(wiring: DaemonWiring) -> Result<()> {
     match transport {
         DaemonMode::Mcp => {
             let (_executor_watchdog_handle, _evidence_orphan_sweep) = start_executor_and_mark_ready(
-                &pool, &work_queue, &events, &db_writer, &reporter, &executor, &paths,
+                &pool, &work_queue, &events, &reporter, &executor, &paths,
             );
             let mcp = mcp_server::server::McpServer::new_with_storage_writer_and_boundary_policy(
                 pool.clone(),
@@ -1300,7 +1295,7 @@ async fn run_daemon(wiring: DaemonWiring) -> Result<()> {
             // Swift diagnostics bundle only ever reports a sha for a
             // process that actually came up.
             let (_executor_watchdog_handle, _evidence_orphan_sweep) = start_executor_and_mark_ready(
-                &pool, &work_queue, &events, &db_writer, &reporter, &executor, &paths,
+                &pool, &work_queue, &events, &reporter, &executor, &paths,
             );
 
             // §6.2 crash-budget reset: after the daemon has been
@@ -1498,7 +1493,6 @@ fn start_executor_and_mark_ready(
     pool: &PgPool,
     work_queue: &WorkQueue,
     events: &engine::event_bus::EventSender,
-    db_writer: &Arc<db::writer::DbWriter>,
     reporter: &LifecycleReporter,
     executor: &Arc<BackgroundExecutor>,
     paths: &ModePaths,
@@ -1508,7 +1502,6 @@ fn start_executor_and_mark_ready(
         pool.clone(),
         work_queue.clone(),
         events.clone(),
-        db_writer.clone(),
         reporter.clone(),
         executor.clone(),
         executor_handle,
@@ -1711,7 +1704,6 @@ fn spawn_background_executor_watchdog(
     pool: PgPool,
     work_queue: WorkQueue,
     events: engine::event_bus::EventSender,
-    db_writer: Arc<db::writer::DbWriter>,
     reporter: LifecycleReporter,
     executor: Arc<BackgroundExecutor>,
     executor_handle: tokio::task::JoinHandle<()>,
@@ -1781,11 +1773,10 @@ fn spawn_background_executor_watchdog(
                 ),
             }
 
-            let p092_recovery = RecoveryService::new_with_db_writer(
+            let p092_recovery = RecoveryService::new(
                 pool.clone(),
                 work_queue.clone(),
                 events.clone(),
-                db_writer.clone(),
             );
             match p092_recovery
                 .run_p092_retry_payload_recovery_for_active_runs()

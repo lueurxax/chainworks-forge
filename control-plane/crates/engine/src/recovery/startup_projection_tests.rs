@@ -58,11 +58,10 @@ impl Fixture {
             .bind(run.to_string()).bind(idea.to_string()).bind(root.path().to_str().unwrap())
             .bind(root.path().join("artifacts").to_str().unwrap()).bind(&now).execute(&mut **tx).await?;
         tx.commit().await?;
-        let service = RecoveryService::new_with_db_writer(
+        let service = RecoveryService::new(
             pool.clone(),
             WorkQueue::new(pool.clone()),
             crate::event_bus::new_bus(16),
-            writer.clone(),
         );
         Ok(Self {
             root,
@@ -203,11 +202,10 @@ async fn startup_projection_lifecycle_cancelled_drain_retains_real_handle_for_re
 async fn startup_projection_lifecycle_shared_queue_survives_local_drop_and_closes_admission() {
     let fixture = Fixture::new().await.unwrap();
     let observed = async {
-        let local = RecoveryService::new_with_db_writer(
+        let local = RecoveryService::new(
             fixture.pool.clone(),
             fixture.service.work_queue.clone(),
             crate::event_bus::new_bus(16),
-            fixture.writer.clone(),
         );
         fixture.start_blocked_for(&local).await?;
         // The actual job is retained by the common WorkQueue family, not by
