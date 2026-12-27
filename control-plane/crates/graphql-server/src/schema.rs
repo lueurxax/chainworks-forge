@@ -8346,7 +8346,8 @@ mod tests {
             "schemaVersion" => "audit_log_health.v1",
             "writable" => true,
             "retentionMinDays" => 90,
-            "shadowCoverageReportRef" => "docs/evidence/boundary-policy-shadow-coverage/report.json",
+            // boundary-no-op: waveac-ac1 relocate live contracts out of docs/evidence
+            "shadowCoverageReportRef" => "control-plane/contracts/boundary-policy/report.json",
         );
         let obj = ah.as_object().expect("audit health object");
         assert!(obj.contains_key("lastWriteOkAtMs"));
@@ -8827,7 +8828,7 @@ mod tests {
     fn p089_contract_path(file: &str) -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).parent().and_then(Path::parent).and_then(Path::parent)
             .expect("graphql crate under control-plane/crates")
-            .join("docs/evidence/089/temp-inventory/contracts").join(file)
+            .join("control-plane/contracts/temp-inventory").join(file)
     }
 
     fn p089_live_sdl() -> String {

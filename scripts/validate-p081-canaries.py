@@ -163,9 +163,9 @@ def main() -> None:
     root = args.root
     validate(
         root,
-        root / "docs/evidence/boundary-policy-shadow-coverage/boundary-policy-canaries.yaml",
+        root / "control-plane/contracts/boundary-policy/boundary-policy-canaries.yaml",
         root / "docs/reference/boundary-first-api-auth-contract.json",
-        root / "docs/evidence/boundary-policy-shadow-coverage/report.json",
+        root / "control-plane/contracts/boundary-policy/report.json",
     )
 
 

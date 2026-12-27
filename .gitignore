@@ -80,10 +80,10 @@ scripts/packaging.env
 /docs/evidence/rollout-contract/operator-readback/p082-full-surface.fixture.json
 
 # Reconstructed by scripts/materialize-xcode-historical-capture.py.
-/docs/evidence/xcode-headless-contract-2026-09-19/mcp-2024-11-05.json
+/control-plane/crates/domain/tests/fixtures/xcode_contract/mcp-2024-11-05.json
 
 # Complete historical JSON restored by the frozen-fixtures test dependency or CLI.
-/docs/evidence/xcode-headless-contract-2026-09-19/mcp-2025-06-18.json
+/control-plane/crates/domain/tests/fixtures/xcode_contract/mcp-2025-06-18.json
 /control-plane/crates/workflow/tests/fixtures/agent_context/security_prepush_catalog_v2.json
 
 # Byte-exact historical migrations materialized by Cargo build scripts.

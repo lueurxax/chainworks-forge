@@ -6089,27 +6089,6 @@ fn legacy_broad_discovery_truncation_reason(
     }
 }
 
-fn load_p053_cap_validation_metrics(
-    workspace_root: &str,
-) -> (Option<u64>, Option<u64>, Option<u64>) {
-    let path = std::path::Path::new(workspace_root).join(
-        "docs/evidence/053-bounded-acp-artifact-discovery-and-startup-latency/cap-validation.json",
-    );
-    let Ok(raw) = std::fs::read_to_string(path) else {
-        return (None, None, None);
-    };
-    let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) else {
-        return (None, None, None);
-    };
-    (
-        value["sampled_execution_ids"]
-            .as_array()
-            .map(|items| items.len() as u64),
-        value["per_output_bytes_p90"].as_u64(),
-        value["aggregate_bytes_p90"].as_u64(),
-    )
-}
-
 fn session_reuse_reason_for_policy_decision(decision: &SessionPolicyDecision) -> String {
     match decision.disposition {
         domain::session::SessionReuseDisposition::Fresh => "legacy_unknown".to_string(),
@@ -15065,15 +15044,12 @@ impl BackgroundExecutor {
                     }
                 }
 
+                // boundary-no-op: waveac-ac1 relocate live contracts out of docs/evidence
                 let (
                     acp_cap_validation_sample_size,
                     acp_cap_validation_p90_output_bytes,
                     acp_cap_validation_p90_aggregate_bytes,
-                ) = if versioned_outputs {
-                    (None, None, None)
-                } else {
-                    load_p053_cap_validation_metrics(&run.workspace_root)
-                };
+                ) = (None, None, None);
                 // An explicitly empty compiled task still needs a truthful
                 // discovery receipt for completion; absence of declarations
                 // or an unknown frozen task never establishes an empty set.

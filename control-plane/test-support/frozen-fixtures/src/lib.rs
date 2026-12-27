@@ -29,7 +29,7 @@ const FIXTURES: &[Fixture] = &[
     },
     Fixture {
         source: "mcp-2025-06-18.yaml",
-        output: "docs/evidence/xcode-headless-contract-2026-09-19/mcp-2025-06-18.json",
+        output: "control-plane/crates/domain/tests/fixtures/xcode_contract/mcp-2025-06-18.json",
         ascii_line: true,
     },
 ];

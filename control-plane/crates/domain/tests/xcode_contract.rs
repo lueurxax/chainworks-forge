@@ -388,7 +388,7 @@ fn read_text_is_checked_before_dropping_private_messages() {
 #[test]
 fn installed_full_capture_is_accepted_without_admitting_extra_tools() {
     let capture: Value = serde_json::from_str(include_str!(
-        "../../../../docs/evidence/xcode-headless-contract-2026-09-19/mcp-2025-06-18.json"
+        "fixtures/xcode_contract/mcp-2025-06-18.json"
     )).unwrap();
     validate_initialize(&capture["initialize_response"]["result"]).unwrap();
     let tools: Vec<Value> = capture["tools_list_responses"]

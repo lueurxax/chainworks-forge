@@ -7,7 +7,7 @@ use std::{
 
 const LEGACY: &str =
     "control-plane/crates/workflow/tests/fixtures/agent_context/security_prepush_catalog_v2.json";
-const MCP: &str = "docs/evidence/xcode-headless-contract-2026-09-19/mcp-2025-06-18.json";
+const MCP: &str = "control-plane/crates/domain/tests/fixtures/xcode_contract/mcp-2025-06-18.json";
 const SOURCES: &str = "control-plane/test-support/frozen-fixtures/sources";
 
 mod build_script {
@@ -302,7 +302,7 @@ fn historical_python_entrypoint_bootstraps_2025_before_2024_without_nested_cargo
     assert!(result.status.success(), "{result:?}");
     check_outputs(root);
     let original_2024 =
-        fs::read(root.join("docs/evidence/xcode-headless-contract-2026-09-19/mcp-2024-11-05.json"))
+        fs::read(root.join("control-plane/crates/domain/tests/fixtures/xcode_contract/mcp-2024-11-05.json"))
             .unwrap();
     assert_eq!(
         format!("{:x}", Sha256::digest(original_2024)),
