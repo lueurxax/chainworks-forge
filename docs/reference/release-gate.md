@@ -100,6 +100,8 @@ When a post-approval task fails and the operator retries the stage:
 
 This is intentional: release side effects are irreversible, so fresh human approval ensures the operator has reviewed the failure before another attempt.
 
+A release stage must also be free of blocking ledger entries before `stages.retry` accepts it. See [Retrying a versioned commit or archive](#retrying-a-versioned-commit-or-archive).
+
 ### Worktree safety
 
 Post-approval release tasks may require a provisioned worktree (e.g., agents with `worktree_policy.strategy: dedicated`). The `RepoSafetyGuard` worktree readiness check operates on the effective task list, inspecting both `state.tasks` and `state.post_approval_tasks`. Missing worktree blocks execution.
@@ -151,7 +153,7 @@ Pending handoff tasks from the self-assessment are displayed when applicable. Ha
 To ensure that irreversible or externally visible operations (like git push or App Store Connect upload) are handled safely even across crashes or process restarts, the engine uses a **durable side-effect ledger**.
 
 1. **Durable Intent**: Before any native release operation begins, the engine persists a `side_effects` row with status `prepared`.
-2. **Fail-Closed Retry**: If a run has an unresolved side effect (status `executing` or `needs_reconciliation`), the orchestrator **blocks all retry attempts** for that stage or run. The operator must first reconcile the side effect.
+2. **Fail-Closed Retry**: If a run has an unresolved side effect (status `executing` or `needs_reconciliation`), the orchestrator **blocks all retry attempts** for that stage or run. The operator must first reconcile the side effect. A file run also refuses every retry of a release stage. A versioned run lets its ledger decide.
 3. **Deterministic Idempotency**: Every side effect generates a deterministic `idempotency_key`. This key is passed to external services (where supported) to prevent duplicate actions if the operation is retried after a crash.
 4. **Operator Reconciliation**: If an operation's outcome is ambiguous (e.g., the daemon crashed while waiting for a git push response), the side effect moves to `needs_reconciliation`. The operator must use MCP tools (`effects.list`, `effects.reconcile`) to manually confirm the outcome before the run can proceed or retry.
 
@@ -162,6 +164,26 @@ Supported durable side effects:
 - `connect_upload`
 
 `tag_create` and `artifact_publish` are schema-supported deferred kinds and are not wired to release execution paths yet.
+
+#### Retrying a versioned commit or archive
+
+A push and an upload have a receiver that Forge can check. A commit and an archive are local, so only the operator knows whether a failed one happened. The operator's `side_effect_decision_v1` states it:
+
+| Decision | Meaning for a `git_commit` or `build_archive` | Retry |
+|---|---|---|
+| `not_performed` | It never happened. | `stages.retry` can run it again. |
+| Any other | It happened, or its outcome is not stated. | It never runs again, and `stages.retry` refuses the stage. |
+
+1. Wait until the stage has failed or is blocked, then inspect the worktree or the artifact root. After a daemon crash, also check that no `git` or `xcodebuild` process of the release is still running.
+2. Record `not_performed` through `side_effects.force_reconcile` or `effects.clear_after_manual_verification`. The effect becomes `reconciled` and gives up its idempotency key, which the row keeps as `released:<effect id>:<key>`.
+3. Call `stages.retry` for the whole stage. One release agent cannot be retried alone. The retry is refused while any attempt of the stage has an unresolved effect, or a commit or archive that was resolved with another decision.
+4. Approve the new attempt. Nothing runs before that approval.
+
+The new attempt records a new effect for the released step. Steps that an earlier attempt settled are reused under the new approval, provided their inputs are unchanged. For example, an archive retry builds the commit that was already pushed, and later edits in the worktree are not included.
+
+`not_performed` is refused for a push, an upload and every effect of a file run. `effects.mark_conflict` and `effects.mark_unrecoverable` refuse it too, because it resolves the effect.
+
+Forge cannot detect a wrong `not_performed`. If the commit did happen and the worktree is still clean, the new attempt fails because there is nothing to commit. If the worktree has changed since, a second commit is added on top of the first. For an archive, a second local archive is built.
 
 #### Recovering a versioned Git receipt after acceptance
 

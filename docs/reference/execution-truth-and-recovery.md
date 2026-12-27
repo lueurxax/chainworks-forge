@@ -342,6 +342,7 @@ For irreversible or externally visible operations (e.g., `git_push`, `connect_up
 - **Startup Repair**: The daemon reconciles stale `executing` side effects at launch. If they outlived their lease or deadline, they move to `needs_reconciliation`.
 - **Watchdog Repair**: The engine also checks prepared, externally observed, and settled-evidence integrity windows and fails closed when evidence cannot prove the settled state.
 - **MCP Operator Tools**: Operators use `effects.list`, `inspect`, and `reconcile` to review unresolved effects and apply dispositions such as `mark_conflict`, `mark_unrecoverable`, or `clear_after_manual_verification`.
+- **Retry After a Decision**: A versioned `git_commit` or `build_archive` runs again only if the operator decided `not_performed`. That decision releases the effect's idempotency key, and `stages.retry` then starts a new attempt that needs its own approval. Every other decision keeps the key. See [Retrying a versioned commit or archive](release-gate.md#retrying-a-versioned-commit-or-archive).
 - **Read-Only Clients**: GraphQL, run reports, release receipts, and SwiftUI expose side-effect readback and recommended MCP next actions. They do not provide side-effect mutation affordances.
 
 ### Workflow Conflict Recovery

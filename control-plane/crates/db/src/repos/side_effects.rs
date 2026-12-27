@@ -4,7 +4,7 @@ use sqlx::{Row, Postgres, PgPool, Transaction};
 
 use domain::side_effect::{
     SideEffect, SideEffectAttempt, SideEffectAttemptId, SideEffectId, SideEffectSettlementId,
-    SideEffectStatus,
+    SideEffectStatus, NATIVE_RELEASE_KEY_PREFIX,
 };
 
 // ── Parse helpers ─────────────────────────────────────────────────────────────
@@ -262,6 +262,33 @@ async fn query_unresolved_for_stage<'e>(
     .fetch_all(reader)
     .await
     .context("list unresolved side_effects for stage")?;
+
+    rows.into_iter().map(parse_side_effect).collect()
+}
+
+/// List what forbids another attempt of a versioned release stage, whichever
+/// attempt recorded it: an unresolved effect, or a commit or an archive that the
+/// operator resolved without saying it never happened.
+pub async fn list_blocking_release_retry_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    run_id: &str,
+    stage_id: &str,
+) -> Result<Vec<SideEffect>> {
+    let rows = sqlx::query(select_side_effects!(concat!(
+        "WHERE run_id = $1
+           AND stage_execution_id IN (SELECT id FROM stage_executions WHERE run_id = $1 AND stage_id = $2)
+           AND (status IN ",
+        unresolved_statuses!(),
+        " OR (status = 'reconciled' AND effect_kind IN ('git_commit','build_archive')
+              AND starts_with(idempotency_key, $3)))
+         ORDER BY created_at ASC"
+    )))
+    .bind(run_id)
+    .bind(stage_id)
+    .bind(NATIVE_RELEASE_KEY_PREFIX)
+    .fetch_all(&mut **tx)
+    .await
+    .context("list side_effects that block a release retry")?;
 
     rows.into_iter().map(parse_side_effect).collect()
 }
@@ -824,19 +851,31 @@ pub async fn apply_operator_disposition_tx(
         return Ok(DispositionOutcome::NotApplicable);
     }
 
+    let Some(effect) = find_by_id_conn(&mut *tx, effect_id).await? else {
+        return Ok(DispositionOutcome::NotApplicable);
+    };
+    let frees_key = effect
+        .decision_frees_key(&new_status, decision_json)
+        .map_err(anyhow::Error::msg)?;
+
     let settlement_id = SideEffectSettlementId::new();
     let new_status_str = new_status.to_string();
 
+    // The row keeps its history under a retired key, and a later attempt of the
+    // stage records a new effect under the original one.
     let rows_updated: u64 = sqlx::query(
         r#"UPDATE side_effects
            SET status = $1,
-               updated_at = $2
+               updated_at = $2,
+               idempotency_key = CASE WHEN $4 THEN 'released:' || id || ':' || idempotency_key
+                                      ELSE idempotency_key END
            WHERE id = $3
              AND status IN ('needs_reconciliation', 'conflict', 'unrecoverable')"#,
     )
     .bind(&new_status_str)
     .bind(now.to_rfc3339())
     .bind(effect_id.as_ref())
+    .bind(frees_key)
     .execute(&mut **tx)
     .await
     .context("apply_operator_disposition_tx: update")?

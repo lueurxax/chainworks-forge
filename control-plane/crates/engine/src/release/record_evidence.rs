@@ -3,7 +3,7 @@ pub(crate) use db::repos::native_release_evidence::{verified_conn, Evidence, SCH
 use anyhow::Result;
 use db::repos::workflow_outputs;
 use domain::ids::RunId;
-use domain::side_effect::{EffectKind, SideEffect};
+use domain::side_effect::{EffectKind, SideEffect, NATIVE_RELEASE_KEY_PREFIX};
 use sqlx::PgPool;
 
 pub(crate) fn effect_key(
@@ -13,7 +13,7 @@ pub(crate) fn effect_key(
     target: &str,
 ) -> Result<String> {
     Ok(format!(
-        "forge-release-v1:{}",
+        "{NATIVE_RELEASE_KEY_PREFIX}{}",
         db::evidence_spool::sha256_hex(&serde_json::to_vec(&(run, stage, kind, target))?)
     ))
 }

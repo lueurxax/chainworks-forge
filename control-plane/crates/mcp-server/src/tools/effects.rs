@@ -11,7 +11,7 @@ use db::repos::runs;
 use db::repos::side_effects::{self, apply_operator_disposition_tx, DispositionOutcome};
 use domain::side_effect::{
     EffectKind, SideEffect, SideEffectId, SideEffectStatus, MCP_ERROR_DISPOSITION_PAYLOAD_MISMATCH,
-    MCP_ERROR_EFFECT_NOT_FOUND, MCP_ERROR_INVALID_STATUS_TRANSITION,
+    MCP_ERROR_EFFECT_NOT_FOUND, MCP_ERROR_INVALID_DISPOSITION, MCP_ERROR_INVALID_STATUS_TRANSITION,
 };
 
 use super::tool_spec;
@@ -325,7 +325,7 @@ pub fn tool_specs() -> Vec<McpTool> {
                 "Requires disposition_id and evidence of manual verification. ",
                 "idempotency_key for MCP transport-level idempotency."
             ),
-            "side_effect_decision_v1 JSON. For versioned Git pushes, include effect_id, verified_ref and verified_commit together with the decision and operator_notes.",
+            "side_effect_decision_v1 JSON. For versioned Git pushes, include effect_id, verified_ref and verified_commit together with the decision and operator_notes. For a commit or archive of a versioned release, the decision not_performed states that it never happened and lets a stage retry perform it; any other decision keeps it from running again.",
         ),
     ]
 }
@@ -712,6 +712,7 @@ async fn apply_disposition_handler(
         .await?
         .ok_or_else(|| anyhow::anyhow!(MCP_ERROR_EFFECT_NOT_FOUND))?;
     check_source_status(&effect, effect_id_str)?;
+    check_decision(&effect, &new_status, decision_json)?;
     let (journal_id, outcome, _) = apply_effect_disposition_write_unit(
         pool,
         command_type,
@@ -819,6 +820,9 @@ pub async fn handle_effects_clear_after_manual_verification(
             effect.status
         );
     }
+    if !native_delivery {
+        check_decision(&effect, &SideEffectStatus::Reconciled, decision_json)?;
+    }
     let (journal_id, outcome, receipt) = apply_effect_disposition_write_unit(
         pool,
         "EffectsClearAfterManualVerification",
@@ -855,13 +859,18 @@ fn git_clear_reply(
         "new_status":"reconciled","effect_id":effect,"disposition_id":disposition,"receipt":receipt})
 }
 
-const ALLOWED_DECISION_VALUES: &[&str] = &[
-    "reconciled",
-    "unrecoverable",
-    "conflict",
-    "cleared",
-    "manual_verified",
-];
+const ALLOWED_DECISION_VALUES: &[&str] = domain::side_effect::OPERATOR_DECISIONS;
+
+fn check_decision(
+    effect: &SideEffect,
+    new_status: &SideEffectStatus,
+    decision_json: &str,
+) -> Result<()> {
+    effect
+        .decision_frees_key(new_status, decision_json)
+        .map_err(|reason| anyhow::anyhow!("{MCP_ERROR_INVALID_DISPOSITION}: {reason}"))?;
+    Ok(())
+}
 
 fn validate_decision_v1_schema(value: &Value) -> Result<()> {
     let obj = value.as_object().ok_or_else(|| {

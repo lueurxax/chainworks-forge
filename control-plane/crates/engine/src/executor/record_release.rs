@@ -711,9 +711,11 @@ impl Release<'_> {
             );
             grants.into_iter().next()
         };
+        // A retried manual stage has its own grant: `approval` refuses one without.
+        // It covers reusing a step that an earlier grant already released.
+        let current = crate::release::git_recovery::approval(conn, self.run.id, self.stage).await?;
         ensure!(
-            original
-                == crate::release::git_recovery::approval(conn, self.run.id, self.stage).await?,
+            original.is_some() == current.is_some(),
             "requires_effect_reconciliation: release approval changed"
         );
         Ok(())

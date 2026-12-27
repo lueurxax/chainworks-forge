@@ -270,6 +270,7 @@ The manifest is written last. Startup/watchdog recovery verifies the manifest an
 - Startup and watchdog repair move stale `executing`, prepared crash-window, externally observed, and bad-settlement-evidence rows to `needs_reconciliation` when the CAS predicates still match the observed row.
 - Operators use MCP `effects.list`, `effects.inspect`, `effects.reconcile`, `effects.mark_conflict`, `effects.mark_unrecoverable`, and `effects.clear_after_manual_verification` to review and disposition unresolved effects.
 - `effects.reconcile` performs bounded readback and writes a reconciliation report. It does not perform another external mutation.
+- `effects.clear_after_manual_verification` and `side_effects.force_reconcile` accept the decision `not_performed` for a versioned `git_commit` or `build_archive`. It is the only decision that lets [a stage retry](release-gate.md#retrying-a-versioned-commit-or-archive) perform the step again.
 - GraphQL, MCP run/report readback, release receipts, and SwiftUI expose read-only side-effect summaries, unresolved counts, evidence pointers, and the recommended MCP next action. Governed SwiftUI does not expose side-effect mutation controls.
 
 ### Wired operations
@@ -833,7 +834,7 @@ The command handler at `crates/engine/src/command_handler.rs` processes the doma
 | `P083RollbackExecution` | Moves enforcement mode to an explicit permissive or disabled target and writes rollback audit/idempotency rows. |
 | `P083SetEnforcementMode` | Changes the enforcement mode with transition journal, audit, and command-idempotency rows. |
 | `RetryRun` | Re-queues an `AdvanceRun` work item for a stalled or failed run through command idempotency. |
-| `ForceReconcileSideEffect` | Force-reconciles a side effect to reconciled status with the operator decision through command idempotency. The settlement source is `mcp_operator` and its disposition ID is the request ID. A versioned `git_push` or `connect_upload` is refused, because `effects.clear_after_manual_verification` must verify its receiver. |
+| `ForceReconcileSideEffect` | Force-reconciles a side effect to reconciled status with the operator decision through command idempotency. The settlement source is `mcp_operator` and its disposition ID is the request ID. A versioned `git_push` or `connect_upload` is refused, because `effects.clear_after_manual_verification` must verify its receiver. The decision `not_performed` also releases the idempotency key of a versioned `git_commit` or `build_archive`. |
 
 ## Recovery service
 
