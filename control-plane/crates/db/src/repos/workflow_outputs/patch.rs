@@ -344,6 +344,17 @@ fn json_equal(a: &Value, b: &Value) -> bool {
     }
 }
 
+/// serde_json refuses to read a document nested deeper than this.
+const MAX_NESTING: usize = 127;
+
+fn nesting(value: &Value) -> usize {
+    match value {
+        Value::Array(items) => 1 + items.iter().map(nesting).max().unwrap_or(0),
+        Value::Object(map) => 1 + map.values().map(nesting).max().unwrap_or(0),
+        _ => 0,
+    }
+}
+
 fn patch(doc: &mut Value, op: &str, path: &[String], value: &Option<Value>) -> Result<()> {
     if op == "test" {
         if !value
@@ -353,6 +364,11 @@ fn patch(doc: &mut Value, op: &str, path: &[String], value: &Option<Value>) -> R
             return invalid();
         }
         return Ok(());
+    }
+    // Each value was parsed alone. Without this bound, operations could extend
+    // one another into a document that no reader can parse or safely recurse.
+    if path.len() + value.as_ref().map_or(0, nesting) > MAX_NESTING {
+        return invalid();
     }
     let (key, parent) = path.split_last().ok_or(OutputError::Scope)?;
     let target = at_mut(doc, parent)?;
@@ -603,6 +619,66 @@ mod p114_bundle_tests {
     use crate::repos::workflow_outputs::drafts::{DraftBasis, IssueGrant};
     use serde_json::json;
 
+    fn grant(scope: AmendmentScope) -> AmendmentGrant {
+        AmendmentGrant {
+            grant_id: "semantic-grant".into(),
+            request: IssueGrant {
+                basis: DraftBasis {
+                    run_id: domain::ids::RunId::new(),
+                    source_stage_execution_id: "stage".into(),
+                    source_agent_execution_id: "source".into(),
+                    task_name: "refine_proposal".into(),
+                    review_pass_id: "pass".into(),
+                    input_generation: 1,
+                    input_hashes: BTreeMap::new(),
+                },
+                current_stage_execution_id: "stage".into(),
+                current_agent_execution_id: "current".into(),
+                parent_revision_id: "root".into(),
+                defect_id: "semantic-defect".into(),
+                output_name: "proposal_current".into(),
+                scope,
+                max_amendments: 2,
+            },
+            parent_hashes: BTreeMap::new(),
+            markdown_old_sha256: None,
+        }
+    }
+
+    #[test]
+    fn amended_json_cannot_nest_beyond_what_its_readers_parse() {
+        let nested = |levels: usize| (0..levels).fold(json!(0), |leaf, _| json!({ "a": leaf }));
+        let outputs = BTreeMap::from([(
+            "proposal_current".to_owned(),
+            json!({"notes": 0, "unrelated": "keep"}).to_string(),
+        )]);
+        let grant = grant(AmendmentScope::Json {
+            allowed_paths: vec!["/notes".into()],
+            allowed_operations: vec!["replace".into()],
+            logical_item: None,
+        });
+        let replace = |depth: usize, levels: usize| DraftOperation::Json {
+            output_name: "proposal_current".into(),
+            op: "replace".into(),
+            path: format!("/notes{}", "/a".repeat(depth)),
+            value: Some(nested(levels)),
+        };
+        // The document itself is one level; serde_json reads 127 of them.
+        let deepest = apply(&outputs, &grant, &[replace(0, 100), replace(100, 26)]).unwrap();
+        serde_json::from_str::<Value>(&deepest["proposal_current"]).unwrap();
+        // Every value parses on its own; only the assembled document does not.
+        for operations in [
+            vec![replace(0, 100), replace(100, 27)],
+            (0..128).map(|n| replace(n * 120, 120)).collect(),
+        ] {
+            let error = apply(&outputs, &grant, &operations).unwrap_err();
+            assert!(matches!(
+                error.downcast_ref::<OutputError>(),
+                Some(OutputError::InvalidRequest)
+            ));
+        }
+    }
+
     #[test]
     fn coherent_three_output_patch_is_atomic_and_rejects_an_ungranted_last_operation() {
         let outputs: BTreeMap<String, String> = BTreeMap::from([
@@ -632,29 +708,7 @@ mod p114_bundle_tests {
                 )
             })
             .collect();
-        let grant = AmendmentGrant {
-            grant_id: "semantic-grant".into(),
-            request: IssueGrant {
-                basis: DraftBasis {
-                    run_id: domain::ids::RunId::new(),
-                    source_stage_execution_id: "stage".into(),
-                    source_agent_execution_id: "source".into(),
-                    task_name: "refine_proposal".into(),
-                    review_pass_id: "pass".into(),
-                    input_generation: 1,
-                    input_hashes: BTreeMap::new(),
-                },
-                current_stage_execution_id: "stage".into(),
-                current_agent_execution_id: "current".into(),
-                parent_revision_id: "root".into(),
-                defect_id: "semantic-defect".into(),
-                output_name: "proposal_current".into(),
-                scope: AmendmentScope::Bundle { outputs: scopes },
-                max_amendments: 2,
-            },
-            parent_hashes: BTreeMap::new(),
-            markdown_old_sha256: None,
-        };
+        let grant = grant(AmendmentScope::Bundle { outputs: scopes });
         let mut operations: Vec<_> = outputs
             .keys()
             .map(|name| DraftOperation::Json {

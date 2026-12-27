@@ -350,6 +350,17 @@ async fn private_read_waits_for_inflight_control_but_rejects_lost_commit() -> Re
     let run = domain::ids::RunId::new();
     let read = || workflow_outputs::read_submission(&f.pool, run, "stage", "agent");
     let provider = || crate::repos::provider_sessions::find_by_id(&f.pool, "session");
+    let values = std::collections::BTreeMap::from([("note".to_owned(), "body".to_owned())]);
+    let request = workflow_outputs::CommitOutputs {
+        run_id: run,
+        stage_execution_id: "stage",
+        agent_execution_id: Some("agent"),
+        expected_generation: 0,
+        idempotency_key: "submit",
+        inputs: &[],
+        outputs: &values,
+    };
+    let submit = || workflow_outputs::submit(&f.pool, &request);
     let probe = async {
         tokio::time::timeout(Duration::from_secs(2), async {
             while !sqlx::query_scalar::<_, bool>(
@@ -381,9 +392,23 @@ async fn private_read_waits_for_inflight_control_but_rejects_lost_commit() -> Re
     result?;
     observed?;
     assert_eq!(f.remote().await?, (4, 1));
+    // The owner marks its outcome uncertain while it still holds the barrier
+    // around COMMIT. A submission arriving then waits for the answer.
+    let commit = store.authority.native.access.clone().write_owned().await;
+    store.authority.native.uncertain.store(true, Ordering::Release);
+    let submission = submit();
+    tokio::pin!(submission);
+    let early = tokio::time::timeout(Duration::from_millis(75), &mut submission).await;
+    assert!(early.is_err(), "submission did not wait for the commit: {early:?}");
+    store.authority.native.uncertain.store(false, Ordering::Release);
+    drop(commit);
+    // The made-up run is refused on its own merits once the commit is known.
+    let refused = tokio::time::timeout(Duration::from_secs(2), submission).await?.unwrap_err();
+    assert!(!format!("{refused:#}").contains("outcome_unknown"), "{refused:#}");
     store.authority.native.uncertain.store(true, Ordering::Release);
     assert_eq!(read().await.unwrap_err().to_string(), "publication_outcome_unknown");
     assert_eq!(provider().await.unwrap_err().to_string(), "publication_outcome_unknown");
+    assert_eq!(submit().await.unwrap_err().root_cause().to_string(), "publication_outcome_unknown");
     assert!(native::visible(&f.pool).await.is_err());
     f.close().await;
     let new_owner = connect(&f.url, &f.pg).await?;

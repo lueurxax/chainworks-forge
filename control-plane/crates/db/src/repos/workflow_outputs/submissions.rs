@@ -272,7 +272,8 @@ pub(super) async fn active_task(
 
 pub async fn submit(pool: &PgPool, req: &CommitOutputs<'_>) -> Result<()> {
     let store=crate::session_store::operator_owner(pool).await?.ok_or(OutputError::Scope)?;
-    crate::session_store::authority::confirm(pool).await?;
+    // Another run's COMMIT in flight is not an unknown outcome. Wait for it.
+    crate::session_store::authority::native::wait_confirmed(&store).await?;
     let storage=ScopeStorage(store);
     submit_inner(&storage, req, Utc::now().timestamp_millis(), None, None).await
 }

@@ -1552,8 +1552,8 @@ pub async fn rebuild_after_recovery(
         // of its own.
         let turn = tokio::select! {
             biased;
-            turn = native::turn(pool) => turn,
             () = &mut closed => anyhow::bail!(STOPPED),
+            turn = native::turn(pool) => turn,
         };
         let result = match turn {
             Ok(turn) => rebuild_recovered_run(pool, turn, run_id).await,

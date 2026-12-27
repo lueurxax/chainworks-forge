@@ -441,6 +441,40 @@ async fn postgres_small_private_review_submission_uses_external_objects_and_rema
             .content,
         "short private review"
     );
+    // The object row is shared by digest and holds no bytes for a review.
+    // An ordinary output or a diagnostic with the same text needs its own.
+    let body = &values["proposal_review_fred"];
+    let mut artifact = domain::artifact::Artifact {
+        id: domain::ids::ArtifactId::new(),
+        run_id: run,
+        stage_id: "review".into(),
+        agent_id: "fred".into(),
+        name: "diagnostic".into(),
+        contract_id: "diagnostic".into(),
+        format: domain::artifact::ArtifactFormat::Json,
+        file_path: String::new(),
+        checksum_sha256: None,
+        size_bytes: None,
+        provider: "test".into(),
+        model: None,
+        created_at: chrono::Utc::now(),
+        is_pinned: false,
+        report_kind: None,
+        report_version: None,
+        agent_execution_id: None,
+    };
+    outputs::store_diagnostic(&pool, &mut artifact, body.clone()).await?;
+    assert_eq!(commit_single(&pool, run, &stage, "ordinary", 1, "note", body).await?, 2);
+    let diagnostic = outputs::read_diagnostic(&pool, run, artifact.id).await;
+    let ordinary = outputs::read_at(&pool, run, "note", 2).await;
+    assert_eq!(
+        (diagnostic.ok(), ordinary.ok().flatten().map(|found| found.content)),
+        (Some(body.clone()), Some(body.clone()))
+    );
+    assert_eq!(
+        &outputs::read_at(&pool, run, "proposal_review_fred", 2).await?.unwrap().content,
+        body
+    );
     Ok(())
 }
 
