@@ -2655,6 +2655,14 @@ async fn mcp_idempotency_precheck(
                         serde_json::json!({"code":"not_found","request_id":crate::request_context::current_request_id()}),
                     ));
                 }
+                // An effects.* decision that the ledger refused stays refused.
+                if let (Some(reason), Some(next)) = (
+                    result.pointer("/_refused/reason").and_then(|v| v.as_str()),
+                    result.pointer("/_refused/recommended_mcp_tool").and_then(|v| v.as_str()),
+                ) {
+                    let rid = crate::request_context::current_request_id();
+                    return IdempotencyOutcome::Cached(effect_refusal_resp(id, result["effect_id"].as_str(), reason, next, rid));
+                }
                 IdempotencyOutcome::Cached(JsonRpcResponse::success(
                     id,
                     serde_json::json!({

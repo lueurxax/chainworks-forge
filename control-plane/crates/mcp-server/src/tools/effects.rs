@@ -459,6 +459,27 @@ async fn apply_effect_disposition_write_unit(
         (outcome, None)
     };
 
+    if let Some(refusal) = ledger_refusal(&outcome, effect_id, disposition_id, tool_name) {
+        // The ledger is unchanged. Without the stored refusal, a repeat of this
+        // request would look like a command whose result was lost.
+        db::repos::command_journal::fail_entry_tx(&mut tx, &journal_id, Utc::now(), &refusal.to_string())
+            .await
+            .context("effect disposition: fail journal")?;
+        if let Some(key) = idempotency_key {
+            let reply = json!({
+                "_refused": { "reason": refusal.reason, "recommended_mcp_tool": refusal.recommended_mcp_tool },
+                "effect_id": effect_id.as_ref(),
+                "disposition_id": disposition_id,
+                "journal_id": journal_id,
+            });
+            anyhow::ensure!(
+                db::repos::mcp_command_idempotency::update_result_tx(&mut tx, key, &reply.to_string(), None, Some(&journal_id)).await?,
+                "lost transport claim while refusing an effect disposition"
+            );
+        }
+        tx.commit().await.context("effect disposition: commit refusal")?;
+        return Err(refusal.into());
+    }
     db::repos::command_journal::complete_entry_tx(&mut tx, &journal_id, Utc::now())
         .await
         .context("effect disposition: complete journal")?;
@@ -669,33 +690,43 @@ fn disposition_outcome_reply(
     new_status_label: &str,
     disposition_id: &str,
     journal_id: String,
-    not_applicable_suffix: &str,
-) -> Result<Value> {
-    match outcome {
-        DispositionOutcome::Applied => Ok(json!({
+) -> Value {
+    if outcome == DispositionOutcome::Applied {
+        json!({
             "status": "applied",
             "effect_id": effect_id_str,
             "new_status": new_status_label,
             "disposition_id": disposition_id,
             "journal_id": journal_id
-        })),
-        DispositionOutcome::AlreadyApplied => Ok(json!({
+        })
+    } else {
+        json!({
             "status": "already_applied",
             "effect_id": effect_id_str,
             "disposition_id": disposition_id,
             "journal_id": journal_id
-        })),
-        DispositionOutcome::PayloadMismatch => Err(EffectRefusal::not_applicable(
-            &SideEffectId::from_str(effect_id_str),
-            MCP_ERROR_DISPOSITION_PAYLOAD_MISMATCH,
-            format!("{MCP_ERROR_DISPOSITION_PAYLOAD_MISMATCH}: disposition_id {disposition_id} already used with different payload"),
-        )
-        .into()),
-        DispositionOutcome::NotApplicable => Err(invalid_transition(
-            &SideEffectId::from_str(effect_id_str),
-            format!("effect {effect_id_str} {not_applicable_suffix}"),
-        )),
+        })
     }
+}
+
+fn ledger_refusal(
+    outcome: &DispositionOutcome,
+    effect: &SideEffectId,
+    disposition_id: &str,
+    tool_name: &str,
+) -> Option<EffectRefusal> {
+    let (reason, detail) = match outcome {
+        DispositionOutcome::Applied | DispositionOutcome::AlreadyApplied => return None,
+        DispositionOutcome::PayloadMismatch => (
+            MCP_ERROR_DISPOSITION_PAYLOAD_MISMATCH,
+            format!("disposition_id {disposition_id} already used with different payload"),
+        ),
+        DispositionOutcome::NotApplicable => (
+            MCP_ERROR_INVALID_STATUS_TRANSITION,
+            format!("the status of effect {effect} does not allow {tool_name}, or a later decision replaced {disposition_id}"),
+        ),
+    };
+    Some(EffectRefusal::not_applicable(effect, reason, format!("{reason}: {detail}")))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -707,7 +738,6 @@ async fn apply_disposition_handler(
     tool_name: &str,
     new_status: SideEffectStatus,
     new_status_label: &str,
-    not_applicable_suffix: &str,
     check_source_status: impl FnOnce(&SideEffect, &str) -> Result<()>,
 ) -> Result<Value> {
     let (effect_id_str, effect_id, disposition_id, decision_json, decision_hash) =
@@ -735,7 +765,7 @@ async fn apply_disposition_handler(
         None,
     )
     .await?;
-    disposition_outcome_reply(outcome, effect_id_str, new_status_label, disposition_id, journal_id, not_applicable_suffix)
+    Ok(disposition_outcome_reply(outcome, effect_id_str, new_status_label, disposition_id, journal_id))
 }
 
 pub async fn handle_effects_mark_conflict(
@@ -751,7 +781,6 @@ pub async fn handle_effects_mark_conflict(
         "effects.mark_conflict",
         SideEffectStatus::Conflict,
         "conflict",
-        "is not in a state that allows mark_conflict",
         |effect, _| {
             if effect.status != SideEffectStatus::NeedsReconciliation {
                 return Err(invalid_transition(
@@ -778,7 +807,6 @@ pub async fn handle_effects_mark_unrecoverable(
         "effects.mark_unrecoverable",
         SideEffectStatus::Unrecoverable,
         "unrecoverable",
-        "is not in a reconcilable state",
         |effect, _| {
             if !matches!(
                 effect.status,
@@ -850,7 +878,7 @@ pub async fn handle_effects_clear_after_manual_verification(
     if let Some(receipt) = receipt {
         return Ok(git_clear_reply(&journal_id, &outcome, effect_id_str, disposition_id, &receipt));
     }
-    disposition_outcome_reply(outcome, effect_id_str, "reconciled", disposition_id, journal_id, "is not in a reconcilable state")
+    Ok(disposition_outcome_reply(outcome, effect_id_str, "reconciled", disposition_id, journal_id))
 }
 
 fn git_clear_reply(

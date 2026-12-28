@@ -162,6 +162,8 @@ Both subtypes route through `ResolveApprovalCmd` so the approval-mutation idempo
 
 When the side-effect ledger refuses a retry, a cancellation or an operator decision, the tool returns JSON-RPC `-32009` with the message `side_effect_not_reconcilable`. Nothing changes in the ledger. `data` holds `code`, `reason`, `effect_id`, `retry_forbidden` (always `true`), `recommended_mcp_tool` and `request_id`. The error text itself is not returned.
 
+An `effects.*` decision that is refused after its checks, when it reaches the ledger, leaves a `failed` entry with the error text in `command_journal`. Repeating it with the same `idempotency_key` returns the same refusal, even if the effect could accept the decision by then. Send a new key to decide again. A decision refused before that, or by the receiver check of a versioned push or upload, is not journaled and does not use up its key.
+
 | `reason` | Meaning | `recommended_mcp_tool` |
 |---|---|---|
 | `requires_effect_reconciliation` | The effect is unresolved. | `effects.reconcile` |

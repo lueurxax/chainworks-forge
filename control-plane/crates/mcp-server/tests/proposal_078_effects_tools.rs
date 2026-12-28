@@ -523,11 +523,100 @@ async fn verify_clear_refuses_unresolving_decisions(kind: EffectKind, versioned:
         let after = side_effects::find_by_id(&pool, &effect).await?.unwrap();
         assert_eq!((after.status, after.idempotency_key), (before.status, before.idempotency_key), "{case}");
         assert_eq!(settlements().await?, settled, "{case}");
+        let traces: (i64, i64) = sqlx::query_as("SELECT (SELECT COUNT(*) FROM command_journal WHERE caller_tool=$1),(SELECT COUNT(*) FROM mcp_command_idempotency WHERE tool_name=$1)")
+            .bind(CLEAR).fetch_one(&pool).await?;
+        assert_eq!(traces, (0, 0), "{case}: refused before the command exists");
 
         // The recommended tool records the decision, and the run stays held.
         let marked = decide(&server, tool, &effect, value).await?;
         assert!(marked.error.is_none(), "{case}: {:?}", marked.error);
         assert_eq!(side_effects::find_by_id(&pool, &effect).await?.unwrap().status.to_string(), value, "{case}");
+    }
+    Ok(())
+}
+
+/// A decision that only the ledger can refuse, once the command has its journal
+/// entry. Returns the refused call and the expected reason.
+async fn seed_late_refusal(server: &mcp_server::server::McpServer, pool: &sqlx::PgPool, effect: &SideEffectId, case: &str) -> anyhow::Result<(&'static str, Value, &'static str)> {
+    const CLEAR: &str = "effects.clear_after_manual_verification";
+    let args = |value: &str| json!({
+        "effect_id": effect, "disposition_id": uuid::Uuid::new_v4(), "decision_json": decision_text(value),
+        "idempotency_key": uuid::Uuid::now_v7().to_string()
+    });
+    let refused = match case {
+        "still executing" => {
+            sqlx::query("UPDATE side_effects SET status='executing'").execute(pool).await?;
+            (CLEAR, args("manual_verified"), "invalid_status_transition")
+        }
+        "reused disposition" | "replaced decision" => {
+            let first = args("conflict");
+            anyhow::ensure!(call_tool(server, "effects.mark_conflict", first.clone()).await?.error.is_none());
+            if case == "reused disposition" {
+                let mut reused = args("unrecoverable");
+                reused["disposition_id"] = first["disposition_id"].clone();
+                ("effects.mark_unrecoverable", reused, "disposition_payload_mismatch")
+            } else {
+                anyhow::ensure!(decide(server, "effects.mark_unrecoverable", effect, "unrecoverable").await?.error.is_none());
+                let mut repeated = first;
+                repeated["idempotency_key"] = json!(uuid::Uuid::now_v7().to_string());
+                ("effects.mark_unrecoverable", repeated, "invalid_status_transition")
+            }
+        }
+        other => anyhow::bail!("unknown case {other}"),
+    };
+    Ok(refused)
+}
+
+const LATE_REFUSALS: [&str; 3] = ["still executing", "reused disposition", "replaced decision"];
+
+/// An audit must not show a refused decision as one that took effect.
+#[tokio::test]
+async fn proposal_078_a_late_refusal_is_journaled_as_failed_and_changes_nothing() -> anyhow::Result<()> {
+    for case in LATE_REFUSALS {
+        let tempdir = TempDir::new()?;
+        let (pool, effect) = seed_native_effect(&tempdir, EffectKind::GitCommit).await?;
+        let server = new_mcp_server(&pool);
+        let (tool, args, reason) = seed_late_refusal(&server, &pool, &effect, case).await?;
+        let ledger = || async {
+            let effects: Vec<String> = sqlx::query_scalar("SELECT to_jsonb(e)::text FROM side_effects e").fetch_all(&pool).await?;
+            let settlements: Vec<String> = sqlx::query_scalar("SELECT to_jsonb(s)::text FROM side_effect_settlements s").fetch_all(&pool).await?;
+            anyhow::Ok((effects, settlements))
+        };
+        let before = ledger().await?;
+
+        assert_effect_refusal(call_tool(&server, tool, args.clone()).await?, Some(&effect), reason, "effects.inspect", case);
+        assert_eq!(ledger().await?, before, "{case}");
+        let journal: Vec<(String, Option<String>)> = sqlx::query_as("SELECT result_status,error FROM command_journal WHERE mcp_idempotency_key=$1")
+            .bind(args["idempotency_key"].as_str()).fetch_all(&pool).await?;
+        assert!(matches!(&journal[..], [(status, Some(error))] if status == "failed" && error.starts_with(reason)), "{case}: {journal:?}");
+    }
+    Ok(())
+}
+
+/// A repeated request gets its refusal again: at once, after the time limit of
+/// a request in flight, and when the effect could accept the decision by then.
+#[tokio::test]
+async fn proposal_078_a_repeated_refused_decision_is_refused_again() -> anyhow::Result<()> {
+    for case in LATE_REFUSALS {
+        let tempdir = TempDir::new()?;
+        let (pool, effect) = seed_native_effect(&tempdir, EffectKind::GitCommit).await?;
+        let server = new_mcp_server(&pool);
+        let (tool, args, reason) = seed_late_refusal(&server, &pool, &effect, case).await?;
+        for (repeat, change) in [
+            ("first", None),
+            ("at once", None),
+            ("later", Some("UPDATE mcp_command_idempotency SET committed_at_ms=committed_at_ms-60000")),
+            ("decidable", Some("UPDATE side_effects SET status='needs_reconciliation'")),
+        ] {
+            if let Some(change) = change {
+                sqlx::query(change).execute(&pool).await?;
+            }
+            let reply = call_tool(&server, tool, args.clone()).await?;
+            assert_effect_refusal(reply, Some(&effect), reason, "effects.inspect", &format!("{case}, {repeat}"));
+        }
+        let entries: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM command_journal WHERE mcp_idempotency_key=$1")
+            .bind(args["idempotency_key"].as_str()).fetch_one(&pool).await?;
+        assert_eq!(entries, 1, "{case}: a repeat is not a new command");
     }
     Ok(())
 }
