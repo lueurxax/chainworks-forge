@@ -1,3 +1,4 @@
+// boundary-no-op: waveaf-af3 test-only consolidation; APIs and boundaries unchanged
 /// P058 Phase 0-1: Escalation schema, persistence, and domain type validation.
 /// Table-driven and scenario-grouped coverage preserving every constraint,
 /// metric, redaction rule, byte cap, ambiguity axis, and drift invariant.
@@ -12,9 +13,9 @@ use domain::escalation::{
     EscalationEvent, EscalationExecutionMetadata, EscalationLedger, EscalationPauseReason,
     EscalationTierKind,
 };
-use domain::idea::{Idea, IdeaStatus};
-use domain::ids::{AgentExecutionId, IdeaId, RunId, StageExecutionId};
-use domain::run::{Run, RunStatus};
+use domain::idea::Idea;
+use domain::ids::{AgentExecutionId, RunId, StageExecutionId};
+use domain::run::Run;
 use domain::stage::{StageExecution, StageStatus};
 use workflow::escalation_policy::{
     validate_policies_for_ambiguous_bindings, validate_policies_for_unsafe_stage_bindings,
@@ -22,47 +23,25 @@ use workflow::escalation_policy::{
     EscalationTriggerYaml,
 };
 
-async fn insert_minimal_run(pool: &sqlx::PgPool, run_id: RunId) {
-    let writer = Arc::new(DbWriter::new(pool.clone()));
-    register_shared_writer(pool, writer).await.unwrap();
-    let idea_id = IdeaId::new();
-    ideas::insert(
-        pool,
-        &Idea {
-            id: idea_id,
-            title: "P058 escalation".into(),
-            body: "schema test".into(),
-            status: IdeaStatus::Active,
-            created_at: Utc::now(),
-            ..test_records::idea()
-        },
-    )
-    .await
-    .unwrap();
-    runs::insert(
-        pool,
-        &Run {
-            id: run_id,
-            idea_id,
-            status: RunStatus::Running,
-            workflow_id: "wf".into(),
-            workflow_title: "Workflow".into(),
-            workspace_root: "/tmp".into(),
-            artifact_root: "/tmp".into(),
-            started_at: Utc::now(),
-            current_state: Some("implementation".into()),
-            ..test_records::run()
-        },
-    )
-    .await
-    .unwrap();
-}
-
 async fn seed_minimal_run() -> (sqlx::PgPool, RunId) {
     let pool = crate::pg_fixture::open("").await.unwrap();
-    let run_id = RunId::new();
-    insert_minimal_run(&pool, run_id).await;
-    (pool, run_id)
+    register_shared_writer(&pool, Arc::new(DbWriter::new(pool.clone())))
+        .await
+        .unwrap();
+    let idea = Idea {
+        title: "P058 escalation".into(),
+        body: "schema test".into(),
+        ..test_records::test_idea()
+    };
+    let run = Run {
+        workspace_root: "/tmp".into(),
+        artifact_root: "/tmp".into(),
+        current_state: Some("implementation".into()),
+        ..test_records::test_run(idea.id)
+    };
+    ideas::insert(&pool, &idea).await.unwrap();
+    runs::insert(&pool, &run).await.unwrap();
+    (pool, run.id)
 }
 
 fn base_ledger(
@@ -80,7 +59,6 @@ fn base_ledger(
         policy_id: policy_id.into(),
         policy_hash: policy_hash.into(),
         status_raw: "active".into(),
-        chain_attempt_index: 0,
         created_at: now,
         updated_at: now,
         ..test_records::escalation_ledger()
@@ -92,13 +70,9 @@ fn base_event(id: &str, ledger_id: &str, now: DateTime<Utc>) -> EscalationEvent 
         id: id.into(),
         escalation_ledger_id: ledger_id.into(),
         event_kind_raw: "escalation.tier_selected".into(),
-        tier_id: None,
-        tier_kind_raw: None,
-        trigger_raw: None,
-        pause_reason_raw: None,
-        payload_json: None,
         redaction_version: Some("redaction_v1".into()),
         created_at: now,
+        ..Default::default()
     }
 }
 
@@ -113,14 +87,9 @@ fn base_metadata(
         tier_id: "primary_retry".into(),
         tier_kind_raw: EscalationTierKind::SameBackendRetry.to_string(),
         tier_attempt_index: 1,
-        trigger_raw: None,
-        digest_version: None,
-        capacity_probe_counter: 0,
         created_at: now,
         updated_at: now,
-        would_select_tier_id: None,
-        would_select_trigger_raw: None,
-        would_select_decision_json: None,
+        ..Default::default()
     }
 }
 
@@ -145,14 +114,10 @@ fn base_exec(
 ) -> AgentExecution {
     AgentExecution {
         id,
-        stage_execution_id,
-        agent_id: "code_writer".into(),
-        provider: "claude".into(),
-        model: Some("sonnet".into()),
         started_at: now,
         status: AgentStatus::Running,
         invocation_owner_key: Some("owner".into()),
-        ..test_records::agent_execution()
+        ..test_records::test_execution(stage_execution_id)
     }
 }
 
@@ -163,8 +128,7 @@ async fn seed_stage_and_exec(
     label: &str,
     now: DateTime<Utc>,
 ) -> (StageExecutionId, AgentExecutionId) {
-    let stage_id = StageExecutionId::new();
-    let exec_id = AgentExecutionId::new();
+    let (stage_id, exec_id) = (StageExecutionId::new(), AgentExecutionId::new());
     stages::insert(
         pool,
         &StageExecution {
@@ -212,13 +176,17 @@ async fn update_shadow(
     res
 }
 
-fn retry_tier(tier_id: &str, max_attempts: Option<u32>) -> EscalationTierYaml {
+fn tier_yaml(tier_id: &str, kind: &str, max_attempts: Option<u32>) -> EscalationTierYaml {
     EscalationTierYaml {
         tier_id: tier_id.into(),
-        kind: "same_backend_retry".into(),
+        kind: kind.into(),
         backend_profile_id: None,
         max_attempts,
     }
+}
+
+fn retry_tier(tier_id: &str, max_attempts: Option<u32>) -> EscalationTierYaml {
+    tier_yaml(tier_id, "same_backend_retry", max_attempts)
 }
 
 fn base_policy(
@@ -274,18 +242,29 @@ async fn p058_escalation_ledger_roundtrip_caps_uniqueness_and_drift() {
     escalation::insert_ledger(&pool, &ledger).await.unwrap();
     let rows = escalation::find_ledgers_by_run(&pool, run_id).await.unwrap();
     assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].id, "ledger-test-001");
-    assert_eq!(rows[0].run_id, run_id);
-    assert_eq!(rows[0].agent_id, "code_writer");
-    assert_eq!(rows[0].policy_id, "code_writer_default_escalation");
-    assert_eq!(rows[0].status_raw, "active");
-    assert_eq!(rows[0].current_tier_id.as_deref(), Some("primary_retry"));
+    let r = &rows[0];
     assert_eq!(
-        rows[0].current_tier_kind_raw.as_deref(),
-        Some("same_backend_retry")
+        (
+            r.id.as_str(),
+            r.run_id,
+            r.agent_id.as_str(),
+            r.policy_id.as_str(),
+            r.status_raw.as_str(),
+            r.current_tier_id.as_deref(),
+            r.current_tier_kind_raw.as_deref(),
+        ),
+        (
+            "ledger-test-001",
+            run_id,
+            "code_writer",
+            "code_writer_default_escalation",
+            "active",
+            Some("primary_retry"),
+            Some("same_backend_retry"),
+        )
     );
 
-    // Paused chain + pause_reason roundtrip.
+    // Paused chain + unknown future raw values roundtrip unchanged.
     let pause_reason = EscalationPauseReason::EscalationChainExhausted.to_string();
     let paused = EscalationLedger {
         stage_execution_id: Some("stage-exec-idempotent".into()),
@@ -297,20 +276,6 @@ async fn p058_escalation_ledger_roundtrip_caps_uniqueness_and_drift() {
         runbook_anchor: Some("escalation/chain-exhausted".into()),
         ..base_ledger("ledger-paused-001", run_id, "policy-x", "sha256:test", now)
     };
-    escalation::insert_ledger(&pool, &paused).await.unwrap();
-    let row = escalation::find_ledger_by_id(&pool, "ledger-paused-001")
-        .await
-        .unwrap()
-        .expect("paused ledger");
-    assert_eq!(row.status_raw, "exhausted");
-    assert_eq!(row.pause_reason_raw.as_deref(), Some(pause_reason.as_str()));
-    assert_eq!(row.chain_attempt_index, 6);
-    assert_eq!(
-        row.trigger_raw.as_deref(),
-        Some("repeated_same_blocker_digest")
-    );
-
-    // Unknown future raw values roundtrip unchanged.
     let future = EscalationLedger {
         stage_id: "state_x".into(),
         agent_id: "future_agent_v99".into(),
@@ -320,51 +285,50 @@ async fn p058_escalation_ledger_roundtrip_caps_uniqueness_and_drift() {
         chain_attempt_index: 99,
         trigger_raw: Some("future_unknown_trigger_v99".into()),
         pause_reason_raw: Some("future_unknown_pause_reason".into()),
-        ..base_ledger(
-            "ledger-future-001",
-            run_id,
-            "policy-future",
-            "sha256:future",
-            now,
-        )
+        ..base_ledger("ledger-future-001", run_id, "policy-future", "sha256:future", now)
     };
-    escalation::insert_ledger(&pool, &future).await.unwrap();
-    let row = escalation::find_ledger_by_id(&pool, "ledger-future-001")
-        .await
-        .unwrap()
-        .expect("future ledger");
-    assert_eq!(row.status_raw, "future_unknown_status");
-    assert_eq!(
-        row.current_tier_kind_raw.as_deref(),
-        Some("future_tier_kind_v99")
-    );
-    assert_eq!(
-        row.trigger_raw.as_deref(),
-        Some("future_unknown_trigger_v99")
-    );
-    assert_eq!(
-        row.pause_reason_raw.as_deref(),
-        Some("future_unknown_pause_reason")
-    );
+    for candidate in [&paused, &future] {
+        escalation::insert_ledger(&pool, candidate).await.unwrap();
+        let row = escalation::find_ledger_by_id(&pool, &candidate.id)
+            .await
+            .unwrap()
+            .expect("roundtripped ledger");
+        assert_eq!(
+            (
+                row.status_raw.as_str(),
+                row.current_tier_kind_raw.as_deref(),
+                row.chain_attempt_index,
+                row.trigger_raw.as_deref(),
+                row.pause_reason_raw.as_deref(),
+            ),
+            (
+                candidate.status_raw.as_str(),
+                candidate.current_tier_kind_raw.as_deref(),
+                candidate.chain_attempt_index,
+                candidate.trigger_raw.as_deref(),
+                candidate.pause_reason_raw.as_deref(),
+            )
+        );
+    }
 
     // SEC-004: update_ledger_tx enforces byte caps on status_raw and operator_action_hint.
-    let mut bad_status = ledger.clone();
-    bad_status.status_raw = "x".repeat(300);
-    let mut bad_hint = paused.clone();
-    bad_hint.operator_action_hint = Some("x".repeat(1100));
     for (label, candidate, field) in [
-        ("oversized status_raw", bad_status, "status_raw"),
+        (
+            "oversized status_raw",
+            EscalationLedger { status_raw: "x".repeat(300), ..ledger.clone() },
+            "status_raw",
+        ),
         (
             "oversized operator_action_hint",
-            bad_hint,
+            EscalationLedger { operator_action_hint: Some("x".repeat(1100)), ..paused.clone() },
             "operator_action_hint",
         ),
     ] {
         let mut tx = pool.begin().await.unwrap();
-        let err = escalation::update_ledger_tx(&mut tx, &candidate)
+        let msg = escalation::update_ledger_tx(&mut tx, &candidate)
             .await
-            .expect_err(label);
-        let msg = err.to_string();
+            .expect_err(label)
+            .to_string();
         assert!(msg.contains(field) && msg.contains("exceeds maximum"), "{label}: {msg}");
     }
 
@@ -393,12 +357,9 @@ async fn p058_escalation_ledger_roundtrip_caps_uniqueness_and_drift() {
         ("ledger-diff-policy-001", "policy-a"),
         ("ledger-diff-policy-002", "policy-b"),
     ] {
-        escalation::insert_ledger(
-            &pool,
-            &base_ledger(id, run_id, policy_id, "sha256:hash", now),
-        )
-        .await
-        .expect("distinct policy_id must own separate chain");
+        escalation::insert_ledger(&pool, &base_ledger(id, run_id, policy_id, "sha256:hash", now))
+            .await
+            .expect("distinct policy_id must own separate chain");
     }
 
     // insert_or_ignore_ledger idempotency on matching hash + durable pause on drift.
@@ -407,26 +368,16 @@ async fn p058_escalation_ledger_roundtrip_caps_uniqueness_and_drift() {
         stage_execution_id: Some("stage-exec-matching".into()),
         current_tier_id: Some("tier_a".into()),
         current_tier_kind_raw: Some("same_backend_retry".into()),
-        ..base_ledger(
-            "idempotent-ledger-001",
-            run_id,
-            "idempotent_policy",
-            "sha256:cccccccccccccccc",
-            now,
-        )
+        ..base_ledger("idempotent-ledger-001", run_id, "idempotent_policy", "sha256:cccccccccccccccc", now)
     };
     let id1 = escalation::insert_or_ignore_ledger(&pool, &idem).await.unwrap();
     let id2 = escalation::insert_or_ignore_ledger(
         &pool,
-        &EscalationLedger {
-            id: "idempotent-ledger-002".into(),
-            ..idem.clone()
-        },
+        &EscalationLedger { id: "idempotent-ledger-002".into(), ..idem.clone() },
     )
     .await
     .unwrap();
-    assert_eq!(id1, "idempotent-ledger-001");
-    assert_eq!(id2, id1);
+    assert_eq!((id1.as_str(), id2.as_str()), ("idempotent-ledger-001", "idempotent-ledger-001"));
 
     let drift_orig = EscalationLedger {
         stage_id: "impl_stage".into(),
@@ -441,12 +392,7 @@ async fn p058_escalation_ledger_roundtrip_caps_uniqueness_and_drift() {
             now,
         )
     };
-    assert_eq!(
-        escalation::insert_or_ignore_ledger(&pool, &drift_orig)
-            .await
-            .unwrap(),
-        drift_orig.id
-    );
+    assert_eq!(escalation::insert_or_ignore_ledger(&pool, &drift_orig).await.unwrap(), drift_orig.id);
     let drift_err = escalation::insert_or_ignore_ledger(
         &pool,
         &EscalationLedger {
@@ -464,8 +410,7 @@ async fn p058_escalation_ledger_roundtrip_caps_uniqueness_and_drift() {
             .fetch_one(&pool)
             .await
             .unwrap();
-    assert_eq!(status, "paused");
-    assert_eq!(pause_reason.as_deref(), Some("escalation_policy_drift"));
+    assert_eq!((status.as_str(), pause_reason.as_deref()), ("paused", Some("escalation_policy_drift")));
 }
 
 #[tokio::test]
@@ -479,14 +424,14 @@ async fn p058_escalation_event_journal_metrics_fk_and_validation_matrix() {
     };
     escalation::insert_ledger(&pool, &ledger).await.unwrap();
 
-    // Valid event increments both counters.
+    // Valid events increment both counters and verify JSON payload + valid sha256 ref.
     let before_exhausted =
         db::metrics::get_counter("chain_exhausted_total_by_terminal_tier_kind:same_backend_retry");
     let before_repeated = db::metrics::get_counter("escalation_repeated_digest_no_progress_total");
+    let valid_sha = "sha256:a3f1b2c4d5e6f7890123456789abcdef0123456789abcdef0123456789abcdef";
     let mut tx = pool.begin().await.unwrap();
-    escalation::insert_event_tx(
-        &mut tx,
-        &EscalationEvent {
+    for ev in [
+        EscalationEvent {
             event_kind_raw: "escalation.chain_exhausted".into(),
             tier_id: Some("primary_retry".into()),
             tier_kind_raw: Some("same_backend_retry".into()),
@@ -494,13 +439,7 @@ async fn p058_escalation_event_journal_metrics_fk_and_validation_matrix() {
             pause_reason_raw: Some("escalation_repeated_digest_no_progress".into()),
             ..base_event("event-001", "ledger-events-001", now)
         },
-    )
-    .await
-    .unwrap();
-    // Valid JSON payload + valid sha256 ref must succeed.
-    escalation::insert_event_tx(
-        &mut tx,
-        &EscalationEvent {
+        EscalationEvent {
             event_kind_raw: "escalation.tier_advanced".into(),
             tier_id: Some("frontier_profile".into()),
             tier_kind_raw: Some("backend_profile".into()),
@@ -508,19 +447,13 @@ async fn p058_escalation_event_journal_metrics_fk_and_validation_matrix() {
             payload_json: Some(r#"{"tier_id":"primary_retry","event_kind_raw":"escalation.tier_advanced","trigger_raw":"contract_output_failure"}"#.into()),
             ..base_event("event-good-json", "ledger-events-001", now)
         },
-    )
-    .await
-    .unwrap();
-    let valid_sha = "sha256:a3f1b2c4d5e6f7890123456789abcdef0123456789abcdef0123456789abcdef";
-    escalation::insert_event_tx(
-        &mut tx,
-        &EscalationEvent {
+        EscalationEvent {
             payload_json: Some(format!(r#"{{"redacted_evidence_ref":"{valid_sha}"}}"#)),
             ..base_event("event-sec003-good", "ledger-events-001", now)
         },
-    )
-    .await
-    .unwrap();
+    ] {
+        escalation::insert_event_tx(&mut tx, &ev).await.unwrap();
+    }
     tx.commit().await.unwrap();
 
     assert_eq!(
@@ -535,88 +468,34 @@ async fn p058_escalation_event_journal_metrics_fk_and_validation_matrix() {
         .await
         .unwrap();
     assert_eq!(events.len(), 3);
-    assert_eq!(events[0].event_kind_raw, "escalation.chain_exhausted");
-    assert_eq!(events[0].redaction_version.as_deref(), Some("redaction_v1"));
+    assert_eq!(
+        (events[0].event_kind_raw.as_str(), events[0].redaction_version.as_deref()),
+        ("escalation.chain_exhausted", Some("redaction_v1"))
+    );
 
     // Rejections matrix: malformed JSON, redaction_version rules, byte caps, SEC-003 bypasses.
-    let cases: [(&str, EscalationEvent, &[&str]); 8] = [
-        (
-            "malformed payload_json",
-            EscalationEvent {
-                payload_json: Some("{ not valid json ]]]".into()),
-                redaction_version: None,
-                ..base_event("evt-bad-json", "ledger-events-001", now)
-            },
-            &["payload_json"],
-        ),
-        (
-            "missing redaction_version",
-            EscalationEvent {
-                payload_json: Some(r#"{"tier_id":"primary_retry"}"#.into()),
-                redaction_version: None,
-                ..base_event("evt-no-redact", "ledger-events-001", now)
-            },
-            &["redaction_version"],
-        ),
-        (
-            "unknown redaction_version",
-            EscalationEvent {
-                redaction_version: Some("arbitrary_unknown_stamp".into()),
-                ..base_event("evt-bad-redact", "ledger-events-001", now)
-            },
-            &["redaction_version", "allowlist"],
-        ),
-        (
-            "oversized event_kind_raw",
-            EscalationEvent {
-                event_kind_raw: "x".repeat(300),
-                ..base_event("evt-cap-kind", "ledger-events-001", now)
-            },
-            &["event_kind_raw"],
-        ),
-        (
-            "oversized trigger_raw",
-            EscalationEvent {
-                trigger_raw: Some("t".repeat(300)),
-                ..base_event("evt-cap-trigger", "ledger-events-001", now)
-            },
-            &["trigger_raw"],
-        ),
-        (
-            "sec003 credential bypass",
-            EscalationEvent {
-                payload_json: Some(
-                    r#"{"redacted_evidence_ref":"sha256:sk-abcdefghijklmnopqrstuvwxyz01234"}"#
-                        .into(),
-                ),
-                ..base_event("evt-sec003-cred", "ledger-events-001", now)
-            },
-            &[],
-        ),
-        (
-            "sec003 url bypass",
-            EscalationEvent {
-                payload_json: Some(
-                    r#"{"redacted_evidence_ref":"sha256:https://evil.example.com/path"}"#.into(),
-                ),
-                ..base_event("evt-sec003-url", "ledger-events-001", now)
-            },
-            &[],
-        ),
-        (
-            "sec003 abs path bypass",
-            EscalationEvent {
-                payload_json: Some(
-                    r#"{"redacted_evidence_ref":"sha256:/Users/attacker/secret.txt"}"#.into(),
-                ),
-                ..base_event("evt-sec003-path", "ledger-events-001", now)
-            },
-            &[],
-        ),
+    let kind_cap = "x".repeat(300);
+    let trigger_cap = "t".repeat(300);
+    let cases: [(&str, &str, Option<&str>, Option<&str>, Option<&str>, Option<&str>, &[&str]); 8] = [
+        ("malformed payload_json", "evt-bad-json", None, None, Some("{ not valid json ]]]"), None, &["payload_json"]),
+        ("missing redaction_version", "evt-no-redact", None, None, Some(r#"{"tier_id":"primary_retry"}"#), None, &["redaction_version"]),
+        ("unknown redaction_version", "evt-bad-redact", None, None, None, Some("arbitrary_unknown_stamp"), &["redaction_version", "allowlist"]),
+        ("oversized event_kind_raw", "evt-cap-kind", Some(&kind_cap), None, None, Some("redaction_v1"), &["event_kind_raw"]),
+        ("oversized trigger_raw", "evt-cap-trigger", None, Some(&trigger_cap), None, Some("redaction_v1"), &["trigger_raw"]),
+        ("sec003 credential bypass", "evt-sec003-cred", None, None, Some(r#"{"redacted_evidence_ref":"sha256:sk-abcdefghijklmnopqrstuvwxyz01234"}"#), Some("redaction_v1"), &[]),
+        ("sec003 url bypass", "evt-sec003-url", None, None, Some(r#"{"redacted_evidence_ref":"sha256:https://evil.example.com/path"}"#), Some("redaction_v1"), &[]),
+        ("sec003 abs path bypass", "evt-sec003-path", None, None, Some(r#"{"redacted_evidence_ref":"sha256:/Users/attacker/secret.txt"}"#), Some("redaction_v1"), &[]),
     ];
-    for (label, bad_event, expected) in cases {
+    for (label, id, kind, trigger, payload, redaction, expected) in cases {
+        let mut ev = base_event(id, "ledger-events-001", now);
+        if let Some(k) = kind {
+            ev.event_kind_raw = k.into();
+        }
+        ev.trigger_raw = trigger.map(Into::into);
+        ev.payload_json = payload.map(Into::into);
+        ev.redaction_version = redaction.map(Into::into);
         let mut tx = pool.begin().await.unwrap();
-        let err = escalation::insert_event_tx(&mut tx, &bad_event)
+        let err = escalation::insert_event_tx(&mut tx, &ev)
             .await
             .expect_err(label);
         if !expected.is_empty() {
@@ -626,12 +505,7 @@ async fn p058_escalation_event_journal_metrics_fk_and_validation_matrix() {
 
     // FK violation on orphan ledger_id + direct SQL NOT NULL / CHECK enforcement.
     let mut tx = pool.begin().await.unwrap();
-    assert!(escalation::insert_event_tx(
-        &mut tx,
-        &base_event("evt-orphan", "nonexistent-ledger-id", now),
-    )
-    .await
-    .is_err());
+    assert!(escalation::insert_event_tx(&mut tx, &base_event("evt-orphan", "nonexistent-ledger-id", now)).await.is_err());
     for sql in [
         "INSERT INTO escalation_events (id, escalation_ledger_id, event_kind_raw, created_at) VALUES ('evt-b4', 'ledger-events-001', 'escalation.tier_selected', $1)",
         "INSERT INTO escalation_events (id, escalation_ledger_id, event_kind_raw, redaction_version, created_at) VALUES ('evt-b4b', 'ledger-events-001', 'escalation.tier_selected', 'v99_unreviewed', $1)",
@@ -644,12 +518,9 @@ async fn p058_escalation_event_journal_metrics_fk_and_validation_matrix() {
 async fn p058_execution_metadata_shadow_join_idempotency_and_attempts() {
     let (pool, run_id) = seed_minimal_run().await;
     let now = Utc::now();
-    escalation::insert_ledger(
-        &pool,
-        &base_ledger("ledger-meta-001", run_id, "policy-z", "sha256:z", now),
-    )
-    .await
-    .unwrap();
+    escalation::insert_ledger(&pool, &base_ledger("ledger-meta-001", run_id, "policy-z", "sha256:z", now))
+        .await
+        .unwrap();
 
     // Agent execution escalation_* columns roundtrip.
     let stage_id = StageExecutionId::new();
@@ -679,26 +550,24 @@ async fn p058_execution_metadata_shadow_join_idempotency_and_attempts() {
         .unwrap()
         .expect("agent_execution");
     assert_eq!(
-        found.escalation_policy_id.as_deref(),
-        Some("code_writer_default_escalation")
-    );
-    assert_eq!(found.escalation_policy_hash.as_deref(), Some("sha256:abc123"));
-    assert_eq!(found.escalation_tier_id.as_deref(), Some("primary_retry"));
-    assert_eq!(
-        found.escalation_tier_kind_raw.as_deref(),
-        Some("same_backend_retry")
-    );
-    assert_eq!(
-        found.escalation_trigger_raw.as_deref(),
-        Some("contract_output_failure")
-    );
-    assert_eq!(
-        found.escalation_digest_version.as_deref(),
-        Some("escalation_blocker_digest_v1")
-    );
-    assert_eq!(
-        found.escalation_ledger_id.as_deref(),
-        Some("ledger-meta-001")
+        (
+            found.escalation_policy_id.as_deref(),
+            found.escalation_policy_hash.as_deref(),
+            found.escalation_tier_id.as_deref(),
+            found.escalation_tier_kind_raw.as_deref(),
+            found.escalation_trigger_raw.as_deref(),
+            found.escalation_digest_version.as_deref(),
+            found.escalation_ledger_id.as_deref(),
+        ),
+        (
+            Some("code_writer_default_escalation"),
+            Some("sha256:abc123"),
+            Some("primary_retry"),
+            Some("same_backend_retry"),
+            Some("contract_output_failure"),
+            Some("escalation_blocker_digest_v1"),
+            Some("ledger-meta-001"),
+        )
     );
 
     // Metadata insert/read with null shadow cols before runtime_facts row exists.
@@ -718,37 +587,36 @@ async fn p058_execution_metadata_shadow_join_idempotency_and_attempts() {
         .await
         .unwrap();
     assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].agent_execution_id, exec_id);
-    assert_eq!(rows[0].tier_id, "primary_retry");
-    assert_eq!(rows[0].tier_attempt_index, 1);
     assert_eq!(
-        rows[0].digest_version.as_deref(),
-        Some("escalation_blocker_digest_v1")
+        (
+            rows[0].agent_execution_id,
+            rows[0].tier_id.as_str(),
+            rows[0].tier_attempt_index,
+            rows[0].digest_version.as_deref(),
+            rows[0].would_select_tier_id.as_deref(),
+            rows[0].would_select_trigger_raw.as_deref(),
+        ),
+        (
+            exec_id,
+            "primary_retry",
+            1,
+            Some("escalation_blocker_digest_v1"),
+            None,
+            None,
+        )
     );
-    assert!(rows[0].would_select_tier_id.is_none());
-    assert!(rows[0].would_select_trigger_raw.is_none());
 
     // Phase 1b: LEFT JOIN surfaces shadow values once runtime_facts row exists.
     insert_runtime_facts_row(&pool, exec_id).await;
-    update_shadow(
-        &pool,
-        exec_id,
-        Some("frontier_profile"),
-        Some("contract_output_failure"),
-        None,
-    )
-    .await
-    .unwrap();
+    update_shadow(&pool, exec_id, Some("frontier_profile"), Some("contract_output_failure"), None)
+        .await
+        .unwrap();
     let rows = escalation::find_execution_metadata_by_ledger(&pool, "ledger-meta-001")
         .await
         .unwrap();
     assert_eq!(
-        rows[0].would_select_tier_id.as_deref(),
-        Some("frontier_profile")
-    );
-    assert_eq!(
-        rows[0].would_select_trigger_raw.as_deref(),
-        Some("contract_output_failure")
+        (rows[0].would_select_tier_id.as_deref(), rows[0].would_select_trigger_raw.as_deref()),
+        (Some("frontier_profile"), Some("contract_output_failure"))
     );
 
     // Duplicate (ledger_id, tier_id, tier_attempt_index) fails idempotency constraint.
@@ -757,20 +625,12 @@ async fn p058_execution_metadata_shadow_join_idempotency_and_attempts() {
         .await
         .unwrap();
     let mut tx = pool.begin().await.unwrap();
-    assert!(escalation::insert_execution_metadata_tx(
-        &mut tx,
-        &base_metadata(dup_exec, "ledger-meta-001", now),
-    )
-    .await
-    .is_err());
+    assert!(escalation::insert_execution_metadata_tx(&mut tx, &base_metadata(dup_exec, "ledger-meta-001", now)).await.is_err());
 
     // Monotonic next_tier_attempt_index_tx per (ledger_id, tier_id).
-    escalation::insert_ledger(
-        &pool,
-        &base_ledger("ledger-retry-idx", run_id, "test_policy", "sha256:aaaa", now),
-    )
-    .await
-    .unwrap();
+    escalation::insert_ledger(&pool, &base_ledger("ledger-retry-idx", run_id, "test_policy", "sha256:aaaa", now))
+        .await
+        .unwrap();
     for (tier, expected_idx) in [
         ("primary_retry", 0),
         ("primary_retry", 1),
@@ -798,13 +658,7 @@ async fn p058_execution_metadata_shadow_join_idempotency_and_attempts() {
         .unwrap();
         tx.commit().await.unwrap();
     }
-    assert_eq!(
-        escalation::find_execution_metadata_by_ledger(&pool, "ledger-retry-idx")
-            .await
-            .unwrap()
-            .len(),
-        4
-    );
+    assert_eq!(escalation::find_execution_metadata_by_ledger(&pool, "ledger-retry-idx").await.unwrap().len(), 4);
 }
 
 #[test]
@@ -846,28 +700,16 @@ async fn p058_shadow_validation_matrix() {
     insert_runtime_facts_row(&pool, exec_id).await;
 
     // Missing runtime_facts row fails closed.
-    let err = update_shadow(
-        &pool,
-        AgentExecutionId::new(),
-        Some("primary_retry"),
-        Some("contract_output_failure"),
-        None,
-    )
-    .await
-    .unwrap_err();
+    let err = update_shadow(&pool, AgentExecutionId::new(), Some("primary_retry"), Some("contract_output_failure"), None)
+        .await
+        .unwrap_err();
     assert_err_contains_any(err, &["no agent_execution_runtime_facts"], "missing row");
 
     // Valid JSON decision + valid column identifiers succeed.
     let valid_json = r#"{"tier_id": "primary_retry", "tier_kind_raw": "same_backend_retry", "policy_id": "code_writer_default", "redaction_version": "redaction_v1"}"#;
-    update_shadow(
-        &pool,
-        exec_id,
-        Some("primary_retry"),
-        Some("contract_output_failure"),
-        Some(valid_json),
-    )
-    .await
-    .unwrap();
+    update_shadow(&pool, exec_id, Some("primary_retry"), Some("contract_output_failure"), Some(valid_json))
+        .await
+        .unwrap();
 
     let cases: [(&str, Option<&str>, Option<&str>, Option<&str>, &[&str]); 14] = [
         ("malformed json", Some("primary_retry"), Some("contract_output_failure"), Some("{ not valid json ]]]"), &["malformed JSON"]),
@@ -898,62 +740,15 @@ fn p058_compile_policy_ambiguity_and_unsafe_bindings() {
     let tier = || vec![retry_tier("retry", Some(2))];
     let mapped = HashMap::from([("code_writer", "claude_builder")]);
     let empty = HashMap::new();
+    let p = |id, a, b, s, m, t| base_policy(id, a, b, s, m, t);
 
     let ambiguity_cases: [(&str, Vec<EscalationPolicyYaml>, &HashMap<&str, &str>, &[&str]); 6] = [
-        (
-            "same agent_id",
-            vec![
-                base_policy("policy_a", Some("code_writer"), None, None, 3, tier()),
-                base_policy("policy_b", Some("code_writer"), None, None, 3, tier()),
-            ],
-            &empty,
-            &["policy_a", "policy_b"],
-        ),
-        (
-            "distinct agent_id",
-            vec![
-                base_policy("policy_a", Some("code_writer"), None, None, 3, tier()),
-                base_policy("policy_b", Some("reviewer"), None, None, 3, tier()),
-            ],
-            &empty,
-            &[],
-        ),
-        (
-            "cross-axis same profile",
-            vec![
-                base_policy("by_agent", Some("code_writer"), None, None, 3, tier()),
-                base_policy("by_profile", None, Some("claude_builder"), None, 3, tier()),
-            ],
-            &mapped,
-            &["by_agent", "by_profile"],
-        ),
-        (
-            "cross-axis different profile",
-            vec![
-                base_policy("by_agent", Some("code_writer"), None, None, 3, tier()),
-                base_policy("by_other", None, Some("some_other_profile"), None, 3, tier()),
-            ],
-            &mapped,
-            &[],
-        ),
-        (
-            "stage-scoped cross-axis same stage",
-            vec![
-                base_policy("stage_agent_policy", Some("code_writer"), None, Some("state_3"), 3, tier()),
-                base_policy("stage_profile_policy", None, Some("claude_builder"), Some("state_3"), 3, tier()),
-            ],
-            &mapped,
-            &["stage_agent_policy", "stage_profile_policy"],
-        ),
-        (
-            "stage-scoped different stages",
-            vec![
-                base_policy("stage_a_agent", Some("code_writer"), None, Some("state_3"), 3, tier()),
-                base_policy("stage_b_profile", None, Some("claude_builder"), Some("state_5"), 3, tier()),
-            ],
-            &mapped,
-            &[],
-        ),
+        ("same agent_id", vec![p("policy_a", Some("code_writer"), None, None, 3, tier()), p("policy_b", Some("code_writer"), None, None, 3, tier())], &empty, &["policy_a", "policy_b"]),
+        ("distinct agent_id", vec![p("policy_a", Some("code_writer"), None, None, 3, tier()), p("policy_b", Some("reviewer"), None, None, 3, tier())], &empty, &[]),
+        ("cross-axis same profile", vec![p("by_agent", Some("code_writer"), None, None, 3, tier()), p("by_profile", None, Some("claude_builder"), None, 3, tier())], &mapped, &["by_agent", "by_profile"]),
+        ("cross-axis different profile", vec![p("by_agent", Some("code_writer"), None, None, 3, tier()), p("by_other", None, Some("some_other_profile"), None, 3, tier())], &mapped, &[]),
+        ("stage-scoped cross-axis same stage", vec![p("stage_agent_policy", Some("code_writer"), None, Some("state_3"), 3, tier()), p("stage_profile_policy", None, Some("claude_builder"), Some("state_3"), 3, tier())], &mapped, &["stage_agent_policy", "stage_profile_policy"]),
+        ("stage-scoped different stages", vec![p("stage_a_agent", Some("code_writer"), None, Some("state_3"), 3, tier()), p("stage_b_profile", None, Some("claude_builder"), Some("state_5"), 3, tier())], &mapped, &[]),
     ];
     for (label, policies, agent_to_profile, expected_ids) in ambiguity_cases {
         let diags = validate_policies_for_ambiguous_bindings(&policies, agent_to_profile);
@@ -961,9 +756,7 @@ fn p058_compile_policy_ambiguity_and_unsafe_bindings() {
             assert!(diags.is_empty(), "{label}: {diags:?}");
         } else {
             assert!(
-                diags
-                    .iter()
-                    .all(|d| d.pause_reason_code == "escalation_policy_ambiguous_at_compile"),
+                diags.iter().all(|d| d.pause_reason_code == "escalation_policy_ambiguous_at_compile"),
                 "{label}: {diags:?}"
             );
             let ids: Vec<&str> = diags.iter().map(|d| d.policy_id.as_str()).collect();
@@ -978,38 +771,10 @@ fn p058_compile_policy_ambiguity_and_unsafe_bindings() {
     let unsafe_profiles = HashSet::from(["release_backend_profile".to_string()]);
     let empty_set: HashSet<String> = HashSet::new();
     let unsafe_cases = [
-        (
-            "unsafe stage_id",
-            base_policy("unsafe_release_policy", None, None, Some("state_11_manual_release"), 3, tier()),
-            &unsafe_stages,
-            &empty_set,
-            &empty_set,
-            Some(("unsafe_release_policy", "")),
-        ),
-        (
-            "safe agent",
-            base_policy("safe_impl_policy", Some("code_writer"), None, None, 3, tier()),
-            &unsafe_stages,
-            &unsafe_agents,
-            &empty_set,
-            None,
-        ),
-        (
-            "unsafe agent_id",
-            base_policy("agent_unsafe_policy", Some("release_agent"), None, None, 2, vec![retry_tier("retry", Some(1))]),
-            &empty_set,
-            &unsafe_agents,
-            &empty_set,
-            Some(("agent_unsafe_policy", "release_agent")),
-        ),
-        (
-            "unsafe backend_profile_id",
-            base_policy("profile_unsafe_policy", None, Some("release_backend_profile"), None, 2, vec![retry_tier("retry", Some(1))]),
-            &empty_set,
-            &empty_set,
-            &unsafe_profiles,
-            Some(("profile_unsafe_policy", "release_backend_profile")),
-        ),
+        ("unsafe stage_id", p("unsafe_release_policy", None, None, Some("state_11_manual_release"), 3, tier()), &unsafe_stages, &empty_set, &empty_set, Some(("unsafe_release_policy", ""))),
+        ("safe agent", p("safe_impl_policy", Some("code_writer"), None, None, 3, tier()), &unsafe_stages, &unsafe_agents, &empty_set, None),
+        ("unsafe agent_id", p("agent_unsafe_policy", Some("release_agent"), None, None, 2, vec![retry_tier("retry", Some(1))]), &empty_set, &unsafe_agents, &empty_set, Some(("agent_unsafe_policy", "release_agent"))),
+        ("unsafe backend_profile_id", p("profile_unsafe_policy", None, Some("release_backend_profile"), None, 2, vec![retry_tier("retry", Some(1))]), &empty_set, &empty_set, &unsafe_profiles, Some(("profile_unsafe_policy", "release_backend_profile"))),
     ];
     for (label, policy, stages, agents, profiles, expected) in unsafe_cases {
         let diags = validate_policies_for_unsafe_stage_bindings(&[policy], stages, agents, profiles);
@@ -1028,62 +793,22 @@ fn p058_compile_policy_ambiguity_and_unsafe_bindings() {
 
 #[test]
 fn p058_validate_policy_structure_matrix() {
-    let base = base_policy(
-        "base_policy",
-        Some("code_writer"),
-        None,
-        None,
-        3,
-        vec![retry_tier("t1", Some(2))],
-    );
+    let base = base_policy("base_policy", Some("code_writer"), None, None, 3, vec![retry_tier("t1", Some(2))]);
     validate_policy_structure(&base).expect("valid base policy");
 
-    let mut wrong_ver = base.clone();
-    wrong_ver.schema_version = "wrong_version".into();
-    let mut future_ver = base.clone();
-    future_ver.schema_version = "escalation_policy_v99_future".into();
-    let mut empty_tiers = base.clone();
-    empty_tiers.tiers = vec![];
-    let mut empty_triggers = base.clone();
-    empty_triggers.triggers = vec![];
-    let mut empty_applies = base.clone();
-    empty_applies.applies_to = AppliesToYaml {
-        agent_id: None,
-        backend_profile_id: None,
-        stage_id: None,
-    };
-    let mut unknown_kind = base.clone();
-    unknown_kind.tiers = vec![EscalationTierYaml {
-        tier_id: "bad_tier".into(),
-        kind: "totally_unknown_kind_v99".into(),
-        backend_profile_id: None,
-        max_attempts: Some(1),
-    }];
-    let mut missing_profile = base.clone();
-    missing_profile.tiers = vec![EscalationTierYaml {
-        tier_id: "bp_tier".into(),
-        kind: "backend_profile".into(),
-        backend_profile_id: None,
-        max_attempts: Some(1),
-    }];
-    let mut missing_attempts = base.clone();
-    missing_attempts.tiers = vec![EscalationTierYaml {
-        tier_id: "retry_tier".into(),
-        kind: "same_backend_retry".into(),
-        backend_profile_id: None,
-        max_attempts: None,
-    }];
-
-    for (label, policy, needle) in [
-        ("wrong schema_version", wrong_ver, "schema_version"),
-        ("future schema_version", future_ver, "schema_version"),
-        ("empty tiers", empty_tiers, "tiers"),
-        ("empty triggers", empty_triggers, "triggers"),
-        ("empty applies_to", empty_applies, "applies_to"),
-        ("unknown kind", unknown_kind, "unknown kind"),
-        ("missing backend_profile_id", missing_profile, "backend_profile_id"),
-        ("missing max_attempts", missing_attempts, "max_attempts"),
-    ] {
+    let cases: [(&str, &str, fn(&mut EscalationPolicyYaml)); 8] = [
+        ("wrong schema_version", "schema_version", |p| p.schema_version = "wrong_version".into()),
+        ("future schema_version", "schema_version", |p| p.schema_version = "escalation_policy_v99_future".into()),
+        ("empty tiers", "tiers", |p| p.tiers.clear()),
+        ("empty triggers", "triggers", |p| p.triggers.clear()),
+        ("empty applies_to", "applies_to", |p| p.applies_to = AppliesToYaml { agent_id: None, backend_profile_id: None, stage_id: None }),
+        ("unknown kind", "unknown kind", |p| p.tiers = vec![tier_yaml("bad_tier", "totally_unknown_kind_v99", Some(1))]),
+        ("missing backend_profile_id", "backend_profile_id", |p| p.tiers = vec![tier_yaml("bp_tier", "backend_profile", Some(1))]),
+        ("missing max_attempts", "max_attempts", |p| p.tiers = vec![tier_yaml("retry_tier", "same_backend_retry", None)]),
+    ];
+    for (label, needle, mutate) in cases {
+        let mut policy = base.clone();
+        mutate(&mut policy);
         let err = validate_policy_structure(&policy).expect_err(label);
         assert!(err.to_string().contains(needle), "{label}: {err}");
     }
