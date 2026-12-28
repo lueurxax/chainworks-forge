@@ -100,9 +100,5 @@ async fn daemon_recovers_effects_that_expire_before_and_after_launch() -> Result
     Ok(())
 }
 
-mod pg_fixture {
-    include!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../db/src/test_postgres.rs"
-    ));
-}
+// boundary-no-op: waveah rebase aligns new effect_recovery.rs with db::test_postgres
+use db::test_postgres as pg_fixture;
