@@ -772,6 +772,14 @@ Full-stage retry creates the replacement stage execution and enqueues a targeted
 - malformed or partially targeted payloads fail closed with typed errors such as `advance_run_payload_missing_target_for_authority`, `advance_run_payload_target_lost`, and `advance_run_payload_target_required`;
 - a payload that has only `source_work_item_id` for retry-linked work is quarantined instead of being treated as a valid targeted retry advance.
 
+**Dynamic review stages in API mode**:
+
+- a targeted retry, automatic or requested by an operator, runs one agent in a new attempt; the accepted reviewer selection and the other accepted reviews stay with the attempt that produced them;
+- the aggregator input is collected along the retry authority chain back to the attempt that routed the reviewers. Every review must come from the selected work item of that attempt or from its targeted retry, and an attempt with its own selection never takes reviews from an earlier one;
+- when several reviewers fail in one attempt, they are retried one at a time, each in its own attempt, before the aggregator starts;
+- a targeted retry of the aggregator reads the corpus that its source attempt collected;
+- a run with `review_context_contract_version: v1` binds its review pass to one attempt. It does not borrow from another attempt, so a targeted retry there still needs a full-stage retry to finish.
+
 Historical orphan repair handles pre-authority retry attempts that are still pending or running after their retry driver disappeared. A candidate must have no live work item, no active agent execution, no active authority, no legitimate wait exclusion, and a progression predicate such as `settled_sibling_without_live_retry_driver`. Enforce mode settles the orphan as `status = skipped`, writes `terminal_reason = stale_retry_recovered`, and creates a non-active `historical_orphan_recovery` authority row with matching terminal reason; stage terminal metadata and authority history must agree.
 
 The startup ordering invariant is: startup orphan repair must run before projection rebuild and before generic startup catch-up enqueue. When the only remaining blocker was a recovered retry orphan, startup recovery suppresses the generic run-scoped `startup_catchup` `AdvanceRun` so it cannot resurrect the recovered stage execution.

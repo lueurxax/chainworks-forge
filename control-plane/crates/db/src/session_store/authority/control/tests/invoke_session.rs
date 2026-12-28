@@ -220,6 +220,43 @@ async fn invoke_pin_binds_once_rejects_stale_ownership_and_replays_original_gene
 #[tokio::test]
 #[ignore = "isolated PostgreSQL"]
 async fn invoke_pin_follows_a_reviewer_retry_without_a_review_contract() -> Result<()> {
+    check_retry_pin(
+        "agent_selection_plan_v1",
+        "dynamic_review_producer",
+        &[
+            ("p060_plan_hash", serde_json::json!("other")),
+            // A present assignment always requires its complete verification.
+            (
+                "reviewer_assignment_ref",
+                serde_json::json!({"sha256": "f".repeat(64)}),
+            ),
+        ],
+    )
+    .await
+}
+
+/// The corpus belongs to the attempt that collected the reviews. A retry of the
+/// aggregator reads that corpus again and does not collect a new one.
+#[tokio::test]
+#[ignore = "isolated PostgreSQL"]
+async fn invoke_pin_follows_an_aggregator_retry_to_its_corpus() -> Result<()> {
+    check_retry_pin(
+        "review_corpus_bundle_v2",
+        "aggregate_proposal_reviews",
+        &[
+            ("task_index", serde_json::json!(1)),
+            // The corpus grants nothing to the retry of a reviewer.
+            ("p060_binding_id", serde_json::json!("binding")),
+        ],
+    )
+    .await
+}
+
+async fn check_retry_pin(
+    record: &str,
+    task: &str,
+    wrong: &[(&str, serde_json::Value)],
+) -> Result<()> {
     use session_store::pin_workflow_inputs as pin;
     let (f, key) = active_invocation().await?;
     let (run, agent) = (key.run_id.to_string(), key.agent_execution_id);
@@ -228,12 +265,15 @@ async fn invoke_pin_follows_a_reviewer_retry_without_a_review_contract() -> Resu
         domain::ids::AgentExecutionId::new().to_string(),
     );
     let now = Utc::now().to_rfc3339();
-    let selection = serde_json::json!({
+    let mut selection = serde_json::json!({
         "run_id": run, "agent_id": "producer", "stage_id": "invoke",
-        "task_name": "dynamic_review_producer", "p060_input_generation": 1,
-        "p060_input_record": "agent_selection_plan_v1", "p060_plan_hash": "plan",
-        "p060_binding_id": "binding", "prompt": "Review the pinned proposal.",
+        "task_name": task, "task_index": 0, "p060_input_generation": 1,
+        "p060_input_record": record, "prompt": "Review the pinned proposal.",
     });
+    if record == "agent_selection_plan_v1" {
+        selection["p060_plan_hash"] = "plan".into();
+        selection["p060_binding_id"] = "binding".into();
+    }
     let mut origin = selection.clone();
     origin["stage_execution_id"] = serde_json::json!(selected);
     let mut tx = writer::begin_repository_transaction(&f.pool, "command.RetryStage").await?;
@@ -266,11 +306,12 @@ async fn invoke_pin_follows_a_reviewer_retry_without_a_review_contract() -> Resu
         .bind(&f.id).bind(&run).bind(&selected).bind(&now).execute(&f.pg).await?;
     sqlx::query(
         "INSERT INTO public.workflow_output_versions(store_id,run_id,generation,name,sha256)
-        VALUES ($1,$2,1,'agent_selection_plan_v1',$3)",
+        VALUES ($1,$2,1,$4,$3)",
     )
     .bind(&f.id)
     .bind(&run)
     .bind(crate::evidence_spool::sha256_hex(b"{}"))
+    .bind(record)
     .execute(&f.pg)
     .await?;
     let claimed: String = sqlx::query_scalar(
@@ -303,9 +344,8 @@ async fn invoke_pin_follows_a_reviewer_retry_without_a_review_contract() -> Resu
             WHERE store_id=$1 AND relation='runs' AND identity=$2")
             .bind(&f.id).bind(&run).bind(version).execute(&f.pg).await.map(|_| ())
     };
-    // Neither an unrelated selection nor a missing lineage can borrow the plan.
-    for (field, value) in [
-        ("p060_plan_hash", serde_json::json!("other")),
+    // Neither an unrelated task nor a missing lineage can borrow the record.
+    let common = [
         ("task_name", serde_json::json!("dynamic_review_other")),
         (
             "targeted_retry",
@@ -314,12 +354,8 @@ async fn invoke_pin_follows_a_reviewer_retry_without_a_review_contract() -> Resu
                 "source_agent_execution_id": failed, "retry_authority_id": "unknown",
             }),
         ),
-        // A present assignment always requires its complete verification.
-        (
-            "reviewer_assignment_ref",
-            serde_json::json!({"sha256": "f".repeat(64)}),
-        ),
-    ] {
+    ];
+    for (field, value) in common.iter().chain(wrong).cloned() {
         let mut wrong = retry.clone();
         wrong[field] = value;
         store(&wrong).await?;
@@ -332,7 +368,7 @@ async fn invoke_pin_follows_a_reviewer_retry_without_a_review_contract() -> Resu
     contract(serde_json::json!("v1")).await?;
     assert!(
         pin(&f.pool, key.run_id, "claimed", agent).await.is_err(),
-        "a run with the review contract must not lose its assignment"
+        "a run with the review contract never borrows without its assignment"
     );
     contract(serde_json::Value::Null).await?;
     assert_eq!(pin(&f.pool, key.run_id, "claimed", agent).await?, Some(1));

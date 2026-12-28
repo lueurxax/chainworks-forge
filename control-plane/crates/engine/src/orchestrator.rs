@@ -229,6 +229,22 @@ fn p094_apply_server_no_progress_proofs(
     }
 }
 
+/// Failed executions of `source` that a retry may copy, and the running attempt
+/// that the retry replaces. They differ only after an earlier handoff.
+#[derive(Clone, Copy)]
+struct FailedAttempt<'a> {
+    source: &'a StageExecution,
+    current: &'a StageExecution,
+    /// Limits the retry to these agents.
+    agents: Option<&'a std::collections::BTreeSet<String>>,
+}
+
+impl<'a> From<&'a StageExecution> for FailedAttempt<'a> {
+    fn from(stage: &'a StageExecution) -> Self {
+        Self { source: stage, current: stage, agents: None }
+    }
+}
+
 impl Orchestrator {
     pub fn new(pool: PgPool, events: EventSender, work_queue: WorkQueue) -> Self {
         Self {
@@ -1096,6 +1112,26 @@ impl Orchestrator {
                                             current_phase, np
                                         );
                                     } else {
+                                        if let Some((routed, agents)) =
+                                            versioned_review::unfinished_reviewers(
+                                                &self.pool, &plan, state, stage,
+                                            )
+                                            .await?
+                                        {
+                                            // Each handoff runs one reviewer. The others that
+                                            // failed with it still owe their review.
+                                            let failed = FailedAttempt {
+                                                source: &routed,
+                                                current: stage,
+                                                agents: Some(&agents),
+                                            };
+                                            if self
+                                                .schedule_failed_stage_retry(run_id, run, failed)
+                                                .await?
+                                            {
+                                                return Ok(AdvanceProgress::Required);
+                                            }
+                                        }
                                         info!(
                                             run_id = %run_id,
                                             state = %current_state_id,
@@ -1150,11 +1186,11 @@ impl Orchestrator {
                                             {
                                                 match versioned_review::collect_inputs(
                                                     self,
+                                                    &plan,
                                                     stage,
                                                     from,
                                                     state.dynamic_parallel.as_ref(),
                                                     &task.inputs,
-                                                    crate::review_context_handoff::enabled(&plan),
                                                 )
                                                 .await
                                                 {
@@ -3486,20 +3522,22 @@ impl Orchestrator {
 
     /// Contract failures must stop the failed stage durably. They must never leave
     /// an exhausted AdvanceRun queue advertising a running stage with no work.
-    async fn schedule_failed_stage_retry(
+    async fn schedule_failed_stage_retry<'a>(
         &self,
         run_id: RunId,
         run: &domain::run::Run,
-        stage: &StageExecution,
+        failed: impl Into<FailedAttempt<'a>>,
     ) -> Result<bool> {
+        let failed = failed.into();
+        let stage = failed.current;
         let result = async {
             if self
-                .schedule_p058_escalation_retry_for_stage(run_id, run, stage)
+                .schedule_p058_escalation_retry_for_stage(run_id, run, failed)
                 .await?
             {
                 return Ok(true);
             }
-            self.schedule_auto_contract_output_retry_for_stage(run_id, run, stage)
+            self.schedule_auto_contract_output_retry_for_stage(run_id, run, failed)
                 .await
         }
         .await;
@@ -3631,13 +3669,17 @@ impl Orchestrator {
         Ok(Some(retry_payload))
     }
 
-    async fn schedule_auto_contract_output_retry_for_stage(
+    async fn schedule_auto_contract_output_retry_for_stage<'a>(
         &self,
         run_id: RunId,
         run: &domain::run::Run,
-        stage: &StageExecution,
+        failed: impl Into<FailedAttempt<'a>>,
     ) -> Result<bool> {
-        let executions = agent_executions::find_by_stage(&self.pool, stage.id).await?;
+        let FailedAttempt { source: stage, current, agents } = failed.into();
+        let mut executions = agent_executions::find_by_stage(&self.pool, stage.id).await?;
+        executions.retain(|execution| {
+            agents.is_none_or(|agents| agents.contains(&execution.agent_id))
+        });
         let runtime_facts = agent_execution_runtime_facts::list_by_run(&self.pool, run_id).await?;
         let facts_by_execution: std::collections::HashMap<_, _> = runtime_facts
             .iter()
@@ -3821,7 +3863,7 @@ impl Orchestrator {
             self.commit_skipped_stage_retry_tx(
                 "orchestrator.AutoContractOutputRetry",
                 run_id,
-                stage,
+                current,
                 &new_stage,
                 execution.id.to_string(),
                 retry_work_item_id,
@@ -3841,7 +3883,7 @@ impl Orchestrator {
                 to_backend_profile_id = %retry_payload["backend_profile_id"].as_str().unwrap_or_default(),
                 "Scheduled auto targeted retry after missing required outputs"
             );
-            self.emit_skipped_stage_retry_events(run_id, stage.id, new_stage.id)
+            self.emit_skipped_stage_retry_events(run_id, current.id, new_stage.id)
                 .await?;
             return Ok(true);
         }
@@ -3849,13 +3891,17 @@ impl Orchestrator {
         Ok(false)
     }
 
-    async fn schedule_p058_escalation_retry_for_stage(
+    async fn schedule_p058_escalation_retry_for_stage<'a>(
         &self,
         run_id: RunId,
         run: &domain::run::Run,
-        stage: &StageExecution,
+        failed: impl Into<FailedAttempt<'a>>,
     ) -> Result<bool> {
-        let executions = agent_executions::find_by_stage(&self.pool, stage.id).await?;
+        let FailedAttempt { source: stage, current, agents } = failed.into();
+        let mut executions = agent_executions::find_by_stage(&self.pool, stage.id).await?;
+        executions.retain(|execution| {
+            agents.is_none_or(|agents| agents.contains(&execution.agent_id))
+        });
         for execution in executions
             .iter()
             .filter(|execution| execution.status == AgentStatus::Failed)
@@ -3923,7 +3969,7 @@ impl Orchestrator {
             if self.p058_force_primary {
                 self.pause_p058_escalation_stage(
                     run_id,
-                    stage,
+                    current,
                     ledger.clone(),
                     policy,
                     current_tier,
@@ -3941,7 +3987,7 @@ impl Orchestrator {
             {
                 self.pause_p058_escalation_stage(
                     run_id,
-                    stage,
+                    current,
                     ledger.clone(),
                     policy,
                     current_tier,
@@ -3991,7 +4037,7 @@ impl Orchestrator {
                 if now > deadline_at {
                     self.pause_p058_escalation_stage(
                         run_id,
-                        stage,
+                        current,
                         ledger.clone(),
                         policy,
                         current_tier,
@@ -4023,7 +4069,7 @@ impl Orchestrator {
             if recent_launches >= P058_LAUNCH_RECYCLE_STORM_THRESHOLD {
                 self.pause_p058_escalation_stage(
                     run_id,
-                    stage,
+                    current,
                     ledger.clone(),
                     policy,
                     current_tier,
@@ -4047,7 +4093,7 @@ impl Orchestrator {
             if meta.capacity_probe_counter >= 3 {
                 self.pause_p058_escalation_stage(
                     run_id,
-                    stage,
+                    current,
                     ledger.clone(),
                     policy,
                     current_tier,
@@ -4073,7 +4119,7 @@ impl Orchestrator {
             if p058_requires_provider_force_detach(runtime_facts.as_ref()) {
                 self.pause_p058_escalation_stage(
                     run_id,
-                    stage,
+                    current,
                     ledger.clone(),
                     policy,
                     current_tier,
@@ -4280,7 +4326,7 @@ impl Orchestrator {
             self.commit_skipped_stage_retry_tx(
                 "orchestrator.P058EscalationRetry",
                 run_id,
-                stage,
+                current,
                 &new_stage,
                 execution.id.to_string(),
                 retry_work_item_id,
@@ -4302,7 +4348,7 @@ impl Orchestrator {
                 to_backend_profile_id = %fallback.backend_profile_id,
                 "Scheduled P058 escalation retry from durable current tier"
             );
-            self.emit_skipped_stage_retry_events(run_id, stage.id, new_stage.id)
+            self.emit_skipped_stage_retry_events(run_id, current.id, new_stage.id)
                 .await?;
             return Ok(true);
         }
