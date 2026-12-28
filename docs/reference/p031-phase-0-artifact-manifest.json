@@ -45,55 +45,6 @@
       "blocking_phase": "Phase 0d"
     },
     {
-      "id": "degraded_state_evidence",
-      "path": "docs/evidence/p031-degraded-state-evidence.md",
-      "owner_role": "P031 release owner",
-      "validation_status": "ready_scripted_drill_verified",
-      "blocking_phase": "Phase 0d"
-    },
-    {
-      "id": "degraded_state_remote_ui_drill",
-      "path": "docs/evidence/p031-runtime/p031-degraded-state-remote-ui-drill-2026-05-05.json",
-      "owner_role": "P031 macOS thin UI owner",
-      "validation_status": "ready_scripted_drill_verified",
-      "blocking_phase": "Phase 0d"
-    },
-    {
-      "id": "degraded_state_sanitized_screenshot",
-      "path": "docs/evidence/p031-runtime/p031-runtime-ui-chainworks-restored-db-degraded-sanitized-2026-04-24.png",
-      "owner_role": "P031 macOS thin UI owner",
-      "validation_status": "ready_release_screenshot",
-      "blocking_phase": "Phase 0d"
-    },
-    {
-      "id": "freshness_baseline",
-      "path": "docs/evidence/p031-freshness-baseline.md",
-      "owner_role": "P031 macOS thin UI owner",
-      "validation_status": "ready_release_owner_accepted",
-      "blocking_phase": "Phase 0d"
-    },
-    {
-      "id": "report_payload_priority_decision",
-      "path": "docs/evidence/p031-report-payload-priority-decision.md",
-      "owner_role": "P031 release owner",
-      "validation_status": "ready",
-      "blocking_phase": "Phase 0d"
-    },
-    {
-      "id": "report_payload_live_evidence",
-      "path": "docs/evidence/p031-runtime/report-payload-live-evidence-2026-04-25.json",
-      "owner_role": "P031 macOS thin UI owner",
-      "validation_status": "ready_runtime_evidence",
-      "blocking_phase": "Phase 0d"
-    },
-    {
-      "id": "ux_accessibility_signoff",
-      "path": "docs/evidence/p031-ux-accessibility-signoff.md",
-      "owner_role": "P031 macOS thin UI owner",
-      "validation_status": "signed_human_accessibility_check",
-      "blocking_phase": "Phase 0d"
-    },
-    {
       "id": "p041_parity_evidence",
       "path": "docs/reference/p031-p041-parity-evidence.json",
       "owner_role": "P031 release owner + Rust control-plane owner",
@@ -101,13 +52,6 @@
       "blocking_phase": "Phase 1",
       "runtime_detail_path": "control-plane/target/parity/publication/current/p031-p041-parity-evidence.json",
       "runtime_row_path": "control-plane/target/parity/publication/current/p031-phase-0-manifest-row.json"
-    },
-    {
-      "id": "dogfood_signoff_template",
-      "path": "docs/evidence/p031-dogfood-signoff.md",
-      "owner_role": "P031 release owner",
-      "validation_status": "signed_with_ui_polish_deferred",
-      "blocking_phase": "Phase 3"
     }
   ]
 }

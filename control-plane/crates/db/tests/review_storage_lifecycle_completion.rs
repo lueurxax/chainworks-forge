@@ -262,6 +262,4 @@ async fn process_death_releases_cleanup_ownership_and_restart_finishes_original_
 }
 
 #[cfg(test)]
-mod pg_fixture {
-    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
-}
+use db::test_postgres as pg_fixture;

@@ -3,9 +3,7 @@
 use db::repos::command_idempotency;
 use sqlx::PgPool;
 
-mod pg_fixture {
-    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
-}
+use db::test_postgres as pg_fixture;
 async fn pool() -> PgPool {
     pg_fixture::registered("").await.unwrap()
 }

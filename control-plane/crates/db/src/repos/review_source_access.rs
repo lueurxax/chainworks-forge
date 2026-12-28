@@ -141,6 +141,30 @@ pub enum AccessError {
     IntegrityMismatch,
 }
 
+/// Names the infrastructure failure that ended an access check before it could
+/// decide. `None` is a denial, or an error nobody recognized: both stay closed
+/// and are reported as a denial. The class is fixed and names no source.
+pub fn unfinished_check(error: &anyhow::Error) -> Option<&'static str> {
+    use crate::{review_storage, writer};
+    if error.is::<AccessError>() {
+        return None;
+    }
+    if let Some(storage) = error.downcast_ref::<review_storage::StorageError>() {
+        return storage.retryable().then(|| storage.code());
+    }
+    if let Some(driver) = error.downcast_ref::<sqlx::Error>() {
+        return review_storage::unanswered(driver).then(|| review_storage::failure_class(driver));
+    }
+    if error.is::<writer::QueuedTransactionDeadline>()
+        || error.is::<tokio::time::error::Elapsed>()
+    {
+        return Some("deadline");
+    }
+    error
+        .is::<writer::QueuedTransactionAborted>()
+        .then_some("writer_aborted")
+}
+
 async fn validate_recipient(conn: &mut PgConnection, recipient: &Recipient) -> Result<()> {
     let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM runs WHERE id=$1)")
         .bind(recipient.run_id().to_string())
@@ -804,7 +828,10 @@ async fn source_dependencies(
                 pg.conn, pg.store, &source, &publication_key).await,
             GraphReader::Local(reader) => super::native_release_sources::published_inputs(
                 reader.connection(), &source, &publication_key).await,
-        }.map_err(|_|AccessError::NotFound)?;
+        }.map_err(|error| match unfinished_check(&error) {
+            Some(_) => anyhow::Error::new(crate::review_storage::StorageError::Unavailable),
+            None => AccessError::NotFound.into(),
+        })?;
         for original in originals {
             if original.producing_generation >= source.producing_generation {
                 return Err(AccessError::NotFound.into());
@@ -1458,6 +1485,10 @@ pub async fn admit_unscoped_legacy_workspace(pool: &PgPool, run: Option<RunId>) 
     workspace::reserve_unconfined_provider(&mut tx, run, None).await?;
     tx.commit().await
 }
+
+#[cfg(test)]
+#[path = "review_source_access/unfinished_check_tests.rs"]
+mod unfinished_check_tests;
 
 #[cfg(test)]
 #[path = "review_source_access/writer_metadata_tests.rs"]

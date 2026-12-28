@@ -367,6 +367,4 @@ async fn explicit_reconciliation_restores_only_settled_hash_bound_complete_mater
 }
 
 #[cfg(test)]
-mod pg_fixture {
-    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
-}
+use db::test_postgres as pg_fixture;

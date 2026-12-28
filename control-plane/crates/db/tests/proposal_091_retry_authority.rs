@@ -209,6 +209,4 @@ async fn p091_terminal_reason_and_active_authority_project_to_stage_summary() {
 }
 
 #[cfg(test)]
-mod pg_fixture {
-    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
-}
+use db::test_postgres as pg_fixture;

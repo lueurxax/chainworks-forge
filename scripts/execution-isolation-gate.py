@@ -92,7 +92,7 @@ def build_artifacts(directory, env):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--out', type=Path, default=Path(os.environ.get('CHAINWORKS_EXECUTION_ISOLATION_EVIDENCE', str(ROOT / 'docs/evidence/execution-isolation' / datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%SZ')))))
+    parser.add_argument('--out', type=Path, default=Path(os.environ.get('CHAINWORKS_EXECUTION_ISOLATION_EVIDENCE', str(ROOT / '.chainworks/execution-isolation' / datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%SZ')))))
     args = parser.parse_args()
     directory = args.out.resolve()
     directory.mkdir(parents=True, exist_ok=False)

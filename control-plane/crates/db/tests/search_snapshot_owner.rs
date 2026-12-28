@@ -44,65 +44,35 @@ macro_rules! assert_err_is {
 impl Fixture {
     async fn open_handles(url: &str, index: &PgPool) -> Result<(PgPool, Arc<DbWriter>, PgPool)> {
         let pool = crate::pg_fixture::registered(url).await?;
-        let writer = db::writer::shared_writer_for(&pool)
-            .await
-            .context("missing writer")?;
-        let owner = storage::backend_for(&pool)
-            .await?
-            .context("missing owner")?;
+        let writer = db::writer::shared_writer_for(&pool).await.context("missing writer")?;
+        let owner = storage::backend_for(&pool).await?.context("missing owner")?;
         storage::install_backend(&pool, index.clone()).await?;
         crate::pg_fixture::require_owner(&pool, owner.clone()).await?;
         Ok((pool, writer, owner))
     }
 
     async fn stage_id(&self) -> Result<String> {
-        Ok(
-            sqlx::query_scalar("SELECT id FROM stage_executions WHERE run_id=$1")
-                .bind(self.run.to_string())
-                .fetch_one(&self.pool)
-                .await?,
-        )
+        Ok(sqlx::query_scalar("SELECT id FROM stage_executions WHERE run_id=$1").bind(self.run.to_string()).fetch_one(&self.pool).await?)
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn commit_output(
-        &self,
-        stage: &str,
-        agent: Option<&str>,
-        expected_generation: i64,
-        idempotency_key: &str,
-        inputs: &[String],
-        name: &str,
-        body: &str,
+        &self, stage: &str, agent: Option<&str>, expected_generation: i64,
+        idempotency_key: &str, inputs: &[String], name: &str, body: &str,
     ) -> Result<()> {
-        review_harness::commit_output(
-            &self.pool,
-            self.run,
-            stage,
-            agent,
-            expected_generation,
-            idempotency_key,
-            inputs,
-            name,
-            body,
-        )
-        .await?;
+        review_harness::commit_output(&self.pool, self.run, stage, agent, expected_generation, idempotency_key, inputs, name, body).await?;
         Ok(())
     }
 
     async fn enable_search(&self) -> Result<()> {
         let mut tx = begin_repository_transaction(&self.pool, "review_storage.route").await?;
-        sqlx::query("UPDATE review_storage_admission SET search_enabled=1,revision=1")
-            .execute(&mut **tx)
-            .await?;
+        sqlx::query("UPDATE review_storage_admission SET search_enabled=1,revision=1").execute(&mut **tx).await?;
         tx.commit().await?;
         Ok(())
     }
 
     async fn search_err(&self, who: &Recipient, req: &search::SearchRequest) -> String {
-        search::search(&self.pool, who, req)
-            .await
-            .unwrap_err()
-            .to_string()
+        search::search(&self.pool, who, req).await.unwrap_err().to_string()
     }
 
     async fn new(remote_index: bool, hits: usize) -> Result<Self> {
@@ -113,10 +83,7 @@ impl Fixture {
 
     async fn unprojected(remote_index: bool, hits: usize) -> Result<Self> {
         let dir = tempfile::tempdir()?;
-        let url = format!(
-            "{}",
-            dir.path().join("control.sqlite").display()
-        );
+        let url = format!("{}", dir.path().join("control.sqlite").display());
         let pool = crate::pg_fixture::registered(&url).await?;
         let index = postgres().await?;
         storage::verify_backend(&index).await?;
@@ -124,10 +91,7 @@ impl Fixture {
         crate::pg_fixture::require_owner(&pool, owner.clone()).await?;
         let writer = db::writer::shared_writer_for(&pool).await.context("missing writer")?;
         storage::install_backend(&pool, index.clone()).await?;
-        let store =
-            sqlx::query_scalar("SELECT store_id FROM public.session_stores WHERE store_id=current_setting('chainworks.store_id')")
-                .fetch_one(&pool)
-                .await?;
+        let store = sqlx::query_scalar("SELECT store_id FROM public.session_stores WHERE store_id=current_setting('chainworks.store_id')").fetch_one(&pool).await?;
         let run = review_harness::seed_review_run(&pool, "cursor", "review_storage").await?;
         let stage = review_harness::seed_stage(&pool, run, "review", Some("running")).await?;
         if remote_index {
@@ -135,35 +99,13 @@ impl Fixture {
         }
         for i in 0..hits {
             let name = format!("proposal_review_cursor_{i}");
-            review_harness::publish_next_output(
-                &pool,
-                run,
-                &stage,
-                None,
-                &name,
-                &[],
-                &name,
-                &format!("finding privatebody {i}"),
-            )
-            .await?;
+            review_harness::publish_next_output(&pool, run, &stage, None, &name, &[], &name, &format!("finding privatebody {i}")).await?;
         }
-        Ok(Self {
-            _dir: dir,
-            url,
-            pool,
-            writer,
-            index,
-            owner,
-            store,
-            run,
-        })
+        Ok(Self { _dir: dir, url, pool, writer, index, owner, store, run })
     }
 
     fn reader(&self, name: &str) -> Recipient {
-        Recipient::Principal {
-            run_id: self.run,
-            principal_id: name.into(),
-        }
+        Recipient::Principal { run_id: self.run, principal_id: name.into() }
     }
 
     async fn counts(&self) -> Result<(i64, i64)> {
@@ -183,13 +125,7 @@ impl Fixture {
     }
 
     async fn swap_guard(&self, pool: &PgPool, sql: &'static str, from: &str, to: &str) -> Result<()> {
-        let changed = sqlx::query(sql)
-            .bind(&self.store)
-            .bind(self.run.to_string())
-            .bind(to)
-            .bind(from)
-            .execute(pool)
-            .await?;
+        let changed = sqlx::query(sql).bind(&self.store).bind(self.run.to_string()).bind(to).bind(from).execute(pool).await?;
         assert_eq!(changed.rows_affected(), 1);
         Ok(())
     }
@@ -208,10 +144,7 @@ impl Fixture {
         self.writer.shutdown().await;
         self.pool.close().await;
         self.owner.close().await;
-        sqlx::query("DELETE FROM public.review_storage_search_snapshots WHERE store_id=$1")
-            .bind(&self.store)
-            .execute(&self.index)
-            .await?;
+        sqlx::query("DELETE FROM public.review_storage_search_snapshots WHERE store_id=$1").bind(&self.store).execute(&self.index).await?;
         assert_eq!(self.counts().await?, (0, 0));
         self.index.close().await;
         Ok(())
@@ -251,18 +184,10 @@ async fn bound_search_replays_after_owner_outage_and_restart_on_both_indexes() -
         (f.pool, f.writer, f.owner) = Fixture::open_handles(&f.url, &f.index).await?;
         f.no_local_copy().await?;
         let replay = search::search(&f.pool, &who, &resume).await?;
-        assert_eq!(replay.position, second.position);
-        assert_eq!(replay.next_cursor, second.next_cursor);
-        assert_eq!(replay.hits, second.hits);
-        let (_, coverage, position) = search::latest_snapshot_metadata(&f.pool, f.run)
-            .await?
-            .context("missing rollout metadata")?;
-        assert_eq!(coverage, second.coverage);
-        assert_eq!(position, second.position);
-        assert_eq!(
-            search::search(&f.pool, &who, &initial).await?.next_cursor,
-            Some(cursor.clone())
-        );
+        assert_eq!((&replay.position, &replay.next_cursor, &replay.hits), (&second.position, &second.next_cursor, &second.hits));
+        let (_, coverage, position) = search::latest_snapshot_metadata(&f.pool, f.run).await?.context("missing rollout metadata")?;
+        assert_eq!((coverage, position), (second.coverage, second.position));
+        assert_eq!(search::search(&f.pool, &who, &initial).await?.next_cursor, Some(cursor.clone()));
         assert_eq!(f.counts().await?, (1, 2));
         for (reader, request) in [(f.reader("other"), resume.clone()), (who.clone(), query("other", Some(cursor)))] {
             assert_eq!(f.search_err(&reader, &request).await, "search_snapshot_expired");
@@ -297,43 +222,28 @@ async fn search_waits_for_confirmed_control_commit_before_selecting_a_route() ->
         let mut lock = f.index.begin().await?;
         sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 115083))").bind(&f.store).execute(&mut *lock).await?;
         let mut tx = begin_repository_transaction(&f.pool, "review_storage.route").await?;
-        let updated = sqlx::query("UPDATE runs SET current_state='review' WHERE id=$1")
-            .bind(f.run.to_string())
-            .execute(&mut **tx)
-            .await?;
-        assert_eq!(updated.rows_affected(), 1);
-        let backend: i32 = sqlx::query_scalar("SELECT PG_BACKEND_PID()")
-            .fetch_one(&mut *lock).await?;
+        assert_eq!(sqlx::query("UPDATE runs SET current_state='review' WHERE id=$1").bind(f.run.to_string()).execute(&mut **tx).await?.rows_affected(), 1);
+        let backend: i32 = sqlx::query_scalar("SELECT PG_BACKEND_PID()").fetch_one(&mut *lock).await?;
         let commit = tokio::spawn(async move { tx.commit().await });
 
         // Observe the blocked commit instead of assuming when its uncertain interval starts.
         tokio::time::timeout(Duration::from_secs(2), async {
-            while !sqlx::query_scalar::<_, bool>(
-                "SELECT EXISTS(SELECT 1 FROM pg_stat_activity
-                 WHERE $1=ANY(PG_BLOCKING_PIDS(pid)))",
-            )
-            .bind(backend)
-            .fetch_one(&f.index)
-            .await?
+            while !sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE $1=ANY(PG_BLOCKING_PIDS(pid)))")
+                .bind(backend).fetch_one(&f.index).await?
             {
                 anyhow::ensure!(!commit.is_finished(), "control commit bypassed the postgres lock");
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
             Ok::<_, anyhow::Error>(())
-        })
-        .await.context("expected blocked control commit")??;
+        }).await.context("expected blocked control commit")??;
 
-        let pool = f.pool.clone();
-        let reader = f.reader("reader");
-        let mut reading = Box::pin(async move {
-            search::search(&pool, &reader, &query("finding", None)).await
-        });
+        let (pool, reader) = (f.pool.clone(), f.reader("reader"));
+        let mut reading = Box::pin(async move { search::search(&pool, &reader, &query("finding", None)).await });
         let early = tokio::time::timeout(Duration::from_millis(100), &mut reading).await;
         lock.commit().await?;
         commit.await??;
         assert!(early.is_err(), "search returned before the control commit was confirmed");
-        let page = tokio::time::timeout(Duration::from_secs(2), reading).await??;
-        assert_eq!(page.total, 3, "the confirmed corpus must remain complete");
+        assert_eq!(tokio::time::timeout(Duration::from_secs(2), reading).await??.total, 3, "the confirmed corpus must remain complete");
         barrier.remove().await?;
         f.finish().await?;
     }
@@ -342,8 +252,7 @@ async fn search_waits_for_confirmed_control_commit_before_selecting_a_route() ->
 
 #[tokio::test]
 #[ignore = "requires explicit isolated PostgreSQL fixture"]
-async fn search_rechecks_a_concurrent_native_transition_without_replacing_the_policy() -> Result<()>
-{
+async fn search_rechecks_a_concurrent_native_transition_without_replacing_the_policy() -> Result<()> {
     for changed_policy in [false, true] {
         let f = Fixture::new(false, 3).await?;
         let reader = f.reader("reader");
@@ -352,53 +261,30 @@ async fn search_rechecks_a_concurrent_native_transition_without_replacing_the_po
         // A native transition updates both run images without advancing the
         // control frontier. Hold its row locks until the last page check.
         let changed = sqlx::query(
-            "UPDATE public.publication_guards
-             SET facts=jsonb_set(facts,'{current_state}',to_jsonb('next'::text))
+            "UPDATE public.publication_guards SET facts=jsonb_set(facts,'{current_state}',to_jsonb('next'::text))
              WHERE store_id=$1 AND relation IN ('runs','control_runs') AND identity=$2",
-        )
-        .bind(&f.store)
-        .bind(f.run.to_string())
-        .execute(&mut *transition)
-        .await?;
+        ).bind(&f.store).bind(f.run.to_string()).execute(&mut *transition).await?;
         assert_eq!(changed.rows_affected(), 2);
-        let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
-            .fetch_one(&mut *transition)
-            .await?;
+        let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()").fetch_one(&mut *transition).await?;
         let pool = f.pool.clone();
-        let task =
-            tokio::spawn(
-                async move { search::search(&pool, &reader, &query("finding", None)).await },
-            );
+        let task = tokio::spawn(async move { search::search(&pool, &reader, &query("finding", None)).await });
         tokio::time::timeout(Duration::from_secs(1), async {
-            while !sqlx::query_scalar::<_, bool>(
-                "SELECT EXISTS(SELECT 1 FROM pg_stat_activity
-                 WHERE $1=ANY(pg_blocking_pids(pid)) AND query LIKE '%review_storage_admission%')",
-            )
-            .bind(pid)
-            .fetch_one(&f.index)
-            .await?
+            while !sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid)) AND query LIKE '%review_storage_admission%')")
+                .bind(pid).fetch_one(&f.index).await?
             {
                 anyhow::ensure!(!task.is_finished(), "guarded page released before row lock");
                 tokio::task::yield_now().await;
             }
             Ok::<_, anyhow::Error>(())
-        })
-        .await
-        .context("search did not reach the guarded delivery statement")??;
+        }).await.context("search did not reach the guarded delivery statement")??;
         assert_eq!(f.counts().await?, (1, 1));
         if changed_policy {
             // Even another allowing policy invalidates this reserved page.
             let changed = sqlx::query(
-                "UPDATE public.publication_guards
-                 SET facts=jsonb_set(facts,'{version}',to_jsonb($3::bigint))
+                "UPDATE public.publication_guards SET facts=jsonb_set(facts,'{version}',to_jsonb($3::bigint))
                  WHERE store_id=$1 AND identity=$2
                    AND relation IN ('review_source_access_policies','control_review_source_access_policies')",
-            )
-            .bind(&f.store)
-            .bind(f.run.to_string())
-            .bind(version + 1)
-            .execute(&mut *transition)
-            .await?;
+            ).bind(&f.store).bind(f.run.to_string()).bind(version + 1).execute(&mut *transition).await?;
             assert_eq!(changed.rows_affected(), 2);
         }
         transition.commit().await?;
@@ -421,21 +307,14 @@ async fn wait_for_readers(lock: &mut sqlx::PgConnection, count: i64) -> Result<(
     tokio::time::timeout(Duration::from_secs(1), async {
         while !sqlx::query_scalar::<_, bool>(
             "SELECT COUNT(*) >= $1 FROM pg_locks
-             WHERE (locktype='advisory' OR
-                    (locktype='relation' AND relation='public.workflow_output_versions'::regclass
-                     AND mode='AccessShareLock')) AND NOT granted
-               AND PG_BACKEND_PID() = ANY(PG_BLOCKING_PIDS(pid))",
-        )
-        .bind(count)
-        .fetch_one(&mut *lock)
-        .await?
+             WHERE (locktype='advisory' OR (locktype='relation' AND relation='public.workflow_output_versions'::regclass AND mode='AccessShareLock'))
+               AND NOT granted AND PG_BACKEND_PID() = ANY(PG_BLOCKING_PIDS(pid))",
+        ).bind(count).fetch_one(&mut *lock).await?
         {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
         Ok::<_, anyhow::Error>(())
-    })
-    .await
-    .context("expected blocked PostgreSQL readers")?
+    }).await.context("expected blocked PostgreSQL readers")?
 }
 
 #[tokio::test]
@@ -444,30 +323,19 @@ async fn search_graph_preparation_yields_to_policy_writer_before_delivery() -> R
     let f = Fixture::new(true, 3).await?;
     // Queue the restore lock behind retention, before final graph preparation.
     let mut retention = f.index.begin().await?;
-    sqlx::query("SELECT PG_ADVISORY_XACT_LOCK(HASHTEXTEXTENDED($1,7732191))")
-        .bind(&f.store)
-        .execute(&mut *retention)
-        .await?;
-    let pool = f.pool.clone();
-    let reader = f.reader("reader");
-    let task =
-        tokio::spawn(async move { search::search(&pool, &reader, &query("finding", None)).await });
+    sqlx::query("SELECT PG_ADVISORY_XACT_LOCK(HASHTEXTEXTENDED($1,7732191))").bind(&f.store).execute(&mut *retention).await?;
+    let (pool, reader) = (f.pool.clone(), f.reader("reader"));
+    let task = tokio::spawn(async move { search::search(&pool, &reader, &query("finding", None)).await });
     wait_for_readers(&mut retention, 1).await?;
     let mut lock = f.index.begin().await?;
-    let pid: i32 = sqlx::query_scalar("SELECT PG_BACKEND_PID()")
-        .fetch_one(&mut *lock)
-        .await?;
+    let pid: i32 = sqlx::query_scalar("SELECT PG_BACKEND_PID()").fetch_one(&mut *lock).await?;
     {
-        let acquire = sqlx::query("SELECT PG_ADVISORY_XACT_LOCK(HASHTEXTEXTENDED($1,0))")
-            .bind(&f.store)
-            .execute(&mut *lock);
+        let acquire = sqlx::query("SELECT PG_ADVISORY_XACT_LOCK(HASHTEXTEXTENDED($1,0))").bind(&f.store).execute(&mut *lock);
         tokio::pin!(acquire);
         tokio::select! {
             _ = &mut acquire => anyhow::bail!("retention lost its namespace lock"),
             result = tokio::time::timeout(Duration::from_secs(1), async {
-                while !sqlx::query_scalar::<_, bool>("SELECT CARDINALITY(PG_BLOCKING_PIDS($1)) > 0")
-                    .bind(pid).fetch_one(&f.index).await?
-                {
+                while !sqlx::query_scalar::<_, bool>("SELECT CARDINALITY(PG_BLOCKING_PIDS($1)) > 0").bind(pid).fetch_one(&f.index).await? {
                     tokio::time::sleep(Duration::from_millis(5)).await;
                 }
                 Ok::<_, anyhow::Error>(())
@@ -483,29 +351,16 @@ async fn search_graph_preparation_yields_to_policy_writer_before_delivery() -> R
     // The search has already recorded the continuation but must recheck
     // policy before any response leaves the transaction.
     let mut graph = f.index.begin().await?;
-    sqlx::query("LOCK TABLE public.workflow_output_versions IN ACCESS EXCLUSIVE MODE")
-        .execute(&mut *graph).await?;
+    sqlx::query("LOCK TABLE public.workflow_output_versions IN ACCESS EXCLUSIVE MODE").execute(&mut *graph).await?;
     lock.rollback().await?;
     wait_for_readers(&mut graph, 1).await?;
-    let mut write = tokio::time::timeout(
-        Duration::from_secs(1),
-        begin_repository_transaction(&f.pool, "review_storage.route"),
-    )
-    .await
-    .context("search preparation blocked the policy writer")??;
-    sqlx::query(
-        "INSERT INTO review_source_access_policies(run_id,version,rules_json,updated_at)
-                 VALUES($1,1,'[]','now')",
-    )
-    .bind(f.run.to_string())
-    .execute(&mut **write)
-    .await?;
+    let mut write = tokio::time::timeout(Duration::from_secs(1), begin_repository_transaction(&f.pool, "review_storage.route"))
+        .await.context("search preparation blocked the policy writer")??;
+    sqlx::query("INSERT INTO review_source_access_policies(run_id,version,rules_json,updated_at) VALUES($1,1,'[]','now')")
+        .bind(f.run.to_string()).execute(&mut **write).await?;
     graph.rollback().await?;
     write.commit().await?;
-    assert_eq!(
-        task.await?.unwrap_err().to_string(),
-        "search_snapshot_expired"
-    );
+    assert_eq!(task.await?.unwrap_err().to_string(), "search_snapshot_expired");
     assert_eq!(f.counts().await?, (0, 0));
     f.finish().await
 }
@@ -515,18 +370,11 @@ async fn search_graph_preparation_yields_to_policy_writer_before_delivery() -> R
 async fn bound_search_rechecks_policy_and_admission_after_postgres_commit() -> Result<()> {
     let f = Fixture::new(false, 3).await?;
     for revoke in [false, true] {
-        sqlx::query("UPDATE review_storage_admission SET search_enabled=1, revision=revision+1")
-            .execute(&f.pool)
-            .await?;
-        let revision: i64 = sqlx::query_scalar("SELECT revision FROM review_storage_admission")
-            .fetch_one(&f.pool)
-            .await?;
+        sqlx::query("UPDATE review_storage_admission SET search_enabled=1, revision=revision+1").execute(&f.pool).await?;
+        let revision: i64 = sqlx::query_scalar("SELECT revision FROM review_storage_admission").fetch_one(&f.pool).await?;
         let mut held = begin_repository_transaction(&f.pool, "review_storage.route").await?;
-        let pool = f.pool.clone();
-        let who = f.reader("reader");
-        let task = tokio::spawn(async move {
-            search::search_with_admission(&pool, &who, &query("finding", None), revision).await
-        });
+        let (pool, who) = (f.pool.clone(), f.reader("reader"));
+        let task = tokio::spawn(async move { search::search_with_admission(&pool, &who, &query("finding", None), revision).await });
         // The PostgreSQL snapshot and continuation must commit even while
         // another task holds SQLite. The page itself must not be delivered.
         tokio::time::timeout(Duration::from_secs(5), async {
@@ -534,38 +382,17 @@ async fn bound_search_rechecks_policy_and_admission_after_postgres_commit() -> R
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
             Ok::<_, anyhow::Error>(())
-        })
-        .await??;
+        }).await??;
         assert!(!task.is_finished());
         if revoke {
-            let rules = serde_json::to_string(&[rule(
-                &f.reader("reader"),
-                "proposal_review_cursor_0",
-                false,
-            )])?;
-            sqlx::query(
-                "INSERT INTO review_source_access_policies(run_id,version,rules_json,updated_at)
-                         VALUES($1,1,$2,'now')",
-            )
-            .bind(f.run.to_string())
-            .bind(rules)
-            .execute(&mut **held)
-            .await?;
+            let rules = serde_json::to_string(&[rule(&f.reader("reader"), "proposal_review_cursor_0", false)])?;
+            sqlx::query("INSERT INTO review_source_access_policies(run_id,version,rules_json,updated_at) VALUES($1,1,$2,'now')")
+                .bind(f.run.to_string()).bind(rules).execute(&mut **held).await?;
         } else {
-            sqlx::query("UPDATE review_storage_admission SET search_enabled=0,revision=revision+1")
-                .execute(&mut **held)
-                .await?;
+            sqlx::query("UPDATE review_storage_admission SET search_enabled=0,revision=revision+1").execute(&mut **held).await?;
         }
         held.commit().await?;
-        let error = task.await?.unwrap_err().to_string();
-        assert_eq!(
-            error,
-            if revoke {
-                "search_snapshot_expired"
-            } else {
-                "search_quality_proof_required"
-            }
-        );
+        assert_eq!(task.await?.unwrap_err().to_string(), if revoke { "search_snapshot_expired" } else { "search_quality_proof_required" });
         assert_eq!(f.counts().await?, (0, 0));
     }
     f.finish().await
@@ -582,34 +409,17 @@ async fn bound_search_expiry_and_concurrent_budget_are_store_scoped() -> Result<
     let expires_sql = "SELECT expires_at_ms FROM public.review_storage_search_snapshots WHERE store_id=$1";
     let expires: i64 = sqlx::query_scalar(expires_sql).bind(&f.store).fetch_one(&f.index).await?;
     assert_eq!(search::search(&f.pool, &who, &request).await?.position, first.position);
-    let deadline: i64 = sqlx::query_scalar(expires_sql).bind(&f.store).fetch_one(&f.index).await?;
-    assert_eq!(deadline, expires);
-    sqlx::query(
-        "UPDATE public.review_storage_search_snapshots SET expires_at_ms=0 WHERE store_id=$1",
-    )
-    .bind(&f.store)
-    .execute(&f.index)
-    .await?;
-    assert_eq!(
-        f.search_err(&who, &query("finding", Some(first_cursor)))
-            .await,
-        "search_snapshot_expired"
-    );
+    assert_eq!(sqlx::query_scalar::<_, i64>(expires_sql).bind(&f.store).fetch_one(&f.index).await?, expires);
+    sqlx::query("UPDATE public.review_storage_search_snapshots SET expires_at_ms=0 WHERE store_id=$1").bind(&f.store).execute(&f.index).await?;
+    assert_eq!(f.search_err(&who, &query("finding", Some(first_cursor))).await, "search_snapshot_expired");
     for i in 0..127 {
         search::search(&f.pool, &who, &query(&format!("distinct{i}"), None)).await?;
     }
     assert_eq!(f.counts().await?, (127, 0));
-    let a = query("competitiveone", None);
-    let b = query("competitivetwo", None);
-    let (a, b) = tokio::join!(
-        search::search(&f.pool, &who, &a),
-        search::search(&f.pool, &who, &b)
-    );
+    let (a, b) = (query("competitiveone", None), query("competitivetwo", None));
+    let (a, b) = tokio::join!(search::search(&f.pool, &who, &a), search::search(&f.pool, &who, &b));
     assert_ne!(a.is_ok(), b.is_ok());
-    assert_eq!(
-        a.err().or_else(|| b.err()).unwrap().to_string(),
-        "search_overloaded"
-    );
+    assert_eq!(a.err().or_else(|| b.err()).unwrap().to_string(), "search_overloaded");
     assert_eq!(f.counts().await?, (128, 0));
     search::search(&f.pool, &f.reader("other"), &request).await?;
     assert_eq!(f.counts().await?, (129, 1));
@@ -812,90 +622,51 @@ async fn bound_projector_rejects_a_divergent_fragment_and_indexes_exact_sources_
     );
     let change = "UPDATE public.publication_decisions SET sha256=$3
                   WHERE store_id=$1 AND run_id=$2 AND generation=2
-                    AND decision_id='decision-a' AND selector='/review_item_decisions/0'
-                    AND sha256=$4";
+                    AND decision_id='decision-a' AND selector='/review_item_decisions/0' AND sha256=$4";
     let corrupt = "0".repeat(64);
     f.swap_guard(&f.index, change, &fragment_hash, &corrupt).await?;
     let error = tokio::time::timeout(PROJECT_DEADLINE, search::project_event(&f.pool, 2)).await?.unwrap_err();
     assert_err_is!(error, storage::StorageError, storage::StorageError::Integrity);
     assert_eq!(f.remote_progress(&database).await?, (1, vec![1], vec![1]));
-    let indexed: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM review_storage_search_segments WHERE run_id=$1")
-        .bind(f.run.to_string()).fetch_one(&f.index).await?;
-    assert_eq!(indexed, 0);
+    assert_eq!(sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM review_storage_search_segments WHERE run_id=$1").bind(f.run.to_string()).fetch_one(&f.index).await?, 0);
     f.swap_guard(&f.index, change, &corrupt, &fragment_hash).await?;
-    assert_eq!(
-        tokio::time::timeout(PROJECT_DEADLINE, search::project_event(&f.pool, 2)).await??,
-        2
-    );
-    assert_eq!(
-        f.remote_progress(&database).await?,
-        (2, vec![1, 2], vec![1, 2])
-    );
+    assert_eq!(tokio::time::timeout(PROJECT_DEADLINE, search::project_event(&f.pool, 2)).await??, 2);
+    assert_eq!(f.remote_progress(&database).await?, (2, vec![1, 2], vec![1, 2]));
     drop(held);
     f.no_local_ack().await?;
 
     let rows: Vec<(i64, String, String, String, i64, String, String)> = sqlx::query_as(
         "SELECT generation,name,pass_id,item_id,item_revision,body,sources_json
          FROM review_storage_search_segments WHERE run_id=$1 ORDER BY pass_id COLLATE \"C\"",
-    )
-    .bind(f.run.to_string())
-    .fetch_all(&f.index)
-    .await?;
+    ).bind(f.run.to_string()).fetch_all(&f.index).await?;
     assert_eq!(rows.len(), 2);
     let expected_sources = vec![review_source.clone(), source.clone()];
     for ((generation, name, pass, id, revision, body, sources), (expected_pass, expected_body)) in
-        rows.into_iter().zip([
-            ("followup", serde_json::to_value(decision)?),
-            ("initial", item),
-        ])
+        rows.into_iter().zip([("followup", serde_json::to_value(decision)?), ("initial", item)])
     {
-        assert_eq!((generation, name), (2, review_source.name.clone()));
-        assert_eq!(
-            (pass.as_str(), id.as_str(), revision),
-            (expected_pass, "item-a", 1)
-        );
-        assert_eq!(
-            serde_json::from_str::<serde_json::Value>(&body)?,
-            expected_body
-        );
-        assert_eq!(
-            serde_json::from_str::<Vec<SourceReference>>(&sources)?,
-            expected_sources
-        );
+        assert_eq!((generation, name, pass.as_str(), id.as_str(), revision), (2, review_source.name.clone(), expected_pass, "item-a", 1));
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&body)?, expected_body);
+        assert_eq!(serde_json::from_str::<Vec<SourceReference>>(&sources)?, expected_sources);
     }
-    let who = f.reader("reader");
-    let request = query("fragmentfinding", None);
+    let (who, request) = (f.reader("reader"), query("fragmentfinding", None));
     let page = search::search(&f.pool, &who, &request).await?;
-    assert_eq!(page.total, 1);
-    assert_eq!(page.hits[0].sources, expected_sources);
+    assert_eq!((page.total, &page.hits[0].sources), (1, &expected_sources));
     f.deny_source(&who, 0, &source.name).await?;
     let denied = search::search(&f.pool, &who, &request).await?;
-    assert_eq!(denied.total, 0);
-    assert!(denied.hits.is_empty());
+    assert!(denied.total == 0 && denied.hits.is_empty());
     f.finish().await
 }
 
 #[tokio::test]
 #[ignore = "requires explicit isolated PostgreSQL fixture"]
-async fn bound_search_releases_with_all_command_connections_occupied_and_rejects_same_version_policy_substitution(
-) -> Result<()> {
-    use sqlx::Connection;
-
+async fn bound_search_releases_with_all_command_connections_occupied_and_rejects_same_version_policy_substitution() -> Result<()> {
     let f = Fixture::new(true, 3).await?;
-    let reader = f.reader("reader");
-    let request = query("finding", None);
+    let (reader, request) = (f.reader("reader"), query("finding", None));
     let held = crate::pg_fixture::occupy(&f.pool).await?;
-    let result = tokio::time::timeout(
-        Duration::from_millis(1500),
-        search::search(&f.pool, &reader, &request),
-    )
-    .await;
+    let result = tokio::time::timeout(Duration::from_millis(1500), search::search(&f.pool, &reader, &request)).await;
     drop(held);
     let page = result.context("bound search waited for a command connection")??;
-    assert_eq!(page.total, 3);
-    assert_eq!(page.coverage, "complete");
-    assert_eq!(page.hits.len(), 1);
-    assert_eq!(page.hits[0].run_id, f.run.to_string());
+    assert_eq!((page.total, page.coverage.as_str(), page.hits.len(), page.hits[0].run_id.as_str()), (3, "complete", 1, f.run.to_string().as_str()));
 
     let mut rule = rule(&reader, "proposal_review_cursor_0", true);
     let version = access::configure(&f.pool, f.run, 0, std::slice::from_ref(&rule)).await?;
@@ -903,39 +674,17 @@ async fn bound_search_releases_with_all_command_connections_occupied_and_rejects
     rule.allowed = false;
     let replacement = serde_json::to_string(std::slice::from_ref(&rule))?;
     // Change only the policy image, preserving the version observed by readers.
-    let swap = "UPDATE public.publication_guards
-                SET facts=jsonb_set(facts,'{rules_json}',to_jsonb($5::text),false)
+    let swap = "UPDATE public.publication_guards SET facts=jsonb_set(facts,'{rules_json}',to_jsonb($5::text),false)
                 WHERE store_id=$1 AND relation='review_source_access_policies'
                   AND identity=$2 AND facts->>'run_id'=$2
                   AND (facts->>'version')::bigint=$3 AND facts->>'rules_json'=$4";
-    let changed = sqlx::query(swap)
-        .bind(&f.store)
-        .bind(f.run.to_string())
-        .bind(version)
-        .bind(&original)
-        .bind(&replacement)
-        .execute(&f.owner)
-        .await?;
-    assert_eq!(changed.rows_affected(), 1);
+    assert_eq!(sqlx::query(swap).bind(&f.store).bind(f.run.to_string()).bind(version).bind(&original).bind(&replacement).execute(&f.owner).await?.rows_affected(), 1);
     let empty = query("absentneedle", None);
     let denied = search::search(&f.pool, &reader, &empty).await;
-    let restored = sqlx::query(swap)
-        .bind(&f.store)
-        .bind(f.run.to_string())
-        .bind(version)
-        .bind(&replacement)
-        .bind(&original)
-        .execute(&f.owner)
-        .await?;
-    assert_eq!(restored.rows_affected(), 1);
-    assert!(
-        denied.is_err(),
-        "empty search released under a substituted policy"
-    );
+    assert_eq!(sqlx::query(swap).bind(&f.store).bind(f.run.to_string()).bind(version).bind(&replacement).bind(&original).execute(&f.owner).await?.rows_affected(), 1);
+    assert!(denied.is_err(), "empty search released under a substituted policy");
     let allowed = search::search(&f.pool, &reader, &empty).await?;
-    assert_eq!(allowed.coverage, "complete");
-    assert_eq!(allowed.total, 0);
-    assert!(allowed.hits.is_empty());
+    assert!(allowed.coverage == "complete" && allowed.total == 0 && allowed.hits.is_empty());
     assert_eq!(search::search(&f.pool, &reader, &request).await?.total, 3);
     f.finish().await
 }
@@ -944,13 +693,11 @@ async fn bound_search_releases_with_all_command_connections_occupied_and_rejects
 #[ignore = "requires explicit isolated PostgreSQL fixture"]
 async fn comparison_index_reset_redelivers_the_original_accepted_prefix() -> Result<()> {
     let f = Fixture::new(true, 3).await?;
-    let who = f.reader("reader");
-    let request = query("finding", None);
+    let (who, request) = (f.reader("reader"), query("finding", None));
     let initial = f.search_complete(&who, &request).await?;
     assert_eq!(initial.total, 3);
-    crate::pg_fixture::interrupt_epoch(&f.pool,f.run).await?;
-    let cursor = query("finding", initial.next_cursor);
-    assert!(search::search(&f.pool, &who, &cursor).await.is_err());
+    crate::pg_fixture::interrupt_epoch(&f.pool, f.run).await?;
+    assert!(search::search(&f.pool, &who, &query("finding", initial.next_cursor)).await.is_err());
     let (shutdown, stop) = tokio::sync::watch::channel(false);
     let projector = tokio::spawn(search::run_projector(f.pool.clone(), stop));
     let coverage = tokio::time::timeout(Duration::from_secs(5), async {
@@ -961,13 +708,11 @@ async fn comparison_index_reset_redelivers_the_original_accepted_prefix() -> Res
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
-    })
-    .await;
+    }).await;
     shutdown.send(true)?;
     projector.await?;
     let rebuilt = coverage.context("comparison index did not catch up")??;
-    assert_eq!(rebuilt.total, initial.total);
-    assert_eq!(rebuilt.hits[0].sources, initial.hits[0].sources);
+    assert_eq!((rebuilt.total, &rebuilt.hits[0].sources), (initial.total, &initial.hits[0].sources));
     assert!(rebuilt.next_cursor.is_some());
     f.finish().await
 }
@@ -1062,60 +807,32 @@ async fn public_search_requires_an_exact_enabled_owner_grant() -> Result<()> {
     // Exhaust the control pool before even the first route and policy lookup.
     // No part of a bound PostgreSQL search, including release, may check it out.
     let held = f.hold_local().await?;
-    let page = tokio::time::timeout(
-        PROJECT_DEADLINE,
-        search::search_with_admission(&f.pool, &who, &request, 1),
-    )
-    .await
-    .context("bound search checked out a local connection")??;
-    assert!(tokio::time::timeout(
-        PROJECT_DEADLINE,
-        search::latest_snapshot_metadata(&f.pool, f.run)
-    )
-    .await
-    .context("metadata checked out a local connection")??
-    .is_some());
+    let page = tokio::time::timeout(PROJECT_DEADLINE, search::search_with_admission(&f.pool, &who, &request, 1))
+        .await.context("bound search checked out a local connection")??;
+    assert!(tokio::time::timeout(PROJECT_DEADLINE, search::latest_snapshot_metadata(&f.pool, f.run))
+        .await.context("metadata checked out a local connection")??.is_some());
     assert_eq!(page.total, 3);
     let cursor = query("finding", page.next_cursor);
     let grant: String = sqlx::query_scalar(
-        "DELETE FROM public.publication_guards WHERE store_id=$1
-         AND relation='review_storage_admission' AND identity='1' RETURNING facts::text",
-    )
-    .bind(&f.store)
-    .fetch_one(&f.owner)
-    .await?;
+        "DELETE FROM public.publication_guards WHERE store_id=$1 AND relation='review_storage_admission' AND identity='1' RETURNING facts::text",
+    ).bind(&f.store).fetch_one(&f.owner).await?;
     for q in [&request, &cursor] {
-        let error = search::search_with_admission(&f.pool, &who, q, 1)
-            .await
-            .unwrap_err();
-        assert_eq!(error.to_string(), "search_quality_proof_required");
+        assert_eq!(search::search_with_admission(&f.pool, &who, q, 1).await.unwrap_err().to_string(), "search_quality_proof_required");
     }
-    sqlx::query(
-        "INSERT INTO public.publication_guards(store_id,relation,identity,facts)
-         VALUES ($1,'review_storage_admission','1',$2::jsonb)",
-    )
-    .bind(&f.store)
-    .bind(grant)
-    .execute(&f.owner)
-    .await?;
+    sqlx::query("INSERT INTO public.publication_guards(store_id,relation,identity,facts) VALUES ($1,'review_storage_admission','1',$2::jsonb)")
+        .bind(&f.store).bind(grant).execute(&f.owner).await?;
     // A compact row cannot override a missing or revoked full decision.
-    let set = "UPDATE public.publication_guards
-               SET facts=jsonb_set(facts,'{search_enabled}',to_jsonb($2::bigint))
+    let set = "UPDATE public.publication_guards SET facts=jsonb_set(facts,'{search_enabled}',to_jsonb($2::bigint))
                WHERE store_id=$1 AND relation='control_review_storage_admission' AND identity='1'";
-    assert_eq!(sqlx::query(set).bind(&f.store).bind(0_i64)
-        .execute(&f.owner).await?.rows_affected(), 1);
+    assert_eq!(sqlx::query(set).bind(&f.store).bind(0_i64).execute(&f.owner).await?.rows_affected(), 1);
     for q in [&request, &cursor] {
         let result = search::search_with_admission(&f.pool, &who, q, 1).await;
         assert!(result.is_err(), "compact grant survived a disabled decision");
         assert_eq!(result.unwrap_err().to_string(), "search_quality_proof_required");
     }
     sqlx::query(set).bind(&f.store).bind(1_i64).execute(&f.owner).await?;
-    let resumed = tokio::time::timeout(
-        PROJECT_DEADLINE,
-        search::search_with_admission(&f.pool, &who, &cursor, 1),
-    )
-    .await
-    .context("bound continuation checked out a local connection")??;
+    let resumed = tokio::time::timeout(PROJECT_DEADLINE, search::search_with_admission(&f.pool, &who, &cursor, 1))
+        .await.context("bound continuation checked out a local connection")??;
     drop(held);
     assert_eq!(resumed.total, 3);
     assert_ne!(resumed.hits[0].segment_id, page.hits[0].segment_id);
@@ -1263,70 +980,33 @@ async fn bound_references_and_recipient_graph_require_the_exact_owner_prefix() -
             .is_err());
         let refs = std::slice::from_ref(&source);
         let receipt = access::authorize(&f.pool, &reader, refs).await?;
-        assert_eq!(
-            receipt.sources,
-            vec![SourceProvenance::from(source.clone())]
-        );
+        assert_eq!(receipt.sources, vec![SourceProvenance::from(source.clone())]);
         let mut roots = receipt.sources.clone();
         roots.push(seed.clone());
-        assert_eq!(
-            access::authorize_sources(&f.pool, &reader, &roots)
-                .await?
-                .sources,
-            roots
-        );
-        roots[1] = SourceProvenance::IdeaSeed {
-            run_id: f.run,
-            idea_id: IdeaId::new(),
-        };
-        assert!(access::authorize_sources(&f.pool, &reader, &roots)
-            .await
-            .is_err());
-        assert_eq!(
-            access::admit_release(&f.pool, &reader, refs, Some(&receipt)).await?,
-            receipt
-        );
+        assert_eq!(access::authorize_sources(&f.pool, &reader, &roots).await?.sources, roots);
+        roots[1] = SourceProvenance::IdeaSeed { run_id: f.run, idea_id: IdeaId::new() };
+        assert!(access::authorize_sources(&f.pool, &reader, &roots).await.is_err());
+        assert_eq!(access::admit_release(&f.pool, &reader, refs, Some(&receipt)).await?, receipt);
         Ok::<_, anyhow::Error>((source, receipt))
-    })
-    .await
-    .context("bound references or preflight checked out SQLite")??;
+    }).await.context("bound references or preflight checked out SQLite")??;
     drop(held);
 
     f.owner.close().await;
-    assert!(access::workflow_reference_for_uri(&f.pool, f.run, &uri)
-        .await
-        .is_err());
+    assert!(access::workflow_reference_for_uri(&f.pool, f.run, &uri).await.is_err());
     assert!(access::authorize(&f.pool, &reader, &[]).await.is_err());
     f.reopen().await?;
-    access::configure(
-        &f.pool,
-        f.run,
-        0,
-        &[rule(&reader, name, false), rule(&reader, "idea", false)],
-    )
-    .await?;
+    access::configure(&f.pool, f.run, 0, &[rule(&reader, name, false), rule(&reader, "idea", false)]).await?;
     f.reopen().await?;
     let held = f.hold_local().await?;
     tokio::time::timeout(PROJECT_DEADLINE, async {
         let refs = std::slice::from_ref(&source);
-        assert_eq!(
-            access::workflow_reference_for_uri(&f.pool, f.run, &uri).await?,
-            source
-        );
+        assert_eq!(access::workflow_reference_for_uri(&f.pool, f.run, &uri).await?, source);
         let denied = access::authorize(&f.pool, &reader, refs).await.unwrap_err();
         assert_err_is!(denied, AccessError, AccessError::NotFound);
-        assert!(access::authorize_sources(&f.pool, &reader, &[seed])
-            .await
-            .is_err());
-        assert!(
-            access::admit_release(&f.pool, &reader, refs, Some(&receipt))
-                .await
-                .is_err()
-        );
+        assert!(access::authorize_sources(&f.pool, &reader, &[seed]).await.is_err());
+        assert!(access::admit_release(&f.pool, &reader, refs, Some(&receipt)).await.is_err());
         Ok::<_, anyhow::Error>(())
-    })
-    .await
-    .context("bound revocation checked out SQLite")??;
+    }).await.context("bound revocation checked out SQLite")??;
     drop(held);
     f.finish().await
 }
@@ -1336,65 +1016,49 @@ async fn bound_references_and_recipient_graph_require_the_exact_owner_prefix() -
 async fn bound_file_mirror_and_legacy_receipts_recheck_drift_and_revocation() -> Result<()> {
     use access::{AccessError, SourceProvenance};
     let mut f = Fixture::new(true, 1).await?;
-    let reader = f.reader("preview");
-    let name = "proposal_review_cursor_0";
+    let (reader, name) = (f.reader("preview"), "proposal_review_cursor_0");
     let digest = db::evidence_spool::sha256_hex(b"finding privatebody 0");
-    let artifact = uuid::Uuid::new_v4().to_string();
-    let legacy = uuid::Uuid::new_v4().to_string();
-    let generation = uuid::Uuid::new_v4().to_string();
+    let (artifact, legacy, generation) = (uuid::Uuid::new_v4().to_string(), uuid::Uuid::new_v4().to_string(), uuid::Uuid::new_v4().to_string());
     let mut tx = begin_repository_transaction(&f.pool, "review_storage.route").await?;
     for (id, label) in [(&artifact, name), (&legacy, "legacy-note")] {
-        sqlx::query("INSERT INTO artifacts(id,run_id,stage_id,agent_id,name,contract_id,format,file_path,checksum_sha256,provider,created_at,is_pinned)
-            VALUES($1,$2,'review','lead',$3,'note','text',$4,$5,'fixture','now',0)")
+        sqlx::query("INSERT INTO artifacts(id,run_id,stage_id,agent_id,name,contract_id,format,file_path,checksum_sha256,provider,created_at,is_pinned) VALUES($1,$2,'review','lead',$3,'note','text',$4,$5,'fixture','now',0)")
             .bind(id).bind(f.run.to_string()).bind(label).bind(label).bind(&digest).execute(&mut **tx).await?;
     }
-    sqlx::query("INSERT INTO artifact_contract_generations(generation_id,run_id,artifact_id,contract_id,
-        canonical_path,raw_path,raw_status,canonical_status,source_stage_execution_id,source_generation_verified,
-        valid,created_at) SELECT $1,$2,$3,'note','unused','unused','implemented','valid',id,1,1,'now'
-        FROM stage_executions WHERE run_id=$2")
+    sqlx::query("INSERT INTO artifact_contract_generations(generation_id,run_id,artifact_id,contract_id,canonical_path,raw_path,raw_status,canonical_status,source_stage_execution_id,source_generation_verified,valid,created_at) SELECT $1,$2,$3,'note','unused','unused','implemented','valid',id,1,1,'now' FROM stage_executions WHERE run_id=$2")
         .bind(&generation).bind(f.run.to_string()).bind(&artifact).execute(&mut **tx).await?;
     tx.commit().await?;
     let held = f.hold_local().await?;
-    let (file,old)=tokio::time::timeout(PROJECT_DEADLINE,async {
-        assert!(access::legacy_artifact_access_allowed(&f.pool,f.run).await?);
-        let file=access::artifact_preview_source(&f.pool,f.run,&artifact,name,Some(&digest)).await?;
-        assert!(matches!(&file,SourceProvenance::FileGeneration{generation_id,..} if generation_id==&generation));
-        let raw=access::artifact_preview_source(&f.pool,f.run,&legacy,"legacy-note",Some(&digest)).await?;
-        assert!(matches!(&raw,SourceProvenance::LegacyArtifact{artifact_id,..} if artifact_id==&legacy));
-        let mut receipts=Vec::new();
-        for root in [&file,&raw] {
-            let roots=std::slice::from_ref(root);
-            let receipt=access::authorize_sources(&f.pool,&reader,roots).await?;
-            assert_eq!(access::admit_source_release(&f.pool,&reader,roots,Some(&receipt)).await?,receipt);
+    let (file, old) = tokio::time::timeout(PROJECT_DEADLINE, async {
+        assert!(access::legacy_artifact_access_allowed(&f.pool, f.run).await?);
+        let file = access::artifact_preview_source(&f.pool, f.run, &artifact, name, Some(&digest)).await?;
+        assert!(matches!(&file, SourceProvenance::FileGeneration { generation_id, .. } if generation_id == &generation));
+        let raw = access::artifact_preview_source(&f.pool, f.run, &legacy, "legacy-note", Some(&digest)).await?;
+        assert!(matches!(&raw, SourceProvenance::LegacyArtifact { artifact_id, .. } if artifact_id == &legacy));
+        let mut receipts = Vec::new();
+        for root in [&file, &raw] {
+            let roots = std::slice::from_ref(root);
+            let receipt = access::authorize_sources(&f.pool, &reader, roots).await?;
+            assert_eq!(access::admit_source_release(&f.pool, &reader, roots, Some(&receipt)).await?, receipt);
             receipts.push(receipt);
         }
-        Ok::<_,anyhow::Error>((file,receipts))
+        Ok::<_, anyhow::Error>((file, receipts))
     }).await.context("file receipt waited for SQLite")??;
     drop(held);
 
     // Keep the link and local projection intact, alter only the native bytes'
     // recorded digest. An old receipt must not make drift acceptable.
-    let change = "UPDATE public.workflow_output_versions SET sha256=$4
-                 WHERE store_id=$1 AND run_id=$2 AND generation=1 AND name=$3 AND sha256=$5";
+    let change = "UPDATE public.workflow_output_versions SET sha256=$4 WHERE store_id=$1 AND run_id=$2 AND generation=1 AND name=$3 AND sha256=$5";
     let substituted = "0".repeat(64);
-    let changed = sqlx::query(change).bind(&f.store).bind(f.run.to_string()).bind(name).bind(&substituted).bind(&digest).execute(&f.owner).await?;
-    assert_eq!(changed.rows_affected(), 1);
+    assert_eq!(sqlx::query(change).bind(&f.store).bind(f.run.to_string()).bind(name).bind(&substituted).bind(&digest).execute(&f.owner).await?.rows_affected(), 1);
     let bad = access::admit_source_release(&f.pool, &reader, &old[0].sources, Some(&old[0])).await;
-    let restored = sqlx::query(change).bind(&f.store).bind(f.run.to_string()).bind(name).bind(&digest).bind(&substituted).execute(&f.owner).await?;
-    assert_eq!(restored.rows_affected(), 1);
+    assert_eq!(sqlx::query(change).bind(&f.store).bind(f.run.to_string()).bind(name).bind(&digest).bind(&substituted).execute(&f.owner).await?.rows_affected(), 1);
     assert!(bad.is_err());
 
     let mut rule = rule(&reader, name, true);
     access::configure(&f.pool, f.run, 0, std::slice::from_ref(&rule)).await?;
     assert!(!access::legacy_artifact_access_allowed(&f.pool, f.run).await?);
-    assert!(
-        access::admit_source_release(&f.pool, &reader, &old[1].sources, Some(&old[1]))
-            .await
-            .is_err()
-    );
-    let stale = access::admit_source_release(&f.pool, &reader, &old[0].sources, Some(&old[0]))
-        .await
-        .unwrap_err();
+    assert!(access::admit_source_release(&f.pool, &reader, &old[1].sources, Some(&old[1])).await.is_err());
+    let stale = access::admit_source_release(&f.pool, &reader, &old[0].sources, Some(&old[0])).await.unwrap_err();
     assert_err_is!(stale, AccessError, AccessError::StaleAuthorization);
     let fresh = access::admit_source_release(&f.pool, &reader, &[file], None).await?;
     assert_eq!(fresh.policy_version, 1);
@@ -1403,31 +1067,13 @@ async fn bound_file_mirror_and_legacy_receipts_recheck_drift_and_revocation() ->
     f.reopen().await?;
     let held = f.hold_local().await?;
     tokio::time::timeout(PROJECT_DEADLINE, async {
-        assert!(
-            access::admit_source_release(&f.pool, &reader, &fresh.sources, Some(&fresh))
-                .await
-                .is_err()
-        );
-        assert!(access::authorize_sources(&f.pool, &reader, &fresh.sources)
-            .await
-            .is_err());
-        assert!(access::artifact_preview_source(
-            &f.pool,
-            f.run,
-            &legacy,
-            "legacy-note",
-            Some(&digest)
-        )
-        .await
-        .is_err());
-    })
-    .await
-    .context("file revocation waited for SQLite")?;
+        assert!(access::admit_source_release(&f.pool, &reader, &fresh.sources, Some(&fresh)).await.is_err());
+        assert!(access::authorize_sources(&f.pool, &reader, &fresh.sources).await.is_err());
+        assert!(access::artifact_preview_source(&f.pool, f.run, &legacy, "legacy-note", Some(&digest)).await.is_err());
+    }).await.context("file revocation waited for SQLite")?;
     drop(held);
     f.finish().await
 }
 
 #[cfg(test)]
-mod pg_fixture {
-    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
-}
+use db::test_postgres as pg_fixture;

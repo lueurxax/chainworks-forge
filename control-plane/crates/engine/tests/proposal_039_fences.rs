@@ -283,6 +283,4 @@ async fn actual_startup_recovery_keeps_reserved_source_historical_and_never_requ
 }
 
 #[cfg(test)]
-mod pg_fixture {
-    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
-}
+use db::test_postgres as pg_fixture;

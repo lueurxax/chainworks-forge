@@ -15,15 +15,12 @@ fn main() -> anyhow::Result<()> {
         "control-plane",
         "scripts",
         "Chainworks Forge/Resources/LaunchDaemons/com.chainworks.forge.daemon.plist",
-        "docs/evidence/review-storage/postgres-transition/postgresql-reference-v1.json",
-        "docs/evidence/2026-12-08-p117/native-cutover/source_fixture.py",
-        "docs/evidence/2026-12-08-p117/native-cutover/peer.py",
-        "docs/evidence/rollout-contract/p114-rollout-contract.json",
-        "docs/evidence/rollout-contract/review-storage/rollout-contract.json",
-        "docs/evidence/rollout-contract/review-storage/failure-cases.fixture.json",
-        "docs/evidence/rollout-contract/review-storage/operator-readback.fixture.json",
-        "docs/evidence/rollout-contract/negative/p114-unproven-recovery.json",
-        "docs/evidence/rollout-contract/operator-readback/p114-full-surface.fixture.json",
+        "control-plane/contracts/rollout/p114-rollout-contract.json",
+        "control-plane/contracts/rollout/review-storage/rollout-contract.json",
+        "control-plane/contracts/rollout/review-storage/failure-cases.fixture.json",
+        "control-plane/contracts/rollout/review-storage/operator-readback.fixture.json",
+        "control-plane/contracts/rollout/negative/p114-unproven-recovery.json",
+        "control-plane/contracts/rollout/operator-readback/p114-full-surface.fixture.json",
     ] {
         println!("cargo:rerun-if-changed={}", root.join(directory).display());
     }

@@ -33,7 +33,7 @@ Engine integration scenarios live under `control-plane/crates/engine/tests/integ
 
 ## Proposals and evidence
 
-Before proposal work, read [the proposal instructions](docs/proposals/AGENTS.md). Read [the documentation index](docs/README.md) or [the implemented baseline](docs/reference/current-system-baseline.md) for the relevant subsystem. Implemented behavior belongs in `docs/reference/`, active design in `docs/proposals/`, and gate evidence in `docs/evidence/`. Retire an Implemented/Ready proposal into its reference, keeping its history in Git.
+Before proposal work, read [the proposal instructions](docs/proposals/AGENTS.md). Read [the documentation index](docs/README.md) or [the implemented baseline](docs/reference/current-system-baseline.md) for the relevant subsystem. Implemented behavior belongs in `docs/reference/` and active design in `docs/proposals/`; temporary gate evidence is retired after implementation closeout (retained in Git history) and must not be referenced by code or tests. Retire an Implemented/Ready proposal into its reference, keeping its history in Git.
 
 Measure active proposals and designs with `wc -l`. At 2,000 physical lines, stop substantive edits and readiness review until the document is decomposed. Reviewers treat this as a scope blocker. An over-limit file may receive only corrections needed for the split.
 

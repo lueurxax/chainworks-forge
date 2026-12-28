@@ -108,7 +108,13 @@ pub(super) async fn measured_call(
             )
         })
         .transpose()?;
-    let sample = package.and_then(|package| match observed.confirmed {
+    // The attempt returns to the queue with the same key. Its delivery sample
+    // and its ledger row belong to the dispatch that eventually happens.
+    let undecided = status == "not_sent"
+        && result.as_ref().is_err_and(|error| {
+            error.is::<crate::review_source_check::SourceCheckUnavailable>()
+        });
+    let sample = package.filter(|_| !undecided).and_then(|package| match observed.confirmed {
         Some((at, _)) if !observed.release_persisted => {
             Some(package.sample(key, at.wall_us, "released"))
         }
@@ -134,6 +140,8 @@ pub(super) async fn measured_call(
                 send_evidence: observed.confirmed.map(|(_, proof)| proof),
                 provider_status: if observed.usage_checkpoint_failed {
                     "usage_checkpoint_failed".to_owned()
+                } else if undecided {
+                    db::repos::review_context::measurements::SOURCE_CHECK_UNAVAILABLE.to_owned()
                 } else {
                     result
                         .as_ref()
@@ -449,6 +457,43 @@ mod tests {
         assert_eq!(distribution["samples"][0]["outcome"], "release_hold");
         assert!(distribution["held"]["p95_us"].as_i64().unwrap() >= 500_000);
         assert_eq!(snapshot["provider_usage"]["call_count"], 0);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn review_context_undecided_access_check_reopens_only_its_own_call() -> Result<()> {
+        let (pool, run, stage, exec) = fixture().await?;
+        let call = ProviderCall {
+            run_id: run,
+            agent_execution_id: exec,
+            input_generation: Some(12),
+            review_pass_id: Some("pass1".into()),
+        };
+        let package = DeliveryAttempt {
+            run,
+            stage: stage.to_string(),
+            execution: exec,
+            started_at_us: Some(chrono::Utc::now().timestamp_micros()),
+        };
+        let send = |error: anyhow::Error| {
+            let (pool, call, package) = (&pool, &call, &package);
+            async move {
+                measured_call(pool, Some(call), "primary", Some(package), async { Err(error) }).await
+            }
+        };
+        for _ in 0..2 {
+            let withheld = send(crate::review_source_check::SourceCheckUnavailable::error()).await?;
+            assert_eq!(withheld.unwrap_err().to_string(), "input_context_review_source_check_unavailable");
+        }
+        let v = db::repos::review_context::readback_json(&pool, run).await?;
+        assert_eq!(v["provider_usage"]["dispatch_attempt_count"], 1);
+        assert_eq!(v["provider_usage"]["not_sent_count"], 1);
+        assert_eq!(v["provider_usage"]["call_count"], 0);
+        assert_eq!(v["delivery_distribution"]["held"]["count"], 0);
+        // Any other failure keeps the call closed until it is reconciled.
+        assert!(send(anyhow::anyhow!("adapter launch failed")).await?.is_err());
+        let error = send(anyhow::anyhow!("must not run")).await.unwrap_err();
+        assert!(error.to_string().contains("already dispatched"), "{error:#}");
         Ok(())
     }
 

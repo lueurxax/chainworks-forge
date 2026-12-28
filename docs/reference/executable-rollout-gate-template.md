@@ -97,7 +97,7 @@ inline+sidecar is rejected. The linter enforces `additionalProperties: false`.
     "rollout_contract_diagnostic_redaction",
     "rollout_contract_next_steps"
   ],
-  "readback_fixture": "docs/evidence/rollout-contract/operator-readback/pNNN-full-surface.fixture.json",
+  "readback_fixture": "control-plane/contracts/rollout/operator-readback/pNNN-full-surface.fixture.json",
   "operator_report_fields": [
     "rollout_contract_status",
     "rollout_contract_decision",
@@ -134,7 +134,7 @@ inline+sidecar is rejected. The linter enforces `additionalProperties: false`.
   },
   "decision_vocabulary": ["pass", "fail", "waived", "not_applicable", "timeout"],
   "negative_fixtures": {
-    "missing_hold_and_rollback": "docs/evidence/rollout-contract/negative/missing-hold-and-rollback.json"
+    "missing_hold_and_rollback": "control-plane/contracts/rollout/negative/missing-hold-and-rollback.json"
   }
 }
 ```
@@ -299,7 +299,7 @@ across every lane. The fixture **must** include a `parity_lanes` object whose
 `run_report`, `mcp`, and `release_receipt` payloads carry the canonical snake_case
 fields and whose `graphql` payload carries the matching camelCase projection. The
 retained historical alias `proposal-084|p084` gate validates parity-lane shape. The
-retained historical alias fixture lives at `docs/evidence/rollout-contract/operator-readback/p084-full-surface.fixture.json`.
+retained historical alias fixture lives at `control-plane/contracts/rollout/operator-readback/p084-full-surface.fixture.json`.
 
 The Swift app decodes operator readback into a read-only `RolloutDecisionSummary`
 projection: `PreflightReportView` consumes the snake_case payload from run reports,
@@ -338,7 +338,7 @@ informational; actual enforcement is controlled by the stored enforcement mode, 
 - Paths that resolve outside `docs/`, `scripts/`, or declared `CHAINWORKS_META_ROOT`
   targets fail the unsafe-path check.
 - `readback_fixture` and every value under `negative_fixtures` must resolve under
-  `docs/evidence/rollout-contract/`. The linter rejects anything outside that root,
+  `control-plane/contracts/rollout/`. The linter rejects anything outside that root,
   including symlinks whose canonical target escapes it.
 
 ### Safe commands
@@ -397,4 +397,4 @@ The gate is registered in `docs/reference/test-gates.md` under retained historic
 
 The retained historical alias self-contract uses `p084_self_contract` as the inline
 rollout contract field in historical proof JSON. The full operator decision surface
-is retained in the retained historical alias fixture `docs/evidence/rollout-contract/operator-readback/p084-full-surface.fixture.json`.
+is retained in the retained historical alias fixture `control-plane/contracts/rollout/operator-readback/p084-full-surface.fixture.json`.

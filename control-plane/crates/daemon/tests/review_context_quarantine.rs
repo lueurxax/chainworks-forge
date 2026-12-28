@@ -121,10 +121,4 @@ async fn quarantined_namespace_rejects_startup_before_workers_or_api() -> Result
 #[path = "human_files/http_reload.rs"]
 mod human_files;
 
-#[cfg(test)]
-mod pg_fixture {
-    include!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../db/src/test_postgres.rs"
-    ));
-}
+use db::test_postgres as pg_fixture;

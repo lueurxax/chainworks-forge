@@ -587,9 +587,4 @@ async fn progress_reads_only_the_owner_and_rejects_a_divergent_guard() -> Result
 }
 
 #[cfg(test)]
-mod pg_fixture {
-    include!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../db/src/test_postgres.rs"
-    ));
-}
+use db::test_postgres as pg_fixture;

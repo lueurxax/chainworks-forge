@@ -685,6 +685,36 @@ async fn proposal_078_versioned_release_stage_is_retried_when_the_ledger_allows_
     }
 }
 
+/// An effect that was never dispatched holds the stage only until recovery
+/// releases it. No operator decision is needed.
+#[tokio::test]
+async fn proposal_078_versioned_release_stage_is_retried_once_recovery_releases_an_unsent_effect() {
+    use domain::side_effect::{EffectKind, PrepareEffectIntent};
+    let pool = setup_memory_pool().await;
+    let daemon = engine::side_effects::DurableEffectCoordinator::new(pool.clone(), "stopped-daemon".into());
+    for kind in [EffectKind::GitPush, EffectKind::ConnectUpload] {
+        let (run_id, stage_execution_id, _) = seed_versioned_release_retry(&pool).await;
+        let lease = daemon.prepare_and_lease(PrepareEffectIntent {
+            run_id, stage_execution_id, agent_execution_id: None, effect_kind: kind.clone(), target_key: "target".into(),
+            idempotency_key: format!("forge-release-v1:{run_id}:{kind}"), idempotency_key_version: 1,
+            request_fingerprint: "fp".into(), request_fingerprint_version: 1,
+            expected_evidence_json: None, evidence_root: None, deadline_at: None,
+        }).await.unwrap();
+
+        let refused = cmd_err(&pool, retry_command(run_id, "state_11_manual_release", false, None)).await;
+        assert!(refused.contains("requires_effect_reconciliation"), "{kind}: {refused}");
+        assert_eq!(daemon.watchdog_pass().await.unwrap(), 0, "{kind}: a live lease protects its owner");
+        sqlx::query("UPDATE side_effects SET lease_expires_at=$1 WHERE id=$2")
+            .bind((Utc::now() - Duration::seconds(1)).to_rfc3339()).bind(lease.effect_id.as_ref())
+            .execute(&pool).await.unwrap();
+        assert_eq!(daemon.watchdog_pass().await.unwrap(), 1, "{kind}");
+
+        let retried = command_handler(&pool).handle(retry_command(run_id, "state_11_manual_release", false, None), CallerContext::test_fixture()).await;
+        assert!(retried.is_ok(), "{kind}: {:?}", retried.err());
+        assert_eq!(stages::list_by_run(&pool, run_id).await.unwrap().len(), 2, "{kind}");
+    }
+}
+
 /// One release agent cannot run alone: its approval belongs to the whole stage.
 #[tokio::test]
 async fn proposal_078_versioned_release_agent_is_not_retried_alone() {
@@ -804,6 +834,4 @@ async fn p058_claim_metadata_and_shutdown_force_detach_contracts() {
 mod test_records;
 
 #[cfg(test)]
-mod pg_fixture {
-    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
-}
+use db::test_postgres as pg_fixture;

@@ -1619,8 +1619,9 @@ mod tests {
     }
 
     fn assert_validates_against_mcp_result_schema(instance: &serde_json::Value) {
+        // boundary-no-op: waveac-ac1 relocate live contracts out of docs/evidence
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(
-            "../../../docs/evidence/089/temp-inventory/contracts/mcp-result-schema.fixture.json",
+            "../../contracts/temp-inventory/mcp-result-schema.fixture.json",
         );
         let schema: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&path).expect("read fixture"))

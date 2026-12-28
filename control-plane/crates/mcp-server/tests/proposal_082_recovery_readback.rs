@@ -974,8 +974,3 @@ async fn sec_high_001_reports_get_omits_canonical_artifact_contracts_for_non_ope
         "operator verified sensitive override"
     );
 }
-
-#[cfg(test)]
-mod pg_fixture {
-    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
-}

@@ -7,7 +7,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 
-DIRECTORY = Path(__file__).resolve().parents[1] / "docs/evidence/rollout-contract/operator-readback"
+DIRECTORY = Path(__file__).resolve().parents[1] / "control-plane/contracts/rollout/operator-readback"
 SOURCE = DIRECTORY / "p082-full-surface.source.json"
 DESTINATION = DIRECTORY / "p082-full-surface.fixture.json"
 EXPECTED_SHA256 = "4d222c6271c7ecb683a858ff122b0baf2a3904db5a48efc51fb5c2860c3ce5c4"

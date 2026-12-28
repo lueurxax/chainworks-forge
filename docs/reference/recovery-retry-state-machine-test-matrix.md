@@ -22,7 +22,7 @@ This reference defines:
 
 ---
 
-The P082 gate and its direct Cargo fixture test materialize the historical JSON at `docs/evidence/rollout-contract/operator-readback/p082-full-surface.fixture.json`. To read it from a fresh checkout, run `python3 scripts/materialize-p082-fixture.py`. The adjacent [source fixture](../evidence/rollout-contract/operator-readback/p082-full-surface.source.json) defines the 17 ordered scenarios once. Its `$ref` objects select a scenario ID, the full matrix, or the rollout readback. The generator verifies the original SHA-256 before publishing the result.
+The P082 gate and its direct Cargo fixture test materialize the historical JSON at `control-plane/contracts/rollout/operator-readback/p082-full-surface.fixture.json`. To read it from a fresh checkout, run `python3 scripts/materialize-p082-fixture.py`. The adjacent [source fixture](../../control-plane/contracts/rollout/operator-readback/p082-full-surface.source.json) defines the 17 ordered scenarios once. Its `$ref` objects select a scenario ID, the full matrix, or the rollout readback. The generator verifies the original SHA-256 before publishing the result.
 
 ## Scenario ID Convention
 
@@ -294,7 +294,7 @@ Retry and release-side-effect operations are fail-closed. A retry or release com
 - `conflict`
 - `unrecoverable`
 
-The rejection writes a `p082_rejected_command_error_v1` envelope with `reason_code=requires_effect_reconciliation`. No side-effect ledger rows are modified during rejection. The operator must resolve the side-effect state through the dedicated reconciliation path before retry is permitted.
+The rejection writes a `p082_rejected_command_error_v1` envelope with `reason_code=requires_effect_reconciliation`. No side-effect ledger rows are modified during rejection. The operator must resolve the side-effect state through the dedicated reconciliation path before retry is permitted. Ledger recovery resolves only versioned release effects that were [never dispatched](execution-truth-and-recovery.md#never-dispatched-release-effects).
 
 A `reconciled` `git_commit` or `build_archive` of a versioned release also rejects the retry of its stage, unless the operator's decision was `not_performed`. The MCP error [names the effect and the next tool](mcp-northbound-control-plane-server.md#side-effect-refusals). See [Retrying a versioned commit or archive](release-gate.md#retrying-a-versioned-commit-or-archive).
 

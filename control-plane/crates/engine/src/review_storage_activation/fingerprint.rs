@@ -70,19 +70,17 @@ pub fn source_fingerprint(root: &Path) -> Result<String> {
     let mut paths = Vec::new();
     collect(root, &root.join("control-plane"), &mut paths)?;
     collect(root, &root.join("scripts"), &mut paths)?;
+    // boundary-no-op: wavead-ad1 relocate rollout contracts to control-plane/contracts/rollout
     // P114 admission also depends on its compiled declaration and executable
     // proving inputs. Mutable model-study output is deliberately excluded.
     for relative in [
         "Chainworks Forge/Resources/LaunchDaemons/com.chainworks.forge.daemon.plist",
-        "docs/evidence/review-storage/postgres-transition/postgresql-reference-v1.json",
-        "docs/evidence/2026-12-08-p117/native-cutover/source_fixture.py",
-        "docs/evidence/2026-12-08-p117/native-cutover/peer.py",
-        "docs/evidence/rollout-contract/p114-rollout-contract.json",
-        "docs/evidence/rollout-contract/review-storage/rollout-contract.json",
-        "docs/evidence/rollout-contract/review-storage/failure-cases.fixture.json",
-        "docs/evidence/rollout-contract/review-storage/operator-readback.fixture.json",
-        "docs/evidence/rollout-contract/negative/p114-unproven-recovery.json",
-        "docs/evidence/rollout-contract/operator-readback/p114-full-surface.fixture.json",
+        "control-plane/contracts/rollout/p114-rollout-contract.json",
+        "control-plane/contracts/rollout/review-storage/rollout-contract.json",
+        "control-plane/contracts/rollout/review-storage/failure-cases.fixture.json",
+        "control-plane/contracts/rollout/review-storage/operator-readback.fixture.json",
+        "control-plane/contracts/rollout/negative/p114-unproven-recovery.json",
+        "control-plane/contracts/rollout/operator-readback/p114-full-surface.fixture.json",
         "scripts/validate-p114-fixtures.py",
         "control-plane/crates/acp/tests/fixtures/source_confinement/peer.py",
     ] {
@@ -149,9 +147,9 @@ mod p114_native_source_tests {
         for path in ["control-plane", "scripts"] {
             std::fs::create_dir_all(root.join(path))?;
         }
-        for name in ["docs/evidence/rollout-contract/p114-rollout-contract.json",
-            "docs/evidence/rollout-contract/negative/p114-unproven-recovery.json",
-            "docs/evidence/rollout-contract/operator-readback/p114-full-surface.fixture.json",
+        for name in ["control-plane/contracts/rollout/p114-rollout-contract.json",
+            "control-plane/contracts/rollout/negative/p114-unproven-recovery.json",
+            "control-plane/contracts/rollout/operator-readback/p114-full-surface.fixture.json",
             "scripts/validate-p114-fixtures.py",
         "control-plane/crates/acp/tests/fixtures/source_confinement/peer.py",
             "control-plane/crates/auth/src/boundary/embedded_fixture.json",
@@ -159,7 +157,12 @@ mod p114_native_source_tests {
             "scripts/execution-isolation-gate.py",
             "scripts/execution-isolation-keychain-check.py",
              "Chainworks Forge/Resources/LaunchDaemons/com.chainworks.forge.daemon.plist",
-        "docs/evidence/review-storage/postgres-transition/postgresql-reference-v1.json", "scripts/review_storage_fixture.py", "scripts/build-forge-postgresql.sh"] {
+        "control-plane/crates/engine/src/review_storage_activation/postgresql-reference-v1.json",
+        "scripts/review_storage_pg/source_fixture.py",
+        "scripts/review_storage_pg/peer.py",
+        "scripts/review_storage_pg/trial-budgets.json",
+        "scripts/review_storage_fixture.py",
+        "scripts/build-forge-postgresql.sh"] {
             let path = root.join(name);
             std::fs::create_dir_all(path.parent().unwrap())?;
             std::fs::write(&path, "original proving input")?;

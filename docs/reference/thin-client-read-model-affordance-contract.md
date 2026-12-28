@@ -223,7 +223,7 @@ Each required row includes:
 | **stale_list_detail_behavior** | Projection lag may keep control visible from last known actionable state; mutation conflict handling is mandatory; presenter maps conflicts to the same disabled reason used by a fresh non-actionable read model |
 | **unauthorized_behavior** | Unauthorized reads return typed GraphQL auth error or redacted fields; Swift never falls back to local storage as truth |
 | **supported_interactions** | Approve button, context menu `approve`, keyboard shortcut when actionable |
-| **proof_tests** | `Proposal085Tests/approvalIsActionableWhenConditionsMet`, `approvalDisabledWhenWritePathNotAvailable`, `approvalDisabledWhenActionNotInAvailableActions`, `disabledApprovalExposesHelpText`, `projectionLagConstraintDetectedCorrectly`; negative fixture `docs/evidence/rollout-contract/negative/p085-approval-actionability-mismatch.json` |
+| **proof_tests** | `Proposal085Tests/approvalIsActionableWhenConditionsMet`, `approvalDisabledWhenWritePathNotAvailable`, `approvalDisabledWhenActionNotInAvailableActions`, `disabledApprovalExposesHelpText`, `projectionLagConstraintDetectedCorrectly`; negative fixture `control-plane/contracts/rollout/negative/p085-approval-actionability-mismatch.json` |
 | **boundary_matrix_rows** | `P081-UI-APPROVAL-APPROVE`, `P081-UI-READ-ONLY`, `P081-UI-EXTERNAL-COMMANDS` from `docs/reference/ui-action-boundary.md` |
 
 ---
@@ -245,7 +245,7 @@ Each required row includes:
 | **stale_list_detail_behavior** | Same projection-lag and stale-submit handling as approve |
 | **unauthorized_behavior** | Unauthorized reads return typed GraphQL auth error or redacted fields; Swift never falls back to local storage as truth |
 | **supported_interactions** | Reject button, context menu `reject`, keyboard shortcut when actionable |
-| **proof_tests** | `Proposal085Tests/approvalIsActionableWhenConditionsMet`, `approvalDisabledWhenWritePathNotAvailable`; negative fixture `docs/evidence/rollout-contract/negative/p085-approval-stale-double-submit-conflict.json` |
+| **proof_tests** | `Proposal085Tests/approvalIsActionableWhenConditionsMet`, `approvalDisabledWhenWritePathNotAvailable`; negative fixture `control-plane/contracts/rollout-contract/negative/p085-approval-stale-double-submit-conflict.json` |
 | **boundary_matrix_rows** | `P081-UI-APPROVAL-REJECT`, `P081-UI-READ-ONLY`, `P081-UI-EXTERNAL-COMMANDS` from `docs/reference/ui-action-boundary.md` |
 
 ---

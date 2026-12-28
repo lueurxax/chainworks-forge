@@ -210,7 +210,7 @@ for line in sys.stdin:
         .unwrap();
         fs::write(root.join(".gitignore"), ".chainworks/\n").unwrap();
         fs::write(root.join("product.txt"), "base\n").unwrap();
-        let contract_path = "docs/evidence/rollout-contract/p039-rollout-contract.json";
+        let contract_path = "control-plane/contracts/rollout/p039-rollout-contract.json";
         let contract: Value =
             serde_json::from_slice(&fs::read(repo.join(contract_path)).unwrap()).unwrap();
         let mut evidence_paths = vec![

@@ -14,7 +14,7 @@ fn p082_full_surface_fixture_all_readbacks_pass_schema_validation() {
         "P082 fixture generator exited with {status}"
     );
     let fixture_path = root
-        .join("docs/evidence/rollout-contract/operator-readback/p082-full-surface.fixture.json");
+        .join("control-plane/contracts/rollout/operator-readback/p082-full-surface.fixture.json");
     let fixture_text = std::fs::read_to_string(&fixture_path).unwrap_or_else(|err| {
         panic!(
             "P082 fixture must be readable at {}: {err}",

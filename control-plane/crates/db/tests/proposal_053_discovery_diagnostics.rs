@@ -22,11 +22,7 @@ use domain::ids::{AgentExecutionId, IdeaId, RunId, StageExecutionId};
 use domain::run::Run;
 use domain::stage::{StageExecution, StageStatus};
 
-async fn test_pool() -> sqlx::PgPool {
-    crate::pg_fixture::registered("")
-        .await
-        .expect("test shared DbWriter registration failed")
-}
+use db::test_postgres::registered_pool as test_pool;
 
 fn make_run(run_id: RunId, idea_id: IdeaId) -> Run {
     Run {
@@ -549,9 +545,4 @@ async fn proposal_053_discovery_diagnostics_legacy_override_rejects_duplicate_an
         started_error.contains("pending retry attempt"),
         "unexpected started-target error: {started_error}"
     );
-}
-
-#[cfg(test)]
-mod pg_fixture {
-    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
 }

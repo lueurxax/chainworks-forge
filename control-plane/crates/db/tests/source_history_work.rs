@@ -595,6 +595,4 @@ async fn accepted_list_large_provenance_has_bounded_unrelated_history_work() -> 
 }
 
 #[cfg(test)]
-mod pg_fixture {
-    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
-}
+use db::test_postgres as pg_fixture;

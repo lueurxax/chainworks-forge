@@ -136,7 +136,9 @@ impl ExecutionBrokerScope {
                     .all(|r| r.run_id == facts.run_id && r.validate().is_ok()),
             "source_basis_invalid"
         );
-        controller.preauthorize(&active, &sources).await?;
+        if let Err(error) = controller.preauthorize(&active, &sources).await {
+            return Err(crate::review_source_check::undecided(&error).unwrap_or(error));
+        }
         let layout = runtime.cleanup_manifest();
         let process = identity_receipt(&layout.controller);
         let directories: Vec<_> = layout

@@ -273,7 +273,4 @@ async fn proposal_088_graphql_exposes_code_writer_completion_receipts_by_run_and
     assert_eq!(execution_receipt["completionTurnResult"], "unknown_future_completion_result");
 }
 
-#[cfg(test)]
-mod pg_fixture {
-    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
-}
+use db::test_postgres as pg_fixture;

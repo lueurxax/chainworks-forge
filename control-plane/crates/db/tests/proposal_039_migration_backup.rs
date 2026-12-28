@@ -2,9 +2,7 @@
 //! Exercise the reservation constraints after a cold reopen, including
 //! uniqueness for both the source and other blocked runs of the same idea.
 use sqlx::PgPool;
-mod pg_fixture {
-    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
-}
+use db::test_postgres as pg_fixture;
 
 async fn insert_history(pool: &PgPool, id: &str) {
     let mut tx = pool.begin().await.unwrap();

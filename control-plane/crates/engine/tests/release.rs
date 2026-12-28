@@ -2,8 +2,10 @@
 mod p117_historical_upload;
 #[path = "support/p117_release_supervision.rs"]
 mod p117_release_supervision;
-#[path = "support/release_not_performed.rs"]
-mod release_not_performed;
+#[path = "support/release_stage_retry.rs"]
+mod release_stage_retry;
+#[path = "support/undispatched_release.rs"]
+mod undispatched_release;
 #[path = "support/versioned_release_pairs.rs"]
 mod versioned_release_pairs;
 
@@ -28,13 +30,7 @@ use engine::release::git::{GitPushReceipt, GitReleaseService, ReleaseManifest};
 use engine::release::receipt::{DeliveryReceipt, DeliveryReceiptBuilder, ReleaseResultSummary};
 use engine::work_queue::WorkQueue;
 
-async fn test_pool() -> sqlx::PgPool {
-    let pool = crate::pg_fixture::open("").await.expect("isolated PostgreSQL owner");
-    register_shared_writer(&pool, Arc::new(DbWriter::new(pool.clone())))
-        .await
-        .expect("register shared writer");
-    pool
-}
+use db::test_postgres::registered_pool as test_pool;
 
 async fn open_pool(db_url: &str) -> sqlx::PgPool {
     let pool = crate::pg_fixture::open(db_url).await.unwrap();
@@ -1027,9 +1023,7 @@ async fn versioned_settled_archive_is_available_for_first_upload_after_restart()
 }
 
 #[cfg(test)]
-mod pg_fixture {
-    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
-}
+use db::test_postgres as pg_fixture;
 
 #[path = "../../domain/test-support/records.rs"]
 mod test_records;

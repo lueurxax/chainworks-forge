@@ -4393,7 +4393,8 @@ states:
             ("schemaVersion", json!("audit_log_health.v1")),
             ("writable", json!(true)),
             ("retentionMinDays", json!(90)),
-            ("shadowCoverageReportRef", json!("docs/evidence/boundary-policy-shadow-coverage/report.json")),
+            // boundary-no-op: waveac-ac1 relocate live contracts out of docs/evidence
+            ("shadowCoverageReportRef", json!("control-plane/contracts/boundary-policy/report.json")),
         ], "audit");
         for k in ["rowCount", "cleanupEligibleRowCount", "cleanupProtectedRowCount", "payloadBudgetBytes", "payloadUsedBytes"] {
             assert!(audit[k].as_i64().is_some(), "missing i64 {k}");

@@ -311,6 +311,4 @@ async fn proposal_079_blocked_unsafe_continuation_rejected_by_schema() {
 }
 
 #[cfg(test)]
-mod pg_fixture {
-    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
-}
+use db::test_postgres as pg_fixture;

@@ -454,8 +454,9 @@ mod tests {
     }
 
     fn load_fixture() -> serde_json::Value {
+        // boundary-no-op: waveac-ac1 relocate live contracts out of docs/evidence
         let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../../docs/evidence/089/temp-inventory/contracts/status-by-field-matrix.fixture.json");
+            .join("../../contracts/temp-inventory/status-by-field-matrix.fixture.json");
         let raw = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
         serde_json::from_str(&raw).expect("fixture must be valid JSON")
     }

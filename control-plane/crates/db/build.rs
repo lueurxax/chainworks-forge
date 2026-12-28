@@ -32,7 +32,7 @@ fn main() -> anyhow::Result<()> {
         "scripts",
         "examples",
         "docs/reference",
-        "docs/evidence/rollout-contract/review-context",
+        "control-plane/contracts/rollout/review-context",
     ] {
         println!("cargo:rerun-if-changed={}", root.join(relative).display());
     }

@@ -1104,7 +1104,4 @@ async fn numeric_output_uri_rejects_carried_forward_snapshot_alias() -> Result<(
 #[path = "review_evidence/accepted_list_errors.rs"]
 mod accepted_list_errors;
 
-#[cfg(test)]
-mod pg_fixture {
-    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
-}
+use db::test_postgres as pg_fixture;
