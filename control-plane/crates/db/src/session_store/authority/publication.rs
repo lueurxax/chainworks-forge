@@ -491,7 +491,8 @@ pub(crate) async fn submission(
     };
     lookup.hashes = hashes.values().map(String::as_str).collect();
     lookup.extra = recovered.unwrap_or(agent);
-    let Some(native) = lookup.read(pool, &[SUBMISSION, ORIGIN, RECOVERY]).await? else {
+    let lookup = lookup.read(pool, &[SUBMISSION, ORIGIN, RECOVERY]);
+    let Some(native) = read_confirmed(pool, lookup).await? else {
         return Ok(());
     };
     let row = &native[SUBMISSION.0];
@@ -727,15 +728,22 @@ mod tests {
             let mut frontier = std::pin::pin!(head(pool, run, 1));
             assert!(futures_util::poll!(&mut proof).is_pending(), "version missed the writer barrier");
             assert!(futures_util::poll!(&mut frontier).is_pending(), "head missed the writer barrier");
+            let mut draft = std::pin::pin!(submission(pool, run, "no-draft", None, None));
+            assert!(futures_util::poll!(&mut draft).is_pending(), "draft missed the writer barrier");
             if committed {
                 store.authority.set_uncertain(false);
             }
             drop(writer);
             if committed {
                 proof.await?;
+                draft.await?;
                 assert_eq!(frontier.await?, 1);
             } else {
-                for error in [proof.await.unwrap_err(), frontier.await.unwrap_err()] {
+                for error in [
+                    proof.await.unwrap_err(),
+                    draft.await.unwrap_err(),
+                    frontier.await.unwrap_err(),
+                ] {
                     assert!(matches!(error.downcast_ref::<StorageError>(), Some(StorageError::Unavailable)));
                 }
                 store.authority.set_uncertain(false);

@@ -57,6 +57,7 @@ TESTS = [
     ('escalation-authority', ['-p', 'engine', '--lib', 'p058_escalation_retry_uses_durable_current_backend_profile_tier']),
     ('review-context-receipts', ['-p', 'engine', '--lib', 'review_context_receipt_tests']),
     ('reviewer-retry', ['-p', 'db', '--lib', 'invoke_pin_']),
+    ('publication-barrier', ['-p', 'db', '--lib', 'bound_publication_reads']),
     ('gate-rejection', ['-p', 'engine', '--test', 'integration', 'rejected_manual_gate_ends_the_wait']),
     ('provider-fallback', ['-p', 'engine', '--lib', 'run_local_provider_health_fallback_uses_codex_after_claude']),
     ('dynamic-review', ['-p', 'engine', '--test', 'integration', 'p117_dynamic_review']),
@@ -330,7 +331,8 @@ def collect(args, out, supplied, archives, report, save) -> int:
         for name, arguments in TESTS:
             print(f'P117 native check: {name}', flush=True)
             extra = ['--show-output'] if name in ('profile-adapters','publication-store') else []
-            if name in ('postgres-approval', 'postgres-receipt', 'proof-recovery', 'physical-loss', 'reviewer-retry'):
+            if name in ('postgres-approval', 'postgres-receipt', 'proof-recovery', 'physical-loss', 'reviewer-retry',
+                        'publication-barrier'):
                 extra.append('--include-ignored')
             threads = 1 if name in ('proof-recovery', 'startup-replay') else 2
             result = run([str(ROOT/'scripts/cargo-managed'),'test','--locked','--offline',*arguments,'--',f'--test-threads={threads}',*extra],
