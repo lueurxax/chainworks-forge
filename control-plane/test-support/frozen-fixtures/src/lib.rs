@@ -42,7 +42,6 @@ pub fn watched_paths(root: &Path) -> Vec<PathBuf> {
                 root.join(fixture.output),
             ]
         }))
-        .chain(operator_readback::watched_paths(root))
         .collect()
 }
 
@@ -176,14 +175,13 @@ fn write_if_changed(path: &Path, bytes: &[u8]) -> Result<()> {
 pub fn materialize(root: &Path) -> Result<()> {
     let pins = pins(root)?;
     // Validate every source before changing any output.
-    let mut rendered = FIXTURES
+    let rendered = FIXTURES
         .iter()
         .map(|fixture| {
             render(root, fixture, &pins[fixture.source])
                 .map(|bytes| (root.join(fixture.output), bytes))
         })
         .collect::<Result<Vec<_>>>()?;
-    rendered.extend(operator_readback::rendered(root)?);
     for (path, bytes) in rendered {
         write_if_changed(&path, &bytes)?;
     }
@@ -231,7 +229,6 @@ pub fn record_legacy(root: &Path, bytes: &[u8]) -> Result<()> {
     for other in FIXTURES.iter().skip(1) {
         render(root, other, &pins[other.source])?;
     }
-    operator_readback::rendered(root)?;
     pins.insert(
         fixture.source.to_owned(),
         format!("{:x}", Sha256::digest(bytes)),

@@ -30,7 +30,6 @@ async-trait = "0.1"
 libc = "0.2"
 
 [dev-dependencies]
-frozen-fixtures = { path = "../../test-support/frozen-fixtures" }
 pg-test-support = { path = "../../test-support/pg-test-support" }
 workflow = { path = "../workflow" }
 async-graphql = { workspace = true }

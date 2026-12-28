@@ -1502,7 +1502,6 @@ dependencies = [
  "db",
  "domain",
  "engine",
- "frozen-fixtures",
  "futures-util",
  "graphql-server",
  "libc",
