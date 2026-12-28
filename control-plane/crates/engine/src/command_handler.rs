@@ -8914,15 +8914,12 @@ INSERT INTO shutdown_signal_side_effects (signal_effect_id,provider_session_id,s
             return Err(error);
         }
 
-        // This command resolves the effect, and these two decisions say that it is not resolved.
-        let refused = match decision_value["decision"].as_str() {
-            Some("conflict") => Some(("effects.mark_conflict", "conflict does not resolve an effect".into())),
-            Some("unrecoverable") => Some(("effects.mark_unrecoverable", "unrecoverable does not resolve an effect".into())),
-            _ => effect
+        let refused = domain::side_effect::unresolving_decision(&c.decision_json).or_else(|| {
+            effect
                 .decision_frees_key(&domain::side_effect::SideEffectStatus::Reconciled, &c.decision_json)
                 .err()
-                .map(|reason| ("effects.clear_after_manual_verification", reason)),
-        };
+                .map(|reason| ("effects.clear_after_manual_verification", reason))
+        });
         if let Some((tool, reason)) = refused {
             let error: anyhow::Error =
                 EffectRefusal::invalid_decision(&effect_id, tool, format!("EFFECT_NOT_RECONCILABLE: {reason}")).into();

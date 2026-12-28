@@ -213,6 +213,19 @@ pub const OPERATOR_DECISIONS: &[&str] = &[
     DECISION_NOT_PERFORMED,
 ];
 
+/// Why a command that resolves an effect refuses this decision, with the tool
+/// that records it. `conflict` and `unrecoverable` keep the effect unresolved.
+pub fn unresolving_decision(decision_json: &str) -> Option<(&'static str, String)> {
+    let decision: serde_json::Value = serde_json::from_str(decision_json).ok()?;
+    let decision = decision["decision"].as_str()?;
+    let tool = match decision {
+        "conflict" => "effects.mark_conflict",
+        "unrecoverable" => "effects.mark_unrecoverable",
+        _ => return None,
+    };
+    Some((tool, format!("{decision} does not resolve an effect")))
+}
+
 impl SideEffect {
     /// Whether this decision lets the step run again, as only `not_performed` does.
     ///

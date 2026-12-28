@@ -485,6 +485,53 @@ async fn proposal_078_force_reconcile_refuses_a_decision_that_resolves_nothing()
     Ok(())
 }
 
+/// `effects.clear_after_manual_verification` resolves the effect as well.
+#[tokio::test]
+async fn proposal_078_clear_refuses_a_decision_that_resolves_nothing() -> anyhow::Result<()> {
+    for (kind, versioned) in [(EffectKind::GitCommit, true), (EffectKind::BuildArchive, false), (EffectKind::GitPush, false)] {
+        verify_clear_refuses_unresolving_decisions(kind, versioned).await?;
+    }
+    Ok(())
+}
+
+/// Checking the receiver cannot turn such a decision into a resolution, so the
+/// reply names the tool that records it, not this one again.
+#[tokio::test]
+async fn proposal_078_clear_refuses_a_decision_that_resolves_no_delivery() -> anyhow::Result<()> {
+    for kind in [EffectKind::GitPush, EffectKind::ConnectUpload] {
+        verify_clear_refuses_unresolving_decisions(kind, true).await?;
+    }
+    Ok(())
+}
+
+async fn verify_clear_refuses_unresolving_decisions(kind: EffectKind, versioned: bool) -> anyhow::Result<()> {
+    const CLEAR: &str = "effects.clear_after_manual_verification";
+    let tempdir = TempDir::new()?;
+    let (pool, effect) = if versioned {
+        seed_native_effect(&tempdir, kind.clone()).await?
+    } else {
+        seed_effect(&tempdir, kind.clone(), None).await
+    };
+    let server = new_mcp_server(&pool);
+    for (value, tool) in [("conflict", "effects.mark_conflict"), ("unrecoverable", "effects.mark_unrecoverable")] {
+        let case = format!("{kind} versioned={versioned} {value}");
+        let before = side_effects::find_by_id(&pool, &effect).await?.unwrap();
+        let settlements = || sqlx::query_as::<_, (String, String)>("SELECT disposition_id,settlement_status FROM side_effect_settlements").fetch_all(&pool);
+        let settled = settlements().await?;
+
+        assert_effect_refusal(decide(&server, CLEAR, &effect, value).await?, Some(&effect), "invalid_disposition", tool, &case);
+        let after = side_effects::find_by_id(&pool, &effect).await?.unwrap();
+        assert_eq!((after.status, after.idempotency_key), (before.status, before.idempotency_key), "{case}");
+        assert_eq!(settlements().await?, settled, "{case}");
+
+        // The recommended tool records the decision, and the run stays held.
+        let marked = decide(&server, tool, &effect, value).await?;
+        assert!(marked.error.is_none(), "{case}: {:?}", marked.error);
+        assert_eq!(side_effects::find_by_id(&pool, &effect).await?.unwrap().status.to_string(), value, "{case}");
+    }
+    Ok(())
+}
+
 /// Give the seeded run a failed release gate of the versioned workflow.
 async fn seed_failed_versioned_gate(tempdir: &TempDir, kind: EffectKind) -> anyhow::Result<(sqlx::PgPool, SideEffectId, StageExecutionId)> {
     const GATE: &str = "state_11_manual_release";

@@ -10,7 +10,7 @@ use std::path::Path;
 use db::repos::runs;
 use db::repos::side_effects::{self, apply_operator_disposition_tx, DispositionOutcome};
 use domain::side_effect::{
-    EffectKind, EffectRefusal, SideEffect, SideEffectId, SideEffectStatus, MCP_ERROR_DISPOSITION_PAYLOAD_MISMATCH,
+    unresolving_decision, EffectKind, EffectRefusal, SideEffect, SideEffectId, SideEffectStatus, MCP_ERROR_DISPOSITION_PAYLOAD_MISMATCH,
     MCP_ERROR_EFFECT_NOT_FOUND, MCP_ERROR_INVALID_DISPOSITION, MCP_ERROR_INVALID_STATUS_TRANSITION,
 };
 
@@ -325,7 +325,7 @@ pub fn tool_specs() -> Vec<McpTool> {
                 "Requires disposition_id and evidence of manual verification. ",
                 "idempotency_key for MCP transport-level idempotency."
             ),
-            "side_effect_decision_v1 JSON. For versioned Git pushes, include effect_id, verified_ref and verified_commit together with the decision and operator_notes. For a commit or archive of a versioned release, the decision not_performed states that it never happened and lets a stage retry perform it; any other decision keeps it from running again.",
+            "side_effect_decision_v1 JSON. For versioned Git pushes, include effect_id, verified_ref and verified_commit together with the decision and operator_notes. For a commit or archive of a versioned release, the decision not_performed states that it never happened and lets a stage retry perform it; any other decision keeps it from running again. The decisions conflict and unrecoverable are refused: record them with effects.mark_conflict or effects.mark_unrecoverable.",
         ),
     ]
 }
@@ -809,6 +809,15 @@ pub async fn handle_effects_clear_after_manual_verification(
         && runs::find_by_id(pool, effect.run_id)
             .await?
             .is_some_and(|run| run.uses_versioned_outputs());
+    if !native_delivery && !effect.status.is_unresolved() {
+        return Err(invalid_transition(
+            &effect.id,
+            format!("effect {effect_id_str} is already in terminal status {}", effect.status),
+        ));
+    }
+    if let Some((tool, reason)) = unresolving_decision(decision_json) {
+        return Err(invalid_decision(&effect.id, tool, reason));
+    }
     let receiver = if native_delivery {
         Some(if effect.effect_kind==EffectKind::GitPush {
             NativeReceiverCheck::Git(engine::release::git_recovery::observe(pool,&effect).await)
@@ -816,17 +825,9 @@ pub async fn handle_effects_clear_after_manual_verification(
             NativeReceiverCheck::Connect(engine::release::connect_recovery::observe(pool,&effect).await)
         })
     } else {
+        check_decision(&effect, &SideEffectStatus::Reconciled, decision_json)?;
         None
     };
-    if !native_delivery && !effect.status.is_unresolved() {
-        return Err(invalid_transition(
-            &effect.id,
-            format!("effect {effect_id_str} is already in terminal status {}", effect.status),
-        ));
-    }
-    if !native_delivery {
-        check_decision(&effect, &SideEffectStatus::Reconciled, decision_json)?;
-    }
     let (journal_id, outcome, receipt) = apply_effect_disposition_write_unit(
         pool,
         "EffectsClearAfterManualVerification",
@@ -872,14 +873,12 @@ fn check_decision(
 ) -> Result<()> {
     effect
         .decision_frees_key(new_status, decision_json)
-        .map_err(|reason| {
-            EffectRefusal::invalid_decision(
-                &effect.id,
-                "effects.clear_after_manual_verification",
-                format!("{MCP_ERROR_INVALID_DISPOSITION}: {reason}"),
-            )
-        })?;
+        .map_err(|reason| invalid_decision(&effect.id, "effects.clear_after_manual_verification", reason))?;
     Ok(())
+}
+
+fn invalid_decision(effect: &SideEffectId, tool: &'static str, reason: String) -> anyhow::Error {
+    EffectRefusal::invalid_decision(effect, tool, format!("{MCP_ERROR_INVALID_DISPOSITION}: {reason}")).into()
 }
 
 fn invalid_transition(effect: &SideEffectId, detail: String) -> anyhow::Error {
