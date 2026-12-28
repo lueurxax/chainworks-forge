@@ -1,0 +1,350 @@
+{
+ "kind": "generator_check_not_acceptance",
+ "binary_sha256": "d659e0d3667e9231969875a0bec4ab84cf936acf34477c7af2d470b7e67e4f27",
+ "registration": "R9",
+ "registration_sha256": "a15a056f1e5138d8b4544b3f9eb160006f93ba7d164970d4cce9674005b364a2",
+ "routes": {
+  "trials": 323,
+  "branches": 400,
+  "proved": 215,
+  "open": 185,
+  "journals_sha256": "cdfdc8ac761c0d1eeeb63394bc839ccdea15222efe59c634c258fcbaa3763194",
+  "open_reasons": [
+   {
+    "state": "state_7_implementation_started",
+    "error": "xcode_mcp_broker_disabled: Xcode journal authority unavailable: persistent_identity_unavailable",
+    "count": 185
+   }
+  ],
+  "invoked_profiles": [
+   "antigravity_review",
+   "claude_orchestrator_high",
+   "claude_product_high",
+   "claude_writer_high",
+   "codex_architect_high",
+   "codex_orchestrator_high",
+   "codex_writer_high"
+  ]
+ },
+ "traces": {
+  "route_sessions": 323,
+  "route_events": 8731505,
+  "route_gaps": 0,
+  "route_findings": 0,
+  "scheduled": [
+   {
+    "trial": "release",
+    "arm": "files",
+    "mode": "files",
+    "events": [
+     168678
+    ],
+    "gaps": [
+     0
+    ],
+    "findings": [
+     2726
+    ]
+   },
+   {
+    "trial": "release",
+    "arm": "api",
+    "mode": "api",
+    "events": [
+     155794
+    ],
+    "gaps": [
+     0
+    ],
+    "findings": [
+     0
+    ]
+   },
+   {
+    "trial": "release",
+    "arm": "api-recovery",
+    "mode": "api",
+    "events": [
+     77976,
+     10190,
+     120244
+    ],
+    "gaps": [
+     0,
+     0,
+     0
+    ],
+    "findings": [
+     0,
+     0,
+     0
+    ]
+   },
+   {
+    "trial": "p070-r4-repair",
+    "arm": "mixed",
+    "mode": "mixed",
+    "events": [
+     28479
+    ],
+    "gaps": [
+     0
+    ],
+    "findings": [
+     3271
+    ]
+   },
+   {
+    "trial": "stock-p070-r14",
+    "arm": "api",
+    "mode": "api",
+    "events": [
+     16012,
+     52103
+    ],
+    "gaps": [
+     0,
+     0
+    ],
+    "findings": [
+     0,
+     0
+    ]
+   },
+   {
+    "trial": "stock-p070-r4",
+    "arm": "api",
+    "mode": "api",
+    "events": [
+     25565,
+     50624
+    ],
+    "gaps": [
+     0,
+     0
+    ],
+    "findings": [
+     0,
+     0
+    ]
+   },
+   {
+    "trial": "stock-p106-r5",
+    "arm": "api",
+    "mode": "api",
+    "events": [
+     15998,
+     40277
+    ],
+    "gaps": [
+     0,
+     0
+    ],
+    "findings": [
+     0,
+     0
+    ]
+   },
+   {
+    "trial": "stock-p106-r4",
+    "arm": "api",
+    "mode": "api",
+    "events": [
+     15998,
+     22397
+    ],
+    "gaps": [
+     0,
+     0
+    ],
+    "findings": [
+     0,
+     0
+    ]
+   },
+   {
+    "trial": "p070-r14-clean-files-api",
+    "arm": "files",
+    "mode": "files",
+    "events": [
+     10260
+    ],
+    "gaps": [
+     0
+    ],
+    "findings": [
+     1945
+    ]
+   },
+   {
+    "trial": "p070-r14-clean-files-api",
+    "arm": "api",
+    "mode": "api",
+    "events": [
+     6347
+    ],
+    "gaps": [
+     0
+    ],
+    "findings": [
+     0
+    ]
+   },
+   {
+    "trial": "p070-r14-crash-files",
+    "arm": "files",
+    "mode": "files",
+    "events": [
+     6509,
+     8127
+    ],
+    "gaps": [
+     0,
+     0
+    ],
+    "findings": [
+     902,
+     1381
+    ]
+   },
+   {
+    "trial": "p070-r14-crash-api",
+    "arm": "api",
+    "mode": "api",
+    "events": [
+     4958,
+     580,
+     1968,
+     469
+    ],
+    "gaps": [
+     0,
+     0,
+     0,
+     0
+    ],
+    "findings": [
+     0,
+     0,
+     0,
+     0
+    ]
+   },
+   {
+    "trial": "p070-r14-reply-loss",
+    "arm": "api",
+    "mode": "api",
+    "events": [
+     4544,
+     2604
+    ],
+    "gaps": [
+     0,
+     0
+    ],
+    "findings": [
+     0,
+     0
+    ]
+   },
+   {
+    "trial": "p106-r5-clean-files-api",
+    "arm": "files",
+    "mode": "files",
+    "events": [
+     10314
+    ],
+    "gaps": [
+     0
+    ],
+    "findings": [
+     1961
+    ]
+   },
+   {
+    "trial": "p106-r5-clean-files-api",
+    "arm": "api",
+    "mode": "api",
+    "events": [
+     6466
+    ],
+    "gaps": [
+     0
+    ],
+    "findings": [
+     0
+    ]
+   },
+   {
+    "trial": "p106-r5-crash-files",
+    "arm": "files",
+    "mode": "files",
+    "events": [
+     6512,
+     8118
+    ],
+    "gaps": [
+     0,
+     0
+    ],
+    "findings": [
+     902,
+     1381
+    ]
+   },
+   {
+    "trial": "p106-r5-crash-api",
+    "arm": "api",
+    "mode": "api",
+    "events": [
+     4985,
+     693,
+     2068,
+     549
+    ],
+    "gaps": [
+     0,
+     0,
+     0,
+     0
+    ],
+    "findings": [
+     0,
+     0,
+     0,
+     0
+    ]
+   },
+   {
+    "trial": "p106-r5-reply-loss",
+    "arm": "api",
+    "mode": "api",
+    "events": [
+     4669,
+     2771
+    ],
+    "gaps": [
+     0,
+     0
+    ],
+    "findings": [
+     0,
+     0
+    ]
+   }
+  ],
+  "failures": [],
+  "unexpected": []
+ },
+ "behavioral_gate": {
+  "status": "pass",
+  "checks": 55,
+  "executed_tests": 402,
+  "source_sha256": "dd29459f139afca0ff9302461f5cc25e2f860af7f69e42568c667227c416aaea"
+ },
+ "workspace": {
+  "binaries": 180,
+  "passed": 3986,
+  "failed": 386
+ }
+}
