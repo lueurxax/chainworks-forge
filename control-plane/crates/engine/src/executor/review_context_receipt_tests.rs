@@ -613,3 +613,64 @@ async fn review_context_large_and_accumulated_decisions_freeze_complete_native_r
     }
     Ok(())
 }
+
+/// A refinement that returned nothing has no coverage to compare with the
+/// backlog. Its missing output must keep the provider failure that caused it.
+#[tokio::test]
+async fn refinement_without_output_keeps_its_provider_quota_failure() -> Result<()> {
+    let (pool, _dir, run, _stage, _config) = fixture("versioned_api").await?;
+    let executor = new_executor(&pool);
+    let declared = |name: &str| DeclaredOutput {
+        output_name: name.into(),
+        target_path: name.into(),
+        companion_output_name: None,
+        companion_path: None,
+        schema: None,
+        reuse_policy: None,
+    };
+    let capture = |body: Option<&str>| {
+        ["proposal_current", "proposal_feedback_coverage"].map(|name| CapturedOutput {
+            declared: declared(name),
+            machine_bytes: body.map(|b| b.as_bytes().to_vec()),
+            companion_bytes: None,
+        })
+    };
+    let summary = |captured: Vec<CapturedOutput>| {
+        let (executor, run) = (&executor, run.id);
+        async move {
+            executor
+                .validate_task_outputs_with_conflict_resolution_context(
+                    run, "state_5_proposal_refined", "proposal_writer", &captured, Some(0),
+                )
+                .await
+        }
+    };
+    let empty = summary(capture(None).into()).await?;
+    assert_eq!(
+        empty.failure_class,
+        Some(domain::validation::ValidationFailureClass::NoOutputProduced)
+    );
+    let facts = runtime_facts_for_execution_result(
+        domain::ids::AgentExecutionId::new(),
+        AgentStatus::Failed,
+        Some(&empty),
+        Some(classify_observation(
+            crate::failure_classifier::RuntimeFailureObservation::ProviderQuota { retry_after: None },
+        )),
+        chrono::Utc::now(),
+        None,
+        None,
+        None,
+    );
+    assert_eq!(facts.failure_kind, Some(AgentFailureKind::ProviderQuota));
+    // Any produced output is still compared with the pinned backlog.
+    let mut partial = capture(None);
+    partial[0].machine_bytes = Some(b"proposal".to_vec());
+    for produced in [partial, capture(Some("{}"))] {
+        assert_eq!(
+            summary(produced.into()).await?.failure_class,
+            Some(domain::validation::ValidationFailureClass::OutputContractMismatch)
+        );
+    }
+    Ok(())
+}

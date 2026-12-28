@@ -6930,6 +6930,11 @@ impl BackgroundExecutor {
         persisted_artifacts: &[Artifact],
     ) -> Result<()> {
         for artifact in persisted_artifacts {
+            // A versioned run keeps rejected output as a stored record. Its
+            // address is not a file name and has no authority to continue.
+            if artifact.file_path.starts_with("chainworks://") {
+                continue;
+            }
             let bytes = match tokio::fs::read(&artifact.file_path).await {
                 Ok(bytes) => bytes,
                 Err(error) => {
@@ -17468,6 +17473,13 @@ impl BackgroundExecutor {
         generation: Option<i64>,
     ) -> Result<TaskValidationSummary> {
         let mut summary = validate_task_outputs(captured_outputs);
+        // With no output at all there is nothing to compare. A semantic issue
+        // would replace the provider failure that left the outputs missing.
+        if captured_outputs.iter().all(|output| {
+            output.machine_bytes.is_none() && output.companion_bytes.is_none()
+        }) {
+            return Ok(summary);
+        }
         if let Some(required) = self
             .required_workflow_conflict_resolution_for_proposal_writer(run_id, stage_id, agent_id)
             .await?
