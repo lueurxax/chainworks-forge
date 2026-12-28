@@ -17475,9 +17475,10 @@ impl BackgroundExecutor {
         let mut summary = validate_task_outputs(captured_outputs);
         // With no output at all there is nothing to compare. A semantic issue
         // would replace the provider failure that left the outputs missing.
-        if captured_outputs.iter().all(|output| {
-            output.machine_bytes.is_none() && output.companion_bytes.is_none()
-        }) {
+        if captured_outputs
+            .iter()
+            .all(|output| output.machine_bytes.is_none() && output.companion_bytes.is_none())
+        {
             return Ok(summary);
         }
         if let Some(required) = self

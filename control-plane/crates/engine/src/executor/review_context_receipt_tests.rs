@@ -640,7 +640,11 @@ async fn refinement_without_output_keeps_its_provider_quota_failure() -> Result<
         async move {
             executor
                 .validate_task_outputs_with_conflict_resolution_context(
-                    run, "state_5_proposal_refined", "proposal_writer", &captured, Some(0),
+                    run,
+                    "state_5_proposal_refined",
+                    "proposal_writer",
+                    &captured,
+                    Some(0),
                 )
                 .await
         }
@@ -655,7 +659,9 @@ async fn refinement_without_output_keeps_its_provider_quota_failure() -> Result<
         AgentStatus::Failed,
         Some(&empty),
         Some(classify_observation(
-            crate::failure_classifier::RuntimeFailureObservation::ProviderQuota { retry_after: None },
+            crate::failure_classifier::RuntimeFailureObservation::ProviderQuota {
+                retry_after: None,
+            },
         )),
         chrono::Utc::now(),
         None,

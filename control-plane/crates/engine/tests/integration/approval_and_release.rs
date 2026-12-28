@@ -335,12 +335,27 @@ async fn rejected_manual_gate_ends_the_wait_with_its_decision() {
         } else {
             ar_reject_stage(&handler, run_id, gate, "refine first").await;
         }
-        assert_eq!(stored_approval(&pool, approval.id).await.decision, ApprovalDecision::Rejected);
-        assert_eq!(stored_stage(&pool, stage_exec_id).await.status, StageStatus::Completed);
+        assert_eq!(
+            stored_approval(&pool, approval.id).await.decision,
+            ApprovalDecision::Rejected
+        );
+        assert_eq!(
+            stored_stage(&pool, stage_exec_id).await.status,
+            StageStatus::Completed
+        );
         let run = runs::find_by_id(&pool, run_id).await.unwrap().unwrap();
-        assert_eq!(run.status, RunStatus::Running, "through_approval={through_approval}");
+        assert_eq!(
+            run.status,
+            RunStatus::Running,
+            "through_approval={through_approval}"
+        );
         assert_eq!(run.current_state.as_deref(), Some(gate));
-        assert_eq!(work_of_kind(&pool, run_id, WorkItemKind::AdvanceRun).await.count(), 1);
+        assert_eq!(
+            work_of_kind(&pool, run_id, WorkItemKind::AdvanceRun)
+                .await
+                .count(),
+            1
+        );
     }
 }
 
