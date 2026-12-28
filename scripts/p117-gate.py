@@ -23,6 +23,7 @@ TESTS = [
     ('admission', ['-p', 'workflow', '--test', 'p117_admission']),
     ('profile-inventory', ['-p', 'workflow', '--example', 'p117_profiles']),
     ('bounded-writer', ['-p', 'acp', '--lib', 'adapters::ollama_text::']),
+    ('provider-silence', ['-p', 'acp', '--test', 'integration', 'p117_']),
     ('physical-loss', ['-p', 'db', '--lib', 'operator_archive_and_physical_loss_restore_use_owned_paths_and_current_policy']),
     ('profile-adapters', ['-p', 'engine', '--test', 'p117_profile_adapters']),
     ('frozen-transport', ['-p', 'workflow', '--test', 'integration', 'p117_transport']),
@@ -55,6 +56,9 @@ TESTS = [
     ('input-preflight', ['-p', 'engine', '--lib', 'p049_input_preflight_failure_does_not_reuse_prior_escalation_trigger']),
     ('escalation-authority', ['-p', 'engine', '--lib', 'p058_escalation_retry_uses_durable_current_backend_profile_tier']),
     ('review-context-receipts', ['-p', 'engine', '--lib', 'review_context_receipt_tests']),
+    ('reviewer-retry', ['-p', 'db', '--lib', 'invoke_pin_']),
+    ('gate-rejection', ['-p', 'engine', '--test', 'integration', 'rejected_manual_gate_ends_the_wait']),
+    ('provider-fallback', ['-p', 'engine', '--lib', 'run_local_provider_health_fallback_uses_codex_after_claude']),
     ('dynamic-review', ['-p', 'engine', '--test', 'integration', 'p117_dynamic_review']),
     ('declared-file-index', ['-p', 'engine', '--test', 'integration',
                              'test_invoke_agent_persists_declared_machine_artifact_under_normalized_name']),
@@ -314,6 +318,7 @@ def collect(args, out, supplied, archives, report, save) -> int:
         ('response-oracle',[sys.executable,'-E','-B',str(ROOT/'scripts/tests/p117_response_test.py')]),
         ('load-oracle',[sys.executable,'-E','-B',str(ROOT/'scripts/tests/p117_load_test.py')]),
         ('readiness-oracle',[sys.executable,'-E','-B',str(ROOT/'scripts/tests/p117_readiness_test.py')]),
+        ('route-journal-oracle',[sys.executable,'-E','-B',str(ROOT/'scripts/tests/p117_route_journal_test.py')]),
         ('file-trace-oracle',[sys.executable,'-E','-B',str(ROOT/'scripts/tests/p117_file_trace_test.py')]),
         ('editor-protocol',[sys.executable,'-E','-B',str(ROOT/'scripts/tests/p117_study_protocol_test.py')]),
     ]:
@@ -325,7 +330,7 @@ def collect(args, out, supplied, archives, report, save) -> int:
         for name, arguments in TESTS:
             print(f'P117 native check: {name}', flush=True)
             extra = ['--show-output'] if name in ('profile-adapters','publication-store') else []
-            if name in ('postgres-approval', 'postgres-receipt', 'proof-recovery', 'physical-loss'):
+            if name in ('postgres-approval', 'postgres-receipt', 'proof-recovery', 'physical-loss', 'reviewer-retry'):
                 extra.append('--include-ignored')
             threads = 1 if name in ('proof-recovery', 'startup-replay') else 2
             result = run([str(ROOT/'scripts/cargo-managed'),'test','--locked','--offline',*arguments,'--',f'--test-threads={threads}',*extra],

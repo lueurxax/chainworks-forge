@@ -10677,7 +10677,7 @@ reviewer_override:
 
     /// The compiled plan names the canonical family, while the frozen catalog keeps its alias.
     #[test]
-    fn targeted_retry_binding_uses_the_canonical_provider_family() {
+    fn p117_targeted_retry_binding_uses_the_canonical_provider_family() {
         let mut run = frozen_approval_run();
         run.catalog_snapshot_json = Some(
             serde_json::json!({

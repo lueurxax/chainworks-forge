@@ -1,0 +1,180 @@
+"""A route receipt cannot claim more than the stored journal of its run."""
+import copy
+import gzip
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import p117_readiness as ready
+import p117_route_journal as journals
+import p117_study_protocol as protocol
+
+T = '2026-01-01T00:00:{:02d}+00:00'.format
+BODY, NEXT = 'b' * 64, 'c' * 64
+
+
+def preset(name='full_mvp_live'):
+    """gate -> edit (loop of two) -> end, with one adapter action."""
+    main, failure = name + '/nominal', name + '/edit/run/0/escalation/transport_failure'
+
+    def stage(key, **changes):
+        return {'id': key, 'trial': main, 'manual_gate': False, 'terminal': False, 'rejection_trial': None,
+                'loop': None, 'loop_exhaustion_trial': None, **changes}
+    action = {'id': name + '/edit/run/0', 'stage': 'edit', 'agent': 'writer', 'profile': 'small', 'dispatch': 'adapter',
+              'task': {'kind': 'run', 'name': 'edit_file'}, 'success_trial': main, 'failure_trials': [failure]}
+    return {'id': name, 'status': 'unverified', 'transport': 'versioned_api', 'nominal_trial': main,
+            'api_admission': {'scope': 'shipped_new_run', 'status': 'admitted'}, 'nominal_stages': ['gate', 'edit', 'end'],
+            'workflow_snapshot_sha256': 'a' * 64, 'catalog_snapshot_sha256': 'd' * 64, 'bindings': [action],
+            'stages': [stage('gate', manual_gate=True, rejection_trial=name + '/gate/rejected'),
+                       stage('edit', loop={'max': 2, 'counter': 'edits'}, loop_exhaustion_trial=name + '/edit/loop_exhausted'),
+                       stage('end', terminal=True)],
+            'routes': [{'from': a, 'ordinal': 0, 'to': b, 'when': 'true', 'trial': main, 'status': 'unverified'}
+                       for a, b in (('gate', 'edit'), ('edit', 'end'))]}
+
+
+def execution(key, start, *, status='completed', profile='small', stage='s2', failure=None, ledger=None):
+    return {'id': key, 'stage_execution_id': stage, 'agent_id': 'writer', 'backend_profile_id': profile, 'status': status,
+            'started_at': T(start), 'completed_at': T(start + 2), 'escalation_ledger_id': ledger, 'failure_kind': failure}
+
+
+def invoke(key, generation, stage='s2'):
+    return {'execution': key, 'stage_execution_id': stage, 'agent': 'writer', 'task': 'edit_file', 'data_plane': 'forge_api_v1',
+            'granted_generation': generation, 'inputs': ['idea'], 'outputs': ['text'], 'last_error': None}
+
+
+def nominal():
+    return {
+        'trial': 'full_mvp_live/nominal',
+        'run': {'id': '00000000-0000-4000-8000-000000000001', 'status': 'completed', 'current_state': 'end', 'workflow_id': 'full_mvp_live',
+                'transport': 'versioned_api', 'workflow_snapshot_hash': 'a' * 64, 'catalog_snapshot_hash': 'd' * 64},
+        'stages': [{'id': f's{i}', 'stage_id': n, 'status': 'completed', 'iteration': 1} for i, n in enumerate(('gate', 'edit', 'end'), 1)],
+        'executions': [execution('e1', 10)], 'invokes': [invoke('e1', 1)],
+        'generations': [{'generation': 1, 'agent_execution_id': None, 'created_at': T(1)},
+                        {'generation': 2, 'agent_execution_id': 'e1', 'created_at': T(11)}],
+        'versions': [{'generation': 1, 'name': 'idea', 'sha256': BODY}, {'generation': 2, 'name': 'text', 'sha256': NEXT}],
+        'artifacts': [{'id': 'v2', 'file_path': '/r/workflow-outputs/2/text', 'checksum_sha256': NEXT, 'agent_execution_id': 'e1'}],
+        'approvals': [{'id': 'a1', 'stage_id': 'gate', 'decision': 'granted'}], 'escalations': [], 'conflicts': [],
+        'cursors': [], 'calls': [{'agent_execution_id': 'e1', 'stage_execution_id': 's2', 'outcome': 'published'}],
+        'restarts': [{'before': {'generation': 1}, 'after': {'generation': 1}, 'later_executions': 1}]}
+
+
+def failure():
+    """One transport failure, then a recovery on the next profile."""
+    run = nominal()
+    run['trial'] = 'full_mvp_live/edit/run/0/escalation/transport_failure'
+    run['executions'] = [execution('e0', 5, status='failed', failure='transport', ledger='l1'), execution('e1', 10, profile='large')]
+    run['invokes'] = [invoke('e0', 1), invoke('e1', 1)]
+    run['escalations'] = [{'id': 'l1', 'trigger_raw': 'transport_failure'}]
+    run['calls'].insert(0, {'agent_execution_id': 'e0', 'stage_execution_id': 's2', 'outcome': 'fault'})
+    return run
+
+
+class Receipts(unittest.TestCase):
+    def setUp(self):
+        self.matrix = {'workflows': [preset(), preset('proposal_to_release')], 'profiles': [{'id': 'small'}],
+                       'opt_in_repair': {'model': protocol.PIN}}
+        self.trials = ready.route_trials(self.matrix)
+
+    def derive(self, journal):
+        rows, gaps = journals.receipts(journal, self.trials[journal['trial']], 'f' * 64)
+        return {r['binding']: r for r in rows}, gaps
+
+    def broken(self, journal, key, change, reason):
+        changed = copy.deepcopy(journal)
+        change(changed)
+        rows, gaps = self.derive(changed)
+        self.assertNotIn(key, rows, reason)
+        self.assertRegex(gaps[key], reason)
+
+    def test_nominal_run_proves_its_own_branches_only(self):
+        rows, gaps = self.derive(nominal())
+        self.assertEqual(gaps, {})
+        self.assertEqual(rows['']['restart_verified'], True)
+        self.assertEqual(rows['edge/gate/0']['edge'], ['gate', 0, 'edit'])
+        self.assertEqual(rows['full_mvp_live/edit/run/0']['version_ids'], ['v2'])
+        for key, change, reason in [
+                ('', lambda j: j['restarts'].clear(), 'no verified restart'),
+                ('', lambda j: j['restarts'][0]['after'].update(generation=0), 'no verified restart'),
+                ('', lambda j: j['run'].update(status='blocked'), 'run stopped'),
+                ('', lambda j: j['stages'].pop(1), 'another path'),
+                ('edge/gate/0', lambda j: j['stages'].pop(1), 'edge not taken'),
+                ('edge/gate/0', lambda j: j['cursors'].append({'selected_transition_id': 'gate__to__end__0'}), 'without the stage visits'),
+                ('stage/edit', lambda j: j['stages'][1].update(status='running'), 'stage not completed'),
+                ('full_mvp_live/edit/run/0', lambda j: j['artifacts'].clear(), 'no accepted version'),
+                ('full_mvp_live/edit/run/0', lambda j: j['artifacts'][0].update(checksum_sha256=BODY), 'differs from its artifact'),
+                ('full_mvp_live/edit/run/0', lambda j: j['invokes'][0].update(data_plane='files'), 'outside the versioned API'),
+                ('full_mvp_live/edit/run/0', lambda j: j['executions'][0].update(backend_profile_id='large'), 'on its profile'),
+                ('full_mvp_live/edit/run/0', lambda j: j['calls'].clear(), 'adapter was not observed'),
+                ('stage/edit', lambda j: j['run'].update(transport='files'), 'another workflow or transport')]:
+            self.broken(nominal(), key, change, reason)
+
+    def test_failure_needs_its_trigger_and_an_unchanged_frontier(self):
+        key = 'full_mvp_live/edit/run/0'
+        row = self.derive(failure())[0][key]
+        self.assertEqual((row['failed_execution'], row['recovered_execution'], row['recovered_profile']), ('e0', 'e1', 'large'))
+        self.assertEqual({row[k] for k in ('accepted_before', 'accepted_at_failure', 'resumed_from')}, {1})
+        for change, reason in [
+                (lambda j: j['executions'].pop(0), 'injected failure was not recorded'),
+                (lambda j: j['executions'][0].update(backend_profile_id='large'), 'registered profile'),
+                (lambda j: j['executions'].pop(), 'no recovered execution'),
+                (lambda j: j['executions'][1].update(started_at=T(4)), 'no recovered execution'),
+                (lambda j: j['escalations'][0].update(trigger_raw='provider_quota_exhausted'), 'did not record this trigger'),
+                (lambda j: j['calls'].pop(0), 'adapter was not observed')]:
+            self.broken(failure(), key, change, reason)
+        # A partial publication by the failed attempt stays visible to the check.
+        leaked = failure()
+        leaked['generations'][1].update(agent_execution_id='e0', created_at=T(6))
+        leaked['generations'].append({'generation': 3, 'agent_execution_id': 'e1', 'created_at': T(11)})
+        leaked['versions'].append({'generation': 3, 'name': 'text', 'sha256': NEXT})
+        leaked['artifacts'][0].update(file_path='/r/workflow-outputs/3/text')
+        row = self.derive(leaked)[0][key]
+        self.assertNotEqual(row['accepted_before'], row['accepted_at_failure'])
+
+    def test_refused_sessions_prove_only_an_exact_count(self):
+        run = failure()
+        run['calls'][0].update(agent_execution_id=None, outcome='session refused')
+        self.assertIn('full_mvp_live/edit/run/0', self.derive(run)[0])
+        self.broken(run, 'full_mvp_live/edit/run/0', lambda j: j['executions'].append(execution('e9', 5, status='failed')),
+                    'adapter was not observed')
+
+    def test_rejection_and_loop_budget_need_the_stored_decision(self):
+        run = {**nominal(), 'trial': 'full_mvp_live/gate/rejected'}
+        self.assertIn('rejected/gate', self.derive(run)[1])
+        run['approvals'][0]['decision'] = 'rejected'
+        self.assertEqual(self.derive(run)[0]['rejected/gate']['approval_id'], 'a1')
+        run = {**nominal(), 'trial': 'full_mvp_live/edit/loop_exhausted', 'conflicts': [{'id': 'c'}]}
+        run['run']['status'] = 'blocked'
+        self.assertRegex(self.derive(run)[1]['loop_exhausted/edit'], '1 of 2 rounds')
+        run['stages'].append({'id': 's4', 'stage_id': 'edit', 'status': 'completed', 'iteration': 2})
+        self.assertEqual(self.derive(run)[0]['loop_exhausted/edit']['stage_execution_id'], 's4')
+        self.broken(run, 'loop_exhausted/edit', lambda j: j['conflicts'].clear(), 'did not stop on its budget')
+
+    def test_published_receipts_must_equal_their_journals(self):
+        with tempfile.TemporaryDirectory() as name:
+            path = Path(name) / 'route-journals.jsonl.gz'
+
+            def publish(*runs):
+                lines = [journals.canonical(run) for run in runs]
+                with gzip.open(path, 'wt', encoding='utf-8') as stream:
+                    stream.writelines(line + '\n' for line in lines)
+                rows = [r for run, line in zip(runs, lines)
+                        for r in journals.receipts(run, self.trials[run['trial']], journals.sha(line))[0]]
+                return {'journals_sha256': ready.sha256(path), 'receipts': rows}
+            second = failure()
+            second['run']['id'] = '00000000-0000-4000-8000-000000000002'
+            good = publish(nominal(), second)
+            ready.route_receipts(path, self.matrix, good)
+            forged = copy.deepcopy(good)
+            forged['receipts'][0]['run_id'] = second['run']['id']
+            for bad in (forged, {**good, 'receipts': good['receipts'][1:]}, {**good, 'journals_sha256': '0' * 64}):
+                with self.assertRaises(ValueError):
+                    ready.route_receipts(path, self.matrix, bad)
+            for runs in ((nominal(), nominal()), (nominal(), failure())):
+                with self.assertRaises(ValueError):
+                    ready.route_receipts(path, self.matrix, publish(*runs))
+
+
+if __name__ == '__main__':
+    unittest.main()

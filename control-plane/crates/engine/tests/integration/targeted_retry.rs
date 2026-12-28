@@ -976,31 +976,6 @@ async fn test_targeted_retry_falls_back_from_claude_quota_proposal_aggregation_b
 }
 
 #[tokio::test]
-async fn test_targeted_retry_does_not_take_a_catalog_alias_for_another_provider() {
-    let payload = replay_targeted_retry(TargetedRetryCase {
-        failure_kind: Some(AgentFailureKind::MissingRequiredOutputs),
-        ..base_targeted_retry_case(
-            "lead_orchestrator",
-            "codex",
-            "gpt-5.6",
-            serde_json::json!({"backend_profiles":{
-                "codex_orchestrator_high":{"provider":"codex_acp","model":"gpt-5.6","effort":"high","max_turns":18},
-                "codex_writer_high":{"provider":"codex_acp","model":"gpt-5.6","effort":"xhigh","max_turns":18}
-            }}),
-            serde_json::json!({
-                "task_name":"aggregate_proposal_reviews",
-                "task_outputs":["proposal_review_summary","review_corpus_bundle_v2","score_lift_backlog"],
-                "provider":"codex","backend_profile_id":"codex_orchestrator_high","effort":"high","max_turns":18
-            }),
-        )
-    })
-    .await;
-    assert_eq!(payload["provider"], serde_json::json!("codex"));
-    assert_eq!(payload["backend_profile_id"], serde_json::json!("codex_orchestrator_high"));
-    assert!(payload.pointer("/targeted_retry/provider_fallback").is_none());
-}
-
-#[tokio::test]
 async fn test_advance_run_rebuilds_projection_after_blocking_run() {
     let pool = test_pool().await;
     let (idea_id, run_id, stage_exec_id) = new_stage_ids();

@@ -13128,7 +13128,7 @@ mod tests {
     }
 
     #[test]
-    fn proposal_058_backend_profile_tier_uses_the_canonical_provider_family() {
+    fn p117_escalation_tier_uses_the_canonical_provider_family() {
         let mut run = test_run(RunId::new());
         run.catalog_snapshot_json = Some(
             serde_json::json!({"backend_profiles": {

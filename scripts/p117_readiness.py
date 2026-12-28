@@ -4,12 +4,16 @@ This command cannot start a run, change the rollout flag or modify a prior
 report. A partial driver exit remains visible even after collecting supplements.
 """
 import argparse
+import collections
+import gzip
 import hashlib
 import json
+import lzma
 from pathlib import Path
 import re
 import sys
 import runpy
+import signal
 import datetime
 import uuid
 
@@ -20,6 +24,8 @@ from p117_observer_calibration import inspect as inspect_calibration
 from p117_workload import verify_windows
 from p117_study import STUDY
 from p117_observer_calibration import LAUNCHER, PROBE
+import p117_file_trace as file_trace
+import p117_route_journal as route_journal
 
 
 def require(condition, reason):
@@ -206,7 +212,7 @@ def check_logs(gate, report):
     rows = indexed(report['checks'], 'id')
     required = {k for k,_ in driver['TESTS']} | {
         'declaration','receiver-oracle','gate-evidence','response-oracle','load-oracle',
-        'editor-protocol','readiness-oracle','file-trace-oracle','current-daemon-build','current-binary-acceptance-trials'}
+        'editor-protocol','readiness-oracle','route-journal-oracle','file-trace-oracle','current-daemon-build','current-binary-acceptance-trials'}
     require(rows.keys() == required, 'incomplete check list')
     for key, row in rows.items():
         name = 'acceptance' if key == 'current-binary-acceptance-trials' else key
@@ -441,6 +447,33 @@ def routes(matrix, supplement, adapters):
     require(supplement['adapters_sha256'] == manifest_digest(adapters), 'adapter observations changed')
 
 
+def route_trials(matrix):
+    """The registered population: one run for each trial, with every key it owes."""
+    grouped = collections.defaultdict(dict)
+    for (trial, key), item in route_inventory(matrix).items():
+        grouped[trial][key] = item
+    return dict(grouped)
+
+
+def route_receipts(path, matrix, supplement):
+    """Derive every receipt again from the published run journals."""
+    require(not path.is_symlink() and sha256(path) == supplement['journals_sha256'], 'route journals changed')
+    population, runs, derived = route_trials(matrix), {}, []
+    with gzip.open(path, 'rt', encoding='utf-8') as stream:
+        for line in map(str.rstrip, stream):
+            journal = json.loads(line, object_pairs_hook=unique)
+            trial, run = journal['trial'], journal['run']['id']
+            require(route_journal.canonical(journal) == line and trial in population
+                    and trial not in runs and run not in runs.values(), 'unknown or repeated route run')
+            runs[trial] = run
+            derived += route_journal.receipts(journal, population[trial], route_journal.sha(line))[0]
+
+    def order(row):
+        return row['trial'], row['binding']
+    require(sorted(derived, key=order) == sorted(supplement['receipts'], key=order),
+            'a route receipt differs from its run journal')
+
+
 def calibration(directory, manifest):
     record = load(directory/'observer.json')
     paths = (LAUNCHER, PROBE, Path('scripts/p117_observer_calibration.py'))
@@ -455,54 +488,47 @@ def bound(directory, name, source, binary, root):
     return data
 
 
-def filesystem(traces, matrix, reg):
-    # A probe alone, a sandbox policy, or a zero counter cannot substitute for
-    # per-process events under the previously registered purpose allow-list.
+def filesystem(directory, traces, matrix, reg, supplement):
+    """Judge every registered session again from its published events.
+
+    A probe alone, a sandbox policy or a zero counter cannot substitute for the
+    events of the whole process tree. The registered purposes of each role, the
+    matched file arms and the negative control decide what counts as clean.
+    """
     protocol = reg['filesystem_protocol']
-    targets = {t['name'] for t in reg['schedule'] if set(t['obligations']) & {'E2','E3','E4'}}
-    targets.update(t for t,_ in route_inventory(matrix))
-    rows = indexed(traces['sessions'],'trial')
-    require(rows.keys() == targets, 'filesystem population')
-    require({c['kind'] for c in traces['controls']} == set(protocol['forbidden'])
-            and all(c['observed_path'] == c['injected_path'] and c['injected_path']
-                    and c['blocked'] is True for c in traces['controls'])
-            and any(c['child_pid'] != c['parent_pid'] and c['after_restart'] is True
-                    and c['kind'] == 'renamed intermediate under executor scratch'
-                    for c in traces['controls']), 'negative controls')
-    for key, row in rows.items():
-        procs = indexed(row['processes'],'pid')
-        pid = row['root_pid']
-        require(procs[pid]['role'] == 'control_plane' and uuid.UUID(row['run_id']).int
-                and len(procs) > 1 and len({p['scratch'] for p in procs.values()}) == len(procs)
-                and row['lost'] == 0, 'incomplete process tree')
-        active, ended, writers, kinds = set(), set(), {}, set()
-        for seq, event in enumerate(row['events']):
-            p, op = event['pid'], event['op']
-            require(seq == event['seq'] and p in procs, 'event gap or unknown process')
-            if op == 'start':
-                require(p not in active|ended and (p == pid or event['parent'] in active), 'unbound process')
-                active.add(p)
-                continue
-            require(p in active, 'event before start or after exit')
-            if op == 'exit':
-                active.remove(p)
-                ended.add(p)
-                continue
-            kinds.add(op)
-            require(op in protocol['operations_required'], 'unclassified event')
-            for path in [event['path']] + ([event['to']] if op == 'rename' else []):
-                purpose = procs[p]['paths'][path]
-                require(purpose in protocol['purposes'][procs[p]['role']]
-                        and event['purpose'] == purpose, 'unregistered path purpose')
-                if op in ('read','stat') and path in writers:
-                    require(event['writer'] == writers[path] and
-                            (writers[path] == p or purpose in ('project sources','build products',
-                             'internal database, WAL and object store','private receiver')),
-                            'unaccounted cross-process read')
-                elif op in ('write','create','rename'):
-                    writers[path] = p
-        require(not active and ended == procs.keys() and set(protocol['operations_required']) <= kinds,
-                'incomplete trace '+key)
+
+    def published(row):
+        path = directory/row['file']
+        require(path.resolve().is_relative_to(directory.resolve()) and path.is_file() and not path.is_symlink()
+                and sha256(path) == row['sha256'], 'unbound trace '+row['file'])
+        with lzma.open(path, 'rt', encoding='utf-8') as stream:
+            return json.load(stream, object_pairs_hook=unique)
+
+    require(file_trace.caught(published(traces['control'])) == set(protocol['forbidden']), 'negative controls')
+    scheduled = {t['name']:t for t in reg['schedule'] if set(t['obligations']) & {'E2','E3','E4'}}
+    targets = {(name,arm) for name,t in scheduled.items() for arm in file_trace.modes(t)}
+    targets |= {(trial,'api') for trial in route_trials(matrix)}
+    rows = {(r['trial'],r.get('arm',r['mode'])):r for r in traces['sessions']}
+    require(len(rows) == len(traces['sessions']) and rows.keys() == targets, 'filesystem population')
+    runs = {r['trial']:r['run_id'] for r in supplement['receipts']}
+    for (trial,arm), row in rows.items():
+        mode = arm if arm in ('files','mixed') else 'api'
+        record = published(row)
+        launches = file_trace.verdicts(record)
+        require(record['trial'] == trial and record['mode'] == arm and row['mode'] == mode
+                and row['launches'] == launches, 'trace identity '+trial)
+        if trial in scheduled:
+            killed = scheduled[trial]['kind'] in ('crash','reply-loss')
+        else:
+            require(record['run_id'] == row['run_id'] == runs.get(trial), 'trace of another run '+trial)
+            killed = trial.endswith('/nominal')
+        require(not killed or len(launches) > 1 and any(r['exit'] == -signal.SIGKILL for r in launches[:-1]),
+                'unobserved restart '+trial)
+        kinds = {kind for r in launches for _,_,kind,_ in r['operations']}
+        require(set(protocol['operations_required']) <= kinds
+                and all(r['roles'].get('control_plane') == 1 for r in launches)
+                and any(r['roles'].get('provider') for r in launches), 'incomplete trace '+trial)
+        require(file_trace.expected(mode,launches), 'unexpected file use '+trial)
 
 
 def assess(gate, directory):
@@ -535,16 +561,21 @@ def assess(gate, directory):
     def observations():
         return adapter_rows((gate/'profile-adapters.log').read_text(),matrix)
 
+    def route_matrix():
+        data = supplement('routes.json')
+        route_receipts(directory/'route-journals.jsonl.gz',matrix,data)
+        routes(matrix,data,observations())
+
     record('candidate',registration,gate,report,manifest,source,binary)
     record('behavior',check_logs,gate,report)
     record('population',complete_trials,report)
     record('presets',verify_inventory,matrix)
     record('legacy',verify_census)
     record('adapters',observations)
-    record('profile_matrix',lambda: routes(matrix,supplement('routes.json'),observations()))
+    record('profile_matrix',route_matrix)
     record('remote_ui',ui,directory,manifest)
     record('E1_calibration',calibration,directory,manifest)
-    record('E1',lambda: filesystem(supplement('traces.json'),matrix,reg))
+    record('E1',lambda: filesystem(directory,supplement('traces.json'),matrix,reg,supplement('routes.json')))
     record('E2',archives,root,reg,binary,{'repair','clean'})
     record('E3',archives,root,reg,binary,{'crash','reply-loss'})
     record('E4_receiver',release,root,binary)

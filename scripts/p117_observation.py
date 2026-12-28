@@ -13,12 +13,18 @@ def protocol():
     return {
         'scope': 'private negative probes, separate from the stock daemon',
         'purposes': {
-            'control_plane': ['internal database, WAL and object store', 'workflow and catalog source', 'human publications'],
-            'provider': ['project sources', 'build products', 'isolated provider runtime'],
-            'release': ['project sources', 'build products', 'private receiver'],
+            'control_plane': ['internal database, WAL and object store', 'workflow and catalog source', 'human publications',
+                              'control plane configuration and log', 'service launcher', 'empty run layout', 'failure diagnostics',
+                              'scripted client identity', 'interpreter cache', 'private receiver', 'private release build',
+                              'isolated provider runtime', 'process home', 'scripted provider', 'project sources', 'private root'],
+            'provider': ['project sources', 'build products', 'isolated provider runtime', 'process home', 'scripted provider',
+                         'scripted client identity', 'interpreter cache', 'private root'],
+            'tool': ['project sources', 'build products', 'private release build', 'private receiver', 'git operation log',
+                     'service launcher', 'process home', 'dynamic loader probe', 'private root'],
         },
         'forbidden': ['legacy workflow path', 'renamed intermediate under executor scratch'],
-        'operations_required': ['stat', 'read', 'create', 'write', 'rename', 'unlink'],
+        # Endpoint Security reports no read. Every read needs an open, which it does report.
+        'operations_required': ['stat', 'open', 'create', 'write', 'rename', 'unlink'],
         'uncovered': ['unclassified paths', 'event losses', 'all descendants and restarts of the real daemon',
                       'writer-to-reader attribution across the entire run'],
         'qualified_for_e1': False,

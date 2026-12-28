@@ -2443,6 +2443,17 @@ ssh test@SMacBook.local "cd '/Users/test/chainworks-remote' && ./scripts/test-ga
 
 The acceptance driver records the scheduled trials with `./scripts/test-gate.sh proposal-117 --acceptance-trials --out "$OUT" --archives "$ARCHIVES"`. The isolated local study uses the [same Muse pin as new proposal repairs](retained-proposal-drafts-and-repair.md). It retains previous editor budgets and grades each distinct candidate without revealing its transport. Prior model measurements remain separate.
 
+Two drivers record the route and file evidence for that check. Both need the acceptance output of the same source and binary, and both refuse any other registration.
+
+```bash
+python3 -E -B scripts/p117_routes.py --binary "$OUT/control-plane" --registration "$OUT/acceptance" --out "$ROUTES"
+python3 -E -B scripts/p117_file_trace.py --binary "$OUT/control-plane" --registration "$OUT/acceptance" --archives "$ARCHIVES" --routes "$ROUTES" --out "$TRACES"
+```
+
+- `p117_routes.py` runs both shipped presets with a scripted ACP supplier through every registered edge, rejection, loop limit and recovery branch. It writes `routes.json`, the run journals and one file trace for each run. A branch that the run did not reach is listed under `unreached` with its reason and never gets a receipt. Six trials wait out the real 300 second silence. The other `stale_no_output` trials refuse the session, which ends in the same failure class. Stage 7 and later stages need an account with a trusted Xcode identity.
+- `p117_file_trace.py` observes every process of the scheduled E2, E3 and E4 trials with Endpoint Security and adds the route traces. The file arms and a negative control must be caught. The API arms must show no intermediate workflow file, no unknown path and no file passed from one process to another.
+- The readiness check does not trust either summary. It derives every receipt from the journals and every verdict from the published events again.
+
 Use `./scripts/test-gate.sh proposal-117 --assess "$OUT" --evidence "$SUPPLEMENT"` to check the binding between that run and its supplementary records. Missing model, route, observer, operator or remote UI evidence keeps the gate on hold.
 
 Workflow cutover requires separate E1–E4 and DB1–DB3 evidence. Historical file and API trials retain their original storage and source identities. They cannot qualify a new PostgreSQL candidate.
