@@ -338,13 +338,59 @@
  },
  "behavioral_gate": {
   "status": "pass",
-  "checks": 55,
-  "executed_tests": 402,
-  "source_sha256": "dd29459f139afca0ff9302461f5cc25e2f860af7f69e42568c667227c416aaea"
+  "checks": 56,
+  "executed_tests": 406,
+  "source_sha256": "6434d1244c8b62ef978da193cded7ef53a2eb49b9ccbb9fcc361e698b8c4fdef"
  },
  "workspace": {
   "binaries": 180,
-  "passed": 3986,
-  "failed": 386
+  "passed": 3989,
+  "failed": 384
+ },
+ "reviewer_handoff": {
+  "criterion": "the run leaves the review stage or only waits for the provider quota window",
+  "commits": [
+   "ae4b26cd5",
+   "f3a98327c"
+  ],
+  "binary_sha256": {
+   "before": "d659e0d3667e9231969875a0bec4ab84cf936acf34477c7af2d470b7e67e4f27",
+   "rel026_only": "66fb3e7720148adac061472e0b4266b847319ff4f77d6aa2f4297172458f220f",
+   "after": "9c70a0160bf79f20976104f62212ffc421b9f6ecc3eaf74946596a28b0d60707"
+  },
+  "contract_output_failure": {
+   "before": {
+    "trials": 96,
+    "left": 0,
+    "storage_unavailable": 3
+   },
+   "rel026_only": {
+    "trials": 384,
+    "left": 373,
+    "storage_unavailable": 11
+   },
+   "after": {
+    "trials": 192,
+    "left": 192,
+    "storage_unavailable": 0
+   }
+  },
+  "aggregator_targeted_retry": {
+   "before": {
+    "trials": 4,
+    "left": 0
+   },
+   "after": {
+    "trials": 4,
+    "left": 4
+   }
+  },
+  "all_review_stage_failures_after": {
+   "trials": 118,
+   "left_without_operator": 58,
+   "waiting_for_quota": 10,
+   "left_with_one_operator_retry": 50,
+   "stuck": 0
+  }
  }
 }
