@@ -19,9 +19,6 @@ pub(crate) mod test_harness;
 #[path = "../../domain/test-support/records.rs"]
 mod test_records;
 
-#[cfg(any(test, feature = "test-support"))]
-extern crate self as db;
-
 mod review_context_fingerprint;
 
 #[cfg(any(test, feature = "test-support"))]
