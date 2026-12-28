@@ -74,6 +74,7 @@ use crate::failure_classifier::provider_quota_retry_after_from_message_at;
 use crate::preflight::{
     missing_delivery_configuration_preflight, run_plan_delivery_preflight, DeliveryPreflightResult,
 };
+use crate::provider_health_fallback::canonical_provider;
 use crate::side_effects::{retry_preflight_within_tx, run_cancel_preflight_within_tx};
 use crate::synthesizers::closeout_readiness::{
     synthesize_implementation_closeout_readiness_for_state9_with_runtime_guards, NoDiffConvergence,
@@ -2148,7 +2149,7 @@ fn targeted_retry_catalog_profile_override(
         .get("backend_profiles")?
         .get(current_backend_profile_id)?
         .as_object()?;
-    let provider = profile.get("provider")?.as_str()?.to_string();
+    let provider = canonical_provider(profile.get("provider")?.as_str()?);
     Some(TargetedRetryProviderFallback {
         reason: "current_catalog_binding_changed",
         from_backend_profile_id,
@@ -2285,8 +2286,8 @@ fn targeted_retry_provider_fallback(
         profiles,
     )?;
     let profile = profiles.get(fallback_id)?.as_object()?;
-    let provider = profile.get("provider")?.as_str()?.to_string();
-    if provider == from_provider {
+    let provider = canonical_provider(profile.get("provider")?.as_str()?);
+    if provider == canonical_provider(&from_provider) {
         return None;
     }
 
@@ -10672,6 +10673,50 @@ reviewer_override:
             payload.get("retry_reason").and_then(serde_json::Value::as_str),
             Some("operator_retry_completion_recovery")
         );
+    }
+
+    /// The compiled plan names the canonical family, while the frozen catalog keeps its alias.
+    #[test]
+    fn targeted_retry_binding_uses_the_canonical_provider_family() {
+        let mut run = frozen_approval_run();
+        run.catalog_snapshot_json = Some(
+            serde_json::json!({
+                "agents": [{"id": "code_reviewer", "backend_profile": "codex_architect_high"}],
+                "backend_profiles": {
+                    "claude_orchestrator_high": {"provider": "claude_acp", "model": "opus"},
+                    "codex_orchestrator_high": {"provider": "codex_acp", "model": "gpt-5.6"},
+                    "codex_writer_high": {"provider": "codex_acp", "model": "gpt-5.6"},
+                    "codex_architect_high": {"provider": "codex_acp", "model": "gpt-5.6"}
+                }
+            })
+            .to_string(),
+        );
+        let payload = |provider: &str, profile: &str| {
+            serde_json::json!({"provider": provider, "backend_profile_id": profile,
+                "task_outputs": ["proposal_review_summary"]})
+        };
+
+        let changed = targeted_retry_catalog_profile_override(
+            &run,
+            "code_reviewer",
+            &payload("claude", "claude_orchestrator_high"),
+        )
+        .expect("the current binding differs");
+        assert_eq!(changed.provider, "codex");
+
+        let source = payload("claude", "claude_orchestrator_high");
+        let fallback = targeted_retry_provider_fallback(&run, "lead_orchestrator", &source, None)
+            .expect("another provider can take over the aggregation");
+        assert_eq!(fallback.backend_profile_id, "codex_writer_high");
+        assert_eq!(fallback.provider, "codex");
+
+        // An alias is not another provider, whichever side spells it.
+        for provider in ["codex", "codex_acp"] {
+            let source = payload(provider, "codex_orchestrator_high");
+            let fallback =
+                targeted_retry_provider_fallback(&run, "lead_orchestrator", &source, None);
+            assert!(fallback.is_none(), "{provider}");
+        }
     }
 
     #[test]

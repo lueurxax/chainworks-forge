@@ -321,8 +321,8 @@ async fn resume_escalation_tx(
         .get("provider")
         .and_then(serde_json::Value::as_str)
         .filter(|provider| !provider.trim().is_empty())
-        .context("P058_RESUME_PROFILE_INVALID: backend profile has no provider")?
-        .to_string();
+        .map(crate::provider_health_fallback::canonical_provider)
+        .context("P058_RESUME_PROFILE_INVALID: backend profile has no provider")?;
 
     let (source_agent_execution_id, source_stage_execution_id, source_agent_id) =
         latest_failed_execution_for_ledger(tx, &ledger.id).await?;

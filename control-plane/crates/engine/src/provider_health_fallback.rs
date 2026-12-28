@@ -2,6 +2,12 @@
 use domain::agent::{AgentExecutionRuntimeFacts, AgentFailureKind, AgentOutputSettlement};
 use domain::provider::ProviderFamily::{self, Claude, Codex, Junie};
 
+/// The frozen catalog may spell a provider by its alias. A session is created under
+/// the queued name and bound under the canonical family that ACP dispatches.
+pub(crate) fn canonical_provider(provider: &str) -> String {
+    ProviderFamily::canonicalize_known_alias(provider).unwrap_or_else(|| provider.to_string())
+}
+
 #[derive(Clone, Copy)]
 pub(crate) enum HealthFallbackTask {
     CodeWriter { proposal_review: bool },

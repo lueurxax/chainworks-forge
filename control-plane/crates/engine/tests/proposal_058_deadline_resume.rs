@@ -417,7 +417,7 @@ async fn assert_resumed_codex_state(
     assert_eq!(
         (&payload["provider"], &payload["backend_profile_id"]),
         (
-            &serde_json::json!("codex_acp"),
+            &serde_json::json!("codex"),
             &serde_json::json!("codex_reasoning")
         )
     );
@@ -582,7 +582,7 @@ async fn p058_operator_resume_creates_linked_window_and_queues_codex() {
     };
     assert_eq!(
         (provider.as_str(), tier_id.as_str(), replayed),
-        ("codex_acp", CURRENT_TIER_ID, false)
+        ("codex", CURRENT_TIER_ID, false)
     );
     let (_, payload) = assert_resumed_codex_state(
         &fixture,
@@ -670,7 +670,7 @@ async fn p058_operator_resume_exhausted_chain_atomically_queues_explicit_tier() 
     };
     assert_eq!(
         (provider.as_str(), tier_id.as_str(), replayed),
-        ("codex_acp", CURRENT_TIER_ID, false)
+        ("codex", CURRENT_TIER_ID, false)
     );
     let run = runs::find_by_id(&fixture.pool, fixture.run_id).await.unwrap().unwrap();
     assert_eq!(

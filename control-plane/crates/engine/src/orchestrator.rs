@@ -44,6 +44,7 @@ use crate::closeout_loop_budget::{
 };
 use crate::domain_engine::{DomainEngine, RunEvaluation};
 use crate::event_bus::EventSender;
+use crate::provider_health_fallback::canonical_provider;
 use crate::synthesizers::closeout_readiness::{
     synthesize_implementation_closeout_readiness_for_state9,
     SynthesizerInputs as CloseoutSynthesizerInputs,
@@ -3389,7 +3390,7 @@ impl Orchestrator {
             let from_provider = agent.provider.clone();
             let from_backend_profile_id = agent.backend_profile_id.clone();
             agent.backend_profile_id = Some("claude_builder_high".to_string());
-            agent.provider = canonical_fallback_provider(provider);
+            agent.provider = canonical_provider(provider);
             agent.model = profile
                 .get("model")
                 .and_then(serde_json::Value::as_str)
@@ -9013,12 +9014,6 @@ struct RunLocalHealthFallbackProfile {
     profile: serde_json::Map<String, serde_json::Value>,
 }
 
-/// The catalog may spell a provider by its alias. A session is created under the
-/// queued name and bound under the canonical family that ACP dispatches.
-fn canonical_fallback_provider(provider: &str) -> String {
-    ProviderFamily::canonicalize_known_alias(provider).unwrap_or_else(|| provider.to_string())
-}
-
 async fn select_run_local_health_fallback_profile(
     pool: &PgPool,
     profiles: &serde_json::Map<String, serde_json::Value>,
@@ -9062,7 +9057,7 @@ async fn select_run_local_health_fallback_profile(
         }
         return Ok(Some(RunLocalHealthFallbackProfile {
             backend_profile_id: candidate.to_string(),
-            provider: canonical_fallback_provider(provider),
+            provider: canonical_provider(provider),
             model: model.map(ToOwned::to_owned),
             effort: profile
                 .get("effort")
@@ -9258,7 +9253,7 @@ fn p058_escalation_tier_provider_fallback(
             .get("backend_profiles")?
             .get(&target_backend_profile_id)?
             .as_object()?;
-        let provider = profile.get("provider")?.as_str()?.to_string();
+        let provider = canonical_provider(profile.get("provider")?.as_str()?);
         let lead_resolution_contract_id = lead_agent
             .get("lead_resolution_contract")
             .and_then(serde_json::Value::as_str)?
@@ -9320,7 +9315,7 @@ fn p058_escalation_tier_provider_fallback(
         .get("backend_profiles")?
         .get(target_backend_profile_id)?
         .as_object()?;
-    let provider = profile.get("provider")?.as_str()?.to_string();
+    let provider = canonical_provider(profile.get("provider")?.as_str()?);
 
     Some(build_p058_provider_override(
         "p058_backend_profile_tier",
@@ -12884,7 +12879,7 @@ mod tests {
             .collect();
         assert_eq!(retry_invokes.len(), 1);
         let payload: serde_json::Value = serde_json::from_str(&retry_invokes[0].payload_json).unwrap();
-        assert_eq!(payload["provider"], serde_json::json!("codex_acp"));
+        assert_eq!(payload["provider"], serde_json::json!("codex"));
         assert_eq!(payload["backend_profile_id"], serde_json::json!("codex_architect_high"));
         assert_eq!(payload.pointer("/targeted_retry/reason"), Some(&serde_json::json!("p058_escalation_retry")));
         assert_eq!(payload.pointer("/targeted_retry/escalation/tier_id"), Some(&serde_json::json!("codex_tier")));
@@ -13133,6 +13128,28 @@ mod tests {
     }
 
     #[test]
+    fn proposal_058_backend_profile_tier_uses_the_canonical_provider_family() {
+        let mut run = test_run(RunId::new());
+        run.catalog_snapshot_json = Some(
+            serde_json::json!({"backend_profiles": {
+                "codex_architect_high": {"provider": "codex_acp", "model": "gpt-5.6"}
+            }})
+            .to_string(),
+        );
+        let tier = workflow::plan::EscalationTierSnapshot {
+            tier_id: "codex_tier".into(),
+            kind: "backend_profile".into(),
+            backend_profile_id: Some("codex_architect_high".into()),
+            max_attempts: Some(1),
+        };
+        let source = serde_json::json!({"provider": "claude", "backend_profile_id": "claude_high"});
+        let fallback = p058_escalation_tier_provider_fallback(&run, &tier, &source)
+            .expect("the tier names a frozen profile");
+        assert_eq!(fallback.backend_profile_id, "codex_architect_high");
+        assert_eq!(fallback.provider, "codex");
+    }
+
+    #[test]
     fn proposal_058_lead_mediation_tier_resolves_system_lead_from_frozen_catalog_snapshot() {
         let run_id = RunId::new();
         let mut run = test_run(run_id);
@@ -13199,7 +13216,7 @@ mod tests {
         assert_eq!(fallback.reason, "p058_lead_mediation_tier");
         assert_eq!(fallback.agent_id.as_deref(), Some("lead_orchestrator"));
         assert_eq!(fallback.backend_profile_id, "lead_profile");
-        assert_eq!(fallback.provider, "codex_acp");
+        assert_eq!(fallback.provider, "codex");
         assert_eq!(fallback.output_contract.as_deref(), Some("lead_contract"));
         assert_eq!(
             fallback.task_outputs.as_deref(),

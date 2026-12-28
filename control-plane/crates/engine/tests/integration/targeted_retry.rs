@@ -812,7 +812,7 @@ async fn test_targeted_retry_uses_current_catalog_binding_when_agent_profile_cha
     })
     .await;
     assert_eq!(payload["backend_profile_id"], serde_json::json!("codex_reasoning_high"));
-    assert_eq!(payload["provider"], serde_json::json!("codex_acp"));
+    assert_eq!(payload["provider"], serde_json::json!("codex"));
     assert_eq!(payload["model"], serde_json::json!("gpt-6-sol"));
     assert_eq!(payload["effort"], serde_json::json!("high"));
     assert_eq!(payload["temperature"], serde_json::json!(0.1));
@@ -838,7 +838,7 @@ async fn test_targeted_retry_falls_back_from_claude_security_checker_backend() {
     })
     .await;
     assert_eq!(payload["agent_id"], serde_json::json!("security_checker"));
-    assert_eq!(payload["provider"], serde_json::json!("codex_acp"));
+    assert_eq!(payload["provider"], serde_json::json!("codex"));
     assert_eq!(payload["backend_profile_id"], serde_json::json!("codex_architect_high"));
     assert_eq!(payload.pointer("/targeted_retry/provider_fallback/from_provider"), Some(&serde_json::json!("claude_acp")));
 }
@@ -859,7 +859,7 @@ async fn test_targeted_retry_falls_back_from_claude_quota_proposal_reviewer_back
         )
     })
     .await;
-    assert_eq!(payload["provider"], serde_json::json!("codex_acp"));
+    assert_eq!(payload["provider"], serde_json::json!("codex"));
     assert_eq!(payload["backend_profile_id"], serde_json::json!("codex_architect_high"));
     assert_eq!(payload.pointer("/targeted_retry/provider_fallback/from_provider"), Some(&serde_json::json!("claude")));
 }
@@ -899,11 +899,11 @@ async fn test_targeted_retry_falls_back_from_junie_code_writer_quota_to_sonnet()
     })
     .await;
     assert_eq!(payload["agent_id"], serde_json::json!("code_writer"));
-    assert_eq!(payload["provider"], serde_json::json!("claude_acp"));
+    assert_eq!(payload["provider"], serde_json::json!("claude"));
     assert_eq!(payload["backend_profile_id"], serde_json::json!("claude_builder_high"));
     assert_eq!(payload["model"], serde_json::json!("sonnet"));
     assert_eq!(payload.pointer("/targeted_retry/provider_fallback/from_provider"), Some(&serde_json::json!("junie")));
-    assert_eq!(payload.pointer("/targeted_retry/provider_fallback/to_provider"), Some(&serde_json::json!("claude_acp")));
+    assert_eq!(payload.pointer("/targeted_retry/provider_fallback/to_provider"), Some(&serde_json::json!("claude")));
 }
 
 #[tokio::test]
@@ -944,7 +944,7 @@ async fn test_targeted_retry_falls_back_from_codex_timeout_proposal_writer_backe
         )
     })
     .await;
-    assert_eq!(payload["provider"], serde_json::json!("claude_acp"));
+    assert_eq!(payload["provider"], serde_json::json!("claude"));
     assert_eq!(payload["backend_profile_id"], serde_json::json!("claude_writer_high"));
 }
 
@@ -970,9 +970,34 @@ async fn test_targeted_retry_falls_back_from_claude_quota_proposal_aggregation_b
     })
     .await;
     assert_eq!(payload["agent_id"], serde_json::json!("lead_orchestrator"));
-    assert_eq!(payload["provider"], serde_json::json!("codex_acp"));
+    assert_eq!(payload["provider"], serde_json::json!("codex"));
     assert_eq!(payload["backend_profile_id"], serde_json::json!("codex_writer_high"));
     assert_eq!(payload.pointer("/targeted_retry/provider_fallback/from_provider"), Some(&serde_json::json!("claude")));
+}
+
+#[tokio::test]
+async fn test_targeted_retry_does_not_take_a_catalog_alias_for_another_provider() {
+    let payload = replay_targeted_retry(TargetedRetryCase {
+        failure_kind: Some(AgentFailureKind::MissingRequiredOutputs),
+        ..base_targeted_retry_case(
+            "lead_orchestrator",
+            "codex",
+            "gpt-5.6",
+            serde_json::json!({"backend_profiles":{
+                "codex_orchestrator_high":{"provider":"codex_acp","model":"gpt-5.6","effort":"high","max_turns":18},
+                "codex_writer_high":{"provider":"codex_acp","model":"gpt-5.6","effort":"xhigh","max_turns":18}
+            }}),
+            serde_json::json!({
+                "task_name":"aggregate_proposal_reviews",
+                "task_outputs":["proposal_review_summary","review_corpus_bundle_v2","score_lift_backlog"],
+                "provider":"codex","backend_profile_id":"codex_orchestrator_high","effort":"high","max_turns":18
+            }),
+        )
+    })
+    .await;
+    assert_eq!(payload["provider"], serde_json::json!("codex"));
+    assert_eq!(payload["backend_profile_id"], serde_json::json!("codex_orchestrator_high"));
+    assert!(payload.pointer("/targeted_retry/provider_fallback").is_none());
 }
 
 #[tokio::test]
