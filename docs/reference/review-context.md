@@ -166,6 +166,20 @@ attach-only session establishment does not count as a model call. Files and
 historical receipts are retained. The guard does not change their ACLs or delete
 them to obtain admission.
 
+A denial is recorded only when the check answered. When PostgreSQL leaves it
+unanswered (a deadline, a closed connection, an exhausted pool, a lock timeout
+or a writer that stopped before commit), the prompt is still withheld, but no
+`required_source_access_denied` observation is written and v1 admission stays
+enabled. The attempt reports `input_context_review_source_check_unavailable`,
+which names no source. The [check classifier](../../control-plane/crates/engine/src/review_source_check.rs)
+keeps every unrecognized error on the denial path.
+
+The primary dispatch returns to the queue with the same execution and repeats
+the whole check, including for a write-enabled task, because no prompt has been
+sent. It uses the existing transient persistence backoff. A repair or a session
+continuation does not get this retry: a provider has already worked there, so
+the existing reconciliation rules apply.
+
 Each unconfined provider admission also reserves its database owner in that
 same writer transaction. The reciprocal check fences creation of a protected
 run, its first policy or review records after a foreign provider has already

@@ -2452,9 +2452,12 @@ impl crate::steward::service::StewardAgentExecutor for BackgroundStewardAgentExe
         let prompt =
             build_steward_agent_prompt(&catalog, agent, &invocation, &expected_output_paths);
         // A synthetic analysis has no owning run or rights to its retained sources.
-        db::repos::review_source_access::admit_unscoped_legacy_workspace(&self.pool, None)
-            .await
-            .context("input_context_review_source_access_denied")?;
+        if let Err(error) =
+            db::repos::review_source_access::admit_unscoped_legacy_workspace(&self.pool, None).await
+        {
+            return Err(crate::review_source_check::undecided(&error)
+                .unwrap_or_else(|| error.context("input_context_review_source_access_denied")));
+        }
         let result = self
             .acp
             .execute(acp::ExecutionRequest {
@@ -13261,6 +13264,11 @@ impl BackgroundExecutor {
                     ).await,
                     result => result,
                 };
+                if let Some(retry) = admission.as_ref().err().filter(|_| preclaimed_start.is_some())
+                    .and_then(accepted_output_result::before_dispatch)
+                {
+                    return Err(retry);
+                }
                 let p114_permissions_enforced = !p114_refinement || self.acp.supports_p114_enforced_permissions(&provider).await;
                 let mut admission = admission.and_then(|_| {
                     anyhow::ensure!(
@@ -13435,6 +13443,11 @@ impl BackgroundExecutor {
                 let mut result = match execution_result {
                     Ok(result) => result,
                     Err(error) => {
+                        if let Some(retry) = accepted_output_result::before_dispatch(&error)
+                            .filter(|_| preclaimed_start.is_some())
+                        {
+                            return Err(retry);
+                        }
                         if error.is::<crate::execution_source_dispatch::DispatchStopping>() {
                             if confined_empty_output_task && self.advance_admission_stopped()
                                 && self.ordinary_read_only_storage_retry(&item, Some(agent_exec_id)).await.unwrap_or(false)

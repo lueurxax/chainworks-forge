@@ -819,6 +819,9 @@ pub(crate) async fn admit_dispatch_context(
         }
     };
     if let Err(error) = access {
+        if let Some(undecided) = crate::review_source_check::undecided(&error) {
+            return Err(undecided);
+        }
         record_release_observation(
             pool,
             request,
@@ -863,6 +866,9 @@ pub(crate) async fn admit_provider_context(
     .await;
     let authorization_ms = authorization_started.elapsed().as_secs_f64() * 1000.0;
     if let Err(error) = access {
+        if let Some(undecided) = crate::review_source_check::undecided(&error) {
+            return Err(undecided);
+        }
         // The rejected delivery must close enrollment durably as well. Preserve
         // the uniform authorization error even when parity cannot be built.
         let _ = crate::review_context_shadow::observe_delivery(pool, request, payload, false).await;
