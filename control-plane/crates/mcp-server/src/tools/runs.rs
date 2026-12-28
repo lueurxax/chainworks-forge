@@ -382,7 +382,7 @@ pub fn tool_specs() -> Vec<McpTool> {
                 "decision_json": {
                     "type": "string",
                     "maxLength": 65536,
-                    "description": "JSON string with schema_version='side_effect_decision_v1' describing the operator reconciliation decision"
+                    "description": "JSON string with schema_version='side_effect_decision_v1' describing the operator reconciliation decision. For a commit or archive of a versioned release, the decision not_performed states that it never happened and lets a stage retry perform it; any other decision keeps it from running again"
                 }
             }),
         ),

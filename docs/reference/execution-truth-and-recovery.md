@@ -342,6 +342,7 @@ For irreversible or externally visible operations (e.g., `git_push`, `connect_up
 - **Ledger Recovery**: The daemon checks the ledger at launch, before interrupted work resumes, and every 15 seconds while it runs. `executing` effects that outlived their lease or deadline move to `needs_reconciliation`, as do `prepared` and `externally_observed` effects past their deadline. The check repeats because a daemon that restarts within the 30 or 60 second lease finds nothing expired at launch.
 - **Settled-Evidence Audit**: `ResetSession` queues a `StartupRepair` work item. It runs the same recovery, then verifies the evidence of every settled effect. An effect whose evidence cannot prove the settled state moves to `needs_reconciliation`. Launch and the periodic check do not run this audit.
 - **MCP Operator Tools**: Operators use `effects.list`, `inspect`, and `reconcile` to review unresolved effects and apply dispositions such as `mark_conflict`, `mark_unrecoverable`, or `clear_after_manual_verification`.
+- **Retry After a Decision**: A versioned `git_commit` or `build_archive` that was dispatched and has no confirmed result runs again only if the operator decided `not_performed`. That decision releases the effect's idempotency key, and `stages.retry` then starts a new attempt that needs its own approval. Every other decision keeps the key. See [Retrying a versioned commit or archive](release-gate.md#retrying-a-versioned-commit-or-archive).
 - **Read-Only Clients**: GraphQL, run reports, release receipts, and SwiftUI expose side-effect readback and recommended MCP next actions. They do not provide side-effect mutation affordances.
 
 #### Never-dispatched release effects
@@ -350,7 +351,7 @@ A versioned release commits its lease first and records the dispatch in a second
 
 Ledger recovery releases such an effect once its lease has expired. An effect that never got a lease is released after its deadline. The row becomes `reconciled` with `last_error_kind=released_before_dispatch`, its attempt closes as `aborted`, and the settlement source is `watchdog`. The row gives up its idempotency key by storing it as `released:<effect id>:<key>`, so a later attempt of the stage records a new effect under the original key. Rows that an earlier daemon already moved to `needs_reconciliation` are released the same way.
 
-The status change fences the previous owner. Its dispatch requires `executing`, and PostgreSQL commits either the dispatch or the release. Recovery only frees the key and stops the effect from blocking the run. A later attempt of the stage can then dispatch the operation, but `stages.retry` cannot create one: it refuses every stage with a release task, even when the ledger is clean. An effect with `external_write_attempted=1` is never released.
+The status change fences the previous owner. Its dispatch requires `executing`, and PostgreSQL commits either the dispatch or the release. Recovery only frees the key and stops the effect from blocking the run. `stages.retry` can then start [a new attempt](release-gate.md#retrying-a-versioned-commit-or-archive) of the stage, which needs its own approval before it dispatches the operation. No operator decision on the effect is needed. An effect with `external_write_attempted=1` is never released.
 
 ### Workflow Conflict Recovery
 

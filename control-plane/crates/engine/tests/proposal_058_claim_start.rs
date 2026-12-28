@@ -632,6 +632,99 @@ async fn proposal_078_targeted_release_retry_records_failed_journal_entry() {
     assert_eq!(failed_journal_count, 1);
 }
 
+/// Freeze the versioned release workflow on a blocked run whose release gate failed.
+async fn seed_versioned_release_retry(pool: &sqlx::PgPool) -> (RunId, StageExecutionId, AgentExecutionId) {
+    let gate = "state_11_manual_release";
+    let seeded = seed_release_retry_case(pool, "P078 versioned", "ledger decides", Some(gate), "lead_orchestrator", "manual_gate", gate, "Release", true).await;
+    let plan = workflow::compiler::compile(&test_workflow_yaml_path(), &test_agent_catalog_yaml_path()).unwrap();
+    assert!(plan.versioned_outputs);
+    sqlx::query("UPDATE runs SET workflow_snapshot_json=$1,workflow_snapshot_hash=$2,catalog_snapshot_json=$3,catalog_snapshot_hash=$4 WHERE id=$5")
+        .bind(plan.workflow_snapshot_json).bind(plan.workflow_snapshot_hash)
+        .bind(plan.catalog_snapshot_json).bind(plan.catalog_snapshot_hash)
+        .bind(seeded.0.to_string()).execute(pool).await.unwrap();
+    seeded
+}
+
+/// A versioned run records every release step, so its ledger decides whether the
+/// stage may run again. The stage type alone no longer refuses it.
+#[tokio::test]
+async fn proposal_078_versioned_release_stage_is_retried_when_the_ledger_allows_it() {
+    let pool = setup_memory_pool().await;
+    for (name, effect, allowed) in [
+        ("no effect was recorded", None, true),
+        ("the commit is settled", Some(("git_commit", "settled", "forge-release-v1:1")), true),
+        ("the commit was never made", Some(("git_commit", "reconciled", "released:e:forge-release-v1:2")), true),
+        ("the commit happened", Some(("git_commit", "reconciled", "forge-release-v1:3")), false),
+        ("the archive happened", Some(("build_archive", "reconciled", "forge-release-v1:4")), false),
+        ("a receiver confirmed the push", Some(("git_push", "reconciled", "forge-release-v1:5")), true),
+        ("an earlier attempt is unresolved", Some(("git_push", "needs_reconciliation", "forge-release-v1:6")), false),
+    ] {
+        let (run_id, failed_stage_id, _) = seed_versioned_release_retry(&pool).await;
+        if let Some((kind, status, key)) = effect {
+            // Recorded by an earlier attempt of the same stage.
+            let earlier = StageExecutionId::new();
+            let mut attempt = failed_stage(run_id, earlier, "state_11_manual_release", "Release");
+            attempt.started_at = Utc::now() - Duration::hours(1);
+            stages::insert(&pool, &attempt).await.unwrap();
+            sqlx::query("INSERT INTO side_effects(id,run_id,stage_execution_id,effect_kind,status,target_key,idempotency_key,request_fingerprint,external_write_attempted,created_at,updated_at) VALUES($5,$1,$2,$3,$4,'target',$5,'fp',1,$6,$6)")
+                .bind(run_id.to_string()).bind(earlier.to_string()).bind(kind).bind(status).bind(key).bind(Utc::now().to_rfc3339())
+                .execute(&pool).await.unwrap();
+        }
+        let before = stages::list_by_run(&pool, run_id).await.unwrap().len();
+        let command = retry_command(run_id, "state_11_manual_release", false, None);
+        if allowed {
+            let retried = command_handler(&pool).handle(command, CallerContext::test_fixture()).await;
+            assert!(retried.is_ok(), "{name}: {:?}", retried.err());
+            assert_eq!(stages::list_by_run(&pool, run_id).await.unwrap().len(), before + 1, "{name}");
+        } else {
+            let refused = cmd_err(&pool, command).await;
+            assert!(refused.contains("requires_effect_reconciliation"), "{name}: {refused}");
+            assert_eq!(stages::list_by_run(&pool, run_id).await.unwrap().len(), before, "{name}");
+            assert_eq!(stage_status(&pool, failed_stage_id).await, StageStatus::Failed, "{name}");
+        }
+    }
+}
+
+/// An effect that was never dispatched holds the stage only until recovery
+/// releases it. No operator decision is needed.
+#[tokio::test]
+async fn proposal_078_versioned_release_stage_is_retried_once_recovery_releases_an_unsent_effect() {
+    use domain::side_effect::{EffectKind, PrepareEffectIntent};
+    let pool = setup_memory_pool().await;
+    let daemon = engine::side_effects::DurableEffectCoordinator::new(pool.clone(), "stopped-daemon".into());
+    for kind in [EffectKind::GitPush, EffectKind::ConnectUpload] {
+        let (run_id, stage_execution_id, _) = seed_versioned_release_retry(&pool).await;
+        let lease = daemon.prepare_and_lease(PrepareEffectIntent {
+            run_id, stage_execution_id, agent_execution_id: None, effect_kind: kind.clone(), target_key: "target".into(),
+            idempotency_key: format!("forge-release-v1:{run_id}:{kind}"), idempotency_key_version: 1,
+            request_fingerprint: "fp".into(), request_fingerprint_version: 1,
+            expected_evidence_json: None, evidence_root: None, deadline_at: None,
+        }).await.unwrap();
+
+        let refused = cmd_err(&pool, retry_command(run_id, "state_11_manual_release", false, None)).await;
+        assert!(refused.contains("requires_effect_reconciliation"), "{kind}: {refused}");
+        assert_eq!(daemon.watchdog_pass().await.unwrap(), 0, "{kind}: a live lease protects its owner");
+        sqlx::query("UPDATE side_effects SET lease_expires_at=$1 WHERE id=$2")
+            .bind((Utc::now() - Duration::seconds(1)).to_rfc3339()).bind(lease.effect_id.as_ref())
+            .execute(&pool).await.unwrap();
+        assert_eq!(daemon.watchdog_pass().await.unwrap(), 1, "{kind}");
+
+        let retried = command_handler(&pool).handle(retry_command(run_id, "state_11_manual_release", false, None), CallerContext::test_fixture()).await;
+        assert!(retried.is_ok(), "{kind}: {:?}", retried.err());
+        assert_eq!(stages::list_by_run(&pool, run_id).await.unwrap().len(), 2, "{kind}");
+    }
+}
+
+/// One release agent cannot run alone: its approval belongs to the whole stage.
+#[tokio::test]
+async fn proposal_078_versioned_release_agent_is_not_retried_alone() {
+    let pool = setup_memory_pool().await;
+    let (run_id, _, execution) = seed_versioned_release_retry(&pool).await;
+    let refused = cmd_err(&pool, retry_command(run_id, "state_11_manual_release", false, Some(execution))).await;
+    assert!(refused.contains("requires_effect_reconciliation") && refused.contains("whole stage"), "{refused}");
+    assert_eq!(stages::list_by_run(&pool, run_id).await.unwrap().len(), 1);
+}
+
 #[tokio::test]
 async fn proposal_058_retry_stage_requires_explicit_quota_budget_before_reset() {
     let (pool, run_id, old_stage_id, old_exec_id) = seed_failed_writer_retry("P058 quota retry", "quota budget").await;

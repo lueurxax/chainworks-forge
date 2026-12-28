@@ -11,7 +11,7 @@ use serde_json::json;
 
 /// Leave exactly the committed state of `prepare_and_lease`, under the key the
 /// native executor derives for the same logical release.
-async fn abandon_before_dispatch(
+pub(super) async fn abandon_before_dispatch(
     pool: &sqlx::PgPool,
     stage: &StageExecution,
     kind: EffectKind,
@@ -40,7 +40,7 @@ async fn abandon_before_dispatch(
 }
 
 /// Recover the ledger once the lease of `effect` is over.
-async fn recover_after_lease(pool: &sqlx::PgPool, run_id: RunId, effect: &SideEffectId) {
+pub(super) async fn recover_after_lease(pool: &sqlx::PgPool, run_id: RunId, effect: &SideEffectId) {
     sqlx::query("UPDATE side_effects SET lease_expires_at=$1 WHERE id=$2")
         .bind((Utc::now() - chrono::Duration::seconds(1)).to_rfc3339())
         .bind(effect.as_ref())

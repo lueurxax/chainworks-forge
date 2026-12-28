@@ -223,7 +223,7 @@ The authoritative settlement or reconciliation record for a side effect.
 | `id` | `String` | Unique identifier (UUID) |
 | `sideEffectID` | `String` | Parent side effect ID |
 | `settlementStatus` | `SideEffectStatus` | Resulting terminal status |
-| `settlementSource` | `String` | `provider_observation` · `mcp_operator` · `startup_repair` |
+| `settlementSource` | `String` | `executor` · `mcp_operator` · `startup_recovery` · `watchdog`. Every operator decision uses `mcp_operator`; the command journal names the command |
 | `receiptArtifactID`| `String?` | Link to external receipt artifact |
 | `reconciliationReportArtifactID`| `String?` | Link to operator-visible report |
 | `appliedAt` | `Date` | When the settlement was applied |

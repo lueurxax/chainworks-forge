@@ -376,6 +376,73 @@ async fn proposal_078_disposition_id_mismatch_rejected() {
     );
 }
 
+fn decision(value: &str) -> String {
+    serde_json::json!({"schema_version": "side_effect_decision_v1", "decision": value, "operator_notes": "Checked by hand."}).to_string()
+}
+
+/// The key a versioned release derives for one logical step.
+async fn insert_native_needs_recon(pool: &sqlx::PgPool, tag: &str, kind: EffectKind) -> SideEffect {
+    let mut effect = make_effect(tag, RunId::new(), StageExecutionId::new(), kind, "native-target");
+    effect.idempotency_key = format!("forge-release-v1:{tag}");
+    effect.external_write_attempted = true;
+    insert_needs_reconciliation(pool, &effect).await;
+    effect
+}
+
+#[tokio::test]
+async fn proposal_078_only_not_performed_frees_the_key_of_a_versioned_commit_or_archive() {
+    let pool = test_pool().await;
+    for kind in [EffectKind::GitCommit, EffectKind::BuildArchive] {
+        for value in ["manual_verified", "reconciled", "cleared", "not_performed"] {
+            let tag = format!("{kind}-{value}");
+            let effect = insert_native_needs_recon(&pool, &tag, kind.clone()).await;
+            let text = decision(value);
+            for expected in [DispositionOutcome::Applied, DispositionOutcome::AlreadyApplied] {
+                let outcome = apply_disposition(&pool, &effect.id, &tag, &text, &decision_hash(&text), "op").await;
+                assert_eq!(outcome, expected, "{kind} {value}");
+            }
+
+            let resolved = load_effect(&pool, &effect.id).await;
+            assert_eq!(resolved.status, SideEffectStatus::Reconciled);
+            let freed = value == "not_performed";
+            let key = if freed { format!("released:{}:{}", effect.id, effect.idempotency_key) } else { effect.idempotency_key.clone() };
+            assert_eq!(resolved.idempotency_key, key, "{kind} {value}");
+
+            let mut next = make_effect(&format!("{tag}-next"), effect.run_id, StageExecutionId::new(), kind.clone(), "native-target");
+            next.idempotency_key = effect.idempotency_key.clone();
+            assert_eq!(insert(&pool, &next).await.is_ok(), freed, "{kind} {value}");
+        }
+    }
+}
+
+/// A push or an upload has a receiver to check, and a file run never reuses a key.
+#[tokio::test]
+async fn proposal_078_not_performed_is_refused_where_it_cannot_free_a_key() {
+    let pool = test_pool().await;
+    for (kind, key, status) in [
+        (EffectKind::GitPush, "forge-release-v1:push", SideEffectStatus::Reconciled),
+        (EffectKind::ConnectUpload, "forge-release-v1:upload", SideEffectStatus::Reconciled),
+        (EffectKind::GitCommit, "p078:v1:file-run", SideEffectStatus::Reconciled),
+        (EffectKind::GitCommit, "forge-release-v1:conflict", SideEffectStatus::Conflict),
+        (EffectKind::BuildArchive, "forge-release-v1:unrecoverable", SideEffectStatus::Unrecoverable),
+    ] {
+        let mut effect = make_effect(key, RunId::new(), StageExecutionId::new(), kind.clone(), "native-target");
+        effect.idempotency_key = key.into();
+        insert_needs_reconciliation(&pool, &effect).await;
+        let text = decision("not_performed");
+        let refused = db::repos::side_effects::apply_operator_disposition(
+            &pool, &effect.id, status.clone(), "mcp_operator", key, &text, &decision_hash(&text), "op", Utc::now(),
+        )
+        .await;
+        assert!(refused.is_err_and(|e| e.to_string().contains("not_performed")), "{kind} {key} {status}");
+
+        let kept = load_effect(&pool, &effect.id).await;
+        assert_eq!((kept.status, kept.idempotency_key.as_str()), (SideEffectStatus::NeedsReconciliation, key));
+        let settlements: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM side_effect_settlements").fetch_one(&pool).await.unwrap();
+        assert_eq!(settlements, 0);
+    }
+}
+
 #[tokio::test]
 async fn proposal_078_list_unresolved_bounded_by_100() {
     let (pool, run_id, stage_id) = (test_pool().await, RunId::new(), StageExecutionId::new());

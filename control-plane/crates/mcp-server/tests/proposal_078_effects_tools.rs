@@ -315,22 +315,116 @@ async fn p117_connect_force_reconcile_preserves_original_effect() -> anyhow::Res
     verify_native_force_denial(EffectKind::ConnectUpload, "CONNECT_UPLOAD_RECONCILIATION_REQUIRED").await
 }
 
+const FORCE_DECISION: &str = r#"{"schema_version":"side_effect_decision_v1","decision":"manual_verified","operator_notes":"Operator independently checked the outcome."}"#;
+
+async fn force_reconcile(
+    server: &mcp_server::server::McpServer,
+    effect: &SideEffectId,
+    request_id: uuid::Uuid,
+    decision: &str,
+) -> anyhow::Result<mcp_server::protocol::JsonRpcResponse> {
+    let request = serde_json::from_value(json!({
+        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": {"name": "side_effects.force_reconcile", "arguments": {
+            "side_effect_id": effect, "caller_request_id": request_id, "decision_json": decision
+        }}
+    }))?;
+    Ok(server.handle_request(request, &Principal::new("test-operator", PrincipalClass::Operator)).await)
+}
+
+/// A commit or an archive is local: there is no receiver to read back, so the
+/// operator's decision settles it.
+// boundary-no-op: same tool, principal rules and refusals; only the settlement row it writes is fixed.
+#[tokio::test]
+async fn proposal_078_force_reconcile_settles_a_local_release_effect_once() -> anyhow::Result<()> {
+    for kind in [EffectKind::GitCommit, EffectKind::BuildArchive] {
+        let tempdir = TempDir::new()?;
+        let (pool, effect) = seed_effect(&tempdir, kind, None).await;
+        set_versioned_api(&pool).await;
+        let server = new_mcp_server(&pool);
+        let request_id = uuid::Uuid::new_v4();
+        for call in ["first", "replayed"] {
+            let error = force_reconcile(&server, &effect, request_id, FORCE_DECISION).await?.error;
+            assert!(error.is_none(), "{call} call: {error:?}");
+        }
+
+        assert_eq!(side_effects::find_by_id(&pool, &effect).await?.unwrap().status, SideEffectStatus::Reconciled);
+        let settlements: Vec<(String, String, String, String, String)> = sqlx::query_as(
+            "SELECT settlement_status,settlement_source,applied_by,disposition_id,decision_json FROM side_effect_settlements WHERE side_effect_id=$1",
+        )
+        .bind(effect.as_ref())
+        .fetch_all(&pool)
+        .await?;
+        assert_eq!(settlements, [(
+            "reconciled".into(), "mcp_operator".into(), "test-operator".into(), request_id.to_string(), FORCE_DECISION.into(),
+        )]);
+    }
+    Ok(())
+}
+
+const NOT_PERFORMED: &str = r#"{"schema_version":"side_effect_decision_v1","decision":"not_performed","operator_notes":"The hook refused the commit."}"#;
+
+async fn seed_native_effect(tempdir: &TempDir, kind: EffectKind) -> anyhow::Result<(sqlx::PgPool, SideEffectId)> {
+    let (pool, effect) = seed_effect(tempdir, kind, None).await;
+    set_versioned_api(&pool).await;
+    sqlx::query("UPDATE side_effects SET idempotency_key='forge-release-v1:step'").execute(&pool).await?;
+    Ok((pool, effect))
+}
+
+/// Both operator tools can say that a commit or an archive never happened. Only
+/// that decision gives the step its key back.
+// boundary-no-op: same tools and principal rules; the decision vocabulary gains one value.
+#[tokio::test]
+async fn proposal_078_not_performed_frees_a_versioned_local_step_through_both_tools() -> anyhow::Result<()> {
+    for kind in [EffectKind::GitCommit, EffectKind::BuildArchive] {
+        for tool in ["side_effects.force_reconcile", "effects.clear_after_manual_verification"] {
+            let tempdir = TempDir::new()?;
+            let (pool, effect) = seed_native_effect(&tempdir, kind.clone()).await?;
+            let server = new_mcp_server(&pool);
+            let operator = Principal::new("test-operator", PrincipalClass::Operator);
+            let (request_id, key) = (uuid::Uuid::new_v4(), uuid::Uuid::now_v7().to_string());
+            for call in ["first", "replayed"] {
+                let reply = if tool == "side_effects.force_reconcile" {
+                    force_reconcile(&server, &effect, request_id, NOT_PERFORMED).await?
+                } else {
+                    let params = json!({"effect_id": effect, "disposition_id": request_id, "decision_json": NOT_PERFORMED});
+                    clear_through_mcp(&server, &operator, &params, &key).await?
+                };
+                assert!(reply.error.is_none(), "{tool} {call} call: {:?}", reply.error);
+            }
+            let resolved = side_effects::find_by_id(&pool, &effect).await?.unwrap();
+            assert_eq!(resolved.status, SideEffectStatus::Reconciled);
+            assert_eq!(resolved.idempotency_key, format!("released:{effect}:forge-release-v1:step"));
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn proposal_078_not_performed_is_refused_for_a_file_run_and_as_a_conflict() -> anyhow::Result<()> {
+    let tempdir = TempDir::new()?;
+    let (pool, effect) = seed_effect(&tempdir, EffectKind::GitCommit, None).await;
+    let server = new_mcp_server(&pool);
+    let refused = force_reconcile(&server, &effect, uuid::Uuid::new_v4(), NOT_PERFORMED).await?.error;
+    assert!(refused.is_some(), "a file run has no key to free");
+    let journal: Vec<(String, String)> = sqlx::query_as("SELECT result_status,error FROM command_journal WHERE command_type='ForceReconcileSideEffect'")
+        .fetch_all(&pool).await?;
+    assert!(matches!(&journal[..], [(status, error)] if status == "failed" && error.contains("not_performed")), "{journal:?}");
+
+    let params = json!({"effect_id": effect, "disposition_id": uuid::Uuid::new_v4(), "decision_json": NOT_PERFORMED});
+    let conflict = tools::effects::handle_effects_mark_conflict(&pool, &params, &op_principal()).await;
+    assert!(conflict.is_err_and(|e| e.to_string().contains("not_performed")));
+    assert_eq!(side_effects::find_by_id(&pool, &effect).await?.unwrap().status, SideEffectStatus::NeedsReconciliation);
+    Ok(())
+}
+
 async fn verify_native_force_denial(kind: EffectKind, expected_code: &str) -> anyhow::Result<()> {
     let tempdir = TempDir::new()?;
     let (pool, effect) = seed_effect(&tempdir, kind, None).await;
     set_versioned_api(&pool).await;
     let server = new_mcp_server(&pool);
-    let request = serde_json::from_value(json!({
-        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
-        "params": {"name": "side_effects.force_reconcile", "arguments": {
-            "side_effect_id": effect, "caller_request_id": uuid::Uuid::new_v4(),
-            "decision_json": json!({"schema_version": "side_effect_decision_v1", "decision": "manual_verified",
-                "operator_notes": "Operator independently checked the remote."}).to_string()
-        }}
-    }))?;
-    let error = server
-        .handle_request(request, &Principal::new("test-operator", PrincipalClass::Operator))
-        .await
+    let error = force_reconcile(&server, &effect, uuid::Uuid::new_v4(), FORCE_DECISION)
+        .await?
         .error
         .expect("generic force must defer to receiver verification");
     let detail = error.data.unwrap();

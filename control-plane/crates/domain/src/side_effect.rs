@@ -198,6 +198,54 @@ crate::enum_text::impl_text_codec! {
     }
 }
 
+/// Every logical step of a versioned release owns one key with this prefix.
+pub const NATIVE_RELEASE_KEY_PREFIX: &str = "forge-release-v1:";
+/// The operator checked that the operation never happened.
+pub const DECISION_NOT_PERFORMED: &str = "not_performed";
+/// The `decision` values of `side_effect_decision_v1`.
+pub const OPERATOR_DECISIONS: &[&str] = &[
+    "reconciled",
+    "unrecoverable",
+    "conflict",
+    "cleared",
+    "manual_verified",
+    DECISION_NOT_PERFORMED,
+];
+
+impl SideEffect {
+    /// Whether this decision lets the step run again, as only `not_performed` does.
+    ///
+    /// No receiver can show whether a commit or an archive happened, so the
+    /// operator's word decides. A push or an upload has a receiver to check, and
+    /// a file run records a new key for every attempt.
+    pub fn decision_frees_key(
+        &self,
+        new_status: &SideEffectStatus,
+        decision_json: &str,
+    ) -> Result<bool, String> {
+        let decision: Option<serde_json::Value> = serde_json::from_str(decision_json).ok();
+        if decision.is_none_or(|d| d["decision"] != DECISION_NOT_PERFORMED) {
+            return Ok(false);
+        }
+        if *new_status != SideEffectStatus::Reconciled {
+            return Err(format!(
+                "{DECISION_NOT_PERFORMED} resolves an effect, so it cannot mark one as {new_status}"
+            ));
+        }
+        if !matches!(
+            self.effect_kind,
+            EffectKind::GitCommit | EffectKind::BuildArchive
+        ) || !self.idempotency_key.starts_with(NATIVE_RELEASE_KEY_PREFIX)
+        {
+            return Err(format!(
+                "{DECISION_NOT_PERFORMED} applies only to a git_commit or build_archive of a versioned release, not to {} {}",
+                self.effect_kind, self.id
+            ));
+        }
+        Ok(true)
+    }
+}
+
 pub const FEATURE_RELEASE_SIDE_EFFECTS_ENABLED: &str = "CHAINWORKS_RELEASE_SIDE_EFFECTS_ENABLED";
 pub const FEATURE_P078_HEURISTIC_RETRY_GUARD_ENABLED: &str =
     "CHAINWORKS_P078_HEURISTIC_RETRY_GUARD_ENABLED";

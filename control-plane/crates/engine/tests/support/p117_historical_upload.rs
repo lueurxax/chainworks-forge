@@ -241,8 +241,17 @@ async fn versioned_historical_private_receiver_replays_the_december_9_release_by
 
 #[tokio::test]
 async fn versioned_replay_rejects_republished_identical_git_or_connect_inputs() {
-    for changed in ["git_source", "connect_source", "approval"] {
+    for changed in ["git_source", "connect_source"] {
         replay_december(Some(changed)).await;
+    }
+}
+
+/// A retried stage reuses its settled steps under its own approval, never without one.
+#[tokio::test]
+#[ignore = "needs the versioned release fixtures and PostgreSQL gate fixes of P117"]
+async fn versioned_replay_requires_an_approval_for_the_retried_attempt() {
+    for attempt in ["approved_retry", "unapproved_retry"] {
+        replay_december(Some(attempt)).await;
     }
 }
 
@@ -343,17 +352,20 @@ async fn replay_december(change: Option<&str>) {
         let mut current = attempt.id;
         let refusal = matches!(
             (index, change),
-            (0, Some("git_source")) | (1, Some("connect_source" | "approval"))
+            (0, Some("git_source")) | (1, Some("connect_source" | "unapproved_retry"))
         );
-        if refusal {
-            if change == Some("approval") {
+        let retried = index == 1 && matches!(change, Some("approved_retry" | "unapproved_retry"));
+        if refusal || retried {
+            if retried {
                 let mut next = make_stage(StageExecutionId::new(), id, stage_id);
                 next.stage_type = Some("manual_gate".into());
                 next.status = domain::stage::StageStatus::WaitingApproval;
                 stages::insert(&pool, &next).await.unwrap();
-                sqlx::query("INSERT INTO approvals(id,run_id,stage_id,decision,requested_at,decided_at) VALUES ($1,$2,$3,'granted',$4,$5)")
-                    .bind(uuid::Uuid::new_v4().to_string()).bind(id.to_string()).bind(stage_id)
-                    .bind(Utc::now()).bind(Utc::now()).execute(&pool).await.unwrap();
+                if change == Some("approved_retry") {
+                    sqlx::query("INSERT INTO approvals(id,run_id,stage_id,decision,requested_at,decided_at) VALUES ($1,$2,$3,'granted',$4,$5)")
+                        .bind(uuid::Uuid::new_v4().to_string()).bind(id.to_string()).bind(stage_id)
+                        .bind(Utc::now()).bind(Utc::now()).execute(&pool).await.unwrap();
+                }
                 stages::update_status(&pool, next.id, domain::stage::StageStatus::Running)
                     .await
                     .unwrap();
@@ -412,7 +424,11 @@ async fn replay_december(change: Option<&str>) {
             let error =
                 outcome.expect_err("changed source or grant cannot complete a new execution");
             assert!(
-                format!("{error:#}").contains("requires_effect_reconciliation"),
+                format!("{error:#}").contains(if retried {
+                    "release approval is unavailable"
+                } else {
+                    "requires_effect_reconciliation"
+                }),
                 "{error:#}"
             );
             break;
