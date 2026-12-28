@@ -490,6 +490,4 @@ async fn sweep_evidence_orphans_bounds_filter_and_dry_run_matrix() {
 }
 
 #[cfg(test)]
-mod pg_fixture {
-    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
-}
+use db::test_postgres as pg_fixture;

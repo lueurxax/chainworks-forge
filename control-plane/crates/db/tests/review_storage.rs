@@ -1105,6 +1105,4 @@ async fn system_approval_link_intent_survives_rollback_and_rejects_changed_basis
 }
 
 #[cfg(test)]
-mod pg_fixture {
-    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
-}
+use db::test_postgres as pg_fixture;

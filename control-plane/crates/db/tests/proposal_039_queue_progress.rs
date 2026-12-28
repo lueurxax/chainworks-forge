@@ -436,6 +436,4 @@ async fn claim_cursor_preserves_due_order_and_existing_kind_filters() {
 }
 
 #[cfg(test)]
-mod pg_fixture {
-    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
-}
+use db::test_postgres as pg_fixture;

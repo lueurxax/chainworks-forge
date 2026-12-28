@@ -732,6 +732,4 @@ async fn p113_native_receipt_rechecks_over_a_thousand_accepted_sources() -> Resu
 mod idea_paging;
 
 #[cfg(test)]
-mod pg_fixture {
-    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
-}
+use db::test_postgres as pg_fixture;

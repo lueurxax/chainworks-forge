@@ -1602,6 +1602,4 @@ async fn normalized_list_damaged_aggregate_receipt_and_missing_decision_identity
 }
 
 #[cfg(test)]
-mod pg_fixture {
-    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
-}
+use db::test_postgres as pg_fixture;

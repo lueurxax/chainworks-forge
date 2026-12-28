@@ -2,9 +2,7 @@ use chrono::Utc;
 use db::repos::{command_journal, startup_repairs};
 use domain::{ids::RunId, recovery_matrix};
 
-#[path = "registered_pool.rs"]
-mod pool_fixture;
-pub(super) use pool_fixture::registered_pool as setup_db;
+pub(super) use db::test_postgres::registered_pool as setup_db;
 
 /// Inserts a minimal idea + run row so stage_executions FKs are satisfied.
 pub(super) async fn insert_test_run(pool: &sqlx::PgPool, run_id: &str, ts: &str) {

@@ -699,6 +699,4 @@ async fn rejected_response_diagnostics_survive_restart_and_require_current_exact
 }
 
 #[cfg(test)]
-mod pg_fixture {
-    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
-}
+use db::test_postgres as pg_fixture;

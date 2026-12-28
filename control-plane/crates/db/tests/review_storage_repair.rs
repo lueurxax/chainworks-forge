@@ -175,6 +175,4 @@ async fn review_storage_legacy_repair_resumes_after_outage_without_restart() -> 
 }
 
 #[cfg(test)]
-mod pg_fixture {
-    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
-}
+use db::test_postgres as pg_fixture;

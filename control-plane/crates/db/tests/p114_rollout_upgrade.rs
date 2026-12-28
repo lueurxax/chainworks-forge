@@ -169,6 +169,4 @@ async fn p114_metrics_charge_rejected_repairs_and_publication_once() -> Result<(
 }
 
 #[cfg(test)]
-mod pg_fixture {
-    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
-}
+use db::test_postgres as pg_fixture;

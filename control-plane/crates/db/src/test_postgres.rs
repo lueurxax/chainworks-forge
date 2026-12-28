@@ -95,14 +95,11 @@ pub async fn registered(name: &str) -> Result<PgPool> {
     open_inner(name, 8, |options| options, true).await
 }
 
-pub async fn registered_with_writer(
-    name: &str,
-) -> Result<(PgPool, std::sync::Arc<db::writer::DbWriter>)> {
-    let pool = registered(name).await?;
-    let writer = db::writer::shared_writer_for(&pool)
+/// A fresh migrated in-memory pool with its own registered write queue.
+pub async fn registered_pool() -> PgPool {
+    registered("")
         .await
-        .context("shared_writer_missing")?;
-    Ok((pool, writer))
+        .expect("create registered in-memory test pool")
 }
 
 pub async fn open(name: &str) -> Result<PgPool> {

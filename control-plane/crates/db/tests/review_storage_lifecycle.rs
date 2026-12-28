@@ -1413,6 +1413,4 @@ async fn search_cursor_rechecks_nonreview_dependency_identity_before_release() -
 }
 
 #[cfg(test)]
-mod pg_fixture {
-    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
-}
+use db::test_postgres as pg_fixture;

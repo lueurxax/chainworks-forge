@@ -1,8 +1,7 @@
 #[path = "../../../test-support/carry-forward/storage.rs"]
 #[allow(dead_code)]
 mod continuation_fixture;
-#[path = "fixtures/registered_pool.rs"]
-mod registered_pool;
+use db::test_postgres as registered_pool;
 
 use db::repos::{run_continuation_witness as witness, run_continuations as c};
 use domain::ids::RunId;

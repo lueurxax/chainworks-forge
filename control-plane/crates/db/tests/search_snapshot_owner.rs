@@ -1428,6 +1428,4 @@ async fn bound_file_mirror_and_legacy_receipts_recheck_drift_and_revocation() ->
 }
 
 #[cfg(test)]
-mod pg_fixture {
-    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
-}
+use db::test_postgres as pg_fixture;

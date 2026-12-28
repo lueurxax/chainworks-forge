@@ -32,11 +32,7 @@ use domain::xcode_runtime::{
     XCODE_RUNTIME_OBSERVATION_MAX_BYTES, XCODE_RUNTIME_OBSERVATION_MAX_EVENTS,
 };
 
-async fn test_pool() -> sqlx::PgPool {
-    crate::pg_fixture::registered("")
-        .await
-        .expect("isolated PostgreSQL owner")
-}
+use db::test_postgres::registered_pool as test_pool;
 
 async fn seed_idea(title: &str, pool: &sqlx::PgPool) -> IdeaId {
     let idea = workflow::active_idea(IdeaId::new(), title, Utc::now());
@@ -1267,6 +1263,4 @@ async fn test_approval_inbox_projection_parity_vs_canonical() {
 }
 
 #[cfg(test)]
-mod pg_fixture {
-    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
-}
+use db::test_postgres as pg_fixture;
