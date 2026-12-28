@@ -10,7 +10,7 @@ use std::path::Path;
 use db::repos::runs;
 use db::repos::side_effects::{self, apply_operator_disposition_tx, DispositionOutcome};
 use domain::side_effect::{
-    EffectKind, SideEffect, SideEffectId, SideEffectStatus, MCP_ERROR_DISPOSITION_PAYLOAD_MISMATCH,
+    EffectKind, EffectRefusal, SideEffect, SideEffectId, SideEffectStatus, MCP_ERROR_DISPOSITION_PAYLOAD_MISMATCH,
     MCP_ERROR_EFFECT_NOT_FOUND, MCP_ERROR_INVALID_DISPOSITION, MCP_ERROR_INVALID_STATUS_TRANSITION,
 };
 
@@ -429,7 +429,7 @@ async fn apply_effect_disposition_write_unit(
             NativeReceiverCheck::Git(check) => engine::release::git_recovery::clear_tx(&mut tx,effect_id,check,disposition_id,decision_json,decision_json_hash,caller_principal_id)
                 .await.context(engine::release::git_recovery::GitReconciliationRequired)?,
             NativeReceiverCheck::Connect(check) => engine::release::connect_recovery::clear_tx(&mut tx,effect_id,check,disposition_id,decision_json,decision_json_hash,caller_principal_id)
-                .await.context("requires_effect_reconciliation: verify original Connect receiver")?,
+                .await.context(engine::release::connect_recovery::ConnectReconciliationRequired)?,
         };
         // A denied publication rolls back outputs, settlement, journal and cache claim together.
         receipt_access::admit_tx(&mut tx, effect_id, Some(&receipt), principal).await?;
@@ -685,11 +685,15 @@ fn disposition_outcome_reply(
             "disposition_id": disposition_id,
             "journal_id": journal_id
         })),
-        DispositionOutcome::PayloadMismatch => Err(anyhow::anyhow!(
-            "{MCP_ERROR_DISPOSITION_PAYLOAD_MISMATCH}: disposition_id {disposition_id} already used with different payload"
-        )),
-        DispositionOutcome::NotApplicable => Err(anyhow::anyhow!(
-            "{MCP_ERROR_INVALID_STATUS_TRANSITION}: effect {effect_id_str} {not_applicable_suffix}"
+        DispositionOutcome::PayloadMismatch => Err(EffectRefusal::not_applicable(
+            &SideEffectId::from_str(effect_id_str),
+            MCP_ERROR_DISPOSITION_PAYLOAD_MISMATCH,
+            format!("{MCP_ERROR_DISPOSITION_PAYLOAD_MISMATCH}: disposition_id {disposition_id} already used with different payload"),
+        )
+        .into()),
+        DispositionOutcome::NotApplicable => Err(invalid_transition(
+            &SideEffectId::from_str(effect_id_str),
+            format!("effect {effect_id_str} {not_applicable_suffix}"),
         )),
     }
 }
@@ -750,10 +754,10 @@ pub async fn handle_effects_mark_conflict(
         "is not in a state that allows mark_conflict",
         |effect, _| {
             if effect.status != SideEffectStatus::NeedsReconciliation {
-                anyhow::bail!(
-                    "{MCP_ERROR_INVALID_STATUS_TRANSITION}: cannot mark_conflict from status {} — only needs_reconciliation is allowed",
-                    effect.status
-                );
+                return Err(invalid_transition(
+                    &effect.id,
+                    format!("cannot mark_conflict from status {} — only needs_reconciliation is allowed", effect.status),
+                ));
             }
             Ok(())
         },
@@ -782,10 +786,10 @@ pub async fn handle_effects_mark_unrecoverable(
                     | SideEffectStatus::Conflict
                     | SideEffectStatus::Unrecoverable
             ) {
-                anyhow::bail!(
-                    "{MCP_ERROR_INVALID_STATUS_TRANSITION}: cannot mark_unrecoverable from status {}",
-                    effect.status
-                );
+                return Err(invalid_transition(
+                    &effect.id,
+                    format!("cannot mark_unrecoverable from status {}", effect.status),
+                ));
             }
             Ok(())
         },
@@ -815,10 +819,10 @@ pub async fn handle_effects_clear_after_manual_verification(
         None
     };
     if !native_delivery && !effect.status.is_unresolved() {
-        anyhow::bail!(
-            "{MCP_ERROR_INVALID_STATUS_TRANSITION}: effect {effect_id_str} is already in terminal status {}",
-            effect.status
-        );
+        return Err(invalid_transition(
+            &effect.id,
+            format!("effect {effect_id_str} is already in terminal status {}", effect.status),
+        ));
     }
     if !native_delivery {
         check_decision(&effect, &SideEffectStatus::Reconciled, decision_json)?;
@@ -868,8 +872,23 @@ fn check_decision(
 ) -> Result<()> {
     effect
         .decision_frees_key(new_status, decision_json)
-        .map_err(|reason| anyhow::anyhow!("{MCP_ERROR_INVALID_DISPOSITION}: {reason}"))?;
+        .map_err(|reason| {
+            EffectRefusal::invalid_decision(
+                &effect.id,
+                "effects.clear_after_manual_verification",
+                format!("{MCP_ERROR_INVALID_DISPOSITION}: {reason}"),
+            )
+        })?;
     Ok(())
+}
+
+fn invalid_transition(effect: &SideEffectId, detail: String) -> anyhow::Error {
+    EffectRefusal::not_applicable(
+        effect,
+        MCP_ERROR_INVALID_STATUS_TRANSITION,
+        format!("{MCP_ERROR_INVALID_STATUS_TRANSITION}: {detail}"),
+    )
+    .into()
 }
 
 fn validate_decision_v1_schema(value: &Value) -> Result<()> {

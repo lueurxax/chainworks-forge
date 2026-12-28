@@ -418,6 +418,202 @@ async fn proposal_078_not_performed_is_refused_for_a_file_run_and_as_a_conflict(
     Ok(())
 }
 
+async fn call_tool(server: &mcp_server::server::McpServer, name: &str, args: Value) -> anyhow::Result<mcp_server::protocol::JsonRpcResponse> {
+    let request = serde_json::from_value(json!({
+        "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": args}
+    }))?;
+    Ok(server.handle_request(request, &Principal::new("test-operator", PrincipalClass::Operator)).await)
+}
+
+fn decision_text(value: &str) -> String {
+    json!({"schema_version": "side_effect_decision_v1", "decision": value, "operator_notes": format!("Operator decided {value}.")}).to_string()
+}
+
+async fn decide(server: &mcp_server::server::McpServer, tool: &str, effect: &SideEffectId, value: &str) -> anyhow::Result<mcp_server::protocol::JsonRpcResponse> {
+    call_tool(server, tool, json!({
+        "effect_id": effect, "disposition_id": uuid::Uuid::new_v4(), "decision_json": decision_text(value),
+        "idempotency_key": uuid::Uuid::now_v7().to_string()
+    })).await
+}
+
+/// `conflict` and `unrecoverable` still block the run, so the next step that
+/// `effects.reconcile` recommends for them must be accepted.
+#[tokio::test]
+async fn proposal_078_an_interim_decision_does_not_block_the_final_one() -> anyhow::Result<()> {
+    const CLEAR: &str = "effects.clear_after_manual_verification";
+    let (conflict, unrecoverable) = (("effects.mark_conflict", "conflict"), ("effects.mark_unrecoverable", "unrecoverable"));
+    for interim in [vec![conflict], vec![unrecoverable], vec![conflict, unrecoverable]] {
+        let tempdir = TempDir::new()?;
+        let (pool, effect) = seed_native_effect(&tempdir, EffectKind::GitCommit).await?;
+        let server = new_mcp_server(&pool);
+        for (tool, value) in &interim {
+            let reply = decide(&server, tool, &effect, value).await?;
+            assert!(reply.error.is_none(), "{interim:?}: {tool}: {:?}", reply.error);
+            let held = side_effects::find_by_id(&pool, &effect).await?.unwrap();
+            assert!(held.status.is_unresolved(), "{interim:?}: {} still blocks the run", held.status);
+        }
+        let read = call_tool(&server, "effects.reconcile", json!({"effect_id": effect})).await?.result.unwrap();
+        assert!(read["content"][0]["text"].as_str().unwrap().contains(CLEAR), "{interim:?}: {read}");
+
+        let cleared = decide(&server, CLEAR, &effect, "manual_verified").await?;
+        assert!(cleared.error.is_none(), "{interim:?}: {:?}", cleared.error);
+        assert_eq!(side_effects::find_by_id(&pool, &effect).await?.unwrap().status, SideEffectStatus::Reconciled);
+    }
+    Ok(())
+}
+
+/// `side_effects.force_reconcile` resolves the effect, so it refuses a decision
+/// which says that the effect is not resolved.
+#[tokio::test]
+async fn proposal_078_force_reconcile_refuses_a_decision_that_resolves_nothing() -> anyhow::Result<()> {
+    for (value, tool) in [("conflict", "effects.mark_conflict"), ("unrecoverable", "effects.mark_unrecoverable")] {
+        let tempdir = TempDir::new()?;
+        let (pool, effect) = seed_native_effect(&tempdir, EffectKind::GitCommit).await?;
+        let server = new_mcp_server(&pool);
+        let reply = force_reconcile(&server, &effect, uuid::Uuid::new_v4(), &decision_text(value)).await?;
+        assert_effect_refusal(reply, Some(&effect), "invalid_disposition", tool, value);
+        assert_eq!(side_effects::find_by_id(&pool, &effect).await?.unwrap().status, SideEffectStatus::NeedsReconciliation);
+        let settlements: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM side_effect_settlements").fetch_one(&pool).await?;
+        assert_eq!(settlements, 0);
+        let journal: Vec<(String, String)> = sqlx::query_as("SELECT result_status,error FROM command_journal").fetch_all(&pool).await?;
+        assert!(matches!(&journal[..], [(status, error)] if status == "failed" && error.contains(value)), "{journal:?}");
+
+        // The recommended tool records the decision, and the run stays held.
+        assert!(decide(&server, tool, &effect, value).await?.error.is_none());
+        assert_eq!(side_effects::find_by_id(&pool, &effect).await?.unwrap().status.to_string(), value);
+    }
+    Ok(())
+}
+
+/// Give the seeded run a failed release gate of the versioned workflow.
+async fn seed_failed_versioned_gate(tempdir: &TempDir, kind: EffectKind) -> anyhow::Result<(sqlx::PgPool, SideEffectId, StageExecutionId)> {
+    const GATE: &str = "state_11_manual_release";
+    let (pool, effect) = seed_native_effect(tempdir, kind).await?;
+    let examples = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../examples");
+    let plan = workflow::compiler::compile(&format!("{examples}/workflows/full-mvp-live.yaml"), &format!("{examples}/agents/agents.yaml"))?;
+    assert!(plan.versioned_outputs);
+    sqlx::query("UPDATE runs SET status='blocked',current_state=$1,workflow_snapshot_json=$2,workflow_snapshot_hash=$3,catalog_snapshot_json=$4,catalog_snapshot_hash=$5")
+        .bind(GATE).bind(plan.workflow_snapshot_json).bind(plan.workflow_snapshot_hash)
+        .bind(plan.catalog_snapshot_json).bind(plan.catalog_snapshot_hash).execute(&pool).await?;
+    sqlx::query("UPDATE stage_executions SET stage_id=$1,stage_type='manual_gate',owner_agent='lead_orchestrator',status='failed',completed_at=started_at")
+        .bind(GATE).execute(&pool).await?;
+    let stage = side_effects::find_by_id(&pool, &effect).await?.unwrap().stage_execution_id;
+    Ok((pool, effect, stage))
+}
+
+/// A refusal by the ledger names the effect and the next step, and nothing else.
+#[tokio::test]
+async fn proposal_078_a_refused_release_retry_names_the_effect_and_the_next_step() -> anyhow::Result<()> {
+    for (status, reason, next) in [
+        ("needs_reconciliation", "requires_effect_reconciliation", "effects.reconcile"),
+        ("conflict", "requires_effect_reconciliation", "effects.reconcile"),
+        ("reconciled", "effect_must_not_run_again", "runs.cancel"),
+    ] {
+        let tempdir = TempDir::new()?;
+        let (pool, effect, stage) = seed_failed_versioned_gate(&tempdir, EffectKind::GitCommit).await?;
+        sqlx::query("UPDATE side_effects SET status=$1").bind(status).execute(&pool).await?;
+        let server = new_mcp_server(&pool);
+        let reply = call_tool(&server, "stages.retry", json!({"stage_execution_id": stage, "caller_request_id": uuid::Uuid::new_v4()})).await?;
+        assert_effect_refusal(reply, Some(&effect), reason, next, status);
+        if status != "reconciled" {
+            let run = side_effects::find_by_id(&pool, &effect).await?.unwrap().run_id;
+            let reply = call_tool(&server, "runs.cancel", json!({"run_id": run, "caller_request_id": uuid::Uuid::new_v4()})).await?;
+            assert_effect_refusal(reply, Some(&effect), reason, next, "cancel");
+        }
+    }
+    Ok(())
+}
+
+/// The effect may belong to an earlier attempt. One release agent can never run
+/// alone, whatever the ledger holds, so that refusal names no effect.
+#[tokio::test]
+async fn proposal_078_a_refused_release_retry_covers_earlier_attempts_and_single_agents() -> anyhow::Result<()> {
+    let tempdir = TempDir::new()?;
+    let (pool, effect, earlier) = seed_failed_versioned_gate(&tempdir, EffectKind::GitPush).await?;
+    let first = stages::find_by_id(&pool, earlier).await?.unwrap();
+    let latest = StageExecution { id: StageExecutionId::new(), started_at: Utc::now() + chrono::Duration::hours(1), attempt_number: 2, ..first };
+    stages::insert(&pool, &latest).await?;
+    let server = new_mcp_server(&pool);
+    let retry = |agent: Option<String>| {
+        let mut args = json!({"stage_execution_id": latest.id, "caller_request_id": uuid::Uuid::new_v4()});
+        if let Some(agent) = agent {
+            args["agent_execution_id"] = json!(agent);
+        }
+        call_tool(&server, "stages.retry", args)
+    };
+    assert_effect_refusal(retry(None).await?, Some(&effect), "requires_effect_reconciliation", "effects.reconcile", "earlier attempt");
+
+    let agent = uuid::Uuid::new_v4().to_string();
+    sqlx::query("INSERT INTO agent_executions(id,stage_execution_id,owner_id,agent_id,provider,status,started_at) VALUES ($1,$2,$3,'commit_and_push_to_github','native','failed',$4)")
+        .bind(&agent).bind(latest.id.to_string()).bind(latest.id.to_string()).bind(Utc::now().to_rfc3339()).execute(&pool).await?;
+    assert_effect_refusal(retry(Some(agent)).await?, None, "retry_whole_stage", "stages.retry", "single agent");
+    assert_eq!(stages::list_by_run(&pool, latest.run_id).await?.len(), 2, "a refused retry starts nothing");
+    Ok(())
+}
+
+/// The same for a `not_performed` that the ledger cannot accept.
+#[tokio::test]
+async fn proposal_078_a_refused_not_performed_names_the_effect_and_the_next_step() -> anyhow::Result<()> {
+    const CLEAR: &str = "effects.clear_after_manual_verification";
+    for tool in ["side_effects.force_reconcile", CLEAR, "effects.mark_conflict", "effects.mark_unrecoverable"] {
+        let tempdir = TempDir::new()?;
+        let (pool, effect) = seed_effect(&tempdir, EffectKind::GitCommit, None).await;
+        let server = new_mcp_server(&pool);
+        let reply = if tool == "side_effects.force_reconcile" {
+            force_reconcile(&server, &effect, uuid::Uuid::new_v4(), NOT_PERFORMED).await?
+        } else {
+            decide(&server, tool, &effect, "not_performed").await?
+        };
+        assert_effect_refusal(reply, Some(&effect), "invalid_disposition", CLEAR, tool);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn proposal_078_a_final_decision_cannot_be_replaced_by_not_performed() -> anyhow::Result<()> {
+    for tool in ["side_effects.force_reconcile", "effects.clear_after_manual_verification"] {
+        let tempdir = TempDir::new()?;
+        let (pool, effect) = seed_native_effect(&tempdir, EffectKind::GitCommit).await?;
+        let server = new_mcp_server(&pool);
+        assert!(force_reconcile(&server, &effect, uuid::Uuid::new_v4(), FORCE_DECISION).await?.error.is_none());
+        let reply = if tool == "side_effects.force_reconcile" {
+            force_reconcile(&server, &effect, uuid::Uuid::new_v4(), NOT_PERFORMED).await?
+        } else {
+            decide(&server, tool, &effect, "not_performed").await?
+        };
+        assert_effect_refusal(reply, Some(&effect), "invalid_status_transition", "effects.inspect", tool);
+        assert_eq!(side_effects::find_by_id(&pool, &effect).await?.unwrap().idempotency_key, "forge-release-v1:step");
+    }
+    Ok(())
+}
+
+/// A push and an upload have a receiver to check, whatever the operator says.
+#[tokio::test]
+async fn proposal_078_not_performed_for_a_delivery_asks_for_its_receiver() -> anyhow::Result<()> {
+    for (kind, code) in [
+        (EffectKind::GitPush, "GIT_PUSH_RECONCILIATION_REQUIRED"),
+        (EffectKind::ConnectUpload, "CONNECT_UPLOAD_RECONCILIATION_REQUIRED"),
+    ] {
+        let tempdir = TempDir::new()?;
+        let (pool, effect) = seed_native_effect(&tempdir, kind).await?;
+        let refused = decide(&new_mcp_server(&pool), "effects.clear_after_manual_verification", &effect, "not_performed").await?.error.unwrap();
+        assert_eq!(refused.message, code);
+        assert_eq!(side_effects::find_by_id(&pool, &effect).await?.unwrap().status, SideEffectStatus::NeedsReconciliation);
+    }
+    Ok(())
+}
+
+fn assert_effect_refusal(reply: mcp_server::protocol::JsonRpcResponse, effect: Option<&SideEffectId>, reason: &str, next: &str, case: &str) {
+    let error = reply.error.unwrap_or_else(|| panic!("{case}: must be refused"));
+    let mut data = error.data.clone().unwrap_or_default();
+    assert_eq!((error.code, error.message.as_str()), (-32009, "side_effect_not_reconcilable"), "{case}: {data}");
+    data.as_object_mut().unwrap().remove("request_id");
+    assert_eq!(data, json!({
+        "code": "side_effect_not_reconcilable", "reason": reason, "effect_id": effect,
+        "retry_forbidden": true, "recommended_mcp_tool": next
+    }), "{case}");
+}
+
 async fn verify_native_force_denial(kind: EffectKind, expected_code: &str) -> anyhow::Result<()> {
     let tempdir = TempDir::new()?;
     let (pool, effect) = seed_effect(&tempdir, kind, None).await;
@@ -456,15 +652,48 @@ async fn clear_through_mcp(
 
 #[tokio::test]
 async fn native_git_recovery_publishes_once_and_advances_original_invoke() -> anyhow::Result<()> {
-    verify_native_git_recovery(false).await
+    verify_native_git_recovery(false, false).await
 }
 
 #[tokio::test]
 async fn native_git_recovery_reuses_manifest_from_bound_prior_execution() -> anyhow::Result<()> {
-    verify_native_git_recovery(true).await
+    verify_native_git_recovery(true, false).await
 }
 
-async fn verify_native_git_recovery(reused: bool) -> anyhow::Result<()> {
+#[tokio::test]
+#[ignore = "needs the versioned release fixtures and PostgreSQL gate fixes of P117"]
+async fn native_git_recovery_replaces_an_interim_decision() -> anyhow::Result<()> {
+    verify_native_git_recovery(false, true).await
+}
+
+/// `conflict` and `unrecoverable` are not final, so the verified receiver replaces them.
+async fn clear_push_after_interim_decisions(pool: &sqlx::PgPool, effect: &SideEffectId, params: &Value) -> anyhow::Result<()> {
+    use engine::release::git_recovery;
+
+    sqlx::query("UPDATE side_effects SET status='needs_reconciliation' WHERE id=$1").bind(effect.as_ref()).execute(pool).await?;
+    let server = new_mcp_server(pool);
+    for (tool, value) in [("effects.mark_conflict", "conflict"), ("effects.mark_unrecoverable", "unrecoverable")] {
+        let reply = decide(&server, tool, effect, value).await?;
+        assert!(reply.error.is_none(), "{tool}: {:?}", reply.error);
+    }
+    let marked = side_effects::find_by_id(pool, effect).await?.unwrap();
+    assert_eq!(marked.status, SideEffectStatus::Unrecoverable);
+
+    let check = git_recovery::observe(pool, &marked).await;
+    let (disposition, decision) = (params["disposition_id"].as_str().unwrap(), params["decision_json"].as_str().unwrap());
+    let hash = db::evidence_spool::sha256_hex(decision.as_bytes());
+    let mut tx = db::writer::begin_repository_transaction(pool, "test.release.recovery").await?;
+    let (applied, _) = git_recovery::clear_tx(&mut tx, effect, &check, disposition, decision, &hash, "test").await?;
+    assert!(applied);
+    tx.commit().await?;
+    assert_eq!(side_effects::find_by_id(pool, effect).await?.unwrap().status, SideEffectStatus::Reconciled);
+    let settled: Vec<(String, String, bool)> = sqlx::query_as("SELECT disposition_id,settlement_status,receipt_artifact_id IS NOT NULL FROM side_effect_settlements WHERE side_effect_id=$1")
+        .bind(effect.as_ref()).fetch_all(pool).await?;
+    assert_eq!(settled, [(disposition.to_owned(), "reconciled".to_owned(), true)]);
+    Ok(())
+}
+
+async fn verify_native_git_recovery(reused: bool, interim: bool) -> anyhow::Result<()> {
     use db::evidence_spool::sha256_hex;
     use std::process::Command;
 
@@ -560,6 +789,9 @@ async fn verify_native_git_recovery(reused: bool) -> anyhow::Result<()> {
         "schema_version": "side_effect_decision_v1", "decision": "manual_verified", "effect_id": effect_id,
         "operator_notes": "Confirmed exact Git ref", "verified_commit": commit, "verified_ref": target
     }).to_string()});
+    if interim {
+        return clear_push_after_interim_decisions(&pool, &effect_id, &params).await;
+    }
     let principal = op_principal();
     let provisional = tools::effects::handle_effects_reconcile(&pool, &json!({"effect_id": manifest_id}), &principal).await?;
     assert_eq!(provisional["report_details"]["receipt"]["sha256"], sha256_hex(manifest.as_bytes()));

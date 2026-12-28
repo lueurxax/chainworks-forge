@@ -296,7 +296,7 @@ Retry and release-side-effect operations are fail-closed. A retry or release com
 
 The rejection writes a `p082_rejected_command_error_v1` envelope with `reason_code=requires_effect_reconciliation`. No side-effect ledger rows are modified during rejection. The operator must resolve the side-effect state through the dedicated reconciliation path before retry is permitted.
 
-A `reconciled` `git_commit` or `build_archive` of a versioned release also rejects the retry of its stage, unless the operator's decision was `not_performed`. See [Retrying a versioned commit or archive](release-gate.md#retrying-a-versioned-commit-or-archive).
+A `reconciled` `git_commit` or `build_archive` of a versioned release also rejects the retry of its stage, unless the operator's decision was `not_performed`. The MCP error [names the effect and the next tool](mcp-northbound-control-plane-server.md#side-effect-refusals). See [Retrying a versioned commit or archive](release-gate.md#retrying-a-versioned-commit-or-archive).
 
 ---
 

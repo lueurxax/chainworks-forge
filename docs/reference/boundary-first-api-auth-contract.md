@@ -159,6 +159,7 @@ Extensions use **camelCase**: `reasonCode`, `rowId`, `callerClass`, `requestId`,
 - **Unknown tools**: JSON-RPC `-32601` (method not found).
 - **Known but denied tools**: JSON-RPC `-32004` with `data.reason_code`, `caller_class`, `row_id`, `request_id`, `boundary_policy_version`.
 - **Internal dispatch errors**: JSON-RPC `-32603` with `message = "INTERNAL"` and `data = { code: "INTERNAL", request_id }`. The underlying error is logged server-side and not echoed to the client.
+- **Side-effect refusals**: JSON-RPC `-32009` with [the effect and the next tool](mcp-northbound-control-plane-server.md#side-effect-refusals). The error text is logged server-side only.
 - `tools/list` omits denied tools; decision rows never append `command_journal`.
 - `initialize` exposes `boundary_policy` capability after Phase 4 shadow: `{matrix_id, schema_version, capability_schema_version: 1, mode, denied_known_tool_code: -32004, field_casing: "snake_case"}`.
 

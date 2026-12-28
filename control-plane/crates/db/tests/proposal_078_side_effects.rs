@@ -447,6 +447,81 @@ async fn proposal_078_not_performed_is_refused_where_it_cannot_free_a_key() {
     }
 }
 
+async fn decide(pool: &sqlx::PgPool, id: &SideEffectId, status: SideEffectStatus, disposition: &str, value: &str) -> anyhow::Result<DispositionOutcome> {
+    let text = decision(value);
+    db::repos::side_effects::apply_operator_disposition(pool, id, status, "mcp_operator", disposition, &text, &decision_hash(&text), "op", Utc::now()).await
+}
+
+async fn settlement_rows(pool: &sqlx::PgPool, id: &SideEffectId) -> Vec<(String, String, Option<String>, Option<String>, Option<String>)> {
+    sqlx::query_as("SELECT settlement_status,settlement_source,disposition_id,receipt_artifact_id,settlement_attempt_id FROM side_effect_settlements WHERE side_effect_id=$1")
+        .bind(id.as_ref()).fetch_all(pool).await.unwrap()
+}
+
+async fn replaced_rows(pool: &sqlx::PgPool, id: &SideEffectId) -> Vec<serde_json::Value> {
+    let rows: Vec<(String, String)> = sqlx::query_as("SELECT result_status,payload_json FROM command_journal WHERE command_type='SideEffectSettlementReplaced' ORDER BY created_at,id")
+        .fetch_all(pool).await.unwrap();
+    rows.into_iter().map(|(status, payload)| {
+        assert_eq!(status, "completed");
+        serde_json::from_str::<serde_json::Value>(&payload).unwrap()
+    }).filter(|payload| payload["effect_id"] == id.as_ref()).collect()
+}
+
+/// The ledger keeps the last decision and the journal keeps every one before it.
+/// A replay of a replaced decision neither applies it again nor claims it holds.
+#[tokio::test]
+async fn proposal_078_a_new_decision_replaces_an_interim_one_and_journals_it() {
+    use SideEffectStatus::{Conflict, Reconciled, Unrecoverable};
+    let (pool, _, _, effect) = setup_needs_recon("interim", EffectKind::GitCommit, "tgt").await;
+    for (status, id) in [(Conflict, "first"), (Unrecoverable, "second"), (Unrecoverable, "third")] {
+        let value = status.to_string();
+        assert_eq!(decide(&pool, &effect.id, status, id, &value).await.unwrap(), DispositionOutcome::Applied, "{id}");
+    }
+    assert_eq!(decide(&pool, &effect.id, Unrecoverable, "third", "unrecoverable").await.unwrap(), DispositionOutcome::AlreadyApplied);
+    assert_eq!(decide(&pool, &effect.id, Unrecoverable, "second", "unrecoverable").await.unwrap(), DispositionOutcome::NotApplicable, "a replaced decision must not come back");
+    assert_eq!(decide(&pool, &effect.id, Reconciled, "final", "manual_verified").await.unwrap(), DispositionOutcome::Applied);
+    assert_eq!(decide(&pool, &effect.id, Conflict, "late", "conflict").await.unwrap(), DispositionOutcome::NotApplicable, "a final decision stays");
+
+    assert_eq!(load_effect(&pool, &effect.id).await.status, Reconciled);
+    assert_eq!(settlement_rows(&pool, &effect.id).await, [("reconciled".into(), "mcp_operator".into(), Some("final".into()), None, None)]);
+    let history: Vec<_> = replaced_rows(&pool, &effect.id).await.iter().map(|entry| (
+        entry["settlement"]["disposition_id"].as_str().unwrap().to_owned(),
+        entry["replaced_by_disposition_id"].as_str().unwrap().to_owned(),
+        entry["settlement"]["decision_json"].as_str().unwrap().to_owned(),
+    )).collect();
+    assert_eq!(history, [
+        ("first".into(), "second".into(), decision("conflict")),
+        ("second".into(), "third".into(), decision("unrecoverable")),
+        ("third".into(), "final".into(), decision("unrecoverable")),
+    ]);
+}
+
+/// An executor settled the effect and its evidence failed later. The operator can
+/// clear it, but not by saying that the operation never happened.
+#[tokio::test]
+async fn proposal_078_an_effect_with_failed_evidence_can_be_cleared_but_not_released() {
+    let pool = test_pool().await;
+    let effect = insert_native_needs_recon(&pool, "evidence", EffectKind::GitCommit).await;
+    let now = Utc::now().to_rfc3339();
+    sqlx::query("INSERT INTO side_effect_attempts(id,side_effect_id,attempt_number,owner_instance_id,started_at) VALUES('attempt',$1,1,'executor',$2)")
+        .bind(effect.id.as_ref()).bind(&now).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO side_effect_settlements(id,side_effect_id,settlement_status,settlement_source,receipt_artifact_id,applied_at,settlement_attempt_id) VALUES('settled',$1,'settled','executor','receipt',$2,'attempt')")
+        .bind(effect.id.as_ref()).bind(&now).execute(&pool).await.unwrap();
+    sqlx::query("UPDATE side_effects SET settlement_txn_id='txn',status='settled' WHERE id=$1").bind(effect.id.as_ref()).execute(&pool).await.unwrap();
+    let settled = load_effect(&pool, &effect.id).await;
+    assert!(db::repos::side_effects::mark_settled_evidence_failed(&pool, &effect.id, settled.updated_at, "bad_evidence", "gone", Utc::now()).await.unwrap());
+
+    let refused = decide(&pool, &effect.id, SideEffectStatus::Reconciled, "release", "not_performed").await;
+    assert!(refused.is_err_and(|e| e.to_string().contains("settled as performed")));
+    assert_eq!(load_effect(&pool, &effect.id).await.idempotency_key, effect.idempotency_key);
+
+    assert_eq!(decide(&pool, &effect.id, SideEffectStatus::Reconciled, "clear", "manual_verified").await.unwrap(), DispositionOutcome::Applied);
+    assert_eq!(settlement_rows(&pool, &effect.id).await, [(
+        "reconciled".into(), "mcp_operator".into(), Some("clear".into()), Some("receipt".into()), Some("attempt".into()),
+    )]);
+    let history = replaced_rows(&pool, &effect.id).await;
+    assert!(matches!(&history[..], [entry] if entry["settlement"]["settlement_source"] == "executor"), "{history:?}");
+}
+
 #[tokio::test]
 async fn proposal_078_list_unresolved_bounded_by_100() {
     let (pool, run_id, stage_id) = (test_pool().await, RunId::new(), StageExecutionId::new());

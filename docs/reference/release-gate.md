@@ -175,7 +175,7 @@ A push and an upload have a receiver that Forge can check. A commit and an archi
 | Any other | It happened, or its outcome is not stated. | It never runs again, and `stages.retry` refuses the stage. |
 
 1. Wait until the stage has failed or is blocked, then inspect the worktree or the artifact root. After a daemon crash, also check that no `git` or `xcodebuild` process of the release is still running.
-2. Record `not_performed` through `side_effects.force_reconcile` or `effects.clear_after_manual_verification`. The effect becomes `reconciled` and gives up its idempotency key, which the row keeps as `released:<effect id>:<key>`.
+2. Record `not_performed` through `side_effects.force_reconcile` or `effects.clear_after_manual_verification`. The effect becomes `reconciled` and gives up its idempotency key, which the row keeps as `released:<effect id>:<key>`. Forge refuses the decision if it already recorded the step as performed.
 3. Call `stages.retry` for the whole stage. One release agent cannot be retried alone. The retry is refused while any attempt of the stage has an unresolved effect, or a commit or archive that was resolved with another decision.
 4. Approve the new attempt. Nothing runs before that approval.
 
@@ -330,7 +330,7 @@ The durable ledger uses three primary tables in PostgreSQL:
 |---|---|
 | `side_effects` | Header record for the irreversible intent, with status and idempotency key. |
 | `side_effect_attempts` | Individual attempt records with timestamps and raw result evidence. |
-| `side_effect_settlements` | Authoritative settlement or manual reconciliation records. |
+| `side_effect_settlements` | The latest settlement or operator decision of each effect. A replaced one is kept in `command_journal`. |
 
 ## Implementation Surface
 

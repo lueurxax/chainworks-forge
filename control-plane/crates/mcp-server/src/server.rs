@@ -71,6 +71,30 @@ fn reconciliation_required_resp(
     )
 }
 
+/// The ledger refused the command. Report which effect and what to call next.
+fn effect_refusal_resp(
+    id: Option<serde_json::Value>,
+    effect_id: Option<&str>,
+    reason: &str,
+    recommended_mcp_tool: &str,
+    request_id: Option<String>,
+) -> JsonRpcResponse {
+    let code = domain::commands::P083LifecycleDenialCode::SideEffectNotReconcilable.as_str();
+    JsonRpcResponse::error_with_data(
+        id,
+        -32009,
+        code,
+        serde_json::json!({
+            "code": code,
+            "reason": reason,
+            "effect_id": effect_id,
+            "retry_forbidden": true,
+            "recommended_mcp_tool": recommended_mcp_tool,
+            "request_id": request_id,
+        }),
+    )
+}
+
 fn text_content_payload(text: String) -> serde_json::Value {
     serde_json::json!({ "content": [{ "type": "text", "text": text }] })
 }
@@ -994,10 +1018,13 @@ impl McpServer {
                         let rid = crate::request_context::current_request_id();
                         let error_text = e.to_string();
                         if let Some(hold) = e.downcast_ref::<tools::stages::GitPushRetryHold>() {
-                            let code = domain::commands::P083LifecycleDenialCode::SideEffectNotReconcilable.as_str();
-                            return JsonRpcResponse::error_with_data(id, -32009, code,
-                                serde_json::json!({"code":code,"reason":domain::side_effect::MCP_ERROR_REQUIRES_RECONCILIATION,
-                                 "effect_id":hold.0,"retry_forbidden":true,"recommended_mcp_tool":"effects.reconcile","request_id":rid}));
+                            return effect_refusal_resp(id, Some(&hold.0), domain::side_effect::MCP_ERROR_REQUIRES_RECONCILIATION, "effects.reconcile", rid);
+                        }
+                        if let Some(refusal) = e.downcast_ref::<domain::side_effect::EffectRefusal>() {
+                            // The refusal's text stays here: it may quote internal state.
+                            tracing::warn!(error = %e, request_id = ?rid, tool = %canonical_tool_name, "mcp_tools_call: refused by the effect ledger");
+                            let effect = refusal.effect_id.as_ref().map(AsRef::as_ref);
+                            return effect_refusal_resp(id, effect, refusal.reason, refusal.recommended_mcp_tool, rid);
                         }
                         if e.is::<engine::release::git_recovery::GitReconciliationRequired>() {
                             return reconciliation_required_resp(id, "GIT_PUSH_RECONCILIATION_REQUIRED", rid);
