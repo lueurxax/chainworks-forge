@@ -76,99 +76,68 @@ async fn insert_p051_test_agent_execution(pool: &sqlx::PgPool) -> AgentExecution
     let stage = StageExecution {
         owner_agent: Some("xcode_agent".into()),
         provider: Some("codex".into()),
-        ..workflow::running_stage(
-            StageExecutionId::new(),
-            run_id,
-            "stage-p051",
-            "Stage P051",
-            Utc::now(),
-        )
+        ..workflow::running_stage(StageExecutionId::new(), run_id, "stage-p051", "Stage P051", Utc::now())
     };
     stages::insert(pool, &stage).await.unwrap();
     let execution = AgentExecution {
         agent_id: "xcode_agent".into(),
         provider: "codex".into(),
-        model: crate::test_records::agent_execution().model,
-        ..crate::test_records::test_execution(Some(stage.id))
+        model: test_records::agent_execution().model,
+        ..test_records::test_execution(Some(stage.id))
     };
     agent_executions::insert(pool, &execution).await.unwrap();
     execution.id
 }
 
-async fn load_xcode_obs(
-    pool: &sqlx::PgPool,
-    execution_id: AgentExecutionId,
-) -> XcodeRuntimeObservation {
-    let found = agent_executions::find_by_id(pool, execution_id)
-        .await
-        .unwrap()
-        .expect("execution should exist");
-    serde_json::from_str(
-        found
-            .actual_xcode_runtime_observation_json
-            .as_deref()
-            .expect("observation should be persisted"),
-    )
-    .unwrap()
+async fn load_xcode_obs(pool: &sqlx::PgPool, execution_id: AgentExecutionId) -> XcodeRuntimeObservation {
+    let found = agent_executions::find_by_id(pool, execution_id).await.unwrap().expect("execution should exist");
+    serde_json::from_str(found.actual_xcode_runtime_observation_json.as_deref().expect("observation should be persisted")).unwrap()
 }
 
-async fn find_active_proj(
-    pool: &sqlx::PgPool,
-    run_id: RunId,
-) -> db::repos::projections::RunProjectionRow {
-    projections::list_active_projection(pool)
-        .await
-        .unwrap()
-        .into_iter()
-        .find(|r| r.id == run_id.to_string())
-        .expect("run missing from active projection")
+async fn find_active_proj(pool: &sqlx::PgPool, run_id: RunId) -> db::repos::projections::RunProjectionRow {
+    projections::list_active_projection(pool).await.unwrap().into_iter()
+        .find(|r| r.id == run_id.to_string()).expect("run missing from active projection")
 }
 
-async fn find_run_proj(
-    pool: &sqlx::PgPool,
-    run_id: RunId,
-) -> db::repos::projections::RunProjectionRow {
-    projections::find_run_projection(pool, &run_id.to_string())
-        .await
-        .unwrap()
-        .expect("run projection")
+async fn find_run_proj(pool: &sqlx::PgPool, run_id: RunId) -> db::repos::projections::RunProjectionRow {
+    projections::find_run_projection(pool, &run_id.to_string()).await.unwrap().expect("run projection")
 }
 
-fn make_stage(
-    run_id: RunId,
-    stage_id: &str,
-    label: &str,
-    status: StageStatus,
-    settlement_kind: Option<StageSettlementKind>,
-) -> StageExecution {
+fn make_stage(run_id: RunId, stage_id: &str, label: &str, status: StageStatus, settlement_kind: Option<StageSettlementKind>) -> StageExecution {
     let now = Utc::now();
     StageExecution {
-        stage_id: stage_id.into(),
-        label: label.into(),
-        status,
-        settlement_kind: settlement_kind.clone(),
-        started_at: now,
-        completed_at: settlement_kind.map(|_| now),
-        ..crate::test_records::test_stage(run_id)
+        stage_id: stage_id.into(), label: label.into(), status,
+        settlement_kind: settlement_kind.clone(), started_at: now, completed_at: settlement_kind.map(|_| now),
+        ..test_records::test_stage(run_id)
     }
 }
 
-fn make_approval(
-    run_id: RunId,
-    stage_id: &str,
-    decision: ApprovalDecision,
-    requested_at: chrono::DateTime<Utc>,
-) -> Approval {
-    let decided_at =
-        matches!(decision, ApprovalDecision::Granted | ApprovalDecision::Rejected)
-            .then_some(requested_at);
-    Approval {
-        stage_id: stage_id.into(),
-        decision,
-        requested_at,
-        decided_at,
-        expires_at: None,
-        ..crate::test_records::test_approval(run_id)
+fn make_approval(run_id: RunId, stage_id: &str, decision: ApprovalDecision, requested_at: chrono::DateTime<Utc>) -> Approval {
+    let decided_at = matches!(decision, ApprovalDecision::Granted | ApprovalDecision::Rejected).then_some(requested_at);
+    Approval { stage_id: stage_id.into(), decision, requested_at, decided_at, expires_at: None, ..test_records::test_approval(run_id) }
+}
+
+fn make_artifact(run_id: RunId, stage_id: &str, agent_id: &str, name: &str, contract_id: &str, file_path: &str, provider: &str) -> Artifact {
+    Artifact {
+        stage_id: stage_id.into(), agent_id: agent_id.into(), name: name.into(),
+        contract_id: contract_id.into(), file_path: file_path.into(), provider: provider.into(),
+        ..test_records::test_artifact(run_id)
+    }
+}
+
+fn run_with_dirs(idea_id: IdeaId, wf_id: &str, wf_title: &str, ws: &str, art: &str) -> Run {
+    Run { workspace_root: ws.into(), artifact_root: art.into(), ..workflow::running_run(RunId::new(), idea_id, wf_id, wf_title, Utc::now()) }
+}
+
+fn steward_run(run_id: RunId, idea_id: IdeaId, wf_id: &str, wf_title: &str, now: chrono::DateTime<Utc>) -> Run {
+    Run {
+        workflow_family: Some("mvp_live".into()),
+        project_key: Some("crypto-savings".into()),
+        risk_class: Some("high".into()),
+        stack: Some("swiftui".into()),
+        workflow_snapshot_hash: Some("a".repeat(64)),
+        catalog_snapshot_hash: Some("b".repeat(64)),
+        ..workflow::running_run(run_id, idea_id, wf_id, wf_title, now)
     }
 }
 
@@ -219,13 +188,11 @@ async fn append_observation(
 async fn p017_mediation_owned_agent_execution_does_not_require_stage_execution() {
     let pool = test_pool().await;
     let execution = insert_mediation_execution(&pool, "mediation-001").await;
-    let stored = agent_executions::find_by_id(&pool, execution.id)
-        .await
-        .expect("find execution")
-        .expect("execution exists");
-    assert_eq!(stored.stage_execution_id, None);
-    assert_eq!(stored.owner_kind.as_deref(), Some("lead_conflict_mediation"));
-    assert_eq!(stored.owner_id.as_deref(), Some("mediation-001"));
+    let stored = agent_executions::find_by_id(&pool, execution.id).await.expect("find execution").expect("execution exists");
+    assert_eq!(
+        (stored.stage_execution_id, stored.owner_kind.as_deref(), stored.owner_id.as_deref()),
+        (None, Some("lead_conflict_mediation"), Some("mediation-001")),
+    );
 }
 
 #[tokio::test]
@@ -237,65 +204,37 @@ async fn p017_mediation_owned_retry_budget_and_artifact_claims_are_owner_keyed()
 
     let mut tx = pool.begin().await.unwrap();
     let ledger = agent_retry_budget_ledger::upsert_quota_failure_for_owner_tx(
-        &mut tx,
-        run_id,
-        OwnerKind::LeadConflictMediation,
-        "mediation-claim-001".into(),
-        None,
-        execution.id,
-        None,
-    )
-    .await
-    .unwrap();
+        &mut tx, run_id, OwnerKind::LeadConflictMediation, "mediation-claim-001".into(), None, execution.id, None,
+    ).await.unwrap();
     let owner_rows = agent_retry_budget_ledger::list_quota_for_owner_tx(
-        &mut tx,
-        run_id,
-        OwnerKind::LeadConflictMediation,
-        "mediation-claim-001",
-    )
-    .await
-    .unwrap();
+        &mut tx, run_id, OwnerKind::LeadConflictMediation, "mediation-claim-001",
+    ).await.unwrap();
     tx.commit().await.unwrap();
 
-    assert_eq!(ledger.stage_execution_id, None);
-    assert_eq!(ledger.owner_kind, OwnerKind::LeadConflictMediation);
-    assert_eq!(ledger.owner_id, "mediation-claim-001");
-    assert_eq!(owner_rows.len(), 1);
-    assert_eq!(owner_rows[0].id, ledger.id);
+    assert_eq!(
+        (ledger.stage_execution_id, ledger.owner_kind, ledger.owner_id.as_str(), owner_rows.len(), owner_rows[0].id.as_str()),
+        (None, OwnerKind::LeadConflictMediation, "mediation-claim-001", 1, ledger.id.as_str()),
+    );
 
     let key = ArtifactSourceGenerationClaimKey {
-        run_id,
-        owner_kind: OwnerKind::LeadConflictMediation,
-        owner_id: "mediation-claim-001".into(),
-        stage_execution_id: None,
-        agent_execution_id: execution.id,
-        source_work_item_id: "lead-mediation-work-item".into(),
+        run_id, owner_kind: OwnerKind::LeadConflictMediation, owner_id: "mediation-claim-001".into(),
+        stage_execution_id: None, agent_execution_id: execution.id, source_work_item_id: "lead-mediation-work-item".into(),
     };
     artifact_contract_repos::insert_source_generation_claim(
         &pool,
         ArtifactSourceGenerationClaim {
-            key: key.clone(),
-            current_session_generation_id: Some("generation-1".into()),
-            claim_state: ArtifactSourceClaimState::Active,
-            superseding_work_item_id: None,
-            superseded_by_agent_execution_id: None,
-            supersession_journal_id: None,
-            superseded_at: None,
-            closed_at: None,
-            created_at: now,
-            updated_at: now,
+            key: key.clone(), current_session_generation_id: Some("generation-1".into()),
+            claim_state: ArtifactSourceClaimState::Active, superseding_work_item_id: None,
+            superseded_by_agent_execution_id: None, supersession_journal_id: None,
+            superseded_at: None, closed_at: None, created_at: now, updated_at: now,
         },
-    )
-    .await
-    .unwrap();
+    ).await.unwrap();
 
-    let stored = artifact_contract_repos::load_source_generation_claim(&pool, &key)
-        .await
-        .unwrap()
-        .expect("mediation-owned claim");
-    assert_eq!(stored.key.stage_execution_id, None);
-    assert_eq!(stored.key.owner_kind, OwnerKind::LeadConflictMediation);
-    assert_eq!(stored.key.owner_id, "mediation-claim-001");
+    let stored = artifact_contract_repos::load_source_generation_claim(&pool, &key).await.unwrap().expect("mediation-owned claim");
+    assert_eq!(
+        (stored.key.stage_execution_id, stored.key.owner_kind, stored.key.owner_id.as_str()),
+        (None, OwnerKind::LeadConflictMediation, "mediation-claim-001"),
+    );
 }
 
 #[tokio::test]
@@ -329,106 +268,66 @@ async fn session_generation_usage_update_persists_budget_snapshot_fields() {
     let pool = test_pool().await;
     let run_id = insert_running_run(&pool, "Idea", "wf-session-budget", "Session Budget").await.1;
     let lineage = domain::session::SessionLineage {
-        id: "lineage-budget".into(),
-        agent_id: "proposal_writer".into(),
-        session_family_id: Some("proposal-loop".into()),
-        active_generation_id: Some("generation-budget".into()),
-        ..crate::test_records::test_lineage(run_id.to_string())
+        id: "lineage-budget".into(), agent_id: "proposal_writer".into(),
+        session_family_id: Some("proposal-loop".into()), active_generation_id: Some("generation-budget".into()),
+        ..test_records::test_lineage(run_id.to_string())
     };
     db::repos::sessions::insert_lineage(&pool, &lineage).await.unwrap();
     db::repos::sessions::insert_generation(
         &pool,
         &domain::session::SessionGeneration {
-            id: "generation-budget".into(),
-            lineage_id: lineage.id.clone(),
-            generation: 1,
-            invocation_owner_key: "owner".into(),
-            binding_fingerprint: "fingerprint".into(),
-            working_directory: "/tmp/ws".into(),
-            workspace_mode: "read_only".into(),
-            runtime_provider: "claude".into(),
-            runtime_model: "sonnet".into(),
-            created_at: Utc::now(),
-            last_activity_at: None,
-            ended_at: None,
-            ..crate::test_records::test_generation()
+            id: "generation-budget".into(), lineage_id: lineage.id.clone(), generation: 1,
+            invocation_owner_key: "owner".into(), binding_fingerprint: "fingerprint".into(),
+            working_directory: "/tmp/ws".into(), workspace_mode: "read_only".into(),
+            runtime_provider: "claude".into(), runtime_model: "sonnet".into(),
+            created_at: Utc::now(), last_activity_at: None, ended_at: None,
+            ..test_records::test_generation()
         },
-    )
-    .await
-    .unwrap();
+    ).await.unwrap();
 
     let last_activity_at = Utc::now();
     db::repos::sessions::update_generation_usage(
         &pool, "generation-budget", "provider-session", 1, 12_000, 17, 12_000,
         Some(3_000), Some(1_200), Some(200_000), last_activity_at,
-    )
-    .await
-    .unwrap();
-    let generation = db::repos::sessions::find_active_generation(&pool, &lineage.id)
-        .await
-        .unwrap()
-        .expect("generation should exist");
-    assert_eq!(generation.provider_session_id.as_deref(), Some("provider-session"));
-    assert_eq!(generation.turn_count, 1);
-    assert_eq!(generation.estimated_input_tokens, 12_000);
-    assert_eq!(generation.latest_cached_input_tokens, Some(3_000));
-    assert_eq!(generation.latest_output_tokens, Some(1_200));
-    assert_eq!(generation.latest_model_context_window, Some(200_000));
-    assert_eq!(generation.cumulative_prompt_tokens, 12_000);
-    assert_eq!(generation.cumulative_cost_cents, 17);
-    assert_eq!(generation.last_activity_at, Some(last_activity_at));
+    ).await.unwrap();
+    let g = db::repos::sessions::find_active_generation(&pool, &lineage.id).await.unwrap().expect("generation should exist");
+    assert_eq!(
+        (g.provider_session_id.as_deref(), g.turn_count, g.estimated_input_tokens, g.latest_cached_input_tokens, g.latest_output_tokens, g.latest_model_context_window, g.cumulative_prompt_tokens, g.cumulative_cost_cents, g.last_activity_at),
+        (Some("provider-session"), 1, 12_000, Some(3_000), Some(1_200), Some(200_000), 12_000, 17, Some(last_activity_at)),
+    );
 
     let live_progress_at = last_activity_at + chrono::Duration::seconds(30);
-    db::repos::sessions::touch_generation_activity(&pool, "generation-budget", live_progress_at)
-        .await
-        .unwrap();
-    let generation = db::repos::sessions::find_active_generation(&pool, &lineage.id)
-        .await
-        .unwrap()
-        .expect("generation should still exist");
-    assert_eq!(generation.turn_count, 1);
-    assert_eq!(generation.cumulative_prompt_tokens, 12_000);
-    assert_eq!(generation.cumulative_cost_cents, 17);
-    assert_eq!(generation.last_activity_at, Some(live_progress_at));
+    db::repos::sessions::touch_generation_activity(&pool, "generation-budget", live_progress_at).await.unwrap();
+    let g = db::repos::sessions::find_active_generation(&pool, &lineage.id).await.unwrap().expect("generation should still exist");
+    assert_eq!(
+        (g.turn_count, g.cumulative_prompt_tokens, g.cumulative_cost_cents, g.last_activity_at),
+        (1, 12_000, 17, Some(live_progress_at)),
+    );
 }
 
 #[tokio::test]
 async fn steward_run_metadata_and_project_key_roundtrip() {
     let pool = test_pool().await;
-    let idea = Idea {
-        project_key: Some("crypto-savings".into()),
-        ..workflow::active_idea(IdeaId::new(), "Steward idea", Utc::now())
-    };
+    let idea = Idea { project_key: Some("crypto-savings".into()), ..workflow::active_idea(IdeaId::new(), "Steward idea", Utc::now()) };
     ideas::insert(&pool, &idea).await.unwrap();
-    assert_eq!(
-        ideas::find_by_id(&pool, idea.id).await.unwrap().unwrap().project_key.as_deref(),
-        Some("crypto-savings")
-    );
+    assert_eq!(ideas::find_by_id(&pool, idea.id).await.unwrap().unwrap().project_key.as_deref(), Some("crypto-savings"));
 
     let run = Run {
         current_state: Some("start".into()),
         workflow_yaml_path: Some("/tmp/workflow.yaml".into()),
         agent_catalog_yaml_path: Some("/tmp/catalog.yaml".into()),
-        workflow_family: Some("mvp_live".into()),
-        project_key: Some("crypto-savings".into()),
-        risk_class: Some("high".into()),
-        stack: Some("swiftui".into()),
-        workflow_snapshot_hash: Some("a".repeat(64)),
-        catalog_snapshot_hash: Some("b".repeat(64)),
         workflow_snapshot_json: Some(r#"{"workflow":{"id":"wf-steward"}}"#.into()),
         catalog_snapshot_json: Some(r#"{"agents":[]}"#.into()),
-        ..workflow::running_run(RunId::new(), idea.id, "wf-steward", "Steward Workflow", Utc::now())
+        ..steward_run(RunId::new(), idea.id, "wf-steward", "Steward Workflow", Utc::now())
     };
     runs::insert(&pool, &run).await.unwrap();
-    let loaded = runs::find_by_id(&pool, run.id).await.unwrap().unwrap();
-    assert_eq!(loaded.workflow_family.as_deref(), Some("mvp_live"));
-    assert_eq!(loaded.project_key.as_deref(), Some("crypto-savings"));
-    assert_eq!(loaded.risk_class.as_deref(), Some("high"));
-    assert_eq!(loaded.stack.as_deref(), Some("swiftui"));
-    assert_eq!(loaded.workflow_snapshot_hash, Some("a".repeat(64)));
-    assert_eq!(loaded.catalog_snapshot_hash, Some("b".repeat(64)));
-    assert!(loaded.workflow_snapshot_json.as_deref().unwrap().contains("wf-steward"));
-    assert!(loaded.catalog_snapshot_json.as_deref().unwrap().contains("agents"));
+    let l = runs::find_by_id(&pool, run.id).await.unwrap().unwrap();
+    assert_eq!(
+        (l.workflow_family.as_deref(), l.project_key.as_deref(), l.risk_class.as_deref(), l.stack.as_deref(), l.workflow_snapshot_hash.clone(), l.catalog_snapshot_hash.clone()),
+        (Some("mvp_live"), Some("crypto-savings"), Some("high"), Some("swiftui"), Some("a".repeat(64)), Some("b".repeat(64))),
+    );
+    assert!(l.workflow_snapshot_json.as_deref().unwrap().contains("wf-steward"));
+    assert!(l.catalog_snapshot_json.as_deref().unwrap().contains("agents"));
 }
 
 #[tokio::test]
@@ -478,144 +377,85 @@ async fn steward_analysis_schema_roundtrips_p049_contract() {
     runs::insert(
         &pool,
         &Run {
-            status: RunStatus::Completed,
-            completed_at: Some(now),
-            workflow_family: Some("mvp_live".into()),
-            project_key: Some("crypto-savings".into()),
-            risk_class: Some("high".into()),
-            stack: Some("swiftui".into()),
-            workflow_snapshot_hash: Some("a".repeat(64)),
-            catalog_snapshot_hash: Some("b".repeat(64)),
-            workflow_snapshot_json: Some("{}".into()),
-            catalog_snapshot_json: Some("{}".into()),
-            ..workflow::running_run(run_id, idea_id, "wf", "Workflow", now)
+            status: RunStatus::Completed, completed_at: Some(now),
+            workflow_snapshot_json: Some("{}".into()), catalog_snapshot_json: Some("{}".into()),
+            ..steward_run(run_id, idea_id, "wf", "Workflow", now)
         },
-    )
-    .await
-    .unwrap();
-    steward::insert_run_link(
-        &pool,
-        &StewardAnalysisRunLink {
-            id: "link-db".into(),
-            analysis_id: analysis.id.clone(),
-            run_id: run_id.to_string(),
-            role: "implicated".into(),
-        },
-    )
-    .await
-    .unwrap();
+    ).await.unwrap();
+    steward::insert_run_link(&pool, &StewardAnalysisRunLink { id: "link-db".into(), analysis_id: analysis.id.clone(), run_id: run_id.to_string(), role: "implicated".into() }).await.unwrap();
     steward::insert_recommendation(
         &pool,
         &StewardRecommendation {
-            id: "rec-db".into(),
-            analysis_id: analysis.id.clone(),
-            created_at: now,
-            category: "degradation".into(),
-            summary: "Regression detected".into(),
-            target_metric: "failed_run_rate".into(),
-            confidence_level: "medium".into(),
-            status: "proposed".into(),
-            source_artifact_name: Some("deterministic_signal".into()),
-            decision_comment: None,
-            decided_at: None,
+            id: "rec-db".into(), analysis_id: analysis.id.clone(), created_at: now, category: "degradation".into(),
+            summary: "Regression detected".into(), target_metric: "failed_run_rate".into(), confidence_level: "medium".into(),
+            status: "proposed".into(), source_artifact_name: Some("deterministic_signal".into()), decision_comment: None, decided_at: None,
         },
-    )
-    .await
-    .unwrap();
+    ).await.unwrap();
 
-    let loaded = steward::find_analysis(&pool, &analysis.id).await.unwrap().unwrap();
-    assert_eq!(loaded.run_count, 7);
-    assert_eq!(loaded.degradation_count, 2);
-    assert_eq!(loaded.trigger_reason, "manual");
+    let l = steward::find_analysis(&pool, &analysis.id).await.unwrap().unwrap();
     assert_eq!(
-        loaded.workflow_snapshot_artifact_id.as_deref(),
-        Some("steward/workflow-snapshot.json")
+        (l.run_count, l.degradation_count, l.trigger_reason.as_str(), l.workflow_snapshot_artifact_id.as_deref()),
+        (7, 2, "manual", Some("steward/workflow-snapshot.json")),
     );
     assert_eq!(steward::list_run_links(&pool, &analysis.id).await.unwrap()[0].role, "implicated");
     let recs = steward::list_recommendations(&pool, &analysis.id).await.unwrap();
-    assert_eq!(recs[0].target_metric, "failed_run_rate");
-    assert_eq!(recs[0].source_artifact_name.as_deref(), Some("deterministic_signal"));
+    assert_eq!((recs[0].target_metric.as_str(), recs[0].source_artifact_name.as_deref()), ("failed_run_rate", Some("deterministic_signal")));
 }
 
 #[tokio::test]
 async fn agent_execution_provenance_round_trips_without_lineage_joins() {
     let pool = test_pool().await;
     let idea_id = seed_idea("Idea", &pool).await;
-    let run = Run {
-        cancellation_settlement_log: Some("[{\"agent_execution_id\":\"ae-1\"}]".into()),
-        ..workflow::running_run(RunId::new(), idea_id, "wf-session", "Session", Utc::now())
-    };
+    let run = Run { cancellation_settlement_log: Some("[{\"agent_execution_id\":\"ae-1\"}]".into()), ..workflow::running_run(RunId::new(), idea_id, "wf-session", "Session", Utc::now()) };
     runs::insert(&pool, &run).await.unwrap();
-    let stage = StageExecution {
-        owner_agent: Some("proposal_writer".into()),
-        provider: Some("claude".into()),
-        ..workflow::running_stage(StageExecutionId::new(), run.id, "proposal", "Proposal", Utc::now())
-    };
+    let stage = StageExecution { owner_agent: Some("proposal_writer".into()), provider: Some("claude".into()), ..workflow::running_stage(StageExecutionId::new(), run.id, "proposal", "Proposal", Utc::now()) };
     stages::insert(&pool, &stage).await.unwrap();
     let execution = AgentExecution {
-        agent_id: "proposal_writer".into(),
-        owner_execution_lineage_id: Some("stage-execution-lineage-1".into()),
-        session_lineage_id: Some("lineage-1".into()),
-        session_generation_id: Some("generation-2".into()),
-        rehydrated_from_checkpoint_artifact_id: Some("artifact-3".into()),
-        invocation_owner_key: Some("run:agent:stage:task:lineage".into()),
-        session_reuse_scope: Some("same_agent_family_within_run".into()),
-        session_family_id: Some("proposal_authoring_loop".into()),
-        session_reuse_disposition: Some("reused_after_resume".into()),
-        session_reset_reason: Some("operator_reset".into()),
-        ..crate::test_records::test_execution(Some(stage.id))
+        agent_id: "proposal_writer".into(), owner_execution_lineage_id: Some("stage-execution-lineage-1".into()),
+        session_lineage_id: Some("lineage-1".into()), session_generation_id: Some("generation-2".into()),
+        rehydrated_from_checkpoint_artifact_id: Some("artifact-3".into()), invocation_owner_key: Some("run:agent:stage:task:lineage".into()),
+        session_reuse_scope: Some("same_agent_family_within_run".into()), session_family_id: Some("proposal_authoring_loop".into()),
+        session_reuse_disposition: Some("reused_after_resume".into()), session_reset_reason: Some("operator_reset".into()),
+        ..test_records::test_execution(Some(stage.id))
     };
     agent_executions::insert(&pool, &execution).await.unwrap();
 
-    let found = agent_executions::find_by_stage(&pool, stage.id)
-        .await
-        .unwrap()
-        .into_iter()
-        .next()
-        .expect("agent execution");
-    assert_eq!(found.session_lineage_id.as_deref(), Some("lineage-1"));
-    assert_eq!(found.owner_execution_lineage_id.as_deref(), Some("stage-execution-lineage-1"));
-    assert_eq!(found.session_generation_id.as_deref(), Some("generation-2"));
-    assert_eq!(found.rehydrated_from_checkpoint_artifact_id.as_deref(), Some("artifact-3"));
-    assert_eq!(found.invocation_owner_key.as_deref(), Some("run:agent:stage:task:lineage"));
-    assert_eq!(found.session_reuse_scope.as_deref(), Some("same_agent_family_within_run"));
-    assert_eq!(found.session_family_id.as_deref(), Some("proposal_authoring_loop"));
-    assert_eq!(found.session_reuse_disposition.as_deref(), Some("reused_after_resume"));
-    assert_eq!(found.session_reset_reason.as_deref(), Some("operator_reset"));
+    let f = agent_executions::find_by_stage(&pool, stage.id).await.unwrap().into_iter().next().expect("agent execution");
+    assert_eq!(
+        (
+            f.session_lineage_id.as_deref(), f.owner_execution_lineage_id.as_deref(),
+            f.session_generation_id.as_deref(), f.rehydrated_from_checkpoint_artifact_id.as_deref(),
+            f.invocation_owner_key.as_deref(), f.session_reuse_scope.as_deref(),
+            f.session_family_id.as_deref(), f.session_reuse_disposition.as_deref(),
+            f.session_reset_reason.as_deref(),
+        ),
+        (
+            Some("lineage-1"), Some("stage-execution-lineage-1"), Some("generation-2"), Some("artifact-3"),
+            Some("run:agent:stage:task:lineage"), Some("same_agent_family_within_run"),
+            Some("proposal_authoring_loop"), Some("reused_after_resume"), Some("operator_reset"),
+        ),
+    );
 }
 
 #[tokio::test]
 async fn proposal_048_persistence_fields_round_trip() {
     let pool = test_pool().await;
     let idea_id = seed_idea("Idea", &pool).await;
-    let run = Run {
-        delivery_preflight_json: Some(r#"{"passed":true}"#.into()),
-        ..workflow::running_run(RunId::new(), idea_id, "wf-p048", "P048", Utc::now())
-    };
+    let run = Run { delivery_preflight_json: Some(r#"{"passed":true}"#.into()), ..workflow::running_run(RunId::new(), idea_id, "wf-p048", "P048", Utc::now()) };
     runs::insert(&pool, &run).await.unwrap();
     let stage = StageExecution {
-        stage_id: "stage-p048".into(),
-        label: "Stage P048".into(),
-        status: StageStatus::Failed,
-        settlement_kind: Some(StageSettlementKind::Failed),
-        started_at: Utc::now(),
-        completed_at: Some(Utc::now()),
-        owner_agent: Some("agent-p048".into()),
-        provider: Some("codex".into()),
-        model: Some("gpt-5.4".into()),
+        stage_id: "stage-p048".into(), label: "Stage P048".into(), status: StageStatus::Failed,
+        settlement_kind: Some(StageSettlementKind::Failed), started_at: Utc::now(), completed_at: Some(Utc::now()),
+        owner_agent: Some("agent-p048".into()), provider: Some("codex".into()), model: Some("gpt-5.4".into()),
         validation_failure_json: Some(r#"{"failureClass":"output_contract_mismatch"}"#.into()),
         evidence_packet_json: Some(r#"{"failure_summary":"bad output"}"#.into()),
         recovery_snapshot_json: Some(r#"{"action":"retry_failed_agent"}"#.into()),
-        ..crate::test_records::test_stage(run.id)
+        ..test_records::test_stage(run.id)
     };
     stages::insert(&pool, &stage).await.unwrap();
     let execution = AgentExecution {
-        agent_id: "agent-p048".into(),
-        provider: "codex".into(),
-        model: Some("gpt-5.4".into()),
-        started_at: Utc::now(),
-        completed_at: Some(Utc::now()),
-        status: AgentStatus::Failed,
+        agent_id: "agent-p048".into(), provider: "codex".into(), model: Some("gpt-5.4".into()),
+        started_at: Utc::now(), completed_at: Some(Utc::now()), status: AgentStatus::Failed,
         backend_profile_id: Some("codex_with_mcp".into()),
         requested_mcp_extensions_json: Some(r#"["filesystem"]"#.into()),
         predicted_mcp_extensions_json: Some(r#"["filesystem"]"#.into()),
@@ -626,23 +466,22 @@ async fn proposal_048_persistence_fields_round_trip() {
         mcp_blocking_issues_json: Some(r#"["missing registry entry: filesystem"]"#.into()),
         actual_mcp_observation_json: Some(r#"{"source":"not_started_blocked_before_session_new"}"#.into()),
         mcp_session_startup_latency_ms: Some(42),
-        ..crate::test_records::test_execution(Some(stage.id))
+        ..test_records::test_execution(Some(stage.id))
     };
     agent_executions::insert(&pool, &execution).await.unwrap();
 
     let found_run = runs::find_by_id(&pool, run.id).await.unwrap().unwrap();
     assert_eq!(found_run.delivery_preflight_json, run.delivery_preflight_json);
-    let found_stage = stages::find_by_id(&pool, stage.id).await.unwrap().unwrap();
-    assert_eq!(found_stage.validation_failure_json, stage.validation_failure_json);
-    assert_eq!(found_stage.evidence_packet_json, stage.evidence_packet_json);
-    assert_eq!(found_stage.recovery_snapshot_json, stage.recovery_snapshot_json);
-    let found_exec = agent_executions::find_by_id(&pool, execution.id).await.unwrap().unwrap();
-    assert_eq!(found_exec.backend_profile_id, execution.backend_profile_id);
-    assert_eq!(found_exec.requested_mcp_extensions_json, execution.requested_mcp_extensions_json);
-    assert_eq!(found_exec.predicted_mcp_runtime_ids_json, execution.predicted_mcp_runtime_ids_json);
-    assert_eq!(found_exec.mcp_blocking_issues_json, execution.mcp_blocking_issues_json);
-    assert_eq!(found_exec.actual_mcp_observation_json, execution.actual_mcp_observation_json);
-    assert_eq!(found_exec.mcp_session_startup_latency_ms, execution.mcp_session_startup_latency_ms);
+    let fs = stages::find_by_id(&pool, stage.id).await.unwrap().unwrap();
+    assert_eq!(
+        (&fs.validation_failure_json, &fs.evidence_packet_json, &fs.recovery_snapshot_json),
+        (&stage.validation_failure_json, &stage.evidence_packet_json, &stage.recovery_snapshot_json),
+    );
+    let fe = agent_executions::find_by_id(&pool, execution.id).await.unwrap().unwrap();
+    assert_eq!(
+        (&fe.backend_profile_id, &fe.requested_mcp_extensions_json, &fe.predicted_mcp_runtime_ids_json, &fe.mcp_blocking_issues_json, &fe.actual_mcp_observation_json, fe.mcp_session_startup_latency_ms),
+        (&execution.backend_profile_id, &execution.requested_mcp_extensions_json, &execution.predicted_mcp_runtime_ids_json, &execution.mcp_blocking_issues_json, &execution.actual_mcp_observation_json, execution.mcp_session_startup_latency_ms),
+    );
 }
 
 #[tokio::test]
@@ -653,57 +492,37 @@ async fn proposal_051_xcode_runtime_observation_append_recovers_corrupt_json() {
     append_observation(&pool, execution_id, xcode_warning("run /usr/bin/xcrun mcpbridge".into())).await;
 
     let observation = load_xcode_obs(&pool, execution_id).await;
-    assert_eq!(observation.version, 1);
-    assert_eq!(observation.mcp_broker_observations.len(), 1);
-    assert_eq!(observation.xcode_shim_events.len(), 1);
-    assert_eq!(observation.mcp_broker_observations[0].lease_id.as_deref(), Some("lease-1"));
+    assert_eq!(
+        (observation.version, observation.mcp_broker_observations.len(), observation.xcode_shim_events.len(), observation.mcp_broker_observations[0].lease_id.as_deref()),
+        (1, 1, 1, Some("lease-1")),
+    );
 
     sqlx::query("UPDATE agent_executions SET actual_xcode_runtime_observation_json = $1 WHERE id = $2")
-        .bind("{not-json")
-        .bind(execution_id.to_string())
-        .execute(&pool)
-        .await
-        .unwrap();
+        .bind("{not-json").bind(execution_id.to_string()).execute(&pool).await.unwrap();
 
     append_observation(
-        &pool,
-        execution_id,
+        &pool, execution_id,
         XcodeRuntimeObservationUpdate::XcodeHostExecutorEvent(XcodeHostExecutorEvent {
-            ts: Utc::now(),
-            tool: "xcodebuild".into(),
-            argv: vec!["build".into()],
-            cwd: "/tmp/ws".into(),
+            ts: Utc::now(), tool: "xcodebuild".into(), argv: vec!["build".into()], cwd: "/tmp/ws".into(),
             host_env_disposition: "host_user_home".into(),
             env_allowlist_applied: vec!["HOME".into(), "TMPDIR".into()],
             env_dropped_from_provider: vec!["CODEX_HOME".into()],
-            selected_simulator_id: None,
-            exit_status: 0,
-            duration_ms: 17,
+            selected_simulator_id: None, exit_status: 0, duration_ms: 17,
         }),
-    )
-    .await;
+    ).await;
     append_observation(
-        &pool,
-        execution_id,
-        XcodeRuntimeObservationUpdate::McpBrokerStatusUpdate(
-            domain::xcode_runtime::McpBrokerStatusUpdate {
-                lease_id: "lease-1".into(),
-                backend_failure_class: XcodeRuntimeFailureClass::PoolPidDrift,
-                status_update: "backend_failed_after_spawn".into(),
-            },
-        ),
-    )
-    .await;
+        &pool, execution_id,
+        XcodeRuntimeObservationUpdate::McpBrokerStatusUpdate(domain::xcode_runtime::McpBrokerStatusUpdate {
+            lease_id: "lease-1".into(), backend_failure_class: XcodeRuntimeFailureClass::PoolPidDrift,
+            status_update: "backend_failed_after_spawn".into(),
+        }),
+    ).await;
 
-    let recovered = load_xcode_obs(&pool, execution_id).await;
-    assert_eq!(recovered.xcode_host_executor_events.len(), 1);
-    assert_eq!(recovered.mcp_broker_observations.len(), 1);
+    let r = load_xcode_obs(&pool, execution_id).await;
     assert_eq!(
-        recovered.mcp_broker_observations[0].status_update.as_deref(),
-        Some("backend_failed_after_spawn")
+        (r.xcode_host_executor_events.len(), r.mcp_broker_observations.len(), r.mcp_broker_observations[0].status_update.as_deref(), r.storage.corrupt_json_recovery_count, r.storage.corrupt_json_quarantined_bytes),
+        (1, 1, Some("backend_failed_after_spawn"), 1, "{not-json".len()),
     );
-    assert_eq!(recovered.storage.corrupt_json_recovery_count, 1);
-    assert_eq!(recovered.storage.corrupt_json_quarantined_bytes, "{not-json".len());
 }
 
 #[tokio::test]
@@ -773,27 +592,21 @@ async fn proposal_051_xcode_runtime_observation_append_enforces_event_and_byte_b
     }
 
     let observation = load_xcode_obs(&pool, execution_id).await;
-    assert_eq!(observation.total_event_count(), XCODE_RUNTIME_OBSERVATION_MAX_EVENTS);
-    assert!(observation.storage.truncated);
-    assert_eq!(observation.storage.total_events_dropped, 2);
-    assert_eq!(observation.storage.mcp_broker_observations_dropped, 2);
-    assert_eq!(observation.mcp_broker_observations[0].lease_id.as_deref(), Some("lease-2"));
+    assert_eq!(
+        (observation.total_event_count(), observation.storage.truncated, observation.storage.total_events_dropped, observation.storage.mcp_broker_observations_dropped, observation.mcp_broker_observations[0].lease_id.as_deref()),
+        (XCODE_RUNTIME_OBSERVATION_MAX_EVENTS, true, 2, 2, Some("lease-2")),
+    );
 
     let oversized_id = insert_p051_test_agent_execution(&pool).await;
-    append_observation(
-        &pool,
-        oversized_id,
-        xcode_warning("x".repeat(XCODE_RUNTIME_OBSERVATION_MAX_BYTES + 1)),
-    )
-    .await;
+    append_observation(&pool, oversized_id, xcode_warning("x".repeat(XCODE_RUNTIME_OBSERVATION_MAX_BYTES + 1))).await;
     let oversized_found = agent_executions::find_by_id(&pool, oversized_id).await.unwrap().unwrap();
     let oversized_json = oversized_found.actual_xcode_runtime_observation_json.as_deref().unwrap();
-    let oversized_obs: XcodeRuntimeObservation = serde_json::from_str(oversized_json).unwrap();
+    let o: XcodeRuntimeObservation = serde_json::from_str(oversized_json).unwrap();
     assert!(oversized_json.len() <= XCODE_RUNTIME_OBSERVATION_MAX_BYTES);
-    assert!(oversized_obs.storage.truncated);
-    assert_eq!(oversized_obs.total_event_count(), 0);
-    assert_eq!(oversized_obs.storage.total_events_dropped, 1);
-    assert_eq!(oversized_obs.storage.xcode_shim_events_dropped, 1);
+    assert_eq!(
+        (o.storage.truncated, o.total_event_count(), o.storage.total_events_dropped, o.storage.xcode_shim_events_dropped),
+        (true, 0, 1, 1),
+    );
 }
 
 #[tokio::test]
@@ -801,89 +614,56 @@ async fn stage_projection_validation_flag_is_attempt_scoped() {
     let pool = test_pool().await;
     let run_id = insert_running_run(&pool, "Idea", "wf-validation", "Validation").await.1;
     let failed_attempt = StageExecution {
-        owner_agent: Some("reviewer".into()),
-        provider: Some("claude".into()),
+        owner_agent: Some("reviewer".into()), provider: Some("claude".into()),
         ..make_stage(run_id, "proposal_review", "Proposal review", StageStatus::Failed, Some(StageSettlementKind::Failed))
     };
     let successful_retry = StageExecution {
-        iteration: 2,
-        attempt_number: 2,
-        owner_agent: Some("reviewer".into()),
-        provider: Some("claude".into()),
+        iteration: 2, attempt_number: 2, owner_agent: Some("reviewer".into()), provider: Some("claude".into()),
         ..make_stage(run_id, "proposal_review", "Proposal review", StageStatus::Completed, Some(StageSettlementKind::Completed))
     };
     stages::insert(&pool, &failed_attempt).await.unwrap();
     stages::insert(&pool, &successful_retry).await.unwrap();
 
-    let mut failed_exec = AgentExecution {
-        agent_id: "reviewer".into(),
-        started_at: Utc::now(),
-        completed_at: Some(Utc::now()),
-        status: AgentStatus::Failed,
-        model: crate::test_records::agent_execution().model,
-        ..crate::test_records::test_execution(Some(failed_attempt.id))
+    let mut exec = AgentExecution {
+        agent_id: "reviewer".into(), started_at: Utc::now(), completed_at: Some(Utc::now()),
+        status: AgentStatus::Failed, model: test_records::agent_execution().model,
+        ..test_records::test_execution(Some(failed_attempt.id))
     };
-    let failed_exec_id = failed_exec.id;
-    agent_executions::insert(&pool, &failed_exec).await.unwrap();
-    failed_exec.id = AgentExecutionId::new();
-    failed_exec.stage_execution_id = Some(successful_retry.id);
-    failed_exec.status = AgentStatus::Completed;
-    agent_executions::insert(&pool, &failed_exec).await.unwrap();
+    let failed_exec_id = exec.id;
+    agent_executions::insert(&pool, &exec).await.unwrap();
+    exec.id = AgentExecutionId::new();
+    exec.stage_execution_id = Some(successful_retry.id);
+    exec.status = AgentStatus::Completed;
+    agent_executions::insert(&pool, &exec).await.unwrap();
 
     let artifact = Artifact {
-        stage_id: failed_attempt.stage_id.clone(),
-        agent_id: "reviewer".into(),
-        name: "validation_failure_reviewer".into(),
-        contract_id: "validation_failure_record".into(),
-        file_path: "/tmp/art/validation-failure.json".into(),
-        provider: "claude".into(),
-        report_kind: Some("validation_failure".into()),
-        report_version: Some(1),
-        ..crate::test_records::test_artifact(run_id)
+        report_kind: Some("validation_failure".into()), report_version: Some(1),
+        ..make_artifact(run_id, &failed_attempt.stage_id, "reviewer", "validation_failure_reviewer", "validation_failure_record", "/tmp/art/validation-failure.json", "claude")
     };
     artifacts::insert(&pool, &artifact).await.unwrap();
     validation::insert(
         &pool,
         &ValidationFailureRecord {
-            id: "55555555-5555-5555-5555-555555555555".into(),
-            artifact_id: artifact.id,
-            timestamp: Utc::now(),
-            agent_id: "reviewer".into(),
-            stage_id: failed_attempt.stage_id.clone(),
-            stage_execution_id: failed_attempt.id,
-            agent_execution_id: failed_exec_id,
-            run_id,
+            id: "55555555-5555-5555-5555-555555555555".into(), artifact_id: artifact.id, timestamp: Utc::now(),
+            agent_id: "reviewer".into(), stage_id: failed_attempt.stage_id.clone(),
+            stage_execution_id: failed_attempt.id, agent_execution_id: failed_exec_id, run_id,
             output_results: vec![OutputValidationResult {
-                output_name: "proposal_review".into(),
-                contract_id: Some("proposal_review_v1".into()),
-                status: ValidationStatus::Failed,
-                missing_fields: vec!["summary".into()],
-                validation_error: Some("Missing required fields: summary".into()),
-                raw_payload_size: 12,
+                output_name: "proposal_review".into(), contract_id: Some("proposal_review_v1".into()),
+                status: ValidationStatus::Failed, missing_fields: vec!["summary".into()],
+                validation_error: Some("Missing required fields: summary".into()), raw_payload_size: 12,
             }],
             failure_summary: "proposal_review: Missing required fields: summary".into(),
             failure_class: ValidationFailureClass::OutputContractMismatch,
             contract_metadata: vec![ContractValidationMetadata {
-                output_name: "proposal_review".into(),
-                contract_id: "proposal_review_v1".into(),
-                machine_format: "json".into(),
-                validation_mode: "strict_structured".into(),
-                required_field_count: 1,
-                raw_artifact_name: Some("proposal_review_raw".into()),
-                normalized_artifact_name: Some("proposal_review".into()),
+                output_name: "proposal_review".into(), contract_id: "proposal_review_v1".into(),
+                machine_format: "json".into(), validation_mode: "strict_structured".into(), required_field_count: 1,
+                raw_artifact_name: Some("proposal_review_raw".into()), normalized_artifact_name: Some("proposal_review".into()),
             }],
-            raw_output_exists: true,
-            receipt_exists: false,
-            transcript_exists: true,
-            recovery_recommendation: RecoveryRecommendation {
-                action: "retry_failed_agent".into(),
-                explanation: "Retry the failed agent.".into(),
-            },
+            raw_output_exists: true, receipt_exists: false, transcript_exists: true,
+            recovery_recommendation: RecoveryRecommendation { action: "retry_failed_agent".into(), explanation: "Retry the failed agent.".into() },
             diagnostic_artifact_paths: Vec::new(),
         },
-    )
-    .await
-    .unwrap();
+    ).await.unwrap();
 
     projections::rebuild_all_for_run(&pool, run_id).await.unwrap();
     let rows = projections::list_stages_projection(&pool, &run_id.to_string()).await.unwrap();
@@ -894,12 +674,7 @@ async fn stage_projection_validation_flag_is_attempt_scoped() {
 #[tokio::test]
 async fn test_idea_insert_and_find() {
     let pool = test_pool().await;
-    let idea = Idea {
-        title: "Test Idea".into(),
-        body: "Body content".into(),
-        status: IdeaStatus::Draft,
-        ..crate::test_records::test_idea()
-    };
+    let idea = Idea { title: "Test Idea".into(), body: "Body content".into(), status: IdeaStatus::Draft, ..test_records::test_idea() };
     ideas::insert(&pool, &idea).await.expect("insert failed");
     assert_eq!(ideas::find_by_id(&pool, idea.id).await.unwrap().unwrap().title, "Test Idea");
 }
@@ -908,10 +683,7 @@ async fn test_idea_insert_and_find() {
 async fn test_run_insert_and_find() {
     let pool = test_pool().await;
     let idea_id = seed_idea("Idea for run", &pool).await;
-    let run = Run {
-        status: RunStatus::Pending,
-        ..workflow::running_run(RunId::new(), idea_id, "wf1", "Workflow 1", Utc::now())
-    };
+    let run = Run { status: RunStatus::Pending, ..workflow::running_run(RunId::new(), idea_id, "wf1", "Workflow 1", Utc::now()) };
     runs::insert(&pool, &run).await.unwrap();
     assert_eq!(runs::find_by_id(&pool, run.id).await.unwrap().unwrap().status, RunStatus::Pending);
 }
@@ -920,11 +692,7 @@ async fn test_run_insert_and_find() {
 async fn test_run_status_update() {
     let pool = test_pool().await;
     let idea_id = seed_idea("Idea", &pool).await;
-    let run = Run {
-        status: RunStatus::Pending,
-        workspace_root: "/tmp".into(),
-        ..workflow::running_run(RunId::new(), idea_id, "wf1", "WF", Utc::now())
-    };
+    let run = Run { status: RunStatus::Pending, workspace_root: "/tmp".into(), ..workflow::running_run(RunId::new(), idea_id, "wf1", "WF", Utc::now()) };
     runs::insert(&pool, &run).await.unwrap();
     runs::update_status(&pool, run.id, RunStatus::Running).await.unwrap();
     assert_eq!(runs::find_by_id(&pool, run.id).await.unwrap().unwrap().status, RunStatus::Running);
@@ -934,11 +702,7 @@ async fn test_run_status_update() {
 async fn test_projection_parity_after_rebuild() {
     let pool = test_pool().await;
     let idea_id = seed_idea("Parity idea", &pool).await;
-    let run = Run {
-        workspace_root: "/tmp/parity".into(),
-        artifact_root: "/tmp/parity/art".into(),
-        ..workflow::running_run(RunId::new(), idea_id, "wf-parity", "Parity Workflow", Utc::now())
-    };
+    let run = run_with_dirs(idea_id, "wf-parity", "Parity Workflow", "/tmp/parity", "/tmp/parity/art");
     runs::insert(&pool, &run).await.unwrap();
     stages::insert(&pool, &make_stage(run.id, "stage_a", "Stage A", StageStatus::Completed, Some(StageSettlementKind::Completed))).await.unwrap();
     stages::insert(&pool, &make_stage(run.id, "stage_b", "Stage B", StageStatus::Failed, Some(StageSettlementKind::Failed))).await.unwrap();
@@ -981,12 +745,7 @@ fn projection_rebuild_survives_small_runtime_stack() {
 async fn test_projection_status_uses_canonical_run_when_summary_lags() {
     let pool = test_pool().await;
     let idea_id = seed_idea("Lagging summary idea", &pool).await;
-    let run = Run {
-        workspace_root: "/tmp/lag".into(),
-        artifact_root: "/tmp/lag/art".into(),
-        current_state: Some("review".into()),
-        ..workflow::running_run(RunId::new(), idea_id, "wf-lag", "Lag Workflow", Utc::now())
-    };
+    let run = Run { current_state: Some("review".into()), ..run_with_dirs(idea_id, "wf-lag", "Lag Workflow", "/tmp/lag", "/tmp/lag/art") };
     runs::insert(&pool, &run).await.unwrap();
     projections::rebuild_all_for_run(&pool, run.id).await.unwrap();
     runs::update_status(&pool, run.id, RunStatus::Blocked).await.unwrap();
@@ -996,16 +755,13 @@ async fn test_projection_status_uses_canonical_run_when_summary_lags() {
         projections::list_by_idea_projection(&pool, &idea_id.to_string()).await.unwrap().into_iter().next().unwrap(),
         find_run_proj(&pool, run.id).await,
     ] {
-        assert_eq!(row.status, "blocked");
-        assert!(row.projection_lag);
+        assert_eq!((row.status.as_str(), row.projection_lag), ("blocked", true));
     }
 
     runs::update_status(&pool, run.id, RunStatus::Cancelled).await.unwrap();
     assert!(projections::list_active_projection(&pool).await.unwrap().is_empty());
     let all = projections::list_all_projection(&pool).await.unwrap();
-    assert_eq!(all.len(), 1);
-    assert_eq!(all[0].status, "cancelled");
-    assert!(all[0].projection_lag);
+    assert_eq!((all.len(), all[0].status.as_str(), all[0].projection_lag), (1, "cancelled", true));
     assert!(projections::list_by_idea_projection(&pool, &IdeaId::new().to_string()).await.unwrap().is_empty());
 }
 
@@ -1014,13 +770,9 @@ async fn test_projection_pending_approvals_uses_canonical_approvals_when_summary
     let pool = test_pool().await;
     let idea_id = seed_idea("Lagging approval summary idea", &pool).await;
     let run = Run {
-        status: RunStatus::WaitingApproval,
-        workflow_id: "wf-approval-lag".into(),
-        workflow_title: "Approval Lag Workflow".into(),
-        workspace_root: "/tmp/approval-lag".into(),
-        artifact_root: "/tmp/approval-lag/art".into(),
-        current_state: Some("manual_gate".into()),
-        ..crate::test_records::test_run(idea_id)
+        status: RunStatus::WaitingApproval, workflow_id: "wf-approval-lag".into(), workflow_title: "Approval Lag Workflow".into(),
+        workspace_root: "/tmp/approval-lag".into(), artifact_root: "/tmp/approval-lag/art".into(),
+        current_state: Some("manual_gate".into()), ..test_records::test_run(idea_id)
     };
     runs::insert(&pool, &run).await.unwrap();
     let approval = make_approval(run.id, "manual_gate", ApprovalDecision::Requested, Utc::now());
@@ -1073,20 +825,10 @@ async fn test_file_backed_sqlite_durability_across_restart() {
         artifacts::insert(
             &pool,
             &Artifact {
-                id: artifact_id,
-                stage_id: "build".into(),
-                agent_id: "claude".into(),
-                name: "report.json".into(),
-                contract_id: "claude.output".into(),
-                file_path: "/tmp/report.json".into(),
-                provider: "claude".into(),
-                report_kind: Some("execution_report".into()),
-                report_version: Some(1),
-                ..crate::test_records::test_artifact(run_id)
+                id: artifact_id, report_kind: Some("execution_report".into()), report_version: Some(1),
+                ..make_artifact(run_id, "build", "claude", "report.json", "claude.output", "/tmp/report.json", "claude")
             },
-        )
-        .await
-        .unwrap();
+        ).await.unwrap();
         projections::rebuild_all_for_run(&pool, run_id).await.unwrap();
         pool.close().await;
     }
@@ -1126,37 +868,28 @@ async fn test_projection_parity_matches_canonical_repo_values() {
         stages::insert(&pool, &make_stage(run_id, sid, &sid.to_uppercase(), status, kind)).await.unwrap();
     }
     for n in 0u8..2 {
-        artifacts::insert(
-            &pool,
-            &Artifact {
-                stage_id: "alpha".into(),
-                agent_id: "claude".into(),
-                name: format!("artifact_{n}.json"),
-                contract_id: "claude.output".into(),
-                file_path: format!("/tmp/ph/artifact_{n}.json"),
-                provider: "claude".into(),
-                ..crate::test_records::test_artifact(run_id)
-            },
-        )
-        .await
-        .unwrap();
+        let name = format!("artifact_{n}.json");
+        artifacts::insert(&pool, &make_artifact(run_id, "alpha", "claude", &name, "claude.output", &format!("/tmp/ph/{name}"), "claude")).await.unwrap();
     }
 
     projections::rebuild_all_for_run(&pool, run_id).await.unwrap();
     let canonical_stages = stages::list_by_run(&pool, run_id).await.unwrap();
     let canonical_artifacts = artifacts::list_by_run(&pool, run_id).await.unwrap();
     let proj = find_active_proj(&pool, run_id).await;
-    assert_eq!(proj.total_stages as usize, canonical_stages.len());
-    assert_eq!(proj.completed_stages as usize, canonical_stages.iter().filter(|s| s.status == StageStatus::Completed).count());
-    assert_eq!(proj.failed_stages as usize, canonical_stages.iter().filter(|s| s.status == StageStatus::Failed).count());
+    assert_eq!(
+        (proj.total_stages as usize, proj.completed_stages as usize, proj.failed_stages as usize),
+        (
+            canonical_stages.len(),
+            canonical_stages.iter().filter(|s| s.status == StageStatus::Completed).count(),
+            canonical_stages.iter().filter(|s| s.status == StageStatus::Failed).count(),
+        ),
+    );
 
-    let art_proj = projections::list_artifacts_projection(&pool, &run_id.to_string()).await.unwrap();
-    assert_eq!(art_proj.len(), canonical_artifacts.len());
+    assert_eq!(projections::list_artifacts_projection(&pool, &run_id.to_string()).await.unwrap().len(), canonical_artifacts.len());
     let stage_proj = projections::list_stages_projection(&pool, &run_id.to_string()).await.unwrap();
     assert_eq!(stage_proj.len(), canonical_stages.len());
     for canonical in &canonical_stages {
-        let proj_stage = stage_proj.iter().find(|s| s.stage_id == canonical.stage_id).unwrap();
-        assert_eq!(proj_stage.status, canonical.status.to_string());
+        assert_eq!(stage_proj.iter().find(|s| s.stage_id == canonical.stage_id).unwrap().status, canonical.status.to_string());
     }
 }
 
@@ -1165,12 +898,8 @@ async fn test_projection_list_before_rebuild_returns_run_with_zero_counts() {
     let pool = test_pool().await;
     let idea_id = seed_idea("Cold idea", &pool).await;
     let run = Run {
-        status: RunStatus::Pending,
-        workflow_id: "wf-cold".into(),
-        workflow_title: "Cold Workflow".into(),
-        workspace_root: "/tmp/cold".into(),
-        artifact_root: "/tmp/cold/art".into(),
-        ..crate::test_records::test_run(idea_id)
+        status: RunStatus::Pending, workflow_id: "wf-cold".into(), workflow_title: "Cold Workflow".into(),
+        workspace_root: "/tmp/cold".into(), artifact_root: "/tmp/cold/art".into(), ..test_records::test_run(idea_id)
     };
     runs::insert(&pool, &run).await.unwrap();
     let row = find_active_proj(&pool, run.id).await;
@@ -1182,21 +911,16 @@ async fn run_projection_derives_cancellation_settlement_summary_from_canonical_l
     let pool = test_pool().await;
     let idea_id = seed_idea("Idea", &pool).await;
     let run = Run {
-        status: RunStatus::Cancelled,
-        workflow_id: "wf-cancel".into(),
-        workflow_title: "Cancelled".into(),
-        artifact_root: "/tmp/art".into(),
-        started_at: Utc::now(),
-        cancellation_requested_at: Some(Utc::now()),
-        cancellation_settled_at: Some(Utc::now()),
+        status: RunStatus::Cancelled, workflow_id: "wf-cancel".into(), workflow_title: "Cancelled".into(),
+        artifact_root: "/tmp/art".into(), started_at: Utc::now(),
+        cancellation_requested_at: Some(Utc::now()), cancellation_settled_at: Some(Utc::now()),
         cancellation_settlement_log: Some(
             serde_json::json!([
                 {"agent_execution_id": "ae-1", "agent_id": "proposal_writer", "prior_status": "running", "terminal_status": "cancelled", "session_close_attempted": true, "session_close_succeeded": true, "settled_at": "2026-04-15T10:00:00Z"},
                 {"agent_execution_id": "ae-2", "agent_id": "reviewer", "prior_status": "running", "terminal_status": "cancelled", "session_close_attempted": true, "session_close_succeeded": false, "settled_at": "2026-04-15T10:00:02Z"}
-            ])
-            .to_string(),
+            ]).to_string(),
         ),
-        ..crate::test_records::test_run(idea_id)
+        ..test_records::test_run(idea_id)
     };
     runs::insert(&pool, &run).await.unwrap();
     projections::rebuild_all_for_run(&pool, run.id).await.unwrap();
@@ -1252,9 +976,10 @@ async fn test_approval_inbox_projection_parity_vs_canonical() {
 
     for proj_row in &projection_rows {
         let canonical = canonical_all.iter().find(|a| a.id.to_string() == proj_row.id).unwrap();
-        assert_eq!(proj_row.decision, canonical.decision.to_string());
-        assert_eq!(proj_row.stage_id, canonical.stage_id);
-        assert_eq!(proj_row.run_id, canonical.run_id.to_string());
+        assert_eq!(
+            (proj_row.decision.as_str(), proj_row.stage_id.as_str(), proj_row.run_id.as_str()),
+            (canonical.decision.to_string().as_str(), canonical.stage_id.as_str(), canonical.run_id.to_string().as_str()),
+        );
     }
     for approval in &canonical_all {
         let in_proj = projection_rows.iter().any(|r| r.id == approval.id.to_string());
