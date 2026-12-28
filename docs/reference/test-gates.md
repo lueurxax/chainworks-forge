@@ -384,8 +384,7 @@ proof. The proposal file is retired; the stable documentation source of truth is
 
 Scope:
 
-- historical P083 evidence corpus (retained in Git history) and retained rollout-contract
-  `p083` fixtures under `control-plane/contracts/rollout/`
+- historical P083 evidence corpus and rollout-contract `p083` fixtures (retired to Git history); runtime proofs run under the Rust and Swift test suites
 - PostgreSQL execution invariants and historical migration descriptors 087–094
 - command idempotency, retry/TTL policy, rollback target, and enforcement-mode contracts
 - shutdown recovery, durable monotonic baseline correlation, provider cancellation
@@ -1428,7 +1427,7 @@ identifier.
 Scope:
 
 - typed artifact contract status normalization for machine-consumed reports
-- PostgreSQL owns the active index. The file `active-index.json` is an exported projection. The [gate checker](../../scripts/gate_check.py) retains the historical label `active-index SQLite owner` for this assertion.
+- PostgreSQL owns the active index. The file `active-index.json` is an exported projection.
 - generated run-state projection from DB truth plus active contracts
 - degraded output policy default-deny / explicit-allow contract
 - typed operator overrides with capability-gated MCP ownership
@@ -1784,7 +1783,7 @@ The historical alias covers storage tiering and read-path liveness. See the [pro
 Scope:
 
 - verifies the storage-tiering migrations, projection freshness schema, hot-read circuit state, maintenance-operation readback, invalidation wiring, and typed MCP storage-health error contract
-- validates retained rollout-contract fixture `control-plane/contracts/rollout/operator-readback/p087-storage-tiering-full-surface.fixture.json` (historical P087 API and negative fixtures are retained in Git history)
+- validates unique DB migration versions (historical P087 API, negative, and `p087-storage-tiering-full-surface.fixture.json` operator-readback fixtures were retired to Git history); storage-tiering behavior is exercised by the Rust backend and readback suites
 - runs focused Rust slices for DB, auth, engine, MCP, and GraphQL storage-health behavior plus Swift source checks for projection-lag and daemon lifecycle diagnostics readback
 
 Command:
@@ -2031,13 +2030,12 @@ Scope:
 - degraded-success readback (artifact-read degradation returns successful response with diagnostics + empty arrays, not a transport error) and `no_observation_history` null-readback path
 - rollup grouping by `blocker_signature_id` from valid fixture records and from `scripts/chainworks/auto_retry_rollup.py`
 - focused Rust test proving `automation.auto_retry.latest` reads a real JSONL ledger from the resolved meta-root and returns latest-by-run readback
-- retained historical alias negative fixture inventory under `control-plane/contracts/rollout/negative/` — twenty `p076-*` fixtures covering side-effect retry presence, human-gate retry, missing schema field, invalid enum, ledger-append missing newline / not fsynced, missing `budget_ref_v1` / `observation_summary_v1` / readback `lock_path` / `rollup_report_path`, budget failure retried, backpressure exceeded, human-gate starvation, orphaned planned attempt not escalated, PID-reuse lock liveness gap, poll timeout without observation, retry timeout duplicate not suppressed, markdown catalog as authority, unsafe stale-lock recovery, and unknown-field-strict rejection
-- retained historical alias operator-readback fixture at `control-plane/contracts/rollout/operator-readback/p076-full-surface.fixture.json` covering all required `operator_readback_v1` decision fields plus the auto-retry readback projection
+- live observe-only runtime proof via `scripts/chainworks/auto_retry_rollup.py`, `scripts/chainworks/auto_retry_observe.py`, `scripts/gate_check.py p076-runtime`, and `mcp-server` tests (static `p076-*` negative fixtures and `p076-full-surface.fixture.json` were retired to Git history)
 
 Use when:
 
 - changing auto-retry normative schemas (`auto_retry_observation_v1`, `auto_retry_readback_v1`, `auto_retry_budget_v1`, `auto_retry_known_issues_v1`, `budget_ref_v1`, `observation_summary_v1`, `common_diagnostic_v1`) or their enum domains
-- adding, renaming, or removing retained historical alias negative fixtures or the operator-readback fixture
+- updating the auto-retry runtime proof scripts or `gate_check.py p076-runtime`
 - changing the observe-only monitor, JSONL ledger, budget store, MCP readback, or rollup tool
 - referencing the auto-retry observation ledger from dependent proposals (contract-aware repair, P080 continuous stale execution reconciliation, retry test matrix, temporary artifact lifecycle, retry authority)
 
@@ -2057,7 +2055,7 @@ Important:
 - `p076` is accepted as a retained historical alias
 - this is an observe-only proof gate; landing side-effecting retry remains out of scope and requires a later proposal
 - the auto-retry ledger is observe-only by design — the gate enforces that ledger records do not record side-effecting retry dispatch and that human-gate retries are absent
-- canonical JSON known-issue catalog is authoritative; markdown is generated-only and the retained historical alias negative fixture `p076-markdown-catalog-as-authority.json` proves this boundary
+- canonical JSON known-issue catalog is authoritative; markdown is generated-only (the historical `p076-markdown-catalog-as-authority.json` negative fixture was retired to Git history)
 - implemented readback and rollup behavior is documented in `docs/reference/auto-retry-observation-ledger.md`
 
 ### `proposal-084|p084` retained historical alias
@@ -2325,7 +2323,7 @@ Important:
 
 ### `p086-continuation-readback`
 
-Retained Phase 1 readback gate for agent work continuation. Verifies the operator readback fixture `control-plane/contracts/rollout/operator-readback/p086-continuation-full-surface.fixture.json` carries all `operator_readback_v1` decision fields plus the continuation surface (request/response fingerprints, lifecycle status, projection lag, reconciliation status, cancel termination proof, orphan reap outcome, attach receipt, kill-switch last change). The gate rejects placeholder-looking ids/hashes and requires an `evidence_provenance` block tying the fixture to the same-tree daemon/MCP proof instead of accepting synthetic rollout placeholders.
+Retained Phase 1 readback alias for agent work continuation. The static `p086-continuation-full-surface.fixture.json` operator-readback fixture was retired to Git history; live continuation readback proofs run under `proposal-086`.
 
 Use when:
 
@@ -2340,7 +2338,7 @@ Command:
 
 Important:
 
-- fails closed while the fixture is a Phase 0 placeholder; only fixtures with `rollout_contract_status="pass"` and the full operator readback surface satisfy this gate
+- historical static fixture checks were retired to Git history; live continuation readback proofs run under `proposal-086`
 - distinct from `p086-continuation-preflight` — the two gates address different `rollout_contract_v1` decision surfaces
 
 ### `p086-continuation-negative-fixtures`
@@ -2360,12 +2358,12 @@ Command:
 
 Important:
 
-- fails closed if any fixture is missing or still carries `status="placeholder"`
+- historical static fixture checks were retired to Git history; live continuation proofs run under `proposal-086`
 - coupled to continuation worker behavior (provider prompt send, side-effect ledger commit, reconciliation, cancellation lifecycle); fixture evidence requirements are encoded in the fixture set and the stable continuation contract
 
 ### `p086-continuation-operator-report`
 
-Retained Phase 1 operator-report gate for agent work continuation. Verifies that the operator readback fixture exposes the subset of operator report fields required by the rollout contract (rollout status/decision/hold conditions/enforcement mode, continuation/run/stage/agent identifiers, mode, trigger kind, lifecycle status, request fingerprint, eligibility, lead decision, confirmation required) and is not a placeholder.
+Retained Phase 1 operator-report alias for agent work continuation. The static operator-readback fixture check was retired to Git history; live continuation proofs run under `proposal-086`.
 
 Use when:
 
@@ -2380,7 +2378,7 @@ Command:
 
 Important:
 
-- fails closed while the fixture contains a `placeholder` key, has `rollout_contract_status` other than `pass`, or omits any required operator field
+- historical static fixture checks were retired to Git history; live continuation proofs run under `proposal-086`
 - distinct from `p086-continuation-preflight` and `p086-continuation-readback` — operator-report coverage is its own `rollout_contract_v1` decision surface
 
 ### `p111-ownership` and `p111-ui`

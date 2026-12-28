@@ -215,7 +215,7 @@ Release and focused Timeline evidence for this shell is retained under:
 
 - historical dogfood validation, remote UI accessibility proof, live rollout readback (2026-05-21), P093 remote UI proof (2026-05-22), and timeline lane closeout evidence (2026-09-22) were retired after closeout and are retained in Git history
 
-The rollout operator-readback fixture remains at `control-plane/contracts/rollout/operator-readback/p036-full-surface.fixture.json` because rollout fixtures and gate aliases retain historical proof names.
+Historical P036 operator-readback and negative fixtures were retired after closeout and are retained in Git history.
 
 ### Timeline Rollout and Rollback
 
