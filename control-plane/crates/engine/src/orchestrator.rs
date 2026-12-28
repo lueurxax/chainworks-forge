@@ -3389,7 +3389,7 @@ impl Orchestrator {
             let from_provider = agent.provider.clone();
             let from_backend_profile_id = agent.backend_profile_id.clone();
             agent.backend_profile_id = Some("claude_builder_high".to_string());
-            agent.provider = provider.to_string();
+            agent.provider = canonical_fallback_provider(provider);
             agent.model = profile
                 .get("model")
                 .and_then(serde_json::Value::as_str)
@@ -9013,6 +9013,12 @@ struct RunLocalHealthFallbackProfile {
     profile: serde_json::Map<String, serde_json::Value>,
 }
 
+/// The catalog may spell a provider by its alias. A session is created under the
+/// queued name and bound under the canonical family that ACP dispatches.
+fn canonical_fallback_provider(provider: &str) -> String {
+    ProviderFamily::canonicalize_known_alias(provider).unwrap_or_else(|| provider.to_string())
+}
+
 async fn select_run_local_health_fallback_profile(
     pool: &PgPool,
     profiles: &serde_json::Map<String, serde_json::Value>,
@@ -9056,7 +9062,7 @@ async fn select_run_local_health_fallback_profile(
         }
         return Ok(Some(RunLocalHealthFallbackProfile {
             backend_profile_id: candidate.to_string(),
-            provider: provider.to_string(),
+            provider: canonical_fallback_provider(provider),
             model: model.map(ToOwned::to_owned),
             effort: profile
                 .get("effort")
@@ -11961,7 +11967,9 @@ mod tests {
             .await
             .unwrap()
             .expect("provider health fallback should apply");
-        assert_eq!(agent.provider, "codex_acp");
+        // ACP and the session binding use the canonical family, not the catalog alias.
+        assert_eq!(agent.provider, "codex");
+        assert_eq!(fallback["to_provider"], serde_json::json!("codex"));
         assert_eq!(agent.backend_profile_id.as_deref(), Some("codex_architect_high"));
         assert_eq!(fallback["reason"], serde_json::json!("prior_run_local_provider_output_failure"));
         assert_eq!(fallback["failed_agent_execution_id"], serde_json::json!(failed_exec_id.to_string()));
@@ -12176,10 +12184,10 @@ mod tests {
             .await
             .unwrap()
             .expect("provider health fallback should apply");
-        assert_eq!(task.agent.provider, "claude_acp");
+        assert_eq!(task.agent.provider, "claude");
         assert_eq!(task.agent.backend_profile_id.as_deref(), Some("claude_design_medium"));
         assert_eq!(fallback["from_provider"], serde_json::json!("gemini_acp"));
-        assert_eq!(fallback["to_provider"], serde_json::json!("claude_acp"));
+        assert_eq!(fallback["to_provider"], serde_json::json!("claude"));
     }
 
     #[tokio::test]
@@ -12224,12 +12232,12 @@ mod tests {
             .await
             .unwrap()
             .expect("junie code_writer quota should route to Sonnet");
-        assert_eq!(task.agent.provider, "claude_acp");
+        assert_eq!(task.agent.provider, "claude");
         assert_eq!(task.agent.backend_profile_id.as_deref(), Some("claude_builder_high"));
         assert_eq!(task.agent.model.as_deref(), Some("sonnet"));
         assert_eq!(fallback["reason"], serde_json::json!("junie_code_writer_unavailable"));
         assert_eq!(fallback["from_provider"], serde_json::json!("junie"));
-        assert_eq!(fallback["to_provider"], serde_json::json!("claude_acp"));
+        assert_eq!(fallback["to_provider"], serde_json::json!("claude"));
     }
 
     #[tokio::test]
@@ -12401,7 +12409,7 @@ mod tests {
         assert_eq!(retry_invokes.len(), 1);
         let payload: serde_json::Value =
             serde_json::from_str(&retry_invokes[0].payload_json).unwrap();
-        assert_eq!(payload["provider"], serde_json::json!("codex_acp"));
+        assert_eq!(payload["provider"], serde_json::json!("codex"));
         assert_eq!(
             payload["backend_profile_id"],
             serde_json::json!("codex_architect_high")
