@@ -1099,6 +1099,4 @@ async fn case_daemon_only_keychain_roles_and_process_canary_postgres() -> Result
 mod test_records;
 
 #[cfg(test)]
-mod pg_fixture {
-    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
-}
+use db::test_postgres as pg_fixture;

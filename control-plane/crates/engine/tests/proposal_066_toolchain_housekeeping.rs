@@ -10,18 +10,7 @@ use std::fs;
 
 use chrono::Utc;
 
-async fn test_pool() -> sqlx::PgPool {
-    let pool = crate::pg_fixture::open("")
-        .await
-        .expect("isolated PostgreSQL owner");
-    db::writer::register_shared_writer(
-        &pool,
-        std::sync::Arc::new(db::writer::DbWriter::new(pool.clone())),
-    )
-    .await
-    .expect("test shared DbWriter registration failed");
-    pool
-}
+use db::test_postgres::registered_pool as test_pool;
 
 async fn insert_run(pool: &sqlx::PgPool, status: &str) -> String {
     let idea_id = uuid::Uuid::new_v4().to_string();
@@ -163,9 +152,4 @@ async fn p066_t19_readback_is_recorded_to_db() {
 
     assert_eq!(latest.run_scoped_roots_pruned, 1);
     assert_eq!(latest.run_scoped_prune_failures, 0);
-}
-
-#[cfg(test)]
-mod pg_fixture {
-    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
 }

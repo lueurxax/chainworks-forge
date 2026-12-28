@@ -12,18 +12,7 @@ use std::fs;
 use std::time::Duration;
 
 use chrono::Utc;
-async fn test_pool() -> sqlx::PgPool {
-    let pool = crate::pg_fixture::open("")
-        .await
-        .expect("isolated PostgreSQL owner");
-    db::writer::register_shared_writer(
-        &pool,
-        std::sync::Arc::new(db::writer::DbWriter::new(pool.clone())),
-    )
-    .await
-    .expect("test shared DbWriter registration failed");
-    pool
-}
+use db::test_postgres::registered_pool as test_pool;
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -368,9 +357,4 @@ async fn p066_t14_toolchain_cache_readback_fields_populated() {
         !readback.is_empty(),
         "readback must not be empty after a sweep"
     );
-}
-
-#[cfg(test)]
-mod pg_fixture {
-    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
 }

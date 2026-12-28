@@ -108,6 +108,4 @@ async fn p117_real_sidecar_enforce_preflight_passes_without_attesting_cutover() 
 }
 
 #[cfg(test)]
-mod pg_fixture {
-    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
-}
+use db::test_postgres as pg_fixture;

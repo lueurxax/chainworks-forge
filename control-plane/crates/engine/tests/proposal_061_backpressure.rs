@@ -46,13 +46,7 @@ const COMMAND_LATENCY_SAMPLE_COUNT: usize = 20;
 const COMMAND_LATENCY_P95_LIMIT: StdDuration = StdDuration::from_secs(2);
 const COMMAND_LATENCY_HARD_LIMIT: StdDuration = StdDuration::from_secs(5);
 
-async fn test_pool() -> PgPool {
-    let pool = crate::pg_fixture::open("").await.unwrap();
-    db::writer::register_shared_writer(&pool, Arc::new(db::writer::DbWriter::new(pool.clone())))
-        .await
-        .unwrap();
-    pool
-}
+use db::test_postgres::registered_pool as test_pool;
 
 fn make_idea(id: IdeaId, title: &str, body: &str, created_at: DateTime<Utc>) -> Idea {
     Idea {
@@ -1145,8 +1139,3 @@ async fn p061_unpinned_host_interruption_cases() {
 
 #[path = "../../domain/test-support/records.rs"]
 mod test_records;
-
-#[cfg(test)]
-mod pg_fixture {
-    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
-}

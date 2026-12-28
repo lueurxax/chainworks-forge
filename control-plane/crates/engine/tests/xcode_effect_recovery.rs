@@ -232,6 +232,4 @@ async fn live_startup_repair_leaves_dispatched_xcode_attempts_untouched() {
 }
 
 #[cfg(test)]
-mod pg_fixture {
-    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
-}
+use db::test_postgres as pg_fixture;

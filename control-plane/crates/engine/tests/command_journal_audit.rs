@@ -28,16 +28,7 @@ use engine::event_bus;
 use engine::work_queue::WorkQueue;
 use sqlx::{Row, PgPool};
 
-async fn test_pool() -> PgPool {
-    let pool = crate::pg_fixture::open("")
-        .await
-        .expect("isolated PostgreSQL owner");
-    let writer = std::sync::Arc::new(db::writer::DbWriter::new(pool.clone()));
-    db::writer::register_shared_writer(&pool, writer)
-        .await
-        .expect("test shared DbWriter registration failed");
-    pool
-}
+use db::test_postgres::registered_pool as test_pool;
 
 fn make_handler(pool: PgPool) -> CommandHandler {
     let events = event_bus::new_bus(64);
@@ -308,9 +299,4 @@ async fn test_command_journal_caller_columns_nullable_for_pre_p029_rows() {
     // And CallerSurface::Mcp round-trips through the display impl as "mcp".
     assert_eq!(CallerSurface::Mcp.to_string(), "mcp");
     assert_eq!(CallerSurface::Graphql.to_string(), "graphql");
-}
-
-#[cfg(test)]
-mod pg_fixture {
-    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
 }

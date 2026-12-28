@@ -70,7 +70,6 @@ pub mod execution_broker;
 
 pub mod execution_source_dispatch;
 
+// boundary-no-op: waveag-ag1 test-only test_postgres centralization; APIs and boundaries unchanged
 #[cfg(test)]
-mod pg_fixture {
-    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
-}
+pub(crate) use db::test_postgres as pg_fixture;
