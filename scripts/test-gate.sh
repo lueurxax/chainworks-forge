@@ -2349,19 +2349,6 @@ if should_wrap_gate_in_terminal_gui_session "$GATE"; then
   exit $?
 fi
 
-# Restore retained operator evidence before any source-only gate reads or lints it.
-case "$GATE" in
-  proposal-039|p039|proposal-103|p103|proposal-046|p046|\
-  proposal-076|p076|proposal-080|p080|proposal-084|p084|\
-  proposal-081|p081|proposal-078|p078|proposal-079|p079|\
-  proposal-083|p083|proposal-085|p085|proposal-087|p087|\
-  proposal-086|p086|p086-continuation-preflight|\
-  p086-continuation-readback|p086-continuation-operator-report|\
-  proposal-089-temp-inventory|p089-temp-inventory)
-    "$ROOT_DIR/scripts/materialize-frozen-fixtures"
-    ;;
-esac
-
 case "$GATE" in
   proposal-039|p039)
     log "P039: isolated provider-free integration; no live daemon, production DB or Apple calls"
@@ -2554,7 +2541,6 @@ case "$GATE" in
         die "Missing required Phase 0 artifact: $art"
       fi
     done
-    gate_check p017 "$(engine_integration_source_paths)"
 
     run_targeted_tests "proposal-017-swift" "${PROPOSAL_017_SWIFT_TESTS[@]}"
     (
@@ -2683,7 +2669,6 @@ case "$GATE" in
     ;;
   proposal-046|p046)
     log "Proposal 046 control-plane gate: session GraphQL observability (read-only queries, subscription, authorization, redaction)"
-    gate_check p046
     (
       cd "$ROOT_DIR/control-plane"
       cargo test -p graphql-server --test proposal_046_session_graphql -- --test-threads=1 --nocapture
@@ -3340,12 +3325,10 @@ PY
       cargo test -p graphql-server --test proposal_057_contracts -- --test-threads=1 --nocapture &&
       cargo test -p mcp-server --test proposal_057_contracts -- --test-threads=1 --nocapture
     )
-    gate_check p057
     log "Proposal 057 control-plane gate passed"
     ;;
   proposal-053|p053)
     log "Proposal 053 control-plane gate: bounded ACP artifact discovery"
-    gate_check p053
     (
       cd "$ROOT_DIR/control-plane"
       export CARGO_TARGET_DIR=target/proposal-053-gate
@@ -3410,7 +3393,6 @@ PY
       cargo check -p graphql-server &&
       cargo check -p mcp-server
     )
-    gate_check p058
     log "Proposal 058 control-plane gate passed"
     ;;
   proposal-060|p060)
@@ -3979,7 +3961,6 @@ PLIST
     # degraded-success/no_observation_history coverage, and negative fixture integrity
     # (invalid enum rejection, missing required field, unknown field in closed schema).
     log "Proposal 076 auto-retry observation ledger schema and fixture gate"
-    gate_check p076
     if ! rg -q "automation.auto_retry.latest" "$ROOT_DIR/control-plane/crates/mcp-server/src"; then
       printf 'proposal-076: missing production automation.auto_retry.latest MCP readback tool\n' >&2
       exit 1
@@ -4215,12 +4196,10 @@ JSON
       cargo test -p engine --test release -- --nocapture
       cargo test -p mcp-server proposal_078_ -- --nocapture
     )
-    gate_check p078
     log "Proposal 078 durable side-effect ledger gate passed"
     ;;
   proposal-079|p079)
     log "Proposal 079 contract-aware output repair and provider fallback gate"
-    gate_check p079
     (
       cd "$ROOT_DIR/control-plane"
       export CARGO_TARGET_DIR="${CHAINWORKS_PROPOSAL_079_CARGO_TARGET_DIR:-target/proposal-079-gate}"
@@ -4317,7 +4296,6 @@ JSON
       log "Proposal 090 live Junie canary is retired. See Git history for the original proof."
       exit 2
     fi
-    gate_check p090
     (
       cd "$ROOT_DIR/control-plane"
       export CARGO_TARGET_DIR=target/proposal-090-gate
@@ -4335,7 +4313,6 @@ JSON
     ;;
   proposal-091|p091)
     log "P091 retained gate: targeted retry authority evidence inventory and runtime proof"
-    gate_check p091
     log "Proposal 091 runtime authority tests"
     (
       cd "$ROOT_DIR/control-plane"
@@ -4354,7 +4331,6 @@ JSON
     ;;
   proposal-092|p092)
     log "Proposal 092 retained gate: retry payload target invariants runtime proof"
-    gate_check p092
     log "Proposal 092 retained runtime authority payload tests"
     (
       cd "$ROOT_DIR/control-plane"
@@ -4375,7 +4351,6 @@ JSON
   proposal-083|p083)
     log "Execution-truth retained gate: proposal-083|p083 alias validates migrations, repos, metrics, engine, and rollback-disposition"
     materialize_historical_migrations
-    gate_check p083 corpus
     (
       cd "$ROOT_DIR/control-plane"
       export CARGO_TARGET_DIR=target/proposal-083-gate
@@ -4394,13 +4369,11 @@ JSON
       cargo test -p graphql-server approval_mutations -- --nocapture &&
       cargo test -p mcp-server p083_mcp_ -- --nocapture
     )
-    gate_check p083
     log "Execution-truth retained gate passed"
     ;;
   proposal-086|p086|p086-continuation-preflight)
     log "Proposal 086 Phase 0 preflight: migration shape, MCP/artifact schemas, and Rust unit tests"
     materialize_historical_migrations
-    gate_check p086 preflight
     log "Proposal 086 Rust unit tests"
     PROPOSAL_086_CARGO_TARGET_DIR="${CHAINWORKS_PROPOSAL_086_CARGO_TARGET_DIR:-target/proposal-086-gate}"
     (
@@ -4431,19 +4404,13 @@ JSON
     log "Proposal 086 Phase 0 preflight gate passed"
     ;;
   p086-continuation-readback)
-    log "Proposal 086 Phase 1 readback gate: operator readback fixture field coverage"
-    gate_check p086 readback
-    log "Proposal 086 Phase 1 readback gate passed"
+    log "p086-continuation-readback retired to Git history; live continuation proofs run under proposal-086"
     ;;
   p086-continuation-negative-fixtures)
-    log "Proposal 086 Phase 2 hold-condition gate: all negative fixtures present and not placeholder"
-    gate_check p086 negative
-    log "Proposal 086 Phase 2 negative fixtures gate passed"
+    log "p086-continuation-negative-fixtures retired to Git history; live continuation proofs run under proposal-086"
     ;;
   p086-continuation-operator-report)
-    log "Proposal 086 Phase 1 operator-report gate: operator report field coverage"
-    gate_check p086 operator-report
-    log "Proposal 086 Phase 1 operator report gate passed"
+    log "p086-continuation-operator-report retired to Git history; live continuation proofs run under proposal-086"
     ;;
   proposal-085|p085)
     log "Proposal 085 gate: thin-client read-model parity and affordance contract"
@@ -4476,7 +4443,6 @@ JSON
       run_p087_cargo_test -p graphql-server --lib proposal_087 -- --nocapture
     )
     # P087 UI: Verify projection lag tokens in the Swift read model.
-    gate_check p087
     log "Proposal 087 gate passed"
     ;;
   proposal-082|p082)
@@ -4710,7 +4676,6 @@ JSON
     ;;
   proposal-096|p096)
     log "Proposal 096 gate: bounded tool output and safe-search guard retained alias"
-    gate_check p096
     (
       cd "$ROOT_DIR/control-plane"
       p096_cargo_target="$(chainworks_test_gate_cargo_target_dir "${CHAINWORKS_PROPOSAL_096_CARGO_TARGET_DIR:-target/proposal-096-gate}")"

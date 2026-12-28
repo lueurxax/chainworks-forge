@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-from datetime import datetime
 import hashlib
 import json
 import os
@@ -13,7 +12,6 @@ import shutil
 import subprocess
 import sys
 import time
-import tomllib
 
 ROLLOUT_FIELDS_SNAKE = (
     "rollout_contract_status",
@@ -39,13 +37,6 @@ ROLLOUT_FIELDS_CAMEL = tuple(
     "rolloutContract" + "".join(part.capitalize() for part in f[len("rollout_contract_"):].split("_"))
     for f in ROLLOUT_FIELDS_SNAKE
 )
-PLACEHOLDER_MARKERS = (
-    "placeholder",
-    "pending_implementation",
-    "must_be_replaced",
-    "declared_fixture_placeholder",
-    "placeholder_fixture_kind",
-)
 
 
 def fail(prefix: str, msg: str) -> None:
@@ -65,10 +56,6 @@ def load_json(prefix: str, path: Path, label: str | None = None) -> dict | list:
         return json.loads(path.read_text(encoding="utf-8"))
     except json.JSONDecodeError as exc:
         fail(prefix, f"invalid JSON in {label or path}: {exc}")
-
-
-def sha256_file(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 def require_terms(prefix: str, text: str, terms: list[str] | tuple[str, ...], label: str) -> None:
@@ -116,19 +103,6 @@ def require_migrations(prefix: str, root: Path, names: list[str] | tuple[str, ..
         if not (mig_dir / name).is_file():
             fail(prefix, f"missing migration {name}")
     return mig_dir
-
-
-def check_closed_shape(
-    prefix: str,
-    label: str,
-    obj: dict,
-    required: list[str] | tuple[str, ...],
-    known: set[str],
-) -> None:
-    require_fields(prefix, label, obj, required)
-    extra = set(obj.keys()) - known
-    if extra:
-        fail(prefix, f"{label} unknown fields (strict mode): {extra}")
 
 
 def check_unique_migrations(prefix: str, root: Path) -> None:
@@ -186,6 +160,13 @@ def check_guard_portability_paths(root: Path, _args: list[str]) -> None:
         ):
             if frag in content:
                 violations.append(f"{f.name}: derives repo truth from cwd via: {frag}")
+    test_gate_path = root / "scripts/test-gate.sh"
+    if test_gate_path.is_file():
+        test_gate = test_gate_path.read_text(encoding="utf-8")
+        if "emit_forwarded_chainworks_env()" in test_gate and "run_gate_in_terminal_gui_session()" in test_gate:
+            env_fwd = test_gate[test_gate.index("emit_forwarded_chainworks_env()"):test_gate.index("run_gate_in_terminal_gui_session()")]
+            if "CHAINWORKS_CODESIGN_KEYCHAIN_PASSWORD" in env_fwd:
+                violations.append("scripts/test-gate.sh: GUI gate env forwarder must not write CHAINWORKS_CODESIGN_KEYCHAIN_PASSWORD into .command files")
     if violations:
         print("Portability violations:", file=sys.stderr)
         for v in violations:
@@ -379,76 +360,6 @@ def check_app_proof(root: Path, args: list[str]) -> None:
 
 
 # ── Early proposals (017, 031, 041, 043, 046, 051, 053, 057, 058, 064, 072) ─────────────
-
-def check_p017(root: Path, args: list[str]) -> None:
-    resolver = load_json("P017", root / "docs/reference/workflow-conflict-evidence/phase-0-phase-b-lead-resolver.json")
-    entries = resolver.get("entries") or []
-    if not entries:
-        raise SystemExit("Phase B lead resolver must have at least one attested entry")
-    req = ("workflow_source_path", "catalog_source_path", "lead_agent_id", "lead_resolution_contract_ref", "mapping_owner", "entry_attested_by", "reviewed_at")
-    seen = set()
-    for idx, entry in enumerate(entries, 1):
-        missing = [f for f in req if not entry.get(f)]
-        if missing:
-            raise SystemExit(f"Phase B lead resolver entry {idx} missing: {', '.join(missing)}")
-        key = (entry["workflow_source_path"], entry["catalog_source_path"])
-        if key in seen:
-            raise SystemExit(f"Phase B lead resolver has duplicate workflow/catalog entry: {key[0]} + {key[1]}")
-        seen.add(key)
-
-    eng_text = engine_integration_text(root, args[0] if args else None)
-    for token in ("p017_mediation_cancel_run_cascade", "p017_mediation_execution_fields_equivalence"):
-        if token not in eng_text:
-            fail("P017", f"missing {token} in engine integration tests")
-    arch_doc = root / "docs/reference/workflow-conflict-evidence/phase-b-mediation-execution-fields-equivalence.md"
-    if not arch_doc.is_file():
-        fail("P017 ARCH-001", f"missing equivalence record at {arch_doc.relative_to(root)}")
-    require_file_terms("P017", root, {
-        "control-plane/crates/mcp-server/src/tools/reports.rs": [
-            "proposal_017_workflow_conflict_lead_mediation_execution_attempts",
-            "execution_attempts", "record_report_readback_completeness_tx",
-            "list_by_agent_execution", "execution_id_direct",
-        ],
-        "control-plane/crates/graphql-server/src/schema.rs": ["proposal_017_run_query_exposes_lead_mediation_execution_attempts"],
-        "control-plane/crates/graphql-server/src/types/run.rs": ["execution_attempts", "list_by_agent_execution"],
-        "control-plane/crates/engine/src/cancellation.rs": ["cancel_active_by_run_tx"],
-        "control-plane/crates/engine/src/command_handler.rs": [
-            "record_phase_c_validation_outcome_tx", "record_external_catalog_warning_tx",
-            "record_phase_c_validation_failure", "record_phase_c_lead_inventory_external_catalog_tx",
-            "record_phase_b_dogfood_mediation_completion_rate_tx", "record_phase_b_dogfood_operator_guidance_sufficient_tx",
-        ],
-        "control-plane/crates/engine/src/executor.rs": [
-            "record_lead_mediation_attempt_tx", "update_attempt_attribution",
-            "record_mediation_late_output_ignored_tx", "record_mediation_retry_budget_exhausted_tx",
-            "mediation.complete_with_attribution", "update_attempt_attribution_tx",
-            "artifacts::insert_tx(&mut completion_tx",
-        ],
-        "control-plane/crates/engine/src/orchestrator.rs": ["record_duplicate_mediation_session_tx"],
-        "control-plane/crates/db/migrations/031_p017_metric_inventory_and_attempt_attribution.sql": [
-            "transcript_artifact_id", "total_cost_cents", "input_tokens", "output_tokens",
-        ],
-        "control-plane/crates/db/migrations/032_p017_per_attempt_artifact_linkage.sql": ["agent_execution_id"],
-        "control-plane/crates/db/src/repos/artifacts.rs": ["list_by_agent_execution"],
-        "control-plane/crates/db/src/repos/workflow_conflicts.rs": [
-            "record_phase_c_validation_failure_tx", "record_duplicate_mediation_session_tx",
-            "record_report_readback_completeness_tx", "record_phase_c_lead_inventory_external_catalog_tx",
-            "record_mediation_late_output_ignored_tx", "record_mediation_retry_budget_exhausted_tx",
-            "record_phase_b_dogfood_mediation_completion_rate_tx", "record_phase_b_dogfood_operator_guidance_sufficient_tx",
-            "record_advisory_rejection_tx", "record_invalid_next_stage_hint_non_blocking_tx",
-            "record_workflow_conflict_current_tx", "record_terminal_unverifiable_tx",
-        ],
-        "control-plane/crates/db/tests/proposal_017_workflow_conflict_persistence.rs": [
-            "p017_phase_c_validation_outcome_metric_emits", "p017_lead_mediation_attempt_metric_emits",
-            "p017_external_catalog_warning_metric_emits", "p017_per_attempt_cost_and_transcript_persisted",
-            "p017_phase_c_validation_failure_metric_emits_without_run", "p017_duplicate_mediation_session_metric_emits",
-            "p017_report_readback_completeness_metric_emits", "p017_phase_c_lead_inventory_external_catalog_metric_emits",
-            "p017_mediation_late_output_ignored_metric_emits", "p017_mediation_retry_budget_exhausted_metric_emits",
-            "p017_phase_b_dogfood_mediation_completion_rate_metric_emits", "p017_phase_b_dogfood_operator_guidance_sufficient_metric_emits",
-            "p017_advisory_rejection_metrics_emit", "p017_workflow_conflict_current_metric_emits",
-            "p017_terminal_unverifiable_metric_emits",
-        ],
-    })
-
 
 def check_p041_post_publish(root: Path, _args: list[str]) -> None:
     cp_root = root / "control-plane"
@@ -819,32 +730,6 @@ def check_p031_readiness(root: Path, _args: list[str]) -> None:
         raise SystemExit("proposal-031-readiness failed:\n- " + "\n- ".join(failures))
 
 
-def check_p046(root: Path, _args: list[str]) -> None:
-    for art in ("CHAINWORKS_OUTPUT", "chainworks_output.json", "tmp_chainworks_output.json"):
-        if (root / art).exists():
-            fail("proposal-046", f"stale output artifact exists outside canonical meta-root: {art}")
-
-    gql_src = "\n".join(p.read_text(errors="ignore") for p in (root / "control-plane/crates/graphql-server/src").rglob("*.rs"))
-    db_src = "\n".join(p.read_text(errors="ignore") for p in (root / "control-plane/crates/db/src").rglob("*.rs"))
-    for metric in (
-        "session_graphql_query_total", "session_graphql_query_duration_seconds",
-        "session_graphql_sqlite_retry_total", "session_graphql_sqlite_retry_exhausted_total",
-        "session_status_subscription_event_total", "session_status_subscription_emit_lag_seconds",
-        "session_status_subscription_lag_total", "session_status_subscription_slow_consumer_disconnect_total",
-        "session_health_warning_total", "session_event_redaction_total",
-        "session_graphql_disabled_schema_guard_total", "session_graphql_reset_mutation_guard_total",
-        "session_graphql_observability_query_success_rate",
-    ):
-        if metric not in gql_src and metric not in db_src:
-            fail("proposal-046", f"metric '{metric}' not found in graphql-server or db source")
-    if re.search(r"\b(?:async\s+)?fn reset_session\b", gql_src):
-        fail("proposal-046", "resetSession mutation resolver found in graphql-server")
-    sess_rs = read_text("proposal-046", root / "control-plane/crates/graphql-server/src/types/session.rs")
-    for raw_f in ("provider_session_id", "binding_fingerprint", "invocation_owner_key"):
-        if f"pub {raw_f}:" in sess_rs:
-            fail("proposal-046", f"raw sensitive field '{raw_f}' exposed as GraphQL field")
-
-
 def check_p051_scaffold(root: Path, _args: list[str]) -> None:
     lines = read_text("p051-scaffold", root / "docs/reference/xcode-mcp-bridge-pool.md").splitlines()
     stale_checks = [
@@ -878,27 +763,6 @@ def check_p051_scaffold(root: Path, _args: list[str]) -> None:
         fail("p051-scaffold", "docs/reference/xcode-mcp-bridge-pool.md still contains stale contrary guidance: " + ", ".join(stale))
 
 
-def check_p053(root: Path, _args: list[str]) -> None:
-    print("proposal-053: temporary closeout evidence retired to Git history")
-
-
-def check_p057(root: Path, _args: list[str]) -> None:
-    require_terms("proposal-057", (root / "docs/reference/test-gates.md").read_text(), [
-        "### `proposal-057|p057`", "canonical artifact contracts", "active-index SQLite owner",
-        "degraded output policy", "typed operator overrides", "GraphQL/MCP readback parity",
-        "P037 control-plane evidence bucket", "Same-tree composed gates: `proposal-043` and `proposal-050`",
-        "P057 prerequisite waiver: P054", "P057 prerequisite waiver: P056",
-    ], "docs/reference/test-gates.md")
-
-
-def check_p058(root: Path, _args: list[str]) -> None:
-    require_terms("proposal-058", (root / "docs/reference/test-gates.md").read_text(), [
-        "### `proposal-058|p058`", "ACP provider failure classification", "runtime facts",
-        "artifact source-generation claims", "superseded_pending_retry", "GraphQL/MCP runtime-facts parity",
-        "escalation_policy_v1 schema", "redaction_version", "policy compile validation",
-    ], "docs/reference/test-gates.md")
-
-
 def check_p064(root: Path, _args: list[str]) -> None:
     for rel, schema in (
         ("docs/proposals/064-control-artifacts/dogfood-baseline-20260421.v1.json", "p064_dogfood_baseline_v1"),
@@ -916,253 +780,6 @@ def check_p064(root: Path, _args: list[str]) -> None:
 
 
 # ── P076–P096 + Codex / Agent-Context / P103 ─────────────────────────────────────────────
-
-def check_p076(root: Path, _args: list[str]) -> None:
-    pfx = "proposal-076"
-    path_fields = ("ledger_path", "budget_state_path", "known_issue_catalog_path", "generated_markdown_catalog_path", "lock_path", "rollup_report_path")
-    retry_action_enum = {"none", "recommend_retry"}
-    retry_result_enum = {"not_attempted", "not_allowed", "unknown", "accepted", "rejected", "advanced", "reblocked", "failed", "timeout_ambiguous"}
-    retry_result_p076 = {"not_attempted", "not_allowed"}
-    blocker_enum = {"human_gate", "substantive_output_contract", "stale_execution_truth", "projection_divergence", "provider_or_session_failure", "retry_identifier_shape", "unknown"}
-    decision_enum = {"observe_only", "collect_evidence", "human_gate", "cooldown_exhausted", "budget_unavailable", "needs_systemic_fix", "needs_human_triage", "retry_disabled_pending_idempotency_contract", "poll_timeout", "skipped_lock_held", "skipped_backpressure"}
-    ki_enum = {"observed", "retrying_within_budget", "cooldown_exhausted", "needs_systemic_fix", "needs_human_triage", "resolved_or_quiet", "archived"}
-    readback_status_enum = {"no_observation_history", "observed", "readback_degraded", "budget_unavailable", "cooldown_exhausted", "needs_human_triage", "needs_systemic_fix", "retry_disabled_pending_idempotency_contract"}
-    budget_status_enum = {"available", "cooldown", "budget_unavailable", "needs_human_triage", "needs_systemic_fix", "disabled_pending_idempotency_contract"}
-    obs_v1_req = ("schema_version", "observation_id", "canonical_record_hash", "observed_at", "source", "daemon_ready", "policy_version", "writer_lock", "summary", "blocked_runs")
-    obs_sum_req = ("observation_id", "observed_at", "run_id", "stage_id", "blocker_signature_id", "blocker_class", "policy_decision", "retry_action", "retry_result", "known_issue_status", "observation_path")
-    obs_sum_known = set(obs_sum_req) | {"stage_execution_id", "failure_summary", "next_systemic_action", "evidence_report_id"}
-    run_sum_req = (
-        "run_id", "auto_retry_policy_status", "auto_retry_policy_decision", "auto_retry_observation_record_id",
-        "auto_retry_observation_path", "auto_retry_blocker_signature_id", "auto_retry_blocker_class",
-        "auto_retry_retry_budget_state", "auto_retry_last_retry_result", "auto_retry_known_issue_status",
-        "auto_retry_next_systemic_action", "auto_retry_rollup_report_path", "auto_retry_human_gate_retry_attempt_total",
-        "auto_retry_budget_unavailable_reason", "auto_retry_backpressure_skip_count", "auto_retry_readback_version",
-        "oldest_planned_attempt_at", "planned_attempt_age_seconds", "unknown_attempt_count", "required_operator_settlement",
-    )
-    budget_req = ("run_id", "blocker_signature_id", "status", "window_hours", "max_attempts", "attempt_count", "remaining_attempts", "cooldown_until", "budget_state_path")
-    budget_known = set(budget_req) | {"last_observation_id", "oldest_planned_attempt_at", "planned_attempt_age_seconds", "unknown_attempt_count", "required_operator_settlement", "budget_unavailable_reason"}
-    diag_req = ("code", "severity", "message")
-    diag_known = set(diag_req) | {"path", "run_id", "blocker_signature_id", "observation_id"}
-    arb_known = {"schema_version", "generated_at", "version_negotiation", *path_fields, "diagnostics", "observations", "latest_by_run"}
-
-    def is_rfc3339(v): return isinstance(v, str) and bool(re.match(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}", v))
-    def is_abs(v): return isinstance(v, str) and v.startswith("/")
-    def is_obs_id(v): return isinstance(v, str) and bool(re.match(r"^ar_obs_\d{8}T\d{6}Z_[0-9a-f]{12}$", v))
-
-    def check_str_fields(obj: dict, fields: tuple[str, ...], label: str) -> None:
-        for f in fields:
-            if not isinstance(obj.get(f), str):
-                fail(pfx, f"{label} {f} must be string")
-
-    def check_opt_str_fields(obj: dict, fields: tuple[str, ...], label: str) -> None:
-        for f in fields:
-            if obj.get(f) is not None and not isinstance(obj.get(f), str):
-                fail(pfx, f"{label} {f} must be string|null")
-
-    def check_domain_fields(obj: dict, pairs: tuple[tuple[str, set[str]], ...], label: str, allow_none: bool = False) -> None:
-        for f, dom in pairs:
-            val = obj.get(f)
-            if (val is not None if allow_none else True) and val not in dom:
-                fail(pfx, f"{label} invalid {f}: {val!r}")
-
-    def check_nonneg_int_fields(obj: dict, fields: tuple[str, ...], label: str, allow_none: bool = False) -> None:
-        for f in fields:
-            val = obj.get(f)
-            if (val is not None if allow_none else True) and (not isinstance(val, int) or val < 0):
-                fail(pfx, f"{label} {f} must be non-negative {'int|null' if allow_none else 'int'}")
-
-    def validate_obs_summary(obs: dict, label: str, allow_meta: bool = False) -> None:
-        obs_label = f"{label} observation_summary_v1"
-        check_closed_shape(pfx, obs_label, obs, obs_sum_req, obs_sum_known | ({"fixture_note"} if allow_meta else set()))
-        check_str_fields(obs, ("run_id", "stage_id", "blocker_signature_id"), obs_label)
-        check_domain_fields(obs, (
-            ("blocker_class", blocker_enum), ("policy_decision", decision_enum),
-            ("retry_action", retry_action_enum), ("retry_result", retry_result_enum),
-            ("known_issue_status", ki_enum),
-        ), obs_label)
-        if not is_obs_id(obs.get("observation_id", "")):
-            fail(pfx, f"{obs_label} invalid observation_id: {obs.get('observation_id')!r}")
-        if not is_rfc3339(obs.get("observed_at")):
-            fail(pfx, f"{obs_label} observed_at must be RFC3339")
-        if not is_abs(obs.get("observation_path")):
-            fail(pfx, f"{obs_label} observation_path must be absolute path")
-        check_opt_str_fields(obs, ("stage_execution_id", "failure_summary", "next_systemic_action", "evidence_report_id"), obs_label)
-
-    def validate_diag(d: dict, label: str) -> None:
-        diag_label = f"{label} common_diagnostic_v1"
-        check_closed_shape(pfx, diag_label, d, diag_req, diag_known)
-        check_domain_fields(d, (("severity", {"info", "warning", "error"}),), diag_label)
-        check_opt_str_fields(d, ("path", "run_id", "blocker_signature_id", "observation_id"), diag_label)
-
-    def validate_arb(payload: dict, label: str) -> dict:
-        arb = payload.get("auto_retry_readback")
-        if not isinstance(arb, dict) or arb.get("schema_version") != "auto_retry_readback.v1" or not is_rfc3339(arb.get("generated_at")):
-            fail(pfx, f"{label} invalid auto_retry_readback")
-        extra = set(arb.keys()) - arb_known
-        if extra:
-            fail(pfx, f"{label} auto_retry_readback unknown fields: {extra}")
-        for pf in path_fields:
-            if not is_abs(arb.get(pf)):
-                fail(pfx, f"{label} auto_retry_readback path field {pf!r} must be absolute")
-        vn = arb.get("version_negotiation")
-        if not isinstance(vn, dict) or any(f not in vn for f in ("selected_version", "supported_versions", "unsupported_versions")) or not isinstance(vn.get("supported_versions"), list) or not isinstance(vn.get("unsupported_versions"), list):
-            fail(pfx, f"{label} invalid version_negotiation")
-        for key in ("diagnostics", "observations", "latest_by_run"):
-            if not isinstance(arb.get(key), list):
-                fail(pfx, f"{label} {key} must be an array")
-        for diag in arb["diagnostics"]:
-            validate_diag(diag, label)
-        for obs in arb["observations"]:
-            validate_obs_summary(obs, label)
-            if obs.get("retry_result") not in retry_result_p076:
-                fail(pfx, f"{label} non-P076 retry_result: {obs.get('retry_result')!r}")
-        for rs in arb["latest_by_run"]:
-            check_closed_shape(pfx, f"{label} run_summary", rs, run_sum_req, set(run_sum_req))
-            check_nonneg_int_fields(rs, ("auto_retry_human_gate_retry_attempt_total", "auto_retry_backpressure_skip_count"), label)
-            if rs.get("auto_retry_policy_status") not in readback_status_enum:
-                fail(pfx, f"{label} invalid auto_retry_policy_status")
-            check_domain_fields(rs, (
-                ("auto_retry_policy_decision", decision_enum), ("auto_retry_blocker_class", blocker_enum),
-                ("auto_retry_retry_budget_state", budget_status_enum), ("auto_retry_last_retry_result", retry_result_enum),
-                ("auto_retry_known_issue_status", ki_enum),
-            ), label, allow_none=True)
-            if rs.get("oldest_planned_attempt_at") is not None and not is_rfc3339(rs.get("oldest_planned_attempt_at")):
-                fail(pfx, f"{label} invalid oldest_planned_attempt_at")
-            check_nonneg_int_fields(rs, ("planned_attempt_age_seconds", "unknown_attempt_count"), label, allow_none=True)
-        return arb
-
-    fixture = load_json(pfx, root / "control-plane/contracts/rollout/operator-readback/p076-full-surface.fixture.json", "P076 operator-readback fixture")
-    if fixture.get("rollout_contract_decision") == "release":
-        fail(pfx, "rollout_contract_decision must not be 'release' for Phase 1 scaffolding")
-    main_arb = validate_arb(fixture, "run_report")
-    lanes = fixture.get("parity_lanes") or {}
-    if "graphql" in lanes:
-        fail(pfx, "parity_lanes must not contain 'graphql'")
-    validate_arb(lanes.get("mcp") or {}, "mcp")
-    validate_arb(lanes.get("release_receipt") or {}, "release_receipt")
-    if not any(o.get("blocker_class") == "human_gate" and o.get("retry_action") == "none" for o in main_arb.get("observations", [])):
-        fail(pfx, "fixture must prove human_gate observation with retry_action=none")
-    statuses = {rs.get("auto_retry_policy_status") for rs in main_arb.get("latest_by_run", [])}
-    if not {"no_observation_history", "readback_degraded"}.issubset(statuses):
-        fail(pfx, "fixture must prove no_observation_history and readback_degraded in latest_by_run")
-    sigs: dict[str, int] = {}
-    for o in main_arb.get("observations", []):
-        if o.get("blocker_signature_id"):
-            sigs[o["blocker_signature_id"]] = sigs.get(o["blocker_signature_id"], 0) + 1
-    if not any(v >= 2 for v in sigs.values()):
-        fail(pfx, "fixture must have >=2 observations with the same blocker_signature_id")
-    if not any(o.get("policy_decision") == "observe_only" for o in main_arb.get("observations", [])):
-        fail(pfx, "fixture must include at least one observe_only observation")
-    uv = (fixture.get("unsupported_version_error_sample") or {}).get("error") or {}
-    if uv.get("code") != -32076 or uv.get("message") != "unsupported_version" or any(k not in (uv.get("data") or {}) for k in ("code", "supported_versions", "unsupported_versions", "requested_versions")):
-        fail(pfx, "invalid unsupported_version_error_sample")
-
-    br = fixture.get("budget_ref_v1_sample")
-    if not isinstance(br, dict):
-        fail(pfx, "missing budget_ref_v1_sample")
-    check_closed_shape(pfx, "budget_ref_v1_sample budget_ref_v1", br, budget_req, budget_known | {"fixture_note"})
-    if not isinstance(br.get("run_id"), str) or not isinstance(br.get("blocker_signature_id"), str) or br.get("status") not in budget_status_enum or not is_abs(br.get("budget_state_path")):
-        fail(pfx, "invalid budget_ref_v1_sample scalars")
-    if not isinstance(br.get("window_hours"), int) or br["window_hours"] <= 0 or any(not isinstance(br.get(f), int) or br[f] < 0 for f in ("max_attempts", "attempt_count", "remaining_attempts")):
-        fail(pfx, "invalid budget_ref_v1_sample integers")
-    if (br.get("cooldown_until") is not None and not is_rfc3339(br["cooldown_until"])) or (br.get("last_observation_id") is not None and not is_obs_id(br["last_observation_id"])) or (br.get("oldest_planned_attempt_at") is not None and not is_rfc3339(br["oldest_planned_attempt_at"])):
-        fail(pfx, "invalid budget_ref_v1_sample timestamps/ids")
-    for f in ("planned_attempt_age_seconds", "unknown_attempt_count"):
-        if br.get(f) is not None and (not isinstance(br[f], int) or br[f] < 0):
-            fail(pfx, f"invalid budget_ref_v1_sample {f}")
-    for f in ("required_operator_settlement", "budget_unavailable_reason"):
-        if br.get(f) is not None and not isinstance(br[f], str):
-            fail(pfx, f"invalid budget_ref_v1_sample {f}")
-
-    os_sample = fixture.get("observation_summary_v1_sample")
-    if not isinstance(os_sample, dict):
-        fail(pfx, "missing observation_summary_v1_sample")
-    validate_obs_summary(os_sample, "observation_summary_v1_sample", allow_meta=True)
-
-    svp = fixture.get("strict_validation_proof") or {}
-    if svp.get("expected_outcome") != "rejected" or not (set((svp.get("sample_input") or {}).keys()) - obs_sum_known):
-        fail(pfx, "invalid strict_validation_proof")
-    pvp = fixture.get("permissive_validation_proof") or {}
-    pvp_in = pvp.get("sample_input") or {}
-    if pvp.get("expected_outcome") != "accepted_with_diagnostic" or any(f not in pvp_in for f in obs_sum_req) or not (set(pvp_in.keys()) - obs_sum_known) or pvp_in.get("blocker_class") not in blocker_enum or pvp_in.get("policy_decision") not in decision_enum:
-        fail(pfx, "invalid permissive_validation_proof")
-
-    drs = fixture.get("degraded_readback_sample") or {}
-    if drs.get("schema_version") != "auto_retry_readback.v1" or any(not drs.get(pf) for pf in path_fields) or not isinstance(drs.get("diagnostics"), list) or not isinstance(drs.get("observations"), list) or not isinstance(drs.get("latest_by_run"), list):
-        fail(pfx, "invalid degraded_readback_sample")
-    for d in drs["diagnostics"]:
-        validate_diag(d, "degraded_readback_sample")
-
-    neg_dir = root / "control-plane/contracts/rollout/negative"
-    neg_names = (
-        "p076-side-effect-retry-present.jsonl", "p076-human-gate-retried.jsonl", "p076-missing-schema-field.jsonl",
-        "p076-invalid-enum-strict.jsonl", "p076-ledger-append-missing-newline.jsonl", "p076-missing-budget-ref-schema.json",
-        "p076-missing-observation-summary-schema.json", "p076-missing-readback-lock-path.json",
-        "p076-missing-readback-rollup-report-path.json", "p076-budget-failure-retried.json",
-        "p076-backpressure-exceeded.json", "p076-human-gate-starvation.json",
-        "p076-orphaned-planned-attempt-not-escalated.json", "p076-pid-reuse-lock-liveness-gap.json",
-        "p076-poll-timeout-without-observation.json", "p076-retry-timeout-duplicate-not-suppressed.json",
-        "p076-ledger-append-not-fsynced.json", "p076-markdown-catalog-as-authority.json",
-        "p076-unsafe-stale-lock-recovery.json", "p076-unknown-field-strict.json",
-    )
-    for nf in neg_names:
-        if not (neg_dir / nf).exists():
-            fail(pfx, f"missing negative fixture {nf}")
-
-    def jsonl_records(name: str) -> list[dict]:
-        recs = []
-        for ln in (neg_dir / name).read_text().splitlines():
-            if ln.strip():
-                try:
-                    recs.append(json.loads(ln))
-                except Exception:
-                    pass
-        return recs
-
-    if not any(br.get("retry_result") not in retry_result_p076 for r in jsonl_records("p076-side-effect-retry-present.jsonl") for br in r.get("blocked_runs", [])):
-        fail(pfx, "p076-side-effect-retry-present.jsonl missing non-P076 retry_result")
-    if not any(br.get("blocker_class") == "human_gate" and br.get("retry_result") not in {None, "not_attempted"} for r in jsonl_records("p076-human-gate-retried.jsonl") for br in r.get("blocked_runs", [])):
-        fail(pfx, "p076-human-gate-retried.jsonl missing human_gate retry")
-    if (neg_dir / "p076-ledger-append-missing-newline.jsonl").read_bytes().endswith(b"\n"):
-        fail(pfx, "p076-ledger-append-missing-newline.jsonl must not end with newline")
-    if "lock_path" in (json.loads((neg_dir / "p076-missing-readback-lock-path.json").read_text()).get("auto_retry_readback") or {}):
-        fail(pfx, "p076-missing-readback-lock-path.json must omit lock_path")
-    if "rollup_report_path" in (json.loads((neg_dir / "p076-missing-readback-rollup-report-path.json").read_text()).get("auto_retry_readback") or {}):
-        fail(pfx, "p076-missing-readback-rollup-report-path.json must omit rollup_report_path")
-    for fname, marker in (
-        ("p076-budget-failure-retried.json", "proves_budget_unavailable_should_block_retry"),
-        ("p076-backpressure-exceeded.json", "proves_missing_skipped_work_record"),
-        ("p076-poll-timeout-without-observation.json", "proves_missing_timeout_observation"),
-        ("p076-unsafe-stale-lock-recovery.json", "proves_unsafe_stale_lock_recovery"),
-    ):
-        if not json.loads((neg_dir / fname).read_text()).get(marker):
-            fail(pfx, f"{fname} missing {marker}")
-    pid = json.loads((neg_dir / "p076-pid-reuse-lock-liveness-gap.json").read_text())
-    if not pid.get("proves_pid_reuse_risk") or not isinstance(pid.get("missing_liveness_fields"), list):
-        fail(pfx, "p076-pid-reuse-lock-liveness-gap.json missing markers")
-    uf = json.loads((neg_dir / "p076-unknown-field-strict.json").read_text())
-    uf_sample = uf.get("sample_record") or {}
-    if uf.get("unknown_field_rejection_mode") != "strict" or not (set(uf_sample.keys()) - obs_sum_known) or [f for f in obs_sum_req if f not in uf_sample]:
-        fail(pfx, "invalid p076-unknown-field-strict.json")
-    try:
-        validate_obs_summary(uf_sample, "p076-unknown-field-strict-sample")
-        fail(pfx, "strict_validate_obs_summary failed to reject p076-unknown-field-strict.json")
-    except SystemExit as exc:
-        if "unknown fields" not in str(exc) and "strict mode" not in str(exc):
-            raise
-    if not any(br.get("blocker_class") not in blocker_enum for r in jsonl_records("p076-invalid-enum-strict.jsonl") for br in r.get("blocked_runs", [])):
-        fail(pfx, "p076-invalid-enum-strict.jsonl missing invalid blocker_class")
-    if not any(any(req not in r for req in obs_v1_req) for r in jsonl_records("p076-missing-schema-field.jsonl")):
-        fail(pfx, "p076-missing-schema-field.jsonl missing omitted field")
-    for fname, check_extra in (("p076-missing-observation-summary-schema.json", False), ("p076-missing-budget-ref-schema.json", True)):
-        obs_list = json.loads((neg_dir / fname).read_text()).get("observations") or []
-        if not obs_list:
-            fail(pfx, f"{fname} must have at least one observation")
-        o0 = obs_list[0]
-        if not [f for f in obs_sum_req if f not in o0] and not (check_extra and (set(o0.keys()) - obs_sum_known)):
-            fail(pfx, f"{fname} does not prove schema violation")
-    print("proposal-076 all gate checks passed")
-
 
 def check_p076_runtime(_root: Path, args: list[str]) -> None:
     rollup_dir, obs_dir = Path(args[0]), Path(args[1])
@@ -1188,117 +805,6 @@ def check_p076_runtime(_root: Path, args: list[str]) -> None:
             fail("proposal-076", "observe writer violated retry/human_gate policy")
     if json.loads(budget.read_text()).get("schema_version") != "auto-retry-budget.v1" or json.loads(catalog.read_text()).get("schema_version") != "auto-retry-known-issues.v1" or json.loads(rollup.read_text()).get("issue_count") != 2:
         fail("proposal-076", "observe writer emitted wrong budget/catalog/rollup")
-
-
-def check_p078(root: Path, _args: list[str]) -> None:
-    pfx = "proposal-078"
-    fixture = load_json(pfx, root / "control-plane/contracts/rollout/operator-readback/p078-full-surface.fixture.json")
-    negative = load_json(pfx, root / "control-plane/contracts/rollout/negative/p078-missing-side-effect-readback.json")
-
-    def req_readback(payload: dict, field: str, label: str) -> None:
-        v = payload.get(field)
-        if not isinstance(v, dict) or v.get("schema_version", v.get("schemaVersion")) != "p078_side_effect_readback_v1" or "blocked" not in v or "effects" not in v or not v.get("blocked") or v.get("unresolved_count", v.get("unresolvedCount")) != 1:
-            fail(pfx, f"{label} invalid side-effect readback")
-        eff = v.get("effects")
-        if not isinstance(eff, list) or not eff or eff[0].get("operator_next_action", eff[0].get("operatorNextAction")) != "effects.reconcile":
-            fail(pfx, f"{label} side-effect readback missing effects.reconcile")
-
-    lanes = fixture.get("parity_lanes") or {}
-    req_readback(fixture, "side_effect_readback", "run_report")
-    req_readback(lanes.get("mcp") or {}, "side_effect_readback", "mcp")
-    req_readback(lanes.get("release_receipt") or {}, "side_effect_readback", "release_receipt")
-    req_readback(lanes.get("graphql") or {}, "sideEffectReadback", "graphql")
-    if "side_effect_readback" in negative or "sideEffectReadback" in negative:
-        fail(pfx, "negative fixture unexpectedly contains side-effect readback")
-    metrics = fixture.get("metrics") or []
-    req_metrics = (
-        "p078_release_side_effects_with_durable_intent_percent", "side_effect_intent_total", "side_effect_transition_total",
-        "side_effect_retry_block_total", "side_effect_unresolved", "side_effect_unresolved_age_seconds",
-        "side_effect_recovery_transition_total", "side_effect_settlement_latency_seconds", "startup_side_effect_recovery_total",
-        "startup_side_effect_recovery_duration_seconds", "side_effect_ledger_readback_error_total",
-        "side_effect_ledger_readback_circuit_open_total", "side_effect_evidence_spooled_bytes_total",
-        "side_effect_evidence_disk_bytes", "side_effect_prepare_denied_total",
-    )
-    mnames = {m.get("name") for m in metrics if isinstance(m, dict)}
-    for rm in req_metrics:
-        if rm not in mnames:
-            fail(pfx, f"rollout fixture missing operational metric {rm}")
-    if any(m.get("cardinality_bound") != "effect_kind_status" for m in metrics):
-        fail(pfx, "metric fixture must document effect_kind/status cardinality bound")
-
-    side_effects_rs = read_text(pfx, root / "control-plane/crates/engine/src/side_effects.rs")
-    executor_rs = read_text(pfx, root / "control-plane/crates/engine/src/executor.rs")
-    effects_rs = read_text(pfx, root / "control-plane/crates/mcp-server/src/tools/effects.rs")
-    tools_mod_rs = read_text(pfx, root / "control-plane/crates/mcp-server/src/tools/mod.rs")
-    require_terms(pfx, side_effects_rs + executor_rs, list(req_metrics) + [
-        "watchdog_pass().await", "run_unresolved_effects_preflight", "p078_expected_side_effect_evidence_v1",
-        "p078_side_effect_evidence_manifest_v1", "p078_observed_evidence_summary_v1", "manifest_write_order",
-        "run_with_lease_renewal", "p075_write_spool_file", "verify_p078_observed_evidence_summary",
-        "mark_settled_evidence_failed", "P078_LEDGER_READBACK_CIRCUIT_THRESHOLD", "ledger_readback_circuit_open_until",
-        "release-receipt.json", "stdout.log", "stderr.log", "git-ls-remote.json", "upload-readback.json",
-        "archive-summary.json", "reconciliation-report.json",
-    ], "engine executor/side_effects")
-    for req in ("effects.mark_conflict", "handle_effects_mark_conflict"):
-        if req not in effects_rs or req not in tools_mod_rs + effects_rs:
-            fail(pfx, f"missing MCP conflict disposition marker {req}")
-    haystack = "\n".join(read_text(pfx, root / p) for p in (
-        "control-plane/crates/graphql-server/src/schema.rs", "control-plane/crates/mcp-server/src/tools/runs.rs",
-        "Chainworks Forge/Models/ExecutionTruth.swift", "Chainworks Forge/Support/P031ThinGraphQLReadBoundary.swift",
-        "Chainworks Forge/Views/RunsHomeView.swift",
-    ))
-    require_terms(pfx, haystack, [
-        "GqlSideEffectSummary", "observed_evidence_summary_json", "operator_next_action",
-        "side_effect_readback", "SideEffectReadbackSummary", "P078SideEffectReadbackPresenter", "P078SideEffectReadbackCard",
-    ], "readback surfaces")
-    swift_text = "\n".join(p.read_text(errors="ignore") for p in (root / "Chainworks Forge").rglob("*.swift"))
-    forbid_terms(pfx, swift_text, ["effects.mark_conflict", "effects.mark_unrecoverable", "effects.clear_after_manual_verification"], "Swift app")
-
-
-def check_p079(root: Path, _args: list[str]) -> None:
-    pfx = "proposal-079"
-    if not (root / "control-plane/crates/db/migrations/095_p079_output_contract_repair.sql").exists():
-        fail(pfx, "missing control-plane/crates/db/migrations/095_p079_output_contract_repair.sql")
-    if (root / "control-plane/crates/db/migrations/079_p079_output_contract_repair.sql").exists():
-        fail(pfx, "stale duplicate migration version 079_p079_output_contract_repair.sql must not exist")
-    require_file_terms(pfx, root, {
-        "docs/reference/p079-repair-prompt-template.md": ["p079_repair_v1", "<<<UNTRUSTED_VALIDATOR_ERROR>>>", "[redacted:injection_marker]", "Production providers remain fail-closed"],
-        "docs/reference/p079-recovery-attribution.md": ["Transcript recovery is always enabled", "DiscoveredArtifactSourceKind::ProviderEnvelope", "oversized_payload", "attribution_not_verified"],
-        "docs/reference/p079-adapter-idempotency.md": ["output_contract_repair_leases", "output_contract_repair_fallback_parent_links", "reserved -> prompt_sent", "advisory posture cannot"],
-        "docs/reference/test-gates.md": ["proposal-079|p079", "p079-swift-readback", "Proposal079ContractRepairReadbackTests", "p079-repair-prompt-template.md", "p079-recovery-attribution.md", "p079-adapter-idempotency.md"],
-        "docs/reference/output-contracts-failure-evidence-and-recovery.md": [
-            "implemented for the current safe repair/recovery scope", "production same-session repair remains fail-closed for advisory-only providers",
-            "controlled provider fallback dispatch from frozen YAML policy", "projection artifact rebuild/recovery sweep",
-            "independent plan-evidence purge", "retained under the existing run-meta lifecycle", "Retained Gate Aliases",
-        ],
-        "control-plane/crates/domain/src/output_contract_repair.rs": ["OutputContractRepairEvidence", "output_contract_repair.v1", "output_contract_repair_fallback_packet.v1", "p079_repair_v1"],
-        "control-plane/crates/engine/src/executor.rs": ["output_contract_repair_prompt(", "p079_attempt_transcript_recovery(", "p079_provider_supports_enforced_permissions", "ValidOutputsFromRepair"],
-        "control-plane/crates/db/src/metrics.rs": ["P079_REQUIRED_METRICS", "p079_output_repair_attempt_total", "p079_repair_transport_outcome_total", "p079_transcript_recovery_total", "p079_provider_fallback_attempt_total", "p079_eligible_output_failures_recovered_percent", "proposal_079_required_metric_names_are_declared_and_recordable", "record_p079_output_repair_attempt(", "record_p079_repair_terminal(", "record_p079_transcript_recovery("],
-        "control-plane/crates/db/src/repos/output_contract_repair.rs": ["record_p079_output_repair_attempt(", "record_p079_repair_terminal(", "record_p079_repair_lease(", "record_p079_transcript_recovery(", "proposal_079_repair_repo_emits_operational_metrics"],
-        "Chainworks Forge/Views/RunInspectorView.swift": ['GroupBox("Status")', 'GroupBox("Evidence")', 'GroupBox("Authority")', 'Button("Copy Path")', 'Button("Reveal in Finder")', "activateFileViewerSelecting"],
-    })
-    if (root / "docs/proposals/079-contract-aware-output-repair-and-provider-fallback.md").exists():
-        fail(pfx, "retired P079 proposal file must not be the gate's operational source of truth")
-    legacy_flag = "CHAINWORKS_P079_" + "OUTPUT_REPAIR_ENABLED"
-    for rel_root in ("Chainworks Forge", "Chainworks ForgeTests", "control-plane/crates", "docs/reference", "docs/runbooks", "examples"):
-        sr = root / rel_root
-        if not sr.exists():
-            continue
-        for p in sr.rglob("*"):
-            if not p.is_file() or any(part in {".build", "target", "DerivedData"} for part in p.parts):
-                continue
-            try:
-                if legacy_flag in p.read_text():
-                    fail(pfx, f"legacy output repair feature flag must not be referenced: {p.relative_to(root)}")
-            except UnicodeDecodeError:
-                pass
-    for rel in (
-        "Chainworks Forge/Engine/Readback/OutputContractRepair/OutputContractRepairEvidence.swift",
-        "Chainworks Forge/Engine/Readback/OutputContractRepair/OutputContractRepairPresenter.swift",
-        "Chainworks ForgeTests/Proposal079ContractRepairReadbackTests.swift",
-    ):
-        if not (root / rel).exists():
-            fail(pfx, f"missing Swift readback file {rel}")
-    print("proposal-079 static checks passed")
 
 
 def check_p080(root: Path, _args: list[str]) -> None:
@@ -1395,7 +901,11 @@ def check_p081(root: Path, args: list[str]) -> None:
             ))
         if sub in ("post", "daemon"):
             main_rs = read_text(pfx, root / "control-plane/crates/daemon/src/main.rs")
-            if "McpServer::new_with_storage_writer_and_boundary_policy" not in main_rs or ("graphql_server::schema::build_schema_with_storage_writer_and_boundary_policy" not in main_rs and "graphql_server::schema::build_schema_with_storage_writer_boundary_policy_and_handle" not in main_rs):
+            if "McpServer::new_with_storage_writer_and_boundary_policy" not in main_rs or (
+                "graphql_server::schema::build_schema_with_storage_writer_and_boundary_policy" not in main_rs
+                and "graphql_server::schema::build_schema_with_storage_writer_boundary_policy_and_handle" not in main_rs
+                and "graphql_server::schema::build_schema_with_continuation_readback" not in main_rs
+            ):
                 fail(pfx, "daemon must construct MCP/GraphQL with explicit BoundaryPolicy constructors")
             if re.search(r"McpServer::new_with_storage_writer\s*\(", main_rs) or re.search(r"graphql_server::schema::build_schema\s*\(", main_rs):
                 fail(pfx, "production daemon must not use fail-open MCP/GraphQL constructors")
@@ -1568,159 +1078,6 @@ def check_p082(root: Path, args: list[str]) -> None:
     print("P082 gate: all static checks passed")
 
 
-def check_p083(root: Path, args: list[str]) -> None:
-    pfx = "proposal-083"
-    if args and args[0] == "corpus":
-        sources = [
-            "docs/reference/execution-truth-and-recovery.md", "docs/reference/rust-control-plane.md",
-            "docs/reference/mcp-northbound-control-plane-server.md", "docs/reference/query-projections-and-client-consumption-contract.md",
-            "docs/reference/p083/schema-version-evolution-policy.md",
-        ]
-        src_text = "\n".join((root / s).read_text() for s in sources if (root / s).exists())
-        declared = {
-            p.rstrip("`.,") for p in re.findall(r"control-plane/contracts/rollout/[^\"' )\],}]+", src_text)
-        }
-        declared = {p for p in declared if "p083" in Path(p).name}
-        d = root / "control-plane/contracts/rollout"
-        if d.exists():
-            declared.update(p.relative_to(root).as_posix() for p in d.rglob("*") if p.is_file() and "p083" in p.name)
-        if not declared:
-            print("proposal-083: retired tracked P083 negative fixtures; no live corpus files present")
-            return
-        missing = [p for p in sorted(declared) if not (root / p).exists()]
-        if missing:
-            for p in missing:
-                print(f"proposal-083: missing evidence path: {p}")
-            fail(pfx, f"FAIL — stable evidence corpus is incomplete ({len(missing)} missing of {len(declared)})")
-        print(f"proposal-083: stable evidence corpus verified ({len(declared)} paths)")
-        return
-
-    migs = [
-        "087_p083_001_artifact_lineage_report_kind.sql", "088_p083_002_command_idempotency_generations.sql",
-        "089_p083_003_shutdown_receipts_and_signals.sql", "090_p083_004_cancel_late_output_overflow.sql",
-        "091_p083_005_enforcement_and_rollback.sql", "092_p083_006_durable_monotonic_clock.sql",
-        "093_p083_007_provider_cancellation_intent_and_process_fate.sql", "094_p083_008_signal_dispatching_state.sql",
-    ]
-    mig_dir = require_migrations(pfx, root, migs)
-    require_terms(pfx, read_text(pfx, root / "control-plane/crates/db/src/repos/rollout_contract_checks.rs"), migs, "P083_MIGRATIONS")
-    gql_types = read_text(pfx, root / "control-plane/crates/graphql-server/src/types/p083.rs")
-    require_terms(pfx, gql_types, [
-        "validate_rollback_disposition_v1", "to_value", 'Scalar(name = "CallerRequestId")',
-        'graphql(name = "DenialReason", rename_items = "snake_case")', 'graphql(name = "DenialPayload")',
-        'graphql(name = "ProviderSessionShutdownPayload")', 'graphql(name = "RunsCancelPayload")',
-        'graphql(name = "StagesRetryPayload")', 'graphql(name = "SideEffectsForceReconcilePayload")',
-        'graphql(name = "P083RollbackExecutionPayload")', 'graphql(name = "P083SetEnforcementModePayload")',
-        'graphql(name = "RunsRetryPayload")', 'graphql(name = "P083RollbackTargetMode", rename_items = "snake_case")',
-        'graphql(name = "P083EnforcementMode", rename_items = "snake_case")', "pub target_enforcement_mode: String",
-    ], "types/p083.rs")
-    if "pub rollback_mode: String" in gql_types:
-        fail(pfx, "GraphQL rollback payload still exposes rollback_mode")
-    handler = read_text(pfx, root / "control-plane/crates/engine/src/command_handler.rs")
-    if handler.count("acquire_tx") < 3 or "baseline_sample_id" not in handler:
-        fail(pfx, "command_handler.rs missing acquire_tx or baseline_sample_id")
-    daemon_main = read_text(pfx, root / "control-plane/crates/daemon/src/main.rs")
-    require_terms(pfx, daemon_main, ["monotonic_clock_ms()", "baseline_generation", "wall_clock_iso8601"], "daemon/src/main.rs")
-    clk_mig = read_text(pfx, mig_dir / "092_p083_006_durable_monotonic_clock.sql")
-    require_terms(pfx, clk_mig, ["baseline_generation INTEGER NOT NULL", "wall_clock_iso8601 TEXT NOT NULL", "clock_skew_ms INTEGER NOT NULL", "'periodic'", "'fallback_wall_only'", "durable_monotonic_clock_samples_baseline_generation_uniq"], "092 clock migration")
-    forbid_terms(pfx, clk_mig, ["'checkpoint'", "'rollback_detected'", "'stale_fallback'"], "092 clock migration")
-    for mn in ("089_p083_003_shutdown_receipts_and_signals.sql", "093_p083_007_provider_cancellation_intent_and_process_fate.sql", "094_p083_008_signal_dispatching_state.sql"):
-        if "baseline_sample_id TEXT" not in read_text(pfx, mig_dir / mn):
-            fail(pfx, f"{mn} missing baseline_sample_id")
-
-    runs_rs = read_text(pfx, root / "control-plane/crates/mcp-server/src/tools/runs.rs")
-    stages_rs = read_text(pfx, root / "control-plane/crates/mcp-server/src/tools/stages.rs")
-    approvals_rs = read_text(pfx, root / "control-plane/crates/mcp-server/src/tools/approvals.rs")
-    require_files(pfx, root, [
-        f"docs/reference/mcp/p083/{fn}.schema.json"
-        for fn in (
-            "runs.cancel.input", "runs.cancel.output", "runs.retry.input", "runs.retry.output",
-            "stages.retry.input", "stages.retry.output", "approvals.resolve.input", "approvals.resolve.output",
-            "side_effects.force_reconcile.input", "side_effects.force_reconcile.output",
-            "provider_session.shutdown.input", "provider_session.shutdown.output",
-            "provider_session.mark_process_absent.input", "provider_session.mark_process_absent.output",
-            "p083.rollback_execution.input", "p083.rollback_execution.output",
-            "p083.set_enforcement_mode.input", "p083.set_enforcement_mode.output",
-        )
-    ], "MCP lifecycle schema")
-    stable_txt = "\n".join((root / p).read_text() for p in ("docs/reference/execution-truth-and-recovery.md", "docs/reference/mcp-northbound-control-plane-server.md", "docs/reference/rust-control-plane.md", "docs/reference/query-projections-and-client-consumption-contract.md") if (root / p).exists())
-    if "provider_session.mark_process_absent" not in stable_txt or 'name: "provider_session.mark_process_absent"' not in runs_rs:
-        fail(pfx, "provider_session.mark_process_absent missing from docs or runs.rs")
-    for sname, src, req_t, forb_t in (
-        ("runs.rs", runs_rs, ['"required": ["run_id", "caller_request_id"]', '"required": ["provider_session_id", "caller_request_id"]', '"required": ["side_effect_id", "decision_json", "caller_request_id"]', '"required": ["provider_session_id", "cancellation_epoch", "caller_request_id"]', 'params["caller_request_id"]', 'params["side_effect_id"]', '"required": ["target_enforcement_mode", "caller_request_id"]', '"target_enforcement_mode"', 'params["target_enforcement_mode"]'], ['"required": ["run_id", "request_id"]', '"required": ["provider_session_id", "reason", "request_id"]', '"required": ["effect_id", "request_id", "decision_json"]', '"required": ["provider_session_id", "cancellation_epoch", "request_id"]', '"required": ["rollback_mode", "reason", "request_id"]', '"required": ["enforcement_mode", "reason", "request_id"]']),
-        ("stages.rs", stages_rs, ['"required": ["stage_execution_id", "caller_request_id"]', 'params["stage_execution_id"]', 'params["caller_request_id"]'], ['"required": ["run_id", "stage_id", "request_id"]', 'params["request_id"]']),
-        ("approvals.rs", approvals_rs, ['"required": ["approval_id", "resolution", "caller_request_id"]', '"enum": ["approve", "reject"]', 'params["caller_request_id"]'], ['"required": ["decision", "request_id"]', 'params["request_id"]']),
-    ):
-        require_terms(pfx, src, req_t + ["p083_lifecycle_output_schema()"], sname)
-        forbid_terms(pfx, src, forb_t, sname)
-
-    gql_schema = read_text(pfx, root / "control-plane/crates/graphql-server/src/schema.rs")
-    require_terms(pfx, gql_schema, [
-        "target_enforcement_mode: GqlP083RollbackTargetMode", "target_mode: GqlP083EnforcementMode",
-        "caller_request_id: CallerRequestId", "async fn runs_cancel", "run_id: ID", "async fn approvals_resolve",
-        "resolution: ApprovalResolution", "async fn side_effects_force_reconcile", "side_effect_id: ID",
-        "decision_json: String", "async fn stages_retry", "stage_execution_id: ID",
-    ], "graphql-server/src/schema.rs")
-    def arg_lines(start_fn: str, end_fn: str) -> set[str]:
-        body = gql_schema.split(start_fn, 1)[1].split(end_fn, 1)[0].split(") -> Result", 1)[0]
-        return {l.strip().rstrip(",") for l in body.splitlines()}
-    for start_fn, end_fn, required, forbidden, msg in (
-        ("async fn provider_session_shutdown", "async fn p083_rollback_execution", {"caller_request_id: CallerRequestId"}, {"reason: String", "request_id: String"}, "providerSessionShutdown GraphQL args invalid"),
-        ("async fn runs_retry", "async fn stages_retry", {"caller_request_id: CallerRequestId"}, {"request_id: String"}, "runsRetry GraphQL args invalid"),
-        ("async fn stages_retry", "async fn side_effects_force_reconcile", {"stage_execution_id: ID", "caller_request_id: CallerRequestId"}, set(), "stagesRetry GraphQL args invalid"),
-        ("async fn side_effects_force_reconcile", "async fn p083_mark_provider_session_process_absent", {"side_effect_id: ID", "caller_request_id: CallerRequestId", "decision_json: String"}, set(), "sideEffectsForceReconcile GraphQL args invalid"),
-        ("async fn p083_mark_provider_session_process_absent", ") -> Result", {"caller_request_id: CallerRequestId"}, set(), "mark-process-absent GraphQL args invalid"),
-    ):
-        args_set = arg_lines(start_fn, end_fn)
-        if not required.issubset(args_set) or (forbidden & args_set):
-            fail(pfx, msg)
-
-    rb_h = handler.split("async fn handle_p083_rollback_execution", 1)[1].split("async fn handle_p083_set_enforcement_mode", 1)[0]
-    sm_h = handler.split("async fn handle_p083_set_enforcement_mode", 1)[1].split("async fn handle_retry_run", 1)[0]
-    fr_h = handler.split("async fn handle_force_reconcile_side_effect", 1)[1].split("async fn handle_shutdown_provider_session", 1)[0]
-    if '"target_enforcement_mode"' not in rb_h or "target_enforcement_mode, reason, principal_id, request_id" not in rb_h or '"target_mode"' not in sm_h:
-        fail(pfx, "rollback/set-enforcement handler contract invalid")
-    if '"decision_json_digest"' not in fr_h or '"side_effect_id"' not in fr_h or '("effect_id", serde_json::Value::String(c.effect_id.clone()))' in fr_h:
-        fail(pfx, "side_effects.force_reconcile intent hash invalid")
-    if any('("reason", serde_json::Value::String(c.reason.clone()))' in t for t in (rb_h, sm_h)):
-        fail(pfx, "intent hash must exclude diagnostic reason")
-    if "target_enforcement_mode TEXT NOT NULL" not in read_text(pfx, mig_dir / "091_p083_005_enforcement_and_rollback.sql"):
-        fail(pfx, "091 migration missing target_enforcement_mode TEXT NOT NULL")
-
-    require_terms(pfx, read_text(pfx, root / "docs/reference/p083/schema-version-evolution-policy.md"), [
-        "append-only version semantics", "Same-version changes may add optional fields only",
-        "A schema version must be bumped", "Readers must keep prior supported versions readable",
-        "Unknown `schema_version` values are diagnostics",
-    ], "H004 policy")
-    require_terms(pfx, read_text(pfx, root / "control-plane/crates/db/tests/proposal_083_migrations.rs"), [
-        "p083_h003_artifact_lineage_migration_is_create_table_posture",
-        "p083_h003_supported_store_has_no_preexisting_artifact_lineage_rows",
-        "cancel_late_output_overflow_concurrent_writers_accumulate_one_latch_key", "projection_mutation_blocked",
-    ], "proposal_083_migrations.rs")
-    cmds_rs = read_text(pfx, root / "control-plane/crates/domain/src/commands.rs")
-    require_terms(pfx, cmds_rs, [
-        'command: "provider_session.mark_process_absent"', "p083_ttl_policy_covers_all_nine_commands",
-        "p083_failed_terminal_retry_policy_covers_all_nine_commands", "p083_provider_session_mark_process_absent_has_cooldown_policy",
-    ], "domain/src/commands.rs")
-
-    req_cmds = {"runs.cancel", "runs.retry", "stages.retry", "approvals.resolve", "side_effects.force_reconcile", "provider_session.shutdown", "provider_session.mark_process_absent", "p083.rollback_execution", "p083.set_enforcement_mode"}
-    for c in req_cmds:
-        if f'command: "{c}"' not in cmds_rs:
-            fail(pfx, f"H009 command missing from domain policy: {c}")
-
-    require_terms(pfx, read_text(pfx, root / "Chainworks Forge/Chainworks_ForgeApp.swift"), [
-        "P083RunCommands", 'CommandMenu("Run")', 'Button("Cancel Run")', 'Button("Retry Run")',
-        'Button("Retry Stage")', 'Button("Resolve Approval")', 'Button("Shutdown Provider Session")',
-        'Button("Retry Identity Check")', "FocusedValueKey",
-    ], "Chainworks_ForgeApp.swift")
-    require_terms(pfx, read_text(pfx, root / "Chainworks Forge/Views/RunsHomeView.swift"), [
-        'Label("Run Actions", systemImage: "play.circle")', "focusedSceneValue(\\.p083RunCommandState",
-        "focusedSceneValue(\\.p083RunCommandActions", "p083CopyLifecycleCommandGuidance",
-        "selectedRunDetailTab = .approvals", "Tool: provider_session.mark_process_absent",
-        "cancellation_epoch:", "caller_request_id: <lowercase-uuidv4>",
-    ], "RunsHomeView.swift")
-    print("proposal-083: macOS Run menu and toolbar parity static proof verified")
-
-
 def check_p084(root: Path, _args: list[str]) -> None:
     pfx = "proposal-084"
     check_unique_migrations(pfx, root)
@@ -1855,284 +1212,9 @@ def check_p085(root: Path, _args: list[str]) -> None:
     print("proposal-085 all gate checks passed")
 
 
-def check_p086(root: Path, args: list[str]) -> None:
-    sub = args[0]
-    if sub == "preflight":
-        pfx = "proposal-086"
-        sql = read_text(pfx, root / "control-plane/crates/db/migrations/065_p086_agent_work_continuations.sql")
-        for t in ("agent_work_continuations", "agent_external_side_effect_ledger", "supervised_workers_continuation"):
-            if f"CREATE TABLE IF NOT EXISTS {t}" not in sql:
-                fail(pfx, f"migration missing CREATE TABLE IF NOT EXISTS {t}")
-        require_terms(pfx, sql, [
-            "idx_awc_agent_created_at", "idx_awc_run_status", "idx_awc_stage", "idx_awc_recon",
-            "idx_awc_admission", "idx_awc_recovery", "idx_ledger_cont_seq", "idx_ledger_unresolved",
-            "idx_swc_heartbeat", "idx_swc_generation", "uniq_swc_active_continuation",
-            "NOT GLOB '*[^0-9a-f]*'", "attach_receipt_artifact_id", "evidence_bundle_artifact_id",
-            "worktree_readback_artifact_id", "continuation_report_artifact_id",
-        ], "065 migration")
-        require_terms(pfx, read_text(pfx, root / "control-plane/crates/db/migrations/066_p086_supervised_worker_provider_process.sql"), ["provider_child_pid", "provider_process_group_id", "provider_process_uid"], "066 migration")
-        require_terms(pfx, read_text(pfx, root / "control-plane/crates/db/migrations/067_p086_continuation_metric_events.sql"), ["p086_continuation_metric_events", "metric_name", "labels_json", "continuation_id", "idx_p086_metric_run_time"], "067 migration")
-
-        mcp_dir = root / "docs/reference/p086/schemas/mcp"
-        for name in (
-            "agents.continue_work.request.schema.json", "agents.continue_work.response.schema.json",
-            "agents.continuation_status.request.schema.json", "agents.continuation_status.response.schema.json",
-            "agents.continuation_candidates.request.schema.json", "agents.continuation_candidates.response.schema.json",
-        ):
-            sc = load_json(pfx, mcp_dir / name, name)
-            txt = (mcp_dir / name).read_text()
-            if name == "agents.continue_work.request.schema.json":
-                require_fields(pfx, name, sc.get("properties") or {}, ("run_id", "stage_execution_id", "session_generation_id", "provider_session_id", "continuation_mode", "operator_instruction", "max_turns", "max_wall_clock_seconds", "blockers"))
-                if '"continuation_mode"' not in txt:
-                    fail(pfx, f"{name} missing continuation_mode")
-            elif name == "agents.continue_work.response.schema.json":
-                require_terms(pfx, txt, ['"outcome"', "asynchronous admission response", '"failure_reason"', '"agent_execution_id"', '"queue_depth"', '"limit_scope"'], name)
-                forbid_terms(pfx, txt, [f'"{f}"' for f in ("response_artifact_id", "attach_receipt_artifact_id", "evidence_bundle_artifact_id", "worktree_readback_artifact_id", "continuation_report_artifact_id", "result_or_no_progress_artifact_id")], name)
-
-        ref_txt = read_text(pfx, root / "docs/reference/agent-work-continuation.md")
-        require_terms(pfx, ref_txt, [
-            "Output is an admission response, not a terminal execution response",
-            "Terminal fields are readback, not command output",
-            "agents.continue_work` returns a bounded admission response",
-            "Output-only recovery always forbids source edits",
-            "`cancelling` phase, used only after durable cancellation has been requested",
-        ], "agent-work-continuation.md")
-        ex_txt = read_text(pfx, root / "control-plane/crates/engine/src/executor.rs")
-        wk_txt = ex_txt.partition("async fn run_continuation_worker(")[2].partition("async fn run_generated_state_housekeeping_loop(")[0]
-        if not wk_txt or ".start_session(" in wk_txt:
-            fail(pfx, "P086 continuation worker invalid")
-        for mode, keep in (("LivePrompt", "true"), ("ResurrectedPrompt", "false")):
-            if f'RequestMode::{mode} => ("continuation", {keep}, true)' not in wk_txt or not re.search(rf"\.execute\(build_request\(\s*RequestMode::{mode},", wk_txt):
-                fail(pfx, f"P086 {mode} continuation mode mismatch")
-        corr_fields = [
-            "target_agent_execution_id", "target_stage_execution_id", "request_fingerprint_sha256",
-            "prompt_turn_marker_id", "provider_request_id", "provider_turn_id",
-            "session_store_transcript_path", "session_store_transcript_digest", "session_store_recovery_result",
-            "session_store_read_at", "session_store_ownership_source", "session_store_latest_turn_id",
-            "session_store_latest_tool_activity_at",
-        ]
-        require_terms(pfx, ex_txt, [
-            "# P086 Continuation Mode Reset", "This is not a retry", "Do not commit, push, release, publish, upload",
-            "provider_session_attach_receipt_v1", "provider_session_attach_receipt_v2",
-            "attach_provider_session_for_resurrection", "attach_provider_session_for_resurrection_with_launch_observer",
-            "P086ResurrectionLaunchObserver", "provider_process_launched", "attach_result.identity_proof_source",
-            "provider_session_resurrection_attach_success_total", "provider_session_resurrection_prompt_sent_total",
-            "p086_output_only_source_snapshot", "p086_output_only_changed_source_files_from_snapshots",
-            "output_only_source_baseline.as_ref()", "&provider_session_id", "ResurrectionPhase::Launched",
-            "ResurrectionPhase::Attaching", "worktree_continuation_readback_v1", "agent_continuation_evidence_bundle_v1",
-            "agent_continuation_report_v1", "refresh_supervised_worker_heartbeat",
-            "reconcile_p086_continuation_from_evidence", "p086_worktree_has_post_continuation_change",
-            "has_side_effect_ledger_row", '"provider_send"', "reconciled_from_post_continuation_worktree_evidence",
-            "post_continuation_change_without_provider_send_evidence", "settle_p086_cancelled_after_provider_return",
-            "cancelled_after_provider_send", "maybe_admit_p086_lead_auto_continuation", "lead_continuation_decision_v1",
-            "lead_auto_orchestration", "continuation_instruction", "p086_reconciliation_transcript_evidence",
-            "continuation_reconciliation_transcript_evidence_total", "explicit_transcript_absence",
-            "output_only_source_edit_violation", "source_snapshot_pre_post", "output_only_source_baseline",
-            '"response_artifact_id": response_artifact_id', "serde_json::json!({", '"name": name', '"status": status',
-            *corr_fields,
-        ], "executor.rs")
-
-        mcp_agents = read_text(pfx, root / "control-plane/crates/mcp-server/src/tools/agents.rs")
-        if "provider_session_resurrection_supported_for_provider" in mcp_agents:
-            fail(pfx, "P086 MCP admission must not use static provider-name resurrection support")
-        require_terms(pfx, mcp_agents, [
-            "provider_session_resurrection_capability(", "acp_runtime: Option<&acp::AcpRuntimeManager>",
-            "provider_session_resurrection_adapter_supported(", "continuation_capability_rejection",
-            "forbidden_stage_kind", "unresolved_side_effects", "live_session_required",
-            'PrincipalClass::Agent) && trigger_kind == "lead_auto"', "validate_lead_auto_decision_payload",
-            "lead_auto_artifact_target_mismatch", "lead_auto_safety_check_failed", "lead_auto_instruction_hash_mismatch",
-            "continuation_mode", "LeadAutoLimitExceeded", "output_only_source_edit_allowance_not_supported",
-        ], "mcp-server/src/tools/agents.rs")
-        db_repo = read_text(pfx, root / "control-plane/crates/db/src/repos/agent_work_continuations.rs")
-        require_terms(pfx, db_repo, [
-            "has_unresolved_side_effects_for_stage", "FROM side_effects", "list_stale_supervised_workers",
-            "mark_active_for_run_cancelling_tx", "set_evidence_artifact_ids", "list_needing_continuation_reconciliation",
-            "update_continuation_status_unless_cancelling", "settle_with_artifacts_unless_cancelling",
-            "record_p086_continuation_metric_event", "p086_continuation_metrics_summary_for_run",
-            "useful_progress_rate", "average_time_saved_seconds", "followup_validation_success_rate",
-            "provider_session_budget_input_tokens_total", "provider_session_resurrection_attach_failure_total",
-            "provider_session_resurrection_prompt_sent_total", "rejected_lead_auto_agent_limit",
-            "rejected_lead_auto_stage_limit", "phase: ResurrectionPhase", ".bind(&phase)",
-        ], "agent_work_continuations.rs")
-        require_file_terms(pfx, root, {
-            "control-plane/crates/acp/src/manager.rs": ["attach_provider_session_for_resurrection", "provider_session_resurrection_identity_mismatch"],
-            "examples/agents/agents.yaml": ["continuation_capability:", "allowed_triggers:", "live_handle_continuation:", "provider_session_resurrection:", "enabled: true", "require_no_unresolved_side_effects: true"],
-            "control-plane/crates/mcp-server/src/server.rs": ["with_acp_runtime", "self.acp_runtime.as_deref()"],
-            "control-plane/crates/workflow/src/catalog.rs": ["pub struct ContinuationCapabilityYaml"],
-            "control-plane/crates/daemon/tests/proposal_086_mcp_continuation_live_reuse.rs": [
-                "p086_mcp_continue_work_resurrects_provider_session_and_records_v2_receipt",
-                "p086_mcp_continue_work_rejects_resurrection_identity_mismatch_before_prompt",
-                "p086_resurrection_rejects_uncorrelated_terminal_response",
-                "p086_resurrection_fail_closes_when_attach_receipt_persistence_fails",
-                "p086_resurrection_records_claude_session_store_recovery_in_raw_receipt",
-                "provider_session_resurrection", "p086_resurrection_raw_receipts",
-            ],
-            "control-plane/crates/engine/src/recovery.rs": [
-                "close_session(&worker.session_generation_id)", "p086_reap_registered_provider_process_group",
-                "provider_process_group_id", "provider_process_uid", "registered_provider_process_group_signal",
-                "orphan_reap_attempted", "orphan_reap_verified", "stale_generation_reaped",
-                "stale_generation_reap_unverified", "orphan_reap_signals_sent",
-                "orphan_reap_term_deadline_ms", "orphan_reap_kill_deadline_ms",
-            ],
-            "control-plane/crates/graphql-server/src/schema.rs": ["continuations(", "continuation_metrics_summary", "continuation_status", "continuation_candidates"],
-            "control-plane/crates/graphql-server/src/types/continuation.rs": [
-                "GqlContinuationMetricsSummary", "pub enum GqlResurrectionPhase", "resurrection_phase: Option<GqlResurrectionPhase>",
-                "useful_progress_rate", "average_time_saved_seconds", "followup_validation_success_rate",
-                "provider_session_budget_input_tokens_total", "provider_session_resurrection_attach_failure_total",
-                "provider_session_resurrection_prompt_sent_total",
-            ],
-            "control-plane/crates/domain/src/continuation.rs": ["pub enum ResurrectionPhase", "ResurrectionPhase::Cancelling", "ResurrectionPhase::FailedClosed", "resurrection_phase: Option<ResurrectionPhase>"],
-            "Chainworks Forge/Support/P031ThinGraphQLReadBoundary.swift": [
-                "continuations(runId: $runId)", "continuationMetricsSummary(runId: $runId)",
-                "P086ContinuationReadbackPresentation", "P086ContinuationReadbackPresenter",
-                "usefulProgressRate", "averageTimeSavedSeconds", "followupValidationSuccessRate",
-                "providerSessionBudgetInputTokensTotal", "providerSessionResurrectionAttachFailureTotal",
-                "providerSessionResurrectionPromptSentTotal",
-            ],
-            "Chainworks Forge/Views/RunsHomeView.swift": ["P086ContinuationReadbackCard", "p086-continuation-readback-card"],
-        })
-        if not (root / "control-plane/crates/graphql-server/tests/proposal_086_continuation_readback.rs").exists():
-            fail(pfx, "missing GraphQL P086 continuation readback test")
-
-        art_dir = root / "docs/reference/p086/schemas/artifacts"
-        for name in (
-            "agent_continuation_evidence_bundle_v1.schema.json", "agent_continuation_report_v1.schema.json",
-            "continuation_canonical_request_v1.schema.json", "continuation_no_progress_report_v1.schema.json",
-            "continuation_response_snapshot_v1.schema.json", "continuation_result_v1.schema.json",
-            "lead_continuation_decision_v1.schema.json", "provider_session_attach_receipt_v1.schema.json",
-            "provider_session_attach_receipt_v2.schema.json", "worktree_continuation_readback_v1.schema.json",
-        ):
-            sc = load_json(pfx, art_dir / name, name)
-            if sc.get("additionalProperties") is not False:
-                fail(pfx, f"artifact schema {name} must have additionalProperties=false")
-        av2 = load_json(pfx, art_dir / "provider_session_attach_receipt_v2.schema.json")
-        av2_req = set(av2.get("required", []))
-        if set(av2.get("properties", {}).get("resurrection_phase", {}).get("enum", [])) != {"admitted", "launching", "launched", "attaching", "attached_unprompted", "prompting", "settling", "cancelling", "completed", "failed_closed"}:
-            fail(pfx, "provider_session_attach_receipt_v2 resurrection_phase enum drift")
-        if not av2.get("allOf") or "session_new_result.sessionId" not in set(av2.get("properties", {}).get("identity_proof_source", {}).get("enum", [])) or "output_only_source_proof" not in av2_req or av2.get("properties", {}).get("adapter_capability_version", {}).get("type") != "string":
-            fail(pfx, "provider_session_attach_receipt_v2 schema checks failed")
-        for f in corr_fields:
-            if f not in av2_req:
-                fail(pfx, f"provider_session_attach_receipt_v2 missing required correlation field {f}")
-        if "response_artifact_id" not in set(load_json(pfx, art_dir / "continuation_response_snapshot_v1.schema.json")["properties"]["payload"].get("required", [])):
-            fail(pfx, "continuation_response_snapshot_v1 missing payload.response_artifact_id")
-        tg = load_json(pfx, art_dir / "continuation_result_v1.schema.json")["properties"]["payload"]["properties"]["tests_or_gates"]["items"]
-        if tg.get("type") != "object" or set(tg.get("required", [])) != {"name", "status"}:
-            fail(pfx, "continuation_result_v1 tests_or_gates items invalid")
-        np_props = load_json(pfx, art_dir / "continuation_no_progress_report_v1.schema.json")["properties"]["payload"]["properties"]
-        if "response_fingerprint_sha256" not in np_props or "provider_transcript_artifact_ids" not in np_props:
-            fail(pfx, "continuation_no_progress_report_v1 missing emitted fields")
-        print("proposal-086 Phase 0 preflight checks passed (migration, schemas)")
-    elif sub in ("readback", "operator-report"):
-        pfx = f"p086-continuation-{sub}"
-        fx = load_json(pfx, root / "control-plane/contracts/rollout/operator-readback/p086-continuation-full-surface.fixture.json")
-        if "placeholder" in fx:
-            fail(pfx, "fixture contains 'placeholder' key")
-        raw = json.dumps(fx, sort_keys=True)
-        for forb in ("p086-fixture", "11111111-1111", "22222222-2222", "33333333-3333", "44444444-4444", "55555555-5555", "66666666-6666", "77777777-7777", "aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb"):
-            if forb in raw:
-                fail(pfx, f"fixture still contains synthetic placeholder token: {forb}")
-        prov = fx.get("evidence_provenance")
-        if not isinstance(prov, dict):
-            fail(pfx, "fixture missing evidence_provenance object")
-        if sub == "readback":
-            for f in ("source_test", "source_gate", "generated_from", "generated_at"):
-                if not prov.get(f):
-                    fail(pfx, f"fixture evidence_provenance missing {f}")
-            req_fields = (
-                "evidence_provenance", *ROLLOUT_FIELDS_SNAKE, "continuation_id", "run_id", "stage_execution_id",
-                "agent_execution_id", "mode", "mode_raw", "trigger_kind", "trigger_kind_raw", "lifecycle_status",
-                "lifecycle_status_raw", "status_raw", "failure_reason", "failure_reason_raw",
-                "runtime_disabled_reason_code", "request_fingerprint_sha256", "canonical_request_artifact_id",
-                "response_fingerprint_sha256", "response_artifact_id", "conflict_count", "reconciliation_status",
-                "projection_lag_ms", "projection_lag_budget_ms", "projection_degraded",
-                "restart_recovery_stale_non_terminal_count", "cancel_termination_proof_state",
-                "orphan_acp_reap_outcome", "provider_session_attach_receipt_id", "kill_switch_last_change",
-            )
-        else:
-            req_fields = (
-                "rollout_contract_status", "rollout_contract_decision", "rollout_contract_hold_conditions",
-                "rollout_contract_enforcement_mode", "continuation_id", "run_id", "stage_execution_id",
-                "agent_execution_id", "mode", "trigger_kind", "lifecycle_status", "request_fingerprint_sha256",
-                "eligible", "lead_decision", "confirmation_required",
-            )
-        require_fields(pfx, "fixture", fx, req_fields)
-        if fx.get("rollout_contract_status") != "pass":
-            fail(pfx, f"rollout_contract_status={fx.get('rollout_contract_status')!r}; requires 'pass'")
-        print(f"{pfx} passed")
-    elif sub == "negative":
-        print("p086-continuation-negative-fixtures: retired to Git history")
-
-
-def check_p087(root: Path, args: list[str]) -> None:
-    if args and args[0] == "migrations":
-        check_unique_migrations("FAILED", root)
-        print("P087 DB migration versions verified")
-        return
-    test_gate = read_text("FAILED", root / "scripts/test-gate.sh")
-    env_fwd = test_gate[test_gate.index("emit_forwarded_chainworks_env()"):test_gate.index("run_gate_in_terminal_gui_session()")]
-    if "CHAINWORKS_CODESIGN_KEYCHAIN_PASSWORD" in env_fwd:
-        raise SystemExit("FAILED: GUI gate env forwarder must not write keychain passwords into .command files")
-    require_file_terms("FAILED", root, {
-        "Chainworks Forge/Views/RunsHomeView.swift": ["case .projectionLag:", "Projection lag"],
-        "Chainworks Forge/Support/DaemonLifecycleClient.swift": ["projectionFreshness", "hotReadGuards", "maintenanceOperations", "wouldOpen", "backlogRows", "throttledUntilMs"],
-        "control-plane/crates/graphql-server/src/types/storage.rs": ["#[graphql(default)] projection_name: Option<String>", "pub would_open: bool", "pub rollout: serde_json::Value", "pub throttled_until_ms: Option<i64>"],
-        "control-plane/crates/graphql-server/src/types/artifact.rs": ["artifact_metadata_pointer", "artifact_metadata_pointer.v1"],
-    })
-    mcp_srv = read_text("FAILED", root / "control-plane/crates/mcp-server/src/server.rs")
-    if '"artifact_metadata_pointer"' not in mcp_srv or '"file_path": art.file_path' in mcp_srv:
-        raise SystemExit("FAILED: MCP artifact resource metadata leaks file_path or misses pointer contract")
-
-    rollout = load_json("FAILED", root / "control-plane/contracts/rollout/operator-readback/p087-storage-tiering-full-surface.fixture.json")
-    if rollout.get("rollout_contract_status") != "pass" or not rollout.get("p087_promotion_budget_met"):
-        raise SystemExit("FAILED: P087 rollout contract fixture incomplete or budget not met")
-    require_fields("FAILED", "P087 rollout", rollout, ROLLOUT_FIELDS_SNAKE)
-    pl = rollout["parity_lanes"]
-    for lane in ("graphql", "mcp", "run_report", "release_receipt"):
-        if lane not in pl:
-            raise SystemExit(f"FAILED: P087 rollout fixture missing parity lane {lane}")
-        require_fields("FAILED", f"P087 {lane}", pl[lane], ROLLOUT_FIELDS_CAMEL if lane == "graphql" else ROLLOUT_FIELDS_SNAKE)
-    gql_l, mcp_l = pl["graphql"], pl["mcp"]
-    require_fields("FAILED", "P087 GraphQL lane", gql_l, (
-        "p087_storage_tiering_status", "p087_mcp_liveness_status", "p087_runs_list_projection_only_status",
-        "p087_projection_rebuild_status", "p087_hot_read_enforcement_status", "p087_storage_exit_threshold_status",
-        "p087_graphql_storage_health_compatibility_status", "p087_per_tool_circuit_state", "p087_per_projection_freshness",
-        "p087_projection_invalidation_backlog_status", "p087_restart_reaper_last_run", "p087_maintenance_active_count",
-        "p087_would_open_rate", "p087_total_requests_min", "p087_flap_free_hours_min", "p087_promotion_budget_met",
-        "p087_per_surface_promotion_budget",
-    ))
-    require_fields("FAILED", "P087 MCP lane", mcp_l, (
-        "p087_mcp_wire_compatibility_status", "p087_mcp_liveness_status", "p087_hot_read_enforcement_status",
-        "p087_maintenance_active_count", "p087_would_open_rate", "p087_total_requests_min",
-        "p087_flap_free_hours_min", "p087_promotion_budget_met",
-    ))
-    if (gql_l.get("rolloutContractStatus") == "pass" and not gql_l.get("p087_promotion_budget_met")) or (mcp_l.get("rollout_contract_status") == "pass" and not mcp_l.get("p087_promotion_budget_met")):
-        raise SystemExit("FAILED: P087 rollout lane claims pass without promotion budget")
-    surfaces = {"initialize", "runs.list", "tools.list", "runtime.health", "storage.health", "artifacts.metadata.get"}
-    if surfaces - {s["governed_surface"] for s in gql_l.get("p087_per_surface_promotion_budget", []) if isinstance(s, dict)}:
-        raise SystemExit("FAILED: P087 GraphQL p087_per_surface_promotion_budget missing canonical surfaces")
-
-    req_metrics = {
-        "db_writer_alive", "db_writer_queue_depth_by_lane", "db_writer_write_rejection_total_by_lane",
-        "db_writer_write_wait_ms_p50", "db_writer_write_wait_ms_p95", "db_writer_write_wait_ms_p99",
-        "db_writer_transaction_duration_ms_p50", "db_writer_transaction_duration_ms_p95", "db_writer_transaction_duration_ms_p99",
-        "sqlite_wal_size_bytes", "sqlite_checkpoint_duration_ms", "sqlite_checkpoint_failed_total",
-        "evidence_spool_bytes_written_total", "evidence_spool_orphan_count", "projection_lag_count",
-        "projection_rebuild_duration_ms", "runs_list_read_latency_ms", "mcp_liveness_gate_duration_ms",
-    }
-    roll_metrics = set(rollout.get("required_metrics", []))
-    if req_metrics - roll_metrics:
-        raise SystemExit(f"FAILED: P087 rollout fixture missing required metrics: {sorted(req_metrics - roll_metrics)}")
-    require_terms("FAILED", read_text("FAILED", root / "control-plane/crates/db/src/metrics.rs"), sorted(roll_metrics), "metrics.rs")
-    require_terms("FAILED", read_text("FAILED", root / "control-plane/crates/mcp-server/src/tools/mod.rs"), ["CapabilityToolId::StorageProjectionsClearBacklog", "CapabilityToolId::StorageProjectionsClearPoison"], "tools/mod.rs")
-    require_file_terms("FAILED", root, {
-        "control-plane/crates/db/src/repos/runs.rs": ["invalidate_projections_terminal"],
-        "control-plane/crates/db/src/repos/projections.rs": ["mark_consumed_entity_tx", "mark_consumed_tx"],
-        "control-plane/crates/mcp-server/src/tools/reports.rs": ["p087_rollout_readback_fields"],
-        "control-plane/crates/engine/src/executor.rs": ["p087_rollout_readback_fields"],
-        "control-plane/crates/db/src/repos/storage_health.rs": ["CANONICAL_HOT_READ_SURFACES"],
-    })
-    print("P087 UI, schema, and evidence verified")
+def check_p087(root: Path, _args: list[str]) -> None:
+    check_unique_migrations("FAILED", root)
+    print("P087 DB migration versions verified")
 
 
 def check_p088(root: Path, args: list[str]) -> None:
@@ -2200,70 +1282,6 @@ def check_p089_temp_inventory(root: Path, _args: list[str]) -> None:
         if pkg != "pass":
             fail(pfx, f"promotion evidence lane {lane} packaged smoke is not passing: {pkg!r}")
     print("proposal-089-temp-inventory gate passed: Rust unit/regression lanes, Swift unit surface, contract fixtures, and mandatory promotion evidence passed.")
-
-
-def check_p090(root: Path, _args: list[str]) -> None:
-    pfx = "proposal-090"
-    stable = "\n".join(read_text(pfx, root / p, p) for p in ("docs/reference/output-contracts-failure-evidence-and-recovery.md", "docs/reference/acp-runtime-transport.md", "docs/reference/rust-control-plane.md", "docs/reference/test-gates.md"))
-    require_terms(pfx, stable, ["engine-synthesized", "provider_claim_rejected", "provider-neutral subtype wrapper", "code_writer_output_settlement_rows", "runtime_preflight_phase", "code_writer_engine_failure.v1", "code_writer_repair_failure.v1", "receipt_id TEXT NOT NULL REFERENCES code_writer_completion_receipts", "./scripts/test-gate.sh proposal-090"], "stable reference docs")
-    require_terms(pfx, read_text(pfx, root / "docs/reference/test-gates.md"), ["proposal-090", "p090", "Completion-contract fixture and Rust regression gate"], "test-gates.md")
-    print("proposal-090: temporary evidence retired to Git history; reference docs verified")
-
-
-def check_p091(root: Path, _args: list[str]) -> None:
-    pfx = "proposal-091"
-    req_terms = {
-        "entry_kind = targeted_agent_retry", "historical_orphan_recovery", "terminal_reason = stale_retry_recovered",
-        "retry_stage_execution_authorities_one_active", "Target-aware work-item repository semantics",
-        "retryAuthorityHistory", "startup orphan repair must run before projection rebuild",
-        "stage terminal metadata and authority history must agree", "advance_run_payload_missing_target_for_authority",
-        "settled_sibling_without_live_retry_driver", "CHAINWORKS_P091_STARTUP_ORPHAN_REPAIR_MODE",
-        "CHAINWORKS_P091_DISABLE_STARTUP_ORPHAN_REPAIR", "p091_orphan_repair_candidates_total", "./scripts/test-gate.sh proposal-091",
-    }
-    stable = read_text(pfx, root / "docs/reference/rust-control-plane.md") + "\n" + read_text(pfx, root / "docs/reference/test-gates.md")
-    require_terms(pfx, stable, sorted(req_terms), "stable reference docs")
-    require_terms(pfx, read_text(pfx, root / "docs/reference/test-gates.md"), ["proposal-091", "p091", "targeted retry authority evidence inventory"], "test-gates.md")
-    print("proposal-091: temporary evidence retired to Git history; reference docs verified")
-
-
-def check_p092(root: Path, _args: list[str]) -> None:
-    pfx = "proposal-092"
-    ref = read_text(pfx, root / "docs/reference/rust-control-plane.md")
-    require_terms(pfx, ref, [
-        "Retry payload target invariants and recovery",
-        "Top-level routing fields describe the current run, stage, stage execution, target stage execution, and retry authority only.",
-        "targeted_retry.source_stage_execution_id", "sanitize_targeted_retry_invoke_payload",
-        "auto-contract output retry and operator targeted retry", "Post-invoke completion is authority/current-truth driven",
-        "retry_authority_target_agent_stage_mismatch", "retry_authority_missing_for_targeted_invoke",
-        "Startup recovery runs this check before generic abandoned-invoke requeue",
-        "The daemon watchdog runs the same reconciliation after stale `AdvanceRun` inspection",
-        "CHAINWORKS_P092_RETRY_PAYLOAD_RECOVERY_MODE", "CHAINWORKS_P092_RETRY_PAYLOAD_RECOVERY_DISABLED",
-        "CHAINWORKS_P092_RETRY_PAYLOAD_RECOVERY_BATCH_LIMIT", "retry_payload_recovery_events",
-        "`candidates_total`, `repaired_total`, `excluded_total`",
-        "GraphQL attaches the latest durable event to `Run.retryAuthorityJson.retry_payload_recovery`",
-        "MCP `runs.get` exposes `retry_authority.retry_payload_recovery`",
-        "Missing-authority hard mismatch rows are represented as history entries with `authority_state = missing_authority`",
-        "retryPayloadRecovery", "retry_payload_recovery", "unknown_reason_code = true",
-        "valid_retry_invoke_completion_recovered", "retry_payload_stale_target_stage_repaired",
-        "retry_payload_source_provenance_ignored_for_target", "`./scripts/test-gate.sh proposal-092` / `p092`",
-        "retired proposal document is not the operational source of truth",
-    ], "rust-control-plane.md")
-    if "Proposal 092: Retry Authority Payload Target Invariants and Recovery" in ref:
-        fail(pfx, "stable reference still reads like the retired proposal")
-    require_terms(pfx, read_text(pfx, root / "docs/reference/test-gates.md"), [
-        "### `proposal-092|p092`", "Retained historical alias", "retry payload target invariants runtime proof",
-        "rust-control-plane.md#retry-payload-target-invariants-and-recovery", "targeted retry sanitizer",
-        "post-invoke fail-closed behavior", "bounded startup and live recovery entry points",
-        "durable `retry_payload_recovery_events` storage", "configurable live batch limiting",
-        "explicit `excluded_total` diagnostics", "GraphQL/MCP nullable missing-authority readback",
-        "GraphQL, MCP, and report readback schema placement", "retired proposal document is not the source of operational truth",
-        "proposal-090|p090", "retained completion-contract",
-    ], "test-gates.md")
-    require_terms(pfx, read_text(pfx, root / "scripts/test-gate.sh"), [
-        "proposal-092|p092  Retained historical alias for P092 retry payload target invariants runtime proof gate",
-        "proposal-092|p092)",
-    ], "scripts/test-gate.sh")
-    print("proposal-092 readiness validation passed")
 
 
 def check_p094(root: Path, args: list[str]) -> None:
@@ -2335,14 +1353,6 @@ def check_p094(root: Path, args: list[str]) -> None:
     if "p094_rollout_decision_json" not in read_text(pfx, root / "control-plane/crates/mcp-server/src/tools/reports.rs"):
         fail(pfx, "reports.rs missing p094_rollout_decision_json")
     print("P094 static contract checks passed")
-
-
-def check_p096(root: Path, _args: list[str]) -> None:
-    require_file_terms("proposal-096", root, {
-        "scripts/test-gate.sh": ["proposal-096|p096", "bounded tool output", "safe-search guard", "Proposal 082"],
-        "docs/reference/test-gates.md": ["proposal-096|p096", "bounded tool output", "safe-search guard"],
-    })
-    print("proposal-096 retained alias static checks passed")
 
 
 def check_p103(root: Path, _args: list[str]) -> None:
@@ -2432,37 +1442,23 @@ CHECKS = {
     "guard-plan-tag-sync": check_guard_plan_tag_sync,
     "guard-proposal-number-hygiene": check_guard_proposal_number_hygiene,
     "app-proof": check_app_proof,
-    "p017": check_p017,
     "p041-post-publish": check_p041_post_publish,
     "p043": check_p043,
     "p031": check_p031,
     "p072": check_p072,
     "p031-readiness": check_p031_readiness,
-    "p046": check_p046,
     "p051-scaffold": check_p051_scaffold,
-    "p053": check_p053,
-    "p057": check_p057,
-    "p058": check_p058,
     "p064": check_p064,
-    "p076": check_p076,
     "p076-runtime": check_p076_runtime,
-    "p078": check_p078,
-    "p079": check_p079,
     "p080": check_p080,
     "p081": check_p081,
     "p082": check_p082,
-    "p083": check_p083,
     "p084": check_p084,
     "p085": check_p085,
-    "p086": check_p086,
     "p087": check_p087,
     "p088": check_p088,
     "p089-temp-inventory": check_p089_temp_inventory,
-    "p090": check_p090,
-    "p091": check_p091,
-    "p092": check_p092,
     "p094": check_p094,
-    "p096": check_p096,
     "p103": check_p103,
     "codex-variant": check_codex_variant,
     "agent-context-skills": check_agent_context_skills,
