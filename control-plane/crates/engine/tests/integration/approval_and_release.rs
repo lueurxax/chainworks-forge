@@ -308,6 +308,42 @@ async fn test_reject_manual_gate_can_transition_on_rejected_approval() {
     );
 }
 
+/// A real gate leaves the run in WaitingApproval. The next AdvanceRun only
+/// selects a transition for a running run, so a rejection must end the wait
+/// in the same commit, exactly as a grant does.
+#[tokio::test]
+async fn rejected_manual_gate_ends_the_wait_with_its_decision() {
+    for through_approval in [false, true] {
+        let pool = test_pool().await;
+        let (idea_id, run_id, stage_exec_id) = new_stage_ids();
+        let gate = "state_6_implementation_approval";
+        seed_run_at(&pool, idea_id, run_id, RunStatus::WaitingApproval, gate).await;
+        let approval =
+            seed_pending_approval(&pool, run_id, stage_exec_id, gate, Some("manual_gate")).await;
+        let handler = make_command_handler(pool.clone());
+        if through_approval {
+            fixture_command(
+                &handler,
+                Command::ResolveApproval(ResolveApprovalCmd {
+                    decision: ApprovalResolutionDecision::Rejected,
+                    rationale: Some("refine first".into()),
+                    ..base_resolve_approval_cmd(approval.id, run_id, gate.into())
+                }),
+            )
+            .await
+            .unwrap();
+        } else {
+            ar_reject_stage(&handler, run_id, gate, "refine first").await;
+        }
+        assert_eq!(stored_approval(&pool, approval.id).await.decision, ApprovalDecision::Rejected);
+        assert_eq!(stored_stage(&pool, stage_exec_id).await.status, StageStatus::Completed);
+        let run = runs::find_by_id(&pool, run_id).await.unwrap().unwrap();
+        assert_eq!(run.status, RunStatus::Running, "through_approval={through_approval}");
+        assert_eq!(run.current_state.as_deref(), Some(gate));
+        assert_eq!(work_of_kind(&pool, run_id, WorkItemKind::AdvanceRun).await.count(), 1);
+    }
+}
+
 // ---------------------------------------------------------------------------
 // P044: Post-approval task detection in manual_gate approval flow
 // ---------------------------------------------------------------------------

@@ -996,7 +996,7 @@ async fn manual_grant_requires_live_attempt_and_rolls_back_with_decision() {
     let mut tx = db::writer::begin_repository_transaction(&fixture.pool, "test.post_approval_preparation.live_grant").await.unwrap();
     let now = Utc::now();
     approvals::resolve_tx(&mut tx, approval, ApprovalDecision::Granted, now, None).await.unwrap();
-    assert!(!runs::resume_granted_gate_tx(&mut tx, run, stage, approval).await.unwrap());
+    assert!(!runs::resume_settled_gate_tx(&mut tx, run, stage, approval).await.unwrap());
     stages::settle_tx(&mut tx, stage, StageSettlementKind::Completed, now).await.unwrap();
     for change in [
         "UPDATE runs SET current_state = 'other' WHERE id=$1",
@@ -1006,7 +1006,7 @@ async fn manual_grant_requires_live_attempt_and_rolls_back_with_decision() {
     ] {
         let mut nested = sqlx::Acquire::begin(&mut *tx).await.unwrap();
         sqlx::query(sqlx::AssertSqlSafe(change)).bind(run.to_string()).execute(&mut *nested).await.unwrap();
-        assert!(!runs::resume_granted_gate_tx(&mut nested, run, stage, approval).await.unwrap());
+        assert!(!runs::resume_settled_gate_tx(&mut nested, run, stage, approval).await.unwrap());
         nested.rollback().await.unwrap();
     }
     let mut other = stages::list_by_run_tx(&mut tx, run).await.unwrap().remove(0);
@@ -1015,11 +1015,11 @@ async fn manual_grant_requires_live_attempt_and_rolls_back_with_decision() {
     stages::insert_tx(&mut tx, &other).await.unwrap();
     sqlx::query("INSERT INTO workflow_gate_approval_attempts(approval_id,stage_execution_id) VALUES($1,$2)")
         .bind(approval.to_string()).bind(other.id.to_string()).execute(&mut **tx).await.unwrap();
-    assert!(!runs::resume_granted_gate_tx(&mut tx, run, stage, approval).await.unwrap());
+    assert!(!runs::resume_settled_gate_tx(&mut tx, run, stage, approval).await.unwrap());
     sqlx::query("UPDATE workflow_gate_approval_attempts SET stage_execution_id=$1 WHERE approval_id=$2")
         .bind(stage.to_string()).bind(approval.to_string()).execute(&mut **tx).await.unwrap();
-    assert!(runs::resume_granted_gate_tx(&mut tx, run, stage, approval).await.unwrap());
-    assert!(!runs::resume_granted_gate_tx(&mut tx, run, stage, approval).await.unwrap());
+    assert!(runs::resume_settled_gate_tx(&mut tx, run, stage, approval).await.unwrap());
+    assert!(!runs::resume_settled_gate_tx(&mut tx, run, stage, approval).await.unwrap());
     tx.rollback().await.unwrap();
     let state = durable(&fixture).await.unwrap();
     fixture.close().await;

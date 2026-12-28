@@ -3953,6 +3953,7 @@ impl CommandHandler {
                 .await?;
                 let mut should_enqueue_advance = false;
                 let mut stage_status_event = None;
+                let mut resumed_run = false;
 
                 // Workflow manual gates use rejection as transition evidence so
                 // the state machine can route normal loopbacks such as state_6 -> state_5.
@@ -3966,6 +3967,9 @@ impl CommandHandler {
                     if stage.stage_type.as_deref() == Some("manual_gate") {
                         stages::settle_tx(&mut tx, stage.id, StageSettlementKind::Completed, now)
                             .await?;
+                        resumed_run =
+                            runs::resume_settled_gate_tx(&mut tx, c.run_id, stage.id, approval.id)
+                                .await?;
                         should_enqueue_advance = true;
                         stage_status_event = Some((stage.id, StageStatus::Completed));
                     } else {
@@ -4003,6 +4007,9 @@ impl CommandHandler {
                     .publish_scheduler_notification(scheduler_refresh);
                 if let Some((stage_execution_id, status)) = stage_status_event {
                     self.emit_stage_status(c.run_id, stage_execution_id, status);
+                }
+                if resumed_run {
+                    self.emit_run_status(c.run_id, RunStatus::Running);
                 }
                 let _ = self.events.send(DomainEvent::ApprovalResolved {
                     approval_id: approval.id,
@@ -6237,6 +6244,14 @@ impl CommandHandler {
                                 )
                                 .await?;
                                 export_loopback_state = true;
+                            } else {
+                                resumed_run = runs::resume_settled_gate_tx(
+                                    &mut tx,
+                                    authoritative_run_id,
+                                    stage.id,
+                                    approval.id,
+                                )
+                                .await?;
                             }
                         } else {
                             stages::update_status_tx(&mut tx, stage.id, StageStatus::Blocked)
@@ -9550,7 +9565,7 @@ async fn settle_granted_stage_after_approval_tx(
         .await;
         if !has_post_tasks {
             stages::settle_tx(tx, stage.id, StageSettlementKind::Completed, now).await?;
-            let resumed = runs::resume_granted_gate_tx(tx, run_id, stage.id, approval_id).await?;
+            let resumed = runs::resume_settled_gate_tx(tx, run_id, stage.id, approval_id).await?;
             return Ok((Some((stage.id, StageStatus::Completed)), resumed));
         }
     }

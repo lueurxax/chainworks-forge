@@ -191,10 +191,11 @@ pub async fn list_completed(pool: &PgPool, limit: i64) -> Result<Vec<Run>> {
     rows.iter().map(|r| parse_run_row(r)).collect()
 }
 
-/// Only a settled grant of the current attempt can end a manual wait. The
+/// Only a settled decision of the current attempt can end a manual wait. The
 /// control commit publishes this change with the decision and its AdvanceRun.
+/// A rejection ends it too: its transition is selected for a running run only.
 /// Keep the wait for post-approval tasks, cancellation and competing gates.
-pub async fn resume_granted_gate_tx(
+pub async fn resume_settled_gate_tx(
     tx: &mut Transaction<'_, Postgres>,
     run: RunId,
     stage: domain::ids::StageExecutionId,
@@ -211,7 +212,7 @@ pub async fn resume_granted_gate_tx(
              WHERE s.run_id=runs.id AND s.stage_id=runs.current_state AND s.id=$2
                AND s.stage_type='manual_gate' AND s.status='completed'
                AND s.settlement_kind='completed' AND s.completed_at IS NOT NULL
-               AND a.id=$3 AND a.decision='granted' AND a.decided_at IS NOT NULL
+               AND a.id=$3 AND a.decision IN ('granted','rejected') AND a.decided_at IS NOT NULL
                AND (l.approval_id IS NULL OR l.stage_execution_id=s.id)
                AND s.id=(SELECT n.id FROM stage_executions n
                          WHERE n.run_id=s.run_id AND n.stage_id=s.stage_id
@@ -226,7 +227,7 @@ pub async fn resume_granted_gate_tx(
     .bind(approval.to_string())
     .execute(&mut **tx)
     .await
-    .context("resume granted manual gate")?;
+    .context("resume settled manual gate")?;
     Ok(result.rows_affected() == 1)
 }
 
