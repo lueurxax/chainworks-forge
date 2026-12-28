@@ -8,7 +8,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 
-DIRECTORY = Path(__file__).resolve().parents[1] / "docs/evidence/xcode-headless-contract-2026-09-19"
+DIRECTORY = Path(__file__).resolve().parents[1] / "control-plane/crates/domain/tests/fixtures/xcode_contract"
 SOURCE = DIRECTORY / "mcp-2025-06-18.json"
 DESTINATION = DIRECTORY / "mcp-2024-11-05.json"
 SOURCE_SHA256 = "e00d534d7dbbc705ecc2211da80759281d8f42f423c408f67529a535723ab020"

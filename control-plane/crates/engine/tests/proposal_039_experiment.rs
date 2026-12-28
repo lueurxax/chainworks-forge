@@ -156,6 +156,4 @@ async fn isolated_source_history_is_unchanged_and_current_target_needs_a_distinc
 }
 
 #[cfg(test)]
-mod pg_fixture {
-    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
-}
+use db::test_postgres as pg_fixture;

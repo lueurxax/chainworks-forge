@@ -268,7 +268,7 @@ fn review_context_activation_fingerprint_covers_sources_and_excludes_generated_c
         "scripts",
         "examples",
         "docs/reference",
-        "docs/evidence/rollout-contract/review-context",
+        "control-plane/contracts/rollout/review-context",
     ] {
         std::fs::create_dir_all(root.path().join(path))?;
     }
@@ -309,9 +309,9 @@ fn review_context_activation_fingerprint_covers_sources_and_excludes_generated_c
         "control-plane/crates/native.c",
         "control-plane/crates/native.h",
         "control-plane/Cargo.toml",
-        "docs/evidence/rollout-contract/review-context/rollout-contract.json",
-        "docs/evidence/rollout-contract/review-context/operator-readback.fixture.json",
-        "docs/evidence/rollout-contract/review-context/failure-cases.fixture.json",
+        "control-plane/contracts/rollout/review-context/rollout-contract.json",
+        "control-plane/contracts/rollout/review-context/operator-readback.fixture.json",
+        "control-plane/contracts/rollout/review-context/failure-cases.fixture.json",
         "scripts/future-helper",
         "control-plane/crates/.chainworks-fixtures/new.input",
         "control-plane/crates/real-file/.chainworks",

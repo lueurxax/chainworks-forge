@@ -1,13 +1,6 @@
-mod pg_fixture {
-    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
-}
 use sqlx::Row;
 
-async fn test_pool() -> sqlx::PgPool {
-    pg_fixture::registered("")
-        .await
-        .expect("disposable PostgreSQL required")
-}
+use db::test_postgres::registered_pool as test_pool;
 
 async fn exec_ok(pool: &sqlx::PgPool, sql: &'static str) {
     sqlx::query(sql).execute(pool).await.unwrap();

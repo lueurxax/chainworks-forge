@@ -56,11 +56,11 @@ class PostgreSQLOnly(unittest.TestCase):
             for name in (
                 "scripts/review_storage_pg/proof.py", "scripts/review_storage_fixture.py",
                 "scripts/review-storage-installation.py", "scripts/build-forge-postgresql.sh",
-                "docs/evidence/2026-12-08-p117/native-cutover/source_fixture.py",
+                "scripts/review_storage_pg/source_fixture.py",
                 "control-plane/crates/db/src/session_store/reader/migration_checks.sql",
                 "control-plane/crates/db/src/session_store/relational/catalog.json",
                 "control-plane/crates/db/src/repos/rollout_contract_checks.rs",
-                "docs/evidence/review-storage/postgres-transition/postgresql-reference-v1.json",
+                "control-plane/crates/engine/src/review_storage_activation/postgresql-reference-v1.json",
                 "Chainworks Forge/Resources/LaunchDaemons/com.chainworks.forge.daemon.plist",
             ):
                 target = root / name
@@ -70,10 +70,10 @@ class PostgreSQLOnly(unittest.TestCase):
                 target.write_bytes(b"substitution")
                 self.assertNotEqual(registered, gate.fingerprint(root), name)
             source = gate.fingerprint(root)
-            for name in ("docs/evidence/2026-12-08-p117/db/forge_fixture.py",
+            for name in ("docs/evidence/retired/inert_fixture.py",
                          "control-plane/crates/db/migrations/087_p083_001_artifact_lineage_report_kind.sql",
                          "control-plane/crates/db/historical-migrations/137_human_files.sql",
-                         "docs/evidence/review-storage/postgres-advance/gate-76/receipt.json"):
+                         "docs/evidence/retired/receipt.json"):
                 retired = root / name
                 retired.parent.mkdir(parents=True, exist_ok=True)
                 retired.write_bytes(b"historical")

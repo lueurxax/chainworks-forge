@@ -19,16 +19,12 @@ pub(crate) mod test_harness;
 #[path = "../../domain/test-support/records.rs"]
 mod test_records;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 extern crate self as db;
-#[cfg(test)]
-#[path = "../tests/fixtures/registered_pool.rs"]
-mod pool_fixture;
 
 mod review_context_fingerprint;
 
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_postgres;
 #[cfg(test)]
-mod pg_fixture {
-    use crate as db;
-    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
-}
+pub(crate) use test_postgres as pg_fixture;

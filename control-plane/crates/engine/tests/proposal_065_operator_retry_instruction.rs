@@ -71,13 +71,7 @@ fn extract_binding_id(result: &CommandResult) -> Option<&String> {
     }
 }
 
-async fn test_pool() -> sqlx::PgPool {
-    let pool = crate::pg_fixture::open("").await.unwrap();
-    db::writer::register_shared_writer(&pool, std::sync::Arc::new(db::writer::DbWriter::new(pool.clone())))
-        .await
-        .unwrap();
-    pool
-}
+use db::test_postgres::registered_pool as test_pool;
 
 async fn setup_failed_stage(pool: &sqlx::PgPool) -> (RunId, IdeaId, StageExecutionId) {
     let (idea_id, run_id, stage_execution_id) = (IdeaId::new(), RunId::new(), StageExecutionId::new());
@@ -329,11 +323,6 @@ async fn p065_mark_failed_sets_reason() {
     let deliveries = retry_operator_instructions::list_deliveries_by_binding(&pool, &binding.binding_id).await.unwrap();
     assert_eq!(deliveries[0].status.to_string(), "failed");
     assert_eq!(deliveries[0].failure_reason.as_deref(), Some("no_invoke_agent_work_items"));
-}
-
-#[cfg(test)]
-mod pg_fixture {
-    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
 }
 
 #[path = "../../domain/test-support/records.rs"]

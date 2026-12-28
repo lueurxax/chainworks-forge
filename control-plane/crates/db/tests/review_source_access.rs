@@ -147,7 +147,7 @@ async fn p113_same_run_recipients_revocation_cache_provenance_and_policy_cas() -
     assert_eq!(access::configure(&pool, run, 0, &rules).await?, 1);
     let cache = access::authorize(&pool, &a, &sources).await?;
     let normative: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../docs/evidence/rollout-contract/review-context/failure-cases.fixture.json"
+        "../../../contracts/rollout/review-context/failure-cases.fixture.json"
     ))?;
     let denied_case = normative["cases"]
         .as_array()
@@ -732,6 +732,4 @@ async fn p113_native_receipt_rechecks_over_a_thousand_accepted_sources() -> Resu
 mod idea_paging;
 
 #[cfg(test)]
-mod pg_fixture {
-    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
-}
+use db::test_postgres as pg_fixture;

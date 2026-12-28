@@ -142,11 +142,7 @@ async fn workflow_conflict_read_preserves_decode_error_context() {
     assert_eq!(format!("{standalone_error:#}"), format!("{transaction_error:#}"));
 }
 
-async fn test_pool() -> sqlx::PgPool {
-    crate::pg_fixture::registered("")
-        .await
-        .expect("isolated PostgreSQL owner")
-}
+use db::test_postgres::registered_pool as test_pool;
 
 async fn seed_run_and_stage(pool: &sqlx::PgPool) -> (RunId, StageExecutionId) {
     let now = Utc::now();
@@ -773,6 +769,4 @@ async fn p017_transition_cursor_upserts_run_settlement_boundary() {
 }
 
 #[cfg(test)]
-mod pg_fixture {
-    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
-}
+use db::test_postgres as pg_fixture;

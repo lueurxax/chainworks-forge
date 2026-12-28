@@ -11,6 +11,21 @@ pub(super) struct ProviderReconciliationRequired {
     diagnostic: String,
 }
 
+/// The primary access check ended without a decision, so this attempt has sent
+/// nothing: no prompt, no submission and no external effect to reconcile. That
+/// holds for a write-enabled task too. Never attach this once a prompt exists.
+#[derive(Debug, thiserror::Error)]
+#[error("input_context_review_source_check_unavailable")]
+pub(super) struct UndecidedBeforeDispatch;
+
+/// Call only for the primary dispatch. Repairs share the same check after a
+/// provider has already worked and keep their reconciliation rules.
+pub(super) fn before_dispatch(error: &Error) -> Option<Error> {
+    error.is::<crate::review_source_check::SourceCheckUnavailable>().then(|| {
+        Error::new(db::review_storage::StorageError::Unavailable).context(UndecidedBeforeDispatch)
+    })
+}
+
 pub(super) fn is_new_storage_retry_error(error: &Error) -> bool {
     !acp::input_context::is_input_context_error(error)
         && !error.is::<db::repos::review_source_access::AccessError>()
@@ -41,6 +56,7 @@ impl BackgroundExecutor {
         let outcome = self.reconcile_accepted_processing_result(&captured.id, expected, outcome).await;
         let Err(original) = outcome else { return Ok(()); };
         if original.is::<AcceptedOutputCompletionPending>()
+            || original.is::<UndecidedBeforeDispatch>()
             || !is_new_storage_retry_error(&original)
             || captured.kind != WorkItemKind::InvokeAgent
         {

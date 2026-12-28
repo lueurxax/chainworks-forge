@@ -930,6 +930,4 @@ async fn service_tamper_denies_activation_and_reconciles_to_hold_without_success
 }
 
 #[cfg(test)]
-mod pg_fixture {
-    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
-}
+use db::test_postgres as pg_fixture;

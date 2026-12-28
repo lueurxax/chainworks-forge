@@ -91,15 +91,7 @@ impl Drop for EnvVarRestore {
     }
 }
 
-async fn test_pool() -> sqlx::PgPool {
-    let pool = crate::pg_fixture::open("")
-        .await
-        .expect("isolated PostgreSQL owner");
-    db::writer::register_shared_writer(&pool, Arc::new(db::writer::DbWriter::new(pool.clone())))
-        .await
-        .expect("test shared DbWriter registration failed");
-    pool
-}
+use db::test_postgres::registered_pool as test_pool;
 
 async fn file_backed_test_pool(db_path: &std::path::Path) -> sqlx::PgPool {
     crate::pg_fixture::registered(&db_path.to_string_lossy())
@@ -3114,6 +3106,4 @@ async fn compute_start_dispatches_once_with_every_local_reader_busy() -> anyhow:
 }
 
 #[cfg(test)]
-mod pg_fixture {
-    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
-}
+use db::test_postgres as pg_fixture;

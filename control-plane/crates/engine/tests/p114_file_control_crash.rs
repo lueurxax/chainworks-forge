@@ -680,9 +680,7 @@ fn native_file_transport_remains_unavailable_for_targeted_repair() -> Result<()>
 }
 
 #[cfg(test)]
-mod pg_fixture {
-    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
-}
+use db::test_postgres as pg_fixture;
 
 #[path = "support/parity_control_bridge.rs"]
 mod parity_control;

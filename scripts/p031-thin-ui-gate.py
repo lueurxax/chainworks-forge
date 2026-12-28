@@ -35,8 +35,7 @@ REQUIRED_TOP_LEVEL_KEYS = {
 REQUIRED_MANIFEST_ENTRY_IDS = {
     "governing_contract", "p043_reconciliation_evidence", "p031_gate_evidence",
     "ui_inventory", "schema_decision_record", "operator_write_path_guide",
-    "degraded_state_evidence", "freshness_baseline", "report_payload_priority_decision",
-    "ux_accessibility_signoff", "dogfood_signoff_template", "p041_parity_evidence",
+    "p041_parity_evidence",
 }
 
 P041_RUNTIME_ROW_PATH = Path("control-plane/target/parity/publication/current/p031-phase-0-manifest-row.json")
@@ -1106,11 +1105,11 @@ class P031ThinUIGateTests(unittest.TestCase):
         result = validate_p031_contracts(root)
         self.assertFalse(result.ok)
         self.assertTrue(any("manifest missing required entries" in e for e in result.errors), result.errors)
-        self.assertTrue(any("degraded_state_evidence" in e for e in result.errors), result.errors)
+        self.assertTrue(any("ui_inventory" in e for e in result.errors), result.errors)
 
     def test_manifest_ready_entry_cannot_point_at_blocked_evidence(self) -> None:
         root = self.make_repo()
-        evidence_path = "docs/evidence/p031-freshness-baseline.md"
+        evidence_path = "docs/reference/test-freshness-baseline.md"
         self.write_file(root, evidence_path, "# P031 Freshness Baseline\n\nStatus: BLOCKED\nOwner: P031 macOS thin UI owner\nBlocking Phase: Phase 0d")
         self.write_manifest(root, [{
             "id": "freshness_baseline", "path": evidence_path,
@@ -1120,7 +1119,7 @@ class P031ThinUIGateTests(unittest.TestCase):
 
     def test_manifest_allows_later_phase_blockers_when_they_are_not_marked_ready(self) -> None:
         root = self.make_repo()
-        evidence_path = "docs/evidence/p031-dogfood-signoff.md"
+        evidence_path = "docs/reference/test-dogfood-signoff.md"
         self.write_file(root, evidence_path, "# P031 Dogfood Sign-Off Template\n\nStatus: BLOCKED\nOwner: P031 release owner\nBlocking Phase: Phase 3")
         self.write_manifest(root, [{
             "id": "dogfood_signoff_template", "path": evidence_path,

@@ -299,6 +299,4 @@ async fn symlinked_output_pointer_and_export_path_are_denied() -> Result<()> {
 }
 
 #[cfg(test)]
-mod pg_fixture {
-    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
-}
+use db::test_postgres as pg_fixture;

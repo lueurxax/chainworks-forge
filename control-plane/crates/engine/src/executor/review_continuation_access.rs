@@ -23,21 +23,27 @@ impl BackgroundExecutor {
             agent_execution_id: continuation.agent_execution_id.clone(),
         };
         let started = Instant::now();
-        if admit_provider_continuation_with_worktree(&self.pool, &recipient, worktree_root)
-            .await
-            .is_ok()
-        {
+        let Err(error) =
+            admit_provider_continuation_with_worktree(&self.pool, &recipient, worktree_root).await
+        else {
             return Ok(false);
-        }
-        crate::review_context_handoff::observe_package_phase(
-            &self.pool,
-            run.id,
-            &continuation.stage_execution_id,
-            "authorization",
-            started.elapsed().as_millis() as u64,
-            Some("required_source_access_denied"),
-        )
-        .await?;
+        };
+        // An unanswered check still holds this continuation. It is not a
+        // denial, so it neither blocks the stage nor records one.
+        let reason = if crate::review_source_check::undecided(&error).is_some() {
+            "input_context_preflight_failed: review_source_check_unavailable"
+        } else {
+            crate::review_context_handoff::observe_package_phase(
+                &self.pool,
+                run.id,
+                &continuation.stage_execution_id,
+                "authorization",
+                started.elapsed().as_millis() as u64,
+                Some("required_source_access_denied"),
+            )
+            .await?;
+            "input_context_preflight_failed: required_source_access_denied"
+        };
         Box::pin(self.settle_p086_continuation_with_materialized_artifacts(
             run,
             stage,
@@ -45,7 +51,7 @@ impl BackgroundExecutor {
             model.map(str::to_owned),
             continuation,
             "failed",
-            Some("input_context_preflight_failed: required_source_access_denied"),
+            Some(reason),
             None,
             Some(run.worktree_root.as_deref().unwrap_or(&run.workspace_root)),
             None,

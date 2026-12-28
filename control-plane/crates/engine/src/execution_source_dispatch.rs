@@ -2,7 +2,11 @@
 mod cleanup;
 pub use cleanup::run_source_cleanup;
 
-use crate::{execution_broker::ExecutionBrokerScope, review_context_settlement as context};
+use crate::{
+    execution_broker::ExecutionBrokerScope,
+    review_context_settlement as context,
+    review_source_check::{undecided, SourceCheckUnavailable},
+};
 use acp::{
     source_confinement::SourceBridgeInstallation, AcpRuntimeManager, ExecutionRequest,
     ExecutionResult, ObservedSourceConfinement, SourceConfinementObserver,
@@ -18,7 +22,10 @@ use sqlx::PgPool;
 use std::sync::Mutex;
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::Arc,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
     time::Instant,
 };
 use tokio::sync::{watch, RwLock};
@@ -408,6 +415,9 @@ pub(crate) async fn preauthorize(
     if let Err(error) =
         review_source_access::preauthorize_confined_sources(pool, &active, &sources).await
     {
+        if let Some(undecided) = undecided(&error) {
+            return Err(undecided);
+        }
         denied(pool, request, payload, start).await?;
         return Err(error).context("input_context_review_source_access_denied");
     }
@@ -448,6 +458,8 @@ struct DispatchObserver {
     review: bool,
     id: String,
     scopes: Arc<Mutex<BTreeMap<String, Arc<ExecutionBrokerScope>>>>,
+    /// Set only before the first protected byte. ACP may wrap the error text.
+    undecided: AtomicBool,
 }
 
 impl DispatchObserver {
@@ -475,6 +487,10 @@ impl DispatchObserver {
         }
         // Record admission. The first protected stdin write rechecks it in the writer.
         if let Err(error) = self.scope.before_prompt(request).await {
+            if let Some(undecided) = undecided(&error) {
+                self.undecided.store(true, Ordering::Release);
+                return Err(undecided);
+            }
             denied(&self.pool, request, &self.payload, start).await?;
             return Err(error).context("input_context_review_source_access_denied");
         }
@@ -575,16 +591,30 @@ impl SourceDispatch {
             review,
             id: id.clone(),
             scopes: self.scopes.clone(),
+            undecided: AtomicBool::new(false),
         });
         let result = tokio::select! {
             biased;
             _ = stop.changed() => Err(DispatchStopping.into()),
-            result = acp.execute_source_confined(request, runtime, attachment, observer) => result
+            result = acp.execute_source_confined(request, runtime, attachment, observer.clone()) => result
         };
+        let undecided = result.is_err() && observer.undecided.load(Ordering::Acquire);
         let pending = self.scopes.lock().unwrap().contains_key(&id);
         if pending {
-            scope.revoke().await?;
-            self.scopes.lock().unwrap().remove(&id);
+            match scope.revoke().await {
+                Ok(()) => {
+                    self.scopes.lock().unwrap().remove(&id);
+                }
+                // The scope is closed in memory and stays listed for shutdown.
+                // The same outage must not replace the reason of this attempt.
+                Err(error) if undecided => {
+                    tracing::error!(scope_id = %id, %error, "source scope revocation pending");
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        if undecided {
+            return Err(SourceCheckUnavailable::error());
         }
         result
     }

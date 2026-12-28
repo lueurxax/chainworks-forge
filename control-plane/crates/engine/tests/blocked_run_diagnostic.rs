@@ -1,7 +1,5 @@
 //! Opt-in readback of an isolated restored diagnostic namespace.
-mod pg_fixture {
-    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
-}
+use db::test_postgres as pg_fixture;
 use acp::{
     execution_root::resolve_execution_root, xcode_headless_host::TrustedProject,
     xcode_headless_runtime::HeadlessProjectTrust, xcode_project_trust::ProjectTrustStore,

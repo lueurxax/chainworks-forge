@@ -5,12 +5,13 @@
 | Contract | `review_storage_v1` |
 | Implementation | Forge manages a local PostgreSQL store for execution and review storage. |
 | Review body placement | `postgresql_v1` with scoped objects and PostgreSQL metadata |
-| PostgreSQL acceptance | The [evidence register](../evidence/review-storage/postgres-transition/README.md) tracks qualification for each build. Production activation requires a provisioned receipt. |
+| PostgreSQL acceptance | Historical qualification trial records were retired to Git history. Production activation requires a provisioned receipt. |
 | Search quality acceptance | The fixed RU/EN corpus checks recall, citations and access. User-facing admission remains a separate decision. |
 | Gate | `./scripts/test-gate.sh review-storage` |
 
-The [qualification record](../evidence/review-storage/README.md) binds the
-tested source tree, signed executable and placement decision. Deployment
+A qualification record binds the
+tested source tree, signed executable and placement decision (temporary trial
+evidence was retired to Git history). Deployment
 and activation require separate authorization. An isolated run cannot
 enable a working operator service.
 
@@ -23,8 +24,8 @@ reservations, immutable bindings and source fences. Administrative Xcode
 recovery uses the execution lease, a pinned owner marker, a journal snapshot
 and verified project trust before explicit enrollment.
 
-The [evidence register](../evidence/review-storage/postgres-transition/README.md)
-identifies each registration, its result and the limits of the evidence.
+Historical qualification logs (retired to Git history)
+identify each past registration, its result and the limits of the evidence.
 
 Execution has no database selector, SQLite fallback, mirror or in-memory
 database. A missing owner stops dispatch. The same rule covers background
@@ -152,7 +153,7 @@ System approval publication first elects a private random approval identity and 
 
 Processing and final completion errors after commit pass through a shared result boundary before error classification in both `run_loop` and `process_next_item` (four call sites). For stage invocations, it verifies the captured current claim and accepted generation/candidate/manifest identity, repeats the proof inside the registered completion writer, and uses the existing completion CAS. The original receipt, generation and provider execution are preserved; an already completed attempt is an idempotent no-op. Stale, superseded, unaccepted and changed-source attempts retain their guards. A bookkeeping error after the initial strict proof of acceptance produces `accepted_output_completion_pending` and defers completion to the existing terminal sweep. An unfinished work item remains `running`; recovery completes the original attempt and enqueues its canonical advance once. Reconciliation verifies PostgreSQL metadata.
 
-Before acceptance, an ordinary read-only Forge API invocation can resume its own durable draft without dispatching the provider again. It retains the execution, original idempotency key, bytes and prepared candidate. Current delivery, claim, frozen task/input basis, submission origin and source authority are checked before and after the body read outside the writer. An incomplete or corrupt current draft fails closed. Automatic retry of typed storage-unavailable and queued-writer deadlines requires the captured and current ordinary read-only invocation to match. Write-enabled, P114 and host-owned invocations instead enter the existing durable failure path with `restore_requires_provider_reconciliation`, including when the draft was never inserted. They cannot be automatically reclaimed after restart. Accepted-result reconciliation still runs first.
+Before acceptance, an ordinary read-only Forge API invocation can resume its own durable draft without dispatching the provider again. It retains the execution, original idempotency key, bytes and prepared candidate. Current delivery, claim, frozen task/input basis, submission origin and source authority are checked before and after the body read outside the writer. An incomplete or corrupt current draft fails closed. Automatic retry of typed storage-unavailable and queued-writer deadlines requires the captured and current ordinary read-only invocation to match. Write-enabled, P114 and host-owned invocations instead enter the existing durable failure path with `restore_requires_provider_reconciliation`, including when the draft was never inserted. The exception is a primary dispatch whose [source access check](review-context.md) got no answer: nothing was sent, so there is nothing to reconcile and the attempt is requeued. They cannot be automatically reclaimed after restart. Accepted-result reconciliation still runs first.
 
 Review-body preparation occurs outside `DbWriter`. A PostgreSQL outage cannot invalidate an already accepted receipt. Missing accepted data returns `accepted_data_missing`; hash disagreement returns `integrity_mismatch`. `storage_unavailable` is retryable. Route changes and expired candidates have explicit `review_storage_route_changed` and `review_storage_candidate_expired` codes. MCP error envelopes include a safe request ID rather than raw SQL, connection settings, or document bodies.
 
@@ -162,8 +163,9 @@ Startup schedules readback rebuilds asynchronously. Each work queue runs one ful
 
 The [history reader](../../control-plane/crates/db/src/repos/review_source_access/local_generation.rs)
 batches immutable generation metadata within a single authorization walk.
-It verifies every hash and source policy before release. [The work test](../evidence/review-storage/postgres-transition/trial-93.md)
-measures queries and tuple reads with refreshed planner statistics and
+It verifies every hash and source policy before release. Historical work tests
+(retired to Git history)
+measured queries and tuple reads with refreshed planner statistics and
 unrelated history. It checks that a denial can hide an earlier integrity
 error across a batch boundary.
 
@@ -221,7 +223,7 @@ An operator backup uses a durable freeze with a 60-second deadline and requires 
 
 [Projection delivery](../../control-plane/crates/db/src/session_store/authority/native.rs) respects the snapshot pin and the durable backup window through verification. The [restore fence](../../control-plane/crates/db/src/review_storage/lifecycle_restore.rs) prevents publication against incomplete history. An interrupted repair retains the hold until the verified frontier, current policy and candidate inventory agree.
 
-A detached restore verifies the schema revision, namespace and recovery witness before accepting state. It verifies the execution snapshot and required objects, retains the acceptance identities, and rebuilds machine-specific archive pointers on the destination. Repeating an earlier restore cannot overwrite an owner that has since advanced. The focused recovery checks describe the original detached tests. See [native acceptance](../evidence/review-storage/README.md) for the actual candidate, recovery timings and revocation results.
+A detached restore verifies the schema revision, namespace and recovery witness before accepting state. It verifies the execution snapshot and required objects, retains the acceptance identities, and rebuilds machine-specific archive pointers on the destination. Repeating an earlier restore cannot overwrite an owner that has since advanced. The focused recovery checks describe the original detached tests (temporary native acceptance records were retired to Git history).
 
 The restartable lifecycle worker resumes cleanup and unfinished backup windows under their original deadline. MCP controls can cancel an identified pending backup, archive an accepted event or repair missing accepted data at the expected recovery point. This repair requires surviving PostgreSQL acceptance and authorization records. Gaps hold dependent routes. The service rechecks live policy, including later revocations, before release.
 
@@ -339,7 +341,7 @@ recovery. Assignment retry retains its original lineage and performs a fresh
 access check. Changing the placement epoch fences older unpublished candidates
 without changing database engines.
 
-The [previous results](../evidence/review-storage/postgres-transition/README.md)
+Previous trial results (retired to Git history)
 retain their original scope. The current gate requires no legacy database,
 SQLite importer, comparison checkout or calibration program.
 
@@ -416,14 +418,14 @@ The gate preserves an already trusted supplied executable byte-for-byte. It may 
 
 The gate requires the native [execution source-isolation proof](execution-source-isolation.md),
 including signed bridge and restart checks. It validates the
-[rollout declaration](../evidence/rollout-contract/review-storage/rollout-contract.json),
+[rollout declaration](../../control-plane/contracts/rollout/review-storage/rollout-contract.json),
 checks the dependency graph and exercises storage, publication, lifecycle,
 API, credential, installation and recovery paths. The [coverage rules](#postgresql-qualification-under-v6)
 distinguish observer limitations from missing or inconsistent proof.
 
 Attestation currently supports exactly the live lifecycle limits below. Different budgets are rejected with `operating_budget_exceeded`; the service does not attest limits it cannot enforce.
 
-The [operating budget](../evidence/review-storage/trial-budgets.json) requires
+The [operating budget](../../scripts/review_storage_pg/trial-budgets.json) requires
 RPO 60 seconds, RTO 120 seconds, a backup pause of at most 60 seconds,
 10 GiB of free space and no new paid services.
 
@@ -431,7 +433,7 @@ RPO 60 seconds, RTO 120 seconds, a backup pause of at most 60 seconds,
 
 The [measurement gate](test-gates.md#review-storage) binds the declaration,
 source, retained binary, host, workload peer, corpus, image, budgets and
-[frozen PostgreSQL reference](../evidence/review-storage/postgres-transition/postgresql-reference-v1.json).
+[frozen PostgreSQL reference](../../control-plane/crates/engine/src/review_storage_activation/postgresql-reference-v1.json).
 It collects 20 new windows. Each gets a disposable PostgreSQL cluster.
 The collector reads the server identifier before and after measurement and
 verifies the matching owner after shutdown. Replay requires distinct cluster
@@ -472,7 +474,7 @@ The single run uses one Codex and one Claude role. Each process runs the
 local peer under the corresponding source policy. The peer receives only the current role's outputs and controls. The relay
 checks its private bootstrap, task and process identity, staged receipt,
 repeat and terminal event. Replay matches the peer process IDs to the
-registered code identity in every P window. The [Python peer](../evidence/2026-12-08-p117/native-cutover/peer.py)
+registered code identity in every P window. The [Python peer](../../scripts/review_storage_pg/peer.py)
 remains in its other fixtures with the interpreter dependency checks.
 Changes to the load fixture require a fresh registration.
 
@@ -559,7 +561,7 @@ requires a valid signature and a matching recording. File events alone
 cannot rule out memory or pre-VFS calls. The gate reports this limitation.
 The denial control exercises the verifier without linking or loading SQLite.
 
-The [latest registered results](../evidence/review-storage/postgres-transition/README.md)
+Registered qualification results (historical trial logs retired to Git history)
 distinguish isolated qualification from production enablement. The attestation
 owner replays a successful provisioned receipt before release. The service
 checks revision, hash bindings, budgets, both execution verdicts and placement

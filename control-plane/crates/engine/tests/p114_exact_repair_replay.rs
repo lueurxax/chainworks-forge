@@ -121,9 +121,7 @@ async fn p114_replay_exact_recorded_provider_outcome() -> Result<()> {
 }
 
 #[cfg(test)]
-mod pg_fixture {
-    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
-}
+use db::test_postgres as pg_fixture;
 
 #[path = "support/parity_control_bridge.rs"]
 mod parity_control;

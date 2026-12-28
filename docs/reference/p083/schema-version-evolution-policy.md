@@ -39,7 +39,6 @@ version is unknown and redact payload details according to the caller class.
 
 ## Evidence
 
-The fixture
-`docs/evidence/083/api/schema-version-evolution-policy.fixture.json` records the
+The retired P083 fixture (`schema-version-evolution-policy.fixture.json`, retained in Git history) recorded the
 machine-checkable cases for same-version additive fields, required version bumps,
 prior-version readability, and unknown-version diagnostics.

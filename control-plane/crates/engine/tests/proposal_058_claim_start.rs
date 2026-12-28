@@ -834,6 +834,4 @@ async fn p058_claim_metadata_and_shutdown_force_detach_contracts() {
 mod test_records;
 
 #[cfg(test)]
-mod pg_fixture {
-    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
-}
+use db::test_postgres as pg_fixture;

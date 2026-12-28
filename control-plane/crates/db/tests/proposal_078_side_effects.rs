@@ -9,11 +9,7 @@ use domain::side_effect::{
     EffectKind, SideEffect, SideEffectAttemptId, SideEffectId, SideEffectStatus,
 };
 
-async fn test_pool() -> sqlx::PgPool {
-    crate::pg_fixture::registered("")
-        .await
-        .expect("in-memory pool")
-}
+use db::test_postgres::registered_pool as test_pool;
 
 async fn load_effect(pool: &sqlx::PgPool, id: &SideEffectId) -> SideEffect {
     db::repos::side_effects::find_by_id(pool, id)
@@ -476,9 +472,4 @@ async fn proposal_078_disposition_id_cross_effect_replay_returns_payload_mismatc
         apply_disposition(&pool, &eff_b.id, "shared-disp-id", decision_b, hash, "op").await,
         DispositionOutcome::PayloadMismatch
     );
-}
-
-#[cfg(test)]
-mod pg_fixture {
-    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
 }

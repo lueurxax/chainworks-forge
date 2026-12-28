@@ -640,7 +640,4 @@ mod paired_manifest;
 
 // The frozen upgrade gate exercises the original pre-116 input files.
 
-#[cfg(test)]
-mod pg_fixture {
-    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
-}
+use db::test_postgres as pg_fixture;

@@ -613,6 +613,4 @@ async fn proposal_090_settlement_rows_are_receipt_linked_and_idempotent_by_candi
 }
 
 #[cfg(test)]
-mod pg_fixture {
-    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
-}
+use db::test_postgres as pg_fixture;

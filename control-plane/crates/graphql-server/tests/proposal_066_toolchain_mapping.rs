@@ -306,8 +306,3 @@ async fn p066_queue_timeout_diagnostics_exposed_correctly() {
         "DEC-007: queue_timeout is not a setup failure"
     );
 }
-
-#[cfg(test)]
-mod pg_fixture {
-    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
-}

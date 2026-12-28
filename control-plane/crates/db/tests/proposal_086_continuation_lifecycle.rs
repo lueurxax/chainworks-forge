@@ -1,9 +1,7 @@
 use db::repos::agent_work_continuations::{self, ContinuationAdmission, ContinuationClaimOutcome};
 use sqlx::Row;
 
-#[path = "fixtures/registered_pool.rs"]
-mod pool_fixture;
-use pool_fixture::registered_pool as test_pool;
+use db::test_postgres::registered_pool as test_pool;
 
 async fn seed_minimal_continuation(pool: &sqlx::PgPool, continuation_id: &str) {
     let now = "2026-05-22T00:00:00Z";

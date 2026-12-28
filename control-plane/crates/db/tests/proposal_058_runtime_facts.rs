@@ -26,11 +26,7 @@ use domain::ids::{AgentExecutionId, ArtifactId, IdeaId, RunId, StageExecutionId}
 use domain::mediation::OwnerKind;
 use domain::run::Run;
 
-async fn test_pool() -> sqlx::PgPool {
-    crate::pg_fixture::registered("")
-        .await
-        .expect("test shared DbWriter registration failed")
-}
+use db::test_postgres::registered_pool as test_pool;
 
 fn make_run(run_id: RunId, idea_id: IdeaId) -> Run {
     Run {
@@ -606,9 +602,4 @@ async fn proposal_058_import_cas_and_runtime_facts_share_transaction_boundary() 
     assert_eq!(artifact_read.contract_id, "prepush_review_v1");
     let claim = load_claim(&pool, &key).await;
     assert_eq!(claim.claim_state, ArtifactSourceClaimState::Closed);
-}
-
-#[cfg(test)]
-mod pg_fixture {
-    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
 }

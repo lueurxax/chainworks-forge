@@ -26,16 +26,7 @@ use serde_json::{json, Value};
 mod fixtures;
 use fixtures::{accepted_discovery_decision, discovery_payload, stale_discovery_decision};
 
-async fn test_pool() -> sqlx::PgPool {
-    let pool = crate::pg_fixture::open("").await.unwrap();
-    db::writer::register_shared_writer(
-        &pool,
-        std::sync::Arc::new(db::writer::DbWriter::new(pool.clone())),
-    )
-    .await
-    .unwrap();
-    pool
-}
+use fixtures::test_pool;
 
 async fn seed_execution(pool: &sqlx::PgPool) -> (RunId, StageExecutionId, AgentExecutionId) {
     let (run, stage, agent, _) = fixtures::seed_execution(pool, "fresh", None, false).await;
@@ -576,9 +567,4 @@ async fn p079_sec_mcp_001_non_operator_reports_get_hides_invocation_owner_key() 
         json!("owner-key"),
         "Operator must still see invocation_owner_key (SEC-P079-MCP-001 regression)"
     );
-}
-
-#[cfg(test)]
-mod pg_fixture {
-    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
 }

@@ -616,7 +616,7 @@ High-signal proof owners include:
 -   `RecoveryCoordinatorTests` for narrow recovery action ownership,
 -   failed-stage evidence and report/recovery fallback suites,
 -   `control-plane/crates/db/tests/proposal_083_migrations.rs` for execution schema invariants and historical migration descriptors,
--   `docs/evidence/083/` fixtures for command idempotency, shutdown, cancellation, late output, UI, metrics, and macOS behavior,
+-   historical P083 closeout fixtures (retained in Git history) for command idempotency, shutdown, cancellation, late output, UI, metrics, and macOS behavior,
 -   `./scripts/test-gate.sh proposal-083` / `./scripts/test-gate.sh p083` for the retained execution-truth ownership proof gate,
 -   `./scripts/test-gate.sh proposal-058` for Rust ACP runtime facts, claim/start ownership,
     source-generation artifact ownership, GraphQL/MCP readback parity, and provider-quota

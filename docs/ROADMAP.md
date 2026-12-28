@@ -40,7 +40,7 @@ These are not active workstreams:
   - Stable truth lives in [rust-control-plane.md](reference/rust-control-plane.md#graphql) and [test-gates.md](reference/test-gates.md#session-observability-graphql).
   - The GraphQL schema includes the P046 read/subscription surface by default; disabled-schema mode is retained only for rollback and compatibility proof.
 - [PostgreSQL execution and recovery](reference/review-storage.md) cover the managed store, publication, backup and restart.
-  - The [qualification register](evidence/review-storage/postgres-transition/README.md) records results for individual builds. [Search performance and production admission](proposals/119-postgresql-execution-admission.md) remain separate decisions.
+  - Individual historical qualification logs were retired to Git history. [Search performance and production admission](proposals/119-postgresql-execution-admission.md) remain separate decisions.
 - **P087** covers [storage tiering and read-path liveness](reference/query-projections-and-client-consumption-contract.md).
   - The daemon spools high-volume evidence to files and commits its metadata in PostgreSQL.
 - **Durable side-effect ledger / P078**.
@@ -73,7 +73,7 @@ These are not active workstreams:
   - Treat as implemented UI/read-model baseline unless a new delta proposal explicitly says otherwise.
 - **P103** live-agent Timeline UX and readability (retained historical alias).
   - Stage-grouped parallel execution lanes, attempt-safe readback, honest observation cues, and protected reading/focus are implemented in [macos-operator-navigation.md](reference/macos-operator-navigation.md#timeline).
-  - Native UI proof and the matched source inventory are retained in [Timeline lane closeout evidence](evidence/macos-operator-navigation/p103-closeout-2026-09-22.md); proof gate aliases remain documented in [test-gates.md](reference/test-gates.md#proposal-103p103-retained-historical-alias).
+  - Native UI proof and the matched source inventory (Timeline lane closeout evidence) are retained in Git history; proof gate aliases remain documented in [test-gates.md](reference/test-gates.md#proposal-103p103-retained-historical-alias).
 - **P088** code-writer completion freshness and repair diagnostics.
   - Current-attempt worktree evidence, bounded same-session completion publication, canonical receipt recovery, and `implementationCompletion` readback are reference-owned.
   - Operational truth lives in [output-contracts-failure-evidence-and-recovery.md](reference/output-contracts-failure-evidence-and-recovery.md#code-writer-completion-freshness-and-repair-p088-retained-alias); `proposal-088`/`p088` are retained proof aliases only.

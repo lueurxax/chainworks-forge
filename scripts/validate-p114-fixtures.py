@@ -12,9 +12,9 @@ import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
-DECLARATION = "docs/evidence/rollout-contract/p114-rollout-contract.json"
-READBACK = "docs/evidence/rollout-contract/operator-readback/p114-full-surface.fixture.json"
-NEGATIVE = "docs/evidence/rollout-contract/negative/p114-unproven-recovery.json"
+DECLARATION = "control-plane/contracts/rollout/p114-rollout-contract.json"
+READBACK = "control-plane/contracts/rollout/operator-readback/p114-full-surface.fixture.json"
+NEGATIVE = "control-plane/contracts/rollout/negative/p114-unproven-recovery.json"
 CORE_FIELDS = (
     "schema_version", "status", "backend_decision", "failure_reasons", "waiver_state",
     "waiver_expires_at", "enforcement_mode", "enforcement_mode_reason", "hold_conditions",

@@ -6,9 +6,7 @@ from types import ModuleType
 
 HERE = Path(__file__).resolve()
 
-EVIDENCE = HERE.parents[2] / "docs/evidence/review-storage"
-
-BUDGETS = EVIDENCE / "trial-budgets.json"
+BUDGETS = HERE.parent / "trial-budgets.json"
 
 TABLES = (
     "session_lineages", "session_generations", "session_events", "provider_sessions",

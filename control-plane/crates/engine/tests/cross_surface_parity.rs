@@ -31,16 +31,7 @@ use engine::work_queue::WorkQueue;
 use sqlx::PgPool;
 use std::process::Command as ProcessCommand;
 
-async fn test_pool() -> PgPool {
-    let pool = crate::pg_fixture::open("")
-        .await
-        .expect("isolated PostgreSQL owner");
-    let writer = std::sync::Arc::new(db::writer::DbWriter::new(pool.clone()));
-    db::writer::register_shared_writer(&pool, writer)
-        .await
-        .expect("test shared DbWriter registration failed");
-    pool
-}
+use db::test_postgres::registered_pool as test_pool;
 
 fn make_idea(id: IdeaId) -> Idea {
     Idea {
@@ -215,11 +206,6 @@ async fn test_graphql_and_mcp_produce_identical_run_for_start_run() {
     .await
     .unwrap();
     assert_eq!(surfaces, vec!["mcp".to_string(), "graphql".to_string()]);
-}
-
-#[cfg(test)]
-mod pg_fixture {
-    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
 }
 
 #[path = "../../domain/test-support/records.rs"]

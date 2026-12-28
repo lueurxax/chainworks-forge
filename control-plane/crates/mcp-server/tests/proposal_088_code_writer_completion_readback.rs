@@ -326,7 +326,4 @@ async fn proposal_088_mcp_runs_list_uses_projected_implementation_completion_wit
     assert_listed_implementation_completion(&pool, &handler, &principal, run_id).await;
 }
 
-#[cfg(test)]
-mod pg_fixture {
-    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
-}
+use db::test_postgres as pg_fixture;

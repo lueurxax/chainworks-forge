@@ -195,16 +195,6 @@ fn continuation_catalog_snapshot_json() -> String {
     .to_string()
 }
 
-async fn test_pool() -> sqlx::PgPool {
-    let pool = crate::pg_fixture::open("")
-        .await
-        .expect("isolated PostgreSQL owner");
-    db::writer::register_shared_writer(&pool, Arc::new(db::writer::DbWriter::new(pool.clone())))
-        .await
-        .expect("register shared writer");
-    pool
-}
-
 async fn process_due_item(
     executor: &BackgroundExecutor,
     pool: &sqlx::PgPool,
@@ -540,7 +530,7 @@ struct P086Harness {
 
 impl P086Harness {
     async fn new(script_fn: impl FnOnce(&Path) -> String) -> Self {
-        let pool = test_pool().await;
+        let pool = db::test_postgres::registered_pool().await;
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().canonicalize().unwrap();
         let script = script_fn(&root);
@@ -919,9 +909,4 @@ async fn p086_mcp_continue_work_rejects_resurrection_identity_mismatch_before_pr
     assert_eq!((row.status.as_str(), row.failure_reason.as_deref()), ("failed", Some("actual_session_mismatch")));
     assert!(p086_resurrection_raw_receipts::find_by_continuation_id(&h.pool, &id).await.unwrap().is_none());
     assert_eq!(h.phase(&id).await, "failed_closed");
-}
-
-#[cfg(test)]
-mod pg_fixture {
-    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
 }

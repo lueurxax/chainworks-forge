@@ -3,12 +3,7 @@
 
 use anyhow::{ensure, Context};
 use std::path::Path;
-mod pg_fixture {
-    include!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../db/src/test_postgres.rs"
-    ));
-}
+use db::test_postgres as pg_fixture;
 
 #[path = "../../src/main.rs"]
 mod executable;

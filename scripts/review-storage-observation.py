@@ -38,7 +38,7 @@ def events_for(label):
 
 SQLITE_PATH = re.compile(r"(?:\.sqlite(?:3)?(?:$|[-.])|\.db-(?:wal|shm|journal)$|^control-plane\.db$)", re.I)
 CHECK = re.compile(r"[0-9a-f]{64}")
-DECLARATION = HERE.parent / "docs/evidence/rollout-contract/review-storage/rollout-contract.json"
+DECLARATION = HERE.parent / "control-plane/contracts/rollout/review-storage/rollout-contract.json"
 
 
 def digest(path):
