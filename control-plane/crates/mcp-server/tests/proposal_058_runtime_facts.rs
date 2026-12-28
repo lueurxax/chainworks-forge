@@ -392,8 +392,12 @@ async fn p058_sec001_run_resource_agent_cannot_see_snapshot_fields() {
             target_branch: Some("cw/feature".into()),
             delivery_configuration_json: Some(r#"{"repo_identifier":"repo-snap"}"#.into()),
             delivery_preflight_json: Some(r#"{"passed":true}"#.into()),
-            workflow_snapshot_hash: Some("sha256:wf-snap".into()),
-            catalog_snapshot_hash: Some("sha256:cat-snap".into()),
+            workflow_snapshot_hash: Some(db::evidence_spool::sha256_hex(
+                br#"{"states":{"state_1":{}}}"#,
+            )),
+            catalog_snapshot_hash: Some(db::evidence_spool::sha256_hex(
+                br#"{"escalation_policies":[{"policy_id":"p_secret"}]}"#,
+            )),
             workflow_snapshot_json: Some(r#"{"states":{"state_1":{}}}"#.into()),
             catalog_snapshot_json: Some(
                 r#"{"escalation_policies":[{"policy_id":"p_secret"}]}"#.into(),

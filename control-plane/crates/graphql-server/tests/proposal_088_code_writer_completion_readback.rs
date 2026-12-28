@@ -1,3 +1,4 @@
+// boundary-no-op: waveai-ai2 test-only PostgreSQL drift fixes; APIs and boundaries unchanged
 #[path = "support/operator.rs"]
 mod operator_fixture;
 use operator_fixture::operator_request;
@@ -57,49 +58,49 @@ async fn seed_p088_source_invoke_work_item(
 ) {
     let now = Utc::now();
     let source_work_item_id = format!("p088-source-invoke:{stage_execution_id}");
-    work_items::enqueue(
-        pool,
-        &WorkItem {
-            id: source_work_item_id.clone(),
-            kind: WorkItemKind::InvokeAgent,
-            payload_json: serde_json::json!({
-                "run_id": run_id.to_string(),
-                "stage_id": "state_code",
-                "stage_execution_id": stage_execution_id.to_string(),
-                "agent_id": "code_writer",
-                "provider": "codex",
-                "model": "gpt-5",
-                "prompt": "write code and required outputs",
-                "task_name": "code",
-                "task_inputs": [],
-                "task_outputs": [],
-                "declared_outputs": [],
-                "requested_mcp_server_ids": [],
-                "session_reuse_scope": "same_agent_family_within_run",
-                "session_family_id": "code_writer",
-                "worktree_write_enabled": false,
-                "p058_claimed": {
+    let item = WorkItem {
+        id: source_work_item_id.clone(),
+        kind: WorkItemKind::InvokeAgent,
+        payload_json: serde_json::json!({
+            "run_id": run_id.to_string(),
+            "stage_id": "state_code",
+            "stage_execution_id": stage_execution_id.to_string(),
+            "agent_id": "code_writer",
+            "provider": "codex",
+            "model": "gpt-5",
+            "prompt": "write code and required outputs",
+            "task_name": "code",
+            "task_inputs": [],
+            "task_outputs": [],
+            "declared_outputs": [],
+            "requested_mcp_server_ids": [],
+            "session_reuse_scope": "same_agent_family_within_run",
+            "session_family_id": "code_writer",
+            "worktree_write_enabled": false,
+            "p058_claimed": {
+                "agent_execution_id": agent_execution_id.to_string(),
+                "artifact_claim_key": {
+                    "run_id": run_id.to_string(),
+                    "stage_execution_id": stage_execution_id.to_string(),
                     "agent_execution_id": agent_execution_id.to_string(),
-                    "artifact_claim_key": {
-                        "run_id": run_id.to_string(),
-                        "stage_execution_id": stage_execution_id.to_string(),
-                        "agent_execution_id": agent_execution_id.to_string(),
-                        "source_work_item_id": source_work_item_id,
-                    }
+                    "source_work_item_id": source_work_item_id,
                 }
-            })
-            .to_string(),
-            status: WorkItemStatus::Failed,
-            run_id: Some(run_id),
-            stage_id: Some("state_code".into()),
-            created_at: now,
-            scheduled_at: now,
-            attempt_count: 1,
-            last_error: Some("P088 missing required outputs".into()),
-        },
-    )
-    .await
-    .unwrap();
+            }
+        })
+        .to_string(),
+        status: WorkItemStatus::Failed,
+        run_id: Some(run_id),
+        stage_id: Some("state_code".into()),
+        created_at: now,
+        scheduled_at: now,
+        attempt_count: 1,
+        last_error: Some("P088 missing required outputs".into()),
+    };
+    let mut history = db::writer::begin_repository_transaction(pool, "test.p088.failed_source")
+        .await
+        .unwrap();
+    work_items::enqueue_tx(&mut history, &item).await.unwrap();
+    history.commit().await.unwrap();
 }
 
 #[tokio::test]
