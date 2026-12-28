@@ -1127,7 +1127,7 @@ The `OutputContractRepairEvidence` is exposed via GraphQL and MCP for readback a
 -   **MCP and Run Report JSON**:
     -   The `output_contract_repair` object matches the `output_contract_repair.v1` schema in snake_case.
     -   For older runs, `output_contract_repair` is null, and `output_contract_repair_status` is `not_attempted` in flattened operator report views.
-    -   MCP and run report JSON use the `output_contract_repair.v1` readback object described in this section, the report serializer, and the operator-readback fixture under `control-plane/contracts/rollout/operator-readback/`.
+    -   MCP and run report JSON use the `output_contract_repair.v1` readback object described in this section and the report serializer.
 
 ### Repair storage
 
