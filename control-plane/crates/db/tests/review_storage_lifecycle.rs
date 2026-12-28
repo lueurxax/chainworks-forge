@@ -38,44 +38,33 @@ use db::{
     review_storage::{self as storage, recovery, search},
 };
 use std::collections::BTreeMap;
-async fn setup(
-) -> Result<(
-    sqlx::PgPool,
-    RunId,
-    String,
-    Option<sqlx::PgPool>,
-    tempfile::TempDir,
-)> {
+async fn setup() -> Result<(sqlx::PgPool, RunId, String, Option<sqlx::PgPool>, tempfile::TempDir)> {
     let dir = tempfile::tempdir()?;
-    let pool = crate::pg_fixture::registered(&format!(
-        "{}",
-        dir.path().join("forge.sqlite").display()
-    ))
-    .await?;
+    let pool = crate::pg_fixture::registered(&format!("{}", dir.path().join("forge.sqlite").display())).await?;
     let run = run(&pool).await?;
     let stage = review_harness::seed_stage(&pool, run, "review", Some("running")).await?;
-    let pg=Some(crate::pg_fixture::server().await?);
-    crate::pg_fixture::require_route(&pool,run,1,storage::POSTGRES_BACKEND).await?;
+    let pg = Some(crate::pg_fixture::server().await?);
+    crate::pg_fixture::require_route(&pool, run, 1, storage::POSTGRES_BACKEND).await?;
     Ok((pool, run, stage, pg, dir))
 }
-async fn publish(
-    pool: &sqlx::PgPool,
-    run: RunId,
-    stage: &str,
-    key: &str,
-    name: &str,
-    text: &str,
-    inputs: &[String],
-) -> Result<i64> {
+async fn publish(pool: &sqlx::PgPool, run: RunId, stage: &str, key: &str, name: &str, text: &str, inputs: &[String]) -> Result<i64> {
     review_harness::publish_next_output(pool, run, stage, None, key, inputs, name, text).await
 }
 async fn deny_rule(pool: &sqlx::PgPool, run: RunId, version: i64, recipient: &Recipient, source: &str) -> Result<()> {
     review_harness::deny_source(pool, run, version, recipient, source).await?;
     Ok(())
 }
-
 async fn publish_simple(pool: &sqlx::PgPool, run: RunId, stage: &str, key: &str, name: &str, text: &str) -> Result<i64> {
     publish(pool, run, stage, key, name, text, &[]).await
+}
+async fn candidate_for_gen(pool: &sqlx::PgPool, run: RunId, generation: i64) -> Result<String> {
+    Ok(sqlx::query_scalar("SELECT candidate_id FROM review_storage_acceptances WHERE run_id=$1 AND generation=$2")
+        .bind(run.to_string()).bind(generation).fetch_one(pool).await?)
+}
+async fn delete_candidate_body(pg: &sqlx::PgPool, candidate_id: &str) -> Result<()> {
+    sqlx::query("DELETE FROM review_storage_outputs WHERE candidate_id=$1").bind(candidate_id).execute(pg).await?;
+    sqlx::query("DELETE FROM review_storage_candidates WHERE candidate_id=$1").bind(candidate_id).execute(pg).await?;
+    Ok(())
 }
 
 #[tokio::test]
@@ -96,58 +85,35 @@ async fn bounded_history_read_reuses_only_a_sufficient_accepted_candidate_lease(
     let (pool, run, stage, _, _dir) = setup().await?;
     let name = "proposal_review_lease";
     let generation = publish(&pool, run, &stage, "lease", name, "retained body", &[]).await?;
-    let candidate: String = sqlx::query_scalar(
-        "SELECT candidate_id FROM review_storage_acceptances WHERE run_id=$1 AND generation=$2",
-    )
-    .bind(run.to_string())
-    .bind(generation)
-    .fetch_one(&pool)
-    .await?;
+    let candidate = candidate_for_gen(&pool, run, generation).await?;
     // The PostgreSQL reader holds the candidate row through verification.
     // Prove it at a real body read for both a long lease and an expired one.
     let observer = crate::pg_fixture::server().await?;
     for lease in [chrono::Utc::now().timestamp_millis() + 60_000, 0] {
-        let changed = sqlx::query(
-            "UPDATE review_storage_candidates SET lease_until_ms=$1 WHERE candidate_id=$2",
-        ).bind(lease).bind(&candidate).execute(&pool).await?;
-        assert_eq!(changed.rows_affected(), 1);
+        assert_eq!(sqlx::query("UPDATE review_storage_candidates SET lease_until_ms=$1 WHERE candidate_id=$2").bind(lease).bind(&candidate).execute(&pool).await?.rows_affected(), 1);
         let mut barrier = observer.begin().await?;
-        sqlx::query("LOCK TABLE public.review_storage_outputs IN ACCESS EXCLUSIVE MODE")
-            .execute(&mut *barrier).await?;
+        sqlx::query("LOCK TABLE public.review_storage_outputs IN ACCESS EXCLUSIVE MODE").execute(&mut *barrier).await?;
         let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()").fetch_one(&mut *barrier).await?;
         let reader = pool.clone();
-        let task = tokio::spawn(async move {
-            search::read_accepted_bytes(&reader, run, name, generation).await
-        });
+        let task = tokio::spawn(async move { search::read_accepted_bytes(&reader, run, name, generation).await });
         tokio::time::timeout(std::time::Duration::from_secs(2), async {
-            loop {
-                let blocked: bool = sqlx::query_scalar(
-                    "SELECT EXISTS(SELECT FROM pg_locks WHERE NOT granted
-                     AND relation='public.review_storage_outputs'::regclass
-                     AND mode='AccessShareLock' AND $1=ANY(pg_blocking_pids(pid)))",
-                ).bind(pid).fetch_one(&observer).await?;
-                if blocked { break anyhow::Ok(()); }
+            while !sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT FROM pg_locks WHERE NOT granted AND relation='public.review_storage_outputs'::regclass AND mode='AccessShareLock' AND $1=ANY(pg_blocking_pids(pid)))")
+                .bind(pid).fetch_one(&observer).await?
+            {
                 tokio::time::sleep(std::time::Duration::from_millis(5)).await;
             }
+            anyhow::Ok(())
         }).await??;
-        let probe = "SELECT candidate_id FROM public.publication_candidates
-                     WHERE store_id=current_setting('chainworks.store_id') AND candidate_id=$1
-                     FOR UPDATE NOWAIT";
-        let busy = sqlx::query_scalar::<_, String>(probe).bind(&candidate)
-            .fetch_one(&pool).await.unwrap_err();
+        let probe = "SELECT candidate_id FROM public.publication_candidates WHERE store_id=current_setting('chainworks.store_id') AND candidate_id=$1 FOR UPDATE NOWAIT";
+        let busy = sqlx::query_scalar::<_, String>(probe).bind(&candidate).fetch_one(&pool).await.unwrap_err();
         assert_eq!(busy.as_database_error().and_then(|e| e.code()).as_deref(), Some("55P03"));
         barrier.rollback().await?;
         assert_eq!(task.await??, b"retained body");
-        assert_eq!(sqlx::query_scalar::<_, String>(probe).bind(&candidate)
-            .fetch_one(&pool).await?, candidate);
+        assert_eq!(sqlx::query_scalar::<_, String>(probe).bind(&candidate).fetch_one(&pool).await?, candidate);
     }
     observer.close().await;
-    sqlx::query("INSERT INTO review_storage_cleanup(candidate_id,state,marked_at_ms) VALUES($1,'deleting',0)")
-        .bind(&candidate).execute(&pool).await?;
-    let error = search::read_accepted_bytes(&pool, run, name, generation)
-        .await
-        .unwrap_err();
-    assert_eq!(error.to_string(), "accepted_data_missing");
+    sqlx::query("INSERT INTO review_storage_cleanup(candidate_id,state,marked_at_ms) VALUES($1,'deleting',0)").bind(&candidate).execute(&pool).await?;
+    assert_eq!(search::read_accepted_bytes(&pool, run, name, generation).await.unwrap_err().to_string(), "accepted_data_missing");
     Ok(())
 }
 
@@ -155,126 +121,67 @@ async fn bounded_history_read_reuses_only_a_sufficient_accepted_candidate_lease(
 #[ignore = "requires explicit isolated PostgreSQL fixture"]
 async fn postgres_retained_bytes_are_readable_while_the_command_writer_is_busy() -> Result<()> {
     let (pool, run, stage, _, _dir) = setup().await?;
-    let name = "proposal_review_lease";
-    let body = "retained original bytes";
+    let (name, body) = ("proposal_review_lease", "retained original bytes");
     let generation = publish(&pool, run, &stage, "exact", name, body, &[]).await?;
-    let writer =
-        db::writer::begin_repository_transaction(&pool, "review_storage.reader_pin").await?;
-    let result = tokio::time::timeout(
-        storage::REMOTE_DEADLINE,
-        search::read_accepted_bytes(&pool, run, name, generation),
-    )
-    .await;
+    let writer = db::writer::begin_repository_transaction(&pool, "review_storage.reader_pin").await?;
+    let result = tokio::time::timeout(storage::REMOTE_DEADLINE, search::read_accepted_bytes(&pool, run, name, generation)).await;
     writer.rollback().await?;
     assert_eq!(result??, body.as_bytes());
     Ok(())
 }
 
 async fn search_policy_case(pool: &sqlx::PgPool, run: RunId, stage: &str) -> Result<()> {
-    let alice = who(run, "alice");
-    let bob = who(run, "bob");
-    publish_simple(pool, run, stage, "a", "proposal_review_a", "поиск finding alpha")
-    .await?;
-    publish_simple(pool, run, stage, "b", "proposal_review_b", "поиск finding beta")
-    .await?;
-    publish_simple(pool, run, stage, "secret", "proposal_review_secret", "forbiddenword секрет")
-    .await?;
-    publish(
-        pool,
-        run,
-        stage,
-        "combined",
-        "score_lift_backlog",
-        "forbiddenword combined",
-        &["proposal_review_a".into(), "proposal_review_secret".into()],
-    )
-    .await?;
+    let (alice, bob) = (who(run, "alice"), who(run, "bob"));
+    publish_simple(pool, run, stage, "a", "proposal_review_a", "поиск finding alpha").await?;
+    publish_simple(pool, run, stage, "b", "proposal_review_b", "поиск finding beta").await?;
+    publish_simple(pool, run, stage, "secret", "proposal_review_secret", "forbiddenword секрет").await?;
+    publish(pool, run, stage, "combined", "score_lift_backlog", "forbiddenword combined", &["proposal_review_a".into(), "proposal_review_secret".into()]).await?;
     deny_rule(pool, run, 0, &bob, "proposal_review_secret").await?;
     index_all(pool, run).await?;
     let denied = search::search(pool, &bob, &query("forbiddenword", 1, None)).await?;
     let absent = search::search(pool, &bob, &query("notpresentanywhere", 1, None)).await?;
     assert_eq!(
-        (
-            denied.total,
-            denied.hits.len(),
-            denied.coverage,
-            denied.next_cursor
-        ),
-        (
-            absent.total,
-            absent.hits.len(),
-            absent.coverage,
-            absent.next_cursor
-        )
+        (denied.total, denied.hits.len(), denied.coverage, denied.next_cursor),
+        (absent.total, absent.hits.len(), absent.coverage, absent.next_cursor),
     );
     let allowed = search::search(pool, &alice, &query("forbiddenword", 100, None)).await?;
-    assert_eq!(
-        allowed.total, 2,
-        "the combined segment requires both native sources"
-    );
+    assert_eq!(allowed.total, 2, "the combined segment requires both native sources");
     assert!(allowed.hits.iter().any(|h| h.snippet.contains("combined")));
     let first = search::search(pool, &bob, &query("finding", 1, None)).await?;
     assert_eq!(first.total, 2);
     let cursor = first.next_cursor.clone().unwrap();
-    publish_simple(pool, run, stage, "later", "proposal_review_later", "finding later")
-    .await?;
+    publish_simple(pool, run, stage, "later", "proposal_review_later", "finding later").await?;
     index_all(pool, run).await?;
     let next = search::search(pool, &bob, &query("finding", 1, Some(cursor.clone()))).await?;
-    assert_eq!(next.position, first.position);
-    assert_eq!(next.total, 2);
+    assert_eq!((next.position, next.total), (first.position, 2));
     assert_ne!(first.hits[0].uri, next.hits[0].uri);
     assert!(next.next_cursor.is_none());
     let mut fresh = search::search(pool, &bob, &query("finding", 1, None)).await?;
     assert_eq!(fresh.total, 3);
     let mut request = query("finding", 1, fresh.next_cursor.take());
-    assert!(search::search(pool, &alice, &request)
-        .await
-        .unwrap_err()
-        .to_string()
-        .contains("search_snapshot_expired"));
+    assert!(search::search(pool, &alice, &request).await.unwrap_err().to_string().contains("search_snapshot_expired"));
     deny_rule(pool, run, 1, &bob, "proposal_review_b").await?;
-    assert!(search::search(pool, &bob, &request)
-        .await
-        .unwrap_err()
-        .to_string()
-        .contains("search_snapshot_expired"));
+    assert!(search::search(pool, &bob, &request).await.unwrap_err().to_string().contains("search_snapshot_expired"));
     request.cursor = None;
-    let new = search::search(pool, &bob, &request).await?;
-    assert_eq!(new.total, 2);
+    assert_eq!(search::search(pool, &bob, &request).await?.total, 2);
     Ok(())
 }
 
 #[tokio::test]
 #[ignore = "requires explicit isolated PostgreSQL fixture"]
-async fn postgres_projection_out_of_order_duplicate_and_restart_has_contiguous_checkpoint(
-) -> Result<()> {
+async fn postgres_projection_out_of_order_duplicate_and_restart_has_contiguous_checkpoint() -> Result<()> {
     let (pool, run, stage, _, _dir) = setup().await?;
-    publish_simple(&pool, run, &stage, "a", "proposal_review_a", "earliestneedle")
-    .await?;
-    publish_simple(&pool, run, &stage, "b", "proposal_review_b", "latestneedle")
-    .await?;
-    let ids: Vec<i64> = sqlx::query_scalar(
-        "SELECT event_id FROM review_storage_acceptances WHERE run_id=$1 ORDER BY event_id",
-    )
-    .bind(run.to_string())
-    .fetch_all(&pool)
-    .await?;
+    publish_simple(&pool, run, &stage, "a", "proposal_review_a", "earliestneedle").await?;
+    publish_simple(&pool, run, &stage, "b", "proposal_review_b", "latestneedle").await?;
+    let ids: Vec<i64> = sqlx::query_scalar("SELECT event_id FROM review_storage_acceptances WHERE run_id=$1 ORDER BY event_id").bind(run.to_string()).fetch_all(&pool).await?;
     assert_eq!(search::project_event(&pool, ids[1]).await?, 0);
     assert_eq!(search::project_event(&pool, ids[1]).await?, 0);
     let page = search::search(&pool, &who(run, "alice"), &query("earliestneedle", 10, None)).await?;
-    assert!(page.hits.is_empty());
-    assert_eq!(page.coverage, "lagging");
-    assert_eq!(
-        outputs::read_at(&pool, run, "proposal_review_a", 2)
-            .await?
-            .unwrap()
-            .generation,
-        1
-    );
+    assert!(page.hits.is_empty() && page.coverage == "lagging");
+    assert_eq!(outputs::read_at(&pool, run, "proposal_review_a", 2).await?.unwrap().generation, 1);
     assert_eq!(search::project_event(&pool, ids[0]).await?, ids[1]);
     let page = search::search(&pool, &who(run, "alice"), &query("earliestneedle", 10, None)).await?;
-    assert_eq!(page.total, 1);
-    assert_eq!(page.coverage, "complete");
+    assert!(page.total == 1 && page.coverage == "complete");
     Ok(())
 }
 
@@ -285,165 +192,73 @@ async fn postgres_backup_verified_a_archive_b_and_missing_b_produces_explicit_ho
     let (pool, run, stage, pg, dir) = setup().await?;
     let pg = pg.unwrap();
     let available_disk_bytes = measured_free_disk_bytes(dir.path())?;
-    assert!(
-        available_disk_bytes >= budgets.min_free_disk_bytes,
-        "approved minimum free disk exceeded"
-    );
-    publish_simple(&pool, run, &stage, "a", "proposal_review_a", "backup original A")
-    .await?;
+    assert!(available_disk_bytes >= budgets.min_free_disk_bytes, "approved minimum free disk exceeded");
+    publish_simple(&pool, run, &stage, "a", "proposal_review_a", "backup original A").await?;
     let backup_started = std::time::Instant::now();
     let window = recovery::begin_backup(&pool, &crate::pg_fixture::backup_destination(&pool).await?).await?;
     let resumed = recovery::pending_backup(&pool).await?.unwrap();
     assert_eq!(resumed.backup_id, window.backup_id);
-    assert!(publish(
-        &pool,
-        run,
-        &stage,
-        "blocked",
-        "proposal_review_blocked",
-        "must wait",
-        &[]
-    )
-    .await
-    .is_err());
+    assert!(publish(&pool, run, &stage, "blocked", "proposal_review_blocked", "must wait", &[]).await.is_err());
     let receipt = recovery::complete_backup(&pool, &resumed).await?;
     let backup_pause_ms = backup_started.elapsed().as_secs_f64() * 1000.0;
-    assert!(
-        backup_pause_ms <= budgets.backup_pause_ms as f64,
-        "approved backup window exceeded"
-    );
+    assert!(backup_pause_ms <= budgets.backup_pause_ms as f64, "approved backup window exceeded");
     assert_eq!(receipt.frontier, 1);
-    let last: Option<String> = sqlx::query_scalar(
-        "SELECT backup_id FROM review_storage_last_verified_backup WHERE singleton=1",
-    )
-    .fetch_optional(&pool)
-    .await?;
+    let last: Option<String> = sqlx::query_scalar("SELECT backup_id FROM review_storage_last_verified_backup WHERE singleton=1").fetch_optional(&pool).await?;
     assert_eq!(last, Some(receipt.backup_id.clone()));
     let restricted = who(run, "revoked-after-backup");
     deny_rule(&pool, run, 0, &restricted, "proposal_review_a").await?;
 
-    publish_simple(&pool, run, &stage, "b", "proposal_review_b", "after backup B")
-    .await?;
-    let b: i64 = sqlx::query_scalar(
-        "SELECT event_id FROM review_storage_acceptances WHERE run_id=$1 AND generation=2",
-    )
-    .bind(run.to_string())
-    .fetch_one(&pool)
-    .await?;
+    publish_simple(&pool, run, &stage, "b", "proposal_review_b", "after backup B").await?;
+    let b: i64 = sqlx::query_scalar("SELECT event_id FROM review_storage_acceptances WHERE run_id=$1 AND generation=2").bind(run.to_string()).fetch_one(&pool).await?;
     let archived = crate::pg_fixture::archive_destination(&pool).await?;
     recovery::archive_event(&pool, b, &archived).await?;
-    let archive_loss_interval_ms:i64=sqlx::query_scalar("SELECT r.verified_at_ms-a.accepted_at_ms FROM public.review_storage_event_archives r JOIN review_storage_acceptances a USING(event_id) WHERE r.store_id=current_setting('chainworks.store_id') AND r.event_id=$1").bind(b).fetch_one(&pool).await?;
-    assert!(
-        (0..=budgets.rpo_ms as i64).contains(&archive_loss_interval_ms),
-        "approved RPO exceeded"
-    );
-    let b_id: String =
-        sqlx::query_scalar("SELECT candidate_id FROM review_storage_acceptances WHERE event_id=$1")
-            .bind(b)
-            .fetch_one(&pool)
-            .await?;
-    sqlx::query("DELETE FROM review_storage_outputs WHERE candidate_id=$1")
-        .bind(&b_id)
-        .execute(&pg)
-        .await?;
-    sqlx::query("DELETE FROM review_storage_candidates WHERE candidate_id=$1")
-        .bind(&b_id)
-        .execute(&pg)
-        .await?;
+    let archive_loss_interval_ms: i64 = sqlx::query_scalar("SELECT r.verified_at_ms-a.accepted_at_ms FROM public.review_storage_event_archives r JOIN review_storage_acceptances a USING(event_id) WHERE r.store_id=current_setting('chainworks.store_id') AND r.event_id=$1").bind(b).fetch_one(&pool).await?;
+    assert!((0..=budgets.rpo_ms as i64).contains(&archive_loss_interval_ms), "approved RPO exceeded");
+    let b_id: String = sqlx::query_scalar("SELECT candidate_id FROM review_storage_acceptances WHERE event_id=$1").bind(b).fetch_one(&pool).await?;
+    delete_candidate_body(&pg, &b_id).await?;
     let archived_restore_started = std::time::Instant::now();
-    assert!(
-        crate::pg_fixture::repair(&pool,&receipt.destination)
-            .await?
-            .is_empty()
-    );
+    assert!(crate::pg_fixture::repair(&pool, &receipt.destination).await?.is_empty());
     let restore_with_archive_ms = archived_restore_started.elapsed().as_secs_f64() * 1000.0;
-    assert!(
-        restore_with_archive_ms <= budgets.rto_ms as f64,
-        "approved RTO exceeded"
-    );
+    assert!(restore_with_archive_ms <= budgets.rto_ms as f64, "approved RTO exceeded");
     let reference = access::workflow_reference_at(&pool, run, "proposal_review_a", 2).await?;
-    assert!(
-        access::authorize(&pool, &restricted, std::slice::from_ref(&reference))
-            .await
-            .is_err()
-    );
+    assert!(access::authorize(&pool, &restricted, std::slice::from_ref(&reference)).await.is_err());
     access::authorize(&pool, &who(run, "still-authorized"), &[reference]).await?;
-    assert_eq!(
-        outputs::read_at(&pool, run, "proposal_review_b", 2)
-            .await?
-            .unwrap()
-            .content,
-        "after backup B"
-    );
-    publish_simple(&pool, run, &stage, "c", "proposal_review_c", "unarchived C")
-    .await?;
-    let c_id: String = sqlx::query_scalar(
-        "SELECT candidate_id FROM review_storage_acceptances WHERE run_id=$1 AND generation=3",
-    )
-    .bind(run.to_string())
-    .fetch_one(&pool)
-    .await?;
-    sqlx::query("DELETE FROM review_storage_outputs WHERE candidate_id=$1")
-        .bind(&c_id)
-        .execute(&pg)
-        .await?;
-    sqlx::query("DELETE FROM review_storage_candidates WHERE candidate_id=$1")
-        .bind(&c_id)
-        .execute(&pg)
-        .await?;
-    let unarchived_accepted_at_ms: i64 = sqlx::query_scalar(
-        "SELECT accepted_at_ms FROM review_storage_acceptances WHERE run_id=$1 AND generation=3",
-    )
-    .bind(run.to_string())
-    .fetch_one(&pool)
-    .await?;
+    assert_eq!(outputs::read_at(&pool, run, "proposal_review_b", 2).await?.unwrap().content, "after backup B");
+    publish_simple(&pool, run, &stage, "c", "proposal_review_c", "unarchived C").await?;
+    let c_id = candidate_for_gen(&pool, run, 3).await?;
+    delete_candidate_body(&pg, &c_id).await?;
+    let unarchived_accepted_at_ms: i64 = sqlx::query_scalar("SELECT accepted_at_ms FROM review_storage_acceptances WHERE run_id=$1 AND generation=3").bind(run.to_string()).fetch_one(&pool).await?;
     let loss_without_archive_ms = chrono::Utc::now().timestamp_millis() - unarchived_accepted_at_ms;
-    assert!(
-        (0..=budgets.rpo_ms as i64).contains(&loss_without_archive_ms),
-        "isolated trial's unarchived loss interval exceeded RPO"
-    );
+    assert!((0..=budgets.rpo_ms as i64).contains(&loss_without_archive_ms), "isolated trial's unarchived loss interval exceeded RPO");
     let missing_restore_started = std::time::Instant::now();
-    let gaps = crate::pg_fixture::repair(&pool,&receipt.destination).await?;
+    let gaps = crate::pg_fixture::repair(&pool, &receipt.destination).await?;
     let restore_without_archive_ms = missing_restore_started.elapsed().as_secs_f64() * 1000.0;
-    assert!(
-        restore_without_archive_ms <= budgets.rto_ms as f64,
-        "approved RTO exceeded"
-    );
-    assert_eq!(gaps, vec![(run.to_string(), 3)]);
-    assert_eq!(storage::route(&pool, run).await?.state, "held");
+    assert!(restore_without_archive_ms <= budgets.rto_ms as f64, "approved RTO exceeded");
+    assert_eq!((gaps, storage::route(&pool, run).await?.state.as_str()), (vec![(run.to_string(), 3)], "held"));
     // A failed/interrupted next window must never replace the independently verified A.
     let second = recovery::begin_backup(&pool, &dir.path().join("backup-second")).await?;
     recovery::cancel_backup(&pool, &second.backup_id).await?;
-    let last: String = sqlx::query_scalar(
-        "SELECT backup_id FROM review_storage_last_verified_backup WHERE singleton=1",
-    )
-    .fetch_one(&pool)
-    .await?;
+    let last: String = sqlx::query_scalar("SELECT backup_id FROM review_storage_last_verified_backup WHERE singleton=1").fetch_one(&pool).await?;
     assert_eq!(last, receipt.backup_id);
     if let Some(directory) = std::env::var_os("CHAINWORKS_REVIEW_STORAGE_RUNTIME_REPORT") {
-        let manifest: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(receipt.destination.join("manifest.json"))?)?;
-        let seal=&manifest["seal"];
-        let hash=seal["sha256"].as_str().unwrap();
-        let raw=std::fs::read(receipt.destination.join("execution").join(hash))?;
-        assert_eq!(db::evidence_spool::sha256_hex(&raw),hash);
-        let record:serde_json::Value=serde_json::from_slice(&raw)?;
-        let mut verified_body_bytes=0_u64;
+        let manifest: serde_json::Value = serde_json::from_slice(&std::fs::read(receipt.destination.join("manifest.json"))?)?;
+        let hash = manifest["seal"]["sha256"].as_str().unwrap();
+        let raw = std::fs::read(receipt.destination.join("execution").join(hash))?;
+        assert_eq!(db::evidence_spool::sha256_hex(&raw), hash);
+        let record: serde_json::Value = serde_json::from_slice(&raw)?;
+        let mut verified_body_bytes = 0_u64;
         for candidate in record["image"]["candidates"].as_array().unwrap() {
             for output in candidate["outputs"].as_array().unwrap() {
-                let body:Vec<u8>=serde_json::from_value(output["bytes"].clone())?;
-                assert_eq!(db::evidence_spool::sha256_hex(&body),output["body_ref"]["sha256"]);
-                verified_body_bytes+=body.len() as u64;
+                let body: Vec<u8> = serde_json::from_value(output["bytes"].clone())?;
+                assert_eq!(db::evidence_spool::sha256_hex(&body), output["body_ref"]["sha256"]);
+                verified_body_bytes += body.len() as u64;
             }
         }
-        assert_eq!(verified_body_bytes,b"backup original A".len() as u64);
+        assert_eq!(verified_body_bytes, b"backup original A".len() as u64);
         let directory = std::path::PathBuf::from(directory);
         std::fs::create_dir_all(&directory)?;
         let report = serde_json::json!({"contract":"review_storage_v1","case":"native_backup_archive_and_explicit_gap","run_id":run.to_string(),"backup_id":receipt.backup_id,"measured_at_ms":chrono::Utc::now().timestamp_millis(),"budgets":budgets,"backup_pause_ms":backup_pause_ms,"restore_with_archive_ms":restore_with_archive_ms,"restore_without_archive_ms":restore_without_archive_ms,"archive_loss_interval_ms":archive_loss_interval_ms,"loss_without_archive_ms":loss_without_archive_ms,"backup_frontier_event":receipt.frontier,"restored_generations_with_archive":[1,2],"restored_generations_without_archive":[1,2],"missing_generations_without_archive":[3],"verified_body_bytes":verified_body_bytes,"available_disk_bytes":available_disk_bytes,"backup_bytes":directory_bytes(&receipt.destination)?,"receipt_manifest_hash":receipt.manifest_hash,"independent_restore_verified_at_ms":receipt.verified_at_ms,"post_backup_revocation_preserved":true,"previous_verified_backup_preserved":true});
-        std::fs::write(
-            directory.join("recovery-measurements.json"),
-            serde_json::to_vec_pretty(&report)?,
-        )?;
+        std::fs::write(directory.join("recovery-measurements.json"), serde_json::to_vec_pretty(&report)?)?;
     }
     Ok(())
 }
@@ -680,96 +495,42 @@ async fn publish_optional_agent(
     sqlx::query("INSERT INTO artifact_source_generation_claims(run_id,owner_id,stage_execution_id,agent_execution_id,source_work_item_id,created_at,updated_at) VALUES($1,$2,$2,$3,$3,'now','now')").bind(run.to_string()).bind(stage).bind(&agent).execute(pool).await?;
     let mut values = BTreeMap::from([("proposal_review_a".into(), format!("required {key}"))]);
     if with_optional {
-        values.insert(
-            "proposal_review_optional".into(),
-            "optional original bytes".into(),
-        );
+        values.insert("proposal_review_optional".into(), "optional original bytes".into());
     }
-    outputs::commit(
-        pool,
-        &CommitOutputs {
-            run_id: run,
-            stage_execution_id: stage,
-            agent_execution_id: Some(&agent),
-            expected_generation: base,
-            idempotency_key: key,
-            inputs: &[],
-            outputs: &values,
-        },
-    )
-    .await
+    outputs::commit(pool, &CommitOutputs {
+        run_id: run, stage_execution_id: stage, agent_execution_id: Some(&agent),
+        expected_generation: base, idempotency_key: key, inputs: &[], outputs: &values,
+    }).await
 }
 #[tokio::test]
 #[ignore = "requires explicit isolated PostgreSQL fixture"]
 async fn postgres_repair_checks_native_optional_absence_and_historical_approval() -> Result<()> {
     let (pool, run, stage, _, _dir) = setup().await?;
-    publish_simple(&pool, run, &stage, "proposal", "proposal_current", "proposal local truth")
-    .await?;
-    assert_eq!(
-        publish_optional_agent(&pool, run, &stage, "first-review", 1, true).await?,
-        2
-    );
-    publish_simple(&pool, run, &stage, "independent", "proposal_review_b", "unrelated G3")
-    .await?;
+    publish_simple(&pool, run, &stage, "proposal", "proposal_current", "proposal local truth").await?;
+    assert_eq!(publish_optional_agent(&pool, run, &stage, "first-review", 1, true).await?, 2);
+    publish_simple(&pool, run, &stage, "independent", "proposal_review_b", "unrelated G3").await?;
     let approval = uuid::Uuid::new_v4().to_string();
     sqlx::query("INSERT INTO approvals(id,run_id,stage_id,decision,requested_at) VALUES($1,$2,'review','requested','now')").bind(&approval).bind(run.to_string()).execute(&pool).await?;
-    assert_eq!(
-        publish_optional_agent(&pool, run, &stage, "second-review", 3, false).await?,
-        4
-    );
-    assert!(outputs::read_at(&pool, run, "proposal_review_optional", 4)
-        .await?
-        .is_none());
-    let pinned: (i64, i64) = sqlx::query_as(
-        "SELECT generation,observed_generation FROM workflow_approval_versions WHERE approval_id=$1",
-    )
-    .bind(&approval)
-    .fetch_one(&pool)
-    .await?;
+    assert_eq!(publish_optional_agent(&pool, run, &stage, "second-review", 3, false).await?, 4);
+    assert!(outputs::read_at(&pool, run, "proposal_review_optional", 4).await?.is_none());
+    let pin_sql = "SELECT generation,observed_generation FROM workflow_approval_versions WHERE approval_id=$1";
+    let pinned: (i64, i64) = sqlx::query_as(pin_sql).bind(&approval).fetch_one(&pool).await?;
     assert_eq!(pinned, (1, 3));
-    let receipt=crate::pg_fixture::backup_destination(&pool).await?;
-    let window=recovery::begin_backup(&pool,&receipt).await?;
-    let receipt=recovery::complete_backup(&pool,&window).await?;
+    let receipt = crate::pg_fixture::backup_destination(&pool).await?;
+    let window = recovery::begin_backup(&pool, &receipt).await?;
+    let receipt = recovery::complete_backup(&pool, &window).await?;
     assert_eq!(receipt.frontier, 4);
-    let visible = outputs::read_at(&pool, run, "proposal_review_optional", 3)
-        .await?
-        .unwrap();
-    assert_eq!(
-        (visible.generation, visible.content),
-        (2, "optional original bytes".into())
-    );
-    assert!(outputs::read_at(&pool, run, "proposal_review_optional", 4)
-        .await?
-        .is_none());
-    assert!(outputs::read_artifact_uri(
-        &pool,
-        run,
-        &format!("chainworks://runs/{run}/workflow-outputs/3/proposal_review_optional")
-    )
-    .await
-    .is_err());
-    assert_eq!(sqlx::query_as::<_,(i64,i64)>("SELECT generation,observed_generation FROM workflow_approval_versions WHERE approval_id=$1").bind(approval).fetch_one(&pool).await?,pinned);
-    assert_eq!(
-        outputs::read_at(&pool, run, "proposal_current", 4)
-            .await?
-            .unwrap()
-            .content,
-        "proposal local truth"
-    );
-    crate::pg_fixture::reject_other_backend(&pool,run).await?;
-    assert!(crate::pg_fixture::repair(&pool,&receipt.destination).await?.is_empty());
-    let back=receipt;
-    assert_eq!(back.frontier, 4);
-    assert_eq!(
-        outputs::read_at(&pool, run, "proposal_review_optional", 3)
-            .await?
-            .unwrap()
-            .generation,
-        2
-    );
-    assert!(outputs::read_at(&pool, run, "proposal_review_optional", 4)
-        .await?
-        .is_none());
+    let visible = outputs::read_at(&pool, run, "proposal_review_optional", 3).await?.unwrap();
+    assert_eq!((visible.generation, visible.content), (2, "optional original bytes".into()));
+    assert!(outputs::read_at(&pool, run, "proposal_review_optional", 4).await?.is_none());
+    assert!(outputs::read_artifact_uri(&pool, run, &format!("chainworks://runs/{run}/workflow-outputs/3/proposal_review_optional")).await.is_err());
+    assert_eq!(sqlx::query_as::<_, (i64, i64)>(pin_sql).bind(approval).fetch_one(&pool).await?, pinned);
+    assert_eq!(outputs::read_at(&pool, run, "proposal_current", 4).await?.unwrap().content, "proposal local truth");
+    crate::pg_fixture::reject_other_backend(&pool, run).await?;
+    assert!(crate::pg_fixture::repair(&pool, &receipt.destination).await?.is_empty());
+    assert_eq!(receipt.frontier, 4);
+    assert_eq!(outputs::read_at(&pool, run, "proposal_review_optional", 3).await?.unwrap().generation, 2);
+    assert!(outputs::read_at(&pool, run, "proposal_review_optional", 4).await?.is_none());
     Ok(())
 }
 
@@ -866,8 +627,7 @@ async fn assert_unprojected(pool:&sqlx::PgPool,run:RunId)->Result<()> {
 #[ignore = "requires explicit isolated PostgreSQL fixture"]
 async fn postgres_restore_reprojects_previously_acknowledged_history_into_empty_target(
 ) -> Result<()> {
-    let (pool, run, stage, admin, dir) = setup().await?;
-    let admin = admin.unwrap();
+    let (pool, run, stage, _admin, _dir) = setup().await?;
     publish_simple(&pool, run, &stage, "a", "proposal_review_a", "restoredprojectionmarker")
     .await?;
     index_all(&pool, run).await?;
@@ -904,56 +664,23 @@ async fn postgres_cold_recovery_reprojects_acknowledged_history_into_empty_targe
 }
 
 #[derive(serde::Serialize)]
-struct MeasuredBudgets {
-    rpo_ms: u64,
-    rto_ms: u64,
-    backup_pause_ms: u64,
-    min_free_disk_bytes: u64,
-    new_paid_services: u64,
-}
+struct MeasuredBudgets { rpo_ms: u64, rto_ms: u64, backup_pause_ms: u64, min_free_disk_bytes: u64, new_paid_services: u64 }
 fn registered_trial_budgets() -> Result<MeasuredBudgets> {
     #[derive(serde::Deserialize)]
-    struct Registered {
-        rpo_seconds: u64,
-        rto_seconds: u64,
-        backup_pause_seconds: u64,
-        minimum_free_disk_bytes: u64,
-        new_paid_services_allowed: bool,
-    }
+    struct Registered { rpo_seconds: u64, rto_seconds: u64, backup_pause_seconds: u64, minimum_free_disk_bytes: u64, new_paid_services_allowed: bool }
     let registered = if let Some(path) = std::env::var_os("CHAINWORKS_REVIEW_STORAGE_BUDGETS") {
         serde_json::from_slice::<Registered>(&std::fs::read(path)?)?
     } else {
-        Registered {
-            rpo_seconds: 60,
-            rto_seconds: 120,
-            backup_pause_seconds: 60,
-            minimum_free_disk_bytes: 10 * 1024 * 1024 * 1024,
-            new_paid_services_allowed: false,
-        }
+        Registered { rpo_seconds: 60, rto_seconds: 120, backup_pause_seconds: 60, minimum_free_disk_bytes: 10 * 1024 * 1024 * 1024, new_paid_services_allowed: false }
     };
     anyhow::ensure!(
-        registered.rpo_seconds > 0
-            && registered.rto_seconds > 0
-            && registered.backup_pause_seconds > 0
-            && registered.minimum_free_disk_bytes > 0
-            && !registered.new_paid_services_allowed,
+        registered.rpo_seconds > 0 && registered.rto_seconds > 0 && registered.backup_pause_seconds > 0 && registered.minimum_free_disk_bytes > 0 && !registered.new_paid_services_allowed,
         "operating_budget_missing"
     );
+    let to_ms = |s: u64| s.checked_mul(1000).ok_or_else(|| anyhow::anyhow!("operating_budget_exceeded"));
     Ok(MeasuredBudgets {
-        rpo_ms: registered
-            .rpo_seconds
-            .checked_mul(1000)
-            .ok_or_else(|| anyhow::anyhow!("operating_budget_exceeded"))?,
-        rto_ms: registered
-            .rto_seconds
-            .checked_mul(1000)
-            .ok_or_else(|| anyhow::anyhow!("operating_budget_exceeded"))?,
-        backup_pause_ms: registered
-            .backup_pause_seconds
-            .checked_mul(1000)
-            .ok_or_else(|| anyhow::anyhow!("operating_budget_exceeded"))?,
-        min_free_disk_bytes: registered.minimum_free_disk_bytes,
-        new_paid_services: 0,
+        rpo_ms: to_ms(registered.rpo_seconds)?, rto_ms: to_ms(registered.rto_seconds)?,
+        backup_pause_ms: to_ms(registered.backup_pause_seconds)?, min_free_disk_bytes: registered.minimum_free_disk_bytes, new_paid_services: 0,
     })
 }
 
@@ -1191,32 +918,25 @@ async fn postgres_three_role_privilege_separation_and_backup_pool() -> Result<()
 
     storage::backend::provision_roles(&admin, None).await?;
     let report = storage::backend::verify_role_separation(&admin).await?;
-    assert_eq!(report.migration_role, storage::backend::MIGRATION_ROLE);
-    assert_eq!(report.runtime_role, storage::backend::RUNTIME_ROLE);
-    assert_eq!(report.backup_role, storage::backend::BACKUP_ROLE);
-    assert_eq!(report.verified_tables.len(), storage::backend::REVIEW_STORAGE_TABLES.len());
+    assert_eq!(
+        (report.migration_role.as_str(), report.runtime_role.as_str(), report.backup_role.as_str(), report.verified_tables.len()),
+        (storage::backend::MIGRATION_ROLE, storage::backend::RUNTIME_ROLE, storage::backend::BACKUP_ROLE, storage::backend::REVIEW_STORAGE_TABLES.len()),
+    );
 
     let migration_pg = role_pool(&dsn, storage::backend::MIGRATION_ROLE).await?;
     let runtime_pg = role_pool(&dsn, storage::backend::RUNTIME_ROLE).await?;
     let backup_pg = role_pool(&dsn, storage::backend::BACKUP_ROLE).await?;
 
     let test_result = async {
-        storage::backend::verify_role_separation_pools(&migration_pg, &runtime_pg, &backup_pg)
-            .await?;
+        storage::backend::verify_role_separation_pools(&migration_pg, &runtime_pg, &backup_pg).await?;
         verify_session_ddl(&runtime_pg, &backup_pg).await?;
         for (tamper, repair) in [
-            ("REVOKE DELETE ON public.session_events FROM review_storage_runtime",
-             "GRANT DELETE ON public.session_events TO review_storage_runtime"),
-            ("GRANT REFERENCES (store_id) ON public.session_generations TO review_storage_runtime",
-             "REVOKE REFERENCES (store_id) ON public.session_generations FROM review_storage_runtime"),
-            ("GRANT UPDATE (reason) ON public.provider_cancellation_intents TO review_storage_backup",
-             "REVOKE UPDATE (reason) ON public.provider_cancellation_intents FROM review_storage_backup"),
-            ("GRANT SELECT ON public.provider_sessions TO PUBLIC",
-             "REVOKE SELECT ON public.provider_sessions FROM PUBLIC"),
-            ("REVOKE UPDATE ON public.run_progress FROM review_storage_runtime",
-             "GRANT UPDATE ON public.run_progress TO review_storage_runtime"),
-            ("GRANT INSERT (receipt_id) ON public.work_item_completions TO review_storage_backup",
-             "REVOKE INSERT (receipt_id) ON public.work_item_completions FROM review_storage_backup"),
+            ("REVOKE DELETE ON public.session_events FROM review_storage_runtime", "GRANT DELETE ON public.session_events TO review_storage_runtime"),
+            ("GRANT REFERENCES (store_id) ON public.session_generations TO review_storage_runtime", "REVOKE REFERENCES (store_id) ON public.session_generations FROM review_storage_runtime"),
+            ("GRANT UPDATE (reason) ON public.provider_cancellation_intents TO review_storage_backup", "REVOKE UPDATE (reason) ON public.provider_cancellation_intents FROM review_storage_backup"),
+            ("GRANT SELECT ON public.provider_sessions TO PUBLIC", "REVOKE SELECT ON public.provider_sessions FROM PUBLIC"),
+            ("REVOKE UPDATE ON public.run_progress FROM review_storage_runtime", "GRANT UPDATE ON public.run_progress TO review_storage_runtime"),
+            ("GRANT INSERT (receipt_id) ON public.work_item_completions TO review_storage_backup", "REVOKE INSERT (receipt_id) ON public.work_item_completions FROM review_storage_backup"),
         ] {
             sqlx::query(tamper).execute(&admin).await?;
             let rejected = storage::backend::verify_role_separation(&runtime_pg).await.is_err();
@@ -1226,49 +946,25 @@ async fn postgres_three_role_privilege_separation_and_backup_pool() -> Result<()
         }
 
         // Neither runtime nor backup can read unrelated tables (both non-prefixed and prefix-colliding).
-        for table in [
-            "public.unrelated_app_secret",
-            "public.review_storage_test_unrelated_secret",
-            "public.session_unrelated_secret",
-        ] {
+        for table in ["public.unrelated_app_secret", "public.review_storage_test_unrelated_secret", "public.session_unrelated_secret"] {
             let query = format!("SELECT id FROM {table} LIMIT 0");
-            assert!(
-                sqlx::query(sqlx::AssertSqlSafe(query.as_str()))
-                    .execute(&runtime_pg)
-                    .await
-                    .is_err()
-            );
-            assert!(
-                sqlx::query(sqlx::AssertSqlSafe(query.as_str()))
-                    .execute(&backup_pg)
-                    .await
-                    .is_err()
-            );
+            assert!(sqlx::query(sqlx::AssertSqlSafe(query.as_str())).execute(&runtime_pg).await.is_err());
+            assert!(sqlx::query(sqlx::AssertSqlSafe(query.as_str())).execute(&backup_pg).await.is_err());
         }
 
         // Runtime pool writes and reads review history; dedicated backup pool captures and verifies dump.
         storage::install_backend(&pool, runtime_pg.clone()).await?;
         storage::backend::install_backup_backend(&pool, backup_pg.clone()).await?;
-        publish_simple(&pool, run, &stage, "roles-1", "proposal_review_a", "least privilege review body")
-        .await?;
+        publish_simple(&pool, run, &stage, "roles-1", "proposal_review_a", "least privilege review body").await?;
         let window = recovery::begin_backup(&pool, &dir.path().join("role-backup")).await?;
         let receipt = recovery::complete_backup(&pool, &window).await?;
         assert!(receipt.destination.join("execution/last_verified_backup").is_file());
 
         // Granting schema CREATE or unrelated SELECT to runtime, or INSERT to backup, must fail verification.
         for (grant, revoke) in [
-            (
-                format!("GRANT CREATE ON SCHEMA public TO {}", storage::backend::RUNTIME_ROLE),
-                Some(format!("REVOKE CREATE ON SCHEMA public FROM {}", storage::backend::RUNTIME_ROLE)),
-            ),
-            (
-                format!("GRANT SELECT ON TABLE public.review_storage_test_unrelated_secret TO {}", storage::backend::RUNTIME_ROLE),
-                Some(format!("REVOKE SELECT ON TABLE public.review_storage_test_unrelated_secret FROM {}", storage::backend::RUNTIME_ROLE)),
-            ),
-            (
-                format!("GRANT INSERT ON TABLE public.review_storage_candidates TO {}", storage::backend::BACKUP_ROLE),
-                None,
-            ),
+            (format!("GRANT CREATE ON SCHEMA public TO {}", storage::backend::RUNTIME_ROLE), Some(format!("REVOKE CREATE ON SCHEMA public FROM {}", storage::backend::RUNTIME_ROLE))),
+            (format!("GRANT SELECT ON TABLE public.review_storage_test_unrelated_secret TO {}", storage::backend::RUNTIME_ROLE), Some(format!("REVOKE SELECT ON TABLE public.review_storage_test_unrelated_secret FROM {}", storage::backend::RUNTIME_ROLE))),
+            (format!("GRANT INSERT ON TABLE public.review_storage_candidates TO {}", storage::backend::BACKUP_ROLE), None),
         ] {
             sqlx::raw_sql(sqlx::AssertSqlSafe(grant.as_str())).execute(&admin).await?;
             assert!(storage::backend::verify_role_separation(&admin).await.is_err(), "{grant}");
@@ -1278,33 +974,18 @@ async fn postgres_three_role_privilege_separation_and_backup_pool() -> Result<()
             }
         }
         Ok::<_, anyhow::Error>(())
+    }.await;
+
+    for conn in [migration_pg, runtime_pg, backup_pg] {
+        conn.close().await;
     }
-    .await;
-
-    migration_pg.close().await;
-    runtime_pg.close().await;
-    backup_pg.close().await;
-    let _ = sqlx::raw_sql(
-        "DROP TABLE IF EXISTS public.unrelated_app_secret;
-         DROP TABLE IF EXISTS public.review_storage_test_unrelated_secret;
-         DROP TABLE IF EXISTS public.session_unrelated_secret;",
-    )
-    .execute(&admin)
-    .await;
+    let _ = sqlx::raw_sql("DROP TABLE IF EXISTS public.unrelated_app_secret; DROP TABLE IF EXISTS public.review_storage_test_unrelated_secret; DROP TABLE IF EXISTS public.session_unrelated_secret;")
+        .execute(&admin).await;
     let cleanup_roles = format!(
-        "REASSIGN OWNED BY {} TO CURRENT_USER; DROP OWNED BY {}, {}, {}; DROP ROLE IF EXISTS {}, {}, {};",
-        storage::backend::MIGRATION_ROLE,
-        storage::backend::MIGRATION_ROLE,
-        storage::backend::RUNTIME_ROLE,
-        storage::backend::BACKUP_ROLE,
-        storage::backend::MIGRATION_ROLE,
-        storage::backend::RUNTIME_ROLE,
-        storage::backend::BACKUP_ROLE,
+        "REASSIGN OWNED BY {m} TO CURRENT_USER; DROP OWNED BY {m}, {r}, {b}; DROP ROLE IF EXISTS {m}, {r}, {b};",
+        m = storage::backend::MIGRATION_ROLE, r = storage::backend::RUNTIME_ROLE, b = storage::backend::BACKUP_ROLE,
     );
-    let _ = sqlx::raw_sql(sqlx::AssertSqlSafe(cleanup_roles.as_str()))
-        .execute(&admin)
-        .await;
-
+    let _ = sqlx::raw_sql(sqlx::AssertSqlSafe(cleanup_roles.as_str())).execute(&admin).await;
     test_result
 }
 

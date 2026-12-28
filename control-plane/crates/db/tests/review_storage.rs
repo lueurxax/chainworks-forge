@@ -2,9 +2,9 @@
 //! Every repository and its archive use a marked disposable PostgreSQL instance.
 use anyhow::{Context, Result};
 use db::repos::workflow_outputs::{self as outputs, CommitOutputs};
-use domain::ids::{RunId, StageExecutionId};
+use domain::ids::RunId;
 use sqlx::PgPool;
-use std::{collections::BTreeMap, sync::Arc};
+use std::collections::BTreeMap;
 
 #[path = "review_storage/grouped_publication.rs"]
 mod grouped_publication;
@@ -113,23 +113,27 @@ async fn postgres_setup() -> Result<(PgPool, RunId, String, sqlx::PgPool)> {
     Ok((pool, run, stage, pg))
 }
 
-fn request<'a>(
-    run: RunId,
-    stage: &'a str,
-    key: &'a str,
-    base: i64,
-    inputs: &'a [String],
-    values: &'a BTreeMap<String, String>,
-) -> CommitOutputs<'a> {
-    CommitOutputs {
-        run_id: run,
-        stage_execution_id: stage,
-        agent_execution_id: None,
-        expected_generation: base,
-        idempotency_key: key,
-        inputs,
-        outputs: values,
-    }
+fn request<'a>(run: RunId, stage: &'a str, key: &'a str, base: i64, inputs: &'a [String], values: &'a BTreeMap<String, String>) -> CommitOutputs<'a> {
+    CommitOutputs { run_id: run, stage_execution_id: stage, agent_execution_id: None, expected_generation: base, idempotency_key: key, inputs, outputs: values }
+}
+
+fn decision_json(run: RunId, src_pass: &str, pass: &str, decision_id: &str, reviewer: &str, basis: &str, proposal_sha: &str) -> serde_json::Value {
+    serde_json::json!({
+        "schema_version": 1, "run_id": run, "source_review_pass_id": src_pass, "item_id": "item-a", "item_revision": 1,
+        "reviewed_proposal": { "run_id": run, "name": "proposal_current", "producing_generation": 1, "source_sha256": proposal_sha },
+        "issuer": { "type": "reviewer", "agent_execution_id": reviewer },
+        "review_pass_id": pass, "decision_id": decision_id, "expected_previous_decision_id": null,
+        "criterion_results": [{ "criterion_id": "criterion-a", "status": "open", "basis": basis, "evidence": [] }]
+    })
+}
+
+macro_rules! assert_err_variant {
+    ($res:expr, $ty:ty, $pat:pat) => {
+        assert!(matches!($res.err().and_then(|e| e.downcast::<$ty>().ok()), Some($pat)));
+    };
+    ($res:expr, $ty:ty, $pat:pat, $msg:expr) => {
+        assert!(matches!($res.err().and_then(|e| e.downcast::<$ty>().ok()), Some($pat)), $msg);
+    };
 }
 
 #[tokio::test]
@@ -138,83 +142,30 @@ async fn postgres_native_siblings_conflicts_and_offline_original_receipt() -> Re
     let (pool, run, stage, pg) = postgres_setup().await?;
     let a = BTreeMap::from([("proposal_review_a".into(), "Первое замечание".into())]);
     let b = BTreeMap::from([("proposal_review_b".into(), "independent sibling".into())]);
-    let req_a = request(run, &stage, "proposal_review_a", 0, &[], &a);
-    let req_b = request(run, &stage, "proposal_review_b", 0, &[], &b);
-    let pa = outputs::prepare(&pool, &req_a).await?;
-    let pb = outputs::prepare(&pool, &req_b).await?;
+    let (req_a, req_b) = (request(run, &stage, "proposal_review_a", 0, &[], &a), request(run, &stage, "proposal_review_b", 0, &[], &b));
+    let (pa, pb) = (outputs::prepare(&pool, &req_a).await?, outputs::prepare(&pool, &req_b).await?);
     let mut tx = begin_commit_tx(&pool, "proposal_review_a").await?;
     assert_eq!(outputs::commit_prepared_tx(&mut tx, &pa).await?, 1);
     tx.commit().await?;
     let mut tx = begin_commit_tx(&pool, "proposal_review_b").await?;
     assert_eq!(outputs::commit_prepared_tx(&mut tx, &pb).await?, 2);
     tx.commit().await?;
-    let snapshot = outputs::read_at(&pool, run, "proposal_review_a", 2)
-        .await?
-        .unwrap();
-    assert_eq!(
-        (snapshot.generation, snapshot.content.as_str()),
-        (1, "Первое замечание")
-    );
+    let snapshot = outputs::read_at(&pool, run, "proposal_review_a", 2).await?.unwrap();
+    assert_eq!((snapshot.generation, snapshot.content.as_str()), (1, "Первое замечание"));
     let conflict = BTreeMap::from([("proposal_review_a".into(), "changed".into())]);
-    assert!(
-        outputs::commit(&pool, &request(run, &stage, "overlap", 0, &[], &conflict))
-            .await
-            .is_err()
-    );
+    assert!(outputs::commit(&pool, &request(run, &stage, "overlap", 0, &[], &conflict)).await.is_err());
     let changed_inputs = vec!["proposal_review_a".to_owned()];
     let c = BTreeMap::from([("proposal_review_c".into(), "stale".into())]);
-    assert!(outputs::commit(
-        &pool,
-        &request(run, &stage, "stale", 0, &changed_inputs, &c)
-    )
-    .await
-    .is_err());
-    let body_count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM workflow_output_objects WHERE inline_body IS NOT NULL",
-    )
-    .fetch_one(&pool)
-    .await?;
-    assert_eq!(
-        body_count, 0,
-        "remote text must not be inserted into SQLite's writer payload"
-    );
+    assert!(outputs::commit(&pool, &request(run, &stage, "stale", 0, &changed_inputs, &c)).await.is_err());
+    let body_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM workflow_output_objects WHERE inline_body IS NOT NULL").fetch_one(&pool).await?;
+    assert_eq!(body_count, 0, "remote text must not be inserted into SQLite's writer payload");
     pg.close().await;
-    assert_eq!(
-        outputs::commit(&pool, &req_a).await?,
-        1,
-        "durable original receipt precedes remote access"
-    );
-    assert!(matches!(
-        outputs::commit(
-            &pool,
-            &request(run, &stage, "proposal_review_a", 0, &[], &conflict)
-        )
-        .await
-        .unwrap_err()
-        .downcast_ref(),
-        Some(outputs::OutputError::IdempotencyConflict)
-    ));
-    assert!(matches!(
-        outputs::read_at(&pool, run, "proposal_review_a", 2)
-            .await
-            .unwrap_err()
-            .downcast_ref(),
-        Some(db::review_storage::StorageError::Unavailable)
-    ));
+    assert_eq!(outputs::commit(&pool, &req_a).await?, 1, "durable original receipt precedes remote access");
+    assert_err_variant!(outputs::commit(&pool, &request(run, &stage, "proposal_review_a", 0, &[], &conflict)).await, outputs::OutputError, outputs::OutputError::IdempotencyConflict);
+    assert_err_variant!(outputs::read_at(&pool, run, "proposal_review_a", 2).await, db::review_storage::StorageError, db::review_storage::StorageError::Unavailable);
     let mut conn = pool.acquire().await?;
-    assert_eq!(
-        outputs::read_at_conn(&mut conn, run, "proposal_review_a", 2)
-            .await?
-            .unwrap()
-            .content,
-        "Первое замечание",
-        "P113 transaction validation uses immutable verified local bytes"
-    );
-    let accepted: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM review_storage_acceptances WHERE run_id=$1")
-            .bind(run.to_string())
-            .fetch_one(&mut *conn)
-            .await?;
+    assert_eq!(outputs::read_at_conn(&mut conn, run, "proposal_review_a", 2).await?.unwrap().content, "Первое замечание", "P113 transaction validation uses immutable verified local bytes");
+    let accepted: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM review_storage_acceptances WHERE run_id=$1").bind(run.to_string()).fetch_one(&mut *conn).await?;
     assert_eq!(accepted, 2);
     Ok(())
 }
@@ -306,24 +257,9 @@ async fn postgres_exact_reads_distinguish_corruption_and_missing_accepted_data()
             .fetch_one(&pool)
             .await?;
     sqlx::query("UPDATE review_storage_outputs SET body=$1 WHERE candidate_id=$2 AND name='proposal_review_a'").bind(b"corrupt".as_slice()).bind(&candidate).execute(&pg).await?;
-    assert!(matches!(
-        outputs::read_at(&pool, run, "proposal_review_a", 1)
-            .await
-            .unwrap_err()
-            .downcast_ref(),
-        Some(db::review_storage::StorageError::Integrity)
-    ));
-    sqlx::query("DELETE FROM review_storage_outputs WHERE candidate_id=$1")
-        .bind(&candidate)
-        .execute(&pg)
-        .await?;
-    assert!(matches!(
-        outputs::read_at(&pool, run, "proposal_review_a", 1)
-            .await
-            .unwrap_err()
-            .downcast_ref(),
-        Some(db::review_storage::StorageError::Missing)
-    ));
+    assert_err_variant!(outputs::read_at(&pool, run, "proposal_review_a", 1).await, db::review_storage::StorageError, db::review_storage::StorageError::Integrity);
+    sqlx::query("DELETE FROM review_storage_outputs WHERE candidate_id=$1").bind(&candidate).execute(&pg).await?;
+    assert_err_variant!(outputs::read_at(&pool, run, "proposal_review_a", 1).await, db::review_storage::StorageError, db::review_storage::StorageError::Missing);
     Ok(())
 }
 
@@ -508,152 +444,53 @@ async fn postgres_original_receipt_survives_database_reopen_and_completed_execut
     )]);
     let req = request(run, &stage, "original", 0, &[], &first);
     assert_eq!(outputs::commit(&pool, &req).await?, 1);
-    let receipt = db::review_storage::candidates::accepted_receipt(&pool, run, "original")
-        .await?
-        .unwrap();
+    let receipt = db::review_storage::candidates::accepted_receipt(&pool, run, "original").await?.unwrap();
     let later = BTreeMap::from([("idea_brief".to_owned(), "later publication".to_owned())]);
-    assert_eq!(
-        outputs::commit(&pool, &request(run, &stage, "later", 1, &[], &later)).await?,
-        2
-    );
-    sqlx::query("UPDATE stage_executions SET status='completed' WHERE id=$1")
-        .bind(&stage)
-        .execute(&pool)
-        .await?;
+    assert_eq!(outputs::commit(&pool, &request(run, &stage, "later", 1, &[], &later)).await?, 2);
+    sqlx::query("UPDATE stage_executions SET status='completed' WHERE id=$1").bind(&stage).execute(&pool).await?;
     pg.close().await;
     pool.close().await;
     let reopened = crate::pg_fixture::registered(&url).await?;
     assert_eq!(outputs::commit(&reopened, &req).await?, 1);
-    assert_eq!(
-        db::review_storage::candidates::accepted_receipt(&reopened, run, "original")
-            .await?
-            .unwrap(),
-        receipt
-    );
+    assert_eq!(db::review_storage::candidates::accepted_receipt(&reopened, run, "original").await?.unwrap(), receipt);
     let altered = BTreeMap::from([("proposal_review_a".to_owned(), "different bytes".to_owned())]);
-    assert!(matches!(
-        outputs::commit(
-            &reopened,
-            &request(run, &stage, "original", 0, &[], &altered)
-        )
-        .await
-        .unwrap_err()
-        .downcast_ref(),
-        Some(outputs::OutputError::IdempotencyConflict)
-    ));
+    assert_err_variant!(outputs::commit(&reopened, &request(run, &stage, "original", 0, &[], &altered)).await, outputs::OutputError, outputs::OutputError::IdempotencyConflict);
     Ok(())
 }
 
 #[tokio::test]
 #[ignore = "requires explicit isolated PostgreSQL fixture"]
-async fn postgres_embedded_decision_history_keeps_original_local_and_indexes_exact_fragment(
-) -> Result<()> {
+async fn postgres_embedded_decision_history_keeps_original_local_and_indexes_exact_fragment() -> Result<()> {
     let (_source_directory, _url, pool, run, stage, pg) = setup_pg_file("forge.sqlite", 4).await?;
     commit_single(&pool, run, &stage, "proposal", 0, "proposal_current", "reviewed proposal").await?;
-    let source = outputs::read_at(&pool, run, "proposal_current", 1)
-        .await?
-        .unwrap();
-    let decision = serde_json::json!({"schema_version":1,"run_id":run,"source_review_pass_id":"initial","item_id":"item-a","item_revision":1,"reviewed_proposal":{"run_id":run,"name":"proposal_current","producing_generation":1,"source_sha256":source.sha256},"issuer":{"type":"reviewer","agent_execution_id":"fixture-reviewer"},"review_pass_id":"followup","decision_id":"decision-a","expected_previous_decision_id":null,"criterion_results":[{"criterion_id":"criterion-a","status":"open","basis":"embeddedmarker remains open","evidence":[]}]});
-    let body=serde_json::json!({"summary":"local author revision","review_item_decisions":[decision.clone()]}).to_string();
+    let source = outputs::read_at(&pool, run, "proposal_current", 1).await?.unwrap();
+    let decision = decision_json(run, "initial", "followup", "decision-a", "fixture-reviewer", "embeddedmarker remains open", &source.sha256);
+    let body = serde_json::json!({"summary":"local author revision","review_item_decisions":[decision.clone()]}).to_string();
     let values = BTreeMap::from([("proposal_revision_summary".to_owned(), body.clone())]);
     outputs::commit(&pool, &request(run, &stage, "embedded", 1, &[], &values)).await?;
-    let row:(String,String,Vec<u8>)=sqlx::query_as("SELECT source_sha256,selector,body FROM review_storage_decisions WHERE candidate_id=(SELECT candidate_id FROM review_storage_candidates WHERE run_id=$1 AND manifest_json LIKE '%decision-a%')").bind(run.to_string()).fetch_one(&pg).await?;
-    assert_eq!(row.0, db::evidence_spool::sha256_hex(body.as_bytes()));
-    assert_eq!(row.1, "/review_item_decisions/0");
-    assert_eq!(
-        serde_json::from_slice::<serde_json::Value>(&row.2)?,
-        decision
-    );
-    let moved:i64=sqlx::query_scalar("SELECT COUNT(*) FROM review_storage_locations WHERE run_id=$1 AND name='proposal_revision_summary'").bind(run.to_string()).fetch_one(&pool).await?;
-    assert_eq!(
-        moved, 0,
-        "the original non-review body remains on its local version path"
-    );
-    let event: i64 = sqlx::query_scalar(
-        "SELECT event_id FROM review_storage_acceptances WHERE run_id=$1 AND generation=2",
-    )
-    .bind(run.to_string())
-    .fetch_one(&pool)
-    .await?;
-    let canonical = db::review_storage::decisions::read_fragment(
-        &pool,
-        run,
-        "proposal_revision_summary",
-        2,
-        "decision-a",
-    )
-    .await?;
-    assert_eq!(
-        serde_json::from_slice::<serde_json::Value>(&canonical)?,
-        decision
-    );
-    db::review_storage::recovery::archive_event(
-        &pool,
-        event,
-        &crate::pg_fixture::archive_destination(&pool).await?,
-    )
-    .await
-    .context("archive embedded decision")?;
-    let backup = db::review_storage::recovery::begin_backup(
-        &pool,
-        &crate::pg_fixture::backup_destination(&pool).await?,
-    )
-    .await
-    .context("begin embedded backup")?;
-    let verified = db::review_storage::recovery::complete_backup(&pool, &backup)
-        .await
-        .context("capture and verify embedded backup")?;
+    let row: (String, String, Vec<u8>) = sqlx::query_as("SELECT source_sha256,selector,body FROM review_storage_decisions WHERE candidate_id=(SELECT candidate_id FROM review_storage_candidates WHERE run_id=$1 AND manifest_json LIKE '%decision-a%')").bind(run.to_string()).fetch_one(&pg).await?;
+    assert_eq!((row.0, row.1.as_str(), serde_json::from_slice::<serde_json::Value>(&row.2)?), (db::evidence_spool::sha256_hex(body.as_bytes()), "/review_item_decisions/0", decision.clone()));
+    let moved: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM review_storage_locations WHERE run_id=$1 AND name='proposal_revision_summary'").bind(run.to_string()).fetch_one(&pool).await?;
+    assert_eq!(moved, 0, "the original non-review body remains on its local version path");
+    let event: i64 = sqlx::query_scalar("SELECT event_id FROM review_storage_acceptances WHERE run_id=$1 AND generation=2").bind(run.to_string()).fetch_one(&pool).await?;
+    let canonical = db::review_storage::decisions::read_fragment(&pool, run, "proposal_revision_summary", 2, "decision-a").await?;
+    assert_eq!(serde_json::from_slice::<serde_json::Value>(&canonical)?, decision);
+    db::review_storage::recovery::archive_event(&pool, event, &crate::pg_fixture::archive_destination(&pool).await?).await.context("archive embedded decision")?;
+    let backup = db::review_storage::recovery::begin_backup(&pool, &crate::pg_fixture::backup_destination(&pool).await?).await.context("begin embedded backup")?;
+    let verified = db::review_storage::recovery::complete_backup(&pool, &backup).await.context("capture and verify embedded backup")?;
     assert_eq!(verified.frontier, event);
-    crate::pg_fixture::reject_other_backend(&pool,run).await?;
-    assert_eq!(
-        db::review_storage::decisions::read_fragment(
-            &pool,
-            run,
-            "proposal_revision_summary",
-            2,
-            "decision-a"
-        )
-        .await?,
-        canonical
-    );
-    assert!(crate::pg_fixture::repair(&pool,&backup.destination).await?.is_empty());
-    let remote=db::review_storage::route(&pool,run).await?;
-    assert_eq!(remote.backend, "postgresql_v1");
-    assert_eq!(
-        db::review_storage::decisions::read_fragment(
-            &pool,
-            run,
-            "proposal_revision_summary",
-            2,
-            "decision-a"
-        )
-        .await?,
-        canonical
-    );
+    crate::pg_fixture::reject_other_backend(&pool, run).await?;
+    assert_eq!(db::review_storage::decisions::read_fragment(&pool, run, "proposal_revision_summary", 2, "decision-a").await?, canonical);
+    assert!(crate::pg_fixture::repair(&pool, &backup.destination).await?.is_empty());
+    assert_eq!(db::review_storage::route(&pool, run).await?.backend, "postgresql_v1");
+    assert_eq!(db::review_storage::decisions::read_fragment(&pool, run, "proposal_revision_summary", 2, "decision-a").await?, canonical);
     db::review_storage::search::project_event(&pool, event).await?;
-    let recipient = review_harness::principal(run, "operator");
-    let page = db::review_storage::search::search(
-        &pool,
-        &recipient,
-        &db::review_storage::search::SearchRequest {
-            query: "embeddedmarker".to_owned(),
-            language: "en".to_owned(),
-            review_pass_id: Some("followup".to_owned()),
-            limit: 10,
-            cursor: None,
-        },
-    )
-    .await?;
-    assert_eq!(page.hits.len(), 1);
-    assert_eq!(page.hits[0].item_id, "item-a");
+    let page = db::review_storage::search::search(&pool, &review_harness::principal(run, "operator"), &db::review_storage::search::SearchRequest {
+        query: "embeddedmarker".to_owned(), language: "en".to_owned(), review_pass_id: Some("followup".to_owned()), limit: 10, cursor: None,
+    }).await?;
+    assert_eq!((page.hits.len(), page.hits[0].item_id.as_str()), (1, "item-a"));
     pg.close().await;
-    assert_eq!(
-        outputs::read_at(&pool, run, "proposal_revision_summary", 2)
-            .await?
-            .unwrap()
-            .content,
-        body
-    );
+    assert_eq!(outputs::read_at(&pool, run, "proposal_revision_summary", 2).await?.unwrap().content, body);
     Ok(())
 }
 
@@ -766,64 +603,36 @@ async fn postgres_history_preserves_receipts_and_absences_across_cold_recovery()
 }
 
 #[test]
-fn identical_embedded_decision_redelivery_is_idempotent_but_changed_payload_conflicts() -> Result<()>
-{
+fn identical_embedded_decision_redelivery_is_idempotent_but_changed_payload_conflicts() -> Result<()> {
     let run = RunId::new();
-    let decision = serde_json::json!({"schema_version":1,"run_id":run,"source_review_pass_id":"origin","item_id":"item-a","item_revision":1,"reviewed_proposal":{"run_id":run,"name":"proposal_current","producing_generation":1,"source_sha256":"a".repeat(64)},"issuer":{"type":"reviewer","agent_execution_id":"reviewer-a"},"review_pass_id":"pass","decision_id":"same-decision","expected_previous_decision_id":null,"criterion_results":[{"criterion_id":"criterion-a","status":"open","basis":"same independent result","evidence":[]}]});
-    let original = serde_json::json!({"review_item_decisions":[decision.clone(),decision.clone()]})
-        .to_string();
+    let decision = decision_json(run, "origin", "pass", "same-decision", "reviewer-a", "same independent result", &"a".repeat(64));
+    let original = serde_json::json!({"review_item_decisions":[decision.clone(),decision.clone()]}).to_string();
     let outputs = BTreeMap::from([("proposal_review_a".to_owned(), original.clone())]);
     let extracted = db::review_storage::decisions::extract(run, &outputs)?;
-    assert_eq!(
-        extracted.fragments.len(),
-        1,
-        "a repeated identical decision has one immutable history record"
-    );
+    assert_eq!(extracted.fragments.len(), 1, "a repeated identical decision has one immutable history record");
     assert_eq!(extracted.bytes.len(), 1);
     let fragment = extracted.fragments.values().next().unwrap();
-    assert_eq!(
-        fragment.selector, "/review_item_decisions/0",
-        "source binding preserves the first exact occurrence"
-    );
-    assert_eq!(
-        fragment.source_sha256,
-        db::evidence_spool::sha256_hex(original.as_bytes())
-    );
-    assert_eq!(
-        serde_json::from_slice::<serde_json::Value>(extracted.bytes.values().next().unwrap())?,
-        decision
-    );
+    assert_eq!(fragment.selector, "/review_item_decisions/0", "source binding preserves the first exact occurrence");
+    assert_eq!(fragment.source_sha256, db::evidence_spool::sha256_hex(original.as_bytes()));
+    assert_eq!(serde_json::from_slice::<serde_json::Value>(extracted.bytes.values().next().unwrap())?, decision);
     let mut changed = decision.clone();
     changed["criterion_results"][0]["basis"] = "different result".into();
-    let conflict = BTreeMap::from([(
-        "proposal_review_a".to_owned(),
-        serde_json::json!({"review_item_decisions":[decision,changed]}).to_string(),
-    )]);
-    assert!(matches!(
-        db::review_storage::decisions::extract(run, &conflict)
-            .err()
-            .expect("changed decision must conflict")
-            .downcast_ref(),
-        Some(db::review_storage::StorageError::Integrity)
-    ));
+    let conflict = BTreeMap::from([("proposal_review_a".to_owned(), serde_json::json!({"review_item_decisions":[decision,changed]}).to_string())]);
+    assert_err_variant!(db::review_storage::decisions::extract(run, &conflict), db::review_storage::StorageError, db::review_storage::StorageError::Integrity, "changed decision must conflict");
     Ok(())
 }
 
 #[tokio::test]
 #[ignore = "requires explicit isolated PostgreSQL fixture"]
-async fn postgres_transaction_validation_cache_miss_never_reads_disk_and_worker_prefetches(
-) -> Result<()> {
+async fn postgres_transaction_validation_cache_miss_never_reads_disk_and_worker_prefetches() -> Result<()> {
     let (directory, _url, pool, run, stage, _pg) = setup_pg_file("source.sqlite", 4).await?;
     let archive = directory.path().join("restart-archive");
     commit_single(&pool, run, &stage, "cache-source", 0, "proposal_review_a", "verified transaction bytes").await?;
-    let (restarted,cleanup)=crate::pg_fixture::cold_unprimed(&pool,archive).await?;
-    let pg=crate::pg_fixture::body_reader(&restarted,4).await?;
+    let (restarted, cleanup) = crate::pg_fixture::cold_unprimed(&pool, archive).await?;
+    let pg = crate::pg_fixture::body_reader(&restarted, 4).await?;
     let mut conn = restarted.acquire().await?;
     let root = db::review_storage::bodies::root_for_conn(&mut conn).await?;
-    let location =
-        db::review_storage::candidates::location_tx(&mut conn, run, "proposal_review_a", 1)
-            .await?
-            .unwrap();
+    let location = db::review_storage::candidates::location_tx(&mut conn, run, "proposal_review_a", 1).await?.unwrap();
     drop(conn);
     // Valid disk bytes deliberately bypass the memory cache. Reading them while
     // holding the writer would hide a cold-start miss and violate F3.
@@ -831,20 +640,9 @@ async fn postgres_transaction_validation_cache_miss_never_reads_disk_and_worker_
     tokio::fs::create_dir_all(path.parent().unwrap()).await?;
     tokio::fs::write(&path, b"verified transaction bytes").await?;
     let mut tx = begin_commit_tx(&restarted, "cache-miss").await?;
-    let result = outputs::read_at_conn(&mut tx, run, "proposal_review_a", 1).await;
-    assert!(
-        matches!(
-            result.err().and_then(|e| e.downcast::<db::review_storage::StorageError>().ok()),
-            Some(db::review_storage::StorageError::Unavailable)
-        ),
-        "a cold transaction must defer prefetch even when matching bytes exist on disk"
-    );
+    assert_err_variant!(outputs::read_at_conn(&mut tx, run, "proposal_review_a", 1).await, db::review_storage::StorageError, db::review_storage::StorageError::Unavailable, "a cold transaction must defer prefetch even when matching bytes exist on disk");
     tx.rollback().await?;
-    assert_eq!(
-        commit_single(&restarted, run, &stage, "local-cold-cache", 1, "git_push_receipt", "local-only recovery").await?,
-        2,
-        "unrelated remote cache misses do not add a dependency to local-only outputs"
-    );
+    assert_eq!(commit_single(&restarted, run, &stage, "local-cold-cache", 1, "git_push_receipt", "local-only recovery").await?, 2, "unrelated remote cache misses do not add a dependency to local-only outputs");
     tokio::fs::remove_file(&path).await?;
     db::review_storage::install_backend(&restarted, pg.clone()).await?;
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(8);
@@ -856,34 +654,16 @@ async fn postgres_transaction_validation_cache_miss_never_reads_disk_and_worker_
             assert_eq!(record.content, "verified transaction bytes");
             break;
         }
-        anyhow::ensure!(
-            tokio::time::Instant::now() < deadline,
-            "bounded startup worker did not prefetch the accepted body"
-        );
+        anyhow::ensure!(tokio::time::Instant::now() < deadline, "bounded startup worker did not prefetch the accepted body");
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
     // Neither dependency can satisfy the writer read: the file was removed
     // above and the PostgreSQL pool is now closed. Only verified memory can.
     pg.close().await;
     let mut tx = begin_commit_tx(&restarted, "cache-ready").await?;
-    assert_eq!(
-        outputs::read_at_conn(&mut tx, run, "proposal_review_a", 1)
-            .await?
-            .unwrap()
-            .content,
-        "verified transaction bytes"
-    );
+    assert_eq!(outputs::read_at_conn(&mut tx, run, "proposal_review_a", 1).await?.unwrap().content, "verified transaction bytes");
     tx.rollback().await?;
-    assert!(
-        matches!(
-            outputs::read_at(&restarted, run, "proposal_review_a", 1)
-                .await
-                .err()
-                .and_then(|error| error.downcast::<db::review_storage::StorageError>().ok()),
-            Some(db::review_storage::StorageError::Unavailable)
-        ),
-        "ordinary reads still require the PostgreSQL record despite cached bytes"
-    );
+    assert_err_variant!(outputs::read_at(&restarted, run, "proposal_review_a", 1).await, db::review_storage::StorageError, db::review_storage::StorageError::Unavailable, "ordinary reads still require the PostgreSQL record despite cached bytes");
     db::review_storage::validation_prefetch::shutdown(&restarted).await?;
     restarted.close().await;
     cleanup.await??;
@@ -1090,17 +870,8 @@ async fn system_approval_link_intent_survives_rollback_and_rejects_changed_basis
     let mut changed_basis = basis.clone();
     changed_basis.status.producing_generation = 4;
     changed_basis.status.source_sha256 = db::evidence_spool::sha256_hex(b"changed basis");
-    assert!(matches!(
-        approval_link::get_or_create(&pool, &changed_basis, 4, &second)
-            .await
-            .err()
-            .and_then(|error| error.downcast::<outputs::OutputError>().ok()),
-        Some(outputs::OutputError::IdempotencyConflict)
-    ));
-    assert_eq!(
-        db::repos::approvals::list_by_run(&pool, run).await?.len(),
-        1
-    );
+    assert_err_variant!(approval_link::get_or_create(&pool, &changed_basis, 4, &second).await, outputs::OutputError, outputs::OutputError::IdempotencyConflict);
+    assert_eq!(db::repos::approvals::list_by_run(&pool, run).await?.len(), 1);
     Ok(())
 }
 
