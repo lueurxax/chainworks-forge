@@ -35,11 +35,11 @@ use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, SystemTime};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Child;
 use tokio::sync::watch;
-use tokio::time::timeout;
+use tokio::time::{timeout, Instant};
 use tracing::{debug, error, info, warn};
 
 use crate::adapters::claude::claude_sdk_debug_file_path;
@@ -3541,6 +3541,9 @@ async fn apply_local_activity_poll(
 struct ProviderLocalActivityMonitors {
     claude: Option<ClaudeLocalActivityMonitor>,
     codex: Option<CodexLocalActivityMonitor>,
+    /// Tool calls the ACP stream announced and has not finished. They stand in
+    /// for the provider session store when a prompt may not read one.
+    open_stream_tool_calls: HashSet<String>,
 }
 
 enum WatchdogDeadlineOutcome {
@@ -3555,6 +3558,24 @@ impl ProviderLocalActivityMonitors {
         Self {
             claude: ClaudeLocalActivityMonitor::for_request(req, session_id),
             codex: CodexLocalActivityMonitor::for_request(req, session_id),
+            open_stream_tool_calls: HashSet::new(),
+        }
+    }
+
+    fn observe_stream_update(&mut self, message: &Value) {
+        if self.is_some() {
+            return;
+        }
+        let update = &message["params"]["update"];
+        let Some(id) = update["toolCallId"].as_str() else { return };
+        match (update["sessionUpdate"].as_str(), update["status"].as_str()) {
+            (Some("tool_call" | "tool_call_update"), Some("completed" | "failed")) => {
+                self.open_stream_tool_calls.remove(id);
+            }
+            (Some("tool_call"), _) | (Some("tool_call_update"), Some("pending" | "in_progress")) => {
+                self.open_stream_tool_calls.insert(id.to_string());
+            }
+            _ => {}
         }
     }
 
@@ -3563,11 +3584,13 @@ impl ProviderLocalActivityMonitors {
     fn has_observed_activity(&self) -> bool {
         self.claude.as_ref().is_some_and(ClaudeLocalActivityMonitor::has_observed_activity)
             || self.codex.as_ref().is_some_and(CodexLocalActivityMonitor::has_observed_activity)
+            || !self.open_stream_tool_calls.is_empty()
     }
 
     fn has_open_local_activity(&self) -> bool {
         self.claude.as_ref().is_some_and(ClaudeLocalActivityMonitor::has_open_local_activity)
             || self.codex.as_ref().is_some_and(CodexLocalActivityMonitor::has_open_local_activity)
+            || !self.open_stream_tool_calls.is_empty()
     }
 
     async fn poll_all(
@@ -3619,7 +3642,7 @@ impl ProviderLocalActivityMonitors {
                 runtime_receipt.push_event("provider_local_activity_summary", Some(summary.clone()));
                 Some(summary)
             })
-            .unwrap_or_else(|| "provider_local_activity=unavailable".to_string())
+            .unwrap_or_else(|| format!("provider_local_activity=unavailable, open_stream_tool_calls={}", self.open_stream_tool_calls.len()))
     }
 
     fn silence_classification(&self) -> &'static str {
@@ -4616,8 +4639,9 @@ impl AcpTransportSession {
                         }
                         AcpPromptReadOutcome::Read(Ok(read_result)) => break Ok(read_result),
                         AcpPromptReadOutcome::Read(Err(error)) => break Err(error).context("ACP prompt stream read_line error"),
-                        AcpPromptReadOutcome::PollElapsed if local_activity.is_some() => {
-                            debug!(session_id = %session_id, "ACP prompt stream read poll elapsed; checking provider local activity");
+                        // The silence limits hold without a session store monitor too:
+                        // record-backed prompts and most providers never have one.
+                        AcpPromptReadOutcome::PollElapsed => {
                             local_activity.poll_all(
                                 req, &progress_sink, &session_id,
                                 &mut last_provider_local_activity, &mut last_provider_local_progress, &mut last_prompt_progress_reported,
@@ -4644,7 +4668,6 @@ impl AcpTransportSession {
                                 }
                             }
                         }
-                        AcpPromptReadOutcome::PollElapsed => continue,
                     }
                 }
             };
@@ -4728,6 +4751,7 @@ impl AcpTransportSession {
                     }
                     "session/update" => {
                         debug!(session_id = %self.session_id, "ACP: session/update notification");
+                        local_activity.observe_stream_update(&parsed);
                         let (update_kind, meaningful_progress, detail) = session_update_observation(&parsed);
                         if meaningful_progress {
                             if session_update_refreshes_progress_deadline(update_kind, meaningful_progress) {

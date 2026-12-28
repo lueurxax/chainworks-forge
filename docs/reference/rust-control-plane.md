@@ -418,6 +418,11 @@ readback and the shared completion and per-output settlement contracts.
 
 - Handshake: 90 seconds
 - Idle (no message): 300 seconds (reset on every received line)
+- Progress (messages, but no meaningful progress): 300 seconds
+- Open local work: both limits extend to 900 seconds. File-backed Claude and
+  Codex prompts read it from the provider session store. Record-backed prompts
+  and the other providers use the tool calls that the ACP stream announced and
+  has not finished
 - Shutdown wait: 5 seconds
 
 Idle/progress timeouts are normalized by runtime facts before operator

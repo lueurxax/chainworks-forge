@@ -329,6 +329,28 @@ sys.exit(0)
         )
     }
 
+    pub fn create_silent_prompt_script(tmpdir: &Path, updates: &[Value], prompted: &Path, closed: &Path) -> String {
+        let (pm, cm) = (prompted.to_string_lossy(), closed.to_string_lossy());
+        let updates = serde_json::to_string(updates).unwrap();
+        write_acp_script(
+            tmpdir,
+            "acp_silent_prompt.py",
+            format!(
+                r#"initialize(); open_session("fixture-silent-prompt"); require()
+for update in json.loads({updates:?}):
+    send({{"jsonrpc": "2.0", "method": "session/update", "params": {{"sessionId": "fixture-silent-prompt", "update": update}}}})
+open({pm:?}, "w").write("prompt-started\n")
+while True:
+    close_msg = recv()
+    if close_msg is None: break
+    if close_msg.get("method") == "session/close":
+        open({cm:?}, "w").write("close-seen\n"); break
+sys.exit(0)
+"#
+            ),
+        )
+    }
+
     pub fn create_parent_exit_with_stdout_holder_script(
         tmpdir: &Path,
         name: &str,
@@ -1467,6 +1489,84 @@ async fn versioned_output_ignores_provider_session_store_after_eof_and_empty_end
     let codex = CodexAdapter::new_with_binary(fixture::create_codex_task_complete_without_terminal_script(tmp.path()));
     let error = codex.execute(request).await.unwrap_err();
     assert!(error.downcast_ref::<acp::AcpExecutionError>().is_some(), "{error:#}");
+}
+
+/// Starts one prompt whose provider says `updates` and then stays silent.
+#[cfg(unix)]
+async fn silent_prompt(
+    tmp: &tempfile::TempDir,
+    with_records: bool,
+    updates: &[Value],
+) -> tokio::task::JoinHandle<anyhow::Result<acp::ExecutionResult>> {
+    let (prompted, closed) = (tmp.path().join("prompted"), tmp.path().join("closed"));
+    let manager = claude_manager(fixture::create_silent_prompt_script(tmp.path(), updates, &prompted, &closed));
+    let mut req = adapter_test_request(tmp, "claude");
+    req.prompt = "stay silent".into();
+    if with_records {
+        req.stage_execution_id = Some(domain::ids::StageExecutionId::new().to_string());
+        req.agent_execution_id = Some(domain::ids::AgentExecutionId::new());
+        req.input_manifest = Some(acp::input_context::InputManifest::from_workflow_records(req.run_id, Vec::new()));
+    }
+    let run = tokio::spawn(async move { manager.execute(req).await });
+    timeout(Duration::from_secs(10), async {
+        while !prompted.is_file() { tokio::time::sleep(Duration::from_millis(10)).await; }
+    }).await.expect("enter prompt");
+    // Let the reader take the updates that precede the silence.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    run
+}
+
+/// Moves the clock once. Real process I/O needs the real clock afterwards.
+#[cfg(unix)]
+async fn skip(seconds: u64) {
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(seconds)).await;
+    tokio::time::resume();
+}
+
+#[cfg(unix)]
+async fn assert_idle_timeout(run: tokio::task::JoinHandle<anyhow::Result<acp::ExecutionResult>>, case: &str) {
+    let error = timeout(Duration::from_secs(20), run)
+        .await
+        .unwrap_or_else(|_| panic!("a silent provider outlived its limit: {case}"))
+        .unwrap()
+        .expect_err("a silent provider cannot complete");
+    assert!(format!("{error:#}").contains("ACP session idle timeout"), "{case}: {error:#}");
+}
+
+/// A record-backed prompt has no provider session store to watch. The silence
+/// limit must still end it, exactly as it ends a file-backed prompt.
+#[cfg(unix)]
+#[tokio::test]
+async fn p117_silent_provider_reaches_the_idle_limit_with_and_without_workflow_records() {
+    let finished = [
+        json!({"sessionUpdate": "tool_call", "toolCallId": "build", "title": "Build", "status": "in_progress"}),
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": "build", "status": "completed"}),
+    ];
+    for (case, with_records, updates) in
+        [("files", false, &[][..]), ("records", true, &[]), ("records, finished tool", true, &finished)]
+    {
+        let tmp = tempfile::tempdir().unwrap();
+        let run = silent_prompt(&tmp, with_records, updates).await;
+        skip(301).await;
+        assert_idle_timeout(run, case).await;
+    }
+}
+
+/// A long build is silent too. The announced, unfinished tool call gives a
+/// record-backed prompt the same bounded extension that files give through the
+/// provider session store.
+#[cfg(unix)]
+#[tokio::test]
+async fn p117_open_tool_call_extends_the_silence_limit_of_a_record_backed_prompt() {
+    let tmp = tempfile::tempdir().unwrap();
+    let open = [json!({"sessionUpdate": "tool_call", "toolCallId": "build", "title": "Build", "status": "pending"})];
+    let mut run = silent_prompt(&tmp, true, &open).await;
+    skip(301).await;
+    // Longer than the cancel drain and the shutdown that follow a timeout.
+    assert!(timeout(Duration::from_secs(12), &mut run).await.is_err(), "a working tool call was cut off at the ordinary limit");
+    skip(600).await;
+    assert_idle_timeout(run, "open tool").await;
 }
 
 #[cfg(unix)]
