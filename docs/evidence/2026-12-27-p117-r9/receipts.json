@@ -1,0 +1,350 @@
+{
+ "filesystem-calibration": {
+  "bytes": 1219,
+  "sha256": "f8469670798626be43ad5384ce6e840d81ea86633268b32865ead62ca63e82a9",
+  "status": "partial"
+ },
+ "loaded-restart": {
+  "bytes": 105228,
+  "checks": {
+   "all_command_effects_observed": true,
+   "all_submission_receipts_replayed": true,
+   "concurrent_changed_body_conflicts": true,
+   "connect_receiver_unchanged": true,
+   "control_verified": true,
+   "eight_replayed_commands": true,
+   "matched_control_history": true,
+   "matched_delivery_results": true,
+   "pinned_delivery_receipts_and_effects_stable": true,
+   "pinned_versions_and_publication_keys_stable": true,
+   "replay_verified": true,
+   "restart_preserved_committed_prefix": true,
+   "same_journal_and_outcome_as_control": true
+  },
+  "sha256": "e32193327823df651d988d7d0bf4cbbc84f607a1864778a2fb004f9c19b3ab83"
+ },
+ "p070-r14-clean-files-api": {
+  "bytes": 51222,
+  "sha256": "e9d796f1a457e652bea1eaacf32cc79a30768902bd6b5a7c4c2a6de1f64b66fe"
+ },
+ "p070-r14-crash-api": {
+  "bytes": 33081,
+  "sha256": "969e0950ebfbb3e5d3cce6c7595a61a5570f34a09634653cb8f38ee20f7cecc9"
+ },
+ "p070-r14-crash-files": {
+  "bytes": 58201,
+  "sha256": "c8456799f12f3c28aa7aaaffa3ae776b58ad7ef050e712a2c9ddc01125d879a0"
+ },
+ "p070-r14-reply-loss": {
+  "bytes": 21677,
+  "sha256": "7eb2ae787fcc5b927d6ff5aeb7aa0927e41469468b34e4ae26c7abb5677a5b10"
+ },
+ "p070-r4-repair": {
+  "bytes": 42816,
+  "sha256": "27bfc6fdd357e64329f2218a0616edc82fb3bb95a05bf17dfe7f87a3c66e1641"
+ },
+ "p106-r5-clean-files-api": {
+  "bytes": 51441,
+  "sha256": "7fd80af9ab736776a09f58e566145b24163fefb6806f7c3afe5908a344ef9733"
+ },
+ "p106-r5-crash-api": {
+  "bytes": 33139,
+  "sha256": "a02e9017b166d5c52ea51a6ddb1d9324a6dec18a3150285e625548a5c68ff12b"
+ },
+ "p106-r5-crash-files": {
+  "bytes": 58510,
+  "sha256": "05e0b15d982041ed5d866b12c5455c4327fecbf1314877d5ee2f3eb221ee6e21"
+ },
+ "p106-r5-reply-loss": {
+  "bytes": 21676,
+  "sha256": "b3073c24d71d6faede86aeb1f3b8bf223d5e6ad124a2ea518fd721920cb37e15"
+ },
+ "release": {
+  "bytes": 117481,
+  "comparison": {
+   "all_completed": true,
+   "equal_base": true,
+   "equal_canonical_results": true,
+   "equal_catalog_snapshot_sha256": true,
+   "equal_logical_approvals": true,
+   "equal_logical_hashes": true,
+   "equal_logical_parents": true,
+   "equal_receiver_commit": true,
+   "equal_receiver_parent": true,
+   "equal_tree": true,
+   "equal_workflow_without_transport_sha256": true,
+   "one_external_action_each": true,
+   "projections_not_poisoned": true
+  },
+  "controlled_release_passed": true,
+  "sha256": "80e1c7b1790fdf15eeaa91e02215864a116db0079c7e1b05edb694ba78c3eba9",
+  "stock_idea_to_completion": false
+ },
+ "release-api": {
+  "bytes": 30816,
+  "checks": {
+   "approved_proposal_bytes": true,
+   "base_and_worktree_match": true,
+   "complete_stage": true,
+   "exact_receiver_sha": true,
+   "final_report_matches_provider": true,
+   "fixture_provider_final_outputs": true,
+   "one_granted_release_decision": true,
+   "one_received_ref_update": true,
+   "raw_commit_rehash_and_parent": true,
+   "receipt_timestamp_in_release": true,
+   "release_succeeded": true,
+   "run_id_matches": true,
+   "state_readback": true
+  },
+  "sha256": "3d385dde150887048b01de21d83bb5efef540b1474c102c00406da290d645be4"
+ },
+ "release-api-recovery": {
+  "bytes": 45885,
+  "checks": {
+   "approved_release_binding": true,
+   "no_reconciliation_report_files": true,
+   "one_finalizer_reads_approved_proposal_and_both_receipts": true,
+   "one_receiver_update_and_push": true,
+   "one_reconciled_push_and_one_of_each_other_effect": true,
+   "pinned_generation_and_bytes_survive_redelivery": true,
+   "receipt_timed_at_verification": true,
+   "same_receiver_commit": true,
+   "single_git_and_delivery_receipts": true,
+   "terminal_report": true,
+   "unique_operator_settlement": true
+  },
+  "sha256": "abeab35aae6144403952d55e44bd6e0bd2be1a7f37b103c926f35c5862e6ab44"
+ },
+ "release-files": {
+  "bytes": 28168,
+  "checks": {
+   "approved_proposal_bytes": true,
+   "base_and_worktree_match": true,
+   "complete_stage": true,
+   "exact_receiver_sha": true,
+   "final_report_matches_provider": true,
+   "fixture_provider_final_outputs": true,
+   "one_granted_release_decision": true,
+   "one_received_ref_update": true,
+   "raw_commit_rehash_and_parent": true,
+   "receipt_timestamp_in_release": true,
+   "release_succeeded": true,
+   "run_id_matches": true,
+   "state_readback": true
+  },
+  "sha256": "11b6504882469e0b15fb269f3f0dcace13926ace9c6bf4787a2e82f947ba509c"
+ },
+ "stock-p070-r14": {
+  "bytes": 50802,
+  "route": [
+   [
+    "state_1_idea_received",
+    "running"
+   ],
+   [
+    "state_2_proposal_drafted",
+    "running"
+   ],
+   [
+    "state_3_initial_proposal_approval",
+    "waiting_approval"
+   ],
+   [
+    "state_4_proposal_reviewed",
+    "running"
+   ],
+   [
+    "state_5_proposal_refined",
+    "running"
+   ],
+   [
+    "state_5_proposal_refined",
+    "blocked"
+   ],
+   [
+    "state_5_proposal_refined",
+    "running"
+   ],
+   [
+    "state_4_proposal_reviewed",
+    "running"
+   ],
+   [
+    "state_5a_proposal_decomposition_reviewed",
+    "running"
+   ],
+   [
+    "state_6_implementation_approval",
+    "waiting_approval"
+   ],
+   [
+    "state_7_implementation_started",
+    "running"
+   ],
+   [
+    "state_7_implementation_started",
+    "blocked"
+   ]
+  ],
+  "sha256": "87b967fb97feb83f0b5f119afb099443f3cbbd6b2b91c8bc2dd4642adbd84b0f"
+ },
+ "stock-p070-r14.receiver": {
+  "bytes": 771,
+  "sha256": "eb6575a413b069e0c1a7c76beb78bddb8b3e8127f48104fe38d33d1f721f2fa6"
+ },
+ "stock-p070-r4": {
+  "bytes": 50695,
+  "route": [
+   [
+    "state_1_idea_received",
+    "running"
+   ],
+   [
+    "state_2_proposal_drafted",
+    "running"
+   ],
+   [
+    "state_3_initial_proposal_approval",
+    "waiting_approval"
+   ],
+   [
+    "state_4_proposal_reviewed",
+    "running"
+   ],
+   [
+    "state_5_proposal_refined",
+    "running"
+   ],
+   [
+    "state_5_proposal_refined",
+    "blocked"
+   ],
+   [
+    "state_5_proposal_refined",
+    "running"
+   ],
+   [
+    "state_4_proposal_reviewed",
+    "running"
+   ],
+   [
+    "state_5a_proposal_decomposition_reviewed",
+    "running"
+   ],
+   [
+    "state_6_implementation_approval",
+    "waiting_approval"
+   ],
+   [
+    "state_7_implementation_started",
+    "running"
+   ],
+   [
+    "state_7_implementation_started",
+    "blocked"
+   ]
+  ],
+  "sha256": "2a05cb855d21bd23adca7221e70c0fc138061390036b93c03617ed2ac58755ea"
+ },
+ "stock-p070-r4.receiver": {
+  "bytes": 770,
+  "sha256": "bddee41c54fb681c1374716649d2521430146254bc8b859ec982f1c78d66a930"
+ },
+ "stock-p106-r4": {
+  "bytes": 31665,
+  "route": [
+   [
+    "state_1_idea_received",
+    "running"
+   ],
+   [
+    "state_2_proposal_drafted",
+    "running"
+   ],
+   [
+    "state_3_initial_proposal_approval",
+    "waiting_approval"
+   ],
+   [
+    "state_4_proposal_reviewed",
+    "running"
+   ],
+   [
+    "state_5_proposal_refined",
+    "running"
+   ],
+   [
+    "state_5_proposal_refined",
+    "blocked"
+   ],
+   [
+    "state_5_proposal_refined",
+    "running"
+   ],
+   [
+    "state_5_proposal_refined",
+    "blocked"
+   ]
+  ],
+  "sha256": "30dcdb9233e708438ece44a2741c44fffb737c5fb662ff3aeca2fcac6765deaf"
+ },
+ "stock-p106-r4.receiver": {
+  "bytes": 770,
+  "sha256": "fd6cccceabc97b7d06f0c351028b9cf917cab9c126a9dc877bf50f85577e4c9a"
+ },
+ "stock-p106-r5": {
+  "bytes": 41157,
+  "route": [
+   [
+    "state_1_idea_received",
+    "running"
+   ],
+   [
+    "state_2_proposal_drafted",
+    "running"
+   ],
+   [
+    "state_3_initial_proposal_approval",
+    "running"
+   ],
+   [
+    "state_3_initial_proposal_approval",
+    "waiting_approval"
+   ],
+   [
+    "state_4_proposal_reviewed",
+    "running"
+   ],
+   [
+    "state_5_proposal_refined",
+    "running"
+   ],
+   [
+    "state_4_proposal_reviewed",
+    "running"
+   ],
+   [
+    "state_5a_proposal_decomposition_reviewed",
+    "running"
+   ],
+   [
+    "state_5_proposal_refined",
+    "running"
+   ]
+  ],
+  "sha256": "d2121b0bbdace4ef42a18901a89a9f299428bb88f83155ad153d525d88ba2f5c"
+ },
+ "stock-p106-r5.receiver": {
+  "bytes": 770,
+  "sha256": "b39f4cc54747195a834a9419b8d5843fa1627b60d18276025a05882268bc23af"
+ },
+ "verify-load-1": {
+  "bytes": 34258,
+  "sha256": "3120e1b2f6088cd52af739a470720925bc3003e7876d6591516b4533896940c8"
+ },
+ "verify-load-10": {
+  "bytes": 34593,
+  "sha256": "ed23b00d26767490dce156773f74e7eda7c8e270248162bea2e9b220eb9e9afe"
+ }
+}
