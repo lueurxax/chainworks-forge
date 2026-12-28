@@ -1,5 +1,7 @@
 //! A reviewer may use an earlier pass only through its complete immutable
 //! retry lineage. Dispatch normalizes legacy inline assignments first.
+//! A run without the review contract routes reviewers dynamically and never
+//! creates an assignment, so its retry proves the lineage alone.
 use super::*;
 use sqlx::PgConnection;
 
@@ -15,15 +17,36 @@ pub(crate) async fn verify_retry(
     let frontier = payload["p060_input_generation"]
         .as_i64()
         .context("missing reviewer frontier")?;
-    let r: ReviewerAssignmentReference = serde_json::from_value(payload[REFERENCE].clone())?;
     ensure!(
-        payload.get(INLINE).is_none()
-            && r.run_id == run
-            && r.review_pass_id == pass
-            && r.role_id == role
-            && r.frontier == frontier,
+        payload.get(INLINE).is_none(),
         "reviewer assignment unavailable"
     );
+    let reference: Option<ReviewerAssignmentReference> = match payload.get(REFERENCE) {
+        Some(value) => Some(serde_json::from_value(value.clone())?),
+        None => {
+            let contract: Option<String> = sqlx::query_scalar(
+                "SELECT facts->>'context_version' FROM public.publication_guards
+                 WHERE store_id=$1 AND relation='runs' AND identity=$2
+                   AND facts->'context_valid'='1'::JSONB AND facts ? 'context_version'",
+            )
+            .bind(store)
+            .bind(run.to_string())
+            .fetch_optional(&mut *pg)
+            .await?
+            .context("reviewer assignment unavailable")?;
+            ensure!(contract.is_none(), "reviewer assignment unavailable");
+            None
+        }
+    };
+    if let Some(r) = &reference {
+        ensure!(
+            r.run_id == run
+                && r.review_pass_id == pass
+                && r.role_id == role
+                && r.frontier == frontier,
+            "reviewer assignment unavailable"
+        );
+    }
     let mut id = item.to_owned();
     let mut current = payload.clone();
     let mut visited = BTreeSet::new();
@@ -78,10 +101,16 @@ pub(crate) async fn verify_retry(
         id = source;
     }
     ensure!(
-        id == r.source_work_item_id
-            && current["stage_execution_id"] == pass
+        current["stage_execution_id"] == pass
             && current.get(INLINE).is_none()
-            && current[REFERENCE] == payload[REFERENCE],
+            && current.get(REFERENCE) == payload.get(REFERENCE),
+        "reviewer assignment unavailable"
+    );
+    let Some(r) = reference else {
+        return Ok(());
+    };
+    ensure!(
+        id == r.source_work_item_id,
         "reviewer assignment unavailable"
     );
     let value:String=sqlx::query_scalar(
