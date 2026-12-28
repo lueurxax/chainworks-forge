@@ -153,7 +153,4 @@ async fn p039_graphql_middle_run_keeps_incoming_and_held_outgoing_independent() 
     assert!(historical.successor_run_id.is_none());
 }
 
-#[cfg(test)]
-mod pg_fixture {
-    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
-}
+use db::test_postgres as pg_fixture;

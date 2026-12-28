@@ -29,6 +29,7 @@ base64 = { workspace = true }
 libc = "0.2"
 
 [dev-dependencies]
+db = { path = "../db", features = ["test-support"] }
 pg-test-support = { path = "../../test-support/pg-test-support" }
 tempfile = "3"
 tower = { version = "0.5", features = ["util"] }

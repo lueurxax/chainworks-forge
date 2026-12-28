@@ -1016,7 +1016,4 @@ async fn p039_preview_hold_cannot_substitute_another_source() {
     assert!(resp.result.is_none() && resp.error.unwrap().code == -32603);
 }
 
-#[cfg(test)]
-mod pg_fixture {
-    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
-}
+use db::test_postgres as pg_fixture;

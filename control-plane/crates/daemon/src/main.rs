@@ -2585,6 +2585,5 @@ mcp:
 }
 
 #[cfg(test)]
-mod pg_fixture {
-    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
-}
+#[allow(unused_imports)] // used via crate::pg_fixture in bin tests; unused inside historical_control's `mod executable`
+use db::test_postgres as pg_fixture;

@@ -20,7 +20,6 @@ pub use engine::lifecycle_reporter;
 #[path = "../../domain/test-support/records.rs"]
 mod test_records;
 
+// boundary-no-op: waveag-ag2 test-only test_postgres centralization; APIs and boundaries unchanged
 #[cfg(test)]
-mod pg_fixture {
-    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
-}
+use db::test_postgres as pg_fixture;

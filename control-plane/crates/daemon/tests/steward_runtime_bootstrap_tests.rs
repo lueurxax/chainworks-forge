@@ -1,15 +1,3 @@
-use std::sync::Arc;
-
-async fn test_pool() -> sqlx::PgPool {
-    let pool = crate::pg_fixture::open("")
-        .await
-        .expect("isolated PostgreSQL owner");
-    db::writer::register_shared_writer(&pool, Arc::new(db::writer::DbWriter::new(pool.clone())))
-        .await
-        .expect("register shared writer");
-    pool
-}
-
 #[test]
 fn steward_runtime_bootstrap_tests_invalid_config_falls_back_to_default() {
     let temp = tempfile::tempdir().unwrap();
@@ -46,7 +34,7 @@ triggers:
 
 #[tokio::test]
 async fn steward_runtime_bootstrap_tests_config_change_sets_pending_without_work_item() {
-    let pool = test_pool().await;
+    let pool = db::test_postgres::registered_pool().await;
     let temp = tempfile::tempdir().unwrap();
     let catalog_path = temp.path().join("agents.yaml");
     std::fs::write(
@@ -96,9 +84,4 @@ backend_profiles:
         queued.is_none(),
         "bootstrap must set pending state only, not execute Steward analysis"
     );
-}
-
-#[cfg(test)]
-mod pg_fixture {
-    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
 }
