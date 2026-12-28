@@ -552,3 +552,26 @@ async fn review_context_legacy_worktree_actual_dispatch_and_continuation_record_
     assert!(matches!(serde_json::from_str::<Vec<SourceProvenance>>(&row)?.as_slice(), [SourceProvenance::IdeaSeed{run_id,..}] if *run_id==other.run_id));
     Ok(())
 }
+
+/// Every connection to the review owner is busy, so the bounded check gives
+/// up. It has not looked at any policy and may not report a denial.
+#[tokio::test]
+async fn review_context_unanswered_access_check_is_not_recorded_as_denial() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let pool = open("").await?;
+    let owner = db::review_storage::backend_for(&pool).await?.context("review owner")?;
+    for versioned in [false, true] {
+        let request = run(&pool, dir.path()).await?;
+        let held = crate::pg_fixture::occupy(&owner).await?;
+        let error = admit_dispatch_context(&pool, &request, &json!({}), versioned).await.unwrap_err();
+        drop(held);
+        assert_eq!(error.to_string(), "input_context_review_source_check_unavailable");
+        assert!(!format!("{error:#}").contains("denied"), "{error:#}");
+        let (stage, run_status, observed): (String, String, Option<String>) = sqlx::query_as(
+            "SELECT s.status,r.status,s.validation_failure_json FROM stage_executions s JOIN runs r ON r.id=s.run_id WHERE s.id=$1",
+        ).bind(&request.stage_execution_id).fetch_one(&pool).await?;
+        assert_eq!((stage.as_str(), run_status.as_str(), observed), ("running", "running", None));
+        admit_dispatch_context(&pool, &request, &json!({}), versioned).await?;
+    }
+    Ok(())
+}

@@ -49,6 +49,7 @@ pub mod work_queue;
 mod workflow_records;
 pub mod workflow_bundle;
 mod review_context_settlement;
+mod review_source_check;
 pub(crate) mod review_context_shadow;
 pub mod worktree;
 pub mod worktree_fingerprint;

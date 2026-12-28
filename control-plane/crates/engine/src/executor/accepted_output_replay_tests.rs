@@ -790,3 +790,121 @@ async fn review_storage_post_accept_recovery_rejects_replaced_attempt_and_change
         assert_eq!(f.calls.load(Ordering::SeqCst), 0);
     }
 }
+
+async fn access_state(f: &Fixture) -> (String, String, String, i64) {
+    sqlx::query_as(
+        "SELECT s.status,r.status,COALESCE(s.validation_failure_json,''),
+            (SELECT COUNT(*) FROM review_source_release_admissions WHERE run_id=r.id)
+         FROM stage_executions s JOIN runs r ON r.id=s.run_id WHERE s.id=$1",
+    ).bind(&f.stage).fetch_one(&f.pool).await.unwrap()
+}
+
+/// PostgreSQL closes the connection that is carrying the access check. Nothing
+/// was decided and nothing was sent, whatever the task was allowed to write.
+#[tokio::test]
+async fn source_access_outage_requeues_the_attempt_before_provider_dispatch() {
+    for write_enabled in [false, true] {
+        let f = running_fixture(false, true).await;
+        if write_enabled {
+            sqlx::query("UPDATE work_items SET payload_json=(payload_json::jsonb||jsonb_build_object('worktree_write_enabled',true))::text WHERE id=$1")
+                .bind(&f.item).execute(&f.pool).await.unwrap();
+        }
+        f.requeue_after_projection_timeout(true).await;
+        let outage = crate::pg_fixture::WriteProbe::install(
+            &f.pool, "publication_guards", "INSERT",
+            "NEW.relation='control_review_unconfined_provider_owners'",
+            "PERFORM pg_terminate_backend(pg_backend_pid())",
+        ).await.unwrap();
+        let outcome = f.executor.process_next_item().await;
+        let item = f.item_row().await;
+        let last_error = item.last_error.clone().unwrap_or_default();
+        assert_eq!(f.calls.load(Ordering::SeqCst), 0, "an undecided check must never start the agent");
+        assert_eq!(item.status, WorkItemStatus::Pending, "write={write_enabled} {outcome:?} {last_error}");
+        assert!(outcome.unwrap());
+        assert_eq!(last_error, "transient_persistence_contention: input_context_review_source_check_unavailable");
+        assert!(item.scheduled_at > chrono::Utc::now(), "the retry keeps the ordinary backoff");
+        let (stage, run, observed, admitted) = access_state(&f).await;
+        assert_eq!((stage.as_str(), run.as_str(), admitted), ("running", "running", 0));
+        assert!(!observed.contains("required_source_access_denied"), "{observed}");
+        assert_eq!(f.execution_count().await, 1);
+
+        outage.remove().await.unwrap();
+        sqlx::query("UPDATE work_items SET scheduled_at='2000-01-01T00:00:00Z' WHERE id=$1")
+            .bind(&f.item).execute(&f.pool).await.unwrap();
+        let _ = f.executor.process_next_item().await;
+        assert_eq!(f.calls.load(Ordering::SeqCst), 1, "the same attempt dispatches once PostgreSQL answers");
+        assert_eq!(f.execution_count().await, 1);
+        assert_eq!(access_state(&f).await.3, 1);
+    }
+}
+
+#[tokio::test]
+async fn source_access_denial_still_fails_the_attempt_and_holds_the_stage() {
+    use db::repos::review_source_access::{configure, PolicyRule, Recipient};
+    let f = running_fixture(false, true).await;
+    configure(&f.pool, f.run, 0, &[PolicyRule {
+        recipient: Recipient::Agent {
+            run_id: f.run, stage_execution_id: f.stage.clone(), role_id: "code_writer".into(),
+            agent_execution_id: f.execution_key.clone(),
+        },
+        source_name: "restricted_review".into(), allowed: false,
+    }]).await.unwrap();
+    f.requeue_after_projection_timeout(true).await;
+    let error = f.executor.process_next_item().await.unwrap_err();
+    assert_eq!(error.to_string(), "input_context_review_source_access_denied");
+    let item = f.item_row().await;
+    assert_eq!(item.status, WorkItemStatus::Failed);
+    assert_eq!(item.last_error.as_deref(), Some("input_context_review_source_access_denied"));
+    let (stage, run, observed, admitted) = access_state(&f).await;
+    assert_eq!((stage.as_str(), run.as_str(), admitted), ("blocked", "blocked", 0));
+    assert!(observed.contains("required_source_access_denied"), "{observed}");
+    assert_eq!(f.calls.load(Ordering::SeqCst), 0);
+}
+
+/// A continuation keeps the existing terminal settlement: its provider has
+/// already worked. Only the recorded reason and the stage hold differ.
+#[tokio::test]
+async fn unanswered_continuation_check_is_not_recorded_as_denial() {
+    use db::repos::{agent_work_continuations, review_source_access::{configure, PolicyRule, Recipient}, runs};
+    for denied in [false, true] {
+        let f = running_fixture(false, true).await;
+        let now = chrono::Utc::now().to_rfc3339();
+        sqlx::query("INSERT INTO command_journal(id,command_type,payload_json,created_at) VALUES ('held-command','ContinueAgentWork','{}',$1)")
+            .bind(&now).execute(&f.pool).await.unwrap();
+        sqlx::query("INSERT INTO agent_work_continuations(id,run_id,stage_execution_id,agent_execution_id,command_journal_id,mode,trigger_kind,status,idempotency_scope,idempotency_key,request_fingerprint_sha256,budget_json,created_at,updated_at) VALUES ('held-continuation',$1,$2,$3,'held-command','provider_session_resurrection','operator_mcp','queued','scope','key',$4,'{}',$5,$5)")
+            .bind(f.run.to_string()).bind(&f.stage).bind(&f.execution_key).bind("a".repeat(64)).bind(&now)
+            .execute(&f.pool).await.unwrap();
+        let continuation = agent_work_continuations::find_by_id(&f.pool, "held-continuation").await.unwrap().unwrap();
+        let run = runs::find_by_id(&f.pool, f.run).await.unwrap().unwrap();
+        let outage = if denied {
+            configure(&f.pool, f.run, 0, &[PolicyRule {
+                recipient: Recipient::Agent {
+                    run_id: f.run, stage_execution_id: f.stage.clone(), role_id: "code_writer".into(),
+                    agent_execution_id: f.execution_key.clone(),
+                },
+                source_name: "restricted_review".into(), allowed: false,
+            }]).await.unwrap();
+            None
+        } else {
+            Some(crate::pg_fixture::WriteProbe::install(
+                &f.pool, "publication_guards", "INSERT",
+                "NEW.relation='control_review_unconfined_provider_owners'",
+                "PERFORM pg_terminate_backend(pg_backend_pid())",
+            ).await.unwrap())
+        };
+        let held = f.executor.hold_continuation_for_source_access(&run, &continuation, "review", "codex", None, None).await;
+        if let Some(outage) = outage { outage.remove().await.unwrap(); }
+        assert!(held.unwrap(), "either way the provider must not be reattached");
+        let settled = agent_work_continuations::find_by_id(&f.pool, "held-continuation").await.unwrap().unwrap();
+        assert_eq!(settled.status, "failed");
+        let (stage, _, observed, admitted) = access_state(&f).await;
+        let (reason, status) = if denied {
+            ("input_context_preflight_failed: required_source_access_denied", "blocked")
+        } else {
+            ("input_context_preflight_failed: review_source_check_unavailable", "running")
+        };
+        assert_eq!(settled.failure_reason.as_deref(), Some(reason));
+        assert_eq!((stage.as_str(), admitted), (status, 0));
+        assert_eq!(observed.contains("required_source_access_denied"), denied, "{observed}");
+    }
+}
