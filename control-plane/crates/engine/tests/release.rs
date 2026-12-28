@@ -2,6 +2,8 @@
 mod p117_historical_upload;
 #[path = "support/p117_release_supervision.rs"]
 mod p117_release_supervision;
+#[path = "support/undispatched_release.rs"]
+mod undispatched_release;
 #[path = "support/versioned_release_pairs.rs"]
 mod versioned_release_pairs;
 
