@@ -8,7 +8,7 @@ use db::repos::{
 };
 use domain::agent::AgentStatus;
 use domain::events::DomainEvent;
-use domain::ids::{AgentExecutionId, StageExecutionId};
+use domain::ids::{AgentExecutionId, RunId, StageExecutionId};
 use domain::review_context::SourceReference;
 use domain::run::{DeliveryConfiguration, Run};
 use domain::side_effect::{EffectKind, PrepareEffectIntent, SideEffectId, SideEffectStatus};
@@ -16,7 +16,7 @@ use serde::{de::DeserializeOwned, Serialize};
 use serde_json::{json, Value};
 use sqlx::{Postgres, Transaction};
 
-use super::{sanitize_release_error, BackgroundExecutor};
+use super::{attempt_settlement::Patience, sanitize_release_error, BackgroundExecutor};
 use crate::release::record_evidence::{self, Evidence};
 use crate::release::supervision::{self, ReleaseOptions};
 use crate::release::{
@@ -52,6 +52,21 @@ struct EffectResult<T> {
 }
 
 impl BackgroundExecutor {
+    /// Waits for the answer: without it the caller would settle the item as an
+    /// ordinary failure and take the held release away from the operator.
+    pub(super) async fn operator_holds_release(
+        &self,
+        run: RunId,
+        execution: AgentExecutionId,
+    ) -> Result<bool> {
+        let execution = execution.to_string();
+        self.answered(Patience::UntilAnswered, &execution, "release hold", || async {
+            Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM workflow_native_release_holds WHERE run_id=$1 AND agent_execution_id=$2)")
+                .bind(run.to_string()).bind(&execution).fetch_one(&self.pool).await?)
+        })
+        .await
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) async fn process_record_release(
         &self,
@@ -128,9 +143,7 @@ impl BackgroundExecutor {
         }
         .await;
         if result.is_err() {
-            let held: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM workflow_native_release_holds WHERE run_id=$1 AND agent_execution_id=$2)")
-                .bind(run.id.to_string()).bind(execution.to_string()).fetch_one(&self.pool).await?;
-            if held {
+            if self.operator_holds_release(run.id, execution).await? {
                 // Preserve the work-item grant even if verification failed while
                 // the worker was alive. The same operator path settles crashes.
                 return Err(AwaitingNativeReceipt.into());

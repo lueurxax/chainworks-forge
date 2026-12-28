@@ -1,5 +1,6 @@
 use domain::error_sanitizer::sanitize_error_for_storage;
 use super::*;
+use super::attempt_settlement::{Patience, SettlementInterrupted};
 
 #[derive(Debug, thiserror::Error)]
 #[error("accepted_output_completion_pending")]
@@ -52,18 +53,24 @@ impl BackgroundExecutor {
         captured: &WorkItem,
         expected: Option<domain::ids::AgentExecutionId>,
         outcome: Result<()>,
+        patience: Patience,
     ) -> Result<()> {
-        let outcome = self.reconcile_accepted_processing_result(&captured.id, expected, outcome).await;
+        let outcome = self.reconcile_accepted_processing_result(&captured.id, expected, outcome, patience).await;
         let Err(original) = outcome else { return Ok(()); };
         if original.is::<AcceptedOutputCompletionPending>()
+            || original.is::<SettlementInterrupted>()
             || original.is::<UndecidedBeforeDispatch>()
             || !is_new_storage_retry_error(&original)
             || captured.kind != WorkItemKind::InvokeAgent
         {
             return Err(original);
         }
-        if self.ordinary_read_only_storage_retry(captured, expected).await.unwrap_or(false) {
-            return Err(original);
+        match self.answered(patience, &captured.id, "retry eligibility", || {
+            self.ordinary_read_only_storage_retry(captured, expected)
+        }).await {
+            Ok(true) => return Err(original),
+            Err(error) if error.is::<SettlementInterrupted>() => return Err(error),
+            Ok(false) | Err(_) => {}
         }
         // A volatile Running hold cannot fence an unaccepted external effect
         // across startup recovery. The existing outer fail_attempt CAS makes
@@ -167,15 +174,22 @@ impl BackgroundExecutor {
         item_id: &str,
         expected: Option<domain::ids::AgentExecutionId>,
         outcome: Result<()>,
+        patience: Patience,
     ) -> Result<()> {
         let Err(original) = outcome else {
             return Ok(());
         };
-        match self
-            .work_queue
-            .complete_accepted_output_attempt(item_id, expected)
-            .await
-        {
+        // A deferred completion proved the acceptance. The terminal sweep
+        // finishes it, so there is no answer left to wait for here.
+        let accepted = self.answered(patience, item_id, "accepted output", || async {
+            match self.work_queue.complete_accepted_output_attempt(item_id, expected).await {
+                Err(error) if error.is::<work_items::AcceptedWorkflowOutputCompletionDeferred>() => {
+                    Ok(Err(error))
+                }
+                answer => answer.map(Ok),
+            }
+        }).await.and_then(|answer| answer);
+        match accepted {
             Ok(true) => {
                 warn!(item_id, error = %sanitize_error_for_storage(&original.to_string(), 1024),
                     "Preserved accepted workflow outcome after post-commit processing failure");

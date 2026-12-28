@@ -487,6 +487,18 @@ Rules:
   bypassing the cleanup hold, even if its work item retains the running preclaim
   or host-evidence diagnostics fail. General queue APIs keep their intentional
   pending-item settlement semantics.
+- The worker repeats every settlement step that PostgreSQL left unanswered: the
+  accepted-output check, retry eligibility, the check for a release held by the
+  operator, completion, requeue, failure and closing the execution. Until the next startup nothing else returns such an
+  item to the queue, and a check that got no answer proves nothing about the
+  result. Repeats back off to five seconds and use the claimed `attempt_count`
+  as well, because a requeued invocation keeps its `agent_execution_id`. An
+  item that has already moved to another attempt is left alone.
+- An answer ends the repeats, including `publication_outcome_unknown` after a
+  COMMIT without a reply. That fence still needs a restart. A stop also ends
+  the wait and leaves the item `running` with its active claim for startup
+  recovery. See the
+  [settlement source](../../control-plane/crates/engine/src/executor/attempt_settlement.rs).
 - No-op captured-attempt finalizers explicitly finish their queued transaction;
   they do not report dropped-transaction failures to the writer.
 - If recovery is interrupted between phases, the existing startup requeue path
