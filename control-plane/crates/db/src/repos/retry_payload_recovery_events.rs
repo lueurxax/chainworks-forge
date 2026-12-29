@@ -42,7 +42,7 @@ SELECT * FROM changed UNION ALL SELECT * FROM added"#,
     .bind(&event.completed_agent_execution_id)
     .bind(&event.reason_code)
     .bind(&event.mode)
-    .bind(event.repaired)
+    .bind(i64::from(event.repaired))
     .bind(event.current_json.to_string())
     .bind(event.provenance_json.as_ref().map(Value::to_string))
     .bind(event.repaired_fields_json.as_ref().map(Value::to_string))

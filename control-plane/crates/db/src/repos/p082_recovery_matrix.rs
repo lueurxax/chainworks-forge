@@ -823,10 +823,15 @@ pub async fn readbacks_for_run(
            FROM session_events se
            INNER JOIN session_lineages sl ON sl.id = se.lineage_id
            WHERE sl.run_id = $1
-             AND se.details_json IS NOT NULL
-             AND LENGTH(se.details_json) <= $2
-             AND forge.valid_json(se.details_json)
-             AND forge.field(se.details_json,'$.p082_recovery_matrix_readback.scenario_id') IN ('P082-R04', 'P082-R17')
+             AND (
+               CASE
+                 WHEN se.details_json IS NOT NULL
+                   AND LENGTH(se.details_json) <= $2
+                   AND forge.valid_json(se.details_json)
+                 THEN forge.field(se.details_json,'$.p082_recovery_matrix_readback.scenario_id')
+                 ELSE NULL
+               END
+             ) IN ('P082-R04', 'P082-R17')
            ORDER BY se.recorded_at ASC
            LIMIT $3"#,
         &readbacks,
@@ -910,7 +915,7 @@ pub async fn readbacks_for_run(
                     WHEN wi.payload_json IS NOT NULL
                       AND LENGTH(wi.payload_json) <= $2
                       AND forge.valid_json(wi.payload_json)
-                    THEN CASE forge.field(wi.payload_json,'$.xcode_broker_required') WHEN 'true' THEN 1::bigint WHEN 'false' THEN 0::bigint ELSE forge.field(wi.payload_json,'$.xcode_broker_required')::bigint END
+                    THEN CASE forge.field(wi.payload_json,'$.xcode_broker_required') WHEN 'true' THEN true WHEN '1' THEN true WHEN 'false' THEN false WHEN '0' THEN false ELSE NULL END
                     ELSE NULL
                   END AS payload_xcode_broker_required,
                   CASE

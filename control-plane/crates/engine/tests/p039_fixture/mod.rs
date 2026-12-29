@@ -32,7 +32,7 @@ pub(crate) struct Fixture {
 impl Fixture {
     pub(crate) async fn with_reference_count(self, count: usize) -> Self {
         assert!(count >= 1);
-        let raw: String = sqlx::query_scalar("SELECT catalog_snapshot_json FROM runs WHERE id=?")
+        let raw: String = sqlx::query_scalar("SELECT catalog_snapshot_json FROM runs WHERE id=$1")
             .bind(self.input.source_run_id.to_string())
             .fetch_one(&self.pool)
             .await
@@ -49,7 +49,7 @@ impl Fixture {
                 .await;
         }
         let raw = serde_json::to_string(&snapshot).unwrap();
-        sqlx::query("UPDATE runs SET catalog_snapshot_json=?,catalog_snapshot_hash=? WHERE id=?")
+        sqlx::query("UPDATE runs SET catalog_snapshot_json=$1,catalog_snapshot_hash=$2 WHERE id=$3")
             .bind(&raw)
             .bind(hex(&ContentDigest::of(raw.as_bytes())))
             .bind(self.input.source_run_id.to_string())
@@ -75,12 +75,14 @@ impl Fixture {
                 .values()
                 .map(|p| p.as_str().unwrap().to_owned()),
         );
-        for path in paths {
-            let target = self.root.join(&path);
+        for path in &paths {
+            let target = self.root.join(path);
             fs::create_dir_all(target.parent().unwrap()).unwrap();
             fs::copy(repository.join(path), target).unwrap();
         }
-        git(&self.root, &["add", "docs"]);
+        let mut add = vec!["add", "--"];
+        add.extend(paths.iter().map(String::as_str));
+        git(&self.root, &add);
         git_commit(&self.root, "canonical rollout evidence");
         self.seed = serde_json::to_vec(&json!({"title":"Continue bounded implementation work", "rollout_contract_v1":contract})).unwrap();
         fs::write(
@@ -92,7 +94,7 @@ impl Fixture {
             InputReference::Artifact { id } => id,
             _ => unreachable!(),
         };
-        sqlx::query("UPDATE artifacts SET checksum_sha256=?,size_bytes=? WHERE id=?")
+        sqlx::query("UPDATE artifacts SET checksum_sha256=$1,size_bytes=$2 WHERE id=$3")
             .bind(hex(&ContentDigest::of(&self.seed)))
             .bind(self.seed.len() as i64)
             .bind(id.to_string())

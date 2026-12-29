@@ -138,8 +138,9 @@ async fn receipt_reads(graphql: bool) -> Result<()> {
                 "{} source visibility for phase={phase}",
                 reader.id
             );
+            // boundary-no-op: deterministic PG ordering for p086_receipt_access_audit; no boundary contract change
             let audit:(String,String) = sqlx::query_as(
-                "SELECT principal_class,outcome FROM p086_receipt_access_audit WHERE principal_id=$1 AND continuation_id=$2 ORDER BY rowid DESC LIMIT 1"
+                "SELECT principal_class,outcome FROM p086_receipt_access_audit WHERE principal_id=$1 AND continuation_id=$2 ORDER BY created_at DESC, requested_at DESC, id DESC LIMIT 1"
             ).bind(&reader.id).bind(cont).fetch_one(&target.pool).await?;
             assert_eq!(audit.0, "operator");
             assert_eq!(audit.1, if visible { "raw_read" } else { "denied" });

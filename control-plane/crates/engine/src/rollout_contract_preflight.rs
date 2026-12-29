@@ -30,41 +30,18 @@ const DEFAULT_CONTENT_SNAPSHOT_ID: &str = "unknown";
 const ROLLOUT_CONTRACT_SCHEMA_VERSION: &str = "rollout_contract_v1";
 const ROLLOUT_PREFLIGHT_POLICY_KEY: &str = "rollout_contract_preflight";
 const REQUIRED_WHEN_APPLICABLE: &[&str] = &[
-    "gate_aliases",
-    "commands",
-    "migrations",
-    "metrics",
-    "readback_lanes",
-    "readback_fields",
-    "readback_fixture",
-    "operator_report_fields",
-    "hold_conditions",
-    "rollback_disposition",
-    "decision_vocabulary",
-    "negative_fixtures",
-];
+    "gate_aliases", "commands", "migrations", "metrics", "readback_lanes",
+    "readback_fields", "readback_fixture", "operator_report_fields",
+    "hold_conditions", "rollback_disposition", "decision_vocabulary",
+    "negative_fixtures"];
 const ROLLBACK_DISPOSITION_REQUIRED: &[&str] = &["mode", "data_loss_risk"];
 const ALLOWED_TOP_LEVEL_FIELDS: &[&str] = &[
-    "schema_version",
-    "applicability",
-    "gate_aliases",
-    "commands",
-    "migrations",
-    "metrics",
-    "readback_lanes",
-    "readback_fields",
-    "readback_fixture",
-    "operator_report_fields",
-    "hold_conditions",
-    "hold_conditions_detail",
-    "rollback_disposition",
-    "decision_vocabulary",
-    "negative_fixtures",
-    "not_applicable_justification",
-    "not_applicable_justifications",
-    "cutover_policy",
-    "operator_message",
-];
+    "schema_version", "applicability", "gate_aliases", "commands",
+    "migrations", "metrics", "readback_lanes", "readback_fields",
+    "readback_fixture", "operator_report_fields", "hold_conditions",
+    "hold_conditions_detail", "rollback_disposition", "decision_vocabulary",
+    "negative_fixtures", "not_applicable_justification", "not_applicable_justifications",
+    "cutover_policy", "operator_message"];
 const ALLOWED_COMMAND_FIELDS: &[&str] = &["allowlist", "commentary"];
 const ALLOWED_MIGRATION_FIELDS: &[&str] = &["not_applicable", "justification", "description"];
 const ALLOWED_METRIC_FIELDS: &[&str] = &["adoption_metric", "operational_metrics"];
@@ -72,53 +49,27 @@ const ALLOWED_ROLLBACK_FIELDS: &[&str] = &["mode", "data_loss_risk", "steps"];
 const ALLOWED_CUTOVER_FIELDS: &[&str] = &[
     "revision",
     "enforcement_mode_at_cutover",
-    "applicable_to",
-    "grandfathered_rendering",
-    "effective_timestamp_iso8601",
-];
+    "applicable_to", "grandfathered_rendering", "effective_timestamp_iso8601"];
 const ALLOWED_READBACK_LANES: &[&str] = &["run_report", "mcp", "release_receipt", "graphql"];
 const ALLOWED_DATA_LOSS_RISK: &[&str] = &["none", "low", "medium", "high"];
 const ALLOWED_ENFORCEMENT_MODES: &[&str] = &["enforce", "permissive", "disabled"];
 const ALLOWED_DECISION_VOCABULARY: &[&str] = &[
-    "pass",
-    "fail",
-    "waived",
-    "not_applicable",
-    "timeout",
-    "cancelled",
-    "missing_contract",
-    "tamper_detected",
-    "stale",
-    "release",
-    "hold",
-    "waive",
-];
+    "pass", "fail", "waived", "not_applicable", "timeout", "cancelled",
+    "missing_contract", "tamper_detected", "stale", "release",
+    "hold", "waive"];
 const REQUIRED_OPERATOR_READBACK_FIELDS: &[&str] = &[
-    "rollout_contract_status",
-    "rollout_contract_decision",
-    "rollout_contract_failure_reasons",
-    "rollout_contract_waiver_state",
-    "rollout_contract_waiver_expires_at",
-    "rollout_contract_enforcement_mode",
-    "rollout_contract_enforcement_mode_reason",
-    "rollout_contract_hold_conditions",
-    "rollout_contract_rollback_disposition",
-    "rollout_contract_source_lane",
-    "rollout_contract_enabled_state",
-    "rollout_contract_disabled_reason_code",
-    "rollout_contract_action_id",
-    "rollout_contract_operator_message",
-    "rollout_contract_projection_integrity",
-    "rollout_contract_cutover_policy_revision",
-    "rollout_contract_diagnostic_redaction",
-    "rollout_contract_next_steps",
-];
+    "rollout_contract_status", "rollout_contract_decision",
+    "rollout_contract_failure_reasons", "rollout_contract_waiver_state",
+    "rollout_contract_waiver_expires_at", "rollout_contract_enforcement_mode",
+    "rollout_contract_enforcement_mode_reason", "rollout_contract_hold_conditions",
+    "rollout_contract_rollback_disposition", "rollout_contract_source_lane",
+    "rollout_contract_enabled_state", "rollout_contract_disabled_reason_code",
+    "rollout_contract_action_id", "rollout_contract_operator_message",
+    "rollout_contract_projection_integrity", "rollout_contract_cutover_policy_revision",
+    "rollout_contract_diagnostic_redaction", "rollout_contract_next_steps"];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum RolloutContractPreflightAction {
-    Allow,
-    Hold,
-}
+pub enum RolloutContractPreflightAction { Allow, Hold }
 
 #[derive(Clone, Debug)]
 pub struct RolloutContractPreflightEvaluation {
@@ -128,9 +79,7 @@ pub struct RolloutContractPreflightEvaluation {
 }
 
 pub async fn implementation_run_start_rollout_contract_preflight(
-    pool: &PgPool,
-    run: &Run,
-    approved_proposal: Option<&Artifact>,
+    pool: &PgPool, run: &Run, approved_proposal: Option<&Artifact>,
 ) -> Result<RolloutContractPreflightEvaluation> {
     let singleflight_key = preflight_singleflight_key(pool, run, approved_proposal).await?;
     let singleflight_lock = preflight_singleflight_lock(&singleflight_key);
@@ -138,13 +87,8 @@ pub async fn implementation_run_start_rollout_contract_preflight(
 
     let result = match timeout(
         preflight_timeout_duration(),
-        implementation_run_start_rollout_contract_preflight_with_retries(
-            pool,
-            run,
-            approved_proposal,
-        ),
-    )
-    .await
+        implementation_run_start_rollout_contract_preflight_with_retries(pool, run, approved_proposal),
+    ).await
     {
         Ok(result) => result,
         Err(_) => {
@@ -161,35 +105,19 @@ pub async fn implementation_run_start_rollout_contract_preflight(
 }
 
 async fn implementation_run_start_rollout_contract_preflight_with_retries(
-    pool: &PgPool,
-    run: &Run,
-    approved_proposal: Option<&Artifact>,
+    pool: &PgPool, run: &Run, approved_proposal: Option<&Artifact>,
 ) -> Result<RolloutContractPreflightEvaluation> {
     let mut retry_count = 0_i64;
 
     loop {
-        match implementation_run_start_rollout_contract_preflight_inner(
-            pool,
-            run,
-            approved_proposal,
-            retry_count,
-        )
-        .await
+        match implementation_run_start_rollout_contract_preflight_inner(pool, run, approved_proposal, retry_count).await
         {
             Ok(evaluation) => return Ok(evaluation),
             Err(error) if should_retry_preflight_error(&error) => {
                 let Some(backoff_ms) = PREFLIGHT_INFRA_RETRY_BACKOFF_MS.get(retry_count as usize)
                 else {
                     let mode = terminal_failure_enforcement_mode(pool, run).await;
-                    let check = upsert_retry_exhausted_contract_check(
-                        pool,
-                        run,
-                        approved_proposal,
-                        mode,
-                        retry_count,
-                        &error,
-                    )
-                    .await?;
+                    let check = upsert_retry_exhausted_contract_check(pool, run, approved_proposal, mode, retry_count, &error).await?;
                     write_rollout_contract_check_projection(run, &check)?;
                     return Ok(evaluate_terminal_check(check));
                 };
@@ -202,46 +130,27 @@ async fn implementation_run_start_rollout_contract_preflight_with_retries(
 }
 
 async fn implementation_run_start_rollout_contract_preflight_inner(
-    pool: &PgPool,
-    run: &Run,
-    approved_proposal: Option<&Artifact>,
+    pool: &PgPool, run: &Run, approved_proposal: Option<&Artifact>,
     retry_count: i64,
 ) -> Result<RolloutContractPreflightEvaluation> {
     if run.cancellation_requested_at.is_some() {
         let mode = default_rollout_contract_enforcement_mode();
-        let check =
-            upsert_cancelled_contract_check(pool, run, approved_proposal, mode, retry_count)
-                .await?;
+        let check = upsert_cancelled_contract_check(pool, run, approved_proposal, mode, retry_count).await?;
         write_rollout_contract_check_projection(run, &check)?;
         return Ok(evaluate_terminal_check(check));
     }
 
     let current_identity = current_contract_identity(pool, run, approved_proposal).await?;
-    if let Some(check) =
-        rollout_contract_checks::find_terminal_rollout_contract_check_for_run(pool, run.id.inner())
-            .await?
+    if let Some(check) = rollout_contract_checks::find_terminal_rollout_contract_check_for_run(pool, run.id.inner()).await?
     {
-        if approved_proposal.is_some()
-            && terminal_check_can_be_recomputed_after_repair(pool, run, &check).await?
-        {
-            return upsert_current_rollout_contract_check(
-                pool,
-                run,
-                approved_proposal,
-                retry_count,
-            )
-            .await;
-        }
-        let check = if let Some(drift) = current_identity
-            .as_ref()
-            .and_then(|identity| identity.drift_from(&check))
+        if approved_proposal.is_some() && terminal_check_can_be_recomputed_after_repair(pool, run, &check).await?
+        { return upsert_current_rollout_contract_check(pool, run, approved_proposal, retry_count,).await; }
+        let check = if let Some(drift) = current_identity.as_ref().and_then(|identity| identity.drift_from(&check))
         {
             upsert_hash_drift_contract_check(pool, &check, &drift, retry_count).await?
         } else if let Some(integrity) = classify_existing_projection(run, &check)? {
             upsert_projection_integrity_check(pool, &check, integrity, retry_count).await?
-        } else {
-            check
-        };
+        } else { check };
         write_rollout_contract_check_projection(run, &check)?;
         return Ok(evaluate_terminal_check(check));
     }
@@ -250,81 +159,44 @@ async fn implementation_run_start_rollout_contract_preflight_inner(
 }
 
 async fn upsert_current_rollout_contract_check(
-    pool: &PgPool,
-    run: &Run,
-    approved_proposal: Option<&Artifact>,
+    pool: &PgPool, run: &Run, approved_proposal: Option<&Artifact>,
     retry_count: i64,
 ) -> Result<RolloutContractPreflightEvaluation> {
     let policy = effective_preflight_policy(pool, run, Utc::now()).await?;
     let mode = policy.enforcement_mode.clone();
     if !policy.failures.is_empty() {
-        let check = upsert_policy_failure_contract_check(
-            pool,
-            run,
-            approved_proposal,
-            mode,
-            &policy,
-            retry_count,
-        )
-        .await?;
+        let check = upsert_policy_failure_contract_check(pool, run, approved_proposal, mode, &policy, retry_count).await?;
         write_rollout_contract_check_projection(run, &check)?;
         return Ok(evaluate_terminal_check(check));
     }
     if let Some(waiver) = policy.active_waiver.clone() {
-        let check =
-            upsert_waived_contract_check(pool, run, approved_proposal, mode, waiver, retry_count)
-                .await?;
+        let check = upsert_waived_contract_check(pool, run, approved_proposal, mode, waiver, retry_count).await?;
         write_rollout_contract_check_projection(run, &check)?;
         return Ok(evaluate_terminal_check(check));
     }
     if mode == RolloutContractEnforcementMode::Disabled {
-        let disabled =
-            upsert_disabled_contract_check(pool, run, approved_proposal, &policy, retry_count)
-                .await?;
+        let disabled = upsert_disabled_contract_check(pool, run, approved_proposal, &policy, retry_count).await?;
         write_rollout_contract_check_projection(run, &disabled)?;
         return Ok(evaluate_terminal_check(disabled));
     }
 
     let check = if let Some(artifact) = approved_proposal {
-        if let Some(check) =
-            upsert_linted_contract_check(pool, run, artifact, &policy, retry_count).await?
-        {
-            check
-        } else {
-            upsert_missing_contract_check(pool, run, approved_proposal, mode, retry_count).await?
-        }
-    } else {
-        upsert_missing_contract_check(pool, run, approved_proposal, mode, retry_count).await?
-    };
+        if let Some(check) = upsert_linted_contract_check(pool, run, artifact, &policy, retry_count).await?
+        { check } else { upsert_missing_contract_check(pool, run, approved_proposal, mode, retry_count).await? }
+    } else { upsert_missing_contract_check(pool, run, approved_proposal, mode, retry_count).await? };
     write_rollout_contract_check_projection(run, &check)?;
     Ok(evaluate_terminal_check(check))
 }
 
-async fn terminal_check_can_be_recomputed_after_repair(
-    pool: &PgPool,
-    run: &Run,
-    previous: &StoredRolloutContractCheck,
-) -> Result<bool> {
-    if matches!(
-        previous.status,
-        RolloutContractStatus::MissingContract
-            | RolloutContractStatus::Fail
-            | RolloutContractStatus::Timeout
-    ) {
+async fn terminal_check_can_be_recomputed_after_repair(pool: &PgPool, run: &Run, previous: &StoredRolloutContractCheck) -> Result<bool> {
+    if matches!(previous.status, RolloutContractStatus::MissingContract | RolloutContractStatus::Fail | RolloutContractStatus::Timeout) {
         return Ok(true);
     }
 
-    if previous.status != RolloutContractStatus::Stale {
-        return Ok(false);
-    }
+    if previous.status != RolloutContractStatus::Stale { return Ok(false); }
 
-    if previous
-        .failure_reasons
-        .iter()
-        .any(|reason| reason == "stale_rollout_contract_check_hash_drift")
-    {
-        return Ok(true);
-    }
+    if previous.failure_reasons.iter().any(|reason| reason == "stale_rollout_contract_check_hash_drift")
+    { return Ok(true); }
 
     let green_terminal_count: i64 = sqlx::query_scalar(
         r#"SELECT COUNT(*)
@@ -336,79 +208,41 @@ async fn terminal_check_can_be_recomputed_after_repair(
                OR (status = 'waived' AND decision = 'waive')
                OR (status = 'not_applicable' AND decision = 'not_applicable')
              )"#,
-    )
-    .bind(run.id.inner().to_string())
-    .fetch_one(pool)
-    .await
-    .context("count green terminal rollout_contract_checks for drift recompute")?;
+    ).bind(run.id.inner().to_string()).fetch_one(pool).await.context("count green terminal rollout_contract_checks for drift recompute")?;
 
     Ok(green_terminal_count == 0)
 }
 
 #[derive(Clone, Debug)]
 struct CurrentContractIdentity {
-    proposal_id: String,
-    proposal_revision_id: String,
-    proposal_content_hash: String,
-    contract_object_hash: String,
-    content_snapshot_id: String,
+    proposal_id: String, proposal_revision_id: String, proposal_content_hash: String,
+    contract_object_hash: String, content_snapshot_id: String,
 }
 
 #[derive(Clone, Debug)]
-struct ContractIdentityDrift {
-    identity: CurrentContractIdentity,
-    mismatches: Vec<String>,
-}
+struct ContractIdentityDrift { identity: CurrentContractIdentity, mismatches: Vec<String> }
 
 impl CurrentContractIdentity {
     fn drift_from(&self, check: &StoredRolloutContractCheck) -> Option<ContractIdentityDrift> {
         let mut mismatches = Vec::new();
-        if self.proposal_revision_id != check.proposal_revision_id {
-            mismatches.push("proposal_revision_id".to_string());
-        }
-        if self.proposal_content_hash != check.proposal_content_hash {
-            mismatches.push("proposal_content_hash".to_string());
-        }
-        if self.contract_object_hash != check.contract_object_hash {
-            mismatches.push("contract_object_hash".to_string());
-        }
-        if self.content_snapshot_id != check.content_snapshot_id {
-            mismatches.push("content_snapshot_id".to_string());
-        }
-        if mismatches.is_empty() {
-            None
-        } else {
-            Some(ContractIdentityDrift {
-                identity: self.clone(),
-                mismatches,
-            })
-        }
+        if self.proposal_revision_id != check.proposal_revision_id { mismatches.push("proposal_revision_id".to_string()); }
+        if self.proposal_content_hash != check.proposal_content_hash { mismatches.push("proposal_content_hash".to_string()); }
+        if self.contract_object_hash != check.contract_object_hash { mismatches.push("contract_object_hash".to_string()); }
+        if self.content_snapshot_id != check.content_snapshot_id { mismatches.push("content_snapshot_id".to_string()); }
+        if mismatches.is_empty() { None } else { Some(ContractIdentityDrift {identity: self.clone(), mismatches,}) }
     }
 }
 
 fn should_retry_preflight_error(error: &anyhow::Error) -> bool {
-    let messages = error
-        .chain()
-        .map(|cause| cause.to_string())
-        .collect::<Vec<_>>()
-        .join(" | ");
+    let messages = error.chain().map(|cause| cause.to_string()).collect::<Vec<_>>().join(" | ");
     [
-        "upsert rollout_contract_checks",
-        "find terminal rollout_contract_check",
-        "find rollout_contract_check",
-        "rollout contract check not found after upsert",
-        "write rollout contract check projection",
-        "read rollout contract projection",
-        "create projection directory",
-        "create temp projection",
-        "write temp projection",
-        "finish temp projection",
-        "fsync temp projection",
-        "rename temp projection",
-        "fsync projection directory",
-    ]
-    .iter()
-    .any(|marker| messages.contains(marker))
+        "upsert rollout_contract_checks", "find terminal rollout_contract_check",
+        "find rollout_contract_check", "rollout contract check not found after upsert",
+        "write rollout contract check projection", "read rollout contract projection",
+        "create projection directory", "create temp projection",
+        "write temp projection", "finish temp projection", "fsync temp projection",
+        "rename temp projection", "fsync projection directory",
+    ].iter().any(|marker| messages.contains(marker))
 }
 
 type PreflightSingleflightMap = Mutex<HashMap<String, Arc<AsyncMutex<()>>>>;
@@ -416,50 +250,29 @@ type PreflightSingleflightMap = Mutex<HashMap<String, Arc<AsyncMutex<()>>>>;
 static PREFLIGHT_SINGLEFLIGHT: OnceLock<PreflightSingleflightMap> = OnceLock::new();
 
 async fn preflight_singleflight_key(pool: &PgPool, run: &Run, approved_proposal: Option<&Artifact>) -> Result<String> {
-    let revision_id = proposal_metadata_from_artifact(pool,run,approved_proposal).await?
-        .map(|metadata| metadata.proposal_revision_id)
+    let revision_id = proposal_metadata_from_artifact(pool,run,approved_proposal).await?.map(|metadata| metadata.proposal_revision_id)
         .unwrap_or_else(|| DEFAULT_PROPOSAL_REVISION_ID.to_string());
     Ok(format!("{}:{revision_id}", run.id.inner()))
 }
 
 fn preflight_singleflight_lock(key: &str) -> Arc<AsyncMutex<()>> {
     let map = PREFLIGHT_SINGLEFLIGHT.get_or_init(|| Mutex::new(HashMap::new()));
-    let mut locks = map
-        .lock()
-        .expect("rollout preflight singleflight map poisoned");
-    locks
-        .entry(key.to_string())
-        .or_insert_with(|| Arc::new(AsyncMutex::new(())))
-        .clone()
+    let mut locks = map.lock().expect("rollout preflight singleflight map poisoned");
+    locks.entry(key.to_string()).or_insert_with(|| Arc::new(AsyncMutex::new(()))).clone()
 }
 
 fn cleanup_preflight_singleflight_lock(key: &str, lock: &Arc<AsyncMutex<()>>) {
-    let Some(map) = PREFLIGHT_SINGLEFLIGHT.get() else {
-        return;
-    };
-    let mut locks = map
-        .lock()
-        .expect("rollout preflight singleflight map poisoned");
-    if locks
-        .get(key)
-        .is_some_and(|stored| Arc::ptr_eq(stored, lock) && Arc::strong_count(stored) <= 2)
-    {
-        locks.remove(key);
-    }
+    let Some(map) = PREFLIGHT_SINGLEFLIGHT.get() else { return; };
+    let mut locks = map.lock().expect("rollout preflight singleflight map poisoned");
+    if locks.get(key).is_some_and(|stored| Arc::ptr_eq(stored, lock) && Arc::strong_count(stored) <= 2)
+    { locks.remove(key); }
 }
 
-fn preflight_timeout_duration() -> Duration {
-    Duration::from_secs(PREFLIGHT_TIMEOUT_SECONDS as u64)
-}
+fn preflight_timeout_duration() -> Duration { Duration::from_secs(PREFLIGHT_TIMEOUT_SECONDS as u64) }
 
-fn default_rollout_contract_enforcement_mode() -> RolloutContractEnforcementMode {
-    RolloutContractEnforcementMode::Enforce
-}
+fn default_rollout_contract_enforcement_mode() -> RolloutContractEnforcementMode { RolloutContractEnforcementMode::Enforce }
 
-async fn terminal_failure_enforcement_mode(
-    pool: &PgPool,
-    run: &Run,
-) -> RolloutContractEnforcementMode {
+async fn terminal_failure_enforcement_mode(pool: &PgPool, run: &Run) -> RolloutContractEnforcementMode {
     match effective_preflight_policy(pool, run, Utc::now()).await {
         Ok(policy) if policy.failures.is_empty() => policy.enforcement_mode,
         Ok(_) | Err(_) => RolloutContractEnforcementMode::Enforce,
@@ -468,35 +281,21 @@ async fn terminal_failure_enforcement_mode(
 
 #[derive(Clone, Debug)]
 struct EffectivePreflightPolicy {
-    enforcement_mode: RolloutContractEnforcementMode,
-    enforcement_mode_reason_code: Option<String>,
-    enforcement_mode_supplied: bool,
-    active_waiver: Option<serde_json::Value>,
-    failures: Vec<String>,
-    diagnostics: Vec<String>,
+    enforcement_mode: RolloutContractEnforcementMode, enforcement_mode_reason_code: Option<String>,
+    enforcement_mode_supplied: bool, active_waiver: Option<serde_json::Value>,
+    failures: Vec<String>, diagnostics: Vec<String>,
 }
 
-async fn effective_preflight_policy(
-    pool: &PgPool,
-    run: &Run,
-    now: DateTime<Utc>,
-) -> Result<EffectivePreflightPolicy> {
+async fn effective_preflight_policy(pool: &PgPool, run: &Run, now: DateTime<Utc>) -> Result<EffectivePreflightPolicy> {
     let mut policy = EffectivePreflightPolicy {
         enforcement_mode: default_rollout_contract_enforcement_mode(),
-        enforcement_mode_reason_code: None,
-        enforcement_mode_supplied: false,
-        active_waiver: None,
-        failures: Vec::new(),
-        diagnostics: Vec::new(),
+        enforcement_mode_reason_code: None, enforcement_mode_supplied: false,
+        active_waiver: None, failures: Vec::new(), diagnostics: Vec::new(),
     };
 
-    let Some(preflight) = rollout_preflight_policy_value(run)? else {
-        return Ok(policy);
-    };
+    let Some(preflight) = rollout_preflight_policy_value(run)? else { return Ok(policy); };
     let Some(object) = preflight.as_object() else {
-        policy
-            .failures
-            .push("invalid_rollout_contract_preflight_policy: must be an object".to_string());
+        policy.failures.push("invalid_rollout_contract_preflight_policy: must be an object".to_string());
         return Ok(policy);
     };
 
@@ -504,9 +303,7 @@ async fn effective_preflight_policy(
         match validated_policy_record(pool, mode_value, "enforcement_mode", now).await? {
             PolicyRecordValidation::Valid(record) => {
                 let Some(mode) = record.get("mode").and_then(|value| value.as_str()) else {
-                    policy.failures.push(
-                        "invalid_enforcement_mode: enforcement_mode.mode is required".to_string(),
-                    );
+                    policy.failures.push("invalid_enforcement_mode: enforcement_mode.mode is required".to_string());
                     return Ok(policy);
                 };
                 policy.enforcement_mode = match mode {
@@ -514,21 +311,13 @@ async fn effective_preflight_policy(
                     "permissive" => RolloutContractEnforcementMode::Permissive,
                     "disabled" => RolloutContractEnforcementMode::Disabled,
                     other => {
-                        policy.failures.push(format!(
-                            "invalid_enforcement_mode: {other:?} not in {ALLOWED_ENFORCEMENT_MODES:?}"
-                        ));
+                        policy.failures.push(format!("invalid_enforcement_mode: {other:?} not in {ALLOWED_ENFORCEMENT_MODES:?}"));
                         return Ok(policy);
                     }
                 };
                 policy.enforcement_mode_supplied = true;
-                policy.enforcement_mode_reason_code = record
-                    .get("reason_code")
-                    .and_then(|value| value.as_str())
-                    .map(str::to_string);
-                policy.diagnostics.push(format!(
-                    "rollout contract enforcement mode supplied by audited run-start policy: {}",
-                    policy.enforcement_mode
-                ));
+                policy.enforcement_mode_reason_code = record.get("reason_code").and_then(|value| value.as_str()).map(str::to_string);
+                policy.diagnostics.push(format!("rollout contract enforcement mode supplied by audited run-start policy: {}", policy.enforcement_mode));
             }
             PolicyRecordValidation::Invalid(failures) => policy.failures.extend(failures),
         }
@@ -538,20 +327,14 @@ async fn effective_preflight_policy(
         match validated_policy_record(pool, waiver_value, "waiver", now).await? {
             PolicyRecordValidation::Valid(record) => {
                 if record.get("state").and_then(|value| value.as_str()) != Some("active") {
-                    policy
-                        .failures
-                        .push("invalid_waiver.state: waiver.state must be 'active'".to_string());
+                    policy.failures.push("invalid_waiver.state: waiver.state must be 'active'".to_string());
                 }
                 if record.get("decision").and_then(|value| value.as_str()) != Some("waive") {
-                    policy.failures.push(
-                        "invalid_waiver.decision: waiver.decision must be 'waive'".to_string(),
-                    );
+                    policy.failures.push("invalid_waiver.decision: waiver.decision must be 'waive'".to_string());
                 }
                 if policy.failures.is_empty() {
                     policy.active_waiver = Some(serde_json::Value::Object(record.clone()));
-                    policy
-                        .diagnostics
-                        .push("valid scheduling-time rollout contract waiver accepted".to_string());
+                    policy.diagnostics.push("valid scheduling-time rollout contract waiver accepted".to_string());
                 }
             }
             PolicyRecordValidation::Invalid(failures) => policy.failures.extend(failures),
@@ -561,173 +344,86 @@ async fn effective_preflight_policy(
     Ok(policy)
 }
 
-enum PolicyRecordValidation {
-    Valid(serde_json::Map<String, serde_json::Value>),
-    Invalid(Vec<String>),
-}
+enum PolicyRecordValidation { Valid(serde_json::Map<String, serde_json::Value>), Invalid(Vec<String>) }
 
 fn rollout_preflight_policy_value(run: &Run) -> Result<Option<serde_json::Value>> {
-    let Some(raw) = run.delivery_preflight_json.as_deref() else {
-        return Ok(None);
-    };
-    if raw.trim().is_empty() {
-        return Ok(None);
-    }
-    let value: serde_json::Value =
-        serde_json::from_str(raw).context("parse delivery_preflight_json")?;
-    Ok(value
-        .get(ROLLOUT_PREFLIGHT_POLICY_KEY)
-        .or_else(|| value.get("rollout_contract"))
-        .cloned())
+    let Some(raw) = run.delivery_preflight_json.as_deref() else { return Ok(None); };
+    if raw.trim().is_empty() { return Ok(None); }
+    let value: serde_json::Value = serde_json::from_str(raw).context("parse delivery_preflight_json")?;
+    Ok(value.get(ROLLOUT_PREFLIGHT_POLICY_KEY).or_else(|| value.get("rollout_contract")).cloned())
 }
 
-async fn validated_policy_record(
-    pool: &PgPool,
-    value: &serde_json::Value,
-    context: &str,
-    now: DateTime<Utc>,
-) -> Result<PolicyRecordValidation> {
-    let Some(object) = value.as_object() else {
-        return Ok(PolicyRecordValidation::Invalid(vec![format!(
-            "invalid_{context}: must be an object"
-        )]));
-    };
+async fn validated_policy_record(pool: &PgPool, value: &serde_json::Value, context: &str, now: DateTime<Utc>) -> Result<PolicyRecordValidation> {
+    let Some(object) = value.as_object() else { return Ok(PolicyRecordValidation::Invalid(vec![format!("invalid_{context}: must be an object")])); };
     let mut failures = Vec::new();
     failures.extend(check_secret_like_values(value, context));
     if object.get("authorized").and_then(|value| value.as_bool()) != Some(true) {
-        failures.push(format!(
-            "invalid_{context}.authorized: must be true for scheduling-time rollout policy"
-        ));
+        failures.push(format!("invalid_{context}.authorized: must be true for scheduling-time rollout policy"));
     }
     for field in ["principal_id", "audit_event_id", "reason_code"] {
-        if !object
-            .get(field)
-            .and_then(|value| value.as_str())
-            .is_some_and(|value| !value.trim().is_empty())
-        {
-            failures.push(format!(
-                "missing_{context}.{field}: must be a non-empty string"
-            ));
-        }
+        if !object.get(field).and_then(|value| value.as_str()).is_some_and(|value| !value.trim().is_empty())
+        { failures.push(format!("missing_{context}.{field}: must be a non-empty string")); }
     }
-    let enforce_mode_record = context == "enforcement_mode"
-        && object.get("mode").and_then(|value| value.as_str()) == Some("enforce");
+    let enforce_mode_record = context == "enforcement_mode" && object.get("mode").and_then(|value| value.as_str()) == Some("enforce");
     if !enforce_mode_record {
         if let (Some(principal_id), Some(audit_event_id)) = (
             object.get("principal_id").and_then(|value| value.as_str()),
-            object
-                .get("audit_event_id")
-                .and_then(|value| value.as_str()),
+            object.get("audit_event_id").and_then(|value| value.as_str()),
         ) {
             let row: Option<(String, Option<String>, Option<String>)> =
-                sqlx::query_as(
-                    "SELECT command_type, caller_principal_id, caller_principal_class FROM command_journal WHERE id = $1",
-                )
-                    .bind(audit_event_id)
-                    .fetch_optional(pool)
-                    .await
-                    .context("lookup rollout policy audit_event_id in command_journal")?;
+                sqlx::query_as("SELECT command_type, caller_principal_id, caller_principal_class FROM command_journal WHERE id = $1")
+                    .bind(audit_event_id).fetch_optional(pool).await.context("lookup rollout policy audit_event_id in command_journal")?;
             match row {
                 Some((command_type, Some(caller_principal_id), Some(caller_principal_class))) => {
                     if !matches!(command_type.as_str(), "StartRun" | "command.StartRun") {
-                        failures.push(format!(
-                            "invalid_{context}.audit_event_id: command journal entry must be a StartRun command"
-                        ));
+                        failures.push(format!("invalid_{context}.audit_event_id: command journal entry must be a StartRun command"));
                     }
                     if caller_principal_class != "operator" {
-                        failures.push(format!(
-                            "invalid_{context}.audit_event_id: command journal principal class must be operator"
-                        ));
+                        failures.push(format!("invalid_{context}.audit_event_id: command journal principal class must be operator"));
                     }
                     if caller_principal_id.trim().is_empty() || caller_principal_id != principal_id
-                    {
-                        failures.push(format!(
-                            "invalid_{context}.audit_event_id: command journal principal does not match principal_id"
-                        ));
-                    }
+                    { failures.push(format!("invalid_{context}.audit_event_id: command journal principal does not match principal_id")); }
                 }
-                Some(_) => failures.push(format!(
-                    "invalid_{context}.audit_event_id: command journal entry must include operator principal identity"
-                )),
-                None => failures.push(format!(
-                    "missing_{context}.audit_event_id: command journal entry not found"
-                )),
+                Some(_) => failures.push(format!("invalid_{context}.audit_event_id: command journal entry must include operator principal identity")),
+                None => failures.push(format!("missing_{context}.audit_event_id: command journal entry not found")),
             }
         }
     }
     match object.get("expires_at").and_then(|value| value.as_str()) {
         Some(expires_at) => match DateTime::parse_from_rfc3339(expires_at) {
             Ok(expires_at) if expires_at.with_timezone(&Utc) > now => {}
-            Ok(_) => failures.push(format!(
-                "expired_{context}: expires_at must be later than scheduling time"
-            )),
-            Err(_) => failures.push(format!(
-                "invalid_{context}.expires_at: must be an ISO-8601 timestamp string"
-            )),
+            Ok(_) => failures.push(format!("expired_{context}: expires_at must be later than scheduling time")),
+            Err(_) => failures.push(format!("invalid_{context}.expires_at: must be an ISO-8601 timestamp string")),
         },
-        None => failures.push(format!(
-            "missing_{context}.expires_at: TTL-bound rollout policy requires expires_at"
-        )),
+        None => failures.push(format!("missing_{context}.expires_at: TTL-bound rollout policy requires expires_at")),
     }
 
-    if failures.is_empty() {
-        Ok(PolicyRecordValidation::Valid(object.clone()))
-    } else {
-        Ok(PolicyRecordValidation::Invalid(failures))
-    }
+    if failures.is_empty() { Ok(PolicyRecordValidation::Valid(object.clone())) } else { Ok(PolicyRecordValidation::Invalid(failures)) }
 }
 
-fn evaluate_terminal_check(
-    check: StoredRolloutContractCheck,
-) -> RolloutContractPreflightEvaluation {
-    let green = check.lifecycle_state == RolloutContractLifecycleState::Terminal
-        && matches!(
+fn evaluate_terminal_check(check: StoredRolloutContractCheck) -> RolloutContractPreflightEvaluation {
+    let green = check.lifecycle_state == RolloutContractLifecycleState::Terminal && matches!(
             (&check.status, &check.decision),
-            (
-                RolloutContractStatus::Pass,
-                RolloutContractDecision::Release
-            ) | (
+            (RolloutContractStatus::Pass, RolloutContractDecision::Release) | (
                 RolloutContractStatus::Waived,
                 RolloutContractDecision::Waive
-            ) | (
-                RolloutContractStatus::NotApplicable,
-                RolloutContractDecision::NotApplicable
-            )
-        );
+            ) | (RolloutContractStatus::NotApplicable, RolloutContractDecision::NotApplicable));
     let disabled = check.enforcement_mode == RolloutContractEnforcementMode::Disabled;
     let cancelled = check.status == RolloutContractStatus::Cancelled;
-    let action = if cancelled {
-        RolloutContractPreflightAction::Hold
-    } else if green
-        || disabled
+    let action = if cancelled { RolloutContractPreflightAction::Hold } else if green || disabled
         || check.enforcement_mode == RolloutContractEnforcementMode::Permissive
-    {
-        RolloutContractPreflightAction::Allow
-    } else {
-        RolloutContractPreflightAction::Hold
-    };
+    { RolloutContractPreflightAction::Allow } else { RolloutContractPreflightAction::Hold };
 
-    RolloutContractPreflightEvaluation {
-        would_block: cancelled || (!green && !disabled),
-        action,
-        check,
-    }
+    RolloutContractPreflightEvaluation { would_block: cancelled || (!green && !disabled), action, check }
 }
 
 fn rollout_contract_operational_metric_diagnostics(
-    proposal_id: &str,
-    status: &RolloutContractStatus,
-    enforcement_mode: &RolloutContractEnforcementMode,
-    failure_reasons: &[String],
-    declared_operational_metrics: &[String],
+    proposal_id: &str, status: &RolloutContractStatus, enforcement_mode: &RolloutContractEnforcementMode,
+    failure_reasons: &[String], declared_operational_metrics: &[String],
 ) -> Vec<String> {
     let status = status.to_string();
     let enforcement_mode = enforcement_mode.to_string();
-    let failure_labels: Vec<&str> = if failure_reasons.is_empty() {
-        vec!["none"]
-    } else {
-        failure_reasons.iter().map(String::as_str).collect()
-    };
+    let failure_labels: Vec<&str> = if failure_reasons.is_empty() { vec!["none"] } else { failure_reasons.iter().map(String::as_str).collect() };
     let would_block = status != "pass" && status != "waived" && status != "not_applicable";
     let mut diagnostics = Vec::new();
 
@@ -737,9 +433,7 @@ fn rollout_contract_operational_metric_diagnostics(
             sanitize_metric_label(failure_reason)
         ));
     }
-    diagnostics.push(format!(
-        "metric:rollout_contract_enforcement_mode_total{{proposal_id=\"{proposal_id}\",mode=\"{enforcement_mode}\"}}=1"
-    ));
+    diagnostics.push(format!("metric:rollout_contract_enforcement_mode_total{{proposal_id=\"{proposal_id}\",mode=\"{enforcement_mode}\"}}=1"));
     if enforcement_mode == "permissive" {
         diagnostics.push(format!(
             "metric:rollout_contract_permissive_dogfood_total{{proposal_id=\"{proposal_id}\",status=\"{status}\",would_block=\"{would_block}\"}}=1"
@@ -748,104 +442,55 @@ fn rollout_contract_operational_metric_diagnostics(
     if enforcement_mode == "enforce" && would_block {
         diagnostics.push(format!(
             "metric:rollout_contract_run_start_block_total{{proposal_id=\"{proposal_id}\",reason=\"{}\",enforcement_mode=\"enforce\"}}=1",
-            sanitize_metric_label(
-                failure_reasons
-                    .first()
-                    .map(String::as_str)
-                    .unwrap_or("rollout_contract_hold")
-            )
+            sanitize_metric_label(failure_reasons.first().map(String::as_str).unwrap_or("rollout_contract_hold"))
         ));
     }
-    diagnostics.extend(
-        declared_operational_metrics
-            .iter()
-            .map(|metric| format!("declared_operational_metric:{metric}")),
-    );
+    diagnostics.extend(declared_operational_metrics.iter().map(| metric | format!("declared_operational_metric:{metric}")));
     diagnostics
 }
 
 fn append_rollout_contract_operational_metric_diagnostics(
-    diagnostics: &mut Vec<String>,
-    proposal_id: &str,
-    status: &RolloutContractStatus,
-    enforcement_mode: &RolloutContractEnforcementMode,
-    failure_reasons: &[String],
+    diagnostics: &mut Vec<String>, proposal_id: &str, status: &RolloutContractStatus,
+    enforcement_mode: &RolloutContractEnforcementMode, failure_reasons: &[String],
     declared_operational_metrics: &[String],
 ) {
     diagnostics.extend(rollout_contract_operational_metric_diagnostics(
-        proposal_id,
-        status,
-        enforcement_mode,
-        failure_reasons,
+        proposal_id, status, enforcement_mode, failure_reasons,
         declared_operational_metrics,
     ));
     if status == &RolloutContractStatus::Waived {
         diagnostics.push(format!(
             "metric:rollout_contract_waiver_total{{proposal_id=\"{proposal_id}\",reason=\"{}\",waiver_state=\"active\"}}=1",
-            sanitize_metric_label(
-                failure_reasons
-                    .first()
-                    .map(String::as_str)
-                    .unwrap_or("scheduling_time_waiver")
-            )
+            sanitize_metric_label(failure_reasons.first().map(String::as_str).unwrap_or("scheduling_time_waiver"))
         ));
     }
     if status == &RolloutContractStatus::Cancelled {
         diagnostics.push(format!(
             "metric:rollout_contract_preflight_cancelled_total{{proposal_id=\"{proposal_id}\",reason=\"{}\"}}=1",
-            sanitize_metric_label(
-                failure_reasons
-                    .first()
-                    .map(String::as_str)
-                    .unwrap_or("rollout_contract_preflight_cancelled")
-            )
+            sanitize_metric_label(failure_reasons.first().map(String::as_str).unwrap_or("rollout_contract_preflight_cancelled"))
         ));
     }
-    if failure_reasons
-        .iter()
-        .any(|reason| reason == "rollout_contract_preflight_retry_exhausted")
-    {
-        diagnostics.push(format!(
-            "metric:rollout_contract_retry_exhausted_total{{proposal_id=\"{proposal_id}\",failure_class=\"infrastructure\"}}=1"
-        ));
-    }
+    if failure_reasons.iter().any(|reason| reason == "rollout_contract_preflight_retry_exhausted")
+    { diagnostics.push(format!("metric:rollout_contract_retry_exhausted_total{{proposal_id=\"{proposal_id}\",failure_class=\"infrastructure\"}}=1")); }
     if failure_reasons.iter().any(|reason| {
-        reason == "stale_rollout_contract_projection"
-            || reason == "tamper_detected_rollout_contract_projection"
+        reason == "stale_rollout_contract_projection" || reason == "tamper_detected_rollout_contract_projection"
     }) {
         diagnostics.push(format!(
             "metric:rollout_contract_tamper_or_stale_projection_total{{proposal_id=\"{proposal_id}\",projection_integrity=\"{}\"}}=1",
-            if failure_reasons
-                .iter()
-                .any(|reason| reason == "tamper_detected_rollout_contract_projection")
-            {
-                "tamper_suspect"
-            } else {
-                "stale"
-            }
+            if failure_reasons.iter().any(|reason| reason == "tamper_detected_rollout_contract_projection")
+            { "tamper_suspect" } else { "stale" }
         ));
     }
 }
 
 fn sanitize_metric_label(value: &str) -> String {
-    value
-        .chars()
-        .map(|ch| match ch {
-            'a'..='z' | 'A'..='Z' | '0'..='9' | '_' | '-' | '.' | ':' => ch,
-            _ => '_',
-        })
-        .collect()
+    value.chars().map(| ch | match ch {'a'..='z' | 'A'..='Z' | '0'..='9' | '_' | '-' | '.' | ':' => ch, _ => '_',}).collect()
 }
 
 fn bounded_diagnostic(message: String) -> String {
     const MAX_DIAGNOSTIC_CHARS: usize = 768;
-    if message.chars().count() <= MAX_DIAGNOSTIC_CHARS {
-        return message;
-    }
-    let mut bounded = message
-        .chars()
-        .take(MAX_DIAGNOSTIC_CHARS.saturating_sub(12))
-        .collect::<String>();
+    if message.chars().count() <= MAX_DIAGNOSTIC_CHARS { return message; }
+    let mut bounded = message.chars().take(MAX_DIAGNOSTIC_CHARS.saturating_sub(12)).collect::<String>();
     bounded.push_str("...<truncated>");
     bounded
 }
@@ -863,54 +508,35 @@ fn scrub_diagnostic_for_workspace(message: String, workspace_root: &str) -> (Str
 
 fn scrub_diagnostics_for_run(run: &Run, diagnostics: Vec<String>) -> (Vec<String>, String) {
     let mut redacted = false;
-    let diagnostics = diagnostics
-        .into_iter()
-        .map(|diagnostic| {
-            let (diagnostic, scrubbed) =
-                scrub_diagnostic_for_workspace(diagnostic, &run.workspace_root);
+    let diagnostics = diagnostics.into_iter().map(|diagnostic| {
+            let (diagnostic, scrubbed) = scrub_diagnostic_for_workspace(diagnostic, &run.workspace_root);
             redacted |= scrubbed;
             diagnostic
-        })
-        .collect();
+        }).collect();
     let redaction_state = if redacted { "partial" } else { "none" }.to_string();
     (diagnostics, redaction_state)
 }
 
 async fn upsert_linted_contract_check(
-    pool: &PgPool,
-    run: &Run,
-    approved_proposal: &Artifact,
-    policy: &EffectivePreflightPolicy,
-    retry_count: i64,
+    pool: &PgPool, run: &Run, approved_proposal: &Artifact,
+    policy: &EffectivePreflightPolicy, retry_count: i64,
 ) -> Result<Option<StoredRolloutContractCheck>> {
     let now = Utc::now();
-    let metadata = proposal_metadata_from_artifact(pool, run, Some(approved_proposal)).await?
-        .unwrap_or_else(ProposalMetadata::unknown);
+    let metadata = proposal_metadata_from_artifact(pool, run, Some(approved_proposal)).await?.unwrap_or_else(ProposalMetadata::unknown);
     let invalid_artifact = |reason: &str, diagnostic: String| {
         let reasons = vec![reason.to_string()];
         let diagnostics = vec![bounded_diagnostic(diagnostic)];
         async move {
             upsert_invalid_rollout_contract_check_from_artifact(
-                pool,
-                run,
-                approved_proposal,
-                policy.enforcement_mode.clone(),
-                retry_count,
-                reasons,
-                diagnostics,
-            )
-            .await
-            .map(Some)
+                pool, run, approved_proposal, policy.enforcement_mode.clone(),
+                retry_count, reasons, diagnostics,
+            ).await.map(Some)
         }
     };
     let proposal_path = match rollout_input_path(run, approved_proposal) {
         Ok(path) => path,
         Err(error) => {
-            return invalid_artifact(
-                "unsafe_approved_proposal_artifact_path",
-                format!("approved proposal artifact path rejected: {error}"),
-            )
-            .await;
+            return invalid_artifact("unsafe_approved_proposal_artifact_path", format!("approved proposal artifact path rejected: {error}")).await;
         }
     };
     let data = match read_proposal_input(pool, run, approved_proposal, &proposal_path).await {
@@ -920,8 +546,7 @@ async fn upsert_linted_contract_check(
             return invalid_artifact(
                 "invalid_approved_proposal_artifact",
                 format!("read approved proposal artifact {}: {error}", proposal_path.display()),
-            )
-            .await;
+            ).await;
         }
     };
     let proposal_value: serde_json::Value = match serde_json::from_slice(&data) {
@@ -930,16 +555,12 @@ async fn upsert_linted_contract_check(
             return invalid_artifact(
                 "invalid_approved_proposal_artifact",
                 format!("parse approved proposal artifact {}: {error}", proposal_path.display()),
-            )
-            .await;
+            ).await;
         }
     };
 
-    let Some(contract_source) =
-        extract_rollout_contract_source(&proposal_value, &proposal_path, &run.workspace_root)?
-    else {
-        return Ok(None);
-    };
+    let Some(contract_source) = extract_rollout_contract_source(&proposal_value, &proposal_path, &run.workspace_root)?
+    else { return Ok(None); };
     let mut lint = lint_rollout_contract(&contract_source.contract, &run.workspace_root);
     lint.failures.extend(contract_source.extraction_failures);
     // Historical checks remain readable. A new review-storage preflight must
@@ -947,364 +568,209 @@ async fn upsert_linted_contract_check(
     if (matches!(metadata.proposal_id.as_str(), "review-storage" | "proposal-115")
         || lint.cutover_policy_revision.as_deref().is_some_and(|r| r.starts_with("review-storage-")))
         && lint.cutover_policy_revision.as_deref() != Some(crate::review_storage_activation::REVISION)
-    {
-        lint.failures.push("stale_review_storage_revision".into());
-    }
+    { lint.failures.push("stale_review_storage_revision".into()); }
     let cutover = effective_cutover_decision(run, &lint, policy);
     let enforcement_mode = cutover.enforcement_mode;
     let (status, decision, failure_reasons, diagnostics) = if lint.failures.is_empty() {
-        match (
-            cutover.grandfathered_not_applicable,
-            lint.applicability.as_deref(),
-        ) {
+        match (cutover.grandfathered_not_applicable, lint.applicability.as_deref()) {
             (true, _) => (
-                RolloutContractStatus::NotApplicable,
-                RolloutContractDecision::NotApplicable,
+                RolloutContractStatus::NotApplicable, RolloutContractDecision::NotApplicable,
                 Vec::new(),
-                vec![format!(
-                    "rollout_contract_v1 grandfathered before cutover source={}",
-                    contract_source.source
-                )],
+                vec![format!("rollout_contract_v1 grandfathered before cutover source={}", contract_source.source)],
             ),
             (_, Some("not_applicable")) => (
-                RolloutContractStatus::NotApplicable,
-                RolloutContractDecision::NotApplicable,
+                RolloutContractStatus::NotApplicable, RolloutContractDecision::NotApplicable,
                 Vec::new(),
-                vec![format!(
-                    "rollout_contract_v1 not_applicable source={}",
-                    contract_source.source
-                )],
+                vec![format!("rollout_contract_v1 not_applicable source={}", contract_source.source)],
             ),
             (_, _) => (
-                RolloutContractStatus::Pass,
-                RolloutContractDecision::Release,
+                RolloutContractStatus::Pass, RolloutContractDecision::Release,
                 Vec::new(),
-                vec![format!(
-                    "rollout_contract_v1 passed source={}",
-                    contract_source.source
-                )],
+                vec![format!("rollout_contract_v1 passed source={}", contract_source.source)],
             ),
         }
     } else {
         (
-            RolloutContractStatus::Fail,
-            RolloutContractDecision::Hold,
+            RolloutContractStatus::Fail, RolloutContractDecision::Hold,
             lint.failures.clone(),
-            vec![format!(
-                "rollout_contract_v1 failed source={} failures={}",
-                contract_source.source,
-                lint.failures.len()
-            )],
+            vec![format!("rollout_contract_v1 failed source={} failures={}", contract_source.source, lint.failures.len())],
         )
     };
 
     let mut diagnostics = diagnostics;
     diagnostics.extend(cutover.diagnostics);
     append_rollout_contract_operational_metric_diagnostics(
-        &mut diagnostics,
-        &metadata.proposal_id,
-        &status,
-        &enforcement_mode,
-        &failure_reasons,
-        &lint.operational_metrics,
-    );
+        &mut diagnostics, &metadata.proposal_id, &status, &enforcement_mode,
+        &failure_reasons, &lint.operational_metrics);
 
     let (diagnostics, redaction_state) = scrub_diagnostics_for_run(run, diagnostics);
     let input = UpsertRolloutContractCheck {
-        id: Uuid::new_v4(),
-        run_id: run.id.inner(),
-        proposal_id: metadata.proposal_id,
+        id: Uuid::new_v4(), run_id: run.id.inner(), proposal_id: metadata.proposal_id,
         proposal_revision_id: metadata.proposal_revision_id,
         proposal_content_hash: proposal_content_hash(approved_proposal, &data),
         contract_object_hash: hash_json_value(&contract_source.contract),
-        content_snapshot_id: approved_proposal.id.to_string(),
-        checker_version: CHECKER_VERSION.to_string(),
-        status,
-        decision,
+        content_snapshot_id: approved_proposal.id.to_string(), checker_version: CHECKER_VERSION.to_string(),
+        status, decision,
         lifecycle_state: RolloutContractLifecycleState::Terminal,
-        enforcement_mode,
-        failure_reasons,
-        diagnostics,
-        waiver: None,
-        rollback_disposition: lint.rollback_disposition,
-        projection_integrity: ProjectionIntegrity::Valid,
-        cutover_policy_revision: lint.cutover_policy_revision,
-        redaction_state,
-        retry_count,
-        preflight_timeout_seconds: PREFLIGHT_TIMEOUT_SECONDS,
+        enforcement_mode, failure_reasons, diagnostics, waiver: None,
+        rollback_disposition: lint.rollback_disposition, projection_integrity: ProjectionIntegrity::Valid,
+        cutover_policy_revision: lint.cutover_policy_revision, redaction_state,
+        retry_count, preflight_timeout_seconds: PREFLIGHT_TIMEOUT_SECONDS,
     };
-    rollout_contract_checks::upsert_rollout_contract_check(pool, &input, now)
-        .await
-        .map(Some)
+    rollout_contract_checks::upsert_rollout_contract_check(pool, &input, now).await.map(Some)
 }
 
 struct RunContractCheckSpec {
-    status: RolloutContractStatus,
-    decision: RolloutContractDecision,
-    enforcement_mode: RolloutContractEnforcementMode,
-    failure_reasons: Vec<String>,
-    diagnostics: Vec<String>,
-    waiver: Option<serde_json::Value>,
-    projection_integrity: ProjectionIntegrity,
-    retry_count: i64,
+    status: RolloutContractStatus, decision: RolloutContractDecision,
+    enforcement_mode: RolloutContractEnforcementMode, failure_reasons: Vec<String>,
+    diagnostics: Vec<String>, waiver: Option<serde_json::Value>,
+    projection_integrity: ProjectionIntegrity, retry_count: i64,
     artifact_fallback: bool,
 }
 
 impl RunContractCheckSpec {
     fn new(
-        status: RolloutContractStatus,
-        decision: RolloutContractDecision,
-        enforcement_mode: RolloutContractEnforcementMode,
-        failure_reasons: Vec<String>,
-        diagnostics: Vec<String>,
-        retry_count: i64,
+        status: RolloutContractStatus, decision: RolloutContractDecision,
+        enforcement_mode: RolloutContractEnforcementMode, failure_reasons: Vec<String>,
+        diagnostics: Vec<String>, retry_count: i64,
     ) -> Self {
         Self {
-            status,
-            decision,
-            enforcement_mode,
-            failure_reasons,
-            diagnostics,
-            waiver: None,
-            projection_integrity: ProjectionIntegrity::Valid,
-            retry_count,
-            artifact_fallback: false,
+            status, decision, enforcement_mode, failure_reasons, diagnostics,
+            waiver: None, projection_integrity: ProjectionIntegrity::Valid,
+            retry_count, artifact_fallback: false,
         }
     }
 
     fn hold(
-        status: RolloutContractStatus,
-        enforcement_mode: RolloutContractEnforcementMode,
-        failure_reasons: Vec<String>,
-        diagnostics: Vec<String>,
+        status: RolloutContractStatus, enforcement_mode: RolloutContractEnforcementMode,
+        failure_reasons: Vec<String>, diagnostics: Vec<String>,
         retry_count: i64,
-    ) -> Self {
-        Self::new(
-            status,
-            RolloutContractDecision::Hold,
-            enforcement_mode,
-            failure_reasons,
-            diagnostics,
-            retry_count,
-        )
-    }
+    ) -> Self { Self::new(status, RolloutContractDecision::Hold, enforcement_mode, failure_reasons, diagnostics, retry_count,) }
 }
 
 async fn upsert_run_contract_check(
-    pool: &PgPool,
-    run: &Run,
-    approved_proposal: Option<&Artifact>,
+    pool: &PgPool, run: &Run, approved_proposal: Option<&Artifact>,
     spec: RunContractCheckSpec,
 ) -> Result<StoredRolloutContractCheck> {
     let now = Utc::now();
-    let metadata = proposal_metadata_from_artifact(pool, run, approved_proposal)
-        .await?
-        .unwrap_or_else(|| match approved_proposal {
-            Some(artifact) if spec.artifact_fallback => {
-                ProposalMetadata::unknown_for_artifact(artifact)
-            }
-            _ => ProposalMetadata::unknown(),
-        });
+    let metadata = proposal_metadata_from_artifact(pool, run, approved_proposal).await?.unwrap_or_else(|| match approved_proposal {
+            Some(artifact) if spec.artifact_fallback => { ProposalMetadata::unknown_for_artifact(artifact) }
+            _ => ProposalMetadata::unknown()});
     let mut diagnostics = spec.diagnostics;
     append_rollout_contract_operational_metric_diagnostics(
-        &mut diagnostics,
-        &metadata.proposal_id,
-        &spec.status,
-        &spec.enforcement_mode,
-        &spec.failure_reasons,
-        &[],
-    );
+        &mut diagnostics, &metadata.proposal_id, &spec.status, &spec.enforcement_mode,
+        &spec.failure_reasons, &[]);
     let (diagnostics, redaction_state) = scrub_diagnostics_for_run(run, diagnostics);
     let input = UpsertRolloutContractCheck {
-        id: Uuid::new_v4(),
-        run_id: run.id.inner(),
-        proposal_id: metadata.proposal_id,
+        id: Uuid::new_v4(), run_id: run.id.inner(), proposal_id: metadata.proposal_id,
         proposal_revision_id: metadata.proposal_revision_id,
-        proposal_content_hash: approved_proposal
-            .and_then(|artifact| artifact.checksum_sha256.clone())
-            .map(|hash| format!("sha256:{hash}"))
+        proposal_content_hash: approved_proposal.and_then(|artifact| artifact.checksum_sha256.clone()).map(|hash| format!("sha256:{hash}"))
             .unwrap_or_else(|| DEFAULT_PROPOSAL_CONTENT_HASH.to_string()),
         contract_object_hash: metadata.contract_object_hash,
-        content_snapshot_id: approved_proposal
-            .map(|artifact| artifact.id.to_string())
-            .unwrap_or(metadata.content_snapshot_id),
-        checker_version: CHECKER_VERSION.to_string(),
-        status: spec.status,
+        content_snapshot_id: approved_proposal.map(|artifact| artifact.id.to_string()).unwrap_or(metadata.content_snapshot_id),
+        checker_version: CHECKER_VERSION.to_string(), status: spec.status,
         decision: spec.decision,
         lifecycle_state: RolloutContractLifecycleState::Terminal,
-        enforcement_mode: spec.enforcement_mode,
-        failure_reasons: spec.failure_reasons,
-        diagnostics,
-        waiver: spec.waiver,
-        rollback_disposition: default_rollback_disposition(),
-        projection_integrity: spec.projection_integrity,
-        cutover_policy_revision: None,
-        redaction_state,
-        retry_count: spec.retry_count,
-        preflight_timeout_seconds: PREFLIGHT_TIMEOUT_SECONDS,
+        enforcement_mode: spec.enforcement_mode, failure_reasons: spec.failure_reasons,
+        diagnostics, waiver: spec.waiver, rollback_disposition: default_rollback_disposition(),
+        projection_integrity: spec.projection_integrity, cutover_policy_revision: None,
+        redaction_state, retry_count: spec.retry_count, preflight_timeout_seconds: PREFLIGHT_TIMEOUT_SECONDS,
     };
     rollout_contract_checks::upsert_rollout_contract_check(pool, &input, now).await
 }
 
 async fn upsert_disabled_contract_check(
-    pool: &PgPool,
-    run: &Run,
-    approved_proposal: Option<&Artifact>,
-    policy: &EffectivePreflightPolicy,
-    retry_count: i64,
+    pool: &PgPool, run: &Run, approved_proposal: Option<&Artifact>,
+    policy: &EffectivePreflightPolicy, retry_count: i64,
 ) -> Result<StoredRolloutContractCheck> {
     let spec = RunContractCheckSpec::new(
-        RolloutContractStatus::NotApplicable,
-        RolloutContractDecision::NotApplicable,
-        RolloutContractEnforcementMode::Disabled,
-        Vec::new(),
-        disabled_policy_diagnostics(policy),
-        retry_count,
-    );
+        RolloutContractStatus::NotApplicable, RolloutContractDecision::NotApplicable,
+        RolloutContractEnforcementMode::Disabled, Vec::new(), disabled_policy_diagnostics(policy),
+        retry_count);
     upsert_run_contract_check(pool, run, approved_proposal, spec).await
 }
 
 fn disabled_policy_diagnostics(policy: &EffectivePreflightPolicy) -> Vec<String> {
-    let mut diagnostics = if policy.diagnostics.is_empty() {
-        vec!["rollout contract enforcement mode disabled".to_string()]
-    } else {
+    let mut diagnostics = if policy.diagnostics.is_empty() { vec!["rollout contract enforcement mode disabled".to_string()] } else {
         policy.diagnostics.clone()
     };
     if let Some(reason_code) = &policy.enforcement_mode_reason_code {
-        diagnostics.push(format!(
-            "rollout_contract_enforcement_mode_reason={reason_code}"
-        ));
+        diagnostics.push(format!("rollout_contract_enforcement_mode_reason={reason_code}"));
     }
     diagnostics
 }
 
 async fn upsert_waived_contract_check(
-    pool: &PgPool,
-    run: &Run,
-    approved_proposal: Option<&Artifact>,
-    enforcement_mode: RolloutContractEnforcementMode,
-    waiver: serde_json::Value,
+    pool: &PgPool, run: &Run, approved_proposal: Option<&Artifact>,
+    enforcement_mode: RolloutContractEnforcementMode, waiver: serde_json::Value,
     retry_count: i64,
 ) -> Result<StoredRolloutContractCheck> {
     let mut spec = RunContractCheckSpec::new(
-        RolloutContractStatus::Waived,
-        RolloutContractDecision::Waive,
-        enforcement_mode,
-        Vec::new(),
+        RolloutContractStatus::Waived, RolloutContractDecision::Waive,
+        enforcement_mode, Vec::new(),
         vec!["scheduling-time rollout contract waiver accepted".to_string()],
-        retry_count,
-    );
+        retry_count);
     spec.waiver = Some(waiver);
     upsert_run_contract_check(pool, run, approved_proposal, spec).await
 }
 
 async fn upsert_policy_failure_contract_check(
-    pool: &PgPool,
-    run: &Run,
-    approved_proposal: Option<&Artifact>,
-    enforcement_mode: RolloutContractEnforcementMode,
-    policy: &EffectivePreflightPolicy,
+    pool: &PgPool, run: &Run, approved_proposal: Option<&Artifact>,
+    enforcement_mode: RolloutContractEnforcementMode, policy: &EffectivePreflightPolicy,
     retry_count: i64,
 ) -> Result<StoredRolloutContractCheck> {
-    let diagnostics = if policy.diagnostics.is_empty() {
-        vec!["invalid rollout contract run-start preflight policy".to_string()]
-    } else {
+    let diagnostics = if policy.diagnostics.is_empty() { vec!["invalid rollout contract run-start preflight policy".to_string()] } else {
         policy.diagnostics.clone()
     };
-    let spec = RunContractCheckSpec::hold(
-        RolloutContractStatus::Fail,
-        enforcement_mode,
-        policy.failures.clone(),
-        diagnostics,
-        retry_count,
-    );
+    let spec = RunContractCheckSpec::hold(RolloutContractStatus::Fail, enforcement_mode, policy.failures.clone(), diagnostics, retry_count);
     upsert_run_contract_check(pool, run, approved_proposal, spec).await
 }
 
 async fn upsert_missing_contract_check(
-    pool: &PgPool,
-    run: &Run,
-    approved_proposal: Option<&Artifact>,
-    enforcement_mode: RolloutContractEnforcementMode,
-    retry_count: i64,
+    pool: &PgPool, run: &Run, approved_proposal: Option<&Artifact>,
+    enforcement_mode: RolloutContractEnforcementMode, retry_count: i64,
 ) -> Result<StoredRolloutContractCheck> {
     let mut spec = RunContractCheckSpec::hold(
-        RolloutContractStatus::MissingContract,
-        enforcement_mode,
+        RolloutContractStatus::MissingContract, enforcement_mode,
         vec!["missing_rollout_contract_check".to_string()],
-        vec![
-            "implementation_run_start_rollout_contract_preflight did not find a terminal rollout_contract_check_v1 record"
-                .to_string(),
-        ],
-        retry_count,
-    );
+        vec!["implementation_run_start_rollout_contract_preflight did not find a terminal rollout_contract_check_v1 record".to_string()],
+        retry_count);
     spec.projection_integrity = ProjectionIntegrity::Stale;
     upsert_run_contract_check(pool, run, approved_proposal, spec).await
 }
 
 async fn upsert_invalid_rollout_contract_check_from_artifact(
-    pool: &PgPool,
-    run: &Run,
-    proposal_artifact: &Artifact,
-    enforcement_mode: RolloutContractEnforcementMode,
-    retry_count: i64,
-    failure_reasons: Vec<String>,
-    diagnostics: Vec<String>,
+    pool: &PgPool, run: &Run, proposal_artifact: &Artifact,
+    enforcement_mode: RolloutContractEnforcementMode, retry_count: i64,
+    failure_reasons: Vec<String>, diagnostics: Vec<String>,
 ) -> Result<StoredRolloutContractCheck> {
-    let mut spec = RunContractCheckSpec::hold(
-        RolloutContractStatus::Fail,
-        enforcement_mode,
-        failure_reasons,
-        diagnostics,
-        retry_count,
-    );
+    let mut spec = RunContractCheckSpec::hold(RolloutContractStatus::Fail, enforcement_mode, failure_reasons, diagnostics, retry_count);
     spec.artifact_fallback = true;
     upsert_run_contract_check(pool, run, Some(proposal_artifact), spec).await
 }
 
 async fn record_invalid_artifact_check(
-    pool: &PgPool,
-    run: &Run,
-    proposal_current: &Artifact,
-    retry_count: i64,
-    failure_reasons: Vec<String>,
-    diagnostics: Vec<String>,
+    pool: &PgPool, run: &Run, proposal_current: &Artifact, retry_count: i64,
+    failure_reasons: Vec<String>, diagnostics: Vec<String>,
 ) -> Result<Option<StoredRolloutContractCheck>> {
     let mode = terminal_failure_enforcement_mode(pool, run).await;
-    let check = upsert_invalid_rollout_contract_check_from_artifact(
-        pool,
-        run,
-        proposal_current,
-        mode,
-        retry_count,
-        failure_reasons,
-        diagnostics,
-    )
+    let check = upsert_invalid_rollout_contract_check_from_artifact(pool, run, proposal_current, mode, retry_count, failure_reasons, diagnostics)
     .await?;
     write_rollout_contract_check_projection(run, &check)?;
     Ok(Some(check))
 }
 
 pub(crate) async fn persist_proposal_current_rollout_contract_hold(
-    pool: &PgPool,
-    run: &Run,
-    proposal_current: &Artifact,
-    retry_count: i64,
+    pool: &PgPool, run: &Run, proposal_current: &Artifact, retry_count: i64,
 ) -> Result<Option<StoredRolloutContractCheck>> {
     let proposal_path = match rollout_input_path(run, proposal_current) {
         Ok(path) => path,
         Err(error) => {
             return record_invalid_artifact_check(
-                pool,
-                run,
-                proposal_current,
-                retry_count,
+                pool, run, proposal_current, retry_count,
                 vec!["unsafe_proposal_current_artifact_path".to_string()],
-                vec![bounded_diagnostic(format!(
-                    "proposal_current artifact path rejected before approved_proposal snapshot: {error}"
-                ))],
-            )
-            .await;
+                vec![bounded_diagnostic(format!("proposal_current artifact path rejected before approved_proposal snapshot: {error}"))],
+            ).await;
         }
     };
     let data = match read_proposal_input(pool, run, proposal_current, &proposal_path).await {
@@ -1312,251 +778,148 @@ pub(crate) async fn persist_proposal_current_rollout_contract_hold(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => {
             return record_invalid_artifact_check(
-                pool,
-                run,
-                proposal_current,
-                retry_count,
-                vec!["invalid_proposal_current_artifact".to_string()],
+                pool, run, proposal_current, retry_count, vec!["invalid_proposal_current_artifact".to_string()],
                 vec![bounded_diagnostic(format!(
                     "read proposal_current artifact {} before approved_proposal snapshot: {error}",
                     proposal_path.display()
                 ))],
-            )
-            .await;
+            ).await;
         }
     };
-    let failures =
-        proposal_current_freeze_readiness_failures(&data, &proposal_path, &run.workspace_root)?;
-    if failures.is_empty() {
-        return Ok(None);
-    }
+    let failures = proposal_current_freeze_readiness_failures(&data, &proposal_path, &run.workspace_root)?;
+    if failures.is_empty() { return Ok(None); }
     let diagnostics = vec![bounded_diagnostic(format!(
         "proposal_current failed implementation freeze readiness before approved_proposal snapshot path={} failures={}",
         proposal_path.display(),
         failures.join(",")
     ))];
-    record_invalid_artifact_check(pool, run, proposal_current, retry_count, failures, diagnostics)
-        .await
+    record_invalid_artifact_check(pool, run, proposal_current, retry_count, failures, diagnostics).await
 }
 
 async fn upsert_timeout_contract_check(
-    pool: &PgPool,
-    run: &Run,
-    approved_proposal: Option<&Artifact>,
+    pool: &PgPool, run: &Run, approved_proposal: Option<&Artifact>,
     enforcement_mode: RolloutContractEnforcementMode,
 ) -> Result<StoredRolloutContractCheck> {
     let spec = RunContractCheckSpec::hold(
-        RolloutContractStatus::Timeout,
-        enforcement_mode,
+        RolloutContractStatus::Timeout, enforcement_mode,
         vec!["rollout_contract_preflight_timeout".to_string()],
-        vec![format!(
-            "implementation_run_start_rollout_contract_preflight exceeded {PREFLIGHT_TIMEOUT_SECONDS}s"
-        )],
-        0,
-    );
+        vec![format!("implementation_run_start_rollout_contract_preflight exceeded {PREFLIGHT_TIMEOUT_SECONDS}s")],
+        0);
     upsert_run_contract_check(pool, run, approved_proposal, spec).await
 }
 
 async fn upsert_retry_exhausted_contract_check(
-    pool: &PgPool,
-    run: &Run,
-    approved_proposal: Option<&Artifact>,
-    enforcement_mode: RolloutContractEnforcementMode,
-    retry_count: i64,
+    pool: &PgPool, run: &Run, approved_proposal: Option<&Artifact>,
+    enforcement_mode: RolloutContractEnforcementMode, retry_count: i64,
     last_error: &anyhow::Error,
 ) -> Result<StoredRolloutContractCheck> {
     let spec = RunContractCheckSpec::hold(
-        RolloutContractStatus::Fail,
-        enforcement_mode,
+        RolloutContractStatus::Fail, enforcement_mode,
         vec!["rollout_contract_preflight_retry_exhausted".to_string()],
-        vec![format!(
-            "implementation_run_start_rollout_contract_preflight exhausted {retry_count} infrastructure retries: {last_error}"
-        )],
-        retry_count,
-    );
+        vec![format!("implementation_run_start_rollout_contract_preflight exhausted {retry_count} infrastructure retries: {last_error}")],
+        retry_count);
     upsert_run_contract_check(pool, run, approved_proposal, spec).await
 }
 
 async fn upsert_cancelled_contract_check(
-    pool: &PgPool,
-    run: &Run,
-    approved_proposal: Option<&Artifact>,
-    enforcement_mode: RolloutContractEnforcementMode,
-    retry_count: i64,
+    pool: &PgPool, run: &Run, approved_proposal: Option<&Artifact>,
+    enforcement_mode: RolloutContractEnforcementMode, retry_count: i64,
 ) -> Result<StoredRolloutContractCheck> {
     let spec = RunContractCheckSpec::hold(
-        RolloutContractStatus::Cancelled,
-        enforcement_mode,
+        RolloutContractStatus::Cancelled, enforcement_mode,
         vec!["rollout_contract_preflight_cancelled".to_string()],
         vec![format!(
             "implementation_run_start_rollout_contract_preflight observed cancellation_requested_at={}",
-            run.cancellation_requested_at
-                .map(|timestamp| timestamp.to_rfc3339())
-                .unwrap_or_else(|| "unknown".to_string())
+            run.cancellation_requested_at.map(|timestamp| timestamp.to_rfc3339()).unwrap_or_else(|| "unknown".to_string())
         )],
-        retry_count,
-    );
+        retry_count);
     upsert_run_contract_check(pool, run, approved_proposal, spec).await
 }
 
 #[derive(Clone, Debug)]
-struct ProjectionDrift {
-    status: RolloutContractStatus,
-    projection_integrity: ProjectionIntegrity,
-    failure_reason: String,
-    diagnostics: Vec<String>,
-}
+struct ProjectionDrift { status: RolloutContractStatus, projection_integrity: ProjectionIntegrity, failure_reason: String, diagnostics: Vec<String> }
 
 async fn upsert_derived_check(
-    pool: &PgPool,
-    previous: &StoredRolloutContractCheck,
-    identity: Option<&CurrentContractIdentity>,
-    status: RolloutContractStatus,
-    failure_reason: String,
-    mut diagnostics: Vec<String>,
-    projection_integrity: ProjectionIntegrity,
-    retry_count: i64,
+    pool: &PgPool, previous: &StoredRolloutContractCheck, identity: Option<&CurrentContractIdentity>,
+    status: RolloutContractStatus, failure_reason: String, mut diagnostics: Vec<String>,
+    projection_integrity: ProjectionIntegrity, retry_count: i64,
 ) -> Result<StoredRolloutContractCheck> {
     let now = Utc::now();
     let proposal_id = identity.map_or(&previous.proposal_id, |id| &id.proposal_id);
-    let proposal_revision_id =
-        identity.map_or(&previous.proposal_revision_id, |id| &id.proposal_revision_id);
-    let proposal_content_hash =
-        identity.map_or(&previous.proposal_content_hash, |id| &id.proposal_content_hash);
-    let contract_object_hash =
-        identity.map_or(&previous.contract_object_hash, |id| &id.contract_object_hash);
-    let content_snapshot_id =
-        identity.map_or(&previous.content_snapshot_id, |id| &id.content_snapshot_id);
+    let proposal_revision_id = identity.map_or(&previous.proposal_revision_id, |id| &id.proposal_revision_id);
+    let proposal_content_hash = identity.map_or(&previous.proposal_content_hash, |id| &id.proposal_content_hash);
+    let contract_object_hash = identity.map_or(&previous.contract_object_hash, |id| &id.contract_object_hash);
+    let content_snapshot_id = identity.map_or(&previous.content_snapshot_id, |id| &id.content_snapshot_id);
     let failure_reasons = vec![failure_reason];
-    append_rollout_contract_operational_metric_diagnostics(
-        &mut diagnostics,
-        proposal_id,
-        &status,
-        &previous.enforcement_mode,
-        &failure_reasons,
-        &[],
-    );
+    append_rollout_contract_operational_metric_diagnostics(&mut diagnostics, proposal_id, &status, &previous.enforcement_mode, &failure_reasons, &[]);
     let input = UpsertRolloutContractCheck {
-        id: Uuid::new_v4(),
-        run_id: previous.run_id,
-        proposal_id: proposal_id.clone(),
-        proposal_revision_id: proposal_revision_id.clone(),
-        proposal_content_hash: proposal_content_hash.clone(),
-        contract_object_hash: contract_object_hash.clone(),
-        content_snapshot_id: content_snapshot_id.clone(),
-        checker_version: CHECKER_VERSION.to_string(),
-        status,
-        decision: RolloutContractDecision::Hold,
+        id: Uuid::new_v4(), run_id: previous.run_id, proposal_id: proposal_id.clone(),
+        proposal_revision_id: proposal_revision_id.clone(), proposal_content_hash: proposal_content_hash.clone(),
+        contract_object_hash: contract_object_hash.clone(), content_snapshot_id: content_snapshot_id.clone(),
+        checker_version: CHECKER_VERSION.to_string(), status, decision: RolloutContractDecision::Hold,
         lifecycle_state: RolloutContractLifecycleState::Terminal,
-        enforcement_mode: previous.enforcement_mode.clone(),
-        failure_reasons,
-        diagnostics,
-        waiver: previous.waiver.clone(),
+        enforcement_mode: previous.enforcement_mode.clone(), failure_reasons,
+        diagnostics, waiver: previous.waiver.clone(),
         rollback_disposition: previous.rollback_disposition.clone(),
         projection_integrity,
         cutover_policy_revision: previous.cutover_policy_revision.clone(),
-        redaction_state: previous.redaction_state.clone(),
-        retry_count: previous.retry_count.max(retry_count),
+        redaction_state: previous.redaction_state.clone(), retry_count: previous.retry_count.max(retry_count),
         preflight_timeout_seconds: previous.preflight_timeout_seconds,
     };
     rollout_contract_checks::upsert_rollout_contract_check(pool, &input, now).await
 }
 
 async fn upsert_projection_integrity_check(
-    pool: &PgPool,
-    previous: &StoredRolloutContractCheck,
-    drift: ProjectionDrift,
+    pool: &PgPool, previous: &StoredRolloutContractCheck, drift: ProjectionDrift,
     retry_count: i64,
 ) -> Result<StoredRolloutContractCheck> {
-    upsert_derived_check(
-        pool,
-        previous,
-        None,
-        drift.status,
-        drift.failure_reason,
-        drift.diagnostics,
-        drift.projection_integrity,
-        retry_count,
-    )
-    .await
+    upsert_derived_check(pool, previous, None, drift.status, drift.failure_reason, drift.diagnostics, drift.projection_integrity, retry_count).await
 }
 
 async fn upsert_hash_drift_contract_check(
-    pool: &PgPool,
-    previous: &StoredRolloutContractCheck,
-    drift: &ContractIdentityDrift,
+    pool: &PgPool, previous: &StoredRolloutContractCheck, drift: &ContractIdentityDrift,
     retry_count: i64,
 ) -> Result<StoredRolloutContractCheck> {
     upsert_derived_check(
-        pool,
-        previous,
-        Some(&drift.identity),
-        RolloutContractStatus::Stale,
+        pool, previous, Some(&drift.identity), RolloutContractStatus::Stale,
         "stale_rollout_contract_check_hash_drift".to_string(),
         vec![format!(
             "rollout_contract_check terminal record does not match current approved proposal artifact mismatches={}",
             drift.mismatches.join(",")
         )],
-        ProjectionIntegrity::Stale,
-        retry_count,
-    )
-    .await
+        ProjectionIntegrity::Stale, retry_count,
+    ).await
 }
 
 #[derive(Clone, Debug)]
-struct RolloutContractSource {
-    contract: serde_json::Value,
-    source: String,
-    extraction_failures: Vec<String>,
-}
+struct RolloutContractSource { contract: serde_json::Value, source: String, extraction_failures: Vec<String> }
 
 fn rollout_contract_lint_for_bytes(
-    data: &[u8],
-    proposal_path: &std::path::Path,
-    workspace_root: &str,
+    data: &[u8], proposal_path: &std::path::Path, workspace_root: &str,
     invalid_code: &str,
 ) -> Result<(Vec<String>, Option<serde_json::Value>)> {
     let proposal_value: serde_json::Value = match serde_json::from_slice(data) {
         Ok(value) => value,
         Err(_) => return Ok((vec![invalid_code.to_string()], None)),
     };
-    let Some(contract_source) =
-        extract_rollout_contract_source(&proposal_value, proposal_path, workspace_root)?
-    else {
-        return Ok((vec!["missing_rollout_contract_check".to_string()], None));
-    };
+    let Some(contract_source) = extract_rollout_contract_source(&proposal_value, proposal_path, workspace_root)?
+    else { return Ok((vec!["missing_rollout_contract_check".to_string()], None)); };
     let mut lint = lint_rollout_contract(&contract_source.contract, workspace_root);
     lint.failures.extend(contract_source.extraction_failures);
     Ok((lint.failures, Some(contract_source.contract)))
 }
 
 pub(crate) fn approved_proposal_rollout_contract_lint_failures(
-    data: &[u8],
-    proposal_path: &std::path::Path,
-    workspace_root: &str,
-) -> Result<Vec<String>> {
-    Ok(rollout_contract_lint_for_bytes(
-        data,
-        proposal_path,
-        workspace_root,
-        "invalid_approved_proposal_artifact",
-    )?
-    .0)
-}
+    data: &[u8], proposal_path: &std::path::Path, workspace_root: &str,
+) -> Result<Vec<String>> { Ok(rollout_contract_lint_for_bytes(data, proposal_path, workspace_root, "invalid_approved_proposal_artifact",)?.0) }
 
 pub(crate) fn proposal_current_freeze_readiness_prompt_example() -> serde_json::Value {
     let required_readback_fields = REQUIRED_OPERATOR_READBACK_FIELDS.to_vec();
     serde_json::json!({
-        "schema_version": ROLLOUT_CONTRACT_SCHEMA_VERSION,
-        "applicability": "required",
+        "schema_version": ROLLOUT_CONTRACT_SCHEMA_VERSION, "applicability": "required",
         "gate_aliases": ["proposal-NNN", "pNNN"],
-        "commands": {
-            "allowlist": ["./scripts/test-gate.sh proposal-NNN"]
-        },
-        "migrations": {
-            "not_applicable": true,
-            "justification": "No schema migration is required for this proposal."
-        },
+        "commands": { "allowlist": ["./scripts/test-gate.sh proposal-NNN"] },
+        "migrations": { "not_applicable": true, "justification": "No schema migration is required for this proposal." },
         "metrics": {
             "adoption_metric": "proposal_specific_adoption_metric",
             "operational_metrics": ["proposal_specific_operational_metric_total{outcome}"]
@@ -1566,111 +929,52 @@ pub(crate) fn proposal_current_freeze_readiness_prompt_example() -> serde_json::
         "readback_fixture": "control-plane/contracts/rollout/operator-readback/pNNN-full-surface.fixture.json",
         "operator_report_fields": REQUIRED_OPERATOR_READBACK_FIELDS.to_vec(),
         "hold_conditions": [],
-        "rollback_disposition": {
-            "mode": "reviewed_code_revert",
-            "data_loss_risk": "none",
-            "steps": []
-        },
+        "rollback_disposition": { "mode": "reviewed_code_revert", "data_loss_risk": "none", "steps": [] },
         "decision_vocabulary": ["pass", "fail", "waived", "not_applicable", "timeout"],
-        "negative_fixtures": {
-            "invalid_contract": "control-plane/contracts/rollout/negative/pNNN-invalid-contract.json"
-        }
+        "negative_fixtures": { "invalid_contract": "control-plane/contracts/rollout/negative/pNNN-invalid-contract.json" }
     })
 }
 
-pub(crate) fn proposal_current_freeze_readiness_failures(
-    data: &[u8],
-    proposal_path: &std::path::Path,
-    workspace_root: &str,
-) -> Result<Vec<String>> {
-    let (mut failures, contract) = rollout_contract_lint_for_bytes(
-        data,
-        proposal_path,
-        workspace_root,
-        "invalid_proposal_current_artifact",
-    )?;
-    if let Some(contract) = contract {
-        filter_materializable_fixture_failures(&mut failures, &contract, workspace_root);
-    }
+pub(crate) fn proposal_current_freeze_readiness_failures(data: &[u8], proposal_path: &std::path::Path, workspace_root: &str) -> Result<Vec<String>> {
+    let (mut failures, contract) = rollout_contract_lint_for_bytes(data, proposal_path, workspace_root, "invalid_proposal_current_artifact")?;
+    if let Some(contract) = contract { filter_materializable_fixture_failures(&mut failures, &contract, workspace_root); }
     Ok(failures)
 }
 
 pub(crate) fn materialize_missing_rollout_contract_fixture_placeholders(
-    data: &[u8],
-    proposal_path: &std::path::Path,
-    workspace_root: &str,
+    data: &[u8], proposal_path: &std::path::Path, workspace_root: &str,
 ) -> Result<Vec<std::path::PathBuf>> {
-    let proposal_value: serde_json::Value = match serde_json::from_slice(data) {
-        Ok(value) => value,
-        Err(_) => return Ok(Vec::new()),
-    };
-    let Some(contract_source) =
-        extract_rollout_contract_source(&proposal_value, proposal_path, workspace_root)?
-    else {
-        return Ok(Vec::new());
-    };
-    let Some(contract) = contract_source.contract.as_object() else {
-        return Ok(Vec::new());
-    };
+    let proposal_value: serde_json::Value = match serde_json::from_slice(data) { Ok(value) => value, Err(_) => return Ok(Vec::new()) };
+    let Some(contract_source) = extract_rollout_contract_source(&proposal_value, proposal_path, workspace_root)?
+    else { return Ok(Vec::new()); };
+    let Some(contract) = contract_source.contract.as_object() else { return Ok(Vec::new()); };
 
     let mut specs = Vec::new();
-    if let Some(readback_fixture) = contract
-        .get("readback_fixture")
-        .and_then(|value| value.as_str())
-    {
-        specs.push((readback_fixture.to_string(), "readback".to_string()));
-    }
-    if let Some(negative_fixtures) = contract
-        .get("negative_fixtures")
-        .and_then(|value| value.as_object())
-    {
-        for (name, path) in negative_fixtures {
-            if let Some(path) = path.as_str() {
-                specs.push((path.to_string(), format!("negative:{name}")));
-            }
-        }
-    }
+    if let Some(readback_fixture) = contract.get("readback_fixture").and_then(|value| value.as_str())
+    { specs.push((readback_fixture.to_string(), "readback".to_string())); }
+    if let Some(negative_fixtures) = contract.get("negative_fixtures").and_then(|value| value.as_object())
+    { for (name, path) in negative_fixtures {if let Some(path) = path.as_str() {specs.push((path.to_string(), format!("negative:{name}")));}} }
 
     let mut materialized = Vec::new();
     for (relative_path, kind) in specs {
-        if !missing_rollout_fixture_path_is_materializable(&relative_path, workspace_root) {
-            continue;
-        }
+        if !missing_rollout_fixture_path_is_materializable(&relative_path, workspace_root) { continue; }
         let target = std::path::Path::new(workspace_root).join(&relative_path);
-        if target.exists() {
-            continue;
-        }
+        if target.exists() { continue; }
         if let Some(parent) = target.parent() {
-            std::fs::create_dir_all(parent).with_context(|| {
-                format!(
-                    "create rollout contract fixture placeholder directory {}",
-                    parent.display()
-                )
-            })?;
+            std::fs::create_dir_all(parent).with_context(|| {format!("create rollout contract fixture placeholder directory {}", parent.display())})?;
         }
-        let content = if kind == "readback" {
-            rollout_readback_placeholder(&proposal_value, &relative_path)
-        } else {
+        let content = if kind == "readback" { rollout_readback_placeholder(&proposal_value, &relative_path) } else {
             rollout_negative_fixture_placeholder(&proposal_value, &kind)
         };
         let bytes = serde_json::to_vec_pretty(&content)?;
-        std::fs::write(&target, bytes).with_context(|| {
-            format!(
-                "write rollout contract fixture placeholder {}",
-                target.display()
-            )
-        })?;
+        std::fs::write(&target, bytes).with_context(|| {format!("write rollout contract fixture placeholder {}", target.display())})?;
         if let Err(failures) = canonical_repo_path(
             &relative_path,
             "rollout_contract_fixture_placeholder",
-            workspace_root,
-            &["control-plane/contracts/rollout"],
+            workspace_root, &["control-plane/contracts/rollout"],
         ) {
             let _ = std::fs::remove_file(&target);
-            anyhow::bail!(
-                "materialized rollout contract fixture placeholder failed safety check: {}",
-                failures.join("; ")
-            );
+            anyhow::bail!("materialized rollout contract fixture placeholder failed safety check: {}", failures.join("; "));
         }
         materialized.push(target);
     }
@@ -1678,122 +982,76 @@ pub(crate) fn materialize_missing_rollout_contract_fixture_placeholders(
     Ok(materialized)
 }
 
-fn filter_materializable_fixture_failures(
-    failures: &mut Vec<String>,
-    contract: &serde_json::Value,
-    workspace_root: &str,
-) {
-    let Some(contract) = contract.as_object() else {
-        return;
-    };
+fn filter_materializable_fixture_failures(failures: &mut Vec<String>, contract: &serde_json::Value, workspace_root: &str) {
+    let Some(contract) = contract.as_object() else { return; };
 
     let mut ignorable_prefixes = Vec::new();
-    if contract
-        .get("readback_fixture")
-        .and_then(serde_json::Value::as_str)
-        .filter(|path| missing_rollout_fixture_path_is_materializable(path, workspace_root))
-        .is_some()
-    {
-        ignorable_prefixes.push("missing_fixture_path: readback_fixture".to_string());
-    }
-    if let Some(negative_fixtures) = contract
-        .get("negative_fixtures")
-        .and_then(serde_json::Value::as_object)
+    if contract.get("readback_fixture").and_then(serde_json::Value::as_str)
+        .filter(|path| missing_rollout_fixture_path_is_materializable(path, workspace_root)).is_some()
+    { ignorable_prefixes.push("missing_fixture_path: readback_fixture".to_string()); }
+    if let Some(negative_fixtures) = contract.get("negative_fixtures").and_then(serde_json::Value::as_object)
     {
         for (key, value) in negative_fixtures {
-            let Some(path) = value.as_str() else {
-                continue;
-            };
+            let Some(path) = value.as_str() else { continue; };
             if missing_rollout_fixture_path_is_materializable(path, workspace_root) {
                 ignorable_prefixes.push(format!("missing_fixture_path: negative_fixtures.{key}"));
             }
         }
     }
-    failures.retain(|failure| {
-        !ignorable_prefixes
-            .iter()
-            .any(|prefix| failure.starts_with(prefix))
-    });
+    failures.retain(| failure | {!ignorable_prefixes.iter().any(| prefix | failure.starts_with(prefix))});
 }
 
 #[derive(Clone, Debug)]
 struct RolloutContractLint {
-    failures: Vec<String>,
-    applicability: Option<String>,
-    operational_metrics: Vec<String>,
+    failures: Vec<String>, applicability: Option<String>, operational_metrics: Vec<String>,
     cutover_policy_revision: Option<String>,
     cutover_enforcement_mode: Option<RolloutContractEnforcementMode>,
-    cutover_effective_at: Option<DateTime<Utc>>,
-    cutover_applicable_to: Option<String>,
-    cutover_grandfathered_rendering: Option<String>,
-    rollback_disposition: serde_json::Value,
+    cutover_effective_at: Option<DateTime<Utc>>, cutover_applicable_to: Option<String>,
+    cutover_grandfathered_rendering: Option<String>, rollback_disposition: serde_json::Value,
 }
 
 impl Default for RolloutContractLint {
     fn default() -> Self {
         Self {
-            failures: Vec::new(),
-            applicability: None,
-            operational_metrics: Vec::new(),
-            cutover_policy_revision: None,
-            cutover_enforcement_mode: None,
-            cutover_effective_at: None,
-            cutover_applicable_to: None,
-            cutover_grandfathered_rendering: None,
-            rollback_disposition: default_rollback_disposition(),
+            failures: Vec::new(), applicability: None, operational_metrics: Vec::new(),
+            cutover_policy_revision: None, cutover_enforcement_mode: None,
+            cutover_effective_at: None, cutover_applicable_to: None,
+            cutover_grandfathered_rendering: None, rollback_disposition: default_rollback_disposition(),
         }
     }
 }
 
 #[derive(Clone, Debug)]
-struct EffectiveCutoverDecision {
-    enforcement_mode: RolloutContractEnforcementMode,
-    grandfathered_not_applicable: bool,
-    diagnostics: Vec<String>,
-}
+struct EffectiveCutoverDecision { enforcement_mode: RolloutContractEnforcementMode, grandfathered_not_applicable: bool, diagnostics: Vec<String> }
 
-fn effective_cutover_decision(
-    run: &Run,
-    lint: &RolloutContractLint,
-    policy: &EffectivePreflightPolicy,
-) -> EffectiveCutoverDecision {
+fn effective_cutover_decision(run: &Run, lint: &RolloutContractLint, policy: &EffectivePreflightPolicy) -> EffectiveCutoverDecision {
     if policy.enforcement_mode_supplied {
         return EffectiveCutoverDecision {
-            enforcement_mode: policy.enforcement_mode.clone(),
-            grandfathered_not_applicable: false,
+            enforcement_mode: policy.enforcement_mode.clone(), grandfathered_not_applicable: false,
             diagnostics: Vec::new(),
         };
     }
 
     let Some(effective_at) = lint.cutover_effective_at else {
         return EffectiveCutoverDecision {
-            enforcement_mode: policy.enforcement_mode.clone(),
-            grandfathered_not_applicable: false,
+            enforcement_mode: policy.enforcement_mode.clone(), grandfathered_not_applicable: false,
             diagnostics: vec!["rollout_contract_default_enforcement_mode=enforce".to_string()],
         };
     };
 
-    let applies_to_post_ready_starts =
-        lint.cutover_applicable_to.as_deref() == Some("post_ready_implementation_starts");
+    let applies_to_post_ready_starts = lint.cutover_applicable_to.as_deref() == Some("post_ready_implementation_starts");
     if applies_to_post_ready_starts && run.started_at < effective_at {
         return EffectiveCutoverDecision {
             enforcement_mode: policy.enforcement_mode.clone(),
             grandfathered_not_applicable: lint.cutover_grandfathered_rendering.as_deref()
                 == Some("not_applicable"),
-            diagnostics: vec![format!(
-                "rollout_contract_cutover_grandfathered_until={}",
-                effective_at.to_rfc3339()
-            )],
+            diagnostics: vec![format!("rollout_contract_cutover_grandfathered_until={}", effective_at.to_rfc3339())],
         };
     }
 
-    let enforcement_mode = lint
-        .cutover_enforcement_mode
-        .clone()
-        .unwrap_or_else(|| policy.enforcement_mode.clone());
+    let enforcement_mode = lint.cutover_enforcement_mode.clone().unwrap_or_else(|| policy.enforcement_mode.clone());
     EffectiveCutoverDecision {
-        enforcement_mode: enforcement_mode.clone(),
-        grandfathered_not_applicable: false,
+        enforcement_mode: enforcement_mode.clone(), grandfathered_not_applicable: false,
         diagnostics: vec![format!(
             "rollout_contract_cutover_applied revision={} mode={}",
             lint.cutover_policy_revision.as_deref().unwrap_or("unknown"),
@@ -1819,57 +1077,37 @@ fn review_context_retired_sidecar_is_absent(workspace_root: &str) -> bool {
 }
 
 fn extract_rollout_contract_source(
-    proposal: &serde_json::Value,
-    proposal_path: &std::path::Path,
+    proposal: &serde_json::Value, proposal_path: &std::path::Path,
     workspace_root: &str,
 ) -> Result<Option<RolloutContractSource>> {
-    let Some(object) = proposal.as_object() else {
-        return Ok(None);
-    };
-    let has_inline = object.contains_key("rollout_contract_v1")
-        || object.contains_key("inline_rollout_contract_v1")
-        || object.contains_key("p084_self_contract")
-        || object
-            .get("rollout")
-            .and_then(serde_json::Value::as_object)
-            .is_some_and(|rollout| rollout.contains_key("rollout_contract_v1"))
-        || object
-            .get("schema_version")
-            .and_then(|value| value.as_str())
+    let Some(object) = proposal.as_object() else { return Ok(None); };
+    let has_inline = object.contains_key("rollout_contract_v1") || object.contains_key("inline_rollout_contract_v1")
+        || object.contains_key("p084_self_contract") || object.get("rollout").and_then(serde_json::Value::as_object)
+            .is_some_and(|rollout| rollout.contains_key("rollout_contract_v1")) || object.get("schema_version").and_then(|value| value.as_str())
             == Some(ROLLOUT_CONTRACT_SCHEMA_VERSION);
     let has_sidecar = object.contains_key("rollout_contract_sidecar");
     if has_inline && has_sidecar {
         return Ok(Some(extraction_failure_contract(
-            vec![
-                "duplicate_source: inline rollout contract and rollout_contract_sidecar keys are both present"
-                    .to_string(),
-            ],
+            vec!["duplicate_source: inline rollout contract and rollout_contract_sidecar keys are both present".to_string()],
             "duplicate_source",
         )));
     }
 
-    if object
-        .get("schema_version")
-        .and_then(|value| value.as_str())
+    if object.get("schema_version").and_then(|value| value.as_str())
         == Some(ROLLOUT_CONTRACT_SCHEMA_VERSION)
     {
         return Ok(Some(RolloutContractSource {
-            contract: proposal.clone(),
-            source: proposal_path.display().to_string(),
+            contract: proposal.clone(), source: proposal_path.display().to_string(),
             extraction_failures: Vec::new(),
         }));
     }
 
-    if let (Some(canonical), Some(legacy)) = (
-        object.get("rollout_contract_v1"),
-        object.get("inline_rollout_contract_v1"),
-    ) {
+    if let (Some(canonical), Some(legacy)) = (object.get("rollout_contract_v1"), object.get("inline_rollout_contract_v1")) {
         if canonical != legacy {
             return Ok(Some(extraction_failure_contract(
                 vec![
                     "duplicate_source: rollout_contract_v1 and legacy inline_rollout_contract_v1 keys are both present with different values"
-                        .to_string(),
-                ],
+                        .to_string()],
                 "duplicate_source",
             )));
         }
@@ -1891,10 +1129,7 @@ fn extract_rollout_contract_source(
         }));
     }
 
-    if let Some(inline) = object
-        .get("rollout")
-        .and_then(serde_json::Value::as_object)
-        .and_then(|rollout| rollout.get("rollout_contract_v1"))
+    if let Some(inline) = object.get("rollout").and_then(serde_json::Value::as_object).and_then(|rollout| rollout.get("rollout_contract_v1"))
     {
         return Ok(Some(RolloutContractSource {
             contract: inline.clone(),
@@ -1911,15 +1146,10 @@ fn extract_rollout_contract_source(
         }));
     }
 
-    let Some(sidecar) = object.get("rollout_contract_sidecar") else {
-        return Ok(None);
-    };
+    let Some(sidecar) = object.get("rollout_contract_sidecar") else { return Ok(None); };
     let Some(sidecar_path) = sidecar.as_str() else {
         return Ok(Some(extraction_failure_contract(
-            vec![
-                "invalid_rollout_contract_sidecar: rollout_contract_sidecar must be a string"
-                    .to_string(),
-            ],
+            vec!["invalid_rollout_contract_sidecar: rollout_contract_sidecar must be a string".to_string()],
             "invalid_sidecar",
         )));
     };
@@ -1929,111 +1159,60 @@ fn extract_rollout_contract_source(
     // filesystem errors and unsafe legacy paths keep the original validation.
     let resolved_sidecar_path = match sidecar_path {
         "docs/proposals/113/rollout-contract.json"
-            if review_context_retired_sidecar_is_absent(workspace_root) =>
-            "control-plane/contracts/rollout/review-context/rollout-contract.json",
+            if review_context_retired_sidecar_is_absent(workspace_root) => "control-plane/contracts/rollout/review-context/rollout-contract.json",
         path => path,
     };
     let path_failures = check_path_safety_under_root(
         resolved_sidecar_path,
         "rollout_contract_sidecar",
         workspace_root,
-        &["docs/proposals", "control-plane/contracts/rollout"],
-    );
-    if !path_failures.is_empty() {
-        return Ok(Some(extraction_failure_contract(
-            path_failures,
-            "unsafe_sidecar",
-        )));
-    }
+        &["docs/proposals", "control-plane/contracts/rollout"]);
+    if !path_failures.is_empty() { return Ok(Some(extraction_failure_contract(path_failures, "unsafe_sidecar",))); }
 
     let sidecar_abs = match canonical_repo_path(
         resolved_sidecar_path,
         "rollout_contract_sidecar",
         workspace_root,
         &["docs/proposals", "control-plane/contracts/rollout"],
-    ) {
-        Ok(path) => path,
-        Err(failures) => {
-            return Ok(Some(extraction_failure_contract(
-                failures,
-                "unsafe_sidecar",
-            )))
-        }
-    };
+    ) { Ok(path) => path, Err(failures) => {return Ok(Some(extraction_failure_contract(failures, "unsafe_sidecar",)))} };
     let data = match read_bounded_rollout_contract_input(&sidecar_abs) {
         Ok(data) => data,
         Err(error) => {
-            return Ok(Some(extraction_failure_contract(
-                vec![format!(
-                    "sidecar_read_error: {}: {error}",
-                    sidecar_abs.display()
-                )],
-                "sidecar_read_error",
-            )))
+            return Ok(Some(extraction_failure_contract(vec![format!("sidecar_read_error: {}: {error}", sidecar_abs.display())], "sidecar_read_error",)))
         }
     };
     let contract: serde_json::Value = match serde_json::from_slice(&data) {
         Ok(contract) => contract,
-        Err(error) => {
-            return Ok(Some(extraction_failure_contract(
-                vec![format!("sidecar_invalid_json: {error}")],
-                "sidecar_invalid_json",
-            )))
-        }
+        Err(error) => { return Ok(Some(extraction_failure_contract(vec![format!("sidecar_invalid_json: {error}")], "sidecar_invalid_json",))) }
     };
     let mut extraction_failures = Vec::new();
     if (resolved_sidecar_path == "control-plane/contracts/rollout/review-storage/rollout-contract.json"
         || contract.pointer("/cutover_policy/revision").and_then(|v| v.as_str())
             == Some(crate::review_storage_activation::REVISION))
         && format!("{:x}", sha2::Sha256::digest(&data)) != crate::review_storage_activation::DECLARATION
-    {
-        extraction_failures.push("review_storage_declaration_mismatch".into());
-    }
-    Ok(Some(RolloutContractSource {
-        contract,
-        source: sidecar_path.to_string(),
-        extraction_failures,
-    }))
+    { extraction_failures.push("review_storage_declaration_mismatch".into()); }
+    Ok(Some(RolloutContractSource {contract, source: sidecar_path.to_string(), extraction_failures,}))
 }
 
 fn extraction_failure_contract(failures: Vec<String>, source: &str) -> RolloutContractSource {
     RolloutContractSource {
-        contract: serde_json::json!({
-            "schema_version": ROLLOUT_CONTRACT_SCHEMA_VERSION,
-            "applicability": "required"
-        }),
-        extraction_failures: failures,
-        source: source.to_string(),
+        contract: serde_json::json!({"schema_version": ROLLOUT_CONTRACT_SCHEMA_VERSION, "applicability": "required"}),
+        extraction_failures: failures, source: source.to_string(),
     }
 }
 
-fn normalize_p084_self_contract(
-    proposal: &serde_json::Map<String, serde_json::Value>,
-    self_contract: &serde_json::Value,
-) -> serde_json::Value {
+fn normalize_p084_self_contract(proposal: &serde_json::Map<String, serde_json::Value>, self_contract: &serde_json::Value) -> serde_json::Value {
     let mut contract = serde_json::Map::new();
-    contract.insert(
-        "schema_version".to_string(),
-        serde_json::json!(ROLLOUT_CONTRACT_SCHEMA_VERSION),
-    );
+    contract.insert("schema_version".to_string(), serde_json::json!(ROLLOUT_CONTRACT_SCHEMA_VERSION));
 
-    if let Some(applicability) = self_contract.get("applicability").cloned() {
-        contract.insert("applicability".to_string(), applicability);
-    }
-    if let Some(gate_aliases) = self_contract.get("gate_aliases").cloned() {
-        contract.insert("gate_aliases".to_string(), gate_aliases);
-    }
+    if let Some(applicability) = self_contract.get("applicability").cloned() { contract.insert("applicability".to_string(), applicability); }
+    if let Some(gate_aliases) = self_contract.get("gate_aliases").cloned() { contract.insert("gate_aliases".to_string(), gate_aliases); }
     if let Some(readback_fixture) = self_contract.get("readback_fixture").cloned() {
         contract.insert("readback_fixture".to_string(), readback_fixture);
     }
-    if let Some(readback_lanes) = self_contract.get("readback_lanes").cloned() {
-        contract.insert("readback_lanes".to_string(), readback_lanes);
-    }
+    if let Some(readback_lanes) = self_contract.get("readback_lanes").cloned() { contract.insert("readback_lanes".to_string(), readback_lanes); }
     if let Some(required_report_fields) = self_contract.get("required_report_fields").cloned() {
-        contract.insert(
-            "readback_fields".to_string(),
-            required_report_fields.clone(),
-        );
+        contract.insert("readback_fields".to_string(), required_report_fields.clone());
         contract.insert("operator_report_fields".to_string(), required_report_fields);
     }
     if let Some(rollback_disposition) = self_contract.get("rollback_disposition").cloned() {
@@ -2041,126 +1220,66 @@ fn normalize_p084_self_contract(
     }
 
     contract.insert("hold_conditions".to_string(), serde_json::json!([]));
-    contract.insert(
-        "commands".to_string(),
-        serde_json::json!({
-            "allowlist": ["./scripts/test-gate.sh proposal-084"]
-        }),
-    );
+    contract.insert("commands".to_string(), serde_json::json!({"allowlist": ["./scripts/test-gate.sh proposal-084"]}));
     contract.insert(
         "migrations".to_string(),
-        serde_json::json!({
-            "not_applicable": true,
-            "justification": "P084 self-contract normalization does not require an additional migration."
-        }),
-    );
-    contract.insert(
-        "decision_vocabulary".to_string(),
-        serde_json::json!(ALLOWED_DECISION_VOCABULARY),
-    );
-    if let Some(metrics) = normalized_p084_metrics(proposal) {
-        contract.insert("metrics".to_string(), metrics);
-    }
+        serde_json::json!({"not_applicable": true, "justification": "P084 self-contract normalization does not require an additional migration."}));
+    contract.insert("decision_vocabulary".to_string(), serde_json::json!(ALLOWED_DECISION_VOCABULARY));
+    if let Some(metrics) = normalized_p084_metrics(proposal) { contract.insert("metrics".to_string(), metrics); }
     let negative_fixtures = normalized_p084_negative_fixtures(proposal);
-    if negative_fixtures
-        .as_object()
-        .is_some_and(|fixtures| !fixtures.is_empty())
-    {
-        contract.insert("negative_fixtures".to_string(), negative_fixtures);
-    }
+    if negative_fixtures.as_object().is_some_and(|fixtures| !fixtures.is_empty())
+    { contract.insert("negative_fixtures".to_string(), negative_fixtures); }
 
     serde_json::Value::Object(contract)
 }
 
-fn normalized_p084_metrics(
-    proposal: &serde_json::Map<String, serde_json::Value>,
-) -> Option<serde_json::Value> {
+fn normalized_p084_metrics(proposal: &serde_json::Map<String, serde_json::Value>) -> Option<serde_json::Value> {
     let metrics = proposal.get("metrics")?.as_object()?;
     let mut normalized = serde_json::Map::new();
     if let Some(adoption_metric) = metrics.get("adoption_metric") {
-        let adoption_name = adoption_metric
-            .as_object()
-            .and_then(|object| object.get("name"))
-            .and_then(|value| value.as_str())
+        let adoption_name = adoption_metric.as_object().and_then(|object| object.get("name")).and_then(|value| value.as_str())
             .or_else(|| adoption_metric.as_str());
-        if let Some(name) = adoption_name {
-            normalized.insert("adoption_metric".to_string(), serde_json::json!(name));
-        }
+        if let Some(name) = adoption_name { normalized.insert("adoption_metric".to_string(), serde_json::json!(name)); }
     }
     if let Some(operational_metrics) = metrics.get("operational_metrics") {
-        normalized.insert(
-            "operational_metrics".to_string(),
-            operational_metrics.clone(),
-        );
+        normalized.insert("operational_metrics".to_string(), operational_metrics.clone());
     }
     Some(serde_json::Value::Object(normalized))
 }
 
-fn normalized_p084_negative_fixtures(
-    proposal: &serde_json::Map<String, serde_json::Value>,
-) -> serde_json::Value {
+fn normalized_p084_negative_fixtures(proposal: &serde_json::Map<String, serde_json::Value>) -> serde_json::Value {
     let mut fixtures = serde_json::Map::new();
-    if let Some(criteria) = proposal
-        .get("acceptance_criteria")
-        .and_then(|value| value.as_array())
+    if let Some(criteria) = proposal.get("acceptance_criteria").and_then(|value| value.as_array())
     {
         for criterion in criteria {
-            let Some(id) = criterion.get("id").and_then(|value| value.as_str()) else {
-                continue;
-            };
-            let Some(path) = criterion
-                .get("negative_fixture")
-                .and_then(|value| value.as_str())
-            else {
-                continue;
-            };
+            let Some(id) = criterion.get("id").and_then(|value| value.as_str()) else { continue; };
+            let Some(path) = criterion.get("negative_fixture").and_then(|value| value.as_str())
+            else { continue; };
             fixtures.insert(id.to_string(), serde_json::json!(path));
         }
     }
     serde_json::Value::Object(fixtures)
 }
 
-fn check_enum_array_entries(
-    value: &serde_json::Value,
-    field: &str,
-    allowed: &[&str],
-    failures: &mut Vec<String>,
-) {
+fn check_enum_array_entries(value: &serde_json::Value, field: &str, allowed: &[&str], failures: &mut Vec<String>) {
     if let Some(entries) = value.as_array() {
         for (idx, entry) in entries.iter().enumerate() {
             if let Some(entry) = entry.as_str() {
-                if !allowed.contains(&entry) {
-                    failures.push(format!(
-                        "invalid_{field}[{idx}]: {entry:?} not in {allowed:?}"
-                    ));
-                }
+                if !allowed.contains(&entry) { failures.push(format!("invalid_{field}[{idx}]: {entry:?} not in {allowed:?}")); }
             }
         }
     }
 }
 
-fn check_optional_string_field(
-    map: &serde_json::Map<String, serde_json::Value>,
-    prefix: &str,
-    field: &str,
-    failures: &mut Vec<String>,
-) {
-    if let Some(value) = map.get(field) {
-        if !value.is_string() {
-            failures.push(format!("invalid_{prefix}.{field}: must be a string"));
-        }
-    }
+fn check_optional_string_field(map: &serde_json::Map<String, serde_json::Value>, prefix: &str, field: &str, failures: &mut Vec<String>) {
+    if let Some(value) = map.get(field) { if !value.is_string() {failures.push(format!("invalid_{prefix}.{field}: must be a string"));} }
 }
 
-fn lint_rollout_contract(
-    contract: &serde_json::Value,
-    workspace_root: &str,
-) -> RolloutContractLint {
+fn lint_rollout_contract(contract: &serde_json::Value, workspace_root: &str) -> RolloutContractLint {
     let Some(object) = contract.as_object() else {
         return RolloutContractLint {
             failures: vec!["invalid_json: top-level value must be a JSON object".to_string()],
-            applicability: None,
-            ..Default::default()
+            applicability: None,..Default::default()
         };
     };
     let mut failures = Vec::new();
@@ -2171,178 +1290,88 @@ fn lint_rollout_contract(
     let mut cutover_applicable_to = None;
     let mut cutover_grandfathered_rendering = None;
     let mut rollback_disposition = default_rollback_disposition();
-    failures.extend(check_unknown_fields(
-        object,
-        ALLOWED_TOP_LEVEL_FIELDS,
-        "rollout_contract_v1",
-    ));
+    failures.extend(check_unknown_fields(object, ALLOWED_TOP_LEVEL_FIELDS, "rollout_contract_v1",));
     failures.extend(check_secret_like_values(contract, "rollout_contract_v1"));
 
-    match object
-        .get("schema_version")
-        .and_then(|value| value.as_str())
+    match object.get("schema_version").and_then(|value| value.as_str())
     {
         Some(ROLLOUT_CONTRACT_SCHEMA_VERSION) => {}
-        Some(other) => failures.push(format!(
-            "invalid_schema_version: expected {ROLLOUT_CONTRACT_SCHEMA_VERSION:?}, got {other:?}"
-        )),
-        None => {
-            failures.push("missing_schema_version: schema_version field is required".to_string())
-        }
+        Some(other) => failures.push(format!("invalid_schema_version: expected {ROLLOUT_CONTRACT_SCHEMA_VERSION:?}, got {other:?}")),
+        None => { failures.push("missing_schema_version: schema_version field is required".to_string()) }
     }
 
-    let applicability = object
-        .get("applicability")
-        .and_then(|value| value.as_str())
-        .map(ToString::to_string);
+    let applicability = object.get("applicability").and_then(|value| value.as_str()).map(ToString::to_string);
     match applicability.as_deref() {
         Some("required") => {}
         Some("not_applicable") => {
-            if object
-                .get("not_applicable_justification")
-                .or_else(|| object.get("not_applicable_justifications"))
-                .is_none()
-            {
-                failures.push(
-                    "missing_not_applicable_justification: applicability=not_applicable requires not_applicable_justification"
-                        .to_string(),
-                );
-            }
-            return RolloutContractLint {
-                failures,
-                applicability,
-                ..Default::default()
-            };
+            if object.get("not_applicable_justification").or_else(|| object.get("not_applicable_justifications")).is_none()
+            { failures.push("missing_not_applicable_justification: applicability=not_applicable requires not_applicable_justification".to_string(),); }
+            return RolloutContractLint { failures, applicability, ..Default::default() };
         }
-        Some(other) => failures.push(format!(
-            "invalid_applicability: {other:?} not in [\"not_applicable\", \"required\"]"
-        )),
+        Some(other) => failures.push(format!("invalid_applicability: {other:?} not in [\"not_applicable\", \"required\"]")),
         None => failures.push("missing_applicability: applicability field is required".to_string()),
     }
 
-    if applicability.as_deref() != Some("required") {
-        return RolloutContractLint {
-            failures,
-            applicability,
-            ..Default::default()
-        };
-    }
+    if applicability.as_deref() != Some("required") { return RolloutContractLint {failures, applicability, ..Default::default()}; }
 
     for field in REQUIRED_WHEN_APPLICABLE {
-        if !object.contains_key(*field) {
-            failures.push(format!(
-                "missing_{field}: {field} is required when applicability=required"
-            ));
-        }
+        if !object.contains_key(*field) { failures.push(format!("missing_{field}: {field} is required when applicability=required")); }
     }
 
     for field in ["gate_aliases", "readback_lanes"] {
-        if let Some(value) = object.get(field) {
-            failures.extend(check_string_array(value, field, true));
-        }
+        if let Some(value) = object.get(field) { failures.extend(check_string_array(value, field, true)); }
     }
 
-    if let Some(lanes) = object.get("readback_lanes") {
-        check_enum_array_entries(lanes, "readback_lanes", ALLOWED_READBACK_LANES, &mut failures);
-    }
+    if let Some(lanes) = object.get("readback_lanes") { check_enum_array_entries(lanes, "readback_lanes", ALLOWED_READBACK_LANES, &mut failures); }
 
     for field in ["readback_fields", "operator_report_fields"] {
         if let Some(value) = object.get(field) {
             failures.extend(check_string_array(value, field, true));
             if let Some(entries) = value.as_array() {
                 for required in REQUIRED_OPERATOR_READBACK_FIELDS {
-                    if !entries
-                        .iter()
-                        .any(|entry| entry.as_str() == Some(*required))
-                    {
-                        failures.push(format!(
-                            "missing_{field}.{required}: {field} must include operator_readback_v1 field {required}"
-                        ));
-                    }
+                    if !entries.iter().any(|entry| entry.as_str() == Some(*required))
+                    { failures.push(format!("missing_{field}.{required}: {field} must include operator_readback_v1 field {required}")); }
                 }
             }
         }
     }
 
-    if let Some(value) = object.get("hold_conditions") {
-        failures.extend(check_string_array(value, "hold_conditions", false));
-    }
-    if let Some(value) = object.get("hold_conditions_detail") {
-        failures.extend(check_string_array_or_string_map(
-            value,
-            "hold_conditions_detail",
-        ));
-    }
+    if let Some(value) = object.get("hold_conditions") { failures.extend(check_string_array(value, "hold_conditions", false)); }
+    if let Some(value) = object.get("hold_conditions_detail") { failures.extend(check_string_array_or_string_map(value, "hold_conditions_detail",)); }
 
     match object.get("rollback_disposition") {
         Some(value) if value.is_object() => {
             rollback_disposition = value.clone();
             let rollback = value.as_object().expect("checked object");
-            failures.extend(check_unknown_fields(
-                rollback,
-                ALLOWED_ROLLBACK_FIELDS,
-                "rollback_disposition",
-            ));
+            failures.extend(check_unknown_fields(rollback, ALLOWED_ROLLBACK_FIELDS, "rollback_disposition",));
             for subfield in ROLLBACK_DISPOSITION_REQUIRED {
                 if !rollback.contains_key(*subfield) {
-                    failures.push(format!(
-                        "missing_rollback_disposition.{subfield}: rollback_disposition.{subfield} is required"
-                    ));
+                    failures.push(format!("missing_rollback_disposition.{subfield}: rollback_disposition.{subfield} is required"));
                 }
             }
-            if let Some(risk) = rollback
-                .get("data_loss_risk")
-                .and_then(|value| value.as_str())
+            if let Some(risk) = rollback.get("data_loss_risk").and_then(|value| value.as_str())
             {
                 if !ALLOWED_DATA_LOSS_RISK.contains(&risk) {
-                    failures.push(format!(
-                        "invalid_rollback_disposition.data_loss_risk: {risk:?} not in {ALLOWED_DATA_LOSS_RISK:?}"
-                    ));
+                    failures.push(format!("invalid_rollback_disposition.data_loss_risk: {risk:?} not in {ALLOWED_DATA_LOSS_RISK:?}"));
                 }
             }
-            if let Some(steps) = rollback.get("steps") {
-                failures.extend(check_string_array(
-                    steps,
-                    "rollback_disposition.steps",
-                    false,
-                ));
-            }
+            if let Some(steps) = rollback.get("steps") { failures.extend(check_string_array(steps, "rollback_disposition.steps", false,)); }
         }
-        Some(_) => failures.push(
-            "invalid_rollback_disposition: rollback_disposition must be an object".to_string(),
-        ),
+        Some(_) => failures.push("invalid_rollback_disposition: rollback_disposition must be an object".to_string()),
         None => {}
     }
 
     match object.get("metrics") {
         Some(value) if value.is_object() => {
             let metrics = value.as_object().expect("checked object");
-            failures.extend(check_unknown_fields(
-                metrics,
-                ALLOWED_METRIC_FIELDS,
-                "metrics",
-            ));
-            if !metrics.contains_key("adoption_metric")
-                && !metrics.contains_key("operational_metrics")
-            {
-                failures.push(
-                    "missing_metrics_content: metrics must define adoption_metric or operational_metrics"
-                        .to_string(),
-                );
-            }
+            failures.extend(check_unknown_fields(metrics, ALLOWED_METRIC_FIELDS, "metrics",));
+            if !metrics.contains_key("adoption_metric") && !metrics.contains_key("operational_metrics")
+            { failures.push("missing_metrics_content: metrics must define adoption_metric or operational_metrics".to_string(),); }
             check_optional_string_field(metrics, "metrics", "adoption_metric", &mut failures);
             if let Some(operational) = metrics.get("operational_metrics") {
-                failures.extend(check_string_array(
-                    operational,
-                    "metrics.operational_metrics",
-                    true,
-                ));
+                failures.extend(check_string_array(operational, "metrics.operational_metrics", true,));
                 if let Some(entries) = operational.as_array() {
-                    operational_metrics.extend(
-                        entries
-                            .iter()
-                            .filter_map(|entry| entry.as_str().map(ToString::to_string)),
-                    );
+                    operational_metrics.extend(entries.iter().filter_map(| entry | entry.as_str().map(ToString::to_string)));
                 }
             }
         }
@@ -2353,28 +1382,18 @@ fn lint_rollout_contract(
     if let Some(commands) = object.get("commands") {
         match commands.as_object() {
             Some(commands) => {
-                failures.extend(check_unknown_fields(
-                    commands,
-                    ALLOWED_COMMAND_FIELDS,
-                    "commands",
-                ));
+                failures.extend(check_unknown_fields(commands, ALLOWED_COMMAND_FIELDS, "commands",));
                 match commands.get("allowlist") {
                     Some(value) => match value.as_array() {
                         Some(allowlist) => {
                             for (idx, cmd) in allowlist.iter().enumerate() {
                                 match cmd.as_str() {
-                                    Some(cmd) => failures.extend(check_command_safety(
-                                        cmd,
-                                        &format!("commands.allowlist[{idx}]"),
-                                    )),
-                                    None => failures.push(format!(
-                                        "invalid_commands.allowlist[{idx}]: entry must be a string"
-                                    )),
+                                    Some(cmd) => failures.extend(check_command_safety(cmd, &format!("commands.allowlist[{idx}]"),)),
+                                    None => failures.push(format!("invalid_commands.allowlist[{idx}]: entry must be a string")),
                                 }
                             }
                         }
-                        None => failures
-                            .push("invalid_commands.allowlist: must be an array".to_string()),
+                        None => failures.push("invalid_commands.allowlist: must be an array".to_string()),
                     },
                     None => {}
                 }
@@ -2387,221 +1406,122 @@ fn lint_rollout_contract(
     if let Some(migrations) = object.get("migrations") {
         match migrations.as_object() {
             Some(migrations) => {
-                failures.extend(check_unknown_fields(
-                    migrations,
-                    ALLOWED_MIGRATION_FIELDS,
-                    "migrations",
-                ));
+                failures.extend(check_unknown_fields(migrations, ALLOWED_MIGRATION_FIELDS, "migrations",));
                 if let Some(not_applicable) = migrations.get("not_applicable") {
-                    if !not_applicable.is_boolean() {
-                        failures.push(
-                            "invalid_migrations.not_applicable: must be a boolean".to_string(),
-                        );
-                    }
-                    if not_applicable.as_bool() == Some(true)
-                        && !migrations
-                            .get("justification")
-                            .and_then(|value| value.as_str())
+                    if !not_applicable.is_boolean() { failures.push("invalid_migrations.not_applicable: must be a boolean".to_string(),); }
+                    if not_applicable.as_bool() == Some(true) && !migrations.get("justification").and_then(|value| value.as_str())
                             .is_some_and(|value| !value.is_empty())
-                    {
-                        failures.push(
-                            "missing_migrations.justification: migrations.not_applicable=true requires justification"
-                                .to_string(),
-                        );
-                    }
+                    { failures.push("missing_migrations.justification: migrations.not_applicable=true requires justification".to_string(),); }
                 }
-                for field in ["justification", "description"] {
-                    check_optional_string_field(migrations, "migrations", field, &mut failures);
-                }
+                for field in ["justification", "description"] { check_optional_string_field(migrations, "migrations", field, &mut failures); }
             }
             None => failures.push("invalid_migrations: migrations must be an object".to_string()),
         }
     }
 
-    if let Some(readback_fixture) = object
-        .get("readback_fixture")
-        .and_then(|value| value.as_str())
+    if let Some(readback_fixture) = object.get("readback_fixture").and_then(|value| value.as_str())
     {
         failures.extend(check_fixture_path_safety_under_root(
-            readback_fixture,
-            "readback_fixture",
-            workspace_root,
+            readback_fixture, "readback_fixture", workspace_root,
             // boundary-no-op: wavead-ad1 relocate rollout contracts to control-plane/contracts/rollout
             // Keep the retired root read-only solely for immutable archived historical proposals (review-context-archives.json).
             &["control-plane/contracts/rollout", "docs/evidence/rollout-contract"],
         ));
     }
-    if let Some(negative_fixtures) = object
-        .get("negative_fixtures")
-        .and_then(|value| value.as_object())
+    if let Some(negative_fixtures) = object.get("negative_fixtures").and_then(|value| value.as_object())
     {
         for (key, value) in negative_fixtures {
             if let Some(path) = value.as_str() {
                 failures.extend(check_fixture_path_safety_under_root(
-                    path,
-                    &format!("negative_fixtures.{key}"),
-                    workspace_root,
+                    path, &format!("negative_fixtures.{key}"), workspace_root,
                     // Keep the retired root read-only solely for immutable archived historical proposals (review-context-archives.json).
                     &["control-plane/contracts/rollout", "docs/evidence/rollout-contract"],
                 ));
-            } else {
-                failures.push(format!(
-                    "invalid_negative_fixtures.{key}: value must be a string path"
-                ));
-            }
+            } else { failures.push(format!("invalid_negative_fixtures.{key}: value must be a string path")); }
         }
-    } else if object.contains_key("negative_fixtures") {
-        failures.push("invalid_negative_fixtures: negative_fixtures must be an object".to_string());
-    }
+    } else if object.contains_key("negative_fixtures") { failures.push("invalid_negative_fixtures: negative_fixtures must be an object".to_string()); }
 
     if let Some(decision_vocabulary) = object.get("decision_vocabulary") {
-        failures.extend(check_string_array(
-            decision_vocabulary,
-            "decision_vocabulary",
-            true,
-        ));
-        check_enum_array_entries(
-            decision_vocabulary,
-            "decision_vocabulary",
-            ALLOWED_DECISION_VOCABULARY,
-            &mut failures,
-        );
+        failures.extend(check_string_array(decision_vocabulary, "decision_vocabulary", true,));
+        check_enum_array_entries(decision_vocabulary, "decision_vocabulary", ALLOWED_DECISION_VOCABULARY, &mut failures);
     }
 
     if let Some(cutover) = object.get("cutover_policy") {
         match cutover.as_object() {
             Some(cutover) => {
-                failures.extend(check_unknown_fields(
-                    cutover,
-                    ALLOWED_CUTOVER_FIELDS,
-                    "cutover_policy",
-                ));
+                failures.extend(check_unknown_fields(cutover, ALLOWED_CUTOVER_FIELDS, "cutover_policy",));
                 for field in ["revision", "applicable_to"] {
-                    if !cutover
-                        .get(field)
-                        .and_then(|value| value.as_str())
-                        .is_some_and(|value| !value.is_empty())
-                    {
-                        failures.push(format!(
-                            "missing_cutover_policy.{field}: must be a non-empty string"
-                        ));
-                    }
+                    if !cutover.get(field).and_then(|value| value.as_str()).is_some_and(|value| !value.is_empty())
+                    { failures.push(format!("missing_cutover_policy.{field}: must be a non-empty string")); }
                 }
-                cutover_policy_revision = cutover
-                    .get("revision")
-                    .and_then(|value| value.as_str())
-                    .map(ToString::to_string);
-                cutover_applicable_to = cutover
-                    .get("applicable_to")
-                    .and_then(|value| value.as_str())
-                    .map(ToString::to_string);
+                cutover_policy_revision = cutover.get("revision").and_then(|value| value.as_str()).map(ToString::to_string);
+                cutover_applicable_to = cutover.get("applicable_to").and_then(|value| value.as_str()).map(ToString::to_string);
                 if let Some(mode) = cutover
                     .get("enforcement_mode_at_cutover")
                     .and_then(|value| value.as_str())
                 {
                     if !ALLOWED_ENFORCEMENT_MODES.contains(&mode) {
-                        failures.push(format!(
-                            "invalid_cutover_policy.enforcement_mode_at_cutover: {mode:?} not in {ALLOWED_ENFORCEMENT_MODES:?}"
-                        ));
+                        failures.push(format!("invalid_cutover_policy.enforcement_mode_at_cutover: {mode:?} not in {ALLOWED_ENFORCEMENT_MODES:?}"));
                     } else {
                         cutover_enforcement_mode = Some(match mode {
                             "enforce" => RolloutContractEnforcementMode::Enforce,
                             "permissive" => RolloutContractEnforcementMode::Permissive,
                             "disabled" => RolloutContractEnforcementMode::Disabled,
-                            _ => unreachable!("validated enforcement mode"),
-                        });
+                            _ => unreachable!("validated enforcement mode")});
                     }
                 }
-                if let Some(grandfathered) = cutover
-                    .get("grandfathered_rendering")
-                    .and_then(|value| value.as_str())
+                if let Some(grandfathered) = cutover.get("grandfathered_rendering").and_then(|value| value.as_str())
                 {
                     if grandfathered != "not_applicable" {
-                        failures.push(
-                            "invalid_cutover_policy.grandfathered_rendering: must be 'not_applicable'"
-                                .to_string(),
-                        );
-                    } else {
-                        cutover_grandfathered_rendering = Some(grandfathered.to_string());
-                    }
+                        failures.push("invalid_cutover_policy.grandfathered_rendering: must be 'not_applicable'".to_string());
+                    } else { cutover_grandfathered_rendering = Some(grandfathered.to_string()); }
                 }
                 if let Some(effective_at) = cutover.get("effective_timestamp_iso8601") {
                     match effective_at.as_str() {
                         Some(value) => match chrono::DateTime::parse_from_rfc3339(value) {
                             Ok(parsed) => cutover_effective_at = Some(parsed.with_timezone(&Utc)),
                             Err(_) => failures.push(
-                                "invalid_cutover_policy.effective_timestamp_iso8601: must be an ISO-8601 timestamp string"
-                                    .to_string(),
+                                "invalid_cutover_policy.effective_timestamp_iso8601: must be an ISO-8601 timestamp string".to_string(),
                             ),
                         },
-                        _ => failures.push(
-                            "invalid_cutover_policy.effective_timestamp_iso8601: must be an ISO-8601 timestamp string"
-                                .to_string(),
-                        ),
+                        _ => failures.push("invalid_cutover_policy.effective_timestamp_iso8601: must be an ISO-8601 timestamp string".to_string()),
                     }
                 }
             }
-            None => failures
-                .push("invalid_cutover_policy: cutover_policy must be an object".to_string()),
+            None => failures.push("invalid_cutover_policy: cutover_policy must be an object".to_string()),
         }
     }
 
     for field in ["operator_message", "not_applicable_justification"] {
-        if let Some(value) = object.get(field).and_then(|value| value.as_str()) {
-            failures.extend(check_control_chars(value, field));
-        }
+        if let Some(value) = object.get(field).and_then(|value| value.as_str()) { failures.extend(check_control_chars(value, field)); }
     }
 
     RolloutContractLint {
-        failures,
-        applicability,
-        operational_metrics,
-        cutover_policy_revision,
-        cutover_enforcement_mode,
-        cutover_effective_at,
-        cutover_applicable_to,
-        cutover_grandfathered_rendering,
-        rollback_disposition,
+        failures, applicability, operational_metrics, cutover_policy_revision,
+        cutover_enforcement_mode, cutover_effective_at, cutover_applicable_to,
+        cutover_grandfathered_rendering, rollback_disposition,
     }
 }
 
 fn check_path_safety(value: &str, context: &str) -> Vec<String> {
-    if value.starts_with('/') {
-        return vec![format!(
-            "unsafe_path: absolute path in {context}: {value:?}"
-        )];
-    }
-    if std::path::Path::new(value)
-        .components()
-        .any(|component| matches!(component, std::path::Component::ParentDir))
-    {
-        return vec![format!(
-            "unsafe_path: parent traversal (..) in {context}: {value:?}"
-        )];
-    }
+    if value.starts_with('/') { return vec![format!("unsafe_path: absolute path in {context}: {value:?}")]; }
+    if std::path::Path::new(value).components().any(|component| matches!(component, std::path::Component::ParentDir))
+    { return vec![format!("unsafe_path: parent traversal (..) in {context}: {value:?}")]; }
     Vec::new()
 }
 
 fn missing_rollout_fixture_path_is_materializable(value: &str, workspace_root: &str) -> bool {
-    if !check_path_safety(value, "rollout_contract_fixture_placeholder").is_empty() {
-        return false;
-    }
+    if !check_path_safety(value, "rollout_contract_fixture_placeholder").is_empty() { return false; }
     let relative = std::path::Path::new(value);
-    if !relative.starts_with("control-plane/contracts/rollout") {
-        return false;
-    }
+    if !relative.starts_with("control-plane/contracts/rollout") { return false; }
     let workspace = std::path::Path::new(workspace_root);
     let allowed_root = workspace.join("control-plane/contracts/rollout");
-    let Ok(canonical_allowed_root) = allowed_root.canonicalize() else {
-        return false;
-    };
+    let Ok(canonical_allowed_root) = allowed_root.canonicalize() else { return false; };
     let target = workspace.join(relative);
     let mut ancestor = target.parent();
     while let Some(parent) = ancestor {
         if parent.exists() {
-            let Ok(canonical_parent) = parent.canonicalize() else {
-                return false;
-            };
+            let Ok(canonical_parent) = parent.canonicalize() else { return false; };
             return canonical_parent.starts_with(&canonical_allowed_root);
         }
         ancestor = parent.parent();
@@ -2614,10 +1534,7 @@ fn placeholder_lane_fields(camel: bool, source_lane: &str, next_step: &str) -> s
     let mut map = serde_json::Map::new();
     let rollback = serde_json::Value::Object(serde_json::Map::from_iter([
         ("mode".to_string(), serde_json::json!("not_applicable")),
-        (
-            key("data_loss_risk", "dataLossRisk").to_string(),
-            serde_json::json!("none"),
-        ),
+        (key("data_loss_risk", "dataLossRisk").to_string(), serde_json::json!("none")),
     ]));
     let entries = [
         (key("rollout_contract_status", "rolloutContractStatus"), serde_json::json!("fail")),
@@ -2637,36 +1554,17 @@ fn placeholder_lane_fields(camel: bool, source_lane: &str, next_step: &str) -> s
         (key("rollout_contract_projection_integrity", "rolloutContractProjectionIntegrity"), serde_json::json!("stale")),
         (key("rollout_contract_cutover_policy_revision", "rolloutContractCutoverPolicyRevision"), serde_json::Value::Null),
         (key("rollout_contract_diagnostic_redaction", "rolloutContractDiagnosticRedaction"), serde_json::json!("none")),
-        (key("rollout_contract_next_steps", "rolloutContractNextSteps"), serde_json::json!([next_step])),
-    ];
-    for (k, v) in entries {
-        map.insert(k.to_string(), v);
-    }
+        (key("rollout_contract_next_steps", "rolloutContractNextSteps"), serde_json::json!([next_step]))];
+    for (k, v) in entries { map.insert(k.to_string(), v); }
     map
 }
 
-fn rollout_readback_placeholder(
-    proposal: &serde_json::Value,
-    relative_path: &str,
-) -> serde_json::Value {
-    let proposal_revision_id = proposal
-        .get("proposal_revision_id")
-        .and_then(|value| value.as_str())
-        .unwrap_or(DEFAULT_PROPOSAL_REVISION_ID);
-    let proposal_id = proposal
-        .get("title")
-        .and_then(|value| value.as_str())
-        .and_then(|title| {
-            title
-                .split_whitespace()
-                .find(|part| part.starts_with('P') && part[1..].chars().all(|c| c.is_ascii_digit()))
-        })
+fn rollout_readback_placeholder(proposal: &serde_json::Value, relative_path: &str) -> serde_json::Value {
+    let proposal_revision_id = proposal.get("proposal_revision_id").and_then(|value| value.as_str()).unwrap_or(DEFAULT_PROPOSAL_REVISION_ID);
+    let proposal_id = proposal.get("title").and_then(|value| value.as_str())
+        .and_then(| title | {title.split_whitespace().find(| part | part.starts_with('P') && part[1..].chars().all(| c | c.is_ascii_digit()))})
         .unwrap_or(DEFAULT_PROPOSAL_ID);
-    let mut map = placeholder_lane_fields(
-        false,
-        "run_report",
-        "Replace placeholder with concrete operator readback evidence.",
-    );
+    let mut map = placeholder_lane_fields(false, "run_report", "Replace placeholder with concrete operator readback evidence.");
     map.insert("schema_version".to_string(), serde_json::json!("operator_readback_v1"));
     map.insert(
         "fixture_purpose".to_string(),
@@ -2677,56 +1575,33 @@ fn rollout_readback_placeholder(
     map.insert("source_lane".to_string(), serde_json::json!("run_report"));
     map.insert(
         "placeholder".to_string(),
-        serde_json::json!({
-            "materialized_by": "chainworks_engine",
-            "path": relative_path,
-            "status": "pending_implementation_evidence"
-        }),
-    );
+        serde_json::json!({"materialized_by": "chainworks_engine", "path": relative_path, "status": "pending_implementation_evidence"}));
     map.insert(
         "parity_lanes".to_string(),
         serde_json::json!({
             "mcp": placeholder_lane_fields(false, "mcp", "Replace placeholder with concrete MCP readback evidence."),
             "release_receipt": placeholder_lane_fields(false, "release_receipt", "Replace placeholder with concrete release receipt evidence."),
             "graphql": placeholder_lane_fields(true, "graphql", "Replace placeholder with concrete GraphQL readback evidence."),
-        }),
-    );
+        }));
     serde_json::Value::Object(map)
 }
 
-fn rollout_negative_fixture_placeholder(
-    proposal: &serde_json::Value,
-    fixture_kind: &str,
-) -> serde_json::Value {
-    let gate_aliases = proposal
-        .get("rollout_contract_v1")
-        .or_else(|| proposal.get("inline_rollout_contract_v1"))
-        .and_then(|contract| contract.get("gate_aliases"))
-        .cloned()
+fn rollout_negative_fixture_placeholder(proposal: &serde_json::Value, fixture_kind: &str) -> serde_json::Value {
+    let gate_aliases = proposal.get("rollout_contract_v1").or_else(|| proposal.get("inline_rollout_contract_v1"))
+        .and_then(|contract| contract.get("gate_aliases")).cloned()
         .unwrap_or_else(|| serde_json::json!(["proposal-placeholder"]));
 
     serde_json::json!({
-        "schema_version": ROLLOUT_CONTRACT_SCHEMA_VERSION,
-        "applicability": "required",
-        "gate_aliases": gate_aliases,
-        "commands": {
-            "allowlist": []
-        },
+        "schema_version": ROLLOUT_CONTRACT_SCHEMA_VERSION, "applicability": "required",
+        "gate_aliases": gate_aliases, "commands": { "allowlist": [] },
         "migrations": {
             "not_applicable": true,
             "justification": "Engine materialized negative fixture placeholder; implementation must replace it with proposal-specific failing input."
         },
-        "metrics": {
-            "adoption_metric": "placeholder_negative_fixture_must_be_replaced"
-        },
-        "readback_lanes": ["run_report"],
-        "readback_fields": ["rollout_contract_status"],
-        "operator_report_fields": ["rollout_contract_status"],
-        "hold_conditions": ["placeholder negative fixture"],
-        "rollback_disposition": {
-            "mode": "not_applicable",
-            "data_loss_risk": "none"
-        },
+        "metrics": { "adoption_metric": "placeholder_negative_fixture_must_be_replaced" },
+        "readback_lanes": ["run_report"], "readback_fields": ["rollout_contract_status"],
+        "operator_report_fields": ["rollout_contract_status"], "hold_conditions": ["placeholder negative fixture"],
+        "rollback_disposition": { "mode": "not_applicable", "data_loss_risk": "none" },
         "decision_vocabulary": ["pass", "fail"],
         "placeholder_fixture_kind": fixture_kind
     })
@@ -2734,63 +1609,35 @@ fn rollout_negative_fixture_placeholder(
 
 fn check_path_prefix_under_root(value: &str, context: &str, allowed_roots: &[&str]) -> Vec<String> {
     let mut failures = check_path_safety(value, context);
-    if !failures.is_empty() {
-        return failures;
-    }
+    if !failures.is_empty() { return failures; }
     if !allowed_roots.iter().any(|root| std::path::Path::new(value).starts_with(root)) {
-        failures.push(format!(
-            "unsafe_path: {context} must be under one of {allowed_roots:?}: {value:?}"
-        ));
+        failures.push(format!("unsafe_path: {context} must be under one of {allowed_roots:?}: {value:?}"));
     }
     failures
 }
 
-fn check_path_safety_under_root(
-    value: &str,
-    context: &str,
-    workspace_root: &str,
-    allowed_roots: &[&str],
-) -> Vec<String> {
+fn check_path_safety_under_root(value: &str, context: &str, workspace_root: &str, allowed_roots: &[&str]) -> Vec<String> {
     let mut failures = check_path_prefix_under_root(value, context, allowed_roots);
-    if !failures.is_empty() {
-        return failures;
-    }
-    if let Err(path_failures) = canonical_repo_path(value, context, workspace_root, allowed_roots) {
-        failures.extend(path_failures);
-    }
+    if !failures.is_empty() { return failures; }
+    if let Err(path_failures) = canonical_repo_path(value, context, workspace_root, allowed_roots) { failures.extend(path_failures); }
     failures
 }
 
-fn check_fixture_path_safety_under_root(
-    value: &str,
-    context: &str,
-    workspace_root: &str,
-    allowed_roots: &[&str],
-) -> Vec<String> {
+fn check_fixture_path_safety_under_root(value: &str, context: &str, workspace_root: &str, allowed_roots: &[&str]) -> Vec<String> {
     let mut failures = check_path_prefix_under_root(value, context, allowed_roots);
-    if !failures.is_empty() {
-        return failures;
-    }
+    if !failures.is_empty() { return failures; }
     if !std::path::Path::new(workspace_root).join(value).exists() {
-        failures.push(format!(
-            "missing_fixture_path: {context} does not exist under workspace root: {value:?}"
-        ));
+        failures.push(format!("missing_fixture_path: {context} does not exist under workspace root: {value:?}"));
         return failures;
     }
     match canonical_repo_path(value, context, workspace_root, allowed_roots) {
         Ok(canonical) => match read_bounded_rollout_contract_input(&canonical) {
             Ok(bytes) => match serde_json::from_slice::<serde_json::Value>(&bytes) {
                 Ok(parsed) if parsed.is_object() => {}
-                Ok(_) => failures.push(format!(
-                    "invalid_fixture_json: {context} must be a JSON object: {value:?}"
-                )),
-                Err(error) => failures.push(format!(
-                    "invalid_fixture_json: {context} invalid JSON: {value:?}: {error}"
-                )),
+                Ok(_) => failures.push(format!("invalid_fixture_json: {context} must be a JSON object: {value:?}")),
+                Err(error) => failures.push(format!("invalid_fixture_json: {context} invalid JSON: {value:?}: {error}")),
             },
-            Err(error) => failures.push(format!(
-                "invalid_fixture_json: {context} unreadable: {value:?}: {error}"
-            )),
+            Err(error) => failures.push(format!("invalid_fixture_json: {context} unreadable: {value:?}: {error}")),
         },
         Err(path_failures) => failures.extend(path_failures),
     }
@@ -2798,48 +1645,31 @@ fn check_fixture_path_safety_under_root(
 }
 
 pub const REVIEW_STORAGE_READBACK_FIELDS: &[&str] = &[
-    "storage_backend",
-    "route_epoch",
-    "route_admission_state",
-    "accepted_run_generation",
-    "accepted_receipt_id",
-    "new_postgresql_admission_enabled",
-    "history_search_admission_enabled",
-    "native_behavioral_gate_status",
-    "placement_trial_status",
-    "search_coverage",
-    "search_position",
-    "search_snapshot_expires_at",
-    "search_policy_revision",
-    "recovery_point_id",
-    "recovery_gap",
-];
+    "storage_backend", "route_epoch", "route_admission_state",
+    "accepted_run_generation", "accepted_receipt_id", "new_postgresql_admission_enabled",
+    "history_search_admission_enabled", "native_behavioral_gate_status",
+    "placement_trial_status", "search_coverage", "search_position",
+    "search_snapshot_expires_at", "search_policy_revision",
+    "recovery_point_id", "recovery_gap"];
 
 pub fn review_storage_readback_camel_key(snake: &str) -> &str {
     match snake {
-        "storage_backend" => "storageBackend",
-        "route_epoch" => "routeEpoch",
-        "route_admission_state" => "routeAdmissionState",
-        "accepted_run_generation" => "acceptedRunGeneration",
+        "storage_backend" => "storageBackend", "route_epoch" => "routeEpoch",
+        "route_admission_state" => "routeAdmissionState", "accepted_run_generation" => "acceptedRunGeneration",
         "accepted_receipt_id" => "acceptedReceiptId",
         "new_postgresql_admission_enabled" => "newPostgresqlAdmissionEnabled",
         "history_search_admission_enabled" => "historySearchAdmissionEnabled",
         "native_behavioral_gate_status" => "nativeBehavioralGateStatus",
-        "placement_trial_status" => "placementTrialStatus",
-        "search_coverage" => "searchCoverage",
+        "placement_trial_status" => "placementTrialStatus", "search_coverage" => "searchCoverage",
         "search_position" => "searchPosition",
         "search_snapshot_expires_at" => "searchSnapshotExpiresAt",
-        "search_policy_revision" => "searchPolicyRevision",
-        "recovery_point_id" => "recoveryPointId",
-        "recovery_gap" => "recoveryGap",
-        other => other,
+        "search_policy_revision" => "searchPolicyRevision", "recovery_point_id" => "recoveryPointId",
+        "recovery_gap" => "recoveryGap", other => other,
     }
 }
 
 pub fn is_review_storage_rollout_contract(check: &StoredRolloutContractCheck) -> bool {
-    check.proposal_id == "review-storage"
-        || check.proposal_id == "proposal-115"
-        || matches!(
+    check.proposal_id == "review-storage" || check.proposal_id == "proposal-115" || matches!(
             check.cutover_policy_revision.as_deref(),
             Some(
                 "review-storage-placement-v1"
@@ -2852,138 +1682,72 @@ pub fn is_review_storage_rollout_contract(check: &StoredRolloutContractCheck) ->
         )
 }
 
-pub async fn review_storage_rollout_readback_fields(
-    pool: &PgPool,
-    run_id: domain::ids::RunId,
-) -> Result<serde_json::Map<String, serde_json::Value>> {
+pub async fn review_storage_rollout_readback_fields(pool: &PgPool, run_id: domain::ids::RunId) -> Result<serde_json::Map<String, serde_json::Value>> {
     let run_id_str = run_id.to_string();
     let route = db::review_storage::route(pool, run_id).await?;
-    let route_admission_state = match route.state.as_str() {
-        "active" => "open",
-        other => other,
-    };
+    let route_admission_state = match route.state.as_str() { "active" => "open", other => other };
 
     let acceptance: Option<(i64, String, String)> = sqlx::query_as(
         "SELECT generation, candidate_id, receipt_json FROM review_storage_acceptances WHERE run_id = $1 ORDER BY generation DESC LIMIT 1",
-    )
-    .bind(&run_id_str)
-    .fetch_optional(pool)
-    .await?;
+    ).bind(&run_id_str).fetch_optional(pool).await?;
 
     let (accepted_run_generation, accepted_receipt_id) = match acceptance {
         Some((generation, candidate_id, receipt_json)) => {
-            let receipt_id = serde_json::from_str::<serde_json::Value>(&receipt_json)
-                .ok()
-                .and_then(|v| {
-                    v.get("receipt_id")
-                        .or_else(|| v.get("id"))
-                        .and_then(|id| id.as_str())
-                        .map(str::to_owned)
-                })
-                .unwrap_or(candidate_id);
-            (
-                serde_json::Value::from(generation),
-                serde_json::Value::String(receipt_id),
-            )
+            let receipt_id = serde_json::from_str::<serde_json::Value>(&receipt_json).ok()
+                .and_then(| v | {v.get("receipt_id").or_else(|| v.get("id")).and_then(| id | id.as_str()).map(str::to_owned)}).unwrap_or(candidate_id);
+            (serde_json::Value::from(generation), serde_json::Value::String(receipt_id))
         }
         None => {
-            let generation: Option<i64> = sqlx::query_scalar(
-                "SELECT MAX(generation) FROM workflow_output_generations WHERE run_id = $1",
-            )
-            .bind(&run_id_str)
-            .fetch_one(pool)
-            .await?;
-            (
-                generation
-                    .map(serde_json::Value::from)
-                    .unwrap_or(serde_json::Value::Null),
-                serde_json::Value::Null,
-            )
+            let generation: Option<i64> = sqlx::query_scalar("SELECT MAX(generation) FROM workflow_output_generations WHERE run_id = $1")
+            .bind(&run_id_str).fetch_one(pool).await?;
+            (generation.map(serde_json::Value::from).unwrap_or(serde_json::Value::Null), serde_json::Value::Null)
         }
     };
 
     let admission = crate::review_storage_activation::readback(pool).await?;
-    let new_postgresql_admission_enabled = admission["new_postgresql_admission_enabled"]
-        .as_bool()
-        .unwrap_or(false);
-    let history_search_admission_enabled = admission["history_search_admission_enabled"]
-        .as_bool()
-        .unwrap_or(false);
-    let native_behavioral_gate_status = admission["native_behavioral_gate_status"]
-        .as_str()
-        .unwrap_or("not_run")
-        .to_owned();
-    let placement_trial_status = admission["placement_trial_status"]
-        .as_str()
-        .unwrap_or("not_run")
-        .to_owned();
+    let new_postgresql_admission_enabled = admission["new_postgresql_admission_enabled"].as_bool().unwrap_or(false);
+    let history_search_admission_enabled = admission["history_search_admission_enabled"].as_bool().unwrap_or(false);
+    let native_behavioral_gate_status = admission["native_behavioral_gate_status"].as_str().unwrap_or("not_run").to_owned();
+    let placement_trial_status = admission["placement_trial_status"].as_str().unwrap_or("not_run").to_owned();
 
     let snapshot = db::review_storage::search::latest_snapshot_metadata(pool, run_id).await?;
 
     let (search_coverage, search_position, search_snapshot_expires_at) = match snapshot {
         Some((expires_at_ms, coverage, position)) => {
-            let expires_iso = DateTime::<Utc>::from_timestamp_millis(expires_at_ms)
-                .map(|dt| serde_json::Value::String(dt.to_rfc3339()))
+            let expires_iso = DateTime::<Utc>::from_timestamp_millis(expires_at_ms).map(|dt| serde_json::Value::String(dt.to_rfc3339()))
                 .unwrap_or(serde_json::Value::Null);
-            (
-                serde_json::Value::String(coverage),
-                serde_json::Value::String(position),
-                expires_iso,
-            )
+            (serde_json::Value::String(coverage), serde_json::Value::String(position), expires_iso)
         }
-        None => (
-            serde_json::Value::Null,
-            serde_json::Value::Null,
-            serde_json::Value::Null,
-        ),
+        None => (serde_json::Value::Null, serde_json::Value::Null, serde_json::Value::Null),
     };
 
-    let search_policy_revision: Option<i64> = sqlx::query_scalar(
-        "SELECT version FROM review_source_access_policies WHERE run_id = $1",
-    )
-    .bind(&run_id_str)
-    .fetch_optional(pool)
-    .await?;
+    let search_policy_revision: Option<i64> = sqlx::query_scalar("SELECT version FROM review_source_access_policies WHERE run_id = $1")
+    .bind(&run_id_str).fetch_optional(pool).await?;
 
-    let recovery_point_id: Option<String> = sqlx::query_scalar(
-        "SELECT backup_id FROM review_storage_last_verified_backup WHERE singleton = 1",
-    )
-    .fetch_optional(pool)
-    .await?;
+    let recovery_point_id: Option<String> = sqlx::query_scalar("SELECT backup_id FROM review_storage_last_verified_backup WHERE singleton = 1")
+    .fetch_optional(pool).await?;
 
     let recovery_gap: Option<(i64, String)> = sqlx::query_as(
         "SELECT generation, reason FROM review_storage_restore_gaps WHERE run_id = $1 ORDER BY generation DESC LIMIT 1",
-    )
-    .bind(&run_id_str)
-    .fetch_optional(pool)
-    .await?;
+    ).bind(&run_id_str).fetch_optional(pool).await?;
 
     let value = serde_json::json!({
-        "storage_backend": route.backend,
-        "route_epoch": route.epoch,
-        "route_admission_state": route_admission_state,
-        "accepted_run_generation": accepted_run_generation,
+        "storage_backend": route.backend, "route_epoch": route.epoch,
+        "route_admission_state": route_admission_state, "accepted_run_generation": accepted_run_generation,
         "accepted_receipt_id": accepted_receipt_id,
         "new_postgresql_admission_enabled": new_postgresql_admission_enabled,
         "history_search_admission_enabled": history_search_admission_enabled,
         "native_behavioral_gate_status": native_behavioral_gate_status,
-        "placement_trial_status": placement_trial_status,
-        "search_coverage": search_coverage,
+        "placement_trial_status": placement_trial_status, "search_coverage": search_coverage,
         "search_position": search_position,
         "search_snapshot_expires_at": search_snapshot_expires_at,
-        "search_policy_revision": search_policy_revision,
-        "recovery_point_id": recovery_point_id,
-        "recovery_gap": recovery_gap.map(|(generation, reason)| {
-            serde_json::json!({ "generation": generation, "reason": reason })
-        }),
-    });
+        "search_policy_revision": search_policy_revision, "recovery_point_id": recovery_point_id,
+        "recovery_gap": recovery_gap.map(| (generation, reason) | {serde_json::json!({"generation": generation, "reason": reason})})});
     Ok(value.as_object().cloned().unwrap_or_default())
 }
 
 pub async fn rollout_contract_readback_for_lane(
-    pool: &PgPool,
-    run_id: domain::ids::RunId,
-    check: &StoredRolloutContractCheck,
+    pool: &PgPool, run_id: domain::ids::RunId, check: &StoredRolloutContractCheck,
     source_lane: &str,
 ) -> Result<serde_json::Value> {
     let mut readback = check.operator_readback_json_for_lane(source_lane);
@@ -2991,11 +1755,7 @@ pub async fn rollout_contract_readback_for_lane(
         let fields = review_storage_rollout_readback_fields(pool, run_id).await?;
         if let Some(object) = readback.as_object_mut() {
             for (key, value) in fields {
-                let target_key = if source_lane == "graphql" {
-                    review_storage_readback_camel_key(&key).to_string()
-                } else {
-                    key
-                };
+                let target_key = if source_lane == "graphql" { review_storage_readback_camel_key(&key).to_string() } else { key };
                 object.insert(target_key, value);
             }
         }
@@ -3007,82 +1767,44 @@ pub async fn rollout_contract_readback_for_lane(
 }
 
 fn canonical_repo_path(
-    value: &str,
-    context: &str,
-    workspace_root: &str,
-    allowed_roots: &[&str],
+    value: &str, context: &str, workspace_root: &str, allowed_roots: &[&str],
 ) -> std::result::Result<std::path::PathBuf, Vec<String>> {
     let failures = check_path_safety(value, context);
-    if !failures.is_empty() {
-        return Err(failures);
-    }
+    if !failures.is_empty() { return Err(failures); }
     let relative = std::path::Path::new(value);
     if !allowed_roots.iter().any(|root| relative.starts_with(root)) {
-        return Err(vec![format!(
-            "unsafe_path: {context} must be under one of {allowed_roots:?}: {value:?}"
-        )]);
+        return Err(vec![format!("unsafe_path: {context} must be under one of {allowed_roots:?}: {value:?}")]);
     }
     let workspace = std::path::Path::new(workspace_root);
     let candidate = workspace.join(relative);
     let canonical_candidate = candidate.canonicalize().map_err(|error| {
-        vec![format!(
-            "unsafe_path: {context} could not be canonicalized: {value:?}: {error}"
-        )]
+        vec![format!("unsafe_path: {context} could not be canonicalized: {value:?}: {error}")]
     })?;
     let mut allowed = Vec::new();
     for root in allowed_roots {
-        if !relative.starts_with(root) {
-            continue;
-        }
+        if !relative.starts_with(root) { continue; }
         match workspace.join(root).canonicalize() {
             Ok(canonical) => allowed.push(canonical),
-            Err(error) => {
-                return Err(vec![format!(
-                    "unsafe_path: allowed root {root:?} could not be canonicalized for {context}: {error}"
-                )])
-            }
+            Err(error) => { return Err(vec![format!("unsafe_path: allowed root {root:?} could not be canonicalized for {context}: {error}")]) }
         }
     }
-    if !allowed.is_empty()
-        && allowed
-            .iter()
-            .any(|allowed_root| canonical_candidate.starts_with(allowed_root))
-    {
-        Ok(canonical_candidate)
-    } else {
-        Err(vec![format!(
-            "unsafe_path: symlink escape or disallowed canonical target in {context}: {value:?}"
-        )])
-    }
+    if !allowed.is_empty() && allowed.iter().any(|allowed_root| canonical_candidate.starts_with(allowed_root))
+    { Ok(canonical_candidate) } else { Err(vec![format!("unsafe_path: symlink escape or disallowed canonical target in {context}: {value:?}")]) }
 }
 
-fn check_unknown_fields(
-    object: &serde_json::Map<String, serde_json::Value>,
-    allowed: &[&str],
-    context: &str,
-) -> Vec<String> {
-    object
-        .keys()
-        .filter(|key| !allowed.contains(&key.as_str()))
-        .map(|key| format!("unknown_field: {context}.{key} is not allowed"))
-        .collect()
+fn check_unknown_fields(object: &serde_json::Map<String, serde_json::Value>, allowed: &[&str], context: &str) -> Vec<String> {
+    object.keys().filter(|key| !allowed.contains(&key.as_str())).map(|key| format!("unknown_field: {context}.{key} is not allowed")).collect()
 }
 
 fn check_string_array(value: &serde_json::Value, context: &str, non_empty: bool) -> Vec<String> {
-    let Some(entries) = value.as_array() else {
-        return vec![format!("invalid_{context}: must be an array")];
-    };
+    let Some(entries) = value.as_array() else { return vec![format!("invalid_{context}: must be an array")]; };
     let mut failures = Vec::new();
     if non_empty && entries.is_empty() {
-        failures.push(format!(
-            "empty_{context}: {context} must have at least one entry when applicability=required"
-        ));
+        failures.push(format!("empty_{context}: {context} must have at least one entry when applicability=required"));
     }
     for (idx, entry) in entries.iter().enumerate() {
         match entry.as_str() {
-            Some(entry) => {
-                failures.extend(check_control_chars(entry, &format!("{context}[{idx}]")))
-            }
+            Some(entry) => { failures.extend(check_control_chars(entry, &format!("{context}[{idx}]"))) }
             None => failures.push(format!("invalid_{context}[{idx}]: entry must be a string")),
         }
     }
@@ -3090,12 +1812,8 @@ fn check_string_array(value: &serde_json::Value, context: &str, non_empty: bool)
 }
 
 fn check_string_array_or_string_map(value: &serde_json::Value, context: &str) -> Vec<String> {
-    if value.is_array() {
-        return check_string_array(value, context, false);
-    }
-    let Some(entries) = value.as_object() else {
-        return vec![format!("invalid_{context}: must be an array or object")];
-    };
+    if value.is_array() { return check_string_array(value, context, false); }
+    let Some(entries) = value.as_object() else { return vec![format!("invalid_{context}: must be an array or object")]; };
     let mut failures = Vec::new();
     for (key, entry) in entries {
         failures.extend(check_control_chars(key, &format!("{context}.{key}")));
@@ -3110,35 +1828,19 @@ fn check_string_array_or_string_map(value: &serde_json::Value, context: &str) ->
 fn check_command_safety(cmd: &str, context: &str) -> Vec<String> {
     const SHELL_METACHARACTERS: &[char] = &['|', '&', ';', '$', '`', '>', '<', '(', ')', '{', '}'];
     let control_failures = check_control_chars(cmd, context);
-    if !control_failures.is_empty() {
-        return control_failures;
-    }
+    if !control_failures.is_empty() { return control_failures; }
     if let Some(ch) = SHELL_METACHARACTERS.iter().find(|ch| cmd.contains(**ch)) {
-        return vec![format!(
-            "unsafe_command: shell metacharacter {ch:?} in {context}: {cmd:?}"
-        )];
+        return vec![format!("unsafe_command: shell metacharacter {ch:?} in {context}: {cmd:?}")];
     }
-    if cmd.starts_with('/') {
-        return vec![format!(
-            "unsafe_command: absolute path in {context}: {cmd:?}"
-        )];
-    }
-    if !cmd.starts_with("./scripts/") {
-        return vec![format!(
-            "unsafe_command: command must start with './scripts/' in {context}: {cmd:?}"
-        )];
-    }
+    if cmd.starts_with('/') { return vec![format!("unsafe_command: absolute path in {context}: {cmd:?}")]; }
+    if !cmd.starts_with("./scripts/") { return vec![format!("unsafe_command: command must start with './scripts/' in {context}: {cmd:?}")]; }
     Vec::new()
 }
 
 fn check_control_chars(value: &str, context: &str) -> Vec<String> {
     for ch in value.chars() {
         let cp = ch as u32;
-        if cp < 0x20 && !matches!(ch, '\t' | '\n' | '\r') {
-            return vec![format!(
-                "control_characters: control character U+{cp:04X} in {context}"
-            )];
-        }
+        if cp < 0x20 && !matches!(ch, '\t' | '\n' | '\r') { return vec![format!("control_characters: control character U+{cp:04X} in {context}")]; }
     }
     Vec::new()
 }
@@ -3152,15 +1854,11 @@ fn check_secret_like_values(value: &serde_json::Value, context: &str) -> Vec<Str
     while let Some((value, context, depth)) = stack.pop() {
         nodes += 1;
         if nodes > MAX_JSON_NODES {
-            failures.push(format!(
-                "json_too_large: {context} exceeds {MAX_JSON_NODES} JSON nodes"
-            ));
+            failures.push(format!("json_too_large: {context} exceeds {MAX_JSON_NODES} JSON nodes"));
             break;
         }
         if depth > MAX_JSON_DEPTH {
-            failures.push(format!(
-                "json_too_deep: {context} exceeds {MAX_JSON_DEPTH} levels"
-            ));
+            failures.push(format!("json_too_deep: {context} exceeds {MAX_JSON_DEPTH} levels"));
             continue;
         }
         match value {
@@ -3169,30 +1867,18 @@ fn check_secret_like_values(value: &serde_json::Value, context: &str) -> Vec<Str
                     let nested_context = format!("{context}.{key}");
                     stack.push((nested, nested_context, depth + 1));
                     let lowered = key.to_ascii_lowercase();
-                    if ["password", "token", "api_key", "apikey", "secret"]
-                        .iter()
-                        .any(|marker| lowered.contains(marker))
-                    {
-                        failures.push(format!("secret_like_field: {context}.{key} is not allowed"));
-                    }
+                    if ["password", "token", "api_key", "apikey", "secret"].iter().any(|marker| lowered.contains(marker))
+                    { failures.push(format!("secret_like_field: {context}.{key} is not allowed")); }
                 }
             }
             serde_json::Value::Array(entries) => {
-                for (idx, nested) in entries.iter().enumerate() {
-                    stack.push((nested, format!("{context}[{idx}]"), depth + 1));
-                }
+                for (idx, nested) in entries.iter().enumerate() { stack.push((nested, format!("{context}[{idx}]"), depth+ 1)); }
             }
             serde_json::Value::String(value) => {
                 failures.extend(check_control_chars(value, &context));
                 let lowered = value.to_ascii_lowercase();
-                if ["password=", "token=", "api_key=", "apikey=", "secret="]
-                    .iter()
-                    .any(|marker| lowered.contains(marker))
-                {
-                    failures.push(format!(
-                        "secret_like_value: {context} contains a secret-like assignment"
-                    ));
-                }
+                if ["password=", "token=", "api_key=", "apikey=", "secret="].iter().any(|marker| lowered.contains(marker))
+                { failures.push(format!("secret_like_value: {context} contains a secret-like assignment")); }
             }
             _ => {}
         }
@@ -3201,12 +1887,7 @@ fn check_secret_like_values(value: &serde_json::Value, context: &str) -> Vec<Str
 }
 
 #[derive(Clone, Debug)]
-struct ProposalMetadata {
-    proposal_id: String,
-    proposal_revision_id: String,
-    contract_object_hash: String,
-    content_snapshot_id: String,
-}
+struct ProposalMetadata { proposal_id: String, proposal_revision_id: String, contract_object_hash: String, content_snapshot_id: String }
 
 impl ProposalMetadata {
     fn unknown() -> Self {
@@ -3218,25 +1899,16 @@ impl ProposalMetadata {
         }
     }
 
-    fn unknown_for_artifact(artifact: &Artifact) -> Self {
-        Self {
-            content_snapshot_id: artifact.id.to_string(),
-            ..Self::unknown()
-        }
-    }
+    fn unknown_for_artifact(artifact: &Artifact) -> Self { Self {content_snapshot_id: artifact.id.to_string(), ..Self::unknown()} }
 }
 
-async fn proposal_metadata_from_artifact(
-    pool: &PgPool, run: &Run, artifact: Option<&Artifact>,
-) -> Result<Option<ProposalMetadata>> {
+async fn proposal_metadata_from_artifact(pool: &PgPool, run: &Run, artifact: Option<&Artifact>) -> Result<Option<ProposalMetadata>> {
     let Some(artifact) = artifact else { return Ok(None); };
     let path = match rollout_input_path(run, artifact) {
         Ok(path) => path,
         Err(_) => return Ok(Some(ProposalMetadata::unknown_for_artifact(artifact))),
     };
-    if !artifact.file_path.starts_with("chainworks://") && !path.exists() {
-        return Ok(None);
-    }
+    if !artifact.file_path.starts_with("chainworks://") && !path.exists() { return Ok(None); }
     let data = match read_proposal_input(pool, run, artifact, &path).await {
         Ok(data) => data,
         Err(_) => return Ok(Some(ProposalMetadata::unknown_for_artifact(artifact))),
@@ -3245,88 +1917,38 @@ async fn proposal_metadata_from_artifact(
     Ok(Some(proposal_metadata_from_value(artifact, &value)))
 }
 
-async fn current_contract_identity(
-    pool: &PgPool,
-    run: &Run,
-    artifact: Option<&Artifact>,
-) -> Result<Option<CurrentContractIdentity>> {
-    let Some(artifact) = artifact else {
-        return Ok(None);
-    };
-    let path = match rollout_input_path(run, artifact) {
-        Ok(path) => path,
-        Err(_) => return Ok(None),
-    };
-    if !artifact.file_path.starts_with("chainworks://") && !path.exists() {
-        return Ok(None);
-    }
-    let data = match read_proposal_input(pool, run, artifact, &path).await {
-        Ok(data) => data,
-        Err(_) => return Ok(None),
-    };
-    let value: serde_json::Value = match serde_json::from_slice(&data) {
-        Ok(value) => value,
-        Err(_) => return Ok(None),
-    };
+async fn current_contract_identity(pool: &PgPool, run: &Run, artifact: Option<&Artifact>) -> Result<Option<CurrentContractIdentity>> {
+    let Some(artifact) = artifact else { return Ok(None); };
+    let path = match rollout_input_path(run, artifact) { Ok(path) => path, Err(_) => return Ok(None) };
+    if !artifact.file_path.starts_with("chainworks://") && !path.exists() { return Ok(None); }
+    let data = match read_proposal_input(pool, run, artifact, &path).await { Ok(data) => data, Err(_) => return Ok(None) };
+    let value: serde_json::Value = match serde_json::from_slice(&data) { Ok(value) => value, Err(_) => return Ok(None) };
     let metadata = proposal_metadata_from_value(artifact, &value);
-    let contract_object_hash =
-        match extract_rollout_contract_source(&value, &path, &run.workspace_root)? {
-            Some(source) => hash_json_value(&source.contract),
-            None => DEFAULT_CONTRACT_OBJECT_HASH.to_string(),
+    let contract_object_hash = match extract_rollout_contract_source(&value, &path, &run.workspace_root)? {
+            Some(source) => hash_json_value(&source.contract), None => DEFAULT_CONTRACT_OBJECT_HASH.to_string(),
         };
     Ok(Some(CurrentContractIdentity {
-        proposal_id: metadata.proposal_id,
-        proposal_revision_id: metadata.proposal_revision_id,
+        proposal_id: metadata.proposal_id, proposal_revision_id: metadata.proposal_revision_id,
         proposal_content_hash: proposal_content_hash(artifact, &data),
-        contract_object_hash,
-        content_snapshot_id: artifact.id.to_string(),
+        contract_object_hash, content_snapshot_id: artifact.id.to_string(),
     }))
 }
 
-fn proposal_metadata_from_value(
-    artifact: &Artifact,
-    value: &serde_json::Value,
-) -> ProposalMetadata {
-    let proposal_revision_id = value
-        .get("proposal_revision_id")
-        .and_then(|v| v.as_str())
-        .unwrap_or(DEFAULT_PROPOSAL_REVISION_ID)
-        .to_string();
-    let proposal_id =
-        proposal_id_from_value(value).unwrap_or_else(|| DEFAULT_PROPOSAL_ID.to_string());
-    let contract_object_hash = value
-        .get("rollout_contract_v1")
-        .or_else(|| value.get("inline_rollout_contract_v1"))
-        .map(hash_json_value)
-        .or_else(|| value.get("p084_self_contract").map(hash_json_value))
-        .unwrap_or_else(|| DEFAULT_CONTRACT_OBJECT_HASH.to_string());
+fn proposal_metadata_from_value(artifact: &Artifact, value: &serde_json::Value) -> ProposalMetadata {
+    let proposal_revision_id = value.get("proposal_revision_id").and_then(|v| v.as_str()).unwrap_or(DEFAULT_PROPOSAL_REVISION_ID).to_string();
+    let proposal_id = proposal_id_from_value(value).unwrap_or_else(|| DEFAULT_PROPOSAL_ID.to_string());
+    let contract_object_hash = value.get("rollout_contract_v1").or_else(|| value.get("inline_rollout_contract_v1")).map(hash_json_value)
+        .or_else(|| value.get("p084_self_contract").map(hash_json_value)).unwrap_or_else(|| DEFAULT_CONTRACT_OBJECT_HASH.to_string());
 
-    ProposalMetadata {
-        proposal_id,
-        proposal_revision_id,
-        contract_object_hash,
-        content_snapshot_id: artifact.id.to_string(),
-    }
+    ProposalMetadata { proposal_id, proposal_revision_id, contract_object_hash, content_snapshot_id: artifact.id.to_string() }
 }
 
 fn proposal_id_from_value(value: &serde_json::Value) -> Option<String> {
-    value
-        .get("source_proposal")
-        .and_then(|v| v.as_str())
-        .and_then(proposal_id_from_source_path)
-        .or_else(|| {
-            value
-                .get("proposal_id")
-                .and_then(|v| v.as_str())
-                .filter(|value| !value.trim().is_empty())
-                .map(str::to_string)
-        })
+    value.get("source_proposal").and_then(|v| v.as_str()).and_then(proposal_id_from_source_path)
+        .or_else(|| {value.get("proposal_id").and_then(| v | v.as_str()).filter(| value | !value.trim().is_empty()).map(str::to_string)})
 }
 
-fn proposal_content_hash(_artifact: &Artifact, data: &[u8]) -> String {
-    let digest = sha2::Sha256::digest(data);
-    format!("sha256:{digest:x}")
-}
+fn proposal_content_hash(_artifact: &Artifact, data: &[u8]) -> String { let digest = sha2::Sha256::digest(data); format!("sha256:{digest:x}") }
 
 fn rollout_input_path(run: &Run, artifact: &Artifact) -> Result<std::path::PathBuf> {
     if artifact.file_path.starts_with("chainworks://") {
@@ -3337,52 +1959,28 @@ fn rollout_input_path(run: &Run, artifact: &Artifact) -> Result<std::path::PathB
     safe_artifact_path(&artifact.file_path, &run.workspace_root)
 }
 
-async fn read_proposal_input(
-    pool: &PgPool, run: &Run, artifact: &Artifact, path: &std::path::Path,
-) -> std::io::Result<Vec<u8>> {
-    if !artifact.file_path.starts_with("chainworks://") {
-        return read_bounded_rollout_contract_input(path);
-    }
-    let record = crate::workflow_bundle::read_artifact_uri(pool, run.id, &artifact.file_path)
-        .await
+async fn read_proposal_input(pool: &PgPool, run: &Run, artifact: &Artifact, path: &std::path::Path) -> std::io::Result<Vec<u8>> {
+    if !artifact.file_path.starts_with("chainworks://") { return read_bounded_rollout_contract_input(path); }
+    let record = crate::workflow_bundle::read_artifact_uri(pool, run.id, &artifact.file_path).await
         .map_err(|error| std::io::Error::other(error.to_string()))?;
     if record.content.len() as u64 > MAX_ROLLOUT_CONTRACT_INPUT_BYTES {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            "Forge proposal too large",
-        ));
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "Forge proposal too large",));
     }
     Ok(record.content.into_bytes())
 }
 
 fn safe_artifact_path(file_path: &str, workspace_root: &str) -> Result<std::path::PathBuf> {
     let relative = std::path::Path::new(file_path);
-    if relative.is_absolute() {
-        anyhow::bail!("artifact path must be relative to workspace root: {file_path}");
-    }
-    if relative
-        .components()
-        .any(|component| matches!(component, std::path::Component::ParentDir))
-    {
-        anyhow::bail!("artifact path must not contain parent traversal: {file_path}");
-    }
+    if relative.is_absolute() { anyhow::bail!("artifact path must be relative to workspace root: {file_path}"); }
+    if relative.components().any(|component| matches!(component, std::path::Component::ParentDir))
+    { anyhow::bail!("artifact path must not contain parent traversal: {file_path}"); }
     let workspace = std::path::Path::new(workspace_root);
     let candidate = workspace.join(relative);
-    if !candidate.exists() {
-        return Ok(candidate);
-    }
-    let workspace = workspace
-        .canonicalize()
-        .with_context(|| format!("canonicalize workspace root {workspace_root}"))?;
-    let canonical = candidate
-        .canonicalize()
-        .with_context(|| format!("canonicalize artifact path {}", candidate.display()))?;
+    if !candidate.exists() { return Ok(candidate); }
+    let workspace = workspace.canonicalize().with_context(|| format!("canonicalize workspace root {workspace_root}"))?;
+    let canonical = candidate.canonicalize().with_context(|| format!("canonicalize artifact path {}", candidate.display()))?;
     if !canonical.starts_with(&workspace) {
-        anyhow::bail!(
-            "artifact path {} resolves outside workspace root {}",
-            canonical.display(),
-            workspace.display()
-        );
+        anyhow::bail!("artifact path {} resolves outside workspace root {}", canonical.display(), workspace.display());
     }
     Ok(canonical)
 }
@@ -3391,10 +1989,7 @@ fn read_bounded_rollout_contract_input(path: &std::path::Path) -> std::io::Resul
     #[cfg(unix)]
     let file = {
         use std::os::unix::fs::OpenOptionsExt;
-        std::fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(path)?
+        std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW).open(path)?
     };
     #[cfg(not(unix))]
     let file = std::fs::OpenOptions::new().read(true).open(path)?;
@@ -3402,33 +1997,21 @@ fn read_bounded_rollout_contract_input(path: &std::path::Path) -> std::io::Resul
     let input_too_large = || {
         std::io::Error::new(
             std::io::ErrorKind::InvalidData,
-            format!(
-                "rollout contract input {} exceeds {} bytes",
-                path.display(),
-                MAX_ROLLOUT_CONTRACT_INPUT_BYTES
-            ),
+            format!("rollout contract input {} exceeds {} bytes", path.display(), MAX_ROLLOUT_CONTRACT_INPUT_BYTES),
         )
     };
-    if metadata.len() > MAX_ROLLOUT_CONTRACT_INPUT_BYTES {
-        return Err(input_too_large());
-    }
+    if metadata.len() > MAX_ROLLOUT_CONTRACT_INPUT_BYTES { return Err(input_too_large()); }
     let mut bounded = file.take(MAX_ROLLOUT_CONTRACT_INPUT_BYTES + 1);
     let mut data = Vec::new();
     bounded.read_to_end(&mut data)?;
-    if data.len() as u64 > MAX_ROLLOUT_CONTRACT_INPUT_BYTES {
-        return Err(input_too_large());
-    }
+    if data.len() as u64 > MAX_ROLLOUT_CONTRACT_INPUT_BYTES { return Err(input_too_large()); }
     Ok(data)
 }
 
 fn proposal_id_from_source_path(path: &str) -> Option<String> {
     let file_name = std::path::Path::new(path).file_name()?.to_str()?;
     let number = file_name.split('-').next()?;
-    if number.chars().all(|c| c.is_ascii_digit()) {
-        Some(format!("proposal-{number}"))
-    } else {
-        None
-    }
+    if number.chars().all(|c| c.is_ascii_digit()) { Some(format!("proposal-{number}")) } else { None }
 }
 
 fn hash_json_value(value: &serde_json::Value) -> String {
@@ -3437,58 +2020,29 @@ fn hash_json_value(value: &serde_json::Value) -> String {
     format!("sha256:{digest:x}")
 }
 
-fn default_rollback_disposition() -> serde_json::Value {
-    serde_json::json!({
-        "mode": "not_applicable",
-        "data_loss_risk": "none",
-        "steps": []
-    })
-}
+fn default_rollback_disposition() -> serde_json::Value { serde_json::json!({"mode": "not_applicable", "data_loss_risk": "none", "steps": []}) }
 
-fn write_rollout_contract_check_projection(
-    run: &Run,
-    check: &StoredRolloutContractCheck,
-) -> Result<()> {
-    if run.uses_versioned_outputs() {
-        return Ok(());
-    }
+fn write_rollout_contract_check_projection(run: &Run, check: &StoredRolloutContractCheck) -> Result<()> {
+    if run.uses_versioned_outputs() { return Ok(()); }
     let projection_path = rollout_contract_check_projection_path(run);
     let projection = rollout_contract_check_projection_value(check)?;
     if let Err(error) = atomic_write_json(&projection_path, &projection).with_context(|| {
-        format!(
-            "write rollout contract check projection {}",
-            projection_path.display()
-        )
+        format!("write rollout contract check projection {}", projection_path.display())
     }) {
         warn!(
-            run_id = %run.id,
-            rollout_contract_check_id = %check.id,
-            projection_path = %projection_path.display(),
-            error = %error,
-            "Rollout contract check projection write failed; preserving authoritative DB record"
-        );
+            run_id = %run.id, rollout_contract_check_id = %check.id,
+            projection_path = %projection_path.display(), error = %error,
+            "Rollout contract check projection write failed; preserving authoritative DB record");
     }
     Ok(())
 }
 
-fn classify_existing_projection(
-    run: &Run,
-    check: &StoredRolloutContractCheck,
-) -> Result<Option<ProjectionDrift>> {
-    if run.uses_versioned_outputs() {
-        return Ok(None);
-    }
+fn classify_existing_projection(run: &Run, check: &StoredRolloutContractCheck) -> Result<Option<ProjectionDrift>> {
+    if run.uses_versioned_outputs() { return Ok(None); }
     let projection_path = rollout_contract_check_projection_path(run);
-    if !projection_path.exists() {
-        return Ok(None);
-    }
+    if !projection_path.exists() { return Ok(None); }
 
-    let data = std::fs::read(&projection_path).with_context(|| {
-        format!(
-            "read rollout contract projection {}",
-            projection_path.display()
-        )
-    })?;
+    let data = std::fs::read(&projection_path).with_context(|| {format!("read rollout contract projection {}", projection_path.display())})?;
     let projection: serde_json::Value = match serde_json::from_slice(&data) {
         Ok(projection) => projection,
         Err(error) => {
@@ -3496,37 +2050,23 @@ fn classify_existing_projection(
                 status: RolloutContractStatus::TamperDetected,
                 projection_integrity: ProjectionIntegrity::TamperDetected,
                 failure_reason: "tamper_detected_projection_invalid_json".to_string(),
-                diagnostics: vec![format!(
-                    "rollout_contract_check projection invalid JSON at {}: {error}",
-                    projection_path.display()
-                )],
+                diagnostics: vec![format!("rollout_contract_check projection invalid JSON at {}: {error}", projection_path.display())],
             }))
         }
     };
     let expected = rollout_contract_check_projection_value(check)?;
-    let projected_record_id = projection
-        .get("authoritative_record_id")
-        .and_then(|value| value.as_str());
-    let expected_record_id = expected
-        .get("authoritative_record_id")
-        .and_then(|value| value.as_str());
+    let projected_record_id = projection.get("authoritative_record_id").and_then(|value| value.as_str());
+    let expected_record_id = expected.get("authoritative_record_id").and_then(|value| value.as_str());
 
     let mut mismatches = projection_mismatches(&projection, &expected);
-    if mismatches.is_empty() {
-        return Ok(None);
-    }
+    if mismatches.is_empty() { return Ok(None); }
     mismatches.truncate(8);
 
     if projected_record_id != expected_record_id {
         return Ok(Some(ProjectionDrift {
-            status: RolloutContractStatus::Stale,
-            projection_integrity: ProjectionIntegrity::Stale,
+            status: RolloutContractStatus::Stale, projection_integrity: ProjectionIntegrity::Stale,
             failure_reason: "stale_rollout_contract_projection".to_string(),
-            diagnostics: vec![format!(
-                "rollout_contract_check projection stale at {} mismatches={}",
-                projection_path.display(),
-                mismatches.join(",")
-            )],
+            diagnostics: vec![format!("rollout_contract_check projection stale at {} mismatches={}", projection_path.display(), mismatches.join(","))],
         }));
     }
 
@@ -3542,96 +2082,53 @@ fn classify_existing_projection(
     }))
 }
 
-fn projection_mismatches(
-    projection: &serde_json::Value,
-    expected: &serde_json::Value,
-) -> Vec<String> {
+fn projection_mismatches(projection: &serde_json::Value, expected: &serde_json::Value) -> Vec<String> {
     [
-        "schema_version",
-        "authoritative_record_id",
-        "run_id",
-        "proposal_id",
-        "proposal_revision_id",
-        "proposal_content_hash",
-        "contract_object_hash",
-        "content_snapshot_id",
-        "checker_version",
-        "status",
-        "decision",
-        "lifecycle_state",
-        "enforcement_mode",
-        "rollback_disposition",
-        "projection_integrity",
-        "cutover_policy_revision",
-        "redaction_state",
-        "retry_count",
-        "timeouts",
-    ]
-    .iter()
-    .filter(|field| projection.get(**field) != expected.get(**field))
-    .map(|field| (*field).to_string())
-    .collect()
+        "schema_version", "authoritative_record_id", "run_id", "proposal_id",
+        "proposal_revision_id", "proposal_content_hash", "contract_object_hash",
+        "content_snapshot_id", "checker_version", "status", "decision",
+        "lifecycle_state", "enforcement_mode", "rollback_disposition",
+        "projection_integrity", "cutover_policy_revision", "redaction_state",
+        "retry_count", "timeouts",
+    ].iter().filter(|field| projection.get(**field) != expected.get(**field)).map(|field| (*field).to_string()).collect()
 }
 
 fn rollout_contract_check_projection_path(run: &Run) -> std::path::PathBuf {
-    if let Some(meta_root) = run
-        .chainworks_meta_root
-        .as_deref()
-        .map(str::trim)
-        .filter(|root| !root.is_empty())
+    if let Some(meta_root) = run.chainworks_meta_root.as_deref().map(str::trim).filter(|root| !root.is_empty())
     {
         let meta_root = std::path::Path::new(meta_root);
-        let root = if meta_root.is_absolute() {
-            meta_root.to_path_buf()
-        } else {
-            std::path::Path::new(&run.workspace_root).join(meta_root)
-        };
+        let root = if meta_root.is_absolute() { meta_root.to_path_buf() } else { std::path::Path::new(&run.workspace_root).join(meta_root) };
         return root.join("readiness").join("rollout-contract-check.json");
     }
 
-    std::path::Path::new(&run.artifact_root)
-        .join("readiness")
-        .join("rollout-contract-check.json")
+    std::path::Path::new(&run.artifact_root).join("readiness").join("rollout-contract-check.json")
 }
 
-fn rollout_contract_check_projection_value(
-    check: &StoredRolloutContractCheck,
-) -> Result<serde_json::Value> {
+fn rollout_contract_check_projection_value(check: &StoredRolloutContractCheck) -> Result<serde_json::Value> {
     Ok(serde_json::json!({
-        "schema_version": "rollout_contract_check_v1",
-        "authoritative_record_id": check.id.to_string(),
-        "run_id": check.run_id.to_string(),
-        "proposal_id": check.proposal_id,
-        "proposal_revision_id": check.proposal_revision_id,
-        "proposal_content_hash": check.proposal_content_hash,
-        "contract_object_hash": check.contract_object_hash,
-        "content_snapshot_id": check.content_snapshot_id,
-        "checker_version": check.checker_version,
-        "status": check.status,
-        "decision": check.decision,
-        "lifecycle_state": check.lifecycle_state,
-        "enforcement_mode": check.enforcement_mode,
-        "failure_reasons": check.failure_reasons,
+        "schema_version": "rollout_contract_check_v1", "authoritative_record_id": check.id.to_string(),
+        "run_id": check.run_id.to_string(), "proposal_id": check.proposal_id,
+        "proposal_revision_id": check.proposal_revision_id, "proposal_content_hash": check.proposal_content_hash,
+        "contract_object_hash": check.contract_object_hash, "content_snapshot_id": check.content_snapshot_id,
+        "checker_version": check.checker_version, "status": check.status,
+        "decision": check.decision, "lifecycle_state": check.lifecycle_state,
+        "enforcement_mode": check.enforcement_mode, "failure_reasons": check.failure_reasons,
         "diagnostics": check.diagnostics,
         "waiver": check.waiver,
-        "rollback_disposition": check.rollback_disposition,
-        "projection_integrity": check.projection_integrity,
+        "rollback_disposition": check.rollback_disposition, "projection_integrity": check.projection_integrity,
         "cutover_policy_revision": check.cutover_policy_revision,
-        "redaction_state": check.redaction_state,
-        "retry_count": check.retry_count,
+        "redaction_state": check.redaction_state, "retry_count": check.retry_count,
         "timeouts": {
             "preflight_timeout_seconds": check.preflight_timeout_seconds,
             "infrastructure_retry_max": PREFLIGHT_INFRA_RETRY_BACKOFF_MS.len(),
         },
-        "created_at": check.created_at.to_rfc3339(),
-        "updated_at": check.updated_at.to_rfc3339(),
+        "created_at": check.created_at.to_rfc3339(), "updated_at": check.updated_at.to_rfc3339(),
     }))
 }
 
 fn atomic_write_json(path: &std::path::Path, value: &serde_json::Value) -> Result<()> {
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .with_context(|| format!("create projection directory {}", parent.display()))?;
+        std::fs::create_dir_all(parent).with_context(|| format!("create projection directory {}", parent.display()))?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -3639,42 +2136,23 @@ fn atomic_write_json(path: &std::path::Path, value: &serde_json::Value) -> Resul
                 .with_context(|| format!("chmod projection directory {}", parent.display()))?;
         }
     }
-    let parent = path
-        .parent()
-        .with_context(|| format!("projection path has no parent: {}", path.display()))?;
-    let file_name = path
-        .file_name()
-        .and_then(|name| name.to_str())
+    let parent = path.parent().with_context(|| format!("projection path has no parent: {}", path.display()))?;
+    let file_name = path.file_name().and_then(|name| name.to_str())
         .with_context(|| format!("projection path has invalid file name: {}", path.display()))?;
     let tmp_path = parent.join(format!(".{file_name}.{}.tmp", Uuid::new_v4()));
     let data = serde_json::to_vec_pretty(value).context("serialize rollout contract projection")?;
 
     {
-        let mut file = std::fs::OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .open(&tmp_path)
+        let mut file = std::fs::OpenOptions::new().create_new(true).write(true).open(&tmp_path)
             .with_context(|| format!("create temp projection {}", tmp_path.display()))?;
-        file.write_all(&data)
-            .with_context(|| format!("write temp projection {}", tmp_path.display()))?;
-        file.write_all(b"\n")
-            .with_context(|| format!("finish temp projection {}", tmp_path.display()))?;
-        file.sync_all()
-            .with_context(|| format!("fsync temp projection {}", tmp_path.display()))?;
+        file.write_all(&data).with_context(|| format!("write temp projection {}", tmp_path.display()))?;
+        file.write_all(b"\n").with_context(|| format!("finish temp projection {}", tmp_path.display()))?;
+        file.sync_all().with_context(|| format!("fsync temp projection {}", tmp_path.display()))?;
     }
 
-    std::fs::rename(&tmp_path, path).with_context(|| {
-        format!(
-            "rename temp projection {} to {}",
-            tmp_path.display(),
-            path.display()
-        )
-    })?;
-    let parent_dir = std::fs::File::open(parent)
-        .with_context(|| format!("open projection directory {}", parent.display()))?;
-    parent_dir
-        .sync_all()
-        .with_context(|| format!("fsync projection directory {}", parent.display()))?;
+    std::fs::rename(&tmp_path, path).with_context(|| {format!("rename temp projection {} to {}", tmp_path.display(), path.display())})?;
+    let parent_dir = std::fs::File::open(parent).with_context(|| format!("open projection directory {}", parent.display()))?;
+    parent_dir.sync_all().with_context(|| format!("fsync projection directory {}", parent.display()))?;
     Ok(())
 }
 

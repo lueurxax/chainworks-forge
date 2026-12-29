@@ -21,9 +21,7 @@ use domain::artifact_contracts::{
     SourceGenerationImportDecision, ValidationIssue, IMPLEMENTATION_SELF_ASSESSMENT_ARTIFACT_PATH,
     IMPLEMENTATION_SELF_ASSESSMENT_V2_CONTRACT_ID,
 };
-use domain::closeout_readiness::{
-    CloseoutFingerprint, IMPLEMENTATION_CLOSEOUT_READINESS_V1_CONTRACT_ID,
-};
+use domain::closeout_readiness::{ CloseoutFingerprint, IMPLEMENTATION_CLOSEOUT_READINESS_V1_CONTRACT_ID, };
 use domain::ids::{AgentExecutionId, ArtifactId, RunId};
 use domain::mediation::OwnerKind;
 use domain::proposal_gate_result::PROPOSAL_GATE_RESULT_V1_CONTRACT_ID;
@@ -36,17 +34,10 @@ const P094_ARTIFACT_READ_TIMEOUT: Duration = Duration::from_millis(250);
 static P094_ARTIFACT_READ_PERMITS: Semaphore = Semaphore::const_new(4);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct ArtifactReadRoots {
-    run_id: RunId,
-    chainworks_meta_root: Option<PathBuf>,
-    artifact_root: PathBuf,
-}
+struct ArtifactReadRoots { run_id: RunId, chainworks_meta_root: Option<PathBuf>, artifact_root: PathBuf, }
 
 /// Both transports use the same contract parser and status normalization.
-enum ContractSource<'a> {
-    Files(&'a ArtifactReadRoots),
-    Record(&'a [u8]),
-}
+enum ContractSource<'a> { Files(&'a ArtifactReadRoots), Record(&'a [u8]), }
 
 impl<'a> ContractSource<'a> {
     fn bytes(&self, path: &str) -> Result<std::borrow::Cow<'a, [u8]>> {
@@ -82,11 +73,7 @@ pub struct ActiveArtifactContractGenerationRow {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub enum CanonicalContractField {
-    Resolved(serde_json::Value),
-    MissingControlled { contract_id: String },
-    UncontrolledAlias,
-}
+pub enum CanonicalContractField { Resolved(serde_json::Value), MissingControlled { contract_id: String }, UncontrolledAlias, }
 
 const UPSERT_ARTIFACT_CONTRACT_GENERATION_SQL: &str = r#"WITH proposed AS MATERIALIZED (
     SELECT ($1)::text AS generation_id, ($2)::text AS run_id, ($3)::text AS artifact_id, ($4)::text AS contract_id, ($5)::text AS canonical_path, ($6)::text AS raw_path, ($7)::text AS raw_status, ($8)::text AS canonical_status, ($9)::text AS source_agent_execution_id, ($10)::text AS source_stage_execution_id, ($11)::text AS source_session_generation_id, ($12)::text AS source_work_item_id, ($13)::text AS supersedes_generation_id, ($14)::text AS output_settlement, ($15)::bigint AS source_generation_verified, ($16)::bigint AS valid, ($17)::bigint AS partial, ($18)::text AS warnings_json, ($19)::text AS validation_errors_json, ($20)::text AS canonical_dimensions_json, ($21)::text AS created_at
@@ -119,48 +106,25 @@ async fn upsert_active_artifact_contract_tx(
     WHERE NOT EXISTS (SELECT 1 FROM active_artifact_contracts WHERE (active_artifact_contracts.run_id=excluded.run_id AND active_artifact_contracts.contract_id=excluded.contract_id)) RETURNING 1
 )
 SELECT * FROM changed UNION ALL SELECT * FROM added"#,
-    )
-    .bind(run_id.to_string())
-    .bind(contract_id)
-    .bind(generation_id)
-    .bind(updated_at)
-    .execute(&mut **tx)
-    .await?;
+    ).bind(run_id.to_string()).bind(contract_id).bind(generation_id).bind(updated_at).execute(&mut **tx).await?;
     Ok(())
 }
 
-pub async fn upsert_generation_and_rebuild(
-    pool: &PgPool,
-    input: ActiveArtifactGenerationInput,
-) -> Result<()> {
+pub async fn upsert_generation_and_rebuild(pool: &PgPool, input: ActiveArtifactGenerationInput,) -> Result<()> {
     let run_id = input.run_id;
     let mut tx =
-        crate::writer::begin_repository_transaction(pool, "artifact_contracts.upsert_generation")
-            .await?;
+        crate::writer::begin_repository_transaction(pool, "artifact_contracts.upsert_generation").await?;
     upsert_generation_and_rebuild_tx(&mut tx, input).await?;
     tx.commit().await?;
     export_projection_files(pool, run_id).await
 }
 
-pub async fn upsert_verified_generation_and_rebuild(
-    pool: &PgPool,
-    input: ActiveArtifactGenerationInput,
-) -> Result<()> {
+pub async fn upsert_verified_generation_and_rebuild(pool: &PgPool, input: ActiveArtifactGenerationInput,) -> Result<()> {
     let run_id = input.run_id;
-    let mut tx = crate::writer::begin_repository_transaction(
-        pool,
-        "artifact_contracts.upsert_verified_generation",
-    )
-    .await?;
+    let mut tx = crate::writer::begin_repository_transaction(pool, "artifact_contracts.upsert_verified_generation",).await?;
     let read_roots = artifact_read_roots_for_run_tx(&mut tx, input.run_id).await?;
     record_p094_followup_seed_metric_if_needed(&input, &ContractSource::Files(&read_roots));
-    let meta = resolve_generation_metadata_tx(
-        &mut tx,
-        &ContractSource::Files(&read_roots),
-        input.run_id,
-        &input,
-    )
-    .await?;
+    let meta = resolve_generation_metadata_tx(&mut tx, &ContractSource::Files(&read_roots), input.run_id, &input,).await?;
     let mut verified_input = input;
     verified_input.supersedes_generation_id = meta.supersedes_generation_id;
     insert_generation_in_tx(
@@ -173,50 +137,24 @@ pub async fn upsert_verified_generation_and_rebuild(
         &meta.validation_errors_json,
         &meta.now,
         verified_input.output_settlement.clone(),
-    )
-    .await?;
+    ).await?;
     if meta.valid {
-        upsert_active_artifact_contract_tx(
-            &mut tx,
-            verified_input.run_id,
-            &verified_input.contract_id,
-            &verified_input.generation_id,
-            &meta.now,
-        )
-        .await?;
+        upsert_active_artifact_contract_tx(&mut tx, verified_input.run_id, &verified_input.contract_id, &verified_input.generation_id, &meta.now,).await?;
     }
     rebuild_run_state_projection_tx(&mut tx, run_id).await?;
     tx.commit().await?;
     export_projection_files(pool, run_id).await
 }
 
-fn record_p094_followup_seed_metric_if_needed(
-    input: &ActiveArtifactGenerationInput,
-    source: &ContractSource<'_>,
-) {
-    if input.contract_id != "followup_proposal_seed_v1" {
-        return;
-    }
-    let tail_class = source
-        .bytes(&input.raw_path)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
-        .and_then(|value| {
-            value
-                .get("tail_class")
-                .or_else(|| value.get("class"))
-                .or_else(|| value.get("status"))
-                .and_then(|field| field.as_str())
-                .map(ToOwned::to_owned)
-        })
-        .unwrap_or_else(|| "unspecified".to_string());
+fn record_p094_followup_seed_metric_if_needed(input: &ActiveArtifactGenerationInput, source: &ContractSource<'_>,) {
+    if input.contract_id != "followup_proposal_seed_v1" { return; }
+    let tail_class = source.bytes(&input.raw_path).ok().and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok()).and_then(|value| {
+            value.get("tail_class").or_else(|| value.get("class")).or_else(|| value.get("status")).and_then(|field| field.as_str()).map(ToOwned::to_owned)
+        }).unwrap_or_else(|| "unspecified".to_string());
     crate::metrics::record_p094_followup_seed_created(&tail_class);
 }
 
-pub async fn upsert_generation_and_rebuild_tx(
-    tx: &mut Transaction<'_, Postgres>,
-    input: ActiveArtifactGenerationInput,
-) -> Result<()> {
+pub async fn upsert_generation_and_rebuild_tx(tx: &mut Transaction<'_, Postgres>, input: ActiveArtifactGenerationInput,) -> Result<()> {
     let read_roots = artifact_read_roots_for_run_tx(tx, input.run_id).await?;
     let run_id = input.run_id;
     upsert_generation_from_source_tx(tx, input, &ContractSource::Files(&read_roots)).await?;
@@ -228,9 +166,7 @@ pub async fn upsert_record_generation_tx(
     tx: &mut Transaction<'_, Postgres>,
     input: ActiveArtifactGenerationInput,
     bytes: &[u8],
-) -> Result<()> {
-    upsert_generation_from_source_tx(tx, input, &ContractSource::Record(bytes)).await
-}
+) -> Result<()> { upsert_generation_from_source_tx(tx, input, &ContractSource::Record(bytes)).await }
 
 struct ResolvedGenerationMetadata {
     raw_status: String,
@@ -248,12 +184,7 @@ async fn resolve_generation_metadata_tx(
     run_id: RunId,
     input: &ActiveArtifactGenerationInput,
 ) -> Result<ResolvedGenerationMetadata> {
-    let raw_status = effective_raw_status_for_generation(
-        source,
-        &input.contract_id,
-        &input.raw_path,
-        &input.raw_status,
-    )?;
+    let raw_status = effective_raw_status_for_generation(source, &input.contract_id, &input.raw_path, &input.raw_status,)?;
     let normalized =
         normalize_contract_status(&input.contract_id, &raw_status).map_err(anyhow::Error::msg)?;
     let mut warnings = input.warnings.clone();
@@ -268,8 +199,7 @@ async fn resolve_generation_metadata_tx(
         &input.generation_id,
         input.supersedes_generation_id.clone(),
         normalized.valid,
-    )
-    .await?;
+    ).await?;
     Ok(ResolvedGenerationMetadata {
         raw_status,
         canonical_status: normalized.canonical_status,
@@ -305,26 +235,15 @@ async fn upsert_generation_from_source_tx(
         &canonical_dimensions_json,
         &meta.now,
         resolved_input.output_settlement.clone(),
-    )
-    .await?;
+    ).await?;
 
     if meta.valid {
-        upsert_active_artifact_contract_tx(
-            tx,
-            resolved_input.run_id,
-            &resolved_input.contract_id,
-            &resolved_input.generation_id,
-            &meta.now,
-        )
-        .await?;
+        upsert_active_artifact_contract_tx(tx, resolved_input.run_id, &resolved_input.contract_id, &resolved_input.generation_id, &meta.now,).await?;
     }
     Ok(())
 }
 
-pub async fn repair_contract_status_normalization_and_rebuild(
-    pool: &PgPool,
-    run_id: RunId,
-) -> Result<u64> {
+pub async fn repair_contract_status_normalization_and_rebuild(pool: &PgPool, run_id: RunId,) -> Result<u64> {
     let repaired = repair_contract_status_normalization(pool, run_id).await?;
     export_projection_files(pool, run_id).await?;
     Ok(repaired)
@@ -334,17 +253,12 @@ pub async fn repair_contract_status_normalization_and_rebuild(
 /// basis. Dependency failure is durable deferred work, not lost startup repair.
 pub async fn repair_contract_status_normalization(pool: &PgPool, run_id: RunId) -> Result<u64> {
     crate::review_storage::repair::enqueue_run(pool, run_id).await?;
-    Ok(crate::review_storage::repair::step_run(pool, run_id)
-        .await?
-        .repaired)
+    Ok(crate::review_storage::repair::step_run(pool, run_id).await?.repaired)
 }
 
 /// A caller already holding a writer cannot safely obtain legacy source bytes.
 /// Preserve its request in the same commit for the independent repair worker.
-pub async fn repair_contract_status_normalization_tx(
-    tx: &mut Transaction<'_, Postgres>,
-    run_id: RunId,
-) -> Result<u64> {
+pub async fn repair_contract_status_normalization_tx(tx: &mut Transaction<'_, Postgres>, run_id: RunId,) -> Result<u64> {
     crate::review_storage::repair::enqueue_run_conn(tx, run_id).await?;
     Ok(0)
 }
@@ -365,12 +279,7 @@ struct NormalizationRow {
     basis: String,
 }
 
-struct NormalizationUpdate {
-    canonical_status: String,
-    warnings_json: String,
-    validation_errors_json: String,
-    dimensions_json: String,
-}
+struct NormalizationUpdate { canonical_status: String, warnings_json: String, validation_errors_json: String, dimensions_json: String, }
 
 pub(crate) struct PreparedNormalizationRepair {
     run_id: RunId,
@@ -382,102 +291,54 @@ pub(crate) struct PreparedNormalizationRepair {
     update: Option<NormalizationUpdate>,
 }
 impl PreparedNormalizationRepair {
-    pub(crate) fn generation_id(&self) -> &str {
-        &self.row.generation_id
-    }
+    pub(crate) fn generation_id(&self) -> &str { &self.row.generation_id }
 }
 
 fn normalization_needs_bytes(contract: &str) -> bool {
-    matches!(
-        contract,
-        "audit_report_v1"
-            | "implementation_self_assessment_v2"
-            | "proposal_decomposition_plan_v1"
-            | "blocker_boundary_status_v1"
-    )
+    matches!(contract, "audit_report_v1" | "implementation_self_assessment_v2" | "proposal_decomposition_plan_v1" | "blocker_boundary_status_v1")
 }
 
-async fn normalization_active(
-    conn: &mut sqlx::PgConnection,
-    run: RunId,
-    contract: &str,
-) -> Result<Option<(String, String)>> {
+async fn normalization_active(conn: &mut sqlx::PgConnection, run: RunId, contract: &str,) -> Result<Option<(String, String)>> {
     Ok(sqlx::query_as("SELECT a.generation_id,g.created_at FROM active_artifact_contracts a JOIN artifact_contract_generations g ON g.generation_id=a.generation_id WHERE a.run_id=$1 AND a.contract_id=$2")
         .bind(run.to_string()).bind(contract).fetch_optional(conn).await?)
 }
 
 // This exact location check also fences transfer/body-reference changes when an
 // accepted immutable output retains its public generation and source hash.
-async fn normalization_location(
-    conn: &mut sqlx::PgConnection,
-    run: RunId,
-    name: &str,
-    generation: i64,
-) -> Result<Option<String>> {
+async fn normalization_location(conn: &mut sqlx::PgConnection, run: RunId, name: &str, generation: i64,) -> Result<Option<String>> {
     Ok(sqlx::query_scalar("SELECT json_build_array(candidate_id,access_scope_id,sha256,size_bytes,mime_type)::text FROM review_storage_locations WHERE run_id=$1 AND name=$2 AND generation=$3")
         .bind(run.to_string()).bind(name).bind(generation).fetch_optional(conn).await?)
 }
 
-pub(crate) async fn prepare_normalization_repair(
-    pool: &PgPool,
-    run_id: RunId,
-    after: &str,
-) -> Result<Option<PreparedNormalizationRepair>> {
+pub(crate) async fn prepare_normalization_repair(pool: &PgPool, run_id: RunId, after: &str,) -> Result<Option<PreparedNormalizationRepair>> {
     let sql = format!("SELECT generation_id,contract_id,raw_path,raw_status,warnings_json,source_generation_verified,created_at,{NORMALIZATION_BASIS} AS basis FROM artifact_contract_generations WHERE run_id=$1 AND valid=0 AND generation_id>$2 ORDER BY generation_id LIMIT 1");
     let mut conn = pool.acquire().await?;
-    let Some(row) = sqlx::query_as::<_, NormalizationRow>(sqlx::AssertSqlSafe(sql.as_str()))
-        .bind(run_id.to_string())
-        .bind(after)
-        .fetch_optional(&mut *conn)
+    let Some(row) = sqlx::query_as::<_, NormalizationRow>(sqlx::AssertSqlSafe(sql.as_str())).bind(run_id.to_string()).bind(after).fetch_optional(&mut *conn)
         .await?
-    else {
-        return Ok(None);
-    };
+    else { return Ok(None); };
     let route = crate::review_storage::routes::route_conn(&mut conn, run_id).await?;
-    anyhow::ensure!(
-        route.state == "active",
-        crate::review_storage::StorageError::RouteChanged
-    );
+    anyhow::ensure!(route.state == "active", crate::review_storage::StorageError::RouteChanged);
     let roots = artifact_read_roots_for_run_conn(&mut conn, run_id).await?;
     let active = normalization_active(&mut conn, run_id, &row.contract_id).await?;
     let normalized =
         normalize_contract_status(&row.contract_id, &row.raw_status).map_err(anyhow::Error::msg)?;
-    let mut prepared = PreparedNormalizationRepair {
-        run_id,
-        row,
-        route,
-        roots,
-        active,
-        source: None,
-        update: None,
-    };
+    let mut prepared = PreparedNormalizationRepair { run_id, row, route, roots, active, source: None, update: None, };
     // Unrecognized vocabulary advances the scan without falsely validating it.
-    if !normalized.valid {
-        return Ok(Some(prepared));
-    }
+    if !normalized.valid { return Ok(Some(prepared)); }
     let body = if prepared.row.raw_path.starts_with("chainworks://") {
         let (generation, name) =
             super::workflow_outputs::artifact_key(run_id, &prepared.row.raw_path)?;
         let record =
-            super::workflow_outputs::read_at_metadata_conn(&mut conn, run_id, name, generation)
-                .await?
-                .context("legacy normalization source missing")?;
-        anyhow::ensure!(
-            record.generation == generation,
-            crate::review_storage::StorageError::Missing
-        );
+            super::workflow_outputs::read_at_metadata_conn(&mut conn, run_id, name, generation).await?.context("legacy normalization source missing")?;
+        anyhow::ensure!(record.generation == generation, crate::review_storage::StorageError::Missing);
         let location = normalization_location(&mut conn, run_id, name, generation).await?;
         prepared.source = Some((name.to_owned(), generation, record.sha256.clone(), location));
         drop(conn);
         // The public exact reader checks the accepted backend, length and SHA;
         // its connection is released before the external read begins.
         let record =
-            super::workflow_outputs::read_artifact_uri(pool, run_id, &prepared.row.raw_path)
-                .await?;
-        anyhow::ensure!(
-            record.sha256 == prepared.source.as_ref().unwrap().2,
-            crate::review_storage::StorageError::Integrity
-        );
+            super::workflow_outputs::read_artifact_uri(pool, run_id, &prepared.row.raw_path).await?;
+        anyhow::ensure!(record.sha256 == prepared.source.as_ref().unwrap().2, crate::review_storage::StorageError::Integrity);
         Some(record.content.into_bytes())
     } else {
         drop(conn);
@@ -486,48 +347,26 @@ pub(crate) async fn prepare_normalization_repair(
             let raw = prepared.row.raw_path.clone();
             // A timed-out filesystem operation may outlive its async caller.
             // Retain a permit in that task so repeated retries stay bounded.
-            let permit = P094_ARTIFACT_READ_PERMITS
-                .try_acquire()
-                .map_err(|_| crate::review_storage::StorageError::Unavailable)?;
-            Some(
-                tokio::task::spawn_blocking(move || {
-                    let _permit = permit;
-                    read_confined_artifact_bytes(&roots, &raw)
-                })
-                .await??,
-            )
-        } else {
-            None
-        }
+            let permit = P094_ARTIFACT_READ_PERMITS.try_acquire().map_err(|_| crate::review_storage::StorageError::Unavailable)?;
+            Some(tokio::task::spawn_blocking(move || { let _permit = permit; read_confined_artifact_bytes(&roots, &raw) }).await??,)
+        } else { None }
     };
     if let Some(bytes) = &body {
-        anyhow::ensure!(
-            bytes.len() <= crate::review_storage::bodies::MAX_BODY_BYTES,
-            "legacy normalization source exceeds accepted body cap"
-        );
+        anyhow::ensure!(bytes.len() <= crate::review_storage::bodies::MAX_BODY_BYTES, "legacy normalization source exceeds accepted body cap");
     }
     // Full accepted bodies can exceed the diagnostic preview ceiling. Parsing
     // stays off the async service threads and uses the same bounded permits as
     // legacy file reads, including after an async deadline cancels the caller.
     let contract = prepared.row.contract_id.clone();
     let path = prepared.row.raw_path.clone();
-    let permit = P094_ARTIFACT_READ_PERMITS
-        .try_acquire()
-        .map_err(|_| crate::review_storage::StorageError::Unavailable)?;
+    let permit = P094_ARTIFACT_READ_PERMITS.try_acquire().map_err(|_| crate::review_storage::StorageError::Unavailable)?;
     let dimensions_json = tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        canonical_dimensions_json_for_generation(
-            &ContractSource::Record(body.as_deref().unwrap_or_default()),
-            &contract,
-            &path,
-        )
-    })
-    .await??;
+        canonical_dimensions_json_for_generation(&ContractSource::Record(body.as_deref().unwrap_or_default()), &contract, &path,)
+    }).await??;
     let mut warnings: Vec<String> = serde_json::from_str(&prepared.row.warnings_json)?;
     for warning in normalized.warnings {
-        if !warnings.contains(&warning) {
-            warnings.push(warning);
-        }
+        if !warnings.contains(&warning) { warnings.push(warning); }
     }
     prepared.update = Some(NormalizationUpdate {
         canonical_status: normalized.canonical_status,
@@ -540,60 +379,36 @@ pub(crate) async fn prepare_normalization_repair(
 
 /// None means stale basis: no writes have occurred and the saved cursor must
 /// remain unchanged. Some(0) is an inspected but still invalid legacy status.
-pub(crate) async fn apply_normalization_repair_tx(
-    tx: &mut Transaction<'_, Postgres>,
-    prepared: &PreparedNormalizationRepair,
-) -> Result<Option<u64>> {
+pub(crate) async fn apply_normalization_repair_tx(tx: &mut Transaction<'_, Postgres>, prepared: &PreparedNormalizationRepair,) -> Result<Option<u64>> {
     let run = prepared.run_id;
     let sql = format!("SELECT {NORMALIZATION_BASIS} FROM artifact_contract_generations WHERE run_id=$1 AND generation_id=$2 AND valid=0");
-    let basis: Option<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
-        .bind(run.to_string())
-        .bind(&prepared.row.generation_id)
-        .fetch_optional(&mut **tx)
-        .await?;
+    let basis: Option<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str())).bind(run.to_string()).bind(&prepared.row.generation_id)
+        .fetch_optional(&mut **tx).await?;
     if basis.as_deref() != Some(&prepared.row.basis)
         || crate::review_storage::routes::route_conn(tx, run).await? != prepared.route
         || artifact_read_roots_for_run_conn(tx, run).await? != prepared.roots
         || normalization_active(tx, run, &prepared.row.contract_id).await? != prepared.active
-    {
-        return Ok(None);
-    }
+    { return Ok(None); }
     if let Some((name, generation, hash, location)) = &prepared.source {
         let record =
             super::workflow_outputs::read_at_metadata_conn(tx, run, name, *generation).await?;
         if !record.is_some_and(|record| record.generation == *generation && record.sha256 == *hash)
             || normalization_location(tx, run, name, *generation).await? != *location
-        {
-            return Ok(None);
-        }
+        { return Ok(None); }
     }
-    let Some(update) = &prepared.update else {
-        return Ok(Some(0));
-    };
+    let Some(update) = &prepared.update else { return Ok(Some(0)); };
     sqlx::query("UPDATE artifact_contract_generations SET canonical_status=$1,valid=1,warnings_json=$2,validation_errors_json=$3,canonical_dimensions_json=$4 WHERE generation_id=$5 AND run_id=$6 AND valid=0")
         .bind(&update.canonical_status).bind(&update.warnings_json).bind(&update.validation_errors_json).bind(&update.dimensions_json).bind(&prepared.row.generation_id).bind(run.to_string()).execute(&mut **tx).await?;
     // A repaired historical generation must not replace a newer accepted head.
-    let activate = prepared.active.as_ref().is_none_or(|(id, created)| {
-        id == &prepared.row.generation_id || created < &prepared.row.created_at
-    });
+    let activate = prepared.active.as_ref().is_none_or(|(id, created)| { id == &prepared.row.generation_id || created < &prepared.row.created_at });
     if prepared.row.source_generation_verified != 0 && activate {
-        upsert_active_artifact_contract_tx(
-            tx,
-            run,
-            &prepared.row.contract_id,
-            &prepared.row.generation_id,
-            &Utc::now().to_rfc3339(),
-        )
-        .await?;
+        upsert_active_artifact_contract_tx(tx, run, &prepared.row.contract_id, &prepared.row.generation_id, &Utc::now().to_rfc3339(),).await?;
     }
     rebuild_run_state_projection_tx(tx, run).await?;
     Ok(Some(1))
 }
 
-pub async fn record_run_state_advisory_tx(
-    tx: &mut Transaction<'_, Postgres>,
-    input: ActiveArtifactGenerationInput,
-) -> Result<()> {
+pub async fn record_run_state_advisory_tx(tx: &mut Transaction<'_, Postgres>, input: ActiveArtifactGenerationInput,) -> Result<()> {
     let now = Utc::now().to_rfc3339();
     let warnings_json = serde_json::to_string(&input.warnings)?;
     sqlx::query(
@@ -608,43 +423,21 @@ pub async fn record_run_state_advisory_tx(
     WHERE NOT EXISTS (SELECT 1 FROM artifact_contract_advisories WHERE (artifact_contract_advisories.advisory_id=excluded.advisory_id)) RETURNING 1
 )
 SELECT * FROM changed UNION ALL SELECT * FROM added"#,
-    )
-    .bind(&input.generation_id)
-    .bind(input.run_id.to_string())
-    .bind(input.artifact_id.to_string())
-    .bind(&input.contract_id)
-    .bind(&input.raw_path)
-    .bind("agent_authored_run_state_superseded")
-    .bind("postgresql_run_state_projection")
-    .bind(&input.source_agent_execution_id)
-    .bind(&input.source_stage_execution_id)
-    .bind(&input.source_session_generation_id)
-    .bind(&input.source_work_item_id)
-    .bind(&warnings_json)
-    .bind(&now)
-    .execute(&mut **tx)
-    .await?;
+    ).bind(&input.generation_id).bind(input.run_id.to_string()).bind(input.artifact_id.to_string()).bind(&input.contract_id).bind(&input.raw_path)
+    .bind("agent_authored_run_state_superseded").bind("postgresql_run_state_projection").bind(&input.source_agent_execution_id)
+    .bind(&input.source_stage_execution_id).bind(&input.source_session_generation_id).bind(&input.source_work_item_id).bind(&warnings_json).bind(&now)
+    .execute(&mut **tx).await?;
     rebuild_run_state_projection_tx(tx, input.run_id).await
 }
 
-pub async fn insert_source_generation_claim(
-    pool: &PgPool,
-    claim: ArtifactSourceGenerationClaim,
-) -> Result<()> {
-    let mut tx = crate::writer::begin_repository_transaction(
-        pool,
-        "artifact_contracts.insert_source_generation_claim",
-    )
-    .await?;
+pub async fn insert_source_generation_claim(pool: &PgPool, claim: ArtifactSourceGenerationClaim,) -> Result<()> {
+    let mut tx = crate::writer::begin_repository_transaction(pool, "artifact_contracts.insert_source_generation_claim",).await?;
     insert_source_generation_claim_tx(&mut tx, claim).await?;
     tx.commit().await?;
     Ok(())
 }
 
-pub async fn insert_source_generation_claim_tx(
-    tx: &mut Transaction<'_, Postgres>,
-    claim: ArtifactSourceGenerationClaim,
-) -> Result<()> {
+pub async fn insert_source_generation_claim_tx(tx: &mut Transaction<'_, Postgres>, claim: ArtifactSourceGenerationClaim,) -> Result<()> {
     sqlx::query(
         r#"INSERT INTO artifact_source_generation_claims
            (run_id, owner_kind, owner_id, stage_execution_id, agent_execution_id, source_work_item_id,
@@ -652,36 +445,16 @@ pub async fn insert_source_generation_claim_tx(
             superseded_by_agent_execution_id, supersession_journal_id, superseded_at,
             closed_at, created_at, updated_at)
            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)"#,
-    )
-    .bind(claim.key.run_id.to_string())
-    .bind(claim.key.owner_kind.to_string())
-    .bind(&claim.key.owner_id)
-    .bind(claim.key.stage_execution_id.map(|id| id.to_string()))
-    .bind(claim.key.agent_execution_id.to_string())
-    .bind(&claim.key.source_work_item_id)
-    .bind(&claim.current_session_generation_id)
-    .bind(claim.claim_state.to_string())
-    .bind(&claim.superseding_work_item_id)
-    .bind(&claim.superseded_by_agent_execution_id)
-    .bind(&claim.supersession_journal_id)
-    .bind(claim.superseded_at.map(|dt| dt.to_rfc3339()))
-    .bind(claim.closed_at.map(|dt| dt.to_rfc3339()))
-    .bind(claim.created_at.to_rfc3339())
-    .bind(claim.updated_at.to_rfc3339())
-    .execute(&mut **tx)
-    .await?;
+    ).bind(claim.key.run_id.to_string()).bind(claim.key.owner_kind.to_string()).bind(&claim.key.owner_id)
+    .bind(claim.key.stage_execution_id.map(|id| id.to_string())).bind(claim.key.agent_execution_id.to_string()).bind(&claim.key.source_work_item_id)
+    .bind(&claim.current_session_generation_id).bind(claim.claim_state.to_string()).bind(&claim.superseding_work_item_id)
+    .bind(&claim.superseded_by_agent_execution_id).bind(&claim.supersession_journal_id).bind(claim.superseded_at.map(|dt| dt.to_rfc3339()))
+    .bind(claim.closed_at.map(|dt| dt.to_rfc3339())).bind(claim.created_at.to_rfc3339()).bind(claim.updated_at.to_rfc3339()).execute(&mut **tx).await?;
     Ok(())
 }
 
-pub async fn load_source_generation_claim(
-    pool: &PgPool,
-    key: &ArtifactSourceGenerationClaimKey,
-) -> Result<Option<ArtifactSourceGenerationClaim>> {
-    let mut tx = crate::writer::begin_repository_transaction(
-        pool,
-        "artifact_contracts.load_source_generation_claim",
-    )
-    .await?;
+pub async fn load_source_generation_claim(pool: &PgPool, key: &ArtifactSourceGenerationClaimKey,) -> Result<Option<ArtifactSourceGenerationClaim>> {
+    let mut tx = crate::writer::begin_repository_transaction(pool, "artifact_contracts.load_source_generation_claim",).await?;
     let claim = load_source_generation_claim_tx(&mut tx, key).await?;
     tx.commit().await?;
     Ok(claim)
@@ -699,16 +472,9 @@ pub async fn load_source_generation_claim_tx(
            FROM artifact_source_generation_claims
            WHERE run_id = $1 AND owner_kind = $2 AND owner_id = $3 AND agent_execution_id = $4
              AND source_work_item_id = $5"#,
-    )
-    .bind(key.run_id.to_string())
-    .bind(key.owner_kind.to_string())
-    .bind(&key.owner_id)
-    .bind(key.agent_execution_id.to_string())
-    .bind(&key.source_work_item_id)
-    .fetch_optional(&mut **tx)
-    .await?;
-    row.map(|row| parse_source_generation_claim_row(&row))
-        .transpose()
+    ).bind(key.run_id.to_string()).bind(key.owner_kind.to_string()).bind(&key.owner_id).bind(key.agent_execution_id.to_string()).bind(&key.source_work_item_id)
+    .fetch_optional(&mut **tx).await?;
+    row.map(|row| parse_source_generation_claim_row(&row)).transpose()
 }
 
 pub async fn mark_claim_superseded_pending_retry(
@@ -717,18 +483,8 @@ pub async fn mark_claim_superseded_pending_retry(
     superseding_work_item_id: &str,
     supersession_journal_id: &str,
 ) -> Result<()> {
-    let mut tx = crate::writer::begin_repository_transaction(
-        pool,
-        "artifact_contracts.mark_claim_superseded_pending_retry",
-    )
-    .await?;
-    mark_claim_superseded_pending_retry_tx(
-        &mut tx,
-        key,
-        superseding_work_item_id,
-        supersession_journal_id,
-    )
-    .await?;
+    let mut tx = crate::writer::begin_repository_transaction(pool, "artifact_contracts.mark_claim_superseded_pending_retry",).await?;
+    mark_claim_superseded_pending_retry_tx(&mut tx, key, superseding_work_item_id, supersession_journal_id,).await?;
     tx.commit().await?;
     Ok(())
 }
@@ -749,19 +505,9 @@ pub async fn mark_claim_superseded_pending_retry_tx(
                updated_at = $4
            WHERE run_id = $5 AND owner_kind = $6 AND owner_id = $7 AND agent_execution_id = $8
              AND source_work_item_id = $9 AND claim_state = $10"#,
-    )
-    .bind(ArtifactSourceClaimState::SupersededPendingRetry.to_string())
-    .bind(superseding_work_item_id)
-    .bind(supersession_journal_id)
-    .bind(&now)
-    .bind(key.run_id.to_string())
-    .bind(key.owner_kind.to_string())
-    .bind(&key.owner_id)
-    .bind(key.agent_execution_id.to_string())
-    .bind(&key.source_work_item_id)
-    .bind(ArtifactSourceClaimState::Active.to_string())
-    .execute(&mut **tx)
-    .await?;
+    ).bind(ArtifactSourceClaimState::SupersededPendingRetry.to_string()).bind(superseding_work_item_id).bind(supersession_journal_id).bind(&now)
+    .bind(key.run_id.to_string()).bind(key.owner_kind.to_string()).bind(&key.owner_id).bind(key.agent_execution_id.to_string()).bind(&key.source_work_item_id)
+    .bind(ArtifactSourceClaimState::Active.to_string()).execute(&mut **tx).await?;
     Ok(())
 }
 
@@ -779,8 +525,7 @@ pub async fn mark_active_claims_superseded_pending_retry_for_stage_tx(
         stage_execution_id,
         superseding_work_item_id,
         supersession_journal_id,
-    )
-    .await
+    ).await
 }
 
 pub async fn mark_active_claims_superseded_pending_retry_for_owner_tx(
@@ -800,17 +545,8 @@ pub async fn mark_active_claims_superseded_pending_retry_for_owner_tx(
                superseded_at = $4,
                updated_at = $4
            WHERE run_id = $5 AND owner_kind = $6 AND owner_id = $7 AND claim_state = $8"#,
-    )
-    .bind(ArtifactSourceClaimState::SupersededPendingRetry.to_string())
-    .bind(superseding_work_item_id)
-    .bind(supersession_journal_id)
-    .bind(&now)
-    .bind(run_id.to_string())
-    .bind(owner_kind.to_string())
-    .bind(owner_id)
-    .bind(ArtifactSourceClaimState::Active.to_string())
-    .execute(&mut **tx)
-    .await?;
+    ).bind(ArtifactSourceClaimState::SupersededPendingRetry.to_string()).bind(superseding_work_item_id).bind(supersession_journal_id).bind(&now)
+    .bind(run_id.to_string()).bind(owner_kind.to_string()).bind(owner_id).bind(ArtifactSourceClaimState::Active.to_string()).execute(&mut **tx).await?;
     Ok(result.rows_affected())
 }
 
@@ -826,14 +562,8 @@ pub async fn finalize_pending_retry_supersession_tx(
                superseded_by_agent_execution_id = $2,
                updated_at = $3
            WHERE superseding_work_item_id = $4 AND claim_state = $5"#,
-    )
-    .bind(ArtifactSourceClaimState::Superseded.to_string())
-    .bind(new_agent_execution_id.to_string())
-    .bind(&now)
-    .bind(superseding_work_item_id)
-    .bind(ArtifactSourceClaimState::SupersededPendingRetry.to_string())
-    .execute(&mut **tx)
-    .await?;
+    ).bind(ArtifactSourceClaimState::Superseded.to_string()).bind(new_agent_execution_id.to_string()).bind(&now).bind(superseding_work_item_id)
+    .bind(ArtifactSourceClaimState::SupersededPendingRetry.to_string()).execute(&mut **tx).await?;
     Ok(())
 }
 
@@ -842,56 +572,28 @@ pub async fn finalize_pending_retry_supersession_for_work_item(
     superseding_work_item_id: &str,
     new_agent_execution_id: AgentExecutionId,
 ) -> Result<()> {
-    let mut tx = crate::writer::begin_repository_transaction(
-        pool,
-        "artifact_contracts.finalize_pending_retry_supersession_for_work_item",
-    )
-    .await?;
-    finalize_pending_retry_supersession_tx(
-        &mut tx,
-        superseding_work_item_id,
-        new_agent_execution_id,
-    )
-    .await?;
+    let mut tx = crate::writer::begin_repository_transaction(pool, "artifact_contracts.finalize_pending_retry_supersession_for_work_item",).await?;
+    finalize_pending_retry_supersession_tx(&mut tx, superseding_work_item_id, new_agent_execution_id,).await?;
     tx.commit().await?;
     Ok(())
 }
 
-pub async fn close_source_generation_claim(
-    pool: &PgPool,
-    key: &ArtifactSourceGenerationClaimKey,
-) -> Result<()> {
-    let mut tx = crate::writer::begin_repository_transaction(
-        pool,
-        "artifact_contracts.close_source_generation_claim",
-    )
-    .await?;
+pub async fn close_source_generation_claim(pool: &PgPool, key: &ArtifactSourceGenerationClaimKey,) -> Result<()> {
+    let mut tx = crate::writer::begin_repository_transaction(pool, "artifact_contracts.close_source_generation_claim",).await?;
     close_source_generation_claim_tx(&mut tx, key).await?;
     tx.commit().await?;
     Ok(())
 }
 
-pub async fn close_source_generation_claim_tx(
-    tx: &mut Transaction<'_, Postgres>,
-    key: &ArtifactSourceGenerationClaimKey,
-) -> Result<()> {
+pub async fn close_source_generation_claim_tx(tx: &mut Transaction<'_, Postgres>, key: &ArtifactSourceGenerationClaimKey,) -> Result<()> {
     let now = Utc::now().to_rfc3339();
     sqlx::query(
         r#"UPDATE artifact_source_generation_claims
            SET claim_state = $1, closed_at = $2, updated_at = $2
            WHERE run_id = $3 AND owner_kind = $4 AND owner_id = $5 AND agent_execution_id = $6
              AND source_work_item_id = $7 AND claim_state = $8"#,
-    )
-    .bind(ArtifactSourceClaimState::Closed.to_string())
-    .bind(&now)
-    .bind(key.run_id.to_string())
-    .bind(key.owner_kind.to_string())
-    .bind(&key.owner_id)
-    .bind(key.agent_execution_id.to_string())
-    .bind(&key.source_work_item_id)
-    .bind(ArtifactSourceClaimState::Active.to_string())
-    .execute(&mut **tx)
-    .await?;
+    ).bind(ArtifactSourceClaimState::Closed.to_string()).bind(&now).bind(key.run_id.to_string()).bind(key.owner_kind.to_string()).bind(&key.owner_id)
+    .bind(key.agent_execution_id.to_string()).bind(&key.source_work_item_id).bind(ArtifactSourceClaimState::Active.to_string()).execute(&mut **tx).await?;
     Ok(())
 }
 
@@ -909,15 +611,8 @@ pub async fn update_source_generation_claim_session(
            SET current_session_generation_id = $1, updated_at = $2
            WHERE run_id = $3 AND owner_kind = $4 AND owner_id = $5 AND agent_execution_id = $6
              AND source_work_item_id = $7 AND claim_state = $8"#,
-        )
-        .bind(current_session_generation_id)
-        .bind(&now)
-        .bind(key.run_id.to_string())
-        .bind(key.owner_kind.to_string())
-        .bind(&key.owner_id)
-        .bind(key.agent_execution_id.to_string())
-        .bind(&key.source_work_item_id)
-        .bind(ArtifactSourceClaimState::Active.to_string())
+        ).bind(current_session_generation_id).bind(&now).bind(key.run_id.to_string()).bind(key.owner_kind.to_string()).bind(&key.owner_id)
+        .bind(key.agent_execution_id.to_string()).bind(&key.source_work_item_id).bind(ArtifactSourceClaimState::Active.to_string())
     )?;
     Ok(())
 }
@@ -928,14 +623,9 @@ pub async fn import_generation_with_claim_cas(
     source_session_generation_id: &str,
     input: ActiveArtifactGenerationInput,
 ) -> Result<SourceGenerationImportDecision> {
-    let mut tx = crate::writer::begin_repository_transaction(
-        pool,
-        "artifact_contracts.import_generation_with_claim_cas",
-    )
-    .await?;
+    let mut tx = crate::writer::begin_repository_transaction(pool, "artifact_contracts.import_generation_with_claim_cas",).await?;
     let decision =
-        import_generation_with_claim_cas_tx(&mut tx, key, source_session_generation_id, input)
-            .await?;
+        import_generation_with_claim_cas_tx(&mut tx, key, source_session_generation_id, input).await?;
     tx.commit().await?;
     export_projection_files(pool, key.run_id).await?;
     Ok(decision)
@@ -948,13 +638,7 @@ pub async fn import_generation_with_claim_cas_tx(
     input: ActiveArtifactGenerationInput,
 ) -> Result<SourceGenerationImportDecision> {
     let read_roots = artifact_read_roots_for_run_tx(tx, input.run_id).await?;
-    let meta = resolve_generation_metadata_tx(
-        tx,
-        &ContractSource::Files(&read_roots),
-        key.run_id,
-        &input,
-    )
-    .await?;
+    let meta = resolve_generation_metadata_tx(tx, &ContractSource::Files(&read_roots), key.run_id, &input,).await?;
     let (warnings_json, validation_errors_json, now) =
         (meta.warnings_json, meta.validation_errors_json, meta.now);
     let mut generation_input = input;
@@ -966,20 +650,12 @@ pub async fn import_generation_with_claim_cas_tx(
            FROM artifact_source_generation_claims
            WHERE run_id = $1 AND owner_kind = $2 AND owner_id = $3 AND agent_execution_id = $4
              AND source_work_item_id = $5"#,
-    )
-    .bind(key.run_id.to_string())
-    .bind(key.owner_kind.to_string())
-    .bind(&key.owner_id)
-    .bind(key.agent_execution_id.to_string())
-    .bind(&key.source_work_item_id)
-    .fetch_optional(&mut **tx)
-    .await?;
+    ).bind(key.run_id.to_string()).bind(key.owner_kind.to_string()).bind(&key.owner_id).bind(key.agent_execution_id.to_string()).bind(&key.source_work_item_id)
+    .fetch_optional(&mut **tx).await?;
 
     let active_claim = claim.as_ref().is_some_and(|row| {
         row.get::<String, _>("claim_state") == ArtifactSourceClaimState::Active.to_string()
-            && row
-                .get::<Option<String>, _>("current_session_generation_id")
-                .as_deref()
+            && row.get::<Option<String>, _>("current_session_generation_id").as_deref()
                 == Some(source_session_generation_id)
     });
     if !active_claim {
@@ -993,8 +669,7 @@ pub async fn import_generation_with_claim_cas_tx(
             &validation_errors_json,
             &now,
             AgentOutputSettlement::IgnoredLateOutputs,
-        )
-        .await?;
+        ).await?;
         rebuild_run_state_projection_tx(tx, key.run_id).await?;
         return Ok(SourceGenerationImportDecision::IgnoredLateOutputs);
     }
@@ -1009,24 +684,12 @@ pub async fn import_generation_with_claim_cas_tx(
         &validation_errors_json,
         &now,
         generation_input.output_settlement.clone(),
-    )
-    .await?;
+    ).await?;
     if meta.valid {
-        upsert_active_artifact_contract_tx(
-            tx,
-            key.run_id,
-            &generation_input.contract_id,
-            &generation_input.generation_id,
-            &now,
-        )
-        .await?;
+        upsert_active_artifact_contract_tx(tx, key.run_id, &generation_input.contract_id, &generation_input.generation_id, &now,).await?;
     }
     rebuild_run_state_projection_tx(tx, key.run_id).await?;
-    Ok(if meta.valid {
-        SourceGenerationImportDecision::Activated
-    } else {
-        SourceGenerationImportDecision::InvalidRejected
-    })
+    Ok(if meta.valid { SourceGenerationImportDecision::Activated } else { SourceGenerationImportDecision::InvalidRejected })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1042,30 +705,12 @@ async fn execute_generation_upsert_tx(
     now: &str,
     output_settlement: AgentOutputSettlement,
 ) -> Result<()> {
-    sqlx::query(UPSERT_ARTIFACT_CONTRACT_GENERATION_SQL)
-        .bind(&input.generation_id)
-        .bind(input.run_id.to_string())
-        .bind(input.artifact_id.to_string())
-        .bind(&input.contract_id)
-        .bind(&input.canonical_path)
-        .bind(&input.raw_path)
-        .bind(&input.raw_status)
-        .bind(canonical_status)
-        .bind(&input.source_agent_execution_id)
-        .bind(&input.source_stage_execution_id)
-        .bind(&input.source_session_generation_id)
-        .bind(&input.source_work_item_id)
-        .bind(&input.supersedes_generation_id)
-        .bind(output_settlement.to_string())
-        .bind(i64::from(source_generation_verified))
-        .bind(i64::from(valid))
-        .bind(i64::from(input.partial))
-        .bind(warnings_json)
-        .bind(validation_errors_json)
-        .bind(canonical_dimensions_json)
-        .bind(now)
-        .execute(&mut **tx)
-        .await?;
+    sqlx::query(UPSERT_ARTIFACT_CONTRACT_GENERATION_SQL).bind(&input.generation_id).bind(input.run_id.to_string()).bind(input.artifact_id.to_string())
+        .bind(&input.contract_id).bind(&input.canonical_path).bind(&input.raw_path).bind(&input.raw_status).bind(canonical_status)
+        .bind(&input.source_agent_execution_id).bind(&input.source_stage_execution_id).bind(&input.source_session_generation_id)
+        .bind(&input.source_work_item_id).bind(&input.supersedes_generation_id).bind(output_settlement.to_string()).bind(i64::from(source_generation_verified))
+        .bind(i64::from(valid)).bind(i64::from(input.partial)).bind(warnings_json).bind(validation_errors_json).bind(canonical_dimensions_json).bind(now)
+        .execute(&mut **tx).await?;
     Ok(())
 }
 
@@ -1081,11 +726,7 @@ async fn insert_generation_in_tx(
     output_settlement: AgentOutputSettlement,
 ) -> Result<()> {
     let read_roots = artifact_read_roots_for_run_tx(tx, input.run_id).await?;
-    let canonical_dimensions_json = canonical_dimensions_json_for_generation(
-        &ContractSource::Files(&read_roots),
-        &input.contract_id,
-        &input.raw_path,
-    )?;
+    let canonical_dimensions_json = canonical_dimensions_json_for_generation(&ContractSource::Files(&read_roots), &input.contract_id, &input.raw_path,)?;
     execute_generation_upsert_tx(
         tx,
         input,
@@ -1097,43 +738,23 @@ async fn insert_generation_in_tx(
         &canonical_dimensions_json,
         now,
         output_settlement,
-    )
-    .await
+    ).await
 }
 
-pub async fn create_override_and_rebuild(
-    pool: &PgPool,
-    input: ArtifactContractOverrideInput,
-) -> Result<String> {
+pub async fn create_override_and_rebuild(pool: &PgPool, input: ArtifactContractOverrideInput,) -> Result<String> {
     let normalized = validate_override_input(&input)?;
     let override_id = uuid::Uuid::new_v4().to_string();
     let now = Utc::now().to_rfc3339();
     let run_id = input.run_id.to_string();
     let source_artifacts_json = serde_json::to_string(&input.source_artifacts)?;
-    let mut tx = crate::writer::begin_repository_transaction(
-        pool,
-        "artifact_contracts.create_override_and_rebuild",
-    )
-    .await?;
+    let mut tx = crate::writer::begin_repository_transaction(pool, "artifact_contracts.create_override_and_rebuild",).await?;
     sqlx::query(
         r#"INSERT INTO artifact_contract_overrides
            (override_id, run_id, contract_id, override_type, from_status, to_status, reason, owner,
             source_artifacts_json, expires_at_stage, journal_id, created_at, active)
            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 1)"#,
-    )
-    .bind(&override_id)
-    .bind(&run_id)
-    .bind(&input.contract_id)
-    .bind(&input.override_type)
-    .bind(&normalized.from_status)
-    .bind(&normalized.to_status)
-    .bind(&input.reason)
-    .bind(&input.owner)
-    .bind(&source_artifacts_json)
-    .bind(&input.expires_at_stage)
-    .bind(&input.journal_id)
-    .bind(&now)
-    .execute(&mut **tx)
+    ).bind(&override_id).bind(&run_id).bind(&input.contract_id).bind(&input.override_type).bind(&normalized.from_status).bind(&normalized.to_status)
+    .bind(&input.reason).bind(&input.owner).bind(&source_artifacts_json).bind(&input.expires_at_stage).bind(&input.journal_id).bind(&now).execute(&mut **tx)
     .await?;
     rebuild_run_state_projection_tx(&mut tx, input.run_id).await?;
     tx.commit().await?;
@@ -1141,25 +762,13 @@ pub async fn create_override_and_rebuild(
     Ok(override_id)
 }
 
-pub async fn expire_overrides_for_stage(
-    pool: &PgPool,
-    run_id: RunId,
-    stage_id: &str,
-) -> Result<()> {
+pub async fn expire_overrides_for_stage(pool: &PgPool, run_id: RunId, stage_id: &str,) -> Result<()> {
     let now = Utc::now().to_rfc3339();
     let (active_override_ids, export) = override_lookup::for_stage(pool, run_id, stage_id).await?;
-    if active_override_ids.is_empty() && !export {
-        return Ok(());
-    }
-    let expiry_journal_id = if active_override_ids.is_empty() {
-        None
-    } else {
+    if active_override_ids.is_empty() && !export { return Ok(()); }
+    let expiry_journal_id = if active_override_ids.is_empty() { None } else {
         let journal_id = uuid::Uuid::new_v4().to_string();
-        let payload = serde_json::json!({
-            "run_id": run_id.to_string(),
-            "stage_id": stage_id,
-            "expired_override_ids": active_override_ids,
-        });
+        let payload = serde_json::json!({ "run_id": run_id.to_string(), "stage_id": stage_id, "expired_override_ids": active_override_ids, });
         crate::repos::command_journal::record(
             pool,
             &journal_id,
@@ -1175,29 +784,17 @@ pub async fn expire_overrides_for_stage(
             None,
             None,
             None,
-        )
-        .await?;
+        ).await?;
         Some(journal_id)
     };
-    let mut tx = crate::writer::begin_repository_transaction(
-        pool,
-        "artifact_contracts.expire_overrides_for_stage",
-    )
-    .await?;
+    let mut tx = crate::writer::begin_repository_transaction(pool, "artifact_contracts.expire_overrides_for_stage",).await?;
     let result: Result<()> = async {
-        sqlx::query(
-            "UPDATE artifact_contract_overrides SET active = 0, expired_at = $1 WHERE run_id = $2 AND expires_at_stage = $3 AND active = 1",
-        )
-        .bind(&now)
-        .bind(run_id.to_string())
-        .bind(stage_id)
-        .execute(&mut **tx)
-        .await?;
+        sqlx::query("UPDATE artifact_contract_overrides SET active = 0, expired_at = $1 WHERE run_id = $2 AND expires_at_stage = $3 AND active = 1",).bind(&now)
+        .bind(run_id.to_string()).bind(stage_id).execute(&mut **tx).await?;
         rebuild_run_state_projection_tx(&mut tx, run_id).await?;
         tx.commit().await?;
         Ok(())
-    }
-    .await;
+    }.await;
     match result {
         Ok(()) => {
             if let Some(journal_id) = expiry_journal_id.as_deref() {
@@ -1207,13 +804,7 @@ pub async fn expire_overrides_for_stage(
         }
         Err(error) => {
             if let Some(journal_id) = expiry_journal_id.as_deref() {
-                let _ = crate::repos::command_journal::fail_entry(
-                    pool,
-                    journal_id,
-                    Utc::now(),
-                    &error.to_string(),
-                )
-                .await;
+                let _ = crate::repos::command_journal::fail_entry(pool, journal_id, Utc::now(), &error.to_string(),).await;
             }
             Err(error)
         }
@@ -1228,32 +819,15 @@ macro_rules! override_columns {
     };
 }
 
-pub async fn list_overrides(
-    pool: &PgPool,
-    run_id: RunId,
-) -> Result<Vec<ArtifactContractOverride>> {
-    query_overrides(pool, &run_id.to_string()).await
-}
+pub async fn list_overrides(pool: &PgPool, run_id: RunId,) -> Result<Vec<ArtifactContractOverride>> { query_overrides(pool, &run_id.to_string()).await }
 
-async fn query_overrides<'e>(
-    executor: impl sqlx::Executor<'e, Database = Postgres>,
-    run_id: &str,
-) -> Result<Vec<ArtifactContractOverride>> {
-    let rows = sqlx::query(concat!(
-        "SELECT ",
-        override_columns!(),
-        " FROM artifact_contract_overrides WHERE run_id = $1 ORDER BY created_at ASC"
-    ))
-    .bind(run_id)
-    .fetch_all(executor)
-    .await?;
+async fn query_overrides<'e>(executor: impl sqlx::Executor<'e, Database = Postgres>, run_id: &str,) -> Result<Vec<ArtifactContractOverride>> {
+    let rows = sqlx::query(concat!("SELECT ", override_columns!(), " FROM artifact_contract_overrides WHERE run_id = $1 ORDER BY created_at ASC")).bind(run_id)
+    .fetch_all(executor).await?;
     rows.into_iter().map(parse_override).collect()
 }
 
-pub async fn find_run_state_projection(
-    pool: &PgPool,
-    run_id: RunId,
-) -> Result<Option<RunStateProjectionRow>> {
+pub async fn find_run_state_projection(pool: &PgPool, run_id: RunId,) -> Result<Option<RunStateProjectionRow>> {
     use crate::repos::command_journal::postgres::{owner,by_key};
     if let Some(store)=owner(pool).await? {
         crate::session_store::authority::native::wait_confirmed(&store).await?;
@@ -1276,41 +850,26 @@ pub async fn find_run_state_projection(
         r#"SELECT run_id, active_index_json, run_state_json, exported_active_index_path,
                   exported_run_state_path, updated_at
            FROM run_state_projections WHERE run_id = $1"#,
-    )
-    .bind(run_id.to_string())
-    .fetch_optional(pool)
-    .await?;
+    ).bind(run_id.to_string()).fetch_optional(pool).await?;
     row.map(|r| {
         let run_id_str: String = r.get("run_id");
         let updated_at: String = r.get("updated_at");
         Ok(RunStateProjectionRow {
             run_id: run_id_str.parse::<uuid::Uuid>()?.into(),
-            active_index_json: serde_json::from_str::<serde_json::Value>(
-                &r.get::<String, _>("active_index_json"),
-            )?,
-            run_state_json: serde_json::from_str::<serde_json::Value>(
-                &r.get::<String, _>("run_state_json"),
-            )?,
+            active_index_json: serde_json::from_str::<serde_json::Value>(&r.get::<String, _>("active_index_json"),)?,
+            run_state_json: serde_json::from_str::<serde_json::Value>(&r.get::<String, _>("run_state_json"),)?,
             exported_active_index_path: r.get("exported_active_index_path"),
             exported_run_state_path: r.get("exported_run_state_path"),
             updated_at: DateTime::parse_from_rfc3339(&updated_at)?.with_timezone(&Utc),
         })
-    })
-    .transpose()
+    }).transpose()
 }
 
 pub async fn p094_readback_json(pool: &PgPool, run_id: RunId) -> Result<serde_json::Value> {
     let versioned: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM runs WHERE id=$1 AND forge.field(CASE WHEN forge.valid_json(workflow_snapshot_json) THEN workflow_snapshot_json END,'$.workflow.execution.artifact_transport') = 'versioned_api')",
-    )
-    .bind(run_id.to_string())
-    .fetch_one(pool)
-    .await?;
-    let frontier = if versioned {
-        Some(super::workflow_outputs::current_generation(pool, run_id).await?)
-    } else {
-        None
-    };
+    ).bind(run_id.to_string()).fetch_one(pool).await?;
+    let frontier = if versioned { Some(super::workflow_outputs::current_generation(pool, run_id).await?) } else { None };
     let mut readback = serde_json::json!({"schema_version":"p094_boundary_readback_v1"});
     for name in [
         "proposal_decomposition_plan",
@@ -1320,19 +879,12 @@ pub async fn p094_readback_json(pool: &PgPool, run_id: RunId) -> Result<serde_js
         "blocker_boundary_human_decision",
         "followup_proposal_seed",
     ] {
-        let value = if let Some(frontier) = frontier {
-            p094_workflow_record_json(pool, run_id, name, frontier).await?
-        } else {
+        let value = if let Some(frontier) = frontier { p094_workflow_record_json(pool, run_id, name, frontier).await? } else {
             p094_active_contract_readback_json(pool, run_id, &format!("{name}_v1")).await?
         };
         if name == "followup_proposal_seed" {
-            readback["followup_proposal_seeds"] = match value {
-                serde_json::Value::Null => serde_json::json!([]),
-                value => serde_json::json!([value]),
-            };
-        } else {
-            readback[name] = value;
-        }
+            readback["followup_proposal_seeds"] = match value { serde_json::Value::Null => serde_json::json!([]), value => serde_json::json!([value]), };
+        } else { readback[name] = value; }
     }
     if frontier.is_some()
         && !readback["blocker_boundary_approval_request"].is_null()
@@ -1345,25 +897,12 @@ pub async fn p094_readback_json(pool: &PgPool, run_id: RunId) -> Result<serde_js
     Ok(readback)
 }
 
-async fn p094_workflow_record_json(
-    pool: &PgPool,
-    run_id: RunId,
-    name: &str,
-    frontier: i64,
-) -> Result<serde_json::Value> {
-    let Some(record) = super::workflow_outputs::read_at(pool, run_id, name, frontier).await? else {
-        return Ok(serde_json::Value::Null);
-    };
+async fn p094_workflow_record_json(pool: &PgPool, run_id: RunId, name: &str, frontier: i64,) -> Result<serde_json::Value> {
+    let Some(record) = super::workflow_outputs::read_at(pool, run_id, name, frontier).await? else { return Ok(serde_json::Value::Null); };
     let mut value: serde_json::Value = serde_json::from_str(&record.content)?;
     anyhow::ensure!(value.is_object(), "P094: invalid {name} record");
-    if matches!(
-        name,
-        "blocker_boundary_status" | "blocker_boundary_approval_request"
-    ) {
-        anyhow::ensure!(
-            record.agent_execution_id.is_none(),
-            "P094: {name} was not produced by the system"
-        );
+    if matches!(name, "blocker_boundary_status" | "blocker_boundary_approval_request") {
+        anyhow::ensure!(record.agent_execution_id.is_none(), "P094: {name} was not produced by the system");
     }
     if name == "blocker_boundary_approval_request" && value["approval_link_state"] != "linked" {
         // The evaluator commits the first request and its boundary status in the same generation.
@@ -1376,21 +915,12 @@ async fn p094_workflow_record_json(
     value["sha256"] = serde_json::json!(record.sha256);
     value["source_stage_execution_id"] = serde_json::json!(record.stage_execution_id);
     value["source_agent_execution_id"] = serde_json::json!(record.agent_execution_id);
-    let uri = format!(
-        "chainworks://runs/{run_id}/workflow-outputs/{}/{name}",
-        record.generation
-    );
-    if let Some(object) = value.as_object_mut() {
-        object.remove("active_index_summary");
-    }
+    let uri = format!("chainworks://runs/{run_id}/workflow-outputs/{}/{name}", record.generation);
+    if let Some(object) = value.as_object_mut() { object.remove("active_index_summary"); }
     if let Some(row) = sqlx::query(
         "SELECT canonical_status, output_settlement, canonical_dimensions_json, created_at
         FROM artifact_contract_generations WHERE run_id=$1 AND generation_id=$2",
-    )
-    .bind(run_id.to_string())
-    .bind(&uri)
-    .fetch_optional(pool)
-    .await?
+    ).bind(run_id.to_string()).bind(&uri).fetch_optional(pool).await?
     {
         value["active_index_summary"] = serde_json::json!({
             "status": row.get::<String,_>("canonical_status"), "output_settlement": row.get::<String,_>("output_settlement"),
@@ -1402,25 +932,16 @@ async fn p094_workflow_record_json(
     Ok(value)
 }
 
-async fn p094_active_contract_readback_json(
-    pool: &PgPool,
-    run_id: RunId,
-    contract_id: &str,
-) -> Result<serde_json::Value> {
-    let Some(row) = find_active_generation_by_contract_id(pool, run_id, contract_id).await? else {
-        return Ok(serde_json::Value::Null);
-    };
+async fn p094_active_contract_readback_json(pool: &PgPool, run_id: RunId, contract_id: &str,) -> Result<serde_json::Value> {
+    let Some(row) = find_active_generation_by_contract_id(pool, run_id, contract_id).await? else { return Ok(serde_json::Value::Null); };
     let payload = if row.raw_path.starts_with("chainworks://") {
         let version =
             super::workflow_outputs::read_artifact_uri(pool, run_id, &row.raw_path).await?;
         serde_json::from_str(&version.content).ok()
     } else {
         let roots = artifact_read_roots_for_run(pool, run_id).await?;
-        read_p094_artifact_payload_bounded(roots, row.raw_path.clone())
-            .await
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-    }
-    .unwrap_or(serde_json::Value::Null);
+        read_p094_artifact_payload_bounded(roots, row.raw_path.clone()).await.and_then(|bytes| serde_json::from_slice(&bytes).ok())
+    }.unwrap_or(serde_json::Value::Null);
     let mut object = match payload {
         serde_json::Value::Object(object) => object,
         value => {
@@ -1429,22 +950,10 @@ async fn p094_active_contract_readback_json(
             object
         }
     };
-    object.insert(
-        "generation_id".to_string(),
-        serde_json::json!(row.generation_id),
-    );
-    object.insert(
-        "contract_id".to_string(),
-        serde_json::json!(row.contract_id),
-    );
-    object.insert(
-        "canonical_path".to_string(),
-        serde_json::json!(row.canonical_path),
-    );
-    object.insert(
-        "source_generation_verified".to_string(),
-        serde_json::json!(row.source_generation_verified),
-    );
+    object.insert("generation_id".to_string(), serde_json::json!(row.generation_id),);
+    object.insert("contract_id".to_string(), serde_json::json!(row.contract_id),);
+    object.insert("canonical_path".to_string(), serde_json::json!(row.canonical_path),);
+    object.insert("source_generation_verified".to_string(), serde_json::json!(row.source_generation_verified),);
     object.insert(
         "active_index_summary".to_string(),
         serde_json::json!({
@@ -1457,30 +966,16 @@ async fn p094_active_contract_readback_json(
     Ok(serde_json::Value::Object(object))
 }
 
-async fn read_p094_artifact_payload_bounded(
-    roots: ArtifactReadRoots,
-    raw_path: String,
-) -> Option<Vec<u8>> {
+async fn read_p094_artifact_payload_bounded(roots: ArtifactReadRoots, raw_path: String,) -> Option<Vec<u8>> {
     // The summary GraphQL path calls P094 enrichment even when the client did
     // not request the payload field. Artifact roots may live on slow or stale
     // filesystems, so never let one open(2) hold the request worker forever.
     let permit = P094_ARTIFACT_READ_PERMITS.try_acquire().ok()?;
-    let read = tokio::task::spawn_blocking(move || {
-        let _permit = permit;
-        read_confined_artifact_bytes(&roots, &raw_path).ok()
-    });
-    match tokio::time::timeout(P094_ARTIFACT_READ_TIMEOUT, read).await {
-        Ok(Ok(payload)) => payload,
-        Ok(Err(_)) | Err(_) => None,
-    }
+    let read = tokio::task::spawn_blocking(move || { let _permit = permit; read_confined_artifact_bytes(&roots, &raw_path).ok() });
+    match tokio::time::timeout(P094_ARTIFACT_READ_TIMEOUT, read).await { Ok(Ok(payload)) => payload, Ok(Err(_)) | Err(_) => None, }
 }
 
-pub async fn canonical_contract_field(
-    pool: &PgPool,
-    run_id: RunId,
-    artifact_alias: &str,
-    field_name: &str,
-) -> Result<Option<serde_json::Value>> {
+pub async fn canonical_contract_field(pool: &PgPool, run_id: RunId, artifact_alias: &str, field_name: &str,) -> Result<Option<serde_json::Value>> {
     Ok(
         match canonical_contract_field_result(pool, run_id, artifact_alias, field_name).await? {
             CanonicalContractField::Resolved(value) => Some(value),
@@ -1490,40 +985,20 @@ pub async fn canonical_contract_field(
     )
 }
 
-pub async fn active_contract_exists_result(
-    pool: &PgPool,
-    run_id: RunId,
-    artifact_alias: &str,
-) -> Result<CanonicalContractField> {
-    let Some(contract_id) = contract_id_for_alias(artifact_alias) else {
-        return Ok(CanonicalContractField::UncontrolledAlias);
-    };
+pub async fn active_contract_exists_result(pool: &PgPool, run_id: RunId, artifact_alias: &str,) -> Result<CanonicalContractField> {
+    let Some(contract_id) = contract_id_for_alias(artifact_alias) else { return Ok(CanonicalContractField::UncontrolledAlias); };
     let exists = sqlx::query_scalar::<_, bool>(
         r#"SELECT EXISTS(
                SELECT 1 FROM active_artifact_contracts
                WHERE run_id = $1 AND contract_id = $2
            )"#,
-    )
-    .bind(run_id.to_string())
-    .bind(contract_id)
-    .fetch_one(pool)
-    .await?;
+    ).bind(run_id.to_string()).bind(contract_id).fetch_one(pool).await?;
     if !exists {
-        Ok(CanonicalContractField::MissingControlled {
-            contract_id: contract_id.to_string(),
-        })
-    } else {
-        Ok(CanonicalContractField::Resolved(serde_json::Value::Bool(
-            true,
-        )))
-    }
+        Ok(CanonicalContractField::MissingControlled { contract_id: contract_id.to_string(), })
+    } else { Ok(CanonicalContractField::Resolved(serde_json::Value::Bool(true,))) }
 }
 
-pub async fn find_active_generation_by_contract_id(
-    pool: &PgPool,
-    run_id: RunId,
-    contract_id: &str,
-) -> Result<Option<ActiveArtifactContractGenerationRow>> {
+pub async fn find_active_generation_by_contract_id(pool: &PgPool, run_id: RunId, contract_id: &str,) -> Result<Option<ActiveArtifactContractGenerationRow>> {
     let row = sqlx::query(
         r#"SELECT g.generation_id, g.contract_id, g.canonical_path, g.raw_path, g.raw_status,
                   g.canonical_status, g.output_settlement, g.source_generation_verified,
@@ -1531,38 +1006,22 @@ pub async fn find_active_generation_by_contract_id(
            FROM active_artifact_contracts a
            JOIN artifact_contract_generations g ON g.generation_id = a.generation_id
            WHERE a.run_id = $1 AND a.contract_id = $2"#,
-    )
-    .bind(run_id.to_string())
-    .bind(contract_id)
-    .fetch_optional(pool)
-    .await?;
+    ).bind(run_id.to_string()).bind(contract_id).fetch_optional(pool).await?;
     row.map(parse_active_generation_row).transpose()
 }
 
 /// P077: Read a canonical field from closeout_gate_generations for
 /// proposal_gate_result_v1 and implementation_closeout_readiness_v1.
 /// Returns MissingControlled when no active generation exists for the run.
-async fn p077_canonical_field_result(
-    conn: &mut sqlx::PgConnection,
-    run_id: RunId,
-    contract_id: &str,
-    field_name: &str,
-) -> Result<CanonicalContractField> {
+async fn p077_canonical_field_result(conn: &mut sqlx::PgConnection, run_id: RunId, contract_id: &str, field_name: &str,) -> Result<CanonicalContractField> {
     let row = sqlx::query(
         r#"SELECT status, decision FROM closeout_gate_generations
            WHERE run_id = $1 AND contract_id = $2 AND active = 1
            ORDER BY created_at DESC LIMIT 1"#,
-    )
-    .bind(run_id.to_string())
-    .bind(contract_id)
-    .fetch_optional(conn)
-    .await
-    .context("p077_canonical_field_result: query closeout_gate_generations")?;
+    ).bind(run_id.to_string()).bind(contract_id).fetch_optional(conn).await.context("p077_canonical_field_result: query closeout_gate_generations")?;
 
     let Some(row) = row else {
-        return Ok(CanonicalContractField::MissingControlled {
-            contract_id: contract_id.to_string(),
-        });
+        return Ok(CanonicalContractField::MissingControlled { contract_id: contract_id.to_string(), });
     };
 
     let value = match (contract_id, field_name) {
@@ -1574,31 +1033,16 @@ async fn p077_canonical_field_result(
             let decision: Option<String> = row.get("decision");
             match decision {
                 Some(d) => CanonicalContractField::Resolved(serde_json::json!(d)),
-                None => CanonicalContractField::MissingControlled {
-                    contract_id: contract_id.to_string(),
-                },
+                None => CanonicalContractField::MissingControlled { contract_id: contract_id.to_string(), },
             }
         }
-        _ => CanonicalContractField::MissingControlled {
-            contract_id: contract_id.to_string(),
-        },
+        _ => CanonicalContractField::MissingControlled { contract_id: contract_id.to_string(), },
     };
     Ok(value)
 }
 
-pub async fn canonical_contract_field_result(
-    pool: &PgPool,
-    run_id: RunId,
-    artifact_alias: &str,
-    field_name: &str,
-) -> Result<CanonicalContractField> {
-    canonical_contract_field_result_conn(
-        &mut *pool.acquire().await?,
-        run_id,
-        artifact_alias,
-        field_name,
-    )
-    .await
+pub async fn canonical_contract_field_result(pool: &PgPool, run_id: RunId, artifact_alias: &str, field_name: &str,) -> Result<CanonicalContractField> {
+    canonical_contract_field_result_conn(&mut *pool.acquire().await?, run_id, artifact_alias, field_name,).await
 }
 
 pub async fn canonical_contract_field_result_conn(
@@ -1607,129 +1051,78 @@ pub async fn canonical_contract_field_result_conn(
     artifact_alias: &str,
     field_name: &str,
 ) -> Result<CanonicalContractField> {
-    let Some(contract_id) = contract_id_for_alias(artifact_alias) else {
-        return Ok(CanonicalContractField::UncontrolledAlias);
-    };
-    if let Some(value) = active_override_field(conn, run_id, contract_id, field_name).await? {
-        return Ok(CanonicalContractField::Resolved(value));
-    }
+    let Some(contract_id) = contract_id_for_alias(artifact_alias) else { return Ok(CanonicalContractField::UncontrolledAlias); };
+    if let Some(value) = active_override_field(conn, run_id, contract_id, field_name).await? { return Ok(CanonicalContractField::Resolved(value)); }
 
     // P077: closeout_gate_generations is the authoritative store for
     // proposal_gate_result_v1 and implementation_closeout_readiness_v1.
     // These are never inserted into active_artifact_contracts.
     if contract_id == PROPOSAL_GATE_RESULT_V1_CONTRACT_ID
         || contract_id == IMPLEMENTATION_CLOSEOUT_READINESS_V1_CONTRACT_ID
-    {
-        return p077_canonical_field_result(conn, run_id, contract_id, field_name).await;
-    }
+    { return p077_canonical_field_result(conn, run_id, contract_id, field_name).await; }
 
     let row = sqlx::query(
         r#"SELECT g.contract_id, g.canonical_status, g.canonical_dimensions_json
            FROM active_artifact_contracts a
            JOIN artifact_contract_generations g ON g.generation_id = a.generation_id
            WHERE a.run_id = $1 AND a.contract_id = $2"#,
-    )
-    .bind(run_id.to_string())
-    .bind(contract_id)
-    .fetch_optional(conn)
-    .await?;
+    ).bind(run_id.to_string()).bind(contract_id).fetch_optional(conn).await?;
     let Some(row) = row else {
-        return Ok(CanonicalContractField::MissingControlled {
-            contract_id: contract_id.to_string(),
-        });
+        return Ok(CanonicalContractField::MissingControlled { contract_id: contract_id.to_string(), });
     };
     let active_contract_id: String = row.get("contract_id");
     let status: String = row.get("canonical_status");
     let dimensions: serde_json::Value =
         serde_json::from_str(&row.get::<String, _>("canonical_dimensions_json"))?;
     Ok(match field_name {
-        "status" | "implementation_status" => {
-            CanonicalContractField::Resolved(serde_json::json!(status))
-        }
-        "requires_split" if active_contract_id == "proposal_decomposition_plan_v1" => {
-            bool_dimension_field(&dimensions, contract_id, field_name)
-        }
+        "status" | "implementation_status" => { CanonicalContractField::Resolved(serde_json::json!(status)) }
+        "requires_split" if active_contract_id == "proposal_decomposition_plan_v1" => { bool_dimension_field(&dimensions, contract_id, field_name) }
         "implementation_start_decision"
             if active_contract_id == "proposal_decomposition_plan_v1" =>
-        {
-            string_dimension_field(&dimensions, contract_id, field_name)
-        }
+        { string_dimension_field(&dimensions, contract_id, field_name) }
         "followup_proposal_required"
         | "has_release_blocking_external_blockers"
         | "has_no_release_blocking_external_blockers"
             if active_contract_id == "blocker_boundary_status_v1" =>
-        {
-            bool_dimension_field(&dimensions, contract_id, field_name)
-        }
-        "projection_integrity" if active_contract_id == "blocker_boundary_status_v1" => {
-            string_dimension_field(&dimensions, contract_id, field_name)
-        }
+        { bool_dimension_field(&dimensions, contract_id, field_name) }
+        "projection_integrity" if active_contract_id == "blocker_boundary_status_v1" => { string_dimension_field(&dimensions, contract_id, field_name) }
         "primary_owner_class" | "workflow_route_hint"
             if active_contract_id == "blocker_boundary_status_v1" =>
-        {
-            string_dimension_field(&dimensions, contract_id, field_name)
-        }
+        { string_dimension_field(&dimensions, contract_id, field_name) }
         "blocker_freshness" | "allowed_workflow_routes"
             if active_contract_id == "blocker_boundary_status_v1" =>
-        {
-            json_dimension_field(&dimensions, contract_id, field_name)
-        }
-        "release_evidence_status" if active_contract_id == "audit_report_v1" => {
-            string_dimension_field(&dimensions, contract_id, "release_evidence_status")
-        }
+        { json_dimension_field(&dimensions, contract_id, field_name) }
+        "release_evidence_status" if active_contract_id == "audit_report_v1" => { string_dimension_field(&dimensions, contract_id, "release_evidence_status") }
         "implementation_complete" | "verification_green"
             if active_contract_id == "implementation_self_assessment_v2" =>
-        {
-            bool_dimension_field(&dimensions, contract_id, field_name)
-        }
+        { bool_dimension_field(&dimensions, contract_id, field_name) }
         "blocking_remaining_code_tasks"
         | "handoff_task_count"
         | "blocking_review_handoff_task_count"
             if active_contract_id == "implementation_self_assessment_v2" =>
-        {
-            u64_dimension_field(&dimensions, contract_id, field_name)
-        }
-        _ => CanonicalContractField::MissingControlled {
-            contract_id: contract_id.to_string(),
-        },
+        { u64_dimension_field(&dimensions, contract_id, field_name) }
+        _ => CanonicalContractField::MissingControlled { contract_id: contract_id.to_string(), },
     })
 }
 
-fn resolve_dimension_field(
-    contract_id: &str,
-    value: Option<serde_json::Value>,
-) -> CanonicalContractField {
+fn resolve_dimension_field(contract_id: &str, value: Option<serde_json::Value>,) -> CanonicalContractField {
     match value {
         Some(value) => CanonicalContractField::Resolved(value),
-        None => CanonicalContractField::MissingControlled {
-            contract_id: contract_id.to_string(),
-        },
+        None => CanonicalContractField::MissingControlled { contract_id: contract_id.to_string(), },
     }
 }
 
-fn u64_dimension_field(
-    dimensions: &serde_json::Value,
-    contract_id: &str,
-    field_name: &str,
-) -> CanonicalContractField {
+fn u64_dimension_field(dimensions: &serde_json::Value, contract_id: &str, field_name: &str,) -> CanonicalContractField {
     let val = dimensions.get(field_name).and_then(|v| v.as_u64()).map(|v| serde_json::json!(v));
     resolve_dimension_field(contract_id, val)
 }
 
-fn bool_dimension_field(
-    dimensions: &serde_json::Value,
-    contract_id: &str,
-    field_name: &str,
-) -> CanonicalContractField {
+fn bool_dimension_field(dimensions: &serde_json::Value, contract_id: &str, field_name: &str,) -> CanonicalContractField {
     let val = dimensions.get(field_name).and_then(|v| v.as_bool()).map(|v| serde_json::json!(v));
     resolve_dimension_field(contract_id, val)
 }
 
-fn string_dimension_field(
-    dimensions: &serde_json::Value,
-    contract_id: &str,
-    field_name: &str,
-) -> CanonicalContractField {
+fn string_dimension_field(dimensions: &serde_json::Value, contract_id: &str, field_name: &str,) -> CanonicalContractField {
     let val = dimensions.get(field_name).and_then(|v| v.as_str()).map(|v| serde_json::json!(v));
     resolve_dimension_field(contract_id, val)
 }
@@ -1738,77 +1131,34 @@ fn json_dimension_field(
     dimensions: &serde_json::Value,
     contract_id: &str,
     field_name: &str,
-) -> CanonicalContractField {
-    resolve_dimension_field(contract_id, dimensions.get(field_name).cloned())
-}
+) -> CanonicalContractField { resolve_dimension_field(contract_id, dimensions.get(field_name).cloned()) }
 
 pub async fn rebuild_run_state_projection(pool: &PgPool, run_id: RunId) -> Result<()> {
-    let mut tx = crate::writer::begin_repository_transaction(
-        pool,
-        "artifact_contracts.rebuild_run_state_projection",
-    )
-    .await?;
+    let mut tx = crate::writer::begin_repository_transaction(pool, "artifact_contracts.rebuild_run_state_projection",).await?;
     rebuild_run_state_projection_tx(&mut tx, run_id).await?;
     tx.commit().await?;
     export_projection_files(pool, run_id).await
 }
 
-struct NormalizedOverrideInput {
-    from_status: String,
-    to_status: String,
-}
+struct NormalizedOverrideInput { from_status: String, to_status: String, }
 
-fn normalize_valid_override_status(
-    field_contract_id: &str,
-    contract_id: &str,
-    label: &str,
-    raw_status: &str,
-) -> Result<String> {
+fn normalize_valid_override_status(field_contract_id: &str, contract_id: &str, label: &str, raw_status: &str,) -> Result<String> {
     let normalized =
         normalize_contract_status(field_contract_id, raw_status).map_err(anyhow::Error::msg)?;
-    if !normalized.valid {
-        anyhow::bail!(
-            "invalid override {label} '{raw_status}' for {contract_id}: {}",
-            normalized.validation_errors.join("; ")
-        );
-    }
+    if !normalized.valid { anyhow::bail!("invalid override {label} '{raw_status}' for {contract_id}: {}", normalized.validation_errors.join("; ")); }
     Ok(normalized.canonical_status)
 }
 
-fn validate_override_input(
-    input: &ArtifactContractOverrideInput,
-) -> Result<NormalizedOverrideInput> {
-    if !known_contract_id(&input.contract_id) {
-        anyhow::bail!(
-            "unknown artifact contract override target: {}",
-            input.contract_id
-        );
-    }
+fn validate_override_input(input: &ArtifactContractOverrideInput,) -> Result<NormalizedOverrideInput> {
+    if !known_contract_id(&input.contract_id) { anyhow::bail!("unknown artifact contract override target: {}", input.contract_id); }
     let field_contract_id = match (input.contract_id.as_str(), input.override_type.as_str()) {
         (_, "status") => input.contract_id.as_str(),
         ("audit_report_v1", "implementation_status") => "audit_report_v1",
-        _ => anyhow::bail!(
-            "unsupported artifact contract override type '{}' for {}",
-            input.override_type,
-            input.contract_id
-        ),
+        _ => anyhow::bail!("unsupported artifact contract override type '{}' for {}", input.override_type, input.contract_id),
     };
-    let from_status = normalize_valid_override_status(
-        field_contract_id,
-        &input.contract_id,
-        "from_status",
-        &input.from_status,
-    )?;
-    let to_status = normalize_valid_override_status(
-        field_contract_id,
-        &input.contract_id,
-        "to_status",
-        &input.to_status,
-    )?;
-    Ok(NormalizedOverrideInput {
-        from_status,
-        to_status,
-    })
+    let from_status = normalize_valid_override_status(field_contract_id, &input.contract_id, "from_status", &input.from_status,)?;
+    let to_status = normalize_valid_override_status(field_contract_id, &input.contract_id, "to_status", &input.to_status,)?;
+    Ok(NormalizedOverrideInput { from_status, to_status, })
 }
 
 async fn effective_supersedes_generation_id_tx(
@@ -1819,265 +1169,139 @@ async fn effective_supersedes_generation_id_tx(
     explicit_supersedes_generation_id: Option<String>,
     valid: bool,
 ) -> Result<Option<String>> {
-    if explicit_supersedes_generation_id.is_some() || !valid {
-        return Ok(explicit_supersedes_generation_id);
-    }
-    let previous: Option<String> = sqlx::query_scalar(
-        "SELECT generation_id FROM active_artifact_contracts WHERE run_id = $1 AND contract_id = $2",
-    )
-    .bind(run_id.to_string())
-    .bind(contract_id)
-    .fetch_optional(&mut **tx)
-    .await?;
+    if explicit_supersedes_generation_id.is_some() || !valid { return Ok(explicit_supersedes_generation_id); }
+    let previous: Option<String> = sqlx::query_scalar("SELECT generation_id FROM active_artifact_contracts WHERE run_id = $1 AND contract_id = $2",)
+    .bind(run_id.to_string()).bind(contract_id).fetch_optional(&mut **tx).await?;
     Ok(previous.filter(|generation_id| generation_id != new_generation_id))
 }
 
-fn canonical_dimensions_json_for_generation(
-    source: &ContractSource<'_>,
-    contract_id: &str,
-    raw_path: &str,
-) -> Result<String> {
+fn canonical_dimensions_json_for_generation(source: &ContractSource<'_>, contract_id: &str, raw_path: &str,) -> Result<String> {
     let mut dimensions = serde_json::Map::new();
     if contract_id == "audit_report_v1" {
         if let Some(raw_status) = audit_release_evidence_status_from_path(source, raw_path)? {
-            dimensions.insert(
-                "release_evidence_status".to_string(),
-                serde_json::json!(normalize_audit_release_evidence_status(&raw_status)?),
-            );
+            dimensions.insert("release_evidence_status".to_string(), serde_json::json!(normalize_audit_release_evidence_status(&raw_status)?),);
         }
     } else if contract_id == "implementation_self_assessment_v2" {
         if let Some(implementation) =
             implementation_self_assessment_summary_from_path(source, raw_path)?
         {
-            dimensions.insert(
-                "implementation_complete".to_string(),
-                serde_json::json!(implementation.implementation_complete),
-            );
-            dimensions.insert(
-                "verification_green".to_string(),
-                serde_json::json!(implementation.verification_green),
-            );
-            dimensions.insert(
-                "blocking_remaining_code_tasks".to_string(),
-                serde_json::json!(implementation.blocking_remaining_code_task_count),
-            );
-            dimensions.insert(
-                "handoff_task_count".to_string(),
-                serde_json::json!(implementation.handoff_task_count),
-            );
-            dimensions.insert(
-                "blocking_review_handoff_task_count".to_string(),
-                serde_json::json!(implementation.blocking_review_handoff_task_count),
-            );
+            dimensions.insert("implementation_complete".to_string(), serde_json::json!(implementation.implementation_complete),);
+            dimensions.insert("verification_green".to_string(), serde_json::json!(implementation.verification_green),);
+            dimensions.insert("blocking_remaining_code_tasks".to_string(), serde_json::json!(implementation.blocking_remaining_code_task_count),);
+            dimensions.insert("handoff_task_count".to_string(), serde_json::json!(implementation.handoff_task_count),);
+            dimensions.insert("blocking_review_handoff_task_count".to_string(), serde_json::json!(implementation.blocking_review_handoff_task_count),);
         }
     } else if contract_id == "proposal_decomposition_plan_v1" {
         if let Some(value) = p094_json_from_path(source, raw_path)? {
             let valid_blocking_split_candidate_count =
                 p094_valid_blocking_split_candidate_count(&value);
             if let Some(requires_split) = value
-                .get("requires_split")
-                .and_then(|value| value.as_bool())
+                .get("requires_split").and_then(|value| value.as_bool())
             {
                 if !requires_split || valid_blocking_split_candidate_count > 0 {
-                    dimensions.insert(
-                        "requires_split".to_string(),
-                        serde_json::json!(requires_split),
-                    );
+                    dimensions.insert("requires_split".to_string(), serde_json::json!(requires_split),);
                 } else {
-                    dimensions.insert(
-                        "split_candidate_validation".to_string(),
-                        serde_json::json!("requires_split_without_blocking_split_candidate"),
-                    );
+                    dimensions.insert("split_candidate_validation".to_string(), serde_json::json!("requires_split_without_blocking_split_candidate"),);
                 }
             }
             if let Some(split_candidates) = value
-                .get("split_candidates")
-                .and_then(|value| value.as_array())
+                .get("split_candidates").and_then(|value| value.as_array())
             {
-                dimensions.insert(
-                    "split_candidate_count".to_string(),
-                    serde_json::json!(split_candidates.len() as u64),
-                );
-                dimensions.insert(
-                    "blocking_split_candidate_count".to_string(),
-                    serde_json::json!(valid_blocking_split_candidate_count as u64),
-                );
+                dimensions.insert("split_candidate_count".to_string(), serde_json::json!(split_candidates.len() as u64),);
+                dimensions.insert("blocking_split_candidate_count".to_string(), serde_json::json!(valid_blocking_split_candidate_count as u64),);
             }
             if let Some(decision) = value
-                .get("implementation_start_decision")
-                .and_then(|value| value.as_str())
+                .get("implementation_start_decision").and_then(|value| value.as_str())
             {
-                let requires_split = value
-                    .get("requires_split")
-                    .and_then(|value| value.as_bool())
-                    .unwrap_or(false);
+                let requires_split = value.get("requires_split").and_then(|value| value.as_bool()).unwrap_or(false);
                 if !requires_split || valid_blocking_split_candidate_count > 0 {
-                    dimensions.insert(
-                        "implementation_start_decision".to_string(),
-                        serde_json::json!(decision),
-                    );
+                    dimensions.insert("implementation_start_decision".to_string(), serde_json::json!(decision),);
                 }
             }
         }
     } else if contract_id == "blocker_boundary_status_v1" {
         if let Some(value) = p094_json_from_path(source, raw_path)? {
-            for field_name in [
-                "followup_proposal_required",
-                "has_release_blocking_external_blockers",
-                "has_no_release_blocking_external_blockers",
-            ] {
+            for field_name in ["followup_proposal_required", "has_release_blocking_external_blockers", "has_no_release_blocking_external_blockers",] {
                 if let Some(field_value) = value.get(field_name).and_then(|value| value.as_bool()) {
                     dimensions.insert(field_name.to_string(), serde_json::json!(field_value));
                 }
             }
-            for field_name in [
-                "projection_integrity",
-                "primary_owner_class",
-                "workflow_route_hint",
-                "blocker_freshness",
-            ] {
+            for field_name in ["projection_integrity", "primary_owner_class", "workflow_route_hint", "blocker_freshness",] {
                 if let Some(field_value) = value.get(field_name).and_then(|value| value.as_str()) {
                     dimensions.insert(field_name.to_string(), serde_json::json!(field_value));
                 }
             }
-            let blocker_freshness_details = value
-                .get("blockers")
-                .and_then(|value| value.as_array())
-                .map(|blockers| {
-                    blockers
-                        .iter()
-                        .filter_map(|blocker| {
+            let blocker_freshness_details = value.get("blockers").and_then(|value| value.as_array()).map(|blockers| {
+                    blockers.iter().filter_map(|blocker| {
                             Some(serde_json::json!({
                                 "id": blocker.get("id")?.as_str()?,
                                 "owner_class": blocker.get("owner_class")?.as_str()?,
-                                "evidence_freshness": blocker
-                                    .get("evidence_freshness")
-                                    .or_else(|| blocker.get("freshness"))?
-                                    .as_str()?,
-                                "allowed_workflow_routes": blocker
-                                    .get("allowed_workflow_routes")
-                                    .cloned()
-                                    .unwrap_or_else(|| serde_json::json!([])),
+                                "evidence_freshness": blocker.get("evidence_freshness").or_else(|| blocker.get("freshness"))?.as_str()?,
+                                "allowed_workflow_routes": blocker.get("allowed_workflow_routes").cloned().unwrap_or_else(|| serde_json::json!([])),
                             }))
-                        })
-                        .collect::<Vec<_>>()
-                })
-                .unwrap_or_default();
-            dimensions.insert(
-                "blocker_freshness_details".to_string(),
-                serde_json::json!(blocker_freshness_details),
-            );
+                        }).collect::<Vec<_>>()
+                }).unwrap_or_default();
+            dimensions.insert("blocker_freshness_details".to_string(), serde_json::json!(blocker_freshness_details),);
             if let Some(allowed_workflow_routes) = value.get("allowed_workflow_routes") {
-                dimensions.insert(
-                    "allowed_workflow_routes".to_string(),
-                    allowed_workflow_routes.clone(),
-                );
+                dimensions.insert("allowed_workflow_routes".to_string(), allowed_workflow_routes.clone(),);
             }
         }
     }
-    Ok(serde_json::to_string(&serde_json::Value::Object(
-        dimensions,
-    ))?)
+    Ok(serde_json::to_string(&serde_json::Value::Object(dimensions,))?)
 }
 
-fn effective_raw_status_for_generation(
-    source: &ContractSource<'_>,
-    contract_id: &str,
-    raw_path: &str,
-    fallback: &str,
-) -> Result<String> {
+fn effective_raw_status_for_generation(source: &ContractSource<'_>, contract_id: &str, raw_path: &str, fallback: &str,) -> Result<String> {
     if contract_id == IMPLEMENTATION_SELF_ASSESSMENT_V2_CONTRACT_ID {
-        if let Some(summary) = implementation_self_assessment_summary_from_path(source, raw_path)? {
-            return Ok(summary.status.to_string());
-        }
+        if let Some(summary) = implementation_self_assessment_summary_from_path(source, raw_path)? { return Ok(summary.status.to_string()); }
     } else if contract_id == "proposal_decomposition_plan_v1" {
         if let Some(value) = p094_json_from_path(source, raw_path)? {
             if value
-                .get("requires_split")
-                .and_then(|value| value.as_bool())
-                .unwrap_or(false)
+                .get("requires_split").and_then(|value| value.as_bool()).unwrap_or(false)
             {
-                if p094_valid_blocking_split_candidate_count(&value) > 0 {
-                    return Ok("split_required".to_string());
-                }
+                if p094_valid_blocking_split_candidate_count(&value) > 0 { return Ok("split_required".to_string()); }
                 return Ok("invalid".to_string());
             }
             if let Some(decision) = value
-                .get("implementation_start_decision")
-                .and_then(|value| value.as_str())
-            {
-                return Ok(decision.to_string());
-            }
+                .get("implementation_start_decision").and_then(|value| value.as_str())
+            { return Ok(decision.to_string()); }
         }
     } else if contract_id == "blocker_boundary_status_v1" {
         if let Some(value) = p094_json_from_path(source, raw_path)? {
-            if let Some(status) = value.get("status").and_then(|value| value.as_str()) {
-                return Ok(status.to_string());
-            }
+            if let Some(status) = value.get("status").and_then(|value| value.as_str()) { return Ok(status.to_string()); }
         }
     } else if contract_id == "blocker_boundary_human_decision_v1" {
         if let Some(value) = p094_json_from_path(source, raw_path)? {
             if let Some(state) = value
-                .get("canonical_approval_state")
-                .and_then(|value| value.as_str())
-            {
-                return Ok(state.to_string());
-            }
-            if let Some(label) = value.get("decision_label").and_then(|value| value.as_str()) {
-                return Ok(label.to_string());
-            }
+                .get("canonical_approval_state").and_then(|value| value.as_str())
+            { return Ok(state.to_string()); }
+            if let Some(label) = value.get("decision_label").and_then(|value| value.as_str()) { return Ok(label.to_string()); }
         }
     }
     Ok(fallback.to_string())
 }
 
 fn p094_valid_blocking_split_candidate_count(value: &serde_json::Value) -> usize {
-    value
-        .get("split_candidates")
-        .and_then(|value| value.as_array())
-        .map(|items| {
-            items
-                .iter()
-                .filter(|item| {
-                    item.get("candidate_id")
-                        .and_then(|value| value.as_str())
-                        .is_some_and(|value| !value.trim().is_empty())
-                        && item
-                            .get("reason")
-                            .and_then(|value| value.as_str())
-                            .is_some_and(|value| !value.trim().is_empty())
-                })
-                .count()
-        })
-        .unwrap_or(0)
+    value.get("split_candidates").and_then(|value| value.as_array()).map(|items| {
+            items.iter().filter(|item| {
+                    item.get("candidate_id").and_then(|value| value.as_str()).is_some_and(|value| !value.trim().is_empty())
+                        && item.get("reason").and_then(|value| value.as_str()).is_some_and(|value| !value.trim().is_empty())
+                }).count()
+        }).unwrap_or(0)
 }
 
-async fn artifact_read_roots_for_run(
-    pool: &PgPool,
-    run_id: RunId,
-) -> Result<ArtifactReadRoots> {
+async fn artifact_read_roots_for_run(pool: &PgPool, run_id: RunId,) -> Result<ArtifactReadRoots> {
     artifact_read_roots_for_run_conn(&mut *pool.acquire().await?, run_id).await
 }
 
 /// A diagnostic preview keeps the same ceiling as other contract summaries.
-pub async fn read_verified_generation_bytes(
-    pool: &PgPool,
-    run_id: RunId,
-    generation_id: &str,
-) -> Result<Option<Vec<u8>>> {
-    let Some(file) = open_verified_generation_file(pool, run_id, generation_id).await? else {
-        return Ok(None);
-    };
+pub async fn read_verified_generation_bytes(pool: &PgPool, run_id: RunId, generation_id: &str,) -> Result<Option<Vec<u8>>> {
+    let Some(file) = open_verified_generation_file(pool, run_id, generation_id).await? else { return Ok(None); };
     read_diagnostic_bytes(file).map(Some)
 }
 
 /// Only the recorded, confined attempt file with its verified producer binding
 /// may serve file-generation evidence. The caller authorizes the source first.
-pub async fn open_verified_generation_file(
-    pool: &PgPool,
-    run_id: RunId,
-    generation_id: &str,
-) -> Result<Option<std::fs::File>> {
+pub async fn open_verified_generation_file(pool: &PgPool, run_id: RunId, generation_id: &str,) -> Result<Option<std::fs::File>> {
     let path: Option<String> = sqlx::query_scalar(
         "SELECT g.raw_path FROM artifact_contract_generations g
          JOIN stage_executions s ON s.id=g.source_stage_execution_id
@@ -2086,36 +1310,22 @@ pub async fn open_verified_generation_file(
            AND (g.source_agent_execution_id IS NULL OR EXISTS(SELECT 1 FROM agent_executions a WHERE a.id=g.source_agent_execution_id AND a.stage_execution_id=s.id))
            AND g.raw_path NOT LIKE 'chainworks://%'",
     ).bind(run_id.to_string()).bind(generation_id).fetch_optional(pool).await?;
-    let Some(path) = path else {
-        return Ok(None);
-    };
+    let Some(path) = path else { return Ok(None); };
     let roots = artifact_read_roots_for_run(pool, run_id).await?;
-    tokio::task::spawn_blocking(move || open_confined_artifact(&roots, &path))
-        .await?
-        .map(Some)
+    tokio::task::spawn_blocking(move || open_confined_artifact(&roots, &path)).await?.map(Some)
 }
 
 async fn artifact_read_roots_for_run_tx(
     tx: &mut Transaction<'_, Postgres>,
     run_id: RunId,
-) -> Result<ArtifactReadRoots> {
-    artifact_read_roots_for_run_conn(tx, run_id).await
-}
+) -> Result<ArtifactReadRoots> { artifact_read_roots_for_run_conn(tx, run_id).await }
 
-async fn artifact_read_roots_for_run_conn(
-    conn: &mut sqlx::PgConnection,
-    run_id: RunId,
-) -> Result<ArtifactReadRoots> {
-    let row = sqlx::query("SELECT artifact_root,chainworks_meta_root FROM runs WHERE id=$1")
-        .bind(run_id.to_string())
-        .fetch_optional(conn)
-        .await?
+async fn artifact_read_roots_for_run_conn(conn: &mut sqlx::PgConnection, run_id: RunId,) -> Result<ArtifactReadRoots> {
+    let row = sqlx::query("SELECT artifact_root,chainworks_meta_root FROM runs WHERE id=$1").bind(run_id.to_string()).fetch_optional(conn).await?
         .context("run not found for confined artifact read")?;
     Ok(ArtifactReadRoots {
         run_id,
-        chainworks_meta_root: row
-            .get::<Option<String>, _>("chainworks_meta_root")
-            .map(PathBuf::from),
+        chainworks_meta_root: row.get::<Option<String>, _>("chainworks_meta_root").map(PathBuf::from),
         artifact_root: PathBuf::from(row.get::<String, _>("artifact_root")),
     })
 }
@@ -2125,44 +1335,22 @@ fn read_confined_artifact_bytes(roots: &ArtifactReadRoots, raw_path: &str) -> Re
 }
 
 fn open_confined_artifact(roots: &ArtifactReadRoots, raw_path: &str) -> Result<std::fs::File> {
-    anyhow::ensure!(
-        !raw_path.starts_with("chainworks://"),
-        "versioned records require the Forge reader"
-    );
+    anyhow::ensure!(!raw_path.starts_with("chainworks://"), "versioned records require the Forge reader");
     let Some((root, candidate)) = confined_artifact_candidate(roots, raw_path) else {
-        anyhow::bail!(
-            "artifact raw_path is outside run artifact roots for run {}",
-            roots.run_id
-        );
+        anyhow::bail!("artifact raw_path is outside run artifact roots for run {}", roots.run_id);
     };
-    let root_meta = std::fs::symlink_metadata(&root)
-        .with_context(|| format!("stat artifact root {}", root.display()))?;
-    if !root_meta.is_dir() || root_meta.file_type().is_symlink() {
-        anyhow::bail!("artifact root must be a real directory: {}", root.display());
-    }
-    let canonical_root = std::fs::canonicalize(&root)
-        .with_context(|| format!("canonicalize artifact root {}", root.display()))?;
-    if !candidate.starts_with(&root) {
-        anyhow::bail!("artifact raw_path does not lexically remain inside artifact root");
-    }
-    let canonical_candidate = std::fs::canonicalize(&candidate)
-        .with_context(|| format!("canonicalize artifact {}", candidate.display()))?;
-    if !canonical_candidate.starts_with(&canonical_root) {
-        anyhow::bail!("artifact raw_path canonical target escapes artifact root");
-    }
+    let root_meta = std::fs::symlink_metadata(&root).with_context(|| format!("stat artifact root {}", root.display()))?;
+    if !root_meta.is_dir() || root_meta.file_type().is_symlink() { anyhow::bail!("artifact root must be a real directory: {}", root.display()); }
+    let canonical_root = std::fs::canonicalize(&root).with_context(|| format!("canonicalize artifact root {}", root.display()))?;
+    if !candidate.starts_with(&root) { anyhow::bail!("artifact raw_path does not lexically remain inside artifact root"); }
+    let canonical_candidate = std::fs::canonicalize(&candidate).with_context(|| format!("canonicalize artifact {}", candidate.display()))?;
+    if !canonical_candidate.starts_with(&canonical_root) { anyhow::bail!("artifact raw_path canonical target escapes artifact root"); }
     reject_symlink_components(&root, &candidate)?;
 
-    let metadata = std::fs::symlink_metadata(&candidate)
-        .with_context(|| format!("stat artifact {}", candidate.display()))?;
-    if metadata.file_type().is_symlink() || !metadata.is_file() {
-        anyhow::bail!("artifact raw_path must be a regular non-symlink file");
-    }
-    let file = open_file_no_follow(&candidate)
-        .with_context(|| format!("open artifact {}", candidate.display()))?;
-    anyhow::ensure!(
-        file.metadata()?.is_file(),
-        "opened artifact must be a regular file"
-    );
+    let metadata = std::fs::symlink_metadata(&candidate).with_context(|| format!("stat artifact {}", candidate.display()))?;
+    if metadata.file_type().is_symlink() || !metadata.is_file() { anyhow::bail!("artifact raw_path must be a regular non-symlink file"); }
+    let file = open_file_no_follow(&candidate).with_context(|| format!("open artifact {}", candidate.display()))?;
+    anyhow::ensure!(file.metadata()?.is_file(), "opened artifact must be a regular file");
     Ok(file)
 }
 
@@ -2175,51 +1363,28 @@ fn read_diagnostic_bytes(file: std::fs::File) -> Result<Vec<u8>> {
         ARTIFACT_CONTRACT_READBACK_MAX_BYTES
     );
     let mut bytes = Vec::with_capacity(metadata.len() as usize);
-    file.take(ARTIFACT_CONTRACT_READBACK_MAX_BYTES + 1)
-        .read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > ARTIFACT_CONTRACT_READBACK_MAX_BYTES {
-        anyhow::bail!("artifact raw_path exceeds readback cap while reading");
-    }
+    file.take(ARTIFACT_CONTRACT_READBACK_MAX_BYTES + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > ARTIFACT_CONTRACT_READBACK_MAX_BYTES { anyhow::bail!("artifact raw_path exceeds readback cap while reading"); }
     Ok(bytes)
 }
 
-fn confined_artifact_candidate(
-    roots: &ArtifactReadRoots,
-    raw_path: &str,
-) -> Option<(PathBuf, PathBuf)> {
+fn confined_artifact_candidate(roots: &ArtifactReadRoots, raw_path: &str,) -> Option<(PathBuf, PathBuf)> {
     let raw = Path::new(raw_path);
-    let candidate_roots = roots
-        .chainworks_meta_root
-        .iter()
-        .chain(std::iter::once(&roots.artifact_root));
+    let candidate_roots = roots.chainworks_meta_root.iter().chain(std::iter::once(&roots.artifact_root));
     for root in candidate_roots {
-        let candidate = if raw.is_absolute() {
-            raw.to_path_buf()
-        } else {
-            root.join(raw)
-        };
-        if candidate.starts_with(root) {
-            return Some((root.clone(), candidate));
-        }
+        let candidate = if raw.is_absolute() { raw.to_path_buf() } else { root.join(raw) };
+        if candidate.starts_with(root) { return Some((root.clone(), candidate)); }
     }
     None
 }
 
 fn reject_symlink_components(root: &Path, candidate: &Path) -> Result<()> {
-    let relative = candidate
-        .strip_prefix(root)
-        .context("artifact path is not below canonical root")?;
+    let relative = candidate.strip_prefix(root).context("artifact path is not below canonical root")?;
     let mut current = root.to_path_buf();
     for component in relative.components() {
         current.push(component);
-        let metadata = std::fs::symlink_metadata(&current)
-            .with_context(|| format!("stat artifact path component {}", current.display()))?;
-        if metadata.file_type().is_symlink() {
-            anyhow::bail!(
-                "artifact raw_path contains a symlink component: {}",
-                current.display()
-            );
-        }
+        let metadata = std::fs::symlink_metadata(&current).with_context(|| format!("stat artifact path component {}", current.display()))?;
+        if metadata.file_type().is_symlink() { anyhow::bail!("artifact raw_path contains a symlink component: {}", current.display()); }
     }
     Ok(())
 }
@@ -2227,36 +1392,19 @@ fn reject_symlink_components(root: &Path, candidate: &Path) -> Result<()> {
 #[cfg(unix)]
 fn open_file_no_follow(path: &Path) -> std::io::Result<std::fs::File> {
     use std::os::unix::fs::OpenOptionsExt;
-    std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(path)
+    std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW).open(path)
 }
 
 #[cfg(not(unix))]
-fn open_file_no_follow(path: &Path) -> std::io::Result<std::fs::File> {
-    std::fs::File::open(path)
-}
+fn open_file_no_follow(path: &Path) -> std::io::Result<std::fs::File> { std::fs::File::open(path) }
 
-fn p094_json_from_path(
-    source: &ContractSource<'_>,
-    path: &str,
-) -> Result<Option<serde_json::Value>> {
-    let bytes = match source.bytes(path) {
-        Ok(bytes) => bytes,
-        Err(_) => return Ok(None),
-    };
+fn p094_json_from_path(source: &ContractSource<'_>, path: &str,) -> Result<Option<serde_json::Value>> {
+    let bytes = match source.bytes(path) { Ok(bytes) => bytes, Err(_) => return Ok(None), };
     Ok(Some(serde_json::from_slice(&bytes)?))
 }
 
-fn implementation_self_assessment_summary_from_path(
-    source: &ContractSource<'_>,
-    path: &str,
-) -> Result<Option<ImplementationSelfAssessmentSummary>> {
-    let bytes = match source.bytes(path) {
-        Ok(bytes) => bytes,
-        Err(_) => return Ok(None),
-    };
+fn implementation_self_assessment_summary_from_path(source: &ContractSource<'_>, path: &str,) -> Result<Option<ImplementationSelfAssessmentSummary>> {
+    let bytes = match source.bytes(path) { Ok(bytes) => bytes, Err(_) => return Ok(None), };
     let value: serde_json::Value = serde_json::from_slice(&bytes)?;
     Ok(Some(parse_implementation_self_assessment_v2(
         &value,
@@ -2282,42 +1430,24 @@ fn normalize_audit_release_evidence_status(raw: &str) -> Result<String> {
     Ok(normalized.to_string())
 }
 
-fn audit_release_evidence_status_from_path(
-    source: &ContractSource<'_>,
-    path: &str,
-) -> Result<Option<String>> {
-    let bytes = match source.bytes(path) {
-        Ok(bytes) => bytes,
-        Err(_) => return Ok(None),
-    };
+fn audit_release_evidence_status_from_path(source: &ContractSource<'_>, path: &str,) -> Result<Option<String>> {
+    let bytes = match source.bytes(path) { Ok(bytes) => bytes, Err(_) => return Ok(None), };
     let value: serde_json::Value = serde_json::from_slice(&bytes)?;
-    Ok(value
-        .get("release_evidence_status")
-        .and_then(|value| value.as_str())
-        .map(str::to_string))
+    Ok(value.get("release_evidence_status").and_then(|value| value.as_str()).map(str::to_string))
 }
 
 pub async fn rebuild_run_state_projection_tx(
     tx: &mut Transaction<'_, Postgres>,
     run_id: RunId,
-) -> Result<()> {
-    rebuild_run_state_and_check_export_tx(tx, run_id).await?;
-    Ok(())
-}
+) -> Result<()> { rebuild_run_state_and_check_export_tx(tx, run_id).await?; Ok(()) }
 
-pub(super) async fn rebuild_run_state_and_check_export_tx(
-    tx: &mut Transaction<'_, Postgres>,
-    run_id: RunId,
-) -> Result<bool> {
+pub(super) async fn rebuild_run_state_and_check_export_tx(tx: &mut Transaction<'_, Postgres>, run_id: RunId,) -> Result<bool> {
     let run_id_str = run_id.to_string();
     let run_row =
         sqlx::query("SELECT status, current_state, CASE WHEN forge.valid_json(workflow_snapshot_json)
                 AND forge.field(CASE WHEN forge.valid_json(workflow_snapshot_json) THEN workflow_snapshot_json END,'$.workflow.execution.artifact_transport') = 'versioned_api'
                 THEN NULL ELSE chainworks_meta_root END AS chainworks_meta_root FROM runs WHERE id = $1")
-            .bind(&run_id_str)
-            .fetch_optional(&mut **tx)
-            .await?
-            .context("run not found for run-state projection")?;
+            .bind(&run_id_str).fetch_optional(&mut **tx).await?.context("run not found for run-state projection")?;
     let run_status: String = run_row.get("status");
     let current_state: Option<String> = run_row.get("current_state");
     let chainworks_meta_root: Option<String> = run_row.get("chainworks_meta_root");
@@ -2331,10 +1461,7 @@ pub(super) async fn rebuild_run_state_and_check_export_tx(
            FROM active_artifact_contracts a
            JOIN artifact_contract_generations g ON g.generation_id = a.generation_id
            WHERE a.run_id = $1 ORDER BY g.contract_id"#,
-    )
-    .bind(&run_id_str)
-    .fetch_all(&mut **tx)
-    .await?;
+    ).bind(&run_id_str).fetch_all(&mut **tx).await?;
 
     // P077: Also fetch active closeout_gate_generations rows (proposal_gate_result_v1 and
     // implementation_closeout_readiness_v1). These are never inserted into
@@ -2345,10 +1472,7 @@ pub(super) async fn rebuild_run_state_and_check_export_tx(
            FROM closeout_gate_generations
            WHERE run_id = $1 AND active = 1
            ORDER BY contract_id"#,
-    )
-    .bind(&run_id_str)
-    .fetch_all(&mut **tx)
-    .await?;
+    ).bind(&run_id_str).fetch_all(&mut **tx).await?;
 
     let mut contracts = serde_json::Map::new();
 
@@ -2359,9 +1483,7 @@ pub(super) async fn rebuild_run_state_and_check_export_tx(
         let generation_id: String = p077_row.get("generation_id");
         let fingerprint_json: Option<String> = p077_row.get("fingerprint_json");
         let created_at: String = p077_row.get("created_at");
-        let fingerprint_hash: Option<String> = fingerprint_json
-            .as_deref()
-            .and_then(|j| serde_json::from_str::<CloseoutFingerprint>(j).ok())
+        let fingerprint_hash: Option<String> = fingerprint_json.as_deref().and_then(|j| serde_json::from_str::<CloseoutFingerprint>(j).ok())
             .map(|fp| fp.short_hash());
         contracts.insert(
             contract_id.clone(),
@@ -2406,14 +1528,8 @@ pub(super) async fn rebuild_run_state_and_check_export_tx(
         let raw_path: String = row.get("raw_path");
         let dimensions: serde_json::Value =
             serde_json::from_str(&row.get::<String, _>("canonical_dimensions_json"))?;
-        let release_evidence_status = dimensions
-            .get("release_evidence_status")
-            .and_then(|value| value.as_str())
-            .map(str::to_string);
-        let effective_status = active_override
-            .as_ref()
-            .map(|ov| ov.to_status.clone())
-            .unwrap_or_else(|| base_status.clone());
+        let release_evidence_status = dimensions.get("release_evidence_status").and_then(|value| value.as_str()).map(str::to_string);
+        let effective_status = active_override.as_ref().map(|ov| ov.to_status.clone()).unwrap_or_else(|| base_status.clone());
         let mut effective_warnings = warnings.clone();
         if let Some(ov) = &active_override {
             effective_warnings.push(format!(
@@ -2449,9 +1565,7 @@ pub(super) async fn rebuild_run_state_and_check_export_tx(
         });
         if let Some(contract_object) = contract_json.as_object_mut() {
             if let Some(dimensions_object) = dimensions.as_object() {
-                for (key, value) in dimensions_object {
-                    contract_object.insert(key.clone(), value.clone());
-                }
+                for (key, value) in dimensions_object { contract_object.insert(key.clone(), value.clone()); }
             }
             contract_object.insert("canonical_dimensions".to_string(), dimensions);
         }
@@ -2482,12 +1596,7 @@ pub(super) async fn rebuild_run_state_and_check_export_tx(
                     "source_generation_verified": false,
                     "valid": true,
                     "partial": false,
-                    "warnings": [
-                        format!(
-                            "operator override {} supplies canonical transition truth without mutating raw artifacts",
-                            ov.override_id
-                        )
-                    ],
+                    "warnings": [format!("operator override {} supplies canonical transition truth without mutating raw artifacts", ov.override_id)],
                     "validation_errors": [],
                     "created_at": ov.created_at.to_rfc3339(),
                 }),
@@ -2539,15 +1648,8 @@ pub(super) async fn rebuild_run_state_and_check_export_tx(
     WHERE NOT EXISTS (SELECT 1 FROM run_state_projections WHERE (run_state_projections.run_id=excluded.run_id)) RETURNING 1
 )
 SELECT * FROM changed UNION ALL SELECT * FROM added"#,
-    )
-    .bind(run_id.to_string())
-    .bind(serde_json::to_string(&active_index)?)
-    .bind(serde_json::to_string(&run_state)?)
-    .bind(exported_active_index_path.as_deref())
-    .bind(exported_run_state_path.as_deref())
-    .bind(&now)
-    .execute(&mut **tx)
-    .await?;
+    ).bind(run_id.to_string()).bind(serde_json::to_string(&active_index)?).bind(serde_json::to_string(&run_state)?).bind(exported_active_index_path.as_deref())
+    .bind(exported_run_state_path.as_deref()).bind(&now).execute(&mut **tx).await?;
     Ok(exported_active_index_path.is_some() || exported_run_state_path.is_some())
 }
 
@@ -2558,70 +1660,39 @@ pub async fn export_projection_files(pool: &PgPool, run_id: RunId) -> Result<()>
     static EXPORT_LOCKS: [tokio::sync::Mutex<()>; 64] = [const { tokio::sync::Mutex::const_new(()) }; 64];
     let stripe = run_id.inner().as_bytes()[0] as usize % EXPORT_LOCKS.len();
     let _guard = EXPORT_LOCKS[stripe].lock().await;
-    let Some(row) = find_run_state_projection(pool, run_id).await? else {
-        return Ok(());
-    };
-    if let Some(path) = &row.exported_active_index_path {
-        atomic_write_json(Path::new(path), &row.active_index_json)?;
-    }
-    if let Some(path) = &row.exported_run_state_path {
-        atomic_write_json(Path::new(path), &row.run_state_json)?;
-    }
+    let Some(row) = find_run_state_projection(pool, run_id).await? else { return Ok(()); };
+    if let Some(path) = &row.exported_active_index_path { atomic_write_json(Path::new(path), &row.active_index_json)?; }
+    if let Some(path) = &row.exported_run_state_path { atomic_write_json(Path::new(path), &row.run_state_json)?; }
     Ok(())
 }
 
-pub async fn rebuild_projection_and_exports(pool: &PgPool, run_id: RunId) -> Result<()> {
-    rebuild_run_state_projection(pool, run_id).await
-}
+pub async fn rebuild_projection_and_exports(pool: &PgPool, run_id: RunId) -> Result<()> { rebuild_run_state_projection(pool, run_id).await }
 
-async fn active_override_field(
-    conn: &mut sqlx::PgConnection,
-    run_id: RunId,
-    contract_id: &str,
-    field_name: &str,
-) -> Result<Option<serde_json::Value>> {
+async fn active_override_field(conn: &mut sqlx::PgConnection, run_id: RunId, contract_id: &str, field_name: &str,) -> Result<Option<serde_json::Value>> {
     let row = sqlx::query(
         r#"SELECT to_status FROM artifact_contract_overrides
            WHERE run_id = $1 AND contract_id = $2 AND active = 1
              AND (override_type = $3 OR ($3 = 'status' AND override_type = 'implementation_status'))
            ORDER BY created_at DESC LIMIT 1"#,
-    )
-    .bind(run_id.to_string())
-    .bind(contract_id)
-    .bind(field_name)
-    .fetch_optional(conn)
-    .await?;
+    ).bind(run_id.to_string()).bind(contract_id).bind(field_name).fetch_optional(conn).await?;
     Ok(row.map(|r| serde_json::json!(r.get::<String, _>("to_status"))))
 }
 
-async fn active_override_for_contract_in_tx(
-    tx: &mut Transaction<'_, Postgres>,
-    run_id: &str,
-    contract_id: &str,
-) -> Result<Option<ArtifactContractOverride>> {
+async fn active_override_for_contract_in_tx(tx: &mut Transaction<'_, Postgres>, run_id: &str, contract_id: &str,) -> Result<Option<ArtifactContractOverride>> {
     let row = sqlx::query(concat!(
         "SELECT ",
         override_columns!(),
         " FROM artifact_contract_overrides WHERE run_id = $1 AND contract_id = $2 AND active = 1 ORDER BY created_at DESC LIMIT 1"
-    ))
-    .bind(run_id)
-    .bind(contract_id)
-    .fetch_optional(&mut **tx)
-    .await?;
+    )).bind(run_id).bind(contract_id).fetch_optional(&mut **tx).await?;
     row.map(parse_override).transpose()
 }
 
 async fn list_overrides_in_tx(
     tx: &mut Transaction<'_, Postgres>,
     run_id: &str,
-) -> Result<Vec<ArtifactContractOverride>> {
-    query_overrides(&mut **tx, run_id).await
-}
+) -> Result<Vec<ArtifactContractOverride>> { query_overrides(&mut **tx, run_id).await }
 
-async fn latest_invalid_generations_in_tx(
-    tx: &mut Transaction<'_, Postgres>,
-    run_id: &str,
-) -> Result<Vec<serde_json::Value>> {
+async fn latest_invalid_generations_in_tx(tx: &mut Transaction<'_, Postgres>, run_id: &str,) -> Result<Vec<serde_json::Value>> {
     let rows = sqlx::query(
         r#"SELECT g.contract_id, g.canonical_path, g.raw_path, g.raw_status,
                   g.validation_errors_json, g.output_settlement, g.created_at
@@ -2642,12 +1713,8 @@ async fn latest_invalid_generations_in_tx(
                  )
              )
            ORDER BY g.created_at DESC"#,
-    )
-    .bind(run_id)
-    .fetch_all(&mut **tx)
-    .await?;
-    rows.into_iter()
-        .map(|row| {
+    ).bind(run_id).fetch_all(&mut **tx).await?;
+    rows.into_iter().map(|row| {
             let validation_errors: Vec<String> =
                 serde_json::from_str(&row.get::<String, _>("validation_errors_json"))?;
             Ok(serde_json::json!({
@@ -2661,26 +1728,18 @@ async fn latest_invalid_generations_in_tx(
                 "validation_errors": validation_errors,
                 "created_at": row.get::<String, _>("created_at"),
             }))
-        })
-        .collect()
+        }).collect()
 }
 
-async fn list_advisories_in_tx(
-    tx: &mut Transaction<'_, Postgres>,
-    run_id: &str,
-) -> Result<Vec<serde_json::Value>> {
+async fn list_advisories_in_tx(tx: &mut Transaction<'_, Postgres>, run_id: &str,) -> Result<Vec<serde_json::Value>> {
     let rows = sqlx::query(
         r#"SELECT advisory_id, contract_id, advisory_path, advisory_kind, superseded_by,
                   source_agent_execution_id, source_stage_execution_id,
                   source_session_generation_id, source_work_item_id, warnings_json, created_at
            FROM artifact_contract_advisories
            WHERE run_id = $1 ORDER BY created_at ASC"#,
-    )
-    .bind(run_id)
-    .fetch_all(&mut **tx)
-    .await?;
-    rows.into_iter()
-        .map(|row| {
+    ).bind(run_id).fetch_all(&mut **tx).await?;
+    rows.into_iter().map(|row| {
             let warnings: Vec<String> =
                 serde_json::from_str(&row.get::<String, _>("warnings_json"))?;
             Ok(serde_json::json!({
@@ -2696,8 +1755,7 @@ async fn list_advisories_in_tx(
                 "warnings": warnings,
                 "created_at": row.get::<String, _>("created_at"),
             }))
-        })
-        .collect()
+        }).collect()
 }
 
 fn projection_warnings(
@@ -2707,75 +1765,42 @@ fn projection_warnings(
 ) -> Vec<String> {
     let mut warnings = Vec::new();
     if !invalid_required_artifacts.is_empty() {
-        warnings.push(
-            "invalid_required_artifact evidence present; transition truth remains fail-closed"
-                .to_string(),
-        );
+        warnings.push("invalid_required_artifact evidence present; transition truth remains fail-closed".to_string(),);
     }
     for (contract_id, value) in contracts {
         if value.get("partial").and_then(|v| v.as_bool()) == Some(true) {
-            warnings.push(format!(
-                "partial output warning: {contract_id} came from a partial execution"
-            ));
+            warnings.push(format!("partial output warning: {contract_id} came from a partial execution"));
         }
         if value.get("status_overridden").and_then(|v| v.as_bool()) == Some(true) {
-            warnings.push(format!(
-                "operator override active for {contract_id}; raw artifacts remain advisory"
-            ));
+            warnings.push(format!("operator override active for {contract_id}; raw artifacts remain advisory"));
         }
     }
     for advisory in advisory_artifacts {
         if advisory.get("contract_id").and_then(|value| value.as_str())
             == Some("run_state_projection_v1")
-        {
-            warnings.push(
-                "agent-authored state/run-state.json was imported as advisory and superseded by PostgreSQL projection"
-                    .to_string(),
-            );
-        }
+        { warnings.push("agent-authored state/run-state.json was imported as advisory and superseded by PostgreSQL projection".to_string(),); }
     }
     warnings
 }
 
 fn projection_export_paths(meta_root: Option<&str>) -> (Option<String>, Option<String>) {
-    let Some(meta_root) = meta_root else {
-        return (None, None);
-    };
+    let Some(meta_root) = meta_root else { return (None, None); };
     let root = PathBuf::from(meta_root);
     (
-        Some(
-            root.join("artifacts")
-                .join("active-index.json")
-                .to_string_lossy()
-                .into_owned(),
-        ),
-        Some(
-            root.join("state")
-                .join("run-state.json")
-                .to_string_lossy()
-                .into_owned(),
-        ),
+        Some(root.join("artifacts").join("active-index.json").to_string_lossy().into_owned(),),
+        Some(root.join("state").join("run-state.json").to_string_lossy().into_owned(),),
     )
 }
 
 fn atomic_write_json(path: &Path, value: &serde_json::Value) -> Result<()> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let tmp_path = path.with_extension(format!(
-        "{}.tmp",
-        path.extension()
-            .and_then(|ext| ext.to_str())
-            .unwrap_or("json")
-    ));
+    if let Some(parent) = path.parent() { std::fs::create_dir_all(parent)?; }
+    let tmp_path = path.with_extension(format!("{}.tmp", path.extension().and_then(|ext| ext.to_str()).unwrap_or("json")));
     std::fs::write(&tmp_path, serde_json::to_vec_pretty(value)?)?;
     std::fs::rename(&tmp_path, path)?;
     Ok(())
 }
 
-fn parse_source_generation_claim_row(
-    row: &sqlx::postgres::PgRow,
-) -> Result<ArtifactSourceGenerationClaim> {
+fn parse_source_generation_claim_row(row: &sqlx::postgres::PgRow,) -> Result<ArtifactSourceGenerationClaim> {
     let run_id: String = row.get("run_id");
     let owner_kind: String = row.get("owner_kind");
     let stage_execution_id: Option<String> = row.get("stage_execution_id");
@@ -2790,25 +1815,17 @@ fn parse_source_generation_claim_row(
             run_id: run_id.parse::<uuid::Uuid>()?.into(),
             owner_kind: owner_kind.parse().map_err(anyhow::Error::msg)?,
             owner_id: row.get("owner_id"),
-            stage_execution_id: stage_execution_id
-                .map(|value| value.parse::<uuid::Uuid>().map(Into::into))
-                .transpose()?,
+            stage_execution_id: stage_execution_id.map(|value| value.parse::<uuid::Uuid>().map(Into::into)).transpose()?,
             agent_execution_id: agent_execution_id.parse::<uuid::Uuid>()?.into(),
             source_work_item_id: row.get("source_work_item_id"),
         },
         current_session_generation_id: row.get("current_session_generation_id"),
-        claim_state: claim_state
-            .parse::<ArtifactSourceClaimState>()
-            .map_err(anyhow::Error::msg)?,
+        claim_state: claim_state.parse::<ArtifactSourceClaimState>().map_err(anyhow::Error::msg)?,
         superseding_work_item_id: row.get("superseding_work_item_id"),
         superseded_by_agent_execution_id: row.get("superseded_by_agent_execution_id"),
         supersession_journal_id: row.get("supersession_journal_id"),
-        superseded_at: superseded_at
-            .map(|value| DateTime::parse_from_rfc3339(&value).map(|dt| dt.with_timezone(&Utc)))
-            .transpose()?,
-        closed_at: closed_at
-            .map(|value| DateTime::parse_from_rfc3339(&value).map(|dt| dt.with_timezone(&Utc)))
-            .transpose()?,
+        superseded_at: superseded_at.map(|value| DateTime::parse_from_rfc3339(&value).map(|dt| dt.with_timezone(&Utc))).transpose()?,
+        closed_at: closed_at.map(|value| DateTime::parse_from_rfc3339(&value).map(|dt| dt.with_timezone(&Utc))).transpose()?,
         created_at: DateTime::parse_from_rfc3339(&created_at)?.with_timezone(&Utc),
         updated_at: DateTime::parse_from_rfc3339(&updated_at)?.with_timezone(&Utc),
     })
@@ -2838,7 +1855,4 @@ pub fn contract_id_for_alias(alias: &str) -> Option<&'static str> {
 
 include!("implementation_self_assessment_contract.rs");
 
-include!(concat!(
-    env!("OUT_DIR"),
-    "/record-adapters/artifact_contracts.rs"
-));
+include!(concat!(env!("OUT_DIR"), "/record-adapters/artifact_contracts.rs"));
