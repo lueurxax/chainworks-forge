@@ -3,6 +3,7 @@
 //! and `control-plane/contracts/rollout/review-storage/operator-readback.fixture.json`
 //! to the authoritative `db`, `engine`, `acp`, and `domain` implementations.
 
+// boundary-no-op: waveaj-aj3 test-only helper extraction and deduplication.
 use anyhow::{Context, Result};
 use chrono::Utc;
 use db::{
@@ -269,31 +270,61 @@ fn test_artifact(run: &Run, relative_or_abs_path: &Path) -> Artifact {
     }
 }
 
-async fn approved_readback_check(
-    pool: &PgPool,
-    run_id: RunId,
-) -> Result<(TempDir, StoredRolloutContractCheck)> {
+fn assert_storage_err(err: &anyhow::Error, code: &str, retryable: bool) {
+    let e = err.downcast_ref::<StorageError>().unwrap_or_else(|| panic!("expected StorageError({code}), got {err:#}"));
+    assert_eq!((e.code(), e.retryable()), (code, retryable));
+}
+
+fn assert_activation_err(err: &anyhow::Error, expected: &str, check: impl FnOnce(&ActivationError) -> bool) {
+    assert!(err.downcast_ref::<ActivationError>().is_some_and(check), "unexpected ActivationError: {err:#}");
+    assert_eq!(err.to_string(), expected);
+}
+
+async fn scalar_i64(pool: &PgPool, sql: &'static str, run: RunId, gen: Option<i64>) -> Result<i64> {
+    let mut q = sqlx::query_scalar(sql).bind(run.to_string());
+    if let Some(g) = gen { q = q.bind(g); }
+    Ok(q.fetch_one(pool).await?)
+}
+
+async fn accepted_event_ids(pool: &PgPool, run: RunId) -> Result<Vec<i64>> {
+    Ok(sqlx::query_scalar("SELECT event_id FROM review_storage_acceptances WHERE run_id=$1 ORDER BY event_id")
+        .bind(run.to_string()).fetch_all(pool).await?)
+}
+
+async fn last_verified_backup_id(pool: &PgPool) -> Result<String> {
+    Ok(sqlx::query_scalar("SELECT backup_id FROM review_storage_last_verified_backup WHERE singleton=1").fetch_one(pool).await?)
+}
+
+async fn accepted_candidate_id(pool: &PgPool, run: RunId, gen: Option<i64>) -> Result<String> {
+    let sql = if gen.is_some() {
+        "SELECT candidate_id FROM review_storage_acceptances WHERE run_id=$1 AND generation=$2"
+    } else {
+        "SELECT candidate_id FROM review_storage_acceptances WHERE run_id=$1"
+    };
+    let mut q = sqlx::query_scalar(sql).bind(run.to_string());
+    if let Some(g) = gen { q = q.bind(g); }
+    Ok(q.fetch_one(pool).await?)
+}
+
+fn write_approved_proposal(dir: &Path, filename: &str, revision_id: &str) -> Result<PathBuf> {
+    stage_review_storage_fixtures(dir)?;
+    let proposal = dir.join(filename);
+    std::fs::write(&proposal, serde_json::to_vec(&json!({
+        "proposal_id": "review-storage",
+        "proposal_revision_id": revision_id,
+        "rollout_contract_sidecar": CONTRACT_REL
+    }))?)?;
+    Ok(proposal)
+}
+
+async fn approved_readback_check(pool: &PgPool, run_id: RunId) -> Result<(TempDir, StoredRolloutContractCheck)> {
     let dir = TempDir::new()?;
     let mut run = test_run(dir.path());
     run.id = run_id;
-    stage_review_storage_fixtures(dir.path())?;
-    let proposal = dir.path().join("approved.json");
-    std::fs::write(
-        &proposal,
-        serde_json::to_vec(&json!({
-            "proposal_id": "review-storage",
-            "proposal_revision_id": "normative-runtime-readback",
-            "rollout_contract_sidecar": CONTRACT_REL
-        }))?,
-    )?;
-    let evaluation = implementation_run_start_rollout_contract_preflight(
-        pool, &run, Some(&test_artifact(&run, &proposal)),
-    ).await?;
+    let proposal = write_approved_proposal(dir.path(), "approved.json", "normative-runtime-readback")?;
+    let evaluation = implementation_run_start_rollout_contract_preflight(pool, &run, Some(&test_artifact(&run, &proposal))).await?;
     assert_eq!(evaluation.action, RolloutContractPreflightAction::Allow);
-    assert_eq!(
-        (&evaluation.check.status, &evaluation.check.decision),
-        (&RolloutContractStatus::Pass, &RolloutContractDecision::Release),
-    );
+    assert_eq!((&evaluation.check.status, &evaluation.check.decision), (&RolloutContractStatus::Pass, &RolloutContractDecision::Release));
     Ok((dir, evaluation.check))
 }
 
@@ -451,9 +482,7 @@ async fn case_complete_pass_sibling_and_settlement_crash() -> Result<()> {
     let resumed_gen = outputs::commit(&pool, &req).await?;
     assert_eq!(resumed_gen, 3);
     assert_eq!(outputs::read_at(&pool, run, "proposal_review_sibling", 3).await?.context("sibling preserved")?.generation, 2);
-    let acceptances: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM review_storage_acceptances WHERE run_id=$1 AND generation=$2")
-        .bind(run.to_string()).bind(resumed_gen).fetch_one(&pool).await?;
-    assert_eq!(acceptances, 1);
+    assert_eq!(scalar_i64(&pool, "SELECT COUNT(*) FROM review_storage_acceptances WHERE run_id=$1 AND generation=$2", run, Some(resumed_gen)).await?, 1);
     Ok(())
 }
 
@@ -495,8 +524,7 @@ async fn case_accepted_replay_before_postgresql() -> Result<()> {
     assert_eq!(candidates::accepted_receipt(&reopened, run, "fixture-op-1").await?.context("reopened receipt")?, receipt);
     let err = commit_one(&reopened, run, &stage, "fixture-op-1", 0, &[], "proposal_review_a", "tampered-body").await.unwrap_err();
     assert!(matches!(err.downcast_ref::<outputs::OutputError>(), Some(outputs::OutputError::IdempotencyConflict)));
-    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM review_storage_acceptances WHERE run_id=$1")
-        .bind(run.to_string()).fetch_one(&reopened).await?;
+    let count = scalar_i64(&reopened, "SELECT COUNT(*) FROM review_storage_acceptances WHERE run_id=$1", run, None).await?;
     let replay_count: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM review_storage_acceptances a JOIN review_storage_candidates c USING(candidate_id) WHERE a.run_id=$1 AND c.idempotency_key='fixture-op-1'",
     ).bind(run.to_string()).fetch_one(&reopened).await?;
@@ -516,8 +544,7 @@ async fn case_repair_outage_does_not_hold_writer() -> Result<()> {
 
     pg.close().await;
     let err = outputs::read_at(&pool, run, "proposal_review_a", gen).await.unwrap_err();
-    let storage_err = err.downcast_ref::<StorageError>().context("expected StorageError::Unavailable")?;
-    assert!(matches!(storage_err, StorageError::Unavailable) && storage_err.retryable());
+    assert_storage_err(&err, "storage_unavailable", true);
 
     let meta: (i64, String) = sqlx::query_as(
         "SELECT o.size_bytes, o.sha256 FROM workflow_output_versions v JOIN workflow_output_objects o ON o.sha256=v.sha256 WHERE v.run_id=$1 AND v.generation=$2 AND v.name='proposal_review_a'",
@@ -548,23 +575,16 @@ async fn case_typed_exact_read_results() -> Result<()> {
     let absent_auth = access::authorize_sources(&pool, &alice, &[source_ref(run, "proposal_review_absent", 99, sha)]).await;
     assert!(denied_auth.is_err() && absent_auth.is_err());
 
-    let candidate_id: String = sqlx::query_scalar("SELECT candidate_id FROM review_storage_acceptances WHERE run_id=$1")
-        .bind(run.to_string()).fetch_one(&pool).await?;
+    let candidate_id = accepted_candidate_id(&pool, run, None).await?;
     sqlx::query("UPDATE review_storage_outputs SET body=$1 WHERE candidate_id=$2 AND name='proposal_review_a'")
         .bind(b"corrupted".as_slice()).bind(&candidate_id).execute(&pg).await?;
-    let err = outputs::read_at(&pool, run, "proposal_review_a", gen).await.unwrap_err();
-    let e1 = err.downcast_ref::<StorageError>().context("StorageError::Integrity")?;
-    assert!(e1.code() == "integrity_mismatch" && !e1.retryable());
+    assert_storage_err(&outputs::read_at(&pool, run, "proposal_review_a", gen).await.unwrap_err(), "integrity_mismatch", false);
 
     sqlx::query("DELETE FROM review_storage_outputs WHERE candidate_id=$1").bind(&candidate_id).execute(&pg).await?;
-    let err = outputs::read_at(&pool, run, "proposal_review_a", gen).await.unwrap_err();
-    let e2 = err.downcast_ref::<StorageError>().context("StorageError::Missing")?;
-    assert!(e2.code() == "accepted_data_missing" && !e2.retryable());
+    assert_storage_err(&outputs::read_at(&pool, run, "proposal_review_a", gen).await.unwrap_err(), "accepted_data_missing", false);
 
     pg.close().await;
-    let err = outputs::read_at(&pool, run, "proposal_review_a", gen).await.unwrap_err();
-    let e3 = err.downcast_ref::<StorageError>().context("StorageError::Unavailable")?;
-    assert!(e3.code() == "storage_unavailable" && e3.retryable());
+    assert_storage_err(&outputs::read_at(&pool, run, "proposal_review_a", gen).await.unwrap_err(), "storage_unavailable", true);
     Ok(())
 }
 
@@ -582,9 +602,7 @@ async fn case_mixed_source_revoke_before_observation() -> Result<()> {
         let gen = outputs::current_generation(&pool, run).await?;
         commit_one(&pool, run, &stage, key, gen, &inputs, name, body).await?;
     }
-    let event_ids: Vec<i64> = sqlx::query_scalar("SELECT event_id FROM review_storage_acceptances WHERE run_id=$1 ORDER BY event_id")
-        .bind(run.to_string()).fetch_all(&pool).await?;
-    for eid in event_ids {
+    for eid in accepted_event_ids(&pool, run).await? {
         search::project_event(&pool, eid).await?;
     }
 
@@ -638,13 +656,11 @@ async fn case_backup_pause_interruption_and_verification() -> Result<()> {
     assert!(transfer_err.to_string().contains("review_storage_lifecycle_busy"));
 
     recovery::cancel_backup(&pool, &second.backup_id).await?;
-    let last_id: String = sqlx::query_scalar("SELECT backup_id FROM review_storage_last_verified_backup WHERE singleton=1").fetch_one(&pool).await?;
-    assert_eq!(last_id, first_receipt.backup_id);
+    assert_eq!(last_verified_backup_id(&pool).await?, first_receipt.backup_id);
 
     let retry = recovery::begin_backup(&pool, &dir.path().join("backup-3")).await?;
     let retry_receipt = recovery::complete_backup(&pool, &retry).await?;
-    let last_id_after: String = sqlx::query_scalar("SELECT backup_id FROM review_storage_last_verified_backup WHERE singleton=1").fetch_one(&pool).await?;
-    assert_eq!(last_id_after, retry_receipt.backup_id);
+    assert_eq!(last_verified_backup_id(&pool).await?, retry_receipt.backup_id);
     let saved: Value = serde_json::from_slice(&std::fs::read(retry.destination.join("manifest.json"))?)?;
     assert_eq!((&saved["contract"], &saved["backup_id"]), (&json!("postgresql_execution_backup_v3"), &json!(retry_receipt.backup_id)));
     assert!(retry.destination.join("execution/last_verified_backup").is_file());
@@ -784,15 +800,9 @@ async fn case_static_pass_does_not_enable_storage() -> Result<()> {
     let dir = TempDir::new()?;
     let pool = open_registered(&format!("{}", dir.path().join("preflight-pass.db").display())).await?;
     crate::pg_fixture::require_postgres(&pool).await?;
-    stage_review_storage_fixtures(dir.path())?;
     let run = test_run(dir.path());
     insert_p115_idea_and_run(&pool, &run).await?;
-    let proposal_path = dir.path().join("approved-proposal.json");
-    std::fs::write(&proposal_path, serde_json::to_vec(&json!({
-        "proposal_id": "review-storage",
-        "proposal_revision_id": "p115-r1",
-        "rollout_contract_sidecar": CONTRACT_REL
-    }))?)?;
+    let proposal_path = write_approved_proposal(dir.path(), "approved-proposal.json", "p115-r1")?;
     let artifact = test_artifact(&run, &proposal_path);
     let eval = implementation_run_start_rollout_contract_preflight(&pool, &run, Some(&artifact)).await?;
     assert_eq!(eval.action, RolloutContractPreflightAction::Allow);
@@ -854,8 +864,7 @@ async fn case_out_of_order_projector_checkpoint() -> Result<()> {
     assert_eq!(commit_one(&pool, run, &stage, "e10", 0, &[], "proposal_review_a", "eventten").await?, 1);
     assert_eq!(commit_one(&pool, run, &stage, "e11", 1, &[], "proposal_review_b", "delayedeleven").await?, 2);
     assert_eq!(commit_one(&pool, run, &stage, "e12", 2, &[], "proposal_review_c", "eventtwelve").await?, 3);
-    let events: Vec<i64> = sqlx::query_scalar("SELECT event_id FROM review_storage_acceptances WHERE run_id=$1 ORDER BY event_id")
-        .bind(run.to_string()).fetch_all(&pool).await?;
+    let events = accepted_event_ids(&pool, run).await?;
     assert_eq!(events.len(), 3);
     search::project_event(&pool, events[0]).await?;
     assert_eq!(search::project_event(&pool, events[2]).await?, events[0]);
@@ -931,8 +940,7 @@ async fn case_expired_lease_and_binary_scope_cleanup() -> Result<()> {
     assert_eq!(bodies::read(&root, &ref_b).await?, binary);
 
     assert_eq!(commit_one(&pool, run, &stage, "lease-op-retry", 0, &[], "proposal_review_a", "lease-body").await?, 1);
-    let accepted_cand: String = sqlx::query_scalar("SELECT candidate_id FROM review_storage_acceptances WHERE run_id=$1 AND generation=1")
-        .bind(run.to_string()).fetch_one(&pool).await?;
+    let accepted_cand = accepted_candidate_id(&pool, run, Some(1)).await?;
     let pin = cleanup::pin_reader(&pool, &accepted_cand).await?;
     assert!(!cleanup::mark_candidate(&pool, &accepted_cand).await?);
     cleanup::release_reader(&pool, &pin).await?;
@@ -945,9 +953,11 @@ fn case_placement_primary_interval_controls_decision() -> Result<()> {
     let reference: Value = serde_json::from_slice(
         include_bytes!("../src/review_storage_activation/postgresql-reference-v1.json"),
     )?;
-    let err = activation::validate_placement_comparison_json(&json!({"passed": true, "windows": []})).unwrap_err();
-    assert!(matches!(err.downcast_ref::<ActivationError>(), Some(ActivationError::PlacementMetricRegression)));
-    assert_eq!(err.to_string(), "placement_metric_regression");
+    assert_activation_err(
+        &activation::validate_placement_comparison_json(&json!({"passed": true, "windows": []})).unwrap_err(),
+        "placement_metric_regression",
+        |e| matches!(e, ActivationError::PlacementMetricRegression),
+    );
 
     let mut passing = json!({
         "schema_version":"review_storage_comparison_v6","phase":"load","passed":true,
@@ -956,12 +966,12 @@ fn case_placement_primary_interval_controls_decision() -> Result<()> {
         "reference_sha256":"dc3e4e04a34d4627d8d905983190ae74030750a9cb188c413cc2cc8e57e6f267",
         "failures":[],"regressions":[],"response_diagnostics":[],"windows":[],"metrics":{}
     });
+    let sample = json!({"count":20,"p50_ms":70,"p95_ms":100,"p99_ms":112,"max_ms":112});
+    let command = json!({"response":sample,"effect":sample});
     let mut n = 0;
     for tier in [10, 1] {
         for pair in 1..=10 {
             n += 1;
-            let sample = json!({"count":20,"p50_ms":70,"p95_ms":100,"p99_ms":112,"max_ms":112});
-            let command = json!({"response":sample,"effect":sample});
             passing["windows"].as_array_mut().unwrap().push(json!({
                 "directory":format!("{tier}-{pair}-P"), "window_sha256":"a".repeat(64),
                 "started_ns":n*2,"ended_ns":n*2+1,"instance":n.to_string(),
@@ -972,18 +982,13 @@ fn case_placement_primary_interval_controls_decision() -> Result<()> {
                 "writer_queue":{"p95_ms":0},"writer_lock":{"p95_ms":20},"errors":0,"global_lock_p95_max_ms":12
             }));
         }
-        for kind in ["retry", "approve"] {
-            for endpoint in ["response", "effect"] {
-                for q in [95, 99] {
-                    let key = format!("{tier}:{kind}:{endpoint}:p{q}");
-                    let mut row = reference["metrics"][&key].clone();
-                    row["candidate_ms"] = row["limit_ms"].clone();
-                    row["difference_ms"] = (row["candidate_ms"].as_f64().unwrap() - row["reference_ms"].as_f64().unwrap()).into();
-                    row["within"] = true.into();
-                    row["count"] = 200.into();
-                    passing["metrics"][key] = row;
-                }
-            }
+        for key in ["retry", "approve"].into_iter().flat_map(|k| ["response", "effect"].into_iter().flat_map(move |e| [95, 99].into_iter().map(move |q| format!("{tier}:{k}:{e}:p{q}")))) {
+            let mut row = reference["metrics"][&key].clone();
+            row["candidate_ms"] = row["limit_ms"].clone();
+            row["difference_ms"] = (row["candidate_ms"].as_f64().unwrap() - row["reference_ms"].as_f64().unwrap()).into();
+            row["within"] = true.into();
+            row["count"] = 200.into();
+            passing["metrics"][key] = row;
         }
     }
     activation::validate_placement_comparison_json(&passing)?;
@@ -1033,9 +1038,11 @@ async fn case_admission_requires_all_proof_and_budgets() -> Result<()> {
         max_recurring_cost_usd: Some(0.0),
     };
     for target in [AdmissionTarget::Placement, AdmissionTarget::Search] {
-        let err = activation::attest_and_enable_target(&pool, 0, budgets.clone(), target).await.unwrap_err();
-        assert!(matches!(err.downcast_ref::<ActivationError>(), Some(ActivationError::ProofRequired)));
-        assert_eq!(err.to_string(), "review_storage_native_proof_required");
+        assert_activation_err(
+            &activation::attest_and_enable_target(&pool, 0, budgets.clone(), target).await.unwrap_err(),
+            "review_storage_native_proof_required",
+            |e| matches!(e, ActivationError::ProofRequired),
+        );
     }
     let status = activation::readback(&pool).await?;
     assert_eq!((&status["new_postgresql_admission_enabled"], &status["history_search_admission_enabled"]), (&json!(false), &json!(false)));
@@ -1063,9 +1070,11 @@ fn case_operating_budget_missing() -> Result<()> {
     for key in ["rpo_seconds", "rto_seconds", "backup_pause_seconds", "minimum_free_disk_bytes", "new_paid_services_allowed"] {
         let mut incomplete = valid.clone();
         incomplete.as_object_mut().unwrap().remove(key);
-        let err = activation::parse_and_validate_operating_budgets(&incomplete).unwrap_err();
-        assert!(matches!(err.downcast_ref::<ActivationError>(), Some(ActivationError::OperatingBudgetMissing)));
-        assert_eq!(err.to_string(), "operating_budget_missing");
+        assert_activation_err(
+            &activation::parse_and_validate_operating_budgets(&incomplete).unwrap_err(),
+            "operating_budget_missing",
+            |e| matches!(e, ActivationError::OperatingBudgetMissing),
+        );
     }
     let mut paid = valid.clone();
     paid["new_paid_services_allowed"] = json!(true);
