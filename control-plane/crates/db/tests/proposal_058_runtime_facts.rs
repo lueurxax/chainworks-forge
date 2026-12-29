@@ -7,57 +7,36 @@ mod workflow;
 
 use chrono::Utc;
 use db::repos::{
-    agent_execution_runtime_facts, agent_executions, agent_retry_budget_ledger, artifact_contracts,
-    artifacts, escalation, ideas, runs, stages, work_items,
+    agent_execution_runtime_facts, agent_executions, agent_retry_budget_ledger, artifact_contracts, artifacts, escalation, ideas, runs, stages, work_items,
 };
 use db::work_item::{WorkItem, WorkItemKind, WorkItemStatus};
-use domain::agent::{
-    AgentExecution, AgentExecutionRuntimeFacts, AgentFailureKind, AgentOutputSettlement,
-    ArtifactSourceClaimState, OperatorActionHint,
-};
+use domain::agent::{ AgentExecution, AgentExecutionRuntimeFacts, AgentFailureKind, AgentOutputSettlement, ArtifactSourceClaimState, OperatorActionHint, };
 use domain::artifact::Artifact;
 use domain::artifact_contracts::{
-    ActiveArtifactGenerationInput, ArtifactSourceGenerationClaim, ArtifactSourceGenerationClaimKey,
-    SourceGenerationImportDecision,
+    ActiveArtifactGenerationInput, ArtifactSourceGenerationClaim, ArtifactSourceGenerationClaimKey, SourceGenerationImportDecision,
 };
-use domain::escalation::{EscalationEvent, EscalationExecutionMetadata, EscalationLedger};
-use domain::idea::Idea;
-use domain::ids::{AgentExecutionId, ArtifactId, IdeaId, RunId, StageExecutionId};
-use domain::mediation::OwnerKind;
-use domain::run::Run;
+use domain::escalation::{ EscalationEvent, EscalationExecutionMetadata, EscalationLedger }; use domain::idea::Idea;
+use domain::ids::{ AgentExecutionId, ArtifactId, IdeaId, RunId, StageExecutionId }; use domain::mediation::OwnerKind; use domain::run::Run;
 
 use db::test_postgres::registered_pool as test_pool;
 
 fn make_run(run_id: RunId, idea_id: IdeaId) -> Run {
-    Run {
-        artifact_root: "/tmp/artifacts".into(),
-        current_state: Some("state_1".into()),
-        ..workflow::running_run(run_id, idea_id, "wf", "Workflow", Utc::now())
-    }
+    Run { artifact_root: "/tmp/artifacts".into(), current_state: Some("state_1".into()),..workflow::running_run(run_id, idea_id, "wf", "Workflow", Utc::now()) }
 }
 
 fn claimed_prepush_input(
-    run_id: RunId,
-    stage_execution_id: StageExecutionId,
-    agent_execution_id: AgentExecutionId,
-    source_work_item_id: String,
-    artifact_id: ArtifactId,
-    generation_id: &str,
+    run_id: RunId, stage_execution_id: StageExecutionId, agent_execution_id: AgentExecutionId, source_work_item_id: String,
+    artifact_id: ArtifactId, generation_id: &str,
 ) -> ActiveArtifactGenerationInput {
     ActiveArtifactGenerationInput {
-        source_agent_execution_id: Some(agent_execution_id.to_string()),
-        source_stage_execution_id: Some(stage_execution_id.to_string()),
-        source_session_generation_id: Some("generation-1".into()),
-        source_work_item_id: Some(source_work_item_id),
+        source_agent_execution_id: Some(agent_execution_id.to_string()), source_stage_execution_id: Some(stage_execution_id.to_string()),
+        source_session_generation_id: Some("generation-1".into()), source_work_item_id: Some(source_work_item_id),
         ..generation::prepush_generation(run_id, artifact_id, generation_id, "PASS")
     }
 }
 
 async fn seed_run_and_agent(pool: &sqlx::PgPool) -> (RunId, StageExecutionId, AgentExecutionId, String) {
-    let idea_id = IdeaId::new();
-    let run_id = RunId::new();
-    let stage_execution_id = StageExecutionId::new();
-    let agent_execution_id = AgentExecutionId::new();
+    let idea_id = IdeaId::new(); let run_id = RunId::new(); let stage_execution_id = StageExecutionId::new(); let agent_execution_id = AgentExecutionId::new();
     let source_work_item_id = uuid::Uuid::new_v4().to_string();
     ideas::insert(pool, &Idea { body: "Body".into(), ..workflow::active_idea(idea_id, "Idea", Utc::now()) }).await.unwrap();
     runs::insert(pool, &make_run(run_id, idea_id)).await.unwrap();
@@ -65,25 +44,18 @@ async fn seed_run_and_agent(pool: &sqlx::PgPool) -> (RunId, StageExecutionId, Ag
     agent_executions::insert(
         pool,
         &AgentExecution {
-            id: agent_execution_id,
-            owner_execution_lineage_id: Some(stage_execution_id.to_string()),
-            session_lineage_id: Some("lineage-1".into()),
-            session_generation_id: Some("generation-1".into()),
-            invocation_owner_key: Some("owner-key".into()),
-            session_reuse_scope: Some("same_agent_family_within_run".into()),
-            session_family_id: Some("family-1".into()),
-            session_reuse_disposition: Some("fresh".into()),
+            id: agent_execution_id, owner_execution_lineage_id: Some(stage_execution_id.to_string()),
+            session_lineage_id: Some("lineage-1".into()), session_generation_id: Some("generation-1".into()),
+            invocation_owner_key: Some("owner-key".into()), session_reuse_scope: Some("same_agent_family_within_run".into()),
+            session_family_id: Some("family-1".into()), session_reuse_disposition: Some("fresh".into()),
             ..crate::test_records::test_execution(Some(stage_execution_id))
         },
-    )
-    .await
-    .unwrap();
+    ).await.unwrap();
     (run_id, stage_execution_id, agent_execution_id, source_work_item_id)
 }
 
 async fn seeded_pool() -> (sqlx::PgPool, RunId, StageExecutionId, AgentExecutionId, String) {
-    let pool = test_pool().await;
-    let (run_id, stage_id, agent_id, item_id) = seed_run_and_agent(&pool).await;
+    let pool = test_pool().await; let (run_id, stage_id, agent_id, item_id) = seed_run_and_agent(&pool).await;
     (pool, run_id, stage_id, agent_id, item_id)
 }
 
@@ -100,116 +72,62 @@ async fn active_status(pool: &sqlx::PgPool, run_id: RunId) -> Option<serde_json:
 }
 
 fn late_frame_event(
-    id: &str,
-    now: chrono::DateTime<Utc>,
-    meta: Option<&EscalationExecutionMetadata>,
+    id: &str, now: chrono::DateTime<Utc>, meta: Option<&EscalationExecutionMetadata>,
 ) -> EscalationEvent {
     let mut event = EscalationEvent {
-        id: id.into(),
-        event_kind_raw: "escalation.provider_late_frame_after_detach".into(),
-        pause_reason_raw: Some("provider_session_force_detached".into()),
+        id: id.into(), event_kind_raw: "escalation.provider_late_frame_after_detach".into(), pause_reason_raw: Some("provider_session_force_detached".into()),
         payload_json: Some(r#"{"event_kind_raw":"escalation.provider_late_frame_after_detach","tier_id":"primary_retry","tier_kind_raw":"same_backend_retry","trigger_raw":"contract_output_failure","digest_version":"escalation_blocker_digest_v1","redacted_evidence_ref":"sha256:abcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcd"}"#.into()),
-        created_at: now,
-        ..crate::test_records::test_escalation_event()
+        created_at: now,..crate::test_records::test_escalation_event()
     };
     if let Some(meta) = meta {
-        event.tier_id = Some(meta.tier_id.clone());
-        event.tier_kind_raw = Some(meta.tier_kind_raw.clone());
-        event.trigger_raw = meta.trigger_raw.clone();
+        event.tier_id = Some(meta.tier_id.clone()); event.tier_kind_raw = Some(meta.tier_kind_raw.clone()); event.trigger_raw = meta.trigger_raw.clone();
     }
     event
 }
 
 async fn seed_active_claim(
-    pool: &sqlx::PgPool,
-    run_id: RunId,
-    stage_execution_id: StageExecutionId,
-    agent_execution_id: AgentExecutionId,
-    source_work_item_id: &str,
+    pool: &sqlx::PgPool, run_id: RunId, stage_execution_id: StageExecutionId, agent_execution_id: AgentExecutionId, source_work_item_id: &str,
 ) -> ArtifactSourceGenerationClaimKey {
     let key = stage_claim_key(run_id, stage_execution_id, agent_execution_id, source_work_item_id);
-    artifact_contracts::insert_source_generation_claim(
-        pool,
-        active_claim(key.clone(), Utc::now(), Utc::now()),
-    )
-    .await
-    .unwrap();
+    artifact_contracts::insert_source_generation_claim(pool, active_claim(key.clone(), Utc::now(), Utc::now()),).await.unwrap();
     key
 }
 
 async fn seed_escalation_launch(
-    pool: &sqlx::PgPool,
-    run_id: RunId,
-    agent_execution_id: AgentExecutionId,
-    now: chrono::DateTime<Utc>,
-    ledger: &str,
-    policy: &str,
+    pool: &sqlx::PgPool, run_id: RunId, agent_execution_id: AgentExecutionId, now: chrono::DateTime<Utc>, ledger: &str, policy: &str,
 ) {
     escalation::insert_ledger(
         pool,
         &EscalationLedger {
-            id: ledger.into(),
-            stage_id: "state_1".into(),
-            agent_id: "code_writer".into(),
-            policy_id: "policy-p058".into(),
-            policy_hash: policy.into(),
-            status_raw: "active".into(),
-            current_tier_id: Some("primary_retry".into()),
-            current_tier_kind_raw: Some("same_backend_retry".into()),
-            trigger_raw: Some("contract_output_failure".into()),
-            created_at: now,
-            updated_at: now,
-            ..crate::test_records::test_escalation_ledger(run_id)
+            id: ledger.into(), stage_id: "state_1".into(), agent_id: "code_writer".into(), policy_id: "policy-p058".into(),
+            policy_hash: policy.into(), status_raw: "active".into(),
+            current_tier_id: Some("primary_retry".into()), current_tier_kind_raw: Some("same_backend_retry".into()),
+            trigger_raw: Some("contract_output_failure".into()), created_at: now, updated_at: now,..crate::test_records::test_escalation_ledger(run_id)
         },
-    )
-    .await
-    .unwrap();
+    ).await.unwrap();
     escalation::insert_execution_metadata(
         pool,
         &EscalationExecutionMetadata {
-            agent_execution_id,
-            escalation_ledger_id: ledger.into(),
-            created_at: now,
-            updated_at: now,
-            ..crate::test_records::test_escalation_metadata()
+            agent_execution_id, escalation_ledger_id: ledger.into(), created_at: now, updated_at: now,..crate::test_records::test_escalation_metadata()
         },
-    )
-    .await
-    .unwrap();
+    ).await.unwrap();
 }
 
 fn stage_claim_key(
-    run_id: RunId,
-    stage_execution_id: StageExecutionId,
-    agent_execution_id: AgentExecutionId,
-    source_work_item_id: &str,
+    run_id: RunId, stage_execution_id: StageExecutionId, agent_execution_id: AgentExecutionId, source_work_item_id: &str,
 ) -> ArtifactSourceGenerationClaimKey {
     ArtifactSourceGenerationClaimKey {
-        run_id,
-        owner_kind: OwnerKind::StageExecution,
-        owner_id: stage_execution_id.to_string(),
-        stage_execution_id: Some(stage_execution_id),
-        agent_execution_id,
-        source_work_item_id: source_work_item_id.to_owned(),
+        run_id, owner_kind: OwnerKind::StageExecution, owner_id: stage_execution_id.to_string(), stage_execution_id: Some(stage_execution_id),
+        agent_execution_id, source_work_item_id: source_work_item_id.to_owned(),
     }
 }
 
 fn active_claim(
-    key: ArtifactSourceGenerationClaimKey,
-    created_at: chrono::DateTime<Utc>,
-    updated_at: chrono::DateTime<Utc>,
+    key: ArtifactSourceGenerationClaimKey, created_at: chrono::DateTime<Utc>, updated_at: chrono::DateTime<Utc>,
 ) -> ArtifactSourceGenerationClaim {
     ArtifactSourceGenerationClaim {
-        key,
-        current_session_generation_id: Some("generation-1".into()),
-        claim_state: ArtifactSourceClaimState::Active,
-        superseding_work_item_id: None,
-        superseded_by_agent_execution_id: None,
-        supersession_journal_id: None,
-        superseded_at: None,
-        closed_at: None,
-        created_at,
-        updated_at,
+        key, current_session_generation_id: Some("generation-1".into()), claim_state: ArtifactSourceClaimState::Active, superseding_work_item_id: None,
+        superseded_by_agent_execution_id: None, supersession_journal_id: None, superseded_at: None, closed_at: None, created_at, updated_at,
     }
 }
 
@@ -217,90 +135,61 @@ fn active_claim(
 async fn proposal_058_runtime_facts_upsert_preserves_unknown_raw_debug() {
     let (pool, run_id, stage_execution_id, agent_execution_id, _work_item_id) = seeded_pool().await;
     let ledger = agent_retry_budget_ledger::upsert_quota_failure(
-        &pool, run_id, stage_execution_id, agent_execution_id,
-        Some(Utc::now() + chrono::Duration::minutes(30)),
+        &pool, run_id, stage_execution_id, agent_execution_id, Some(Utc::now() + chrono::Duration::minutes(30)),
     ).await.unwrap();
-    let now = Utc::now();
-    let mut facts = AgentExecutionRuntimeFacts::defaults_for(agent_execution_id, now);
-    facts.failure_kind = Some(AgentFailureKind::ProviderQuota);
-    facts.failure_kind_raw_debug = Some("future_provider_quota_variant".into());
-    facts.failure_message_redacted = Some("limit resets 10pm Asia/Nicosia".into());
-    facts.retry_after = Some(now);
-    facts.operator_action_hint = Some(OperatorActionHint::WaitUntilRetryAfter);
-    facts.output_settlement = AgentOutputSettlement::MissingRequiredOutputs;
-    facts.quota_ledger_id = Some(ledger.id.clone());
-    agent_execution_runtime_facts::upsert(&pool, &facts).await.unwrap();
+    let now = Utc::now(); let mut facts = AgentExecutionRuntimeFacts::defaults_for(agent_execution_id, now);
+    facts.failure_kind = Some(AgentFailureKind::ProviderQuota); facts.failure_kind_raw_debug = Some("future_provider_quota_variant".into());
+    facts.failure_message_redacted = Some("limit resets 10pm Asia/Nicosia".into()); facts.retry_after = Some(now);
+    facts.operator_action_hint = Some(OperatorActionHint::WaitUntilRetryAfter); facts.output_settlement = AgentOutputSettlement::MissingRequiredOutputs;
+    facts.quota_ledger_id = Some(ledger.id.clone()); agent_execution_runtime_facts::upsert(&pool, &facts).await.unwrap();
 
-    let read = load_facts(&pool, agent_execution_id).await.unwrap();
-    assert_eq!(read.failure_kind, Some(AgentFailureKind::ProviderQuota));
+    let read = load_facts(&pool, agent_execution_id).await.unwrap(); assert_eq!(read.failure_kind, Some(AgentFailureKind::ProviderQuota));
     assert_eq!(read.failure_kind_raw_debug.as_deref(), Some("future_provider_quota_variant"));
     assert_eq!(read.operator_action_hint, Some(OperatorActionHint::WaitUntilRetryAfter));
-    assert_eq!(read.output_settlement, AgentOutputSettlement::MissingRequiredOutputs);
-    assert_eq!(read.quota_ledger_id.as_deref(), Some(ledger.id.as_str()));
+    assert_eq!(read.output_settlement, AgentOutputSettlement::MissingRequiredOutputs); assert_eq!(read.quota_ledger_id.as_deref(), Some(ledger.id.as_str()));
 }
 
 #[tokio::test]
 async fn proposal_058_session_reuse_update_preserves_valid_output_settlement_for_completion_guard()
 {
-    let (pool, run_id, stage_execution_id, agent_execution_id, source_work_item_id) = seeded_pool().await;
-    let now = Utc::now();
+    let (pool, run_id, stage_execution_id, agent_execution_id, source_work_item_id) = seeded_pool().await; let now = Utc::now();
     let claim_key = stage_claim_key(run_id, stage_execution_id, agent_execution_id, &source_work_item_id);
     artifact_contracts::insert_source_generation_claim(
         &pool,
-        ArtifactSourceGenerationClaim {
-            claim_state: ArtifactSourceClaimState::Closed,
-            closed_at: Some(now),
-            ..active_claim(claim_key.clone(), now, now)
-        },
+        ArtifactSourceGenerationClaim { claim_state: ArtifactSourceClaimState::Closed, closed_at: Some(now),..active_claim(claim_key.clone(), now, now) },
     ).await.unwrap();
     agent_executions::update_completed(&pool, agent_execution_id, domain::agent::AgentStatus::Completed, now).await.unwrap();
 
     let mut facts = AgentExecutionRuntimeFacts::defaults_for(agent_execution_id, now);
-    facts.output_settlement = AgentOutputSettlement::ValidOutputsFromCompletedExecution;
-    facts.valid_required_outputs = true;
+    facts.output_settlement = AgentOutputSettlement::ValidOutputsFromCompletedExecution; facts.valid_required_outputs = true;
     agent_execution_runtime_facts::upsert(&pool, &facts).await.unwrap();
     agent_execution_runtime_facts::update_session_reuse_reason(&pool, agent_execution_id, "same_family_within_run", now + chrono::Duration::seconds(1))
         .await.unwrap();
 
     let read = load_facts(&pool, agent_execution_id).await.unwrap();
-    assert_eq!(read.output_settlement, AgentOutputSettlement::ValidOutputsFromCompletedExecution);
-    assert!(read.valid_required_outputs);
+    assert_eq!(read.output_settlement, AgentOutputSettlement::ValidOutputsFromCompletedExecution); assert!(read.valid_required_outputs);
     assert_eq!(read.session_reuse_reason.as_deref(), Some("same_family_within_run"));
 
     work_items::enqueue(
         &pool,
         &WorkItem {
-            id: source_work_item_id.clone(),
-            kind: WorkItemKind::InvokeAgent,
+            id: source_work_item_id.clone(), kind: WorkItemKind::InvokeAgent,
             payload_json: serde_json::json!({
-                "run_id": run_id.to_string(),
-                "stage_execution_id": stage_execution_id.to_string(),
-                "p058_claimed": {
-                    "agent_execution_id": agent_execution_id.to_string(),
-                    "artifact_claim_key": claim_key
-                }
+                "run_id": run_id.to_string(), "stage_execution_id": stage_execution_id.to_string(),
+                "p058_claimed": { "agent_execution_id": agent_execution_id.to_string(), "artifact_claim_key": claim_key }
             }).to_string(),
-            status: WorkItemStatus::Running,
-            run_id: Some(run_id),
-            stage_id: Some("state_1".into()),
-            created_at: now,
-            scheduled_at: now,
-            attempt_count: 1,
-            last_error: None,
+            status: WorkItemStatus::Running, run_id: Some(run_id), stage_id: Some("state_1".into()), created_at: now,
+            scheduled_at: now, attempt_count: 1, last_error: None,
         },
     ).await.unwrap();
-    work_items::complete(&pool, &source_work_item_id)
-        .await
-        .expect("preserved valid runtime facts should satisfy InvokeAgent completion guard");
+    work_items::complete(&pool, &source_work_item_id).await.expect("preserved valid runtime facts should satisfy InvokeAgent completion guard");
 }
 
 #[tokio::test]
 async fn proposal_058_counts_recent_escalation_launches_for_storm_detection() {
-    let (pool, run_id, _stage_execution_id, agent_execution_id, _work_item_id) = seeded_pool().await;
-    let now = Utc::now();
+    let (pool, run_id, _stage_execution_id, agent_execution_id, _work_item_id) = seeded_pool().await; let now = Utc::now();
     seed_escalation_launch(
-        &pool, run_id, agent_execution_id, now, "ledger-p058-recent-launches",
-        "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        &pool, run_id, agent_execution_id, now, "ledger-p058-recent-launches", "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
     ).await;
     assert_eq!(escalation::count_recent_metas_by_ledger(&pool, "ledger-p058-recent-launches", now - chrono::Duration::seconds(300)).await.unwrap(), 1);
     assert_eq!(escalation::count_recent_metas_by_ledger(&pool, "ledger-p058-recent-launches", now + chrono::Duration::seconds(1)).await.unwrap(), 0);
@@ -308,21 +197,15 @@ async fn proposal_058_counts_recent_escalation_launches_for_storm_detection() {
 
 #[tokio::test]
 async fn proposal_058_late_frame_event_and_runtime_facts_share_transaction() {
-    let (pool, run_id, _stage_execution_id, agent_execution_id, _work_item_id) = seeded_pool().await;
-    let now = Utc::now();
+    let (pool, run_id, _stage_execution_id, agent_execution_id, _work_item_id) = seeded_pool().await; let now = Utc::now();
     seed_escalation_launch(
-        &pool, run_id, agent_execution_id, now, "ledger-p058-late-frame",
-        "sha256:abcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcd",
+        &pool, run_id, agent_execution_id, now, "ledger-p058-late-frame", "sha256:abcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcd",
     ).await;
 
     let before_late_frame = db::metrics::get_counter("escalation_provider_late_frame_after_detach_total");
-    let before_pause = db::metrics::get_counter("escalation_pause_total:provider_session_force_detached");
-    let mut rollback_tx = pool.begin().await.unwrap();
-    let mut facts = AgentExecutionRuntimeFacts::defaults_for(agent_execution_id, now);
-    facts.output_settlement = AgentOutputSettlement::IgnoredLateOutputs;
-    facts.late_output_count = 1;
-    facts.ignored_late_output_count = 1;
-    agent_execution_runtime_facts::upsert_tx(&mut rollback_tx, &facts).await.unwrap();
+    let before_pause = db::metrics::get_counter("escalation_pause_total:provider_session_force_detached"); let mut rollback_tx = pool.begin().await.unwrap();
+    let mut facts = AgentExecutionRuntimeFacts::defaults_for(agent_execution_id, now); facts.output_settlement = AgentOutputSettlement::IgnoredLateOutputs;
+    facts.late_output_count = 1; facts.ignored_late_output_count = 1; agent_execution_runtime_facts::upsert_tx(&mut rollback_tx, &facts).await.unwrap();
     escalation::insert_event_tx(&mut rollback_tx, &late_frame_event("p058-late-frame-rollback", now, None)).await.unwrap();
     rollback_tx.rollback().await.unwrap();
 
@@ -330,33 +213,26 @@ async fn proposal_058_late_frame_event_and_runtime_facts_share_transaction() {
     assert!(escalation::find_events_by_ledger(&pool, "ledger-p058-late-frame").await.unwrap().is_empty());
 
     let mut commit_tx = pool.begin().await.unwrap();
-    let meta = escalation::find_execution_metadata_for_agent_tx(&mut commit_tx, &agent_execution_id.to_string())
-        .await.unwrap()
+    let meta = escalation::find_execution_metadata_for_agent_tx(&mut commit_tx, &agent_execution_id.to_string()).await.unwrap()
         .expect("escalation metadata must be visible inside the commit transaction");
-    assert_eq!(meta.escalation_ledger_id, "ledger-p058-late-frame");
-    agent_execution_runtime_facts::upsert_tx(&mut commit_tx, &facts).await.unwrap();
+    assert_eq!(meta.escalation_ledger_id, "ledger-p058-late-frame"); agent_execution_runtime_facts::upsert_tx(&mut commit_tx, &facts).await.unwrap();
     escalation::insert_event_tx(&mut commit_tx, &late_frame_event("p058-late-frame-commit", now, Some(&meta))).await.unwrap();
     commit_tx.commit().await.unwrap();
 
-    let events = escalation::find_events_by_ledger(&pool, "ledger-p058-late-frame").await.unwrap();
-    assert_eq!(events.len(), 1);
+    let events = escalation::find_events_by_ledger(&pool, "ledger-p058-late-frame").await.unwrap(); assert_eq!(events.len(), 1);
     assert_eq!(events[0].event_kind_raw, "escalation.provider_late_frame_after_detach");
     assert_eq!(
-        db::metrics::get_counter("escalation_provider_late_frame_after_detach_total"),
-        before_late_frame + 2,
+        db::metrics::get_counter("escalation_provider_late_frame_after_detach_total"), before_late_frame + 2,
         "metrics emit when the authoritative event is written"
     );
     assert_eq!(
-        db::metrics::get_counter("escalation_pause_total:provider_session_force_detached"),
-        before_pause + 2,
-        "pause metric is labeled by durable pause reason"
+        db::metrics::get_counter("escalation_pause_total:provider_session_force_detached"), before_pause + 2, "pause metric is labeled by durable pause reason"
     );
 }
 
 #[tokio::test]
 async fn proposal_058_unknown_failure_kind_backfills_raw_debug_from_stored_value() {
-    let (pool, _run_id, _stage_id, agent_execution_id, _work_item_id) = seeded_pool().await;
-    let now = Utc::now().to_rfc3339();
+    let (pool, _run_id, _stage_id, agent_execution_id, _work_item_id) = seeded_pool().await; let now = Utc::now().to_rfc3339();
     pg_test_support::execute!(
         &pool,
         r#"INSERT INTO agent_execution_runtime_facts
@@ -368,36 +244,26 @@ async fn proposal_058_unknown_failure_kind_backfills_raw_debug_from_stored_value
             quota_ledger_id, created_at, updated_at)
            VALUES ($1, 'future_provider_shape', NULL, 1, NULL, 1, NULL, NULL,
                    NULL, NULL, NULL, 'none', 0, 0, 0, NULL, NULL, $2, $2)"#,
-        agent_execution_id.to_string(),
-        now,
+        agent_execution_id.to_string(), now,
     );
 
-    let read = load_facts(&pool, agent_execution_id).await.unwrap();
-    assert_eq!(read.failure_kind, Some(AgentFailureKind::Unknown));
-    assert_eq!(
-        read.failure_kind_raw_debug.as_deref(),
-        Some("future_provider_shape")
-    );
+    let read = load_facts(&pool, agent_execution_id).await.unwrap(); assert_eq!(read.failure_kind, Some(AgentFailureKind::Unknown));
+    assert_eq!(read.failure_kind_raw_debug.as_deref(), Some("future_provider_shape"));
 }
 
 #[tokio::test]
 async fn proposal_058_runtime_facts_quota_ledger_id_is_schema_foreign_key() {
-    let (pool, _run_id, _stage_execution_id, agent_execution_id, _work_item_id) =
-        seeded_pool().await;
+    let (pool, _run_id, _stage_execution_id, agent_execution_id, _work_item_id) = seeded_pool().await;
 
-    let catalog:serde_json::Value=serde_json::from_str(include_str!(
-        "../src/session_store/relational/catalog.json")).unwrap();
+    let catalog: serde_json::Value = serde_json::from_str(include_str!("../src/session_store/relational/catalog.json")).unwrap();
     let schema=catalog.as_array().unwrap().iter().find(|r|r["name"]=="agent_execution_runtime_facts").unwrap();
     assert!(schema["references"].as_array().unwrap().contains(&serde_json::json!({
         "local":["quota_ledger_id"],"target":"agent_retry_budget_ledger","foreign":["id"],"on_delete":"restrict"
     })));
 
-    let now = Utc::now();
-    let mut facts = AgentExecutionRuntimeFacts::defaults_for(agent_execution_id, now);
+    let now = Utc::now(); let mut facts = AgentExecutionRuntimeFacts::defaults_for(agent_execution_id, now);
     facts.quota_ledger_id = Some("missing-ledger-id".into());
-    let error = agent_execution_runtime_facts::upsert(&pool, &facts)
-        .await
-        .expect_err("dangling quota_ledger_id should violate the FK");
+    let error = agent_execution_runtime_facts::upsert(&pool, &facts).await.expect_err("dangling quota_ledger_id should violate the FK");
     assert!(
         error.downcast_ref::<sqlx::Error>().and_then(|e|e.as_database_error())
             .is_some_and(|db|db.code().as_deref()==Some("23503") && db.message().contains("agent_retry_budget_ledger")),
@@ -411,11 +277,8 @@ async fn proposal_058_quota_ledger_idempotency_key_is_execution_scoped() {
     let retry_after = Utc::now() + chrono::Duration::minutes(30);
     let first = agent_retry_budget_ledger::upsert_quota_failure(&pool, run_id, stage_execution_id, agent_execution_id, Some(retry_after)).await.unwrap();
     let second = agent_retry_budget_ledger::upsert_quota_failure(&pool, run_id, stage_execution_id, agent_execution_id, Some(retry_after)).await.unwrap();
-    assert_eq!(first.id, second.id);
-    assert_eq!(first.failure_kind, AgentFailureKind::ProviderQuota);
-    assert_eq!(first.retry_after, Some(retry_after));
-    assert!(!first.normal_budget_consumed);
-    assert_eq!(first.state, "waiting_for_reset");
+    assert_eq!(first.id, second.id); assert_eq!(first.failure_kind, AgentFailureKind::ProviderQuota); assert_eq!(first.retry_after, Some(retry_after));
+    assert!(!first.normal_budget_consumed); assert_eq!(first.state, "waiting_for_reset");
     for part in [run_id.to_string(), stage_execution_id.to_string(), agent_execution_id.to_string(), "provider_quota".to_string()] {
         assert!(first.idempotency_key.contains(&part));
     }
@@ -426,24 +289,15 @@ async fn proposal_058_retry_enqueue_pending_supersession_blocks_late_import() {
     let (pool, run_id, stage_execution_id, agent_execution_id, source_work_item_id) = seeded_pool().await;
     let key = seed_active_claim(&pool, run_id, stage_execution_id, agent_execution_id, &source_work_item_id).await;
     let retry_work_item = WorkItem {
-        id: "retry-work-item-1".into(),
-        kind: WorkItemKind::InvokeAgent,
-        payload_json: "{}".into(),
-        status: WorkItemStatus::Pending,
-        run_id: Some(run_id),
-        stage_id: Some("state_1".into()),
-        created_at: Utc::now(),
-        scheduled_at: Utc::now(),
-        attempt_count: 0,
-        last_error: None,
+        id: "retry-work-item-1".into(), kind: WorkItemKind::InvokeAgent, payload_json: "{}".into(), status: WorkItemStatus::Pending,
+        run_id: Some(run_id), stage_id: Some("state_1".into()), created_at: Utc::now(), scheduled_at: Utc::now(), attempt_count: 0, last_error: None,
     };
     work_items::enqueue(&pool, &retry_work_item).await.unwrap();
     artifact_contracts::mark_claim_superseded_pending_retry(&pool, &key, &retry_work_item.id, "journal-1").await.unwrap();
 
     let input = claimed_prepush_input(run_id, stage_execution_id, agent_execution_id, source_work_item_id, ArtifactId::new(), "artifact-generation-old");
     let decision = artifact_contracts::import_generation_with_claim_cas(&pool, &key, "generation-1", input).await.unwrap();
-    assert_eq!(decision, SourceGenerationImportDecision::IgnoredLateOutputs);
-    assert_eq!(active_status(&pool, run_id).await, None);
+    assert_eq!(decision, SourceGenerationImportDecision::IgnoredLateOutputs); assert_eq!(active_status(&pool, run_id).await, None);
     let projection = artifact_contracts::find_run_state_projection(&pool, run_id).await.unwrap().expect("ignored-late evidence rebuilds projection");
     let invalid_required = projection.active_index_json.get("invalid_required_artifacts").and_then(|v| v.as_array()).expect("invalid required artifact evidence array");
     assert!(
@@ -453,8 +307,7 @@ async fn proposal_058_retry_enqueue_pending_supersession_blocks_late_import() {
         }),
         "ignored-late generation should be present in projection evidence: {invalid_required:?}"
     );
-    let claim = load_claim(&pool, &key).await;
-    assert_eq!(claim.claim_state, ArtifactSourceClaimState::SupersededPendingRetry);
+    let claim = load_claim(&pool, &key).await; assert_eq!(claim.claim_state, ArtifactSourceClaimState::SupersededPendingRetry);
     assert_eq!(claim.superseding_work_item_id.as_deref(), Some("retry-work-item-1"));
 }
 
@@ -477,129 +330,67 @@ async fn proposal_058_ignored_late_projection_and_runtime_facts_commit_or_rollba
     artifact_contracts::insert_source_generation_claim(
         &pool,
         ArtifactSourceGenerationClaim {
-            claim_state: ArtifactSourceClaimState::SupersededPendingRetry,
-            superseding_work_item_id: Some("retry-work-item-1".into()),
-            supersession_journal_id: Some("journal-1".into()),
-            superseded_at: Some(Utc::now()),
-            ..active_claim(key.clone(), Utc::now(), Utc::now())
+            claim_state: ArtifactSourceClaimState::SupersededPendingRetry, superseding_work_item_id: Some("retry-work-item-1".into()),
+            supersession_journal_id: Some("journal-1".into()), superseded_at: Some(Utc::now()),..active_claim(key.clone(), Utc::now(), Utc::now())
         },
     ).await.unwrap();
     let input = claimed_prepush_input(run_id, stage_execution_id, agent_execution_id, source_work_item_id, ArtifactId::new(), "ignored-late-commit-or-rollback");
     let mut facts = AgentExecutionRuntimeFacts::defaults_for(agent_execution_id, Utc::now());
-    facts.output_settlement = AgentOutputSettlement::IgnoredLateOutputs;
-    facts.ignored_late_output_count = 1;
-    facts.late_output_count = 1;
+    facts.output_settlement = AgentOutputSettlement::IgnoredLateOutputs; facts.ignored_late_output_count = 1; facts.late_output_count = 1;
 
     let import_late_output = async |tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, input| {
         let decision = artifact_contracts::import_generation_with_claim_cas_tx(tx, &key, "generation-1", input).await.unwrap();
-        assert_eq!(decision, SourceGenerationImportDecision::IgnoredLateOutputs);
-        agent_execution_runtime_facts::upsert_tx(tx, &facts).await.unwrap();
+        assert_eq!(decision, SourceGenerationImportDecision::IgnoredLateOutputs); agent_execution_runtime_facts::upsert_tx(tx, &facts).await.unwrap();
     };
-    let mut rollback_tx = pool.begin().await.unwrap();
-    import_late_output(&mut rollback_tx, input.clone()).await;
-    rollback_tx.rollback().await.unwrap();
+    let mut rollback_tx = pool.begin().await.unwrap(); import_late_output(&mut rollback_tx, input.clone()).await; rollback_tx.rollback().await.unwrap();
     assert!(artifact_contracts::find_run_state_projection(&pool, run_id).await.unwrap().is_none());
     assert!(load_facts(&pool, agent_execution_id).await.is_none());
 
-    let mut commit_tx = pool.begin().await.unwrap();
-    import_late_output(&mut commit_tx, input).await;
-    commit_tx.commit().await.unwrap();
+    let mut commit_tx = pool.begin().await.unwrap(); import_late_output(&mut commit_tx, input).await; commit_tx.commit().await.unwrap();
     let projection = artifact_contracts::find_run_state_projection(&pool, run_id).await.unwrap().expect("ignored-late projection commits with runtime facts");
     assert!(projection.active_index_json.get("invalid_required_artifacts").and_then(|v| v.as_array()).unwrap().iter().any(|e| {
         e.get("output_settlement").and_then(|v| v.as_str()) == Some("ignored_late_outputs")
     }));
-    let read = load_facts(&pool, agent_execution_id).await.unwrap();
-    assert_eq!(read.output_settlement, AgentOutputSettlement::IgnoredLateOutputs);
+    let read = load_facts(&pool, agent_execution_id).await.unwrap(); assert_eq!(read.output_settlement, AgentOutputSettlement::IgnoredLateOutputs);
     assert_eq!(read.ignored_late_output_count, 1);
 }
 
 #[tokio::test]
 async fn proposal_058_import_cas_and_runtime_facts_share_transaction_boundary() {
-    let (pool, run_id, stage_execution_id, agent_execution_id, source_work_item_id) =
-        seeded_pool().await;
-    let key = seed_active_claim(
-        &pool,
-        run_id,
-        stage_execution_id,
-        agent_execution_id,
-        &source_work_item_id,
-    )
-    .await;
+    let (pool, run_id, stage_execution_id, agent_execution_id, source_work_item_id) = seeded_pool().await;
+    let key = seed_active_claim(&pool, run_id, stage_execution_id, agent_execution_id, &source_work_item_id,).await;
 
     let artifact_id = ArtifactId::new();
     let artifact = Artifact {
-        id: artifact_id,
-        stage_id: "state_1".into(),
-        agent_id: "code_writer".into(),
-        name: "prepush_review_report".into(),
-        contract_id: "prepush_review_v1".into(),
-        file_path: "review/prepush.json".into(),
-        size_bytes: Some(128),
-        provider: "claude".into(),
-        model: Some("sonnet".into()),
-        ..crate::test_records::test_artifact(run_id)
+        id: artifact_id, stage_id: "state_1".into(), agent_id: "code_writer".into(), name: "prepush_review_report".into(),
+        contract_id: "prepush_review_v1".into(), file_path: "review/prepush.json".into(), size_bytes: Some(128), provider: "claude".into(),
+        model: Some("sonnet".into()),..crate::test_records::test_artifact(run_id)
     };
     let input = claimed_prepush_input(
-        run_id, stage_execution_id, agent_execution_id, source_work_item_id,
-        artifact_id, "artifact-generation-commit-or-rollback",
+        run_id, stage_execution_id, agent_execution_id, source_work_item_id, artifact_id, "artifact-generation-commit-or-rollback",
     );
     let mut facts = AgentExecutionRuntimeFacts::defaults_for(agent_execution_id, Utc::now());
-    facts.output_settlement = AgentOutputSettlement::ValidOutputsFromCompletedExecution;
-    facts.valid_required_outputs = true;
+    facts.output_settlement = AgentOutputSettlement::ValidOutputsFromCompletedExecution; facts.valid_required_outputs = true;
 
     let import_artifact = async |tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, input| {
         artifacts::insert_tx(tx, &artifact).await.unwrap();
-        let decision = artifact_contracts::import_generation_with_claim_cas_tx(
-            tx,
-            &key,
-            "generation-1",
-            input,
-        )
-        .await
-        .unwrap();
-        assert_eq!(decision, SourceGenerationImportDecision::Activated);
-        agent_execution_runtime_facts::upsert_tx(tx, &facts)
-            .await
-            .unwrap();
-        artifact_contracts::close_source_generation_claim_tx(tx, &key)
-            .await
-            .unwrap();
+        let decision = artifact_contracts::import_generation_with_claim_cas_tx(tx, &key, "generation-1", input,).await.unwrap();
+        assert_eq!(decision, SourceGenerationImportDecision::Activated); agent_execution_runtime_facts::upsert_tx(tx, &facts).await.unwrap();
+        artifact_contracts::close_source_generation_claim_tx(tx, &key).await.unwrap();
     };
 
-    let mut rollback_tx = pool.begin().await.unwrap();
-    import_artifact(&mut rollback_tx, input.clone()).await;
-    rollback_tx.rollback().await.unwrap();
+    let mut rollback_tx = pool.begin().await.unwrap(); import_artifact(&mut rollback_tx, input.clone()).await; rollback_tx.rollback().await.unwrap();
 
-    assert_eq!(active_status(&pool, run_id).await, None);
-    assert!(load_facts(&pool, agent_execution_id).await.is_none());
-    assert!(
-        artifacts::find_by_id(&pool, artifact_id)
-            .await
-            .unwrap()
-            .is_none(),
-        "declared artifact row must roll back with contract import"
-    );
-    let claim = load_claim(&pool, &key).await;
-    assert_eq!(claim.claim_state, ArtifactSourceClaimState::Active);
+    assert_eq!(active_status(&pool, run_id).await, None); assert!(load_facts(&pool, agent_execution_id).await.is_none());
+    assert!(artifacts::find_by_id(&pool, artifact_id).await.unwrap().is_none(), "declared artifact row must roll back with contract import");
+    let claim = load_claim(&pool, &key).await; assert_eq!(claim.claim_state, ArtifactSourceClaimState::Active);
 
-    let mut commit_tx = pool.begin().await.unwrap();
-    import_artifact(&mut commit_tx, input).await;
-    commit_tx.commit().await.unwrap();
-    artifact_contracts::export_projection_files(&pool, run_id)
-        .await
-        .unwrap();
+    let mut commit_tx = pool.begin().await.unwrap(); import_artifact(&mut commit_tx, input).await; commit_tx.commit().await.unwrap();
+    artifact_contracts::export_projection_files(&pool, run_id).await.unwrap();
 
-    assert_eq!(
-        active_status(&pool, run_id).await,
-        Some(serde_json::json!("pass"))
-    );
-    let read = load_facts(&pool, agent_execution_id).await.unwrap();
+    assert_eq!(active_status(&pool, run_id).await, Some(serde_json::json!("pass"))); let read = load_facts(&pool, agent_execution_id).await.unwrap();
     assert!(read.valid_required_outputs);
-    let artifact_read = artifacts::find_by_id(&pool, artifact_id)
-        .await
-        .unwrap()
-        .expect("declared artifact row should commit with accepted import");
-    assert_eq!(artifact_read.contract_id, "prepush_review_v1");
-    let claim = load_claim(&pool, &key).await;
+    let artifact_read = artifacts::find_by_id(&pool, artifact_id).await.unwrap().expect("declared artifact row should commit with accepted import");
+    assert_eq!(artifact_read.contract_id, "prepush_review_v1"); let claim = load_claim(&pool, &key).await;
     assert_eq!(claim.claim_state, ArtifactSourceClaimState::Closed);
 }
