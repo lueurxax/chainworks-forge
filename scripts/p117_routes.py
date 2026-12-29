@@ -152,10 +152,10 @@ def plan(trial, keys, silence=False):
         if '/dynamic/' in key:
             made.reviewers = [item['agent']]
         if trial in item['failure_trials']:
-            trigger = trial.rpartition('/escalation/')[2] if '/escalation/' in trial else None
+            trigger = journals.trigger_of(trial)
             made.fault = {'stage': item['stage'], 'agent': item['agent'], 'profile': item['profile'],
                           'task': item['task']['name'] if item['task']['kind'] == 'run' else None,
-                          'trigger': trigger, 'left': 1, **(SILENCE if silence else FAULTS[trigger])}
+                          'trigger': trigger, 'left': 2 if journals.THIRD in trial else 1, **(SILENCE if silence else FAULTS[trigger])}
     return made
 
 
@@ -214,10 +214,15 @@ class Supplier:
             target = self.lab.read("""SELECT s.id FROM agent_executions a JOIN stage_executions s ON s.id=a.stage_execution_id
                 WHERE a.status='running' AND s.stage_id=? AND a.agent_id=? ORDER BY s.started_at LIMIT 1""",
                                    (fault['stage'], fault['agent']))
-            if not target or fault.setdefault('attempt', target[0]['id']) != target[0]['id']:
+            if not target:
                 return {}
-            running = self.lab.read("SELECT id FROM agent_executions WHERE status='running' AND stage_execution_id=?", (fault['attempt'],))
-            self.calls.append({'stage': fault['stage'], 'stage_execution_id': fault['attempt'],
+            attempt, refused = target[0]['id'], fault.setdefault('attempts', [])
+            if attempt not in refused:
+                if len(refused) == fault['left']:
+                    return {}
+                refused.append(attempt)
+            running = self.lab.read("SELECT id FROM agent_executions WHERE status='running' AND stage_execution_id=?", (attempt,))
+            self.calls.append({'stage': fault['stage'], 'stage_execution_id': attempt,
                                'agent_execution_id': running[0]['id'] if len(running) == 1 else None,
                                'outcome': 'session refused'})
             return {'error': fault['refuse']}
@@ -240,7 +245,7 @@ class Supplier:
             fault = self.fault
             if (fault and fault['left'] and 'refuse' not in fault and stage['stage_id'] == fault['stage']
                     and agent['agent_id'] == fault['agent'] and fault['task'] in (None, grant['task_name'])):
-                fault['left'], call['outcome'] = 0, 'fault:' + str(fault['trigger'])
+                fault['left'], call['outcome'] = fault['left'] - 1, 'fault:' + str(fault['trigger'])
                 if 'empty' in fault:
                     return {'text': json.dumps({'CHAINWORKS_OUTPUT': dict.fromkeys(grant['outputs'], '')})}
                 return {k: fault[k] for k in ('error', 'exit', 'hang') if k in fault}

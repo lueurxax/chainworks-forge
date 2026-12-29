@@ -9,6 +9,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import p117_readiness as ready
 import p117_route_journal as journals
+import p117_routes as routes
 import p117_study_protocol as protocol
 
 T = '2026-01-01T00:00:{:02d}+00:00'.format
@@ -23,10 +24,13 @@ def preset(name='full_mvp_live'):
         return {'id': key, 'trial': main, 'manual_gate': False, 'terminal': False, 'rejection_trial': None,
                 'loop': None, 'loop_exhaustion_trial': None, **changes}
     action = {'id': name + '/edit/run/0', 'stage': 'edit', 'agent': 'writer', 'profile': 'small', 'dispatch': 'adapter',
-              'task': {'kind': 'run', 'name': 'edit_file'}, 'success_trial': main, 'failure_trials': [failure]}
+              'task': {'kind': 'run', 'name': 'edit_file'}, 'success_trial': main, 'escalation_policy': 'ladder',
+              'failure_trials': [failure, name + '/edit/run/0/third_provider/stale_no_output']}
+    tiers = [{'tier_id': f't{i}', 'kind': 'backend_profile', 'backend_profile_id': p} for i, p in enumerate(('small', 'large', 'critical'))]
     return {'id': name, 'status': 'unverified', 'transport': 'versioned_api', 'nominal_trial': main,
             'api_admission': {'scope': 'shipped_new_run', 'status': 'admitted'}, 'nominal_stages': ['gate', 'edit', 'end'],
             'workflow_snapshot_sha256': 'a' * 64, 'catalog_snapshot_sha256': 'd' * 64, 'bindings': [action],
+            'escalation_policies': [{'policy_id': 'ladder', 'tiers': [*tiers, {'tier_id': 'human_pause', 'kind': 'pause'}]}],
             'stages': [stage('gate', manual_gate=True, rejection_trial=name + '/gate/rejected'),
                        stage('edit', loop={'max': 2, 'counter': 'edits'}, loop_exhaustion_trial=name + '/edit/loop_exhausted'),
                        stage('end', terminal=True)],
@@ -36,7 +40,8 @@ def preset(name='full_mvp_live'):
 
 def execution(key, start, *, status='completed', profile='small', stage='s2', failure=None, ledger=None):
     return {'id': key, 'stage_execution_id': stage, 'agent_id': 'writer', 'backend_profile_id': profile, 'status': status,
-            'started_at': T(start), 'completed_at': T(start + 2), 'escalation_ledger_id': ledger, 'failure_kind': failure}
+            'started_at': T(start), 'completed_at': T(start + 2), 'escalation_ledger_id': ledger, 'escalation_tier_id': None,
+            'failure_kind': failure}
 
 
 def invoke(key, generation, stage='s2'):
@@ -68,6 +73,21 @@ def failure():
     run['invokes'] = [invoke('e0', 1), invoke('e1', 1)]
     run['escalations'] = [{'id': 'l1', 'trigger_raw': 'transport_failure'}]
     run['calls'].insert(0, {'agent_execution_id': 'e0', 'stage_execution_id': 's2', 'outcome': 'fault'})
+    return run
+
+
+def silence():
+    """Two providers stay silent in a row, then the third one finishes the action."""
+    run = nominal()
+    run['trial'] = 'full_mvp_live/edit/run/0/third_provider/stale_no_output'
+    run['executions'] = [{**execution(f'e{i}', 5 + 5 * i, status=status, profile=profile, failure=kind, ledger='l1'), 'escalation_tier_id': f't{i}'}
+                         for i, (status, profile, kind) in enumerate((('failed', 'small', 'internal'), ('failed', 'large', 'internal'),
+                                                                      ('completed', 'critical', None)))]
+    run['invokes'] = [invoke(e['id'], 1) for e in run['executions']]
+    run['generations'][1].update(agent_execution_id='e2', created_at=T(16))
+    run['artifacts'][0]['agent_execution_id'] = 'e2'
+    run['escalations'] = [{'id': 'l1', 'trigger_raw': 'stale_no_output', 'current_tier_id': 't2'}]
+    run['calls'] = [{'agent_execution_id': e['id'], 'stage_execution_id': 's2', 'outcome': 'fault'} for e in run['executions']]
     return run
 
 
@@ -131,6 +151,32 @@ class Receipts(unittest.TestCase):
         leaked['artifacts'][0].update(file_path='/r/workflow-outputs/3/text')
         row = self.derive(leaked)[0][key]
         self.assertNotEqual(row['accepted_before'], row['accepted_at_failure'])
+
+    def test_two_failures_must_reach_the_third_provider_in_order(self):
+        key = 'full_mvp_live/edit/run/0'
+        rows, gaps = self.derive(silence())
+        self.assertEqual(gaps, {})
+        self.assertEqual((rows[key]['handoffs'], rows[key]['recovered_execution']), (['small', 'large', 'critical'], 'e2'))
+        self.assertEqual(rows[key]['invoked_profiles'], ['critical', 'large', 'small'])
+        for change, reason in [
+                (lambda j: j['executions'].pop(1), 'tier order'),
+                (lambda j: j['executions'][1].update(backend_profile_id='critical'), 'tier order'),
+                (lambda j: j['executions'][2].update(backend_profile_id='large'), 'tier order'),
+                (lambda j: j['executions'][2].update(escalation_tier_id=None), 'tier order'),
+                (lambda j: j['executions'][1].update(escalation_ledger_id='other'), 'tier order'),
+                (lambda j: j['escalations'][0].update(current_tier_id='t1'), 'tier order'),
+                (lambda j: j['calls'].pop(), 'adapter was not observed'),
+                (lambda j: j['calls'].pop(1), 'adapter was not observed')]:
+            self.broken(silence(), key, change, reason)
+        # One failure never counts as the longer chain.
+        self.broken({**failure(), 'trial': silence()['trial']}, key,
+                    lambda j: j['escalations'][0].update(trigger_raw='stale_no_output', current_tier_id='t1'), 'tier order')
+
+    def test_the_supplier_fails_as_often_as_the_trial_asks(self):
+        for trial, times in ((failure()['trial'], 1), (silence()['trial'], 2)):
+            made = routes.plan(trial, self.trials[trial])
+            self.assertEqual((made.fault['left'], made.fault['trigger']), (times, trial.rpartition('/')[2]))
+            self.assertEqual('refuse' in made.fault, times == 2)
 
     def test_refused_sessions_prove_only_an_exact_count(self):
         run = failure()

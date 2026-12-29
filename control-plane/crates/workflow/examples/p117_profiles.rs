@@ -51,8 +51,9 @@ fn nominal_path(plan: &RunPlan) -> Result<Vec<(String, usize)>> {
 type ProfileTrials = BTreeMap<String, BTreeSet<String>>;
 
 /// Register one success case and the effective failure policy of this exact
-/// invocation. A fallback trial drives the ordered tiers through terminal
-/// pause for one trigger. Absent policies still require a failed invocation.
+/// invocation. A fallback trial fails the first provider of the ordered tiers.
+/// Where a third provider exists, one more trial fails the first two in a row.
+/// Absent policies still require a failed invocation.
 fn binding(
     plan: &RunPlan,
     stage: &str,
@@ -79,15 +80,26 @@ fn binding(
     });
     let mut failures = vec![format!("{id}/error")];
     if let Some(policy) = policy {
-        for trigger in &policy.triggers {
-            let trial = format!("{id}/escalation/{trigger}");
-            for tier in &policy.tiers {
-                if let Some(target) = &tier.backend_profile_id {
-                    trials
-                        .entry(target.clone())
-                        .or_default()
-                        .insert(trial.clone());
-                }
+        let providers: Vec<_> = policy
+            .tiers
+            .iter()
+            .filter_map(|tier| tier.backend_profile_id.as_ref())
+            .collect();
+        let mut chains: Vec<_> = policy
+            .triggers
+            .iter()
+            .map(|trigger| (format!("{id}/escalation/{trigger}"), 2))
+            .collect();
+        // Silence is the one trigger that every stage hands over without an operator.
+        if providers.len() > 2 && policy.triggers.iter().any(|t| t == "stale_no_output") {
+            chains.push((format!("{id}/third_provider/stale_no_output"), 3));
+        }
+        for (trial, reached) in chains {
+            for target in providers.iter().take(reached) {
+                trials
+                    .entry((*target).clone())
+                    .or_default()
+                    .insert(trial.clone());
             }
             failures.push(trial);
         }
@@ -356,6 +368,15 @@ fn p117_profile_matrix_covers_routes_and_real_adapters() -> Result<()> {
             .unwrap()
             .ends_with("/escalation/transport_failure"))));
     assert!(profiles.iter().any(|p| p["binding_trials"] == json!([])));
+    // A last-resort profile is reached only after two failures in a row.
+    for id in ["astra_orchestrator_critical", "astra_audit_critical"] {
+        let profile = profiles.iter().find(|p| p["id"] == id).unwrap();
+        let trials = profile["binding_trials"].as_array().unwrap();
+        assert!(!trials.is_empty(), "{id}");
+        assert!(trials
+            .iter()
+            .all(|t| t.as_str().unwrap().contains("/third_provider/")));
+    }
     let presets = m["workflows"].as_array().unwrap();
     for name in ["full_mvp_live", "proposal_to_release"] {
         let preset = presets.iter().find(|p| p["id"] == name).unwrap();

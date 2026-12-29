@@ -9,6 +9,7 @@ import hashlib
 import json
 
 TERMINAL = {'completed', 'failed', 'cancelled'}
+HANDOFF, THIRD = '/escalation/', '/third_provider/'  # one failure, or two in a row
 
 
 class Unproved(ValueError):
@@ -145,6 +146,30 @@ def accepted_ids(journal, execution):
     return sorted(ids)
 
 
+def trigger_of(trial):
+    mark = next((m for m in (HANDOFF, THIRD) if m in trial), None)
+    return trial.rpartition(mark)[2] if mark else None
+
+
+def ladder(preset, action):
+    """The providers of the frozen policy in tier order."""
+    policy, = [p for p in preset['escalation_policies'] if p['policy_id'] == action['escalation_policy']]
+    return [(t['tier_id'], t['backend_profile_id']) for t in policy['tiers'] if t.get('backend_profile_id')]
+
+
+def climbed(journal, preset, action, recovered, observed):
+    """Two failures in a row and the recovery followed one ledger tier by tier."""
+    path = [e for e, _ in bound_executions(journal, action) if e['started_at'] <= recovered['started_at']]
+    tiers = ladder(preset, action)[:3]
+    ledgers = {e['escalation_ledger_id'] for e in path}
+    need(len(tiers) == 3 and [(e['escalation_tier_id'], e['backend_profile_id']) for e in path] == tiers
+         and [e['status'] for e in path] == ['failed', 'failed', 'completed'] and len(ledgers) == 1
+         and [r['current_tier_id'] for r in journal['escalations'] if r['id'] in ledgers] == [tiers[-1][0]],
+         'the handoffs did not follow the tier order')
+    need(all(e['id'] in observed for e in path), 'the adapter was not observed')
+    return [e['backend_profile_id'] for e in path]
+
+
 def recovery(journal, action, trigger):
     pairs = bound_executions(journal, action)
     failed = next(((e, i) for e, i in pairs if e['status'] == 'failed'), None)
@@ -219,8 +244,10 @@ def receipt(journal, preset, key, item, digest):
     else:
         row.update(stage=item['stage'], agent=item['agent'], profile=item['profile'])
         if trial in item['failure_trials']:
-            trigger = trial.rpartition('/escalation/')[2] if '/escalation/' in trial else None
-            row.update(recovery(journal, item, trigger))
+            row.update(recovery(journal, item, trigger_of(trial)))
+            if THIRD in trial:
+                recovered, = [e for e in journal['executions'] if e['id'] == row['recovered_execution']]
+                row['handoffs'] = climbed(journal, preset, item, recovered, observed)
         else:
             good = [e for e, _ in bound_executions(journal, item)
                     if e['status'] == 'completed' and e['backend_profile_id'] == item['profile']]
