@@ -15,9 +15,7 @@ const F: &str = "fixture";
 const G: &str = "repository_gate";
 
 macro_rules! checks {
-    ($($n:literal, $k:expr => [$($a:literal),+]);+ $(;)?) => {
-        const CHECKS: &[(&str, &str, &[&str])] = &[$(($n, $k, &[$($a),+])),+];
-    };
+    ($($n:literal, $k:expr => [$($a:literal),+]);+ $(;)?) => { const CHECKS: &[(&str, &str, &[&str])] = &[$(($n, $k, &[$($a), +])), +]; };
 }
 
 checks! {
@@ -40,38 +38,22 @@ checks! {
     "required_capabilities", F => ["frozen_workflow_inventory_and_admitted_routes"];
 }
 
-fn digest(ch: char) -> String {
-    ch.to_string().repeat(64)
-}
-fn sha(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
-}
+fn digest(ch: char) -> String { ch.to_string().repeat(64) }
+fn sha(bytes: &[u8]) -> String { format!("{:x}", Sha256::digest(bytes)) }
 fn seal(receipt: &Value) -> Vec<u8> {
     let mut receipt = receipt.clone();
     receipt.as_object_mut().unwrap().remove("receipt_digest");
     receipt["receipt_digest"] = json!(canonical_digest("cw.xcode.receipt.v1", &receipt).unwrap());
     serde_json::to_vec(&receipt).unwrap()
 }
-fn validate(
-    receipt: &Value,
-    candidate: &ReleaseCandidate,
-    evidence: &BTreeMap<String, Vec<u8>>,
-) -> Result<ReleaseValidation, ReleaseError> {
+fn validate(receipt: &Value, candidate: &ReleaseCandidate, evidence: &BTreeMap<String, Vec<u8>>,) -> Result<ReleaseValidation, ReleaseError> {
     validate_release_receipt(&seal(receipt), candidate, evidence)
 }
-fn assert_holds(
-    receipt: &mut Value,
-    candidate: &ReleaseCandidate,
-    evidence: &BTreeMap<String, Vec<u8>>,
-    reason: Option<HoldReason>,
-    ctx: &str,
-) {
+fn assert_holds(receipt: &mut Value, candidate: &ReleaseCandidate, evidence: &BTreeMap<String, Vec<u8>>, reason: Option<HoldReason>, ctx: &str,) {
     receipt["verdict"] = json!("hold");
     let result = validate(receipt, candidate, evidence).unwrap();
     assert_eq!(result.verdict, ReleaseVerdict::Hold, "{ctx}");
-    if let Some(r) = reason {
-        assert!(result.holds.contains(&r), "{ctx}");
-    }
+    if let Some(r) = reason { assert!(result.holds.contains(&r), "{ctx}"); }
     receipt["verdict"] = json!("pass");
     assert!(validate(receipt, candidate, evidence).is_err(), "{ctx}");
 }
@@ -93,11 +75,7 @@ fn fixture() -> (Value, ReleaseCandidate, BTreeMap<String, Vec<u8>>) {
     };
     let source = candidate.source_identity_digest().unwrap();
     let mut receipt = candidate.identity.clone();
-    let consent = receipt
-        .as_object_mut()
-        .unwrap()
-        .remove("consent_identity")
-        .unwrap();
+    let consent = receipt.as_object_mut().unwrap().remove("consent_identity").unwrap();
     receipt["schema_version"] = json!(1);
     receipt["generated_at"] = json!(NOW);
     receipt["consent"] = json!({"status":"approved", "principal_digest":consent["principal_digest"], "folder_scope_digest":consent["folder_scope_digest"], "evidence_ref":"consent_scope.json"});
@@ -122,12 +100,7 @@ fn fixture() -> (Value, ReleaseCandidate, BTreeMap<String, Vec<u8>>) {
     (receipt, candidate, evidence)
 }
 
-fn rewrite_evidence(
-    receipt: &mut Value,
-    evidence: &mut BTreeMap<String, Vec<u8>>,
-    path: &str,
-    edit: impl FnOnce(&mut Value),
-) {
+fn rewrite_evidence(receipt: &mut Value, evidence: &mut BTreeMap<String, Vec<u8>>, path: &str, edit: impl FnOnce(&mut Value),) {
     let mut value: Value = serde_json::from_slice(&evidence[path]).unwrap();
     edit(&mut value);
     let bytes = serde_json::to_vec(&value).unwrap();
@@ -149,10 +122,7 @@ fn missing_or_unknown_checks_and_fields_are_rejected() {
     for field in receipt.as_object().unwrap().keys() {
         let mut changed = receipt.clone();
         changed.as_object_mut().unwrap().remove(field);
-        assert!(
-            validate(&changed, &candidate, &evidence).is_err(),
-            "{field}"
-        );
+        assert!(validate(&changed, &candidate, &evidence).is_err(), "{field}");
     }
     for (name, _, _) in CHECKS {
         let mut changed = receipt.clone();
@@ -160,25 +130,12 @@ fn missing_or_unknown_checks_and_fields_are_rejected() {
         assert!(validate(&changed, &candidate, &evidence).is_err());
     }
     for ptr in [
-        "",
-        "/app",
-        "/daemon",
-        "/xcode",
-        "/launch_identity",
-        "/service_generation",
-        "/contract",
-        "/consent",
-        "/checks",
-        "/checks/ide_absent",
+        "", "/app", "/daemon", "/xcode", "/launch_identity", "/service_generation",
+        "/contract", "/consent", "/checks", "/checks/ide_absent",
         "/capabilities/0",
     ] {
         let mut changed = receipt.clone();
-        changed
-            .pointer_mut(ptr)
-            .unwrap()
-            .as_object_mut()
-            .unwrap()
-            .insert("unexpected".into(), json!(true));
+        changed.pointer_mut(ptr).unwrap().as_object_mut().unwrap().insert("unexpected".into(), json!(true));
         assert!(validate(&changed, &candidate, &evidence).is_err(), "{ptr}");
     }
 }
@@ -194,34 +151,18 @@ fn incomplete_checks_hold_and_cannot_be_promoted_by_manual_pass() {
         assert_eq!(r.verdict, ReleaseVerdict::Hold);
         assert!(r.holds.contains(&HoldReason::IncompleteChecks));
         changed["verdict"] = json!("pass");
-        assert_eq!(
-            validate(&changed, &candidate, &evidence),
-            Err(ReleaseError::VerdictMismatch)
-        );
+        assert_eq!(validate(&changed, &candidate, &evidence), Err(ReleaseError::VerdictMismatch));
     }
 }
 
 #[test]
 fn missing_modified_or_unreferenced_evidence_never_supplies_a_pass() {
-    for mode in [
-        "missing",
-        "modified",
-        "unreferenced",
-        "empty_refs",
-        "unknown_ref",
-    ] {
+    for mode in ["missing", "modified", "unreferenced", "empty_refs", "unknown_ref",] {
         let (mut receipt, candidate, mut evidence) = fixture();
         match mode {
-            "missing" => {
-                evidence.remove("cold_start.json");
-            }
+            "missing" => { evidence.remove("cold_start.json"); }
             "modified" => evidence.get_mut("cold_start.json").unwrap().push(b' '),
-            "unreferenced" => {
-                receipt["evidence_manifest"]
-                    .as_object_mut()
-                    .unwrap()
-                    .remove("cold_start.json");
-            }
+            "unreferenced" => { receipt["evidence_manifest"].as_object_mut().unwrap().remove("cold_start.json"); }
             "empty_refs" => receipt["checks"]["cold_start"]["evidence_refs"] = json!([]),
             _ => receipt["checks"]["cold_start"]["evidence_refs"] = json!(["missing.json"]),
         }
@@ -234,32 +175,19 @@ fn receipt_digest_duplicate_keys_future_versions_and_invalid_numbers_are_rejecte
     let (receipt, candidate, evidence) = fixture();
     let mut sealed: Value = serde_json::from_slice(&seal(&receipt)).unwrap();
     sealed["app"]["build"] = json!("999");
-    assert_eq!(
-        validate_release_receipt(&serde_json::to_vec(&sealed).unwrap(), &candidate, &evidence),
-        Err(ReleaseError::ReceiptDigestMismatch)
-    );
+    assert_eq!(validate_release_receipt(&serde_json::to_vec(&sealed).unwrap(), &candidate, &evidence), Err(ReleaseError::ReceiptDigestMismatch));
     for (ptr, val) in [
-        ("/schema_version", json!(2)),
-        ("/schema_version", json!(1.0)),
+        ("/schema_version", json!(2)), ("/schema_version", json!(1.0)),
         ("/unresolved_attempt_count", json!(-1)),
         ("/unresolved_attempt_count", json!(9007199254740992u64)),
-        ("/checks/cold_start/status", json!("skipped")),
-        ("/app/artifact_digest", json!("A".repeat(64))),
+        ("/checks/cold_start/status", json!("skipped")), ("/app/artifact_digest", json!("A".repeat(64))),
     ] {
         let mut changed = receipt.clone();
         *changed.pointer_mut(ptr).unwrap() = val;
-        let bytes = if ptr == "/unresolved_attempt_count" {
-            serde_json::to_vec(&changed).unwrap()
-        } else {
-            seal(&changed)
-        };
+        let bytes = if ptr == "/unresolved_attempt_count" { serde_json::to_vec(&changed).unwrap() } else { seal(&changed) };
         assert!(validate_release_receipt(&bytes, &candidate, &evidence).is_err());
     }
-    let dup = String::from_utf8(seal(&receipt)).unwrap().replacen(
-        "\"status\":\"pass\"",
-        "\"status\":\"pass\",\"status\":\"pass\"",
-        1,
-    );
+    let dup = String::from_utf8(seal(&receipt)).unwrap().replacen("\"status\":\"pass\"", "\"status\":\"pass\",\"status\":\"pass\"", 1,);
     assert!(validate_release_receipt(dup.as_bytes(), &candidate, &evidence).is_err());
     assert!(validate_release_receipt(b"{} {}", &candidate, &evidence).is_err());
 }
@@ -268,68 +196,40 @@ fn receipt_digest_duplicate_keys_future_versions_and_invalid_numbers_are_rejecte
 fn candidate_source_artifact_contract_and_consent_identity_mismatches_hold() {
     let (receipt, candidate, evidence) = fixture();
     for ptr in [
-        "/release_id",
-        "/source_commit",
-        "/source_content_digest",
-        "/app/artifact_digest",
-        "/daemon/artifact_digest",
-        "/contract/manifest_digest",
-        "/contract/schema_bundle_digest",
-        "/contract/effective_policy_digest",
-        "/contract/binding_digest",
-        "/consent/principal_digest",
-        "/consent/folder_scope_digest",
-        "/service_generation/executable_identity_digest",
+        "/release_id", "/source_commit", "/source_content_digest",
+        "/app/artifact_digest", "/daemon/artifact_digest", "/contract/manifest_digest",
+        "/contract/schema_bundle_digest", "/contract/effective_policy_digest",
+        "/contract/binding_digest", "/consent/principal_digest",
+        "/consent/folder_scope_digest", "/service_generation/executable_identity_digest",
     ] {
         let mut changed = receipt.clone();
         *changed.pointer_mut(ptr).unwrap() = json!(match ptr {
-            "/release_id" => "another-candidate".into(),
-            "/source_commit" => "0".repeat(40),
-            _ => digest('0'),
-        });
-        assert_holds(
-            &mut changed,
-            &candidate,
-            &evidence,
-            Some(HoldReason::IdentityMismatch),
-            ptr,
-        );
+            "/release_id" => "another-candidate".into(), "/source_commit" => "0".repeat(40),
+            _ => digest('0'),});
+        assert_holds(&mut changed, &candidate, &evidence, Some(HoldReason::IdentityMismatch), ptr,);
     }
 }
 
 #[test]
 fn wrong_evidence_source_kind_revision_or_observation_time_never_passes() {
     for (ptr, val) in [
-        ("/source_identity_digest", json!(digest('0'))),
-        ("/kind", json!("fixture")),
-        ("/contract_revision", json!(3)),
-        ("/observed_at", json!("2026-09-20T12:00:01Z")),
+        ("/source_identity_digest", json!(digest('0'))), ("/kind", json!("fixture")),
+        ("/contract_revision", json!(3)), ("/observed_at", json!("2026-09-20T12:00:01Z")),
         ("/checks/project_binding/status", json!("fail")),
     ] {
         let (mut receipt, candidate, mut evidence) = fixture();
-        rewrite_evidence(&mut receipt, &mut evidence, "project_binding.json", |v| {
-            *v.pointer_mut(ptr).unwrap() = val;
-        });
+        rewrite_evidence(&mut receipt, &mut evidence, "project_binding.json", |v| {*v.pointer_mut(ptr).unwrap() = val;});
         assert!(validate(&receipt, &candidate, &evidence).is_err(), "{ptr}");
     }
     let (mut receipt, candidate, evidence) = fixture();
     receipt["checks"]["cold_start"]["source_identity_digest"] = json!(digest('0'));
     receipt["verdict"] = json!("hold");
-    assert_eq!(
-        validate(&receipt, &candidate, &evidence).unwrap().verdict,
-        ReleaseVerdict::Hold
-    );
+    assert_eq!(validate(&receipt, &candidate, &evidence).unwrap().verdict, ReleaseVerdict::Hold);
 }
 
 #[test]
 fn dev_launch_denied_unknown_consent_and_unresolved_journal_count_hold() {
-    for mode in [
-        "development",
-        "denied",
-        "unknown",
-        "receipt_attempt",
-        "journal_attempt",
-    ] {
+    for mode in ["development", "denied", "unknown", "receipt_attempt", "journal_attempt",] {
         let (mut receipt, mut candidate, evidence) = fixture();
         match mode {
             "development" => receipt["launch_identity"]["mode"] = json!("development"),
@@ -346,40 +246,19 @@ fn trust_policy_and_required_admission_binding_scope_proofs_cannot_be_substitute
     let (receipt, candidate, evidence) = fixture();
     for ptr in ["/contract/trust_policy_id", "/contract/trust_policy_digest"] {
         let mut changed = receipt.clone();
-        *changed.pointer_mut(ptr).unwrap() = json!(if ptr.ends_with("_id") {
-            "other_policy".into()
-        } else {
-            digest('0')
-        });
+        *changed.pointer_mut(ptr).unwrap() = json!(if ptr.ends_with("_id") {"other_policy".into()} else {digest('0')});
         assert!(validate(&changed, &candidate, &evidence).is_err());
     }
-    for name in [
-        "trusted_project_admission",
-        "project_binding",
-        "scope_controls",
-    ] {
+    for name in ["trusted_project_admission", "project_binding", "scope_controls",] {
         let (mut receipt, candidate, mut evidence) = fixture();
-        rewrite_evidence(&mut receipt, &mut evidence, &format!("{name}.json"), |v| {
-            v["checks"][name]["assertions"]
-                .as_array_mut()
-                .unwrap()
-                .remove(0);
-        });
+        rewrite_evidence(&mut receipt, &mut evidence, &format!("{name}.json"), |v| {v["checks"][name]["assertions"].as_array_mut().unwrap().remove(0);});
         assert_holds(&mut receipt, &candidate, &evidence, None, name);
     }
 }
 
 #[test]
 fn capabilities_are_taken_from_candidate_not_the_receipts_enabled_tools() {
-    for mode in [
-        "missing",
-        "extra",
-        "foreign_workflow",
-        "wrong_route",
-        "not_run",
-        "no_evidence",
-        "no_admitted_route",
-    ] {
+    for mode in ["missing", "extra", "foreign_workflow", "wrong_route", "not_run", "no_evidence", "no_admitted_route",] {
         let (mut receipt, mut candidate, evidence) = fixture();
         match mode {
             "missing" => receipt["capabilities"] = json!([]),
@@ -390,13 +269,7 @@ fn capabilities_are_taken_from_candidate_not_the_receipts_enabled_tools() {
             "no_evidence" => receipt["capabilities"][0]["evidence_refs"] = json!([]),
             _ => candidate.required_capabilities[0]["admitted_routes"] = json!([]),
         }
-        assert_holds(
-            &mut receipt,
-            &candidate,
-            &evidence,
-            Some(HoldReason::CapabilityCoverage),
-            mode,
-        );
+        assert_holds(&mut receipt, &candidate, &evidence, Some(HoldReason::CapabilityCoverage), mode,);
     }
 }
 
@@ -404,31 +277,19 @@ fn capabilities_are_taken_from_candidate_not_the_receipts_enabled_tools() {
 fn raw_paths_tokens_payloads_and_escaping_evidence_paths_are_rejected_without_echo() {
     let (receipt, candidate, evidence) = fixture();
     for forbidden in [
-        "/Users/private/project",
-        "C:\\private\\project",
-        "~/private",
+        "/Users/private/project", "C:\\private\\project", "~/private",
         "https://mutable.example/evidence",
-        "Bearer confidential-token",
-        "token=confidential",
-        "-----BEGIN PRIVATE KEY-----",
-        "{\"openWorkspaces\":[]}",
-        "run `sudo command`",
-        "safe\nunsafe",
+        "Bearer confidential-token", "token=confidential", "-----BEGIN PRIVATE KEY-----",
+        "{\"openWorkspaces\":[]}", "run `sudo command`", "safe\nunsafe",
     ] {
         let mut changed = receipt.clone();
         changed["checks"]["cold_start"]["details"] = json!(forbidden);
-        assert!(!validate(&changed, &candidate, &evidence)
-            .unwrap_err()
-            .to_string()
-            .contains(forbidden));
+        assert!(!validate(&changed, &candidate, &evidence).unwrap_err().to_string().contains(forbidden));
     }
     for path in [
-        "../outside.json",
-        "/tmp/evidence.json",
-        "a/../evidence.json",
+        "../outside.json", "/tmp/evidence.json", "a/../evidence.json",
         "a//evidence.json",
-        "./evidence.json",
-        "a\\evidence.json",
+        "./evidence.json", "a\\evidence.json",
         "https://evidence",
         "a/%2e%2e/evidence.json",
     ] {
@@ -441,22 +302,10 @@ fn raw_paths_tokens_payloads_and_escaping_evidence_paths_are_rejected_without_ec
 #[test]
 fn bounds_apply_before_receipt_and_evidence_decoding() {
     let (receipt, candidate, evidence) = fixture();
-    assert_eq!(
-        validate_release_receipt(&vec![b' '; MAX_RECEIPT_BYTES + 1], &candidate, &evidence),
-        Err(ReleaseError::InputTooLarge)
-    );
+    assert_eq!(validate_release_receipt(&vec![b' '; MAX_RECEIPT_BYTES+ 1], &candidate, &evidence), Err(ReleaseError::InputTooLarge));
     let mut oversized = evidence.clone();
     oversized.insert("large.json".into(), vec![b' '; MAX_EVIDENCE_BYTES + 1]);
-    let too_many: BTreeMap<_, _> = (0..=MAX_EVIDENCE_FILES)
-        .map(|n| (format!("{n}.json"), vec![]))
-        .collect();
-    let total: BTreeMap<_, _> = (0..=(MAX_TOTAL_EVIDENCE_BYTES / MAX_EVIDENCE_BYTES))
-        .map(|n| (format!("{n}.json"), vec![b' '; MAX_EVIDENCE_BYTES]))
-        .collect();
-    for ev in [oversized, too_many, total] {
-        assert_eq!(
-            validate(&receipt, &candidate, &ev),
-            Err(ReleaseError::InputTooLarge)
-        );
-    }
+    let too_many: BTreeMap<_, _> = (0..=MAX_EVIDENCE_FILES).map(|n| (format!("{n}.json"), vec![])).collect();
+    let total: BTreeMap<_, _> = (0..=(MAX_TOTAL_EVIDENCE_BYTES / MAX_EVIDENCE_BYTES)).map(|n| (format!("{n}.json"), vec![b' '; MAX_EVIDENCE_BYTES])).collect();
+    for ev in [oversized, too_many, total] { assert_eq!(validate(&receipt, &candidate, &ev), Err(ReleaseError::InputTooLarge)); }
 }

@@ -1,3 +1,4 @@
+// boundary-no-op: formatting-only token-invariant compaction (Wave AQ1)
 #[path = "../../domain/test-support/records.rs"]
 mod test_records;
 
@@ -18,22 +19,13 @@ use tempfile::TempDir;
 
 fn make_run(run_id: RunId, idea_id: IdeaId, artifact_root: &str) -> Run {
     Run {
-        id: run_id,
-        workflow_id: "proposal-078".into(),
-        workflow_title: "P078".into(),
-        artifact_root: artifact_root.into(),
-        current_state: Some("state_1".into()),
-        ..crate::test_records::test_run(idea_id)
+        id: run_id, workflow_id: "proposal-078".into(), workflow_title: "P078".into(),
+        artifact_root: artifact_root.into(), current_state: Some("state_1".into()),..crate::test_records::test_run(idea_id)
     }
 }
 
 fn make_stage(stage_execution_id: StageExecutionId, run_id: RunId) -> StageExecution {
-    StageExecution {
-        id: stage_execution_id,
-        stage_id: "state_1".into(),
-        label: "State 1".into(),
-        ..crate::test_records::test_stage(run_id)
-    }
+    StageExecution { id: stage_execution_id, stage_id: "state_1".into(), label: "State 1".into(),..crate::test_records::test_stage(run_id) }
 }
 
 const EFFECTS_TOOLS: [(&str, &str, CapabilityToolId); 6] = [
@@ -42,61 +34,37 @@ const EFFECTS_TOOLS: [(&str, &str, CapabilityToolId); 6] = [
     ("effects.reconcile", "effects_reconcile", CapabilityToolId::EffectsReconcile),
     ("effects.mark_conflict", "effects_mark_conflict", CapabilityToolId::EffectsMarkConflict),
     ("effects.mark_unrecoverable", "effects_mark_unrecoverable", CapabilityToolId::EffectsMarkUnrecoverable),
-    ("effects.clear_after_manual_verification", "effects_clear_after_manual_verification", CapabilityToolId::EffectsClearAfterManualVerification),
-];
+    ("effects.clear_after_manual_verification", "effects_clear_after_manual_verification", CapabilityToolId::EffectsClearAfterManualVerification),];
 
-fn op_principal() -> Principal {
-    Principal::new("operator", PrincipalClass::Operator)
-}
+fn op_principal() -> Principal { Principal::new("operator", PrincipalClass::Operator) }
 
 async fn set_versioned_api(pool: &sqlx::PgPool) {
     sqlx::query("UPDATE runs SET workflow_snapshot_json=$1")
         .bind(r#"{"workflow":{"execution":{"artifact_transport":"versioned_api"}}}"#)
-        .execute(pool)
-        .await
-        .unwrap();
+        .execute(pool).await.unwrap();
 }
 
 fn conflict_args(effect_id: &SideEffectId) -> Value {
     let decision_json = json!({
-        "schema_version": "side_effect_decision_v1",
-        "decision": "conflict",
+        "schema_version": "side_effect_decision_v1", "decision": "conflict",
         "operator_notes": "Remote state diverged from local release ledger evidence."
-    })
-    .to_string();
-    json!({
-        "effect_id": effect_id.to_string(),
-        "disposition_id": uuid::Uuid::new_v4().to_string(),
-        "decision_json": decision_json
-    })
+    }).to_string();
+    json!({"effect_id": effect_id.to_string(), "disposition_id": uuid::Uuid::new_v4().to_string(), "decision_json": decision_json})
 }
 
 fn new_mcp_server(pool: &sqlx::PgPool) -> mcp_server::server::McpServer {
-    let handler = engine::command_handler::CommandHandler::new(
-        pool.clone(),
-        engine::event_bus::new_bus(8),
-        engine::work_queue::WorkQueue::new(pool.clone()),
-    );
+    let handler = engine::command_handler::CommandHandler::new(pool.clone(), engine::event_bus::new_bus(8), engine::work_queue::WorkQueue::new(pool.clone()),);
     mcp_server::server::McpServer::new(pool.clone(), Arc::new(handler), auth::PrincipalTable::test_fixture())
 }
 
-async fn seed_effect(
-    tempdir: &TempDir,
-    effect_kind: EffectKind,
-    evidence_root: Option<String>,
-) -> (sqlx::PgPool, SideEffectId) {
+async fn seed_effect(tempdir: &TempDir, effect_kind: EffectKind, evidence_root: Option<String>,) -> (sqlx::PgPool, SideEffectId) {
     let pool = crate::pg_fixture::open("").await.unwrap();
-    db::writer::register_shared_writer(&pool, Arc::new(db::writer::DbWriter::new(pool.clone())))
-        .await
-        .unwrap();
-    let (idea_id, run_id, stage_execution_id, effect_id) =
-        (IdeaId::new(), RunId::new(), StageExecutionId::new(), SideEffectId::new());
+    db::writer::register_shared_writer(&pool, Arc::new(db::writer::DbWriter::new(pool.clone()))).await.unwrap();
+    let (idea_id, run_id, stage_execution_id, effect_id) = (IdeaId::new(), RunId::new(), StageExecutionId::new(), SideEffectId::new());
     let artifact_root = tempdir.path().join("run-artifacts");
     std::fs::create_dir_all(&artifact_root).unwrap();
 
-    ideas::insert(&pool, &Idea {
-        id: idea_id, title: "P078 idea".into(), body: "Body".into(), ..crate::test_records::test_idea()
-    }).await.unwrap();
+    ideas::insert(&pool, &Idea {id: idea_id, title: "P078 idea".into(), body: "Body".into(),..crate::test_records::test_idea()}).await.unwrap();
     runs::insert(&pool, &make_run(run_id, idea_id, &artifact_root.to_string_lossy())).await.unwrap();
     stages::insert(&pool, &make_stage(stage_execution_id, run_id)).await.unwrap();
     side_effects::insert(&pool, &SideEffect {
@@ -117,50 +85,36 @@ async fn seed_effect(
 }
 
 #[test]
-fn proposal_078_effects_capability_ids_are_registered() {
-    for &(name, _, id) in &EFFECTS_TOOLS {
-        assert_eq!(tools::capability_id_for(name), Some(id));
-    }
-}
+fn proposal_078_effects_capability_ids_are_registered() { for &(name, _, id) in &EFFECTS_TOOLS {assert_eq!(tools::capability_id_for(name), Some(id));} }
 
 #[test]
 fn proposal_078_effects_tool_specs_cover_all_capability_ids() {
     let specs = tools::effects::tool_specs();
     let names: Vec<&str> = specs.iter().map(|t| t.name.as_str()).collect();
-    for &(required, _, _) in &EFFECTS_TOOLS {
-        assert!(names.contains(&required), "tool_specs must include {required}");
-    }
+    for &(required, _, _) in &EFFECTS_TOOLS { assert!(names.contains(&required), "tool_specs must include {required}"); }
 }
 
 #[test]
 fn proposal_078_mcp_tool_for_effects_capability_ids() {
-    for &(expected_name, _, id) in &EFFECTS_TOOLS {
-        assert_eq!(tools::mcp_tool_for(id).name, expected_name);
-    }
+    for &(expected_name, _, id) in &EFFECTS_TOOLS { assert_eq!(tools::mcp_tool_for(id).name, expected_name); }
 }
 
 #[test]
 fn proposal_078_canonical_tool_name_underscore_variants() {
-    for &(expected_canonical, underscore, _) in &EFFECTS_TOOLS {
-        assert_eq!(tools::canonical_tool_name(underscore), expected_canonical);
-    }
+    for &(expected_canonical, underscore, _) in &EFFECTS_TOOLS { assert_eq!(tools::canonical_tool_name(underscore), expected_canonical); }
 }
 
 #[test]
 fn proposal_078_effects_tools_in_all_capability_ids() {
     let all_ids = tools::all_capability_tool_ids();
-    for &(_, _, id) in &EFFECTS_TOOLS {
-        assert!(all_ids.contains(&id), "all_capability_tool_ids must include {id:?}");
-    }
+    for &(_, _, id) in &EFFECTS_TOOLS { assert!(all_ids.contains(&id), "all_capability_tool_ids must include {id:?}"); }
 }
 
 #[test]
 fn proposal_078_effects_tools_in_all_tool_specs() {
     let specs = tools::all_tool_specs();
     let names: Vec<&str> = specs.iter().map(|t| t.name.as_str()).collect();
-    for &(required, _, _) in &EFFECTS_TOOLS {
-        assert!(names.contains(&required), "all_tool_specs must include {required}");
-    }
+    for &(required, _, _) in &EFFECTS_TOOLS { assert!(names.contains(&required), "all_tool_specs must include {required}"); }
 }
 
 #[test]
@@ -192,8 +146,7 @@ async fn native_git_recovery_holds_an_unverifiable_receiver() {
             "schema_version": "side_effect_decision_v1", "decision": "manual_verified",
             "effect_id": effect_id, "verified_ref": "refs/heads/release/test",
             "verified_commit": "a".repeat(40), "operator_notes": "Verified separately."
-        }).to_string()
-    });
+        }).to_string()});
     let disposition = tools::effects::handle_effects_clear_after_manual_verification(&pool, &params, &op_principal()).await;
     assert!(disposition.is_err(), "operator text alone cleared an unverified push");
     assert_eq!(side_effects::find_by_id(&pool, &effect_id).await.unwrap().unwrap().status, SideEffectStatus::NeedsReconciliation);
@@ -318,10 +271,8 @@ async fn p117_connect_force_reconcile_preserves_original_effect() -> anyhow::Res
 const FORCE_DECISION: &str = r#"{"schema_version":"side_effect_decision_v1","decision":"manual_verified","operator_notes":"Operator independently checked the outcome."}"#;
 
 async fn force_reconcile(
-    server: &mcp_server::server::McpServer,
-    effect: &SideEffectId,
-    request_id: uuid::Uuid,
-    decision: &str,
+    server: &mcp_server::server::McpServer, effect: &SideEffectId,
+    request_id: uuid::Uuid, decision: &str,
 ) -> anyhow::Result<mcp_server::protocol::JsonRpcResponse> {
     let request = serde_json::from_value(json!({
         "jsonrpc": "2.0", "id": 1, "method": "tools/call",
@@ -351,13 +302,8 @@ async fn proposal_078_force_reconcile_settles_a_local_release_effect_once() -> a
         assert_eq!(side_effects::find_by_id(&pool, &effect).await?.unwrap().status, SideEffectStatus::Reconciled);
         let settlements: Vec<(String, String, String, String, String)> = sqlx::query_as(
             "SELECT settlement_status,settlement_source,applied_by,disposition_id,decision_json FROM side_effect_settlements WHERE side_effect_id=$1",
-        )
-        .bind(effect.as_ref())
-        .fetch_all(&pool)
-        .await?;
-        assert_eq!(settlements, [(
-            "reconciled".into(), "mcp_operator".into(), "test-operator".into(), request_id.to_string(), FORCE_DECISION.into(),
-        )]);
+        ).bind(effect.as_ref()).fetch_all(&pool).await?;
+        assert_eq!(settlements, [("reconciled".into(), "mcp_operator".into(), "test-operator".into(), request_id.to_string(), FORCE_DECISION.into(),)]);
     }
     Ok(())
 }
@@ -384,9 +330,7 @@ async fn proposal_078_not_performed_frees_a_versioned_local_step_through_both_to
             let operator = Principal::new("test-operator", PrincipalClass::Operator);
             let (request_id, key) = (uuid::Uuid::new_v4(), uuid::Uuid::now_v7().to_string());
             for call in ["first", "replayed"] {
-                let reply = if tool == "side_effects.force_reconcile" {
-                    force_reconcile(&server, &effect, request_id, NOT_PERFORMED).await?
-                } else {
+                let reply = if tool == "side_effects.force_reconcile" { force_reconcile(&server, &effect, request_id, NOT_PERFORMED).await? } else {
                     let params = json!({"effect_id": effect, "disposition_id": request_id, "decision_json": NOT_PERFORMED});
                     clear_through_mcp(&server, &operator, &params, &key).await?
                 };
@@ -419,9 +363,7 @@ async fn proposal_078_not_performed_is_refused_for_a_file_run_and_as_a_conflict(
 }
 
 async fn call_tool(server: &mcp_server::server::McpServer, name: &str, args: Value) -> anyhow::Result<mcp_server::protocol::JsonRpcResponse> {
-    let request = serde_json::from_value(json!({
-        "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": args}
-    }))?;
+    let request = serde_json::from_value(json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": args}}))?;
     Ok(server.handle_request(request, &Principal::new("test-operator", PrincipalClass::Operator)).await)
 }
 
@@ -498,20 +440,14 @@ async fn proposal_078_clear_refuses_a_decision_that_resolves_nothing() -> anyhow
 /// reply names the tool that records it, not this one again.
 #[tokio::test]
 async fn proposal_078_clear_refuses_a_decision_that_resolves_no_delivery() -> anyhow::Result<()> {
-    for kind in [EffectKind::GitPush, EffectKind::ConnectUpload] {
-        verify_clear_refuses_unresolving_decisions(kind, true).await?;
-    }
+    for kind in [EffectKind::GitPush, EffectKind::ConnectUpload] { verify_clear_refuses_unresolving_decisions(kind, true).await?; }
     Ok(())
 }
 
 async fn verify_clear_refuses_unresolving_decisions(kind: EffectKind, versioned: bool) -> anyhow::Result<()> {
     const CLEAR: &str = "effects.clear_after_manual_verification";
     let tempdir = TempDir::new()?;
-    let (pool, effect) = if versioned {
-        seed_native_effect(&tempdir, kind.clone()).await?
-    } else {
-        seed_effect(&tempdir, kind.clone(), None).await
-    };
+    let (pool, effect) = if versioned { seed_native_effect(&tempdir, kind.clone()).await? } else { seed_effect(&tempdir, kind.clone(), None).await };
     let server = new_mcp_server(&pool);
     for (value, tool) in [("conflict", "effects.mark_conflict"), ("unrecoverable", "effects.mark_unrecoverable")] {
         let case = format!("{kind} versioned={versioned} {value}");
@@ -541,8 +477,7 @@ async fn seed_late_refusal(server: &mcp_server::server::McpServer, pool: &sqlx::
     const CLEAR: &str = "effects.clear_after_manual_verification";
     let args = |value: &str| json!({
         "effect_id": effect, "disposition_id": uuid::Uuid::new_v4(), "decision_json": decision_text(value),
-        "idempotency_key": uuid::Uuid::now_v7().to_string()
-    });
+        "idempotency_key": uuid::Uuid::now_v7().to_string()});
     let refused = match case {
         "still executing" => {
             sqlx::query("UPDATE side_effects SET status='executing'").execute(pool).await?;
@@ -603,14 +538,11 @@ async fn proposal_078_a_repeated_refused_decision_is_refused_again() -> anyhow::
         let server = new_mcp_server(&pool);
         let (tool, args, reason) = seed_late_refusal(&server, &pool, &effect, case).await?;
         for (repeat, change) in [
-            ("first", None),
-            ("at once", None),
+            ("first", None), ("at once", None),
             ("later", Some("UPDATE mcp_command_idempotency SET committed_at_ms=committed_at_ms-60000")),
             ("decidable", Some("UPDATE side_effects SET status='needs_reconciliation'")),
         ] {
-            if let Some(change) = change {
-                sqlx::query(change).execute(&pool).await?;
-            }
+            if let Some(change) = change { sqlx::query(change).execute(&pool).await?; }
             let reply = call_tool(&server, tool, args.clone()).await?;
             assert_effect_refusal(reply, Some(&effect), reason, "effects.inspect", &format!("{case}, {repeat}"));
         }
@@ -672,9 +604,7 @@ async fn proposal_078_a_refused_release_retry_covers_earlier_attempts_and_single
     let server = new_mcp_server(&pool);
     let retry = |agent: Option<String>| {
         let mut args = json!({"stage_execution_id": latest.id, "caller_request_id": uuid::Uuid::new_v4()});
-        if let Some(agent) = agent {
-            args["agent_execution_id"] = json!(agent);
-        }
+        if let Some(agent) = agent { args["agent_execution_id"] = json!(agent); }
         call_tool(&server, "stages.retry", args)
     };
     assert_effect_refusal(retry(None).await?, Some(&effect), "requires_effect_reconciliation", "effects.reconcile", "earlier attempt");
@@ -695,9 +625,7 @@ async fn proposal_078_a_refused_not_performed_names_the_effect_and_the_next_step
         let tempdir = TempDir::new()?;
         let (pool, effect) = seed_effect(&tempdir, EffectKind::GitCommit, None).await;
         let server = new_mcp_server(&pool);
-        let reply = if tool == "side_effects.force_reconcile" {
-            force_reconcile(&server, &effect, uuid::Uuid::new_v4(), NOT_PERFORMED).await?
-        } else {
+        let reply = if tool == "side_effects.force_reconcile" { force_reconcile(&server, &effect, uuid::Uuid::new_v4(), NOT_PERFORMED).await? } else {
             decide(&server, tool, &effect, "not_performed").await?
         };
         assert_effect_refusal(reply, Some(&effect), "invalid_disposition", CLEAR, tool);
@@ -712,9 +640,7 @@ async fn proposal_078_a_final_decision_cannot_be_replaced_by_not_performed() -> 
         let (pool, effect) = seed_native_effect(&tempdir, EffectKind::GitCommit).await?;
         let server = new_mcp_server(&pool);
         assert!(force_reconcile(&server, &effect, uuid::Uuid::new_v4(), FORCE_DECISION).await?.error.is_none());
-        let reply = if tool == "side_effects.force_reconcile" {
-            force_reconcile(&server, &effect, uuid::Uuid::new_v4(), NOT_PERFORMED).await?
-        } else {
+        let reply = if tool == "side_effects.force_reconcile" { force_reconcile(&server, &effect, uuid::Uuid::new_v4(), NOT_PERFORMED).await? } else {
             decide(&server, tool, &effect, "not_performed").await?
         };
         assert_effect_refusal(reply, Some(&effect), "invalid_status_transition", "effects.inspect", tool);
@@ -726,10 +652,7 @@ async fn proposal_078_a_final_decision_cannot_be_replaced_by_not_performed() -> 
 /// A push and an upload have a receiver to check, whatever the operator says.
 #[tokio::test]
 async fn proposal_078_not_performed_for_a_delivery_asks_for_its_receiver() -> anyhow::Result<()> {
-    for (kind, code) in [
-        (EffectKind::GitPush, "GIT_PUSH_RECONCILIATION_REQUIRED"),
-        (EffectKind::ConnectUpload, "CONNECT_UPLOAD_RECONCILIATION_REQUIRED"),
-    ] {
+    for (kind, code) in [(EffectKind::GitPush, "GIT_PUSH_RECONCILIATION_REQUIRED"), (EffectKind::ConnectUpload, "CONNECT_UPLOAD_RECONCILIATION_REQUIRED"),] {
         let tempdir = TempDir::new()?;
         let (pool, effect) = seed_native_effect(&tempdir, kind).await?;
         let refused = decide(&new_mcp_server(&pool), "effects.clear_after_manual_verification", &effect, "not_performed").await?.error.unwrap();
@@ -755,9 +678,7 @@ async fn verify_native_force_denial(kind: EffectKind, expected_code: &str) -> an
     let (pool, effect) = seed_effect(&tempdir, kind, None).await;
     set_versioned_api(&pool).await;
     let server = new_mcp_server(&pool);
-    let error = force_reconcile(&server, &effect, uuid::Uuid::new_v4(), FORCE_DECISION)
-        .await?
-        .error
+    let error = force_reconcile(&server, &effect, uuid::Uuid::new_v4(), FORCE_DECISION).await?.error
         .expect("generic force must defer to receiver verification");
     let detail = error.data.unwrap();
     assert_eq!(detail["code"], expected_code);
@@ -772,10 +693,8 @@ async fn verify_native_force_denial(kind: EffectKind, expected_code: &str) -> an
 }
 
 async fn clear_through_mcp(
-    server: &mcp_server::server::McpServer,
-    principal: &Principal,
-    params: &Value,
-    key: &str,
+    server: &mcp_server::server::McpServer, principal: &Principal,
+    params: &Value, key: &str,
 ) -> anyhow::Result<mcp_server::protocol::JsonRpcResponse> {
     let mut args = params.clone();
     args["idempotency_key"] = json!(key);
@@ -787,20 +706,14 @@ async fn clear_through_mcp(
 }
 
 #[tokio::test]
-async fn native_git_recovery_publishes_once_and_advances_original_invoke() -> anyhow::Result<()> {
-    verify_native_git_recovery(false, false).await
-}
+async fn native_git_recovery_publishes_once_and_advances_original_invoke() -> anyhow::Result<()> { verify_native_git_recovery(false, false).await }
 
 #[tokio::test]
-async fn native_git_recovery_reuses_manifest_from_bound_prior_execution() -> anyhow::Result<()> {
-    verify_native_git_recovery(true, false).await
-}
+async fn native_git_recovery_reuses_manifest_from_bound_prior_execution() -> anyhow::Result<()> { verify_native_git_recovery(true, false).await }
 
 #[tokio::test]
 #[ignore = "needs the versioned release fixtures and PostgreSQL gate fixes of P117"]
-async fn native_git_recovery_replaces_an_interim_decision() -> anyhow::Result<()> {
-    verify_native_git_recovery(false, true).await
-}
+async fn native_git_recovery_replaces_an_interim_decision() -> anyhow::Result<()> { verify_native_git_recovery(false, true).await }
 
 /// `conflict` and `unrecoverable` are not final, so the verified receiver replaces them.
 async fn clear_push_after_interim_decisions(pool: &sqlx::PgPool, effect: &SideEffectId, params: &Value) -> anyhow::Result<()> {
@@ -862,8 +775,7 @@ async fn verify_native_git_recovery(reused: bool, interim: bool) -> anyhow::Resu
         "run_id": run, "stage_execution_id": stage, "agent_id": "commit_and_push_to_github", "task_name": "commit_and_push",
         "workflow_data_plane": "forge_api_v1", "workflow_output_generation": 0, "workflow_output_execution": agent,
         "p058_claimed": {"agent_execution_id": agent}, "task_inputs": [],
-        "task_outputs": ["release_manifest", "git_push_receipt"], "task_index": 0, "total_tasks": 2
-    });
+        "task_outputs": ["release_manifest", "git_push_receipt"], "task_index": 0, "total_tasks": 2});
     sqlx::query("INSERT INTO work_items(id,kind,status,run_id,stage_id,payload_json,scheduled_at,created_at) VALUES ('invoke','invoke_agent','running',$1,'state_1',$2,$3,$4)")
         .bind(&run).bind(payload.to_string()).bind(&now).bind(&now).execute(&pool).await?;
     sqlx::query("INSERT INTO artifact_source_generation_claims(run_id,owner_id,stage_execution_id,agent_execution_id,source_work_item_id,created_at,updated_at) VALUES ($1,$2,$3,$4,'invoke',$5,$6)")
@@ -911,8 +823,7 @@ async fn verify_native_git_recovery(reused: bool, interim: bool) -> anyhow::Resu
     let target = "refs/heads/release/test";
     let request = json!({
         "root": root, "branch": "release/test", "commit_sha": commit, "approval_id": grant, "generation": 0,
-        "receiver_sha256": sha256_hex(root.join("receiver.git").to_str().unwrap().as_bytes()), "manifest_effect_id": manifest_id
-    });
+        "receiver_sha256": sha256_hex(root.join("receiver.git").to_str().unwrap().as_bytes()), "manifest_effect_id": manifest_id});
     let key = format!("forge-release-v1:{}", sha256_hex(&serde_json::to_vec(&json!([run, "state_1", "git_push", target]))?));
     let fingerprint = sha256_hex(&serde_json::to_vec(&json!([request, {}]))?);
     let intent = json!({"schema_version": "forge_release_effect_v1", "output_name": "git_push_receipt", "request": request});
@@ -925,9 +836,7 @@ async fn verify_native_git_recovery(reused: bool, interim: bool) -> anyhow::Resu
         "schema_version": "side_effect_decision_v1", "decision": "manual_verified", "effect_id": effect_id,
         "operator_notes": "Confirmed exact Git ref", "verified_commit": commit, "verified_ref": target
     }).to_string()});
-    if interim {
-        return clear_push_after_interim_decisions(&pool, &effect_id, &params).await;
-    }
+    if interim { return clear_push_after_interim_decisions(&pool, &effect_id, &params).await; }
     let principal = op_principal();
     let provisional = tools::effects::handle_effects_reconcile(&pool, &json!({"effect_id": manifest_id}), &principal).await?;
     assert_eq!(provisional["report_details"]["receipt"]["sha256"], sha256_hex(manifest.as_bytes()));
@@ -963,9 +872,7 @@ async fn verify_native_git_recovery(reused: bool, interim: bool) -> anyhow::Resu
             sqlx::query_scalar::<_, i64>("SELECT count(*) FROM side_effect_settlements").fetch_one(&pool).await?,
             sqlx::query_scalar::<_, i64>("SELECT count(*) FROM mcp_command_idempotency WHERE idempotency_key=$1").bind(&key).fetch_one(&pool).await?,
             sqlx::query_scalar::<_, i64>("SELECT count(*) FROM command_journal WHERE mcp_idempotency_key=$1").bind(&key).fetch_one(&pool).await?,
-        ] {
-            assert_eq!(count, 0);
-        }
+        ] { assert_eq!(count, 0); }
     }
     revision = db::repos::review_source_access::configure(&pool, original.run_id, revision, &[]).await?;
     let clear = || tools::effects::handle_effects_clear_after_manual_verification(&pool, &params, &principal);

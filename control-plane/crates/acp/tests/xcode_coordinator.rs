@@ -1,9 +1,6 @@
 #![cfg(unix)]
 
-use acp::xcode_coordinator::{
-    AccessMode, CoordinatorError, CoordinatorLimits, FixtureJournalAuthority, ProjectHoldCheck,
-    WorkspaceAccessCoordinator,
-};
+use acp::xcode_coordinator::{ AccessMode, CoordinatorError, CoordinatorLimits, FixtureJournalAuthority, ProjectHoldCheck, WorkspaceAccessCoordinator, };
 use domain::xcode_effect::ProjectKey;
 use std::fs;
 use std::os::unix::fs::{symlink, MetadataExt, PermissionsExt};
@@ -20,20 +17,12 @@ struct Holds(AtomicU8);
 impl ProjectHoldCheck for Holds {
     async fn is_held(&self, _: &ProjectKey) -> Result<bool, CoordinatorError> {
         match self.0.load(Ordering::SeqCst) {
-            0 => Ok(false),
-            1 => Ok(true),
-            _ => Err(CoordinatorError::HoldCheckUnavailable),
+            0 => Ok(false), 1 => Ok(true), _ => Err(CoordinatorError::HoldCheckUnavailable),
         }
     }
 }
 
-struct Fixture {
-    _dir: tempfile::TempDir,
-    authority: PathBuf,
-    database: PathBuf,
-    project: PathBuf,
-    holds: Arc<Holds>,
-}
+struct Fixture { _dir: tempfile::TempDir, authority: PathBuf, database: PathBuf, project: PathBuf, holds: Arc<Holds>, }
 
 impl Fixture {
     fn new() -> Self {
@@ -49,9 +38,7 @@ impl Fixture {
         self.open_with(CoordinatorLimits { queue_capacity: 2, queue_timeout: Duration::from_millis(100) })
     }
 
-    fn open_authority(&self) -> Result<Arc<FixtureJournalAuthority>, CoordinatorError> {
-        FixtureJournalAuthority::open(&self.authority, &self.database)
-    }
+    fn open_authority(&self) -> Result<Arc<FixtureJournalAuthority>, CoordinatorError> { FixtureJournalAuthority::open(&self.authority, &self.database) }
 
     fn open_with(&self, limits: CoordinatorLimits) -> Result<Arc<WorkspaceAccessCoordinator>, CoordinatorError> {
         WorkspaceAccessCoordinator::new(limits, self.holds.clone())
@@ -82,11 +69,7 @@ fn kernel_lock_excludes_another_coordinator_and_is_never_unlinked() {
 fn bootstrap_persists_restrictive_authority_and_pins_database_identity() {
     let mut f = Fixture::new();
     drop(f.open_authority().unwrap());
-    for (path, mode) in [
-        (f.authority.clone(), 0o700),
-        (f.authority.join("coordinator.lock"), 0o600),
-        (f.authority.join("authority.json"), 0o600),
-    ] {
+    for (path, mode) in [(f.authority.clone(), 0o700), (f.authority.join("coordinator.lock"), 0o600), (f.authority.join("authority.json"), 0o600),] {
         let meta = fs::symlink_metadata(path).unwrap();
         assert_eq!((meta.uid(), meta.mode() & 0o777), (unsafe { libc::geteuid() }, mode));
     }
@@ -114,11 +97,7 @@ fn missing_or_corrupt_record_never_silently_bootstraps_again() {
         let f = Fixture::new();
         drop(f.open_authority().unwrap());
         let record = f.authority.join("authority.json");
-        if corrupt {
-            fs::write(record, b"{truncated").unwrap();
-        } else {
-            fs::remove_file(record).unwrap();
-        }
+        if corrupt { fs::write(record, b"{truncated").unwrap(); } else { fs::remove_file(record).unwrap(); }
         assert!(matches!(f.open_authority(), Err(CoordinatorError::AuthorityMissing | CoordinatorError::AuthorityCorrupt)));
     }
 }
@@ -143,11 +122,7 @@ fn authority_symlinks_and_hardlinked_files_are_rejected() {
             drop(f.open_authority().unwrap());
             let (path, original) = (f.authority.join(node), f.authority.with_file_name(format!("saved-{node}")));
             fs::rename(&path, &original).unwrap();
-            if hardlink {
-                fs::hard_link(&original, &path).unwrap();
-            } else {
-                symlink(&original, &path).unwrap();
-            }
+            if hardlink { fs::hard_link(&original, &path).unwrap(); } else { symlink(&original, &path).unwrap(); }
             assert!(matches!(f.open_authority(), Err(CoordinatorError::InsecureAuthority)));
         }
     }
@@ -180,12 +155,7 @@ async fn queued_writer_cannot_be_overtaken_and_queue_cancellation_frees_capacity
     let coordinator = f.open_with(CoordinatorLimits { queue_capacity: 2, queue_timeout: Duration::from_secs(5) }).unwrap();
     let key = coordinator.project_key(&f.project).unwrap();
     let deadline = Instant::now() + Duration::from_secs(10);
-    let (a, b, c, d) = (
-        coordinator.new_owner(deadline),
-        coordinator.new_owner(deadline),
-        coordinator.new_owner(deadline),
-        coordinator.new_owner(deadline),
-    );
+    let (a, b, c, d) = (coordinator.new_owner(deadline), coordinator.new_owner(deadline), coordinator.new_owner(deadline), coordinator.new_owner(deadline),);
     let first = coordinator.acquire(&a, &key, AccessMode::Read).await.unwrap();
     let mut writer = Box::pin(coordinator.acquire(&b, &key, AccessMode::Mutate));
     assert!(tokio::time::timeout(Duration::from_millis(10), &mut writer).await.is_err());
@@ -292,9 +262,7 @@ fn missing_lock_or_abandoned_bootstrap_requires_explicit_operator_recovery() {
         let f = Fixture::new();
         drop(f.open_authority().unwrap());
         fs::remove_file(f.authority.join("coordinator.lock")).unwrap();
-        if remove_record {
-            fs::remove_file(f.authority.join("authority.json")).unwrap();
-        }
+        if remove_record { fs::remove_file(f.authority.join("authority.json")).unwrap(); }
         assert!(matches!(f.open_authority(), Err(CoordinatorError::AuthorityMissing)));
         assert!(!f.authority.join("coordinator.lock").exists());
     }
@@ -304,12 +272,8 @@ fn missing_lock_or_abandoned_bootstrap_requires_explicit_operator_recovery() {
 fn lock_is_exclusive_across_processes() {
     let f = Fixture::new();
     let _authority = f.open_authority().unwrap();
-    let status = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", "fixture_child_authority_probe", "--nocapture"])
-        .env("XCODE_COORDINATOR_TEST_ROOT", &f.authority)
-        .env("XCODE_COORDINATOR_TEST_DATABASE", &f.database)
-        .status()
-        .unwrap();
+    let status = std::process::Command::new(std::env::current_exe().unwrap()).args(["--exact", "fixture_child_authority_probe", "--nocapture"])
+        .env("XCODE_COORDINATOR_TEST_ROOT", &f.authority).env("XCODE_COORDINATOR_TEST_DATABASE", &f.database).status().unwrap();
     assert!(status.success());
 }
 
@@ -317,23 +281,15 @@ fn lock_is_exclusive_across_processes() {
 fn fixture_child_authority_probe() {
     let Some(root) = std::env::var_os("XCODE_COORDINATOR_TEST_ROOT") else { return };
     let database = std::env::var_os("XCODE_COORDINATOR_TEST_DATABASE").unwrap();
-    assert!(matches!(
-        FixtureJournalAuthority::open(&PathBuf::from(root), &PathBuf::from(database)),
-        Err(CoordinatorError::AuthorityBusy)
-    ));
+    assert!(matches!(FixtureJournalAuthority::open(&PathBuf::from(root), &PathBuf::from(database)), Err(CoordinatorError::AuthorityBusy)));
 }
 
-struct SlowHolds {
-    slow: AtomicU8,
-    released: tokio::sync::Notify,
-}
+struct SlowHolds { slow: AtomicU8, released: tokio::sync::Notify, }
 
 #[async_trait::async_trait]
 impl ProjectHoldCheck for SlowHolds {
     async fn is_held(&self, _: &ProjectKey) -> Result<bool, CoordinatorError> {
-        if self.slow.load(Ordering::SeqCst) != 0 {
-            self.released.notified().await;
-        }
+        if self.slow.load(Ordering::SeqCst) != 0 { self.released.notified().await; }
         Ok(false)
     }
 }
@@ -342,11 +298,7 @@ impl ProjectHoldCheck for SlowHolds {
 async fn hold_lookup_is_bounded_by_owner_deadline() {
     let f = Fixture::new();
     let holds = Arc::new(SlowHolds { slow: AtomicU8::new(1), released: tokio::sync::Notify::new() });
-    let coordinator = WorkspaceAccessCoordinator::new(
-        CoordinatorLimits { queue_capacity: 2, queue_timeout: Duration::from_secs(1) },
-        holds,
-    )
-    .unwrap();
+    let coordinator = WorkspaceAccessCoordinator::new(CoordinatorLimits {queue_capacity: 2, queue_timeout: Duration::from_secs(1)}, holds,).unwrap();
     let key = coordinator.project_key(&f.project).unwrap();
     let owner = coordinator.new_owner(Instant::now() + Duration::from_millis(20));
     assert!(matches!(coordinator.acquire(&owner, &key, AccessMode::Read).await, Err(CoordinatorError::DeadlineExpired)));
@@ -356,11 +308,7 @@ async fn hold_lookup_is_bounded_by_owner_deadline() {
 async fn revocation_cancels_pending_hold_lookup_without_waiting_for_storage() {
     let f = Fixture::new();
     let holds = Arc::new(SlowHolds { slow: AtomicU8::new(0), released: tokio::sync::Notify::new() });
-    let coordinator = WorkspaceAccessCoordinator::new(
-        CoordinatorLimits { queue_capacity: 2, queue_timeout: Duration::from_secs(1) },
-        holds.clone(),
-    )
-    .unwrap();
+    let coordinator = WorkspaceAccessCoordinator::new(CoordinatorLimits {queue_capacity: 2, queue_timeout: Duration::from_secs(1)}, holds.clone(),).unwrap();
     let key = coordinator.project_key(&f.project).unwrap();
     let owner = coordinator.new_owner(Instant::now() + Duration::from_secs(5));
     let permit = coordinator.acquire(&owner, &key, AccessMode::Read).await.unwrap();
@@ -368,10 +316,7 @@ async fn revocation_cancels_pending_hold_lookup_without_waiting_for_storage() {
     let mut dispatch = Box::pin(permit.check_dispatch());
     assert!(tokio::time::timeout(Duration::from_millis(10), &mut dispatch).await.is_err());
     owner.revoke();
-    assert_eq!(
-        tokio::time::timeout(Duration::from_millis(100), dispatch).await.unwrap(),
-        Err(CoordinatorError::OwnerRevoked)
-    );
+    assert_eq!(tokio::time::timeout(Duration::from_millis(100), dispatch).await.unwrap(), Err(CoordinatorError::OwnerRevoked));
 }
 
 #[tokio::test]
@@ -389,8 +334,7 @@ fn failed_legacy_transition_proof_cannot_publish_authority() {
     let f = Fixture::new();
     let result = FixtureJournalAuthority::open_with_bootstrap_check(&f.authority, &f.database, |database| {
         assert_eq!(database, f.database);
-        Err(CoordinatorError::LegacyTransitionUnproven)
-    });
+        Err(CoordinatorError::LegacyTransitionUnproven)});
     assert!(matches!(result, Err(CoordinatorError::LegacyTransitionUnproven)));
     assert!(!f.authority.join("authority.json").exists());
     assert!(matches!(f.open_authority(), Err(CoordinatorError::AuthorityMissing)));
@@ -402,14 +346,9 @@ fn legacy_transition_check_runs_only_for_bootstrap_and_under_the_kernel_lock() {
     let first = FixtureJournalAuthority::open_with_bootstrap_check(&f.authority, &f.database, |_| {
         assert!(matches!(f.open_authority(), Err(CoordinatorError::AuthorityBusy)));
         Ok(())
-    })
-    .unwrap();
+    }).unwrap();
     drop(first);
-    FixtureJournalAuthority::open_with_bootstrap_check(&f.authority, &f.database, |_| {
-        Err(CoordinatorError::LegacyTransitionUnproven)
-    })
-    .unwrap()
-    .check()
+    FixtureJournalAuthority::open_with_bootstrap_check(&f.authority, &f.database, |_| {Err(CoordinatorError::LegacyTransitionUnproven)}).unwrap().check()
     .unwrap();
 }
 
@@ -420,20 +359,14 @@ fn symlinked_authority_parent_is_rejected_before_creating_a_lock() {
     let (real, alias) = (root.join("real-parent"), root.join("alias-parent"));
     fs::create_dir(&real).unwrap();
     symlink(&real, &alias).unwrap();
-    assert!(matches!(
-        FixtureJournalAuthority::open(&alias.join("authority"), &f.database),
-        Err(CoordinatorError::InsecureAuthority)
-    ));
+    assert!(matches!(FixtureJournalAuthority::open(&alias.join("authority"), &f.database), Err(CoordinatorError::InsecureAuthority)));
     assert!(!real.join("authority").exists());
 }
 
 #[test]
 fn ordinary_missing_authority_open_does_not_poison_later_explicit_bootstrap() {
     let f = Fixture::new();
-    assert!(matches!(
-        FixtureJournalAuthority::open_existing(&f.authority, &f.database),
-        Err(CoordinatorError::LegacyTransitionUnproven)
-    ));
+    assert!(matches!(FixtureJournalAuthority::open_existing(&f.authority, &f.database), Err(CoordinatorError::LegacyTransitionUnproven)));
     assert!(!f.authority.exists());
     let authority = FixtureJournalAuthority::open_with_bootstrap_check(&f.authority, &f.database, |_| Ok(())).unwrap();
     authority.check().unwrap();
@@ -465,10 +398,7 @@ async fn hardlinked_project_alias_cannot_bypass_an_outstanding_permit() {
     let (key, alias_key) = (coordinator.project_key(&project).unwrap(), coordinator.project_key(&alias).unwrap());
     let owner = coordinator.new_owner(Instant::now() + Duration::from_secs(5));
     let _permit = coordinator.acquire(&owner, &key, AccessMode::Mutate).await.unwrap();
-    assert!(matches!(
-        coordinator.acquire(&owner, &alias_key, AccessMode::Read).await,
-        Err(CoordinatorError::ProjectAliasCollision)
-    ));
+    assert!(matches!(coordinator.acquire(&owner, &alias_key, AccessMode::Read).await, Err(CoordinatorError::ProjectAliasCollision)));
 }
 
 #[tokio::test]
@@ -493,10 +423,7 @@ fn v2_authority_pins_persistent_database_identity_without_rewriting_record() {
     fs::set_permissions(&f.database, fs::Permissions::from_mode(0o600)).unwrap();
     drop(f.open_authority().unwrap());
     let observed = observe(&f.database, IdentityKind::PrivateFile).unwrap();
-    let record = serde_json::to_vec(&serde_json::json!({
-        "version": 2, "uid": observed.uid, "database": observed, "enrollment": null
-    }))
-    .unwrap();
+    let record = serde_json::to_vec(&serde_json::json!({"version": 2, "uid": observed.uid, "database": observed, "enrollment": null})).unwrap();
     fs::write(f.authority.join("authority.json"), &record).unwrap();
     let authority = FixtureJournalAuthority::open_existing(&f.authority, &f.database).unwrap();
     authority.check().unwrap();

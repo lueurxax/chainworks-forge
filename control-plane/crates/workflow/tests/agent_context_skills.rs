@@ -12,15 +12,11 @@ static FIXTURE_COUNTER: AtomicUsize = AtomicUsize::new(0);
 const EXISTING_BUNDLES: [(&str, &str); 3] = [
     ("proposal-review-router", "examples/agents/skills/proposal-review-router/SKILL.md"),
     ("code-implementation", "examples/agents/skills/code-implementation/SKILL.md"),
-    ("implementation-audit", "examples/agents/skills/implementation-audit/SKILL.md"),
-];
+    ("implementation-audit", "examples/agents/skills/implementation-audit/SKILL.md"),];
 
 fn repository_root() -> PathBuf {
-    std::env::current_dir()
-        .unwrap()
-        .ancestors()
-        .find(|c| c.join("examples/workflows/full-mvp-live.yaml").is_file() && c.join("control-plane/Cargo.toml").is_file())
-        .map(Path::to_path_buf)
+    std::env::current_dir().unwrap().ancestors()
+        .find(|c| c.join("examples/workflows/full-mvp-live.yaml").is_file() && c.join("control-plane/Cargo.toml").is_file()).map(Path::to_path_buf)
         .expect("inside Chainworks repo")
 }
 
@@ -36,18 +32,14 @@ impl FixtureDir {
 
     fn write(&self, rel: &str, content: &str) -> PathBuf {
         let path = self.0.join(rel);
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).unwrap();
-        }
+        if let Some(parent) = path.parent() { fs::create_dir_all(parent).unwrap(); }
         fs::write(&path, content).unwrap();
         path
     }
 }
 
 impl Drop for FixtureDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
+    fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
 }
 
 fn workflow_yaml() -> &'static str {
@@ -89,15 +81,10 @@ fn recompile_snapshot(plan: &RunPlan, catalog: &Value, cat_path: &str) -> anyhow
     compiler::compile_from_snapshot_json(&plan.workflow_snapshot_json, &cat, cat_path)
 }
 
-fn owner_injected(plan: &RunPlan) -> Option<&str> {
-    plan.states["only_state"].owner.resolved_skill.as_ref().map(|s| s.injected_content.as_str())
-}
+fn owner_injected(plan: &RunPlan) -> Option<&str> { plan.states["only_state"].owner.resolved_skill.as_ref().map(|s| s.injected_content.as_str()) }
 
 #[derive(Debug, Deserialize)]
-struct CatalogParitySource {
-    skills: BTreeMap<String, serde_yaml::Value>,
-    agents: Vec<CatalogParityAgentSource>,
-}
+struct CatalogParitySource { skills: BTreeMap<String, serde_yaml::Value>, agents: Vec<CatalogParityAgentSource>, }
 
 #[derive(Debug, Deserialize)]
 struct CatalogParityAgentSource {
@@ -115,19 +102,12 @@ struct CatalogParityWorktreePolicy {
 }
 
 #[derive(Debug, Deserialize)]
-struct CatalogParityFixture {
-    unrelated_skills_sha256: String,
-    affected_agents: Vec<CatalogParityExpectedAgent>,
-}
+struct CatalogParityFixture { unrelated_skills_sha256: String, affected_agents: Vec<CatalogParityExpectedAgent>, }
 
 #[derive(Debug, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 struct CatalogParityExpectedAgent {
-    agent_id: String,
-    skill_ref: String,
-    permission_profile: String,
-    outputs: Vec<String>,
-    output_contract: String,
-    worktree_write_enabled: bool,
+    agent_id: String, skill_ref: String, permission_profile: String,
+    outputs: Vec<String>, output_contract: String, worktree_write_enabled: bool,
 }
 
 #[test]
@@ -140,15 +120,12 @@ fn active_catalog_preserves_affected_contracts_and_unrelated_skill_bytes() {
         ("proposal_review_router_skill", "skills/proposal-review-router"),
         ("code_writer_core", "skills/code-implementation"),
         ("proposal_implementation_audit", "skills/implementation-audit"),
-        ("security_checker_core", "skills/security-review"),
-        ("prepush_review_core", "skills/prepush-review"),
-    ];
+        ("security_checker_core", "skills/security-review"), ("prepush_review_core", "skills/prepush-review"),];
     let ids: Vec<&str> = affected.iter().map(|(id, _)| *id).collect();
     let mut actual: Vec<_> = src.agents.iter().filter_map(|a| {
         let sr = a.skill_ref.as_deref()?;
         ids.contains(&sr).then(|| CatalogParityExpectedAgent {
-            agent_id: a.id.clone(),
-            skill_ref: sr.to_string(),
+            agent_id: a.id.clone(), skill_ref: sr.to_string(),
             permission_profile: a.permission_profile.clone().unwrap_or_default(),
             outputs: a.outputs.clone(),
             output_contract: a.output_contract.clone().unwrap_or_default(),
@@ -165,10 +142,8 @@ fn active_catalog_preserves_affected_contracts_and_unrelated_skill_bytes() {
         assert_eq!(skill["type"], "external_skill");
         assert_eq!(skill["path"], path);
     }
-    let unrelated: BTreeMap<_, _> = src.skills.iter()
-        .filter(|(id, _)| !ids.contains(&id.as_str()))
-        .map(|(id, def)| (id.clone(), serde_json::to_value(def).unwrap()))
-        .collect();
+    let unrelated: BTreeMap<_, _> = src.skills.iter().filter(|(id, _)| !ids.contains(&id.as_str()))
+        .map(|(id, def)| (id.clone(), serde_json::to_value(def).unwrap())).collect();
     assert_eq!(sha256_hex(&serde_json::to_vec(&unrelated).unwrap()), fix.unrelated_skills_sha256);
 }
 
@@ -189,11 +164,7 @@ fn pick_agents(src: &Value, ids: &[&str]) -> Value {
 
 fn selected_workflow_task(wf: &Value, state_id: &str, task_name: &str) -> Value {
     let run = &wf["states"][state_id]["run"];
-    ["parallel", "sequence", "then"].iter()
-        .filter_map(|lane| run[*lane].as_array())
-        .flatten()
-        .find(|t| t["task"] == task_name)
-        .cloned()
+    ["parallel", "sequence", "then"].iter().filter_map(|lane| run[*lane].as_array()).flatten().find(|t| t["task"] == task_name).cloned()
         .unwrap_or_else(|| panic!("task {task_name} must exist in {state_id}"))
 }
 
@@ -218,16 +189,14 @@ fn current_review_skill_surface(root: &Path) -> Value {
             workflow_tasks.insert(format!("{wf_file}:state_9_implementation_reviewed:{task_name}"), src);
         }
     }
-    let bundles: serde_json::Map<_, _> = EXISTING_BUNDLES.into_iter()
-        .map(|(id, rel)| (id.into(), json!(sha256_hex(&fs::read(root.join(rel)).unwrap()))))
+    let bundles: serde_json::Map<_, _> = EXISTING_BUNDLES.into_iter().map(|(id, rel)| (id.into(), json!(sha256_hex(&fs::read(root.join(rel)).unwrap()))))
         .collect();
     json!({
         "inline_skill_definitions": pick_obj(&catalog, "skills", &["security_checker_core", "prepush_review_core"]),
         "agents": pick_agents(&catalog, &["security_checker", "prepush_code_reviewer"]),
         "backend_profiles": pick_obj(&catalog, "backend_profiles", &["claude_security_high", "claude_prepush_medium", "antigravity_prepush"]),
         "permission_profiles": pick_obj(&catalog, "permission_profiles", &["RO_VERIFY", "RO_PREPUSH_VERIFY"]),
-        "workflow_tasks": workflow_tasks,
-        "existing_bundle_sha256": bundles,
+        "workflow_tasks": workflow_tasks, "existing_bundle_sha256": bundles,
     })
 }
 
@@ -246,8 +215,7 @@ fn expected_migrated_review_surface(mut s: Value) -> Value {
     s["agents"]["prepush_code_reviewer"]["backend_profile"] = json!("antigravity_prepush");
     s["backend_profiles"]["antigravity_prepush"] = json!({
         "provider": "antigravity_acp", "model": "gemini-4-hydrogen", "effort": "high",
-        "max_turns": 12, "structured_output": "required", "mcp": [], "runtime_profile": "antigravity_cli_acp",
-    });
+        "max_turns": 12, "structured_output": "required", "mcp": [], "runtime_profile": "antigravity_cli_acp",});
     let cmds = s["permission_profiles"]["RO_VERIFY"]["shell"]["allow"].as_array_mut().unwrap();
     for (action, gate) in [("build", "build"), ("test", "fast")] {
         let prev = json!(format!("xcodebuild -project \"Chainworks Forge.xcodeproj\" -scheme \"Chainworks Forge\" -destination \"platform=macOS\" {action}"));
@@ -273,32 +241,23 @@ fn security_and_prepush_migration_preserves_complete_before_state() {
 
     let mut ptrs: Vec<String> = Vec::new();
     let a_fields = ["backend_profile", "permission_profile", "required_tools/0", "inputs/0", "outputs/0", "output_contract", "requires_human_approval"];
-    for a in ["security_checker", "prepush_code_reviewer"] {
-        ptrs.extend(a_fields.iter().map(|f| format!("/agents/{a}/{f}")));
-    }
+    for a in ["security_checker", "prepush_code_reviewer"] { ptrs.extend(a_fields.iter().map(|f| format!("/agents/{a}/{f}"))); }
     let bp_cases: [(&str, &[&str]); 3] = [
         ("claude_security_high", &["provider", "model", "mcp/0"]),
         ("claude_prepush_medium", &["provider", "model", "mcp"]),
         ("antigravity_prepush", &["provider", "model", "effort", "mcp"]),
     ];
-    for (p, fields) in bp_cases {
-        ptrs.extend(fields.iter().map(|f| format!("/backend_profiles/{p}/{f}")));
-    }
+    for (p, fields) in bp_cases { ptrs.extend(fields.iter().map(|f| format!("/backend_profiles/{p}/{f}"))); }
     let pp_cases: [(&str, &[&str]); 2] = [
         ("RO_VERIFY", &["git/status", "filesystem/write/0", "xcode_headless/read", "xcode_headless/gates/0"]),
-        ("RO_PREPUSH_VERIFY", &["git/status", "filesystem/write/0"]),
-    ];
-    for (p, fields) in pp_cases {
-        ptrs.extend(fields.iter().map(|f| format!("/permission_profiles/{p}/{f}")));
-    }
+        ("RO_PREPUSH_VERIFY", &["git/status", "filesystem/write/0"]),];
+    for (p, fields) in pp_cases { ptrs.extend(fields.iter().map(|f| format!("/permission_profiles/{p}/{f}"))); }
     for key in [
         "full-mvp-live.yaml:state_9_implementation_reviewed:check_implementation_security",
         "full-mvp-live.yaml:state_9_implementation_reviewed:prepush_review",
         "workflow.yaml:state_9_implementation_reviewed:review_security",
         "workflow.yaml:state_9_implementation_reviewed:review_before_push",
-    ] {
-        ptrs.extend(["task", "inputs/0", "compiled_phase", "compiled_parallel"].iter().map(|f| format!("/workflow_tasks/{key}/{f}")));
-    }
+    ] { ptrs.extend(["task", "inputs/0", "compiled_phase", "compiled_parallel"].iter().map(|f| format!("/workflow_tasks/{key}/{f}"))); }
     for ptr in &ptrs {
         let mut m = expected.clone();
         *m.pointer_mut(ptr).unwrap_or_else(|| panic!("missing {ptr}")) = json!("mutated");
@@ -328,10 +287,7 @@ fn security_and_prepush_migration_preserves_complete_before_state() {
 #[test]
 fn active_security_and_prepush_bundles_are_strict_single_file_documents() {
     let root = repository_root();
-    for (rel, name) in [
-        ("examples/agents/skills/security-review", "security-review"),
-        ("examples/agents/skills/prepush-review", "prepush-review"),
-    ] {
+    for (rel, name) in [("examples/agents/skills/security-review", "security-review"), ("examples/agents/skills/prepush-review", "prepush-review"),] {
         let dir = root.join(rel);
         let entries: Vec<_> = fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
         assert_eq!(entries, ["SKILL.md"]);
@@ -371,16 +327,12 @@ fn security_and_prepush_frozen_bundles_ignore_live_source_drift() {
     for name in ["check_implementation_security", "prepush_review"] {
         let (ia, fa) = (task_agent(&initial, name), task_agent(&frozen, name));
         assert_eq!(fa.skill_snapshot_hash, ia.skill_snapshot_hash);
-        assert_eq!(
-            fa.resolved_skill.as_ref().map(|s| &s.injected_content),
-            ia.resolved_skill.as_ref().map(|s| &s.injected_content)
-        );
+        assert_eq!(fa.resolved_skill.as_ref().map(|s| &s.injected_content), ia.resolved_skill.as_ref().map(|s| &s.injected_content));
     }
 
     let muts: [(&str, fn(&Value) -> Value); 2] = [
         ("skill_md", |v| json!(format!("{}\nmutation", v.as_str().unwrap()))),
-        ("skill_bundle_sha256", |_| json!("0".repeat(64))),
-    ];
+        ("skill_bundle_sha256", |_| json!("0".repeat(64))),];
     for sid in ["security_checker_core", "prepush_review_core"] {
         for (field, mutate) in muts {
             let mut m = catalog.clone();
@@ -541,8 +493,7 @@ fn strict_bundle_rejects_oversized_malformed_and_non_utf8_documents() {
     let cases: [(&[u8], &str); 3] = [
         (oversized.as_bytes(), "exceeds 65536 bytes"),
         (b"---\nname: test-skill\ndescription: Unclosed procedure.\nDo work.\n", "frontmatter is not closed"),
-        (b"---\nname: test-skill\ndescription: Invalid UTF-8.\n---\n\xff\n", "valid UTF-8"),
-    ];
+        (b"---\nname: test-skill\ndescription: Invalid UTF-8.\n---\n\xff\n", "valid UTF-8"),];
     for (bytes, expected) in cases {
         let p = root.0.join("skills/test-skill/SKILL.md");
         fs::create_dir_all(p.parent().unwrap()).unwrap();
