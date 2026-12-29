@@ -2073,6 +2073,10 @@ pub async fn requeue_running_invoke_agent_on_startup_tx(
         let notes_json = serde_json::json!({
             "p082_recovery_matrix_readback": p082_readback_with_summary,
         });
+        sqlx::query("SAVEPOINT p082_record_repair")
+            .execute(&mut **tx)
+            .await
+            .context("create savepoint for P082 startup repair record")?;
         let record_result = super::startup_repairs::record_tx(
             &mut **tx,
             &repair_id,
@@ -2082,6 +2086,16 @@ pub async fn requeue_running_invoke_agent_on_startup_tx(
             Some(&notes_json.to_string()),
         )
         .await;
+        if record_result.is_err() {
+            sqlx::query("ROLLBACK TO SAVEPOINT p082_record_repair")
+                .execute(&mut **tx)
+                .await
+                .context("rollback savepoint for P082 startup repair conflict")?;
+        }
+        sqlx::query("RELEASE SAVEPOINT p082_record_repair")
+            .execute(&mut **tx)
+            .await
+            .context("release savepoint for P082 startup repair record")?;
         if record_result.is_err() {
             let existing_notes: Option<String> =
                 sqlx::query_scalar("SELECT notes FROM startup_repairs WHERE id = $1")
@@ -2147,12 +2161,12 @@ pub async fn requeue_running_invoke_agent_on_startup_tx(
                                 "next_retry_or_backoff_time".to_string(),
                                 serde_json::Value::String(scheduled_at_rfc3339.clone()),
                             );
-                            let _ =
-                                sqlx::query("UPDATE startup_repairs SET notes = $1 WHERE id = $2")
-                                    .bind(notes_json.to_string())
-                                    .bind(&repair_id)
-                                    .execute(&mut **tx)
-                                    .await;
+                            sqlx::query("UPDATE startup_repairs SET notes = $1 WHERE id = $2")
+                                .bind(notes_json.to_string())
+                                .bind(&repair_id)
+                                .execute(&mut **tx)
+                                .await
+                                .context("update startup_repairs notes for P082-R01 replay")?;
                         }
                     }
                 }
