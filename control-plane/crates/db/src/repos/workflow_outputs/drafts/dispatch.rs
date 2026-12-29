@@ -345,7 +345,7 @@ pub async fn summary(pool: &PgPool, run_id: RunId) -> Result<Value> {
     let rows = sqlx::query(
         "SELECT r.draft_revision_id,r.parent_revision_id,r.source_agent_execution_id,
          r.settling_agent_execution_id,r.output_hashes_json,
-         (SELECT CASE forge.field(c.checks_json,'$.passed') WHEN 'true' THEN 1::bigint WHEN 'false' THEN 0::bigint ELSE forge.field(c.checks_json,'$.passed')::bigint END FROM workflow_proposal_draft_checks c
+         (SELECT CASE forge.field(c.checks_json,'$.passed') WHEN 'true' THEN true WHEN '1' THEN true WHEN 'false' THEN false WHEN '0' THEN false ELSE NULL END FROM workflow_proposal_draft_checks c
           WHERE c.draft_revision_id=r.draft_revision_id ORDER BY c.created_at DESC,c.checks_hash DESC LIMIT 1) AS checks_passed,
          (SELECT forge.field(c.checks_json,'$.check_version') FROM workflow_proposal_draft_checks c
           WHERE c.draft_revision_id=r.draft_revision_id ORDER BY c.created_at DESC,c.checks_hash DESC LIMIT 1) AS check_version
