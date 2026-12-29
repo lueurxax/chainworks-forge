@@ -267,7 +267,7 @@ async fn p113_provider_mission_seed_survives_history_and_sources_file_and_record
             prompt[start..start + marker.len()].to_owned()
         };
         let producer = domain::ids::AgentExecutionId::new().to_string();
-        sqlx::query("INSERT INTO agent_executions(id,stage_execution_id,agent_id,provider,status,started_at) VALUES($1,$2,$3,'codex_acp','running','2026-12-09T00:00:00Z')")
+        sqlx::query("INSERT INTO agent_executions(id,stage_execution_id,owner_id,agent_id,provider,status,started_at) VALUES($1,$2,$2,$3,'codex_acp','running','2026-12-09T00:00:00Z')")
             .bind(&producer).bind(&f.stage).bind(role).execute(&f.pool).await?;
         let recipient = Recipient::Agent {
             run_id: f.run,
@@ -297,7 +297,7 @@ async fn p113_provider_mission_seed_survives_history_and_sources_file_and_record
         } else {
             access::admit_provider_release(&f.pool, &recipient, &[]).await?;
             if profile == "legacy_worktree_current" {
-                let initial: String = sqlx::query_scalar("SELECT sources_json FROM review_source_release_admissions WHERE run_id=$1 AND forge.field(recipient_json,'$.agent_execution_id')=$2 ORDER BY rowid DESC LIMIT 1")
+                let initial: String = sqlx::query_scalar("SELECT facts->>'sources_json' FROM public.publication_guards WHERE store_id=current_setting('chainworks.store_id') AND relation='control_review_source_release_admissions' AND facts->>'run_id'=$1 AND forge.field(facts->>'recipient_json','$.agent_execution_id')=$2 ORDER BY (facts->>'admission_order')::bigint DESC LIMIT 1")
                     .bind(f.run.to_string()).bind(&producer).fetch_one(&f.pool).await?;
                 assert!(
                     matches!(serde_json::from_str::<Vec<SourceProvenance>>(&initial)?.as_slice(), [SourceProvenance::IdeaSeed{run_id,..}] if *run_id == f.run)
@@ -469,7 +469,7 @@ async fn p113_provider_mission_seed_survives_history_and_sources_file_and_record
         if matches!(profile, "current" | "legacy_worktree_current") {
             access::admit_provider_continuation(&f.pool, &recipient).await?;
 
-            let stored:String=sqlx::query_scalar("SELECT sources_json FROM review_source_release_admissions WHERE run_id=$1 AND forge.field(recipient_json,'$.agent_execution_id')=$2 ORDER BY rowid DESC LIMIT 1").bind(f.run.to_string()).bind(&producer).fetch_one(&f.pool).await?;
+            let stored:String=sqlx::query_scalar("SELECT facts->>'sources_json' FROM public.publication_guards WHERE store_id=current_setting('chainworks.store_id') AND relation='control_review_source_release_admissions' AND facts->>'run_id'=$1 AND forge.field(facts->>'recipient_json','$.agent_execution_id')=$2 ORDER BY (facts->>'admission_order')::bigint DESC LIMIT 1").bind(f.run.to_string()).bind(&producer).fetch_one(&f.pool).await?;
             assert!(serde_json::from_str::<Vec<SourceProvenance>>(&stored)?
                 .iter()
                 .any(|s| matches!(s, SourceProvenance::IdeaSeed { .. })));
