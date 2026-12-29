@@ -187,7 +187,7 @@ def storage_costs(directory, source, binary):
     reg = data['registration']
     require(reg == load(directory/'costs/registration.json') and
             reg['source'] == source and reg['binary'] == binary and
-            reg['observer'] == sha256(ROOT/'docs/evidence/2026-12-22-p117-pg/final/postgres-costs.py'),
+            reg['observer'] == sha256(ROOT/'scripts/p117/postgres_costs.py'),
             'cost registration')
     require([[r['tier'], r['arm']] for r in data['records']] == reg['order']
             == [[1,'F'], [1,'A'], [10,'A'], [10,'F']], 'cost population')

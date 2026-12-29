@@ -1,9 +1,0 @@
-{
-  "scope": "All PostgreSQL container receipts for P117 R7, including interrupted attempts and two interrupted starts checked separately by name and confirmed id",
-  "receipts": 60,
-  "distinct": 60,
-  "interrupted_starts": 2,
-  "intent_ids_sha256": "65778bfa4c1afc4a9d2aaf2f101e04acc4b0522aa57e75e0b5fa0eb23b9ebfba",
-  "checked_utc": "2026-12-24T01:08:11.446249+00:00",
-  "present": []
-}

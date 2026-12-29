@@ -1,9 +1,0 @@
-   Compiling workflow v0.1.0 (/Users/test/chainworks-p117-paPGc0B7/paired/control-plane/crates/workflow)
-    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.67s
-     Running unittests examples/p117_profiles.rs (/Users/test/Library/Caches/Chainworks Forge/cargo-target/p117-r5-paPGc0B7-ui/debug/examples/p117_profiles-70c892f64d454a3b)
-
-running 1 test
-test p117_profile_matrix_covers_routes_and_real_adapters ... ok
-
-test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.36s
-

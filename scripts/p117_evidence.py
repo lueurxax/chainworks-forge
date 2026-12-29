@@ -51,11 +51,6 @@ def source_manifest():
         paths.update(p for p in (ROOT / tree).rglob('*') if p.is_file()
                      and not {'__pycache__','xcuserdata','.git','.DS_Store'}.intersection(p.parts)
                      and p.suffix != '.pyc' and not _generated_runtime_output(p))
-    study = ROOT / 'docs/evidence/2026-12-12-p117-r5/blind-study'
-    paths.update([study/'study.py', study/'supplier.py'])
-    from p117_observer_calibration import PROBE
-    paths.update([ROOT / PROBE,
-                  ROOT / 'docs/evidence/2026-12-22-p117-pg/final/postgres-costs.py'])
     return {str(p.relative_to(ROOT)): sha256(p) for p in sorted(paths)}
 
 

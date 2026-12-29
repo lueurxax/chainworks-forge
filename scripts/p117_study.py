@@ -11,7 +11,14 @@ from p117_evidence import ROOT, sha256, verify_candidate, manifest_digest, sourc
 from p117_postgres import archive_labs
 import p117_study_protocol as protocol
 
-STUDY = ROOT / 'docs/evidence/2026-12-12-p117-r5/blind-study'
+STUDY = ROOT / 'scripts/p117/study'
+
+
+def load():
+    spec = importlib.util.spec_from_file_location('p117_study', STUDY / 'study.py')
+    study = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(study)
+    return study
 
 
 def main():
@@ -36,9 +43,7 @@ def main():
     with marker.open('x') as stream:
         json.dump({'source_sha256': source, 'inputs': inputs, 'protocol': protocol.VERSION, 'pin': protocol.PIN, 'binary_sha256': registration['binary_sha256'],
                    'smoke': args.smoke, 'owner': 'postgresql'}, stream, indent=2)
-    spec = importlib.util.spec_from_file_location('p117_study', STUDY / 'study.py')
-    study = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(study)
+    study = load()
     with archive_labs(args.out) as Lab, patch.object(study, 'Lab', Lab):
         status = protocol.execute(study)
     verify_candidate(binary, registration['binary_sha256'])

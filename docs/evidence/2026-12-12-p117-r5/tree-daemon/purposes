@@ -1,9 +1,0 @@
-Synthetic Linux versioned daemon protocol for scoped process-tree readback
-Each trace in a newly created test-specific root. Distinct scratch subdirectory per peer.
-Observer: compiled program and scripts, predeclared event and control reports.
-Supervisor: test setup, local control credentials and private paths, operator MCP, read-only snapshot verification.
-Control plane: immutable sources, homes and process configuration, trace/logging, database journals and object store, internal run projections.
-Writer and reader: code and runtime resources, stdio for ACP, isolated scratch. Challenge input originates as fresh random data at the writer after launch.
-Forbidden: outputs/challenge.md, outputs/proof.md, all intermediate results passed on disk, including unclassified and cross-process scratch.
-Inject a crash only when the isolated run is waiting for approval, reread generation 1 and the original approval, then verify proof from generation 2 after restart.
-Any incomplete trace, unclassified operation or failed assertion withholds qualification. No production service involved.

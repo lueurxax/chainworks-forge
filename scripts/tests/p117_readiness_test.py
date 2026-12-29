@@ -1,4 +1,5 @@
 """Independent acceptance checks reject missing, stale or substituted observations."""
+import importlib.util
 from pathlib import Path
 import tempfile
 import unittest
@@ -219,6 +220,29 @@ class Acceptance(unittest.TestCase):
                                            obligations=ready.acceptance.obligations()))
         with self.assertRaises(ValueError):
             ready.complete_trials(data)
+
+
+class CostTests(unittest.TestCase):
+    def test_the_cost_script_writes_what_acceptance_reads(self):
+        spec = importlib.util.spec_from_file_location('postgres_costs', ready.ROOT/'scripts/p117/postgres_costs.py')
+        costs = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(costs)
+        points = [dict(inserted=n, redo=5) for n in (10, 20, 40)]
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name)
+            (root/'costs').mkdir()
+            registration = dict(source='s', binary='b', order=[list(row) for row in costs.SEQUENCE],
+                                observer=ready.sha256(Path(costs.__file__)))
+            records = []
+            for tier, arm in costs.SEQUENCE:
+                window = root/f'costs/window-{tier}-{arm}.json'
+                window.write_text('{}')
+                stats = [dict(system_id=f'{tier}{arm}', vacuum=n, dead=0) for n in (0, 0, 1)]
+                records.append(dict(tier=tier, arm=arm, status='observed', window_sha256=ready.sha256(window),
+                                    **dict(zip(('initial', 'before', 'after'), stats)), **costs.measured(points)))
+            (root/'costs/registration.json').write_text(json.dumps(registration))
+            (root/'costs/summary.json').write_text(json.dumps(dict(registration=registration, records=records)))
+            ready.storage_costs(root, 's', 'b')
 
 
 if __name__ == '__main__':

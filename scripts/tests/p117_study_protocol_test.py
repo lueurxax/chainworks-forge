@@ -1,10 +1,12 @@
 """The registered editor may retain a rejected draft. Only its author chooses a disposition."""
 import json
 from pathlib import Path
+import subprocess
 import sys
 import unittest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+SCRIPTS = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(SCRIPTS))
 import p117_study_protocol as protocol
 
 
@@ -58,6 +60,15 @@ class DraftTests(unittest.TestCase):
             self.assertEqual(item['properties']['reason']['minLength'], 1)
         with self.assertRaises(ValueError):
             protocol.grade_schema({})
+
+
+class StudyTests(unittest.TestCase):
+    def test_the_study_finds_its_drivers(self):
+        # A fresh interpreter, because the study puts its drivers first on sys.path.
+        load = f'import sys; sys.path.insert(0, {str(SCRIPTS)!r}); import p117_study; p117_study.load()'
+        done = subprocess.run([sys.executable, '-E', '-B', '-c', load], cwd=SCRIPTS.parent,
+                              capture_output=True, text=True, timeout=60)
+        self.assertEqual(done.returncode, 0, done.stderr)
 
 
 if __name__ == '__main__':

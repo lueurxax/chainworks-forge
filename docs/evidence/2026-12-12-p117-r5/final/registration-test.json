@@ -1,8 +1,0 @@
-{
-  "scope": "registration and empty search on two idle test fixtures, no commands issued and no timing claim",
-  "binary": "4874531f7ee813271a6bd9ff04a1e9a60217c834702230eb896f98bce379a9f2",
-  "driver": "9762299c1986ec120d36cf4138eaaf88d905c1d4d933ec5eb1ec911439728a05",
-  "scope_matches": true,
-  "empty_page": true,
-  "method": "review_history.search.v1"
-}

@@ -1,8 +1,0 @@
-{
-  "scope": "all temporary PostgreSQL owner IDs retained in this R7 run directory, including failed attempts",
-  "receipts": 24,
-  "distinct": 24,
-  "intent_ids_sha256": "dd4b38a3152d866632f1c1747ae32688ba15215c205cd65a40c79eca8ece2c00",
-  "checked_utc": "2026-12-23T13:00:32.946662+00:00",
-  "present": []
-}

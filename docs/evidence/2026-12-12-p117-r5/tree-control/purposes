@@ -1,3 +1,0 @@
-process purpose: static control binary and /proc/self/exe lookup
-first and restart: legacy/{idea.md,missing.md,absent-child} and writer/{payload.tmp,renamed} forbidden controls
-markers for pid reporting, stderr for tracer diagnostics

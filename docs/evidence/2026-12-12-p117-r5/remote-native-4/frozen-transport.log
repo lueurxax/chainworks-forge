@@ -1,9 +1,0 @@
-   Compiling workflow v0.1.0 (/Users/test/chainworks-p117-paPGc0B7/paired/control-plane/crates/workflow)
-    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.15s
-     Running tests/integration.rs (/Users/test/Library/Caches/Chainworks Forge/cargo-target/p117-r5-paPGc0B7-ui/debug/deps/integration-eb4e5ed8c4659314)
-
-running 1 test
-test p117_transport_is_frozen_and_legacy_snapshots_keep_the_file_contract ... ok
-
-test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 52 filtered out; finished in 0.24s
-

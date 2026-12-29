@@ -21,7 +21,7 @@ BARRIER = 'p117-barrier'
 EVENTS = ('exec,fork,exit,lookup,open,create,write,close,access,stat,mmap,rename,'
           'unlink,truncate,clone,copyfile,link,readlink,readdir,getattrlist,exchangedata')
 MARKER = re.compile(r'p117-(?:original|renamed|never-created)-(?:parent|child)|' + BARRIER)
-PROBE = Path('docs/evidence/2026-12-12-p117-r5/observations-1/probe-1.c')
+PROBE = Path('scripts/p117/observer_probe.c')
 CONTROL = re.compile(r'(parent|child) (\d+) parent_pid=(\d+) missing_stat=ENOENT operations=6')
 
 
