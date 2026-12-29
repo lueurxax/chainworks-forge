@@ -5054,368 +5054,229 @@ impl Drop for AcpTransportSession {
     }
 }
 
+// boundary-no-op: waveak-ak2 test-only compaction; no ACP wire or permission contract change
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
     use std::io::Write;
 
-    fn expected_output_spec() -> ExpectedOutputSpec {
+    fn expected_output(name: &str, path: &str, label: &str) -> ExpectedOutputSpec {
         ExpectedOutputSpec {
-            output_name: String::new(),
-            target_path: String::new(),
-            display_label: String::new(),
-            max_bytes: 1024,
-            aggregate_acceptance_cap_bytes: 4096,
-            authorized_roots: vec![],
+            output_name: name.into(), target_path: path.into(), display_label: label.into(),
+            max_bytes: 1024, aggregate_acceptance_cap_bytes: 4096, authorized_roots: vec![],
             ..crate::test_records::test_expected_output()
         }
     }
-
-    fn expected_output(name: &str, path: &str, label: &str) -> ExpectedOutputSpec {
+    fn expected_output_with_root(name: &str, path: &str, label: &str, max_bytes: u64, contract_id: Option<&str>) -> ExpectedOutputSpec {
         ExpectedOutputSpec {
-            output_name: name.to_string(),
-            target_path: path.to_string(),
-            display_label: label.to_string(),
-            ..expected_output_spec()
-        }
-    }
-
-    fn expected_output_with_root(
-        name: &str,
-        path: &str,
-        label: &str,
-        max_bytes: u64,
-        contract_id: Option<&str>,
-    ) -> ExpectedOutputSpec {
-        ExpectedOutputSpec {
-            max_bytes,
-            aggregate_acceptance_cap_bytes: if max_bytes < 1024 { 64 } else { 4096 },
+            max_bytes, aggregate_acceptance_cap_bytes: if max_bytes < 1024 { 64 } else { 4096 },
             contract_id: contract_id.map(str::to_string),
-            authorized_roots: vec![domain::discovery::AuthorizedRoot {
-                root_class: domain::discovery::OutputRootClass::ChainworksMetaRoot,
-                root_path: "/tmp/run".to_string(),
-            }],
+            authorized_roots: vec![domain::discovery::AuthorizedRoot { root_class: domain::discovery::OutputRootClass::ChainworksMetaRoot, root_path: "/tmp/run".into() }],
             ..expected_output(name, path, label)
         }
     }
-
-    fn test_tracker() -> RuntimeReceiptTracker {
-        RuntimeReceiptTracker::new(chrono::Utc::now(), Instant::now())
+    fn test_tracker() -> RuntimeReceiptTracker { RuntimeReceiptTracker::new(chrono::Utc::now(), Instant::now()) }
+    fn failed_receipt(t: &RuntimeReceiptTracker, provider: &str, phase: &str) -> AcpRuntimeReceipt {
+        t.build(provider, None, "provider-session-1", None, false, false, "failed", Some(phase.into()))
     }
-
-    fn build_failed_receipt(
-        tracker: &RuntimeReceiptTracker,
-        provider: &str,
-        phase: &str,
-    ) -> AcpRuntimeReceipt {
-        tracker.build(
-            provider,
-            None,
-            "provider-session-1",
-            None,
-            false,
-            false,
-            "failed",
-            Some(phase.to_string()),
-        )
-    }
-
-    fn claude_session_fixture() -> (tempfile::TempDir, std::fs::File, ClaudeLocalActivityMonitor) {
-        let tempdir = tempfile::tempdir().expect("tempdir");
-        let path = tempdir.path().join("session.jsonl");
+    fn claude_fixture() -> (tempfile::TempDir, std::fs::File, ClaudeLocalActivityMonitor) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("session.jsonl");
         let file = std::fs::File::create(&path).expect("transcript");
-        let monitor = ClaudeLocalActivityMonitor::new_for_path(path);
-        (tempdir, file, monitor)
+        (dir, file, ClaudeLocalActivityMonitor::new_for_path(path))
     }
-
-    fn codex_session_fixture() -> (tempfile::TempDir, PathBuf, CodexLocalActivityMonitor) {
-        let tempdir = tempfile::tempdir().expect("tempdir");
-        let path = tempdir.path().join("codex-session.jsonl");
-        let monitor = CodexLocalActivityMonitor::new_for_path(path.clone());
-        (tempdir, path, monitor)
+    fn codex_fixture() -> (tempfile::TempDir, PathBuf, CodexLocalActivityMonitor) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("codex-session.jsonl");
+        (dir, path.clone(), CodexLocalActivityMonitor::new_for_path(path))
     }
-
-    fn test_codex_request(workspace_root: String, prompt: &str) -> ExecutionRequest {
+    fn codex_request(workspace_root: String, prompt: &str) -> ExecutionRequest {
         ExecutionRequest {
-            run_id: domain::ids::RunId::new(),
-            stage_id: "stage-1".to_string(),
-            attempt_number: 1,
-            agent_id: "agent-1".to_string(),
-            provider: "codex".to_string(),
-            workspace_root,
-            prompt: prompt.to_string(),
+            run_id: domain::ids::RunId::new(), stage_id: "stage-1".into(), attempt_number: 1,
+            agent_id: "agent-1".into(), provider: "codex".into(), workspace_root, prompt: prompt.into(),
             legacy_broad_discovery_policy: domain::discovery::LegacyBroadDiscoveryPolicy::Disabled,
-            owner_kind: "stage_execution".to_string(),
-            ..crate::test_requests::execution_request()
+            owner_kind: "stage_execution".into(), ..crate::test_requests::execution_request()
         }
     }
-
-    fn append_line(file: &mut std::fs::File, line: &str) {
-        writeln!(file, "{line}").expect("write line");
-        file.flush().expect("flush line");
+    fn append_line(file: &mut std::fs::File, line: &str) { writeln!(file, "{line}").expect("write line"); file.flush().expect("flush line"); }
+    fn sdk_msg(message: Value) -> Value { json!({"method": "_claude/sdkMessage", "params": {"message": message}}) }
+    fn update_msg(session_id: &str, update: Value) -> Value { json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": session_id, "update": update}}) }
+    fn p079_write(input: Value, options: Value) -> Value { json!({"toolCall": {"name": "write_file", "input": input}, "options": options}) }
+    fn note_perm_roundtrip(tracker: &mut RuntimeReceiptTracker, id: &str, params: &Value) {
+        let id_json: Value = id.parse::<u64>().map(Value::from).unwrap_or_else(|_| json!(id));
+        let grant = build_permission_grant(&id_json, params).expect("grant");
+        tracker.note_permission_request(id, Some(summarize_permission_request(&id_json, params)), json_for_runtime_receipt(params));
+        tracker.note_permission_grant_sent(id, Some(summarize_permission_grant(&grant)), json_for_runtime_receipt(&grant));
     }
-
-    fn sdk_msg(message: Value) -> Value {
-        json!({"method": "_claude/sdkMessage", "params": {"message": message}})
-    }
-
-    fn session_update_msg(session_id: &str, update: Value) -> Value {
-        json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": session_id, "update": update}})
-    }
-
-    fn p079_write_params(input: Value, options: Value) -> Value {
-        json!({"toolCall": {"name": "write_file", "input": input}, "options": options})
+    fn bg_task_line(extra: &str) -> String {
+        format!(r#"{{"type":"user","message":{{"content":[{{"type":"tool_result","tool_use_id":"toolu_1","content":"Command running in background with ID: bttluot5u. Output is being written to: /tmp/tasks/bttluot5u.output","is_error":false}}]}},"toolUseResult":{{{extra}}}}}"#)
     }
 
     #[test]
     fn client_request_ids_are_namespaced_strings() {
-        let initialize_id = format_client_request_id("initialize", 1);
-        let prompt_id = format_client_request_id("session-prompt", 3);
-        assert_eq!(initialize_id, "chainworks-initialize-1");
-        assert_eq!(prompt_id, "chainworks-session-prompt-3");
-        assert!(initialize_id.parse::<u64>().is_err());
+        let init_id = format_client_request_id("initialize", 1);
+        assert_eq!((init_id.as_str(), format_client_request_id("session-prompt", 3).as_str()), ("chainworks-initialize-1", "chainworks-session-prompt-3"));
+        assert!(init_id.parse::<u64>().is_err());
     }
-
     #[test]
     fn normalize_jsonrpc_id_accepts_numbers_and_strings() {
-        assert_eq!(normalize_jsonrpc_id(&json!(2)), Some("2".to_string()));
-        assert_eq!(
-            normalize_jsonrpc_id(&json!("chainworks-session-new-2")),
-            Some("chainworks-session-new-2".to_string())
-        );
+        assert_eq!(normalize_jsonrpc_id(&json!(2)), Some("2".into()));
+        assert_eq!(normalize_jsonrpc_id(&json!("chainworks-session-new-2")), Some("chainworks-session-new-2".into()));
         assert_eq!(normalize_jsonrpc_id(&json!(null)), None);
     }
-
     #[test]
     fn permission_summaries_normalize_jsonrpc_ids() {
         let params = json!({"toolCall": {"title": "Open file"}, "options": [{"kind": "allow_once", "optionId": "allow_once"}]});
         let grant = build_permission_grant(&json!(2), &params).expect("grant");
-        assert_eq!(summarize_permission_request(&json!(2), &params), "id=2;title=Open file;options=allow_once");
-        assert_eq!(summarize_permission_grant(&grant), "id=2;selected=allow_once");
+        assert_eq!((summarize_permission_request(&json!(2), &params).as_str(), summarize_permission_grant(&grant).as_str()), ("id=2;title=Open file;options=allow_once", "id=2;selected=allow_once"));
     }
-
     #[test]
     fn permission_grant_selection_matrix() {
-        let params = json!({"options": [{"kind": "allow_once", "optionId": "allow_once"}]});
-        for id in [json!(2), json!("provider-request-2")] {
-            assert_eq!(build_permission_grant(&id, &params).expect("grant")["id"], id);
-        }
+        let simple = json!({"options": [{"kind": "allow_once", "optionId": "allow_once"}]});
+        for id in [json!(2), json!("provider-request-2")] { assert_eq!(build_permission_grant(&id, &simple).expect("grant")["id"], id); }
         let non_ro = json!({"options": [
             {"kind": "allow_once", "name": "Yes", "optionId": "Yes"},
             {"kind": "reject_once", "name": "No", "optionId": "No"},
             {"kind": "allow_always", "name": "Always allow (\"/workspace/implementation/plan.md\")", "optionId": "Always allow (\"/workspace/implementation/plan.md\")"},
             {"kind": "allow_always", "name": "Always allow (\"/workspace/implementation/*\")", "optionId": "Always allow (\"/workspace/implementation/*\")"}
         ]});
-        let grant = build_permission_grant(&json!(2), &non_ro).expect("grant should exist");
-        assert_eq!((&grant["id"], &grant["result"]["outcome"]["optionId"]), (&json!(2), &json!("Yes")));
+        let g = build_permission_grant(&json!(2), &non_ro).expect("grant should exist");
+        assert_eq!((&g["id"], &g["result"]["outcome"]["optionId"]), (&json!(2), &json!("Yes")));
         let ro = "Always allow all read-only commands (ls, cat, grep, etc.)";
-        let ro_params = json!({"options": [
-            {"kind": "allow_once", "name": "Yes", "optionId": "Yes"},
-            {"kind": "reject_once", "name": "No", "optionId": "No"},
-            {"kind": "allow_always", "name": ro, "optionId": ro}
-        ]});
-        let ro_grant = build_permission_grant(&json!(2), &ro_params).expect("grant should exist");
-        assert_eq!((&ro_grant["id"], &ro_grant["result"]["outcome"]["optionId"]), (&json!(2), &json!(ro)));
+        let ro_params = json!({"options": [{"kind": "allow_once", "name": "Yes", "optionId": "Yes"}, {"kind": "reject_once", "name": "No", "optionId": "No"}, {"kind": "allow_always", "name": ro, "optionId": ro}]});
+        let rg = build_permission_grant(&json!(2), &ro_params).expect("grant should exist");
+        assert_eq!((&rg["id"], &rg["result"]["outcome"]["optionId"]), (&json!(2), &json!(ro)));
     }
-
     #[test]
     fn runtime_receipt_respects_total_byte_limits() {
-        assert_eq!(truncate_with_ellipsis("🚦", 0), "");
-        assert_eq!(truncate_with_ellipsis("éx", 2), "é");
-        assert_eq!(truncate_with_ellipsis("🚦", 3), "…");
-        for (limit, truncate) in [
-            (240, truncate_runtime_receipt_detail as fn(&str) -> String),
-            (1200, truncate_runtime_receipt_payload),
-        ] {
+        assert_eq!((truncate_with_ellipsis("🚦", 0), truncate_with_ellipsis("éx", 2), truncate_with_ellipsis("🚦", 3)), ("".into(), "é".into(), "…".into()));
+        for (limit, truncate) in [(240, truncate_runtime_receipt_detail as fn(&str) -> String), (1200, truncate_runtime_receipt_payload)] {
             let exact = "a".repeat(limit);
             assert_eq!(truncate(&exact), exact);
             let shortened = truncate(&(exact + "a"));
-            assert_eq!(shortened.len(), limit);
-            assert!(shortened.ends_with('…'));
+            assert!(shortened.len() == limit && shortened.ends_with('…'));
             for sample in ["é", "界", "🌿"] {
                 for offset in 0..sample.len() {
                     let text = "a".repeat(offset) + &sample.repeat(limit);
                     let output = truncate(&text);
-                    let prefix = output.strip_suffix('…').unwrap();
-                    assert!(text.starts_with(prefix));
-                    assert!(output.len() <= limit);
-                    assert!(limit - output.len() < sample.len());
+                    assert!(text.starts_with(output.strip_suffix('…').unwrap()) && output.len() <= limit && limit - output.len() < sample.len());
                 }
             }
         }
     }
-
     #[test]
     fn runtime_receipt_preserves_multilingual_error_and_permission_paths() {
         let title = "Не удалось открыть документ 📄. ".repeat(100);
         let failure = classify_prompt_error_response("codex", Some(-1), &title);
-        assert_eq!(failure.failure_phase, "prompt_error_response");
-        assert_eq!(
-            failure.detail,
-            format!("jsonrpc_error_code=-1;message={}", truncate_runtime_receipt_detail(&title))
-        );
-
-        let params = serde_json::json!({"toolCall": {"title": title}, "options": []});
-        let mut tracker = RuntimeReceiptTracker::new(chrono::Utc::now(), Instant::now());
+        assert_eq!((failure.failure_phase, failure.detail), ("prompt_error_response", format!("jsonrpc_error_code=-1;message={}", truncate_runtime_receipt_detail(&title))));
+        let params = json!({"toolCall": {"title": title}, "options": []});
+        let mut tracker = test_tracker();
         tracker.note_permission_request("2", None, json_for_runtime_receipt(&params));
-        let request = &tracker.permission_roundtrips[0];
-        let payload = request.request_payload.as_deref().unwrap();
-        assert!(payload.ends_with('…') && payload.len() <= 1200);
-        assert!(serde_json::to_string(&params)
-            .unwrap()
-            .starts_with(payload.strip_suffix('…').unwrap()));
-        assert_eq!(request.outcome.as_deref(), Some("awaiting_grant"));
+        let req = &tracker.permission_roundtrips[0];
+        let payload = req.request_payload.as_deref().unwrap();
+        assert!(payload.ends_with('…') && payload.len() <= 1200 && serde_json::to_string(&params).unwrap().starts_with(payload.strip_suffix('…').unwrap()));
+        assert_eq!(req.outcome.as_deref(), Some("awaiting_grant"));
     }
-
     #[test]
     fn runtime_receipt_captures_permission_payload_and_post_grant_outcome() {
         let mut tracker = test_tracker();
         let params = json!({"toolCall": {"title": "Open file", "kind": "terminal"}, "options": [{"kind": "allow_once", "optionId": "allow_once"}]});
-        let grant = build_permission_grant(&json!(2), &params).expect("grant");
-        tracker.note_permission_request("2", Some(summarize_permission_request(&json!(2), &params)), json_for_runtime_receipt(&params));
-        tracker.note_permission_grant_sent("2", Some(summarize_permission_grant(&grant)), json_for_runtime_receipt(&grant));
-        tracker.note_post_grant_event("session/update:tool_call", Some("method=session/update".to_string()));
-        let rt = build_failed_receipt(&tracker, "junie", "progress_timeout")
-            .permission_roundtrips.into_iter().next().expect("permission roundtrip");
-        assert_eq!(rt.request_id, "2");
-        assert_eq!(rt.request_summary.as_deref(), Some("id=2;title=Open file;options=allow_once"));
-        assert!(rt.request_payload.as_deref().is_some_and(|p| p.contains("\"title\":\"Open file\"")));
-        assert!(rt.grant_payload.as_deref().is_some_and(|p| p.contains("\"optionId\":\"allow_once\"")));
-        assert_eq!(rt.first_post_grant_event_kind.as_deref(), Some("session/update:tool_call"));
-        assert_eq!(rt.first_post_grant_event_detail.as_deref(), Some("method=session/update"));
-        assert_eq!(rt.outcome.as_deref(), Some("post_grant_activity_observed"));
+        note_perm_roundtrip(&mut tracker, "2", &params);
+        tracker.note_post_grant_event("session/update:tool_call", Some("method=session/update".into()));
+        let rt = failed_receipt(&tracker, "junie", "progress_timeout").permission_roundtrips.into_iter().next().expect("permission roundtrip");
+        assert_eq!((rt.request_id.as_str(), rt.request_summary.as_deref(), rt.first_post_grant_event_kind.as_deref(), rt.first_post_grant_event_detail.as_deref(), rt.outcome.as_deref()), ("2", Some("id=2;title=Open file;options=allow_once"), Some("session/update:tool_call"), Some("method=session/update"), Some("post_grant_activity_observed")));
+        assert!(rt.request_payload.as_deref().is_some_and(|p| p.contains("\"title\":\"Open file\"")) && rt.grant_payload.as_deref().is_some_and(|p| p.contains("\"optionId\":\"allow_once\"")));
     }
-
     #[test]
     fn runtime_receipt_records_claude_local_activity_summary() {
-        let (_dir, mut file, mut monitor) = claude_session_fixture();
-        append_line(
-            &mut file,
-            r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_1","content":"Command running in background with ID: bttluot5u. Output is being written to: /tmp/tasks/bttluot5u.output","is_error":false}]},"toolUseResult":{"backgroundTaskId":"bttluot5u"}}"#,
-        );
+        let (_dir, mut file, mut monitor) = claude_fixture();
+        append_line(&mut file, &bg_task_line(r#""backgroundTaskId":"bttluot5u""#));
         monitor.poll(Instant::now()).expect("poll");
         let mut tracker = test_tracker();
         note_claude_local_activity_receipt_event(&mut tracker, Some(&monitor));
-        let receipt = build_failed_receipt(&tracker, "claude", "idle_timeout");
-        assert!(receipt.last_events.iter().any(|e| {
-            e.kind == "provider_local_activity_summary"
-                && e.detail.as_deref().is_some_and(|d| d.contains("open_background_tasks=1"))
-        }));
+        assert!(failed_receipt(&tracker, "claude", "idle_timeout").last_events.iter().any(|e| e.kind == "provider_local_activity_summary" && e.detail.as_deref().is_some_and(|d| d.contains("open_background_tasks=1"))));
     }
-
     #[test]
     fn runtime_receipt_persists_sanitized_claude_sdk_boundary_events() {
         let mut tracker = test_tracker();
-        tracker.configure_claude_diagnostics(Some("/tmp/claude-sdk-debug/agent-exec.log".to_string()));
-        for message in [
+        tracker.configure_claude_diagnostics(Some("/tmp/claude-sdk-debug/agent-exec.log".into()));
+        for msg in [
             sdk_msg(json!({"type": "stream_event", "event": {"type": "content_block_start", "index": 3, "content_block": {"type": "tool_use", "id": "toolu_14", "name": "Write", "input": {"file_path": "/secret/path", "content": "secret-body"}}}})),
             sdk_msg(json!({"type": "assistant", "uuid": "assistant-uuid", "message": {"id": "msg_14", "stop_reason": "tool_use", "content": [{"type": "tool_use", "id": "toolu_14", "name": "Write", "input": {"content": "secret-body"}}]}})),
             sdk_msg(json!({"type": "result", "subtype": "success"})),
             sdk_msg(json!({"type": "system", "subtype": "session_state_changed", "state": "idle"})),
-        ] {
-            assert!(tracker.note_claude_sdk_message(&message));
-        }
-        let d = build_failed_receipt(&tracker, "claude", "progress_timeout")
-            .claude_diagnostics.expect("Claude diagnostics");
+        ] { assert!(tracker.note_claude_sdk_message(&msg)); }
+        let d = failed_receipt(&tracker, "claude", "progress_timeout").claude_diagnostics.expect("Claude diagnostics");
         assert_eq!((d.raw_sdk_message_count, d.stream_event_count, d.assistant_count, d.result_count, d.session_state_changed_count), (4, 1, 1, 1, 1));
         assert!(d.result_seen && d.idle_seen);
-        assert_eq!(d.last_stream_event_type.as_deref(), Some("content_block_start"));
-        assert_eq!(d.debug_file_path.as_deref(), Some("/tmp/claude-sdk-debug/agent-exec.log"));
+        assert_eq!((d.last_stream_event_type.as_deref(), d.debug_file_path.as_deref()), (Some("content_block_start"), Some("/tmp/claude-sdk-debug/agent-exec.log")));
         let serialized = serde_json::to_string(&d).expect("serialize diagnostics");
-        assert!(serialized.contains("tool_name=Write") && serialized.contains("tool_use_id=toolu_14"));
-        assert!(!serialized.contains("secret-body") && !serialized.contains("/secret/path"));
+        assert!(serialized.contains("tool_name=Write") && serialized.contains("tool_use_id=toolu_14") && !serialized.contains("secret-body") && !serialized.contains("/secret/path"));
     }
-
     #[test]
     fn claude_sdk_content_stream_extends_watchdog_but_usage_does_not() {
-        let content_delta = sdk_msg(json!({"type": "stream_event", "event": {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "private output"}}}));
-        let usage_update = sdk_msg(json!({"type": "stream_event", "event": {"type": "message_delta", "usage": {"output_tokens": 1}}}));
-        let assistant_message = sdk_msg(json!({"type": "assistant", "message": {"content": [{"type": "text", "text": "private output"}]}}));
-        assert!(claude_sdk_message_extends_watchdog(&content_delta));
-        assert!(claude_sdk_message_extends_watchdog(&assistant_message));
-        assert!(!claude_sdk_message_extends_watchdog(&usage_update));
+        assert!(claude_sdk_message_extends_watchdog(&sdk_msg(json!({"type": "stream_event", "event": {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "private output"}}}))));
+        assert!(claude_sdk_message_extends_watchdog(&sdk_msg(json!({"type": "assistant", "message": {"content": [{"type": "text", "text": "private output"}]}}))));
+        assert!(!claude_sdk_message_extends_watchdog(&sdk_msg(json!({"type": "stream_event", "event": {"type": "message_delta", "usage": {"output_tokens": 1}}}))));
     }
-
     #[test]
     fn claude_watchdog_cancel_receipt_distinguishes_terminal_flush() {
-        assert_eq!(
-            session_cancel_notification("provider-session-1"),
-            json!({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": "provider-session-1"}})
-        );
+        assert_eq!(session_cancel_notification("provider-session-1"), json!({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": "provider-session-1"}}));
         let mut tracker = test_tracker();
         tracker.configure_claude_diagnostics(None);
         tracker.note_claude_watchdog_cancel_sent(true);
         tracker.note_claude_cancel_drain_message();
         tracker.note_claude_cancel_flush_observed("cancelled");
-        let d = build_failed_receipt(&tracker, "claude", "progress_timeout")
-            .claude_diagnostics.expect("Claude diagnostics");
+        let d = failed_receipt(&tracker, "claude", "progress_timeout").claude_diagnostics.expect("Claude diagnostics");
         assert!(d.cancel_sent_on_watchdog && d.cancel_send_succeeded && d.cancel_flush_observed);
-        assert_eq!(d.cancel_drain_message_count, 1);
-        assert_eq!(d.cancel_terminal_status.as_deref(), Some("cancelled"));
+        assert_eq!((d.cancel_drain_message_count, d.cancel_terminal_status.as_deref()), (1, Some("cancelled")));
     }
-
     #[tokio::test]
     async fn claude_watchdog_cancel_drains_raw_boundary_and_terminal_response() {
         let (client, server) = tokio::io::duplex(16 * 1024);
-        let (client_read, mut client_write) = tokio::io::split(client);
-        let (server_read, mut server_write) = tokio::io::split(server);
+        let ((client_read, mut client_write), (server_read, mut server_write)) = (tokio::io::split(client), tokio::io::split(server));
         let (mut reader, mut server_reader) = (BufReader::new(client_read), BufReader::new(server_read));
         let server_task = tokio::spawn(async move {
             let mut cancel_line = String::new();
             server_reader.read_line(&mut cancel_line).await.expect("read cancel");
             assert_eq!(serde_json::from_str::<Value>(cancel_line.trim()).expect("cancel json"), session_cancel_notification("provider-session-1"));
-            for message in [
+            for msg in [
                 json!({"jsonrpc": "2.0", "method": "_claude/sdkMessage", "params": {"message": {"type": "result", "subtype": "success"}}}),
                 json!({"jsonrpc": "2.0", "method": "_claude/sdkMessage", "params": {"message": {"type": "system", "subtype": "session_state_changed", "state": "idle"}}}),
                 json!({"jsonrpc": "2.0", "id": "chainworks-session-prompt-7", "result": {"stopReason": "cancelled"}}),
-            ] {
-                server_write.write_all(format!("{message}\n").as_bytes()).await.expect("write");
-            }
+            ] { server_write.write_all(format!("{msg}\n").as_bytes()).await.expect("write"); }
         });
         let mut tracker = test_tracker();
         tracker.configure_claude_diagnostics(None);
-        cancel_and_drain_claude_watchdog(&mut reader, &mut client_write, "provider-session-1", "chainworks-session-prompt-7", 16 * 1024, Duration::from_secs(1), &mut tracker)
-            .await.expect("cancel drain");
+        cancel_and_drain_claude_watchdog(&mut reader, &mut client_write, "provider-session-1", "chainworks-session-prompt-7", 16 * 1024, Duration::from_secs(1), &mut tracker).await.expect("cancel drain");
         server_task.await.expect("server task");
         let d = tracker.claude_diagnostics.expect("Claude diagnostics after cancel drain");
         assert!(d.cancel_send_succeeded && d.result_seen && d.idle_seen && d.cancel_flush_observed);
-        assert_eq!(d.cancel_drain_message_count, 3);
-        assert_eq!(d.cancel_terminal_status.as_deref(), Some("cancelled"));
+        assert_eq!((d.cancel_drain_message_count, d.cancel_terminal_status.as_deref()), (3, Some("cancelled")));
     }
-
     #[test]
     fn runtime_receipt_marks_permission_timeout_without_post_grant_event() {
         let mut tracker = test_tracker();
-        let params = json!({"toolCall": {"title": "Open file"}, "options": [{"kind": "allow_once", "optionId": "allow_once"}]});
-        let grant = build_permission_grant(&json!(2), &params).expect("grant");
-        tracker.note_permission_request("2", Some(summarize_permission_request(&json!(2), &params)), json_for_runtime_receipt(&params));
-        tracker.note_permission_grant_sent("2", Some(summarize_permission_grant(&grant)), json_for_runtime_receipt(&grant));
-        let rt = build_failed_receipt(&tracker, "junie", "idle_timeout")
-            .permission_roundtrips.into_iter().next().expect("permission roundtrip");
+        note_perm_roundtrip(&mut tracker, "2", &json!({"toolCall": {"title": "Open file"}, "options": [{"kind": "allow_once", "optionId": "allow_once"}]}));
+        let rt = failed_receipt(&tracker, "junie", "idle_timeout").permission_roundtrips.into_iter().next().expect("permission roundtrip");
         assert_eq!(rt.outcome.as_deref(), Some("timed_out_without_post_grant_event"));
     }
-
     #[test]
     fn stderr_epipe_is_diagnostic_warning() {
-        assert!(stderr_line_is_diagnostic_warning("ACP write error: Error: write EPIPE"));
-        assert!(stderr_line_is_diagnostic_warning("code: 'EPIPE'"));
-        assert!(!stderr_line_is_diagnostic_warning("ordinary debug detail"));
+        assert!(stderr_line_is_diagnostic_warning("ACP write error: Error: write EPIPE") && stderr_line_is_diagnostic_warning("code: 'EPIPE'") && !stderr_line_is_diagnostic_warning("ordinary debug detail"));
     }
-
     #[test]
     fn claude_local_activity_detects_open_tool_use_as_progress() {
-        let (_dir, mut file, mut monitor) = claude_session_fixture();
+        let (_dir, mut file, mut monitor) = claude_fixture();
         append_line(&mut file, r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"toolu_1","name":"Bash","input":{"command":"./scripts/test-gate.sh proposal-066"}}]}}"#);
-        let obs = monitor.poll(Instant::now()).expect("poll");
-        assert!(obs.should_extend_watchdog);
+        assert!(monitor.poll(Instant::now()).expect("poll").should_extend_watchdog);
         assert_eq!((monitor.summary().event_count, monitor.summary().tool_uses, monitor.open_tool_use_count()), (1, 1, 1));
         assert!(monitor.poll(Instant::now()).expect("poll").should_extend_watchdog);
     }
-
     #[test]
     fn claude_local_activity_clears_open_tool_use_on_tool_result() {
-        let (_dir, mut file, mut monitor) = claude_session_fixture();
+        let (_dir, mut file, mut monitor) = claude_fixture();
         append_line(&mut file, r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"toolu_1","name":"Bash","input":{"command":"./scripts/test-gate.sh proposal-066"}}]}}"#);
         assert!(monitor.poll(Instant::now()).expect("poll").should_extend_watchdog);
         append_line(&mut file, r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_1","content":"done"}]}}"#);
@@ -5423,31 +5284,24 @@ mod tests {
         assert_eq!((monitor.summary().tool_results, monitor.open_tool_use_count()), (1, 0));
         assert!(!monitor.poll(Instant::now()).expect("poll").should_extend_watchdog);
     }
-
     #[test]
     fn claude_local_activity_tracks_background_task_after_tool_result() {
-        let (_dir, mut file, mut monitor) = claude_session_fixture();
+        let (_dir, mut file, mut monitor) = claude_fixture();
         append_line(&mut file, r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"toolu_1","name":"Bash","input":{"command":"./scripts/test-gate.sh proposal-086"}}]}}"#);
         assert!(monitor.poll(Instant::now()).expect("poll").should_extend_watchdog);
-        append_line(&mut file, r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_1","content":"Command running in background with ID: bttluot5u. Output is being written to: /tmp/tasks/bttluot5u.output","is_error":false}]},"toolUseResult":{"stdout":"","stderr":"","interrupted":false,"backgroundTaskId":"bttluot5u","assistantAutoBackgrounded":false}}"#);
+        append_line(&mut file, &bg_task_line(r#""stdout":"","stderr":"","interrupted":false,"backgroundTaskId":"bttluot5u","assistantAutoBackgrounded":false"#));
         assert!(monitor.poll(Instant::now()).expect("poll").should_extend_watchdog);
         assert_eq!(monitor.open_tool_use_count(), 0);
-        assert!(monitor.summary_for_error().contains("open_background_tasks=1"));
-        assert!(monitor.poll(Instant::now()).expect("poll").should_extend_watchdog);
+        assert!(monitor.summary_for_error().contains("open_background_tasks=1") && monitor.poll(Instant::now()).expect("poll").should_extend_watchdog);
     }
-
     #[test]
     fn claude_local_activity_clears_background_task_on_terminal_status() {
-        let (_dir, mut file, mut monitor) = claude_session_fixture();
-        append_line(&mut file, r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_1","content":"Command running in background with ID: bttluot5u. Output is being written to: /tmp/tasks/bttluot5u.output","is_error":false}]},"toolUseResult":{"backgroundTaskId":"bttluot5u"}}"#);
-        assert!(monitor.poll(Instant::now()).expect("poll").should_extend_watchdog);
-        assert!(monitor.summary_for_error().contains("open_background_tasks=1"));
+        let (_dir, mut file, mut monitor) = claude_fixture();
+        append_line(&mut file, &bg_task_line(r#""backgroundTaskId":"bttluot5u""#));
+        assert!(monitor.poll(Instant::now()).expect("poll").should_extend_watchdog && monitor.summary_for_error().contains("open_background_tasks=1"));
         append_line(&mut file, r#"{"type":"user","message":{"content":[{"type":"tool_result","content":"TaskOutput bttluot5u completed","is_error":false}]},"toolUseResult":{"backgroundTaskId":"bttluot5u","status":"completed"}}"#);
-        assert!(monitor.poll(Instant::now()).expect("poll").should_extend_watchdog);
-        assert!(monitor.summary_for_error().contains("open_background_tasks=0"));
-        assert!(!monitor.poll(Instant::now()).expect("poll").should_extend_watchdog);
+        assert!(monitor.poll(Instant::now()).expect("poll").should_extend_watchdog && monitor.summary_for_error().contains("open_background_tasks=0") && !monitor.poll(Instant::now()).expect("poll").should_extend_watchdog);
     }
-
     #[test]
     fn claude_local_activity_missing_or_still_jsonl_does_not_extend_watchdog() {
         let tempdir = tempfile::tempdir().expect("tempdir");
@@ -5455,138 +5309,98 @@ mod tests {
         assert!(!monitor.poll(Instant::now()).expect("poll").should_extend_watchdog);
         assert_eq!((monitor.summary().event_count, monitor.open_tool_use_count()), (0, 0));
     }
-
     #[test]
     fn open_provider_local_work_uses_bounded_progress_grace() {
-        assert_eq!(local_activity_progress_timeout_limit(false), PROGRESS_TIMEOUT);
-        assert_eq!(local_activity_progress_timeout_limit(true), POST_LOCAL_ACTIVITY_SILENCE_GRACE_TIMEOUT);
-        assert_eq!(local_activity_timeout_decision(true, PROGRESS_TIMEOUT, false), AcpSilenceDeadlineDecision::WarnGrace);
-        assert_eq!(local_activity_timeout_decision(true, POST_LOCAL_ACTIVITY_SILENCE_GRACE_TIMEOUT, true), AcpSilenceDeadlineDecision::Timeout);
+        assert_eq!((local_activity_progress_timeout_limit(false), local_activity_progress_timeout_limit(true)), (PROGRESS_TIMEOUT, POST_LOCAL_ACTIVITY_SILENCE_GRACE_TIMEOUT));
+        assert_eq!((local_activity_timeout_decision(true, PROGRESS_TIMEOUT, false), local_activity_timeout_decision(true, POST_LOCAL_ACTIVITY_SILENCE_GRACE_TIMEOUT, true)), (AcpSilenceDeadlineDecision::WarnGrace, AcpSilenceDeadlineDecision::Timeout));
     }
-
     #[test]
     fn codex_session_store_credits_exhausted_becomes_provider_quota() {
-        let tempdir = tempfile::tempdir().expect("tempdir");
-        let session_path = tempdir.path().join("codex-session.jsonl");
-        let line = json!({"type": "event_msg", "payload": {"type": "token_count", "rate_limits": {"limit_id": "gpt-5.6-usage", "credits": {"has_credits": false, "balance": "0", "unlimited": false}}}});
-        std::fs::write(&session_path, format!("{line}\n")).expect("write");
-        let failure = codex_session_store_credits_exhausted_failure(&session_path).expect("quota failure");
-        assert_eq!(failure.failure_phase, "provider_quota");
-        assert!(failure.message.contains("Codex credits exhausted"));
-        assert!(failure.detail.contains("codex_credits_exhausted") && failure.detail.contains("limit_id=gpt-5.6-usage"));
+        let (_dir, path, _) = codex_fixture();
+        std::fs::write(&path, format!("{}\n", json!({"type": "event_msg", "payload": {"type": "token_count", "rate_limits": {"limit_id": "gpt-5.6-usage", "credits": {"has_credits": false, "balance": "0", "unlimited": false}}}}))).expect("write");
+        let f = codex_session_store_credits_exhausted_failure(&path).expect("quota failure");
+        assert!(f.failure_phase == "provider_quota" && f.message.contains("Codex credits exhausted") && f.detail.contains("codex_credits_exhausted") && f.detail.contains("limit_id=gpt-5.6-usage"));
     }
-
     #[test]
     fn codex_monitor_uses_explicit_runtime_home_before_bounded_workspace_scan() {
         let tempdir = tempfile::tempdir().expect("tempdir");
-        let workspace_root = tempdir.path().join("workspace");
-        let historical_root = workspace_root.join(".forge-codex-acp");
-        for index in 0..513 {
-            std::fs::create_dir_all(historical_root.join(format!("historical-{index}"))).expect("create");
-        }
-        let runtime_home = tempdir.path().join("runtime-home");
+        let (workspace_root, runtime_home) = (tempdir.path().join("workspace"), tempdir.path().join("runtime-home"));
+        for i in 0..513 { std::fs::create_dir_all(workspace_root.join(".forge-codex-acp").join(format!("historical-{i}"))).expect("create"); }
         let session_path = runtime_home.join("sessions/codex-session-1.jsonl");
         std::fs::create_dir_all(session_path.parent().expect("parent")).expect("create");
         std::fs::write(&session_path, "{}\n").expect("write");
-        let req = ExecutionRequest {
-            provider_runtime_home: Some(runtime_home.to_string_lossy().into_owned()),
-            ..test_codex_request(workspace_root.to_string_lossy().into_owned(), "test")
-        };
+        let req = ExecutionRequest { provider_runtime_home: Some(runtime_home.to_string_lossy().into_owned()), ..codex_request(workspace_root.to_string_lossy().into_owned(), "test") };
         let mut monitor = CodexLocalActivityMonitor::for_request(&req, "session-1").expect("Codex monitor");
         assert_eq!(monitor.candidate_roots.first(), Some(&runtime_home));
         monitor.ensure_session_path();
         assert_eq!(monitor.session_path.as_deref(), Some(session_path.as_path()));
     }
-
     #[test]
     fn codex_local_activity_unbounded_output_becomes_tool_session_failure() {
-        let (_dir, session_path, mut monitor) = codex_session_fixture();
-        let line = json!({"type": "response_item", "payload": {"type": "function_call_output", "call_id": "call-1", "output": "Original token count: 2479089\nTotal output lines: 5097"}});
-        std::fs::write(&session_path, format!("{line}\n")).expect("write");
+        let (_dir, path, mut monitor) = codex_fixture();
+        std::fs::write(&path, format!("{}\n", json!({"type": "response_item", "payload": {"type": "function_call_output", "call_id": "call-1", "output": "Original token count: 2479089\nTotal output lines: 5097"}}))).expect("write");
         monitor.poll(Instant::now()).expect("poll");
-        let failure = monitor.provider_failure_event_from_local_activity().expect("failure");
-        assert_eq!(failure.failure_phase, "codex_tool_session_control_failure");
-        assert!(failure.message.contains("codex_unbounded_tool_output"));
-        assert!(failure.detail.contains("max_original_token_count=2479089") && failure.detail.contains("max_total_output_lines=5097"));
+        let f = monitor.provider_failure_event_from_local_activity().expect("failure");
+        assert!(f.failure_phase == "codex_tool_session_control_failure" && f.message.contains("codex_unbounded_tool_output") && f.detail.contains("max_original_token_count=2479089") && f.detail.contains("max_total_output_lines=5097"));
     }
-
     #[test]
     fn codex_wait_agent_keeps_watchdog_open_until_its_result_arrives() {
-        let (_dir, session_path, mut monitor) = codex_session_fixture();
+        let (_dir, path, mut monitor) = codex_fixture();
         let wait_call = json!({"type": "response_item", "payload": {"type": "function_call", "name": "wait_agent", "call_id": "wait-1"}});
-        std::fs::write(&session_path, format!("{wait_call}\n")).expect("write");
-        let obs = monitor.poll(Instant::now()).expect("poll");
-        assert!(obs.should_extend_watchdog && obs.has_open_local_activity);
-        assert!(monitor.summary_for_error().contains("open_background_agent_waits=1"));
         let wait_result = json!({"type": "response_item", "payload": {"type": "function_call_output", "call_id": "wait-1", "output": "reviewer completed"}});
-        std::fs::write(&session_path, format!("{wait_call}\n{wait_result}\n")).expect("write");
+        std::fs::write(&path, format!("{wait_call}\n")).expect("write");
         let obs = monitor.poll(Instant::now()).expect("poll");
-        assert!(obs.should_extend_watchdog && !obs.has_open_local_activity);
-        assert!(monitor.summary_for_error().contains("background_agent_waits_finished=1"));
-        assert!(!monitor.poll(Instant::now()).expect("poll").should_extend_watchdog);
+        assert!(obs.should_extend_watchdog && obs.has_open_local_activity && monitor.summary_for_error().contains("open_background_agent_waits=1"));
+        std::fs::write(&path, format!("{wait_call}\n{wait_result}\n")).expect("write");
+        let obs = monitor.poll(Instant::now()).expect("poll");
+        assert!(obs.should_extend_watchdog && !obs.has_open_local_activity && monitor.summary_for_error().contains("background_agent_waits_finished=1") && !monitor.poll(Instant::now()).expect("poll").should_extend_watchdog);
     }
-
     #[test]
     fn proposal_053_acp_prompt_metadata_uses_discovery_filesystem_fake() {
         let expected_output = expected_output_with_root("proposal_review", "/tmp/run/proposal_review.json", "Proposal review", 1024, None);
         let agent_execution_id = domain::ids::AgentExecutionId::new();
         let context = PrePromptExpectedOutputContext {
-            agent_execution_id: agent_execution_id.to_string(),
-            stage_execution_id: "stage-exec-1".to_string(),
-            attempt_number: 1,
-            session_generation_id: "session-1".to_string(),
-            prompt_turn_id: "prompt-1".to_string(),
-            discovery_generation_id: "discovery-1".to_string(),
+            agent_execution_id: agent_execution_id.to_string(), stage_execution_id: "stage-exec-1".into(),
+            attempt_number: 1, session_generation_id: "session-1".into(), prompt_turn_id: "prompt-1".into(), discovery_generation_id: "discovery-1".into(),
         };
         let mut metadata = PrePromptExpectedOutputMetadata::absent(&expected_output, &context);
         metadata.baseline_status = ExpectedPathBaselineStatus::RegularContentCaptured;
         metadata.existed = true;
-        metadata.file_type = "regular".to_string();
+        metadata.file_type = "regular".into();
         metadata.size_bytes = Some(42);
-        let fake = domain::discovery::FakeDiscoveryFilesystem::new()
-            .with_pre_prompt_metadata("proposal_review", metadata.clone());
+        let fake = domain::discovery::FakeDiscoveryFilesystem::new().with_pre_prompt_metadata("proposal_review", metadata.clone());
         let req = ExecutionRequest {
-            stage_execution_id: Some("stage-exec-1".to_string()),
-            agent_execution_id: Some(agent_execution_id),
-            model: Some("gpt-5.6".to_string()),
-            effort: Some("high".to_string()),
-            expected_outputs: vec![expected_output],
-            session_generation_id: Some("session-1".to_string()),
-            chainworks_meta_root: Some("/tmp/run".to_string()),
-            ..test_codex_request("/tmp/run".to_string(), "write the output")
+            stage_execution_id: Some("stage-exec-1".into()), agent_execution_id: Some(agent_execution_id),
+            model: Some("gpt-5.6".into()), effort: Some("high".into()), expected_outputs: vec![expected_output],
+            session_generation_id: Some("session-1".into()), chainworks_meta_root: Some("/tmp/run".into()),
+            ..codex_request("/tmp/run".into(), "write the output")
         };
         assert_eq!(capture_pre_prompt_expected_outputs(&fake, &req, &context), vec![metadata]);
     }
-
     #[test]
     fn output_envelope_extraction_caps_declared_payload_before_settlement() {
         let expected_outputs = vec![expected_output_with_root("proposal_review", "/tmp/run/proposal_review.json", "Proposal review", 8, None)];
-        let stream = format!("{OUTPUT_START_MARKER}proposal_review>>>1234567890abcdef{OUTPUT_END_MARKER}");
-        let artifacts = extract_output_envelopes(&stream, &expected_outputs);
+        let artifacts = extract_output_envelopes(&format!("{OUTPUT_START_MARKER}proposal_review>>>1234567890abcdef{OUTPUT_END_MARKER}"), &expected_outputs);
         assert_eq!(artifacts.len(), 1);
         assert_eq!((artifacts[0].name.as_str(), artifacts[0].content.as_slice(), artifacts[0].source_kind), ("proposal_review", b"123456789".as_slice(), DiscoveredArtifactSourceKind::ProviderEnvelope));
     }
-
     #[test]
     fn proposal_090_provider_authored_failure_envelope_is_not_extracted_as_output() {
         let expected_outputs = vec![expected_output_with_root("implementation_progress", "/tmp/run/implementation/progress.md", "Implementation progress", 1024, Some("implementation_progress"))];
-        let provider_claim = r#"{"code_writer_engine_failure_v1":{"provider":"junie","completion_boundary_subtype":"junie_progress_without_terminal_handoff","public_message":"provider-authored claim"}}"#;
-        let unknown_schema = r#"{"CHAINWORKS_OUTPUT_V2":{"implementation_progress":"not authoritative"}}"#;
-        assert!(extract_output_envelopes(provider_claim, &expected_outputs).is_empty());
-        assert!(extract_output_envelopes(unknown_schema, &expected_outputs).is_empty());
+        for raw in [
+            r#"{"code_writer_engine_failure_v1":{"provider":"junie","completion_boundary_subtype":"junie_progress_without_terminal_handoff","public_message":"provider-authored claim"}}"#,
+            r#"{"CHAINWORKS_OUTPUT_V2":{"implementation_progress":"not authoritative"}}"#,
+        ] { assert!(extract_output_envelopes(raw, &expected_outputs).is_empty()); }
     }
-
     #[test]
     fn streamed_transcript_accumulation_is_capped_with_marker() {
-        let mut transcript = "a".repeat(MAX_STREAMED_TRANSCRIPT_BYTES - 4);
-        let mut truncated = false;
+        let (mut transcript, mut truncated) = ("a".repeat(MAX_STREAMED_TRANSCRIPT_BYTES - 4), false);
         push_streamed_transcript_chunk(&mut transcript, "bbbbbbbb", &mut truncated);
         assert!(truncated && transcript.len() <= MAX_STREAMED_TRANSCRIPT_BYTES && transcript.ends_with(STREAMED_TRANSCRIPT_TRUNCATION_MARKER));
         let len_after = transcript.len();
         push_streamed_transcript_chunk(&mut transcript, "ignored", &mut truncated);
         assert_eq!(transcript.len(), len_after);
     }
-
     #[test]
     fn prompt_error_transcript_matrix() {
         let empty = transcript_with_prompt_error(String::new(), "Internal error: You've hit your limit · resets 11:40pm (Asia/Nicosia)").expect("preserved");
@@ -5594,162 +5408,102 @@ mod tests {
         let appended = transcript_with_prompt_error("partial progress".into(), "quota exceeded").expect("preserved");
         assert!(appended.starts_with("partial progress\n\nACP session/prompt error") && appended.ends_with("quota exceeded"));
     }
-
     #[test]
     fn final_prompt_response_output_field_is_captured_as_text() {
         let parsed = json!({"jsonrpc": "2.0", "id": 3, "result": {"stopReason": "end_turn", "sessionId": "codex-session", "output": [{"type": "text", "text": "<<<CHAINWORKS_OUTPUT:implementation_progress>>>{\"status\":\"done\"}<<<END_CHAINWORKS_OUTPUT>>>"}]}});
         assert!(extract_text_chunk(&parsed).expect("captured").contains("<<<CHAINWORKS_OUTPUT:implementation_progress>>>"));
     }
-
     #[test]
     fn codex_read_and_search_updates_count_as_meaningful_provider_activity() {
-        let read = session_update_msg("codex-session", json!({"type": "read", "path": "Chainworks Forge/Support/PreviewSupport.swift"}));
-        let search = session_update_msg("codex-session", json!({"type": "search", "query": "proposal_implementation_auditor"}));
-        let unknown = session_update_msg("codex-session", json!({"type": "unknown"}));
-        assert_eq!(session_update_observation(&read), ("provider_activity", true, Some("read".to_string())));
-        assert_eq!(session_update_observation(&search), ("provider_activity", true, Some("search".to_string())));
-        assert_eq!(session_update_observation(&unknown), ("other", false, Some("unknown".to_string())));
+        for (update, expected) in [
+            (json!({"type": "read", "path": "Chainworks Forge/Support/PreviewSupport.swift"}), ("provider_activity", true, Some("read".into()))),
+            (json!({"type": "search", "query": "proposal_implementation_auditor"}), ("provider_activity", true, Some("search".into()))),
+            (json!({"type": "unknown"}), ("other", false, Some("unknown".into()))),
+        ] { assert_eq!(session_update_observation(&update_msg("codex-session", update)), expected); }
     }
-
     #[test]
     fn codex_acp_thought_chunk_preserves_declared_session_update_kind() {
-        let thought = session_update_msg("codex-session", json!({"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": "**Planning manual baseline comparison**"}}));
-        assert_eq!(session_update_observation(&thought), ("agent_thought_chunk", true, Some("agent_thought_chunk,text".to_string())));
-        assert_eq!(timeline_title_for_update("agent_thought_chunk"), "Agent thought");
+        let thought = update_msg("codex-session", json!({"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": "**Planning manual baseline comparison**"}}));
+        assert_eq!((session_update_observation(&thought), timeline_title_for_update("agent_thought_chunk")), (("agent_thought_chunk", true, Some("agent_thought_chunk,text".into())), "Agent thought"));
     }
-
     #[test]
     fn meaningful_session_updates_refresh_progress_deadline() {
-        for kind in ["provider_activity", "tool_call", "tool_call_update", "text_chunk"] {
-            assert!(session_update_refreshes_progress_deadline(kind, true));
-        }
+        for kind in ["provider_activity", "tool_call", "tool_call_update", "text_chunk"] { assert!(session_update_refreshes_progress_deadline(kind, true)); }
         assert!(!session_update_refreshes_progress_deadline("other", false));
     }
-
     #[test]
     fn provider_quota_prompt_error_matrix() {
-        for (provider, code, msg) in [
-            ("antigravity", 500, "You have exhausted your capacity on this model."),
-            ("claude", -32603, "Internal error: You've hit your session limit · resets 8pm (Asia/Nicosia)"),
-        ] {
+        for (provider, code, msg) in [("antigravity", 500, "You have exhausted your capacity on this model."), ("claude", -32603, "Internal error: You've hit your session limit · resets 8pm (Asia/Nicosia)")] {
             let f = classify_prompt_error_response(provider, Some(code), msg);
-            assert_eq!(f.failure_phase, "provider_quota");
-            assert!(
-                f.message.contains("provider quota/capacity failure")
-                    && f.detail.contains(&format!("jsonrpc_error_code={code}"))
-            );
+            assert!(f.failure_phase == "provider_quota" && f.message.contains("provider quota/capacity failure") && f.detail.contains(&format!("jsonrpc_error_code={code}")));
         }
     }
-
     #[test]
     fn proposal_089_completion_capture_uses_assistant_text_chunks_not_tool_or_thought_chunks() {
-        let thought = session_update_msg("junie-session", json!({"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": "Task: Return JSON object"}}));
-        let tool = session_update_msg("junie-session", json!({"sessionUpdate": "tool_call", "title": "Open CHAINWORKS_OUTPUT", "content": [{"type": "content", "content": {"type": "text", "text": "CHAINWORKS_OUTPUT"}}]}));
-        let msg_text = "{\"CHAINWORKS_OUTPUT\":{\"tests_result\":{\"status\":\"not_run\",\"commands\":[]}}}";
-        let claude_text = "{\"CHAINWORKS_OUTPUT\":{\"proposal_review_ui\":{\"decision\":\"approve\"}}}";
-        let message = session_update_msg("junie-session", json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": msg_text}}));
-        let claude = session_update_msg("claude-session", json!({"sessionUpdate": "text_chunk", "content": {"type": "text", "text": claude_text}}));
-        assert_eq!(extract_agent_message_chunk(&thought), None);
-        assert_eq!(extract_agent_message_chunk(&tool), None);
-        assert_eq!(extract_agent_message_chunk(&message).as_deref(), Some(msg_text));
-        assert_eq!(extract_agent_message_chunk(&claude).as_deref(), Some(claude_text));
+        let (msg_text, claude_text) = ("{\"CHAINWORKS_OUTPUT\":{\"tests_result\":{\"status\":\"not_run\",\"commands\":[]}}}", "{\"CHAINWORKS_OUTPUT\":{\"proposal_review_ui\":{\"decision\":\"approve\"}}}");
+        assert_eq!(extract_agent_message_chunk(&update_msg("junie-session", json!({"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": "Task: Return JSON object"}}))), None);
+        assert_eq!(extract_agent_message_chunk(&update_msg("junie-session", json!({"sessionUpdate": "tool_call", "title": "Open CHAINWORKS_OUTPUT", "content": [{"type": "content", "content": {"type": "text", "text": "CHAINWORKS_OUTPUT"}}]}))), None);
+        assert_eq!(extract_agent_message_chunk(&update_msg("junie-session", json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": msg_text}}))).as_deref(), Some(msg_text));
+        assert_eq!(extract_agent_message_chunk(&update_msg("claude-session", json!({"sessionUpdate": "text_chunk", "content": {"type": "text", "text": claude_text}}))).as_deref(), Some(claude_text));
     }
-
     #[test]
     fn proposal_088_completion_capture_prefers_terminal_final_response_after_large_streamed_prelude() {
-        let expected_outputs = vec![expected_output("implementation_progress", "/tmp/run/implementation/progress.json", "Implementation progress")];
         let mut capture = CompletionTextCapture::default();
         capture.push_streamed_update(&"p".repeat(COMPLETION_CAPTURE_RAW_BYTE_LIMIT + 512));
         capture.set_terminal_final_response("done\n<<<CHAINWORKS_OUTPUT:implementation_progress>>>{\"status\":\"done\"}<<<END_CHAINWORKS_OUTPUT>>>");
         let selected = capture.select_extraction_input();
-        let artifacts = extract_output_envelopes(selected.text.as_deref().unwrap(), &expected_outputs);
-        assert_eq!(selected.metadata.capture_source, Some(AcpCompletionCaptureSource::TerminalFinalResponse));
-        assert!(!selected.metadata.completion_text_truncated && !selected.metadata.extraction_input_truncated);
-        assert_eq!((artifacts.len(), artifacts[0].name.as_str()), (1, "implementation_progress"));
+        let artifacts = extract_output_envelopes(selected.text.as_deref().unwrap(), &[expected_output("implementation_progress", "/tmp/run/implementation/progress.json", "Implementation progress")]);
+        assert_eq!((selected.metadata.capture_source, selected.metadata.completion_text_truncated, selected.metadata.extraction_input_truncated, artifacts.len(), artifacts[0].name.as_str()), (Some(AcpCompletionCaptureSource::TerminalFinalResponse), false, false, 1, "implementation_progress"));
     }
-
     #[test]
     fn provider_session_store_final_response_is_used_before_streamed_tail() {
-        let expected_outputs = vec![expected_output("tests_result", "/tmp/run/implementation/tests-result.json", "Tests result")];
         let mut capture = CompletionTextCapture::default();
         capture.push_streamed_update("\n<<<CHAINWORKS_OUTPUT:tests_result>>>{\"status\":\"stale\",\"commands\":[]}<<<END_CHAINWORKS_OUTPUT>>>");
         capture.set_provider_session_store_final_response("\n<<<CHAINWORKS_OUTPUT:tests_result>>>{\"status\":\"passed\",\"commands\":[]}<<<END_CHAINWORKS_OUTPUT>>>");
         let selected = capture.select_extraction_input();
-        let artifacts = extract_output_envelopes(selected.text.as_deref().unwrap(), &expected_outputs);
-        assert_eq!(selected.metadata.capture_source, Some(AcpCompletionCaptureSource::ProviderSessionStoreFinalResponse));
-        assert_eq!((artifacts.len(), artifacts[0].name.as_str()), (1, "tests_result"));
+        let artifacts = extract_output_envelopes(selected.text.as_deref().unwrap(), &[expected_output("tests_result", "/tmp/run/implementation/tests-result.json", "Tests result")]);
+        assert_eq!((selected.metadata.capture_source, artifacts.len(), artifacts[0].name.as_str()), (Some(AcpCompletionCaptureSource::ProviderSessionStoreFinalResponse), 1, "tests_result"));
         assert!(std::str::from_utf8(&artifacts[0].content).expect("utf-8").contains("\"passed\""));
     }
-
     #[test]
     fn proposal_088_completion_capture_streamed_tail_finds_output_after_large_prelude_without_terminal_text() {
-        let expected_outputs = vec![expected_output("tests_result", "/tmp/run/implementation/tests-result.json", "Tests result")];
         let mut capture = CompletionTextCapture::default();
         capture.push_streamed_update(&"p".repeat(COMPLETION_CAPTURE_RAW_BYTE_LIMIT + 512));
         capture.push_streamed_update("\n<<<CHAINWORKS_OUTPUT:tests_result>>>{\"status\":\"passed\",\"commands\":[]}<<<END_CHAINWORKS_OUTPUT>>>");
         let selected = capture.select_extraction_input_with_capped_stream(Some(&"p".repeat(MAX_STREAMED_TRANSCRIPT_BYTES)), true);
-        let artifacts = extract_output_envelopes(selected.text.as_deref().unwrap(), &expected_outputs);
-        assert_eq!(selected.metadata.capture_source, Some(AcpCompletionCaptureSource::StreamedUpdateTail));
-        assert!(selected.metadata.completion_text_truncated && selected.metadata.extraction_input_truncated);
-        assert_eq!((artifacts.len(), artifacts[0].name.as_str()), (1, "tests_result"));
+        let artifacts = extract_output_envelopes(selected.text.as_deref().unwrap(), &[expected_output("tests_result", "/tmp/run/implementation/tests-result.json", "Tests result")]);
+        assert_eq!((selected.metadata.capture_source, selected.metadata.completion_text_truncated, selected.metadata.extraction_input_truncated, artifacts.len(), artifacts[0].name.as_str()), (Some(AcpCompletionCaptureSource::StreamedUpdateTail), true, true, 1, "tests_result"));
     }
-
     #[test]
     fn proposal_088_completion_capture_reports_truncated_extraction_input_metadata() {
         let mut capture = CompletionTextCapture::default();
         capture.set_terminal_final_response(&format!("{}tail", "x".repeat(COMPLETION_CAPTURE_RAW_BYTE_LIMIT + 128)));
         let selected = capture.select_extraction_input();
         let text = selected.text.expect("truncated capture text");
-        assert_eq!(selected.metadata.capture_status, AcpCompletionCaptureStatus::Captured);
-        assert_eq!(selected.metadata.capture_source, Some(AcpCompletionCaptureSource::TerminalFinalResponse));
-        assert_eq!(selected.metadata.raw_byte_limit, COMPLETION_CAPTURE_RAW_BYTE_LIMIT as u64);
-        assert_eq!(selected.metadata.captured_byte_count, COMPLETION_CAPTURE_RAW_BYTE_LIMIT as u64);
-        assert!(selected.metadata.completion_text_truncated && selected.metadata.extraction_input_truncated);
-        assert_eq!(text.len(), COMPLETION_CAPTURE_RAW_BYTE_LIMIT);
-        assert_eq!(selected.metadata.extraction_input_sha256.as_deref(), Some(sha256_hex(text.as_bytes()).as_str()));
+        let m = &selected.metadata;
+        assert_eq!((&m.capture_status, &m.capture_source, m.raw_byte_limit, m.captured_byte_count, m.completion_text_truncated, m.extraction_input_truncated, text.len()), (&AcpCompletionCaptureStatus::Captured, &Some(AcpCompletionCaptureSource::TerminalFinalResponse), COMPLETION_CAPTURE_RAW_BYTE_LIMIT as u64, COMPLETION_CAPTURE_RAW_BYTE_LIMIT as u64, true, true, COMPLETION_CAPTURE_RAW_BYTE_LIMIT));
+        assert_eq!(m.extraction_input_sha256.as_deref(), Some(sha256_hex(text.as_bytes()).as_str()));
     }
-
     #[test]
     fn proposal_088_completion_capture_classifies_empty_terminal_final_response() {
         let mut capture = CompletionTextCapture::default();
         capture.set_terminal_final_response("   \n\t");
         let selected = capture.select_extraction_input();
-        assert_eq!(selected.text, None);
-        assert_eq!(selected.metadata.capture_status, AcpCompletionCaptureStatus::Absent);
-        assert_eq!(selected.metadata.absence_reason, Some(AcpCompletionAbsenceReason::TerminalResponseWithoutText));
+        assert_eq!((selected.text, selected.metadata.capture_status, selected.metadata.absence_reason), (None, AcpCompletionCaptureStatus::Absent, Some(AcpCompletionAbsenceReason::TerminalResponseWithoutText)));
     }
-
     #[test]
     fn json_chainworks_output_extraction_matrix() {
         let output_path = "/tmp/run/implementation/progress.md";
-        let capped = extract_output_envelopes(
-            &json!({"CHAINWORKS_OUTPUT": {output_path: "abcdef"}}).to_string(),
-            &[expected_output_with_root("implementation_progress", output_path, "Implementation progress", 4, None)],
-        );
-        assert_eq!(capped.len(), 1);
-        assert_eq!((capped[0].name.as_str(), capped[0].content.as_slice(), capped[0].source_kind), (output_path, b"abcde".as_slice(), DiscoveredArtifactSourceKind::ChainworksOutput));
+        let capped = extract_output_envelopes(&json!({"CHAINWORKS_OUTPUT": {output_path: "abcdef"}}).to_string(), &[expected_output_with_root("implementation_progress", output_path, "Implementation progress", 4, None)]);
+        assert_eq!((capped.len(), capped[0].name.as_str(), capped[0].content.as_slice(), capped[0].source_kind), (1, output_path, b"abcde".as_slice(), DiscoveredArtifactSourceKind::ChainworksOutput));
         for (name, path, label, stream, expected) in [
-            (
-                "tests_result",
-                "/tmp/run/implementation/tests-result.json",
-                "tests result",
-                "done\n```json\n{\"CHAINWORKS_OUTPUT\":{\"tests_result\":{\"status\":\"passed\",\"commands\":[]}}}\n```\nthanks".to_string(),
-                json!({"status": "passed", "commands": []}),
-            ),
-            (
-                "implementation_self_assessment",
-                "/tmp/run/implementation/self-assessment.json",
-                "implementation self assessment",
-                json!("{\"CHAINWORKS_OUTPUT\":{\"implementation_self_assessment\":{\"status\":\"needs_code_fixes\",\"remaining_code_tasks\":[]}}}").to_string(),
-                json!({"status": "needs_code_fixes", "remaining_code_tasks": []}),
-            ),
+            ("tests_result", "/tmp/run/implementation/tests-result.json", "tests result", "done\n```json\n{\"CHAINWORKS_OUTPUT\":{\"tests_result\":{\"status\":\"passed\",\"commands\":[]}}}\n```\nthanks".to_string(), json!({"status": "passed", "commands": []})),
+            ("implementation_self_assessment", "/tmp/run/implementation/self-assessment.json", "implementation self assessment", json!("{\"CHAINWORKS_OUTPUT\":{\"implementation_self_assessment\":{\"status\":\"needs_code_fixes\",\"remaining_code_tasks\":[]}}}").to_string(), json!({"status": "needs_code_fixes", "remaining_code_tasks": []})),
         ] {
             let artifacts = extract_output_envelopes(&stream, &[expected_output(name, path, label)]);
-            assert_eq!((artifacts.len(), artifacts[0].name.as_str(), artifacts[0].source_kind), (1, name, DiscoveredArtifactSourceKind::ChainworksOutput));
-            assert_eq!(serde_json::from_slice::<Value>(&artifacts[0].content).unwrap(), expected);
+            assert_eq!((artifacts.len(), artifacts[0].name.as_str(), artifacts[0].source_kind, serde_json::from_slice::<Value>(&artifacts[0].content).unwrap()), (1, name, DiscoveredArtifactSourceKind::ChainworksOutput, expected));
         }
     }
-
     #[test]
     fn labeled_expected_output_json_fences_are_extracted_without_chainworks_envelope() {
         let expected_outputs = vec![
@@ -5759,46 +5513,36 @@ mod tests {
         ];
         let stream = "\nImplementation progress:\n```json\n{\"status\":\"in_progress\",\"summary\":\"continued P084\",\"completed_tasks\":[],\"remaining_tasks\":[\"swift readback\"]}\n```\n\nimplementation_self_assessment\n```json\n{\"status\":\"needs_code_fixes\",\"implementation_complete\":false,\"verification_green\":true,\"remaining_code_tasks\":[],\"handoff_tasks\":[],\"known_risks\":[],\"tests_run\":[],\"docs_impacted\":[]}\n```\n\nTests result:\n```json\n{\"status\":\"passed\",\"commands\":[\"./scripts/test-gate.sh proposal-084\"],\"failures\":[]}\n```\n";
         let artifacts = extract_output_envelopes(stream, &expected_outputs);
-        for name in ["implementation_progress", "implementation_self_assessment", "tests_result"] {
-            assert!(artifacts.iter().any(|a| a.name == name), "missing labeled output {name}: {artifacts:?}");
-        }
+        for name in ["implementation_progress", "implementation_self_assessment", "tests_result"] { assert!(artifacts.iter().any(|a| a.name == name), "missing labeled output {name}: {artifacts:?}"); }
     }
-
     #[tokio::test]
     async fn sec_high_001_path_check_rejects_symlinked_final_component() {
-        use std::os::unix::fs::symlink;
         let dir = tempfile::tempdir().unwrap();
-        let canon_dir = dir.path().canonicalize().unwrap();
-        let real_file = canon_dir.join("real_output.json");
+        let canon = dir.path().canonicalize().unwrap();
+        let (real_file, symlink_path) = (canon.join("real_output.json"), canon.join("declared_output.json"));
         std::fs::write(&real_file, b"original").unwrap();
-        let symlink_path = canon_dir.join("declared_output.json");
-        symlink(&real_file, &symlink_path).unwrap();
+        std::os::unix::fs::symlink(&real_file, &symlink_path).unwrap();
         assert!(!p079_path_parents_have_no_symlinks(symlink_path.to_str().unwrap()).await);
-        assert!(p079_path_parents_have_no_symlinks(canon_dir.join("new_output.json").to_str().unwrap()).await);
+        assert!(p079_path_parents_have_no_symlinks(canon.join("new_output.json").to_str().unwrap()).await);
     }
-
     #[test]
     fn sec_med_001_sanitized_event_label_matrix() {
         let label = p079_sanitized_event_label("42", "fs_write_canonical_output_path");
-        assert!(label.contains("id=42") && label.contains("resource_kind="));
-        assert!(!label.contains("title=") && !label.contains("options="));
+        assert!(label.contains("id=42") && label.contains("resource_kind=") && !label.contains("title=") && !label.contains("options="));
         let cred = p079_sanitized_event_label("req-99", "fs_write_canonical_output_path");
         assert!(!cred.is_empty() && !cred.contains("/Users/") && !cred.contains("Bearer "));
     }
-
     #[test]
     fn sec_p079_001_repair_grant_matrix() {
         let path = json!({"file_path": "/tmp/.chainworks/proposals/current/proposal.md"});
-        let both = p079_write_params(path.clone(), json!([{"kind": "allow_always", "optionId": "Always allow write_file", "name": "Always allow write_file"}, {"kind": "allow_once", "optionId": "allow_once", "name": "Allow once"}]));
+        let both = p079_write(path.clone(), json!([{"kind": "allow_always", "optionId": "Always allow write_file", "name": "Always allow write_file"}, {"kind": "allow_once", "optionId": "allow_once", "name": "Allow once"}]));
         let g = build_p079_repair_permission_grant(&json!(5), &both).expect("grant");
         assert_eq!((&g["id"], &g["result"]["outcome"]["optionId"]), (&json!(5), &json!("allow_once")));
-        let only_always = p079_write_params(path, json!([{"kind": "allow_always", "optionId": "Always allow write_file", "name": "Always allow write_file"}]));
-        assert!(build_p079_repair_permission_grant(&json!(6), &only_always).is_none());
+        assert!(build_p079_repair_permission_grant(&json!(6), &p079_write(path, json!([{"kind": "allow_always", "optionId": "Always allow write_file", "name": "Always allow write_file"}]))).is_none());
         assert!(build_p079_repair_permission_grant(&json!(7), &json!({"toolCall": {"name": "write_file"}, "options": []})).is_none());
         let yes = json!({"toolCall": {"name": "write_file"}, "options": [{"kind": "reject_once", "optionId": "No", "name": "No"}, {"kind": "allow_once", "optionId": "Yes", "name": "Yes, once"}]});
         assert_eq!(build_p079_repair_permission_grant(&json!(8), &yes).expect("grant")["result"]["outcome"]["optionId"], json!("Yes"));
     }
-
     #[test]
     fn sec_p079_002_extract_decision_fields_matrix() {
         let extract = |name: String| p079_extract_decision_fields(&json!({"toolCall": {"name": name, "input": {"file_path": "/tmp/output.json"}}})).0;
@@ -5807,77 +5551,51 @@ mod tests {
         assert!(!extract("write_file\r\n\t\x07crafted".into()).chars().any(|c| c.is_ascii_control()));
         assert!(extract("x".repeat(512)).len() <= 128);
     }
-
     #[test]
     fn sec_p079_sanitize_method_name_matrix() {
-        for name in ["write_file", "str_replace_editor", "create_file", "", "bash", "read_file", "list_directory", "create_file_editor"] {
-            assert_eq!(p079_sanitize_method_name(name), name);
-        }
+        for name in ["write_file", "str_replace_editor", "create_file", "", "bash", "read_file", "list_directory", "create_file_editor"] { assert_eq!(p079_sanitize_method_name(name), name); }
         let trunc = p079_sanitize_method_name(&"🔥".repeat(33));
         assert!(trunc.len() <= 128 && std::str::from_utf8(trunc.as_bytes()).is_ok());
-        for input in ["/Users/user/.ssh/id_rsa", "write_file_/Users/user/.ssh/id_rsa", "read_/home/admin/credentials.json", "cat_/etc/passwd"] {
-            assert_eq!(p079_sanitize_method_name(input), "[REDACTED_PATH]", "{input}");
-        }
-        for input in ["Bearer eyJhbGciOiJIUzI1NiJ9", "sk-ant-api123456789abcdef", "sk-proj-secretvalue12345", "ghp_abcdef1234567890ghij", "xoxb-123456789-abcdef", "AKIA1234567890ABCDEF", "github_pat_secrettoken"] {
-            assert_eq!(p079_sanitize_method_name(input), "[REDACTED_CREDENTIAL]", "{input}");
-        }
+        for input in ["/Users/user/.ssh/id_rsa", "write_file_/Users/user/.ssh/id_rsa", "read_/home/admin/credentials.json", "cat_/etc/passwd"] { assert_eq!(p079_sanitize_method_name(input), "[REDACTED_PATH]", "{input}"); }
+        for input in ["Bearer eyJhbGciOiJIUzI1NiJ9", "sk-ant-api123456789abcdef", "sk-proj-secretvalue12345", "ghp_abcdef1234567890ghij", "xoxb-123456789-abcdef", "AKIA1234567890ABCDEF", "github_pat_secrettoken"] { assert_eq!(p079_sanitize_method_name(input), "[REDACTED_CREDENTIAL]", "{input}"); }
     }
-
     #[test]
     fn sec_p079_posture_denied_matrix() {
         let canonical = vec!["/canonical/output.md".to_string()];
-        for (input, denied) in [
-            (json!({"file_path": "/canonical/output.md", "path": "/other/non_canonical.md"}), true),
-            (json!({"file_path": "/canonical/output.md"}), false),
-            (json!({"file_path": "/canonical/output.md", "path": "/canonical/output.md"}), false),
-            (json!({"file_path": "/canonical/output.md", "new_file_path": "/etc/passwd"}), true),
-        ] {
+        for (input, denied) in [(json!({"file_path": "/canonical/output.md", "path": "/other/non_canonical.md"}), true), (json!({"file_path": "/canonical/output.md"}), false), (json!({"file_path": "/canonical/output.md", "path": "/canonical/output.md"}), false), (json!({"file_path": "/canonical/output.md", "new_file_path": "/etc/passwd"}), true)] {
             let params = json!({"toolCall": {"name": "write_file", "input": input}});
             assert_eq!(p079_posture_denied(&params, &canonical), denied, "{params}");
         }
     }
-
     #[test]
     fn sec_acp_002_provider_request_id_always_hashed() {
         for raw in ["sk-abc12", "ghp_1234567", "github_pat_abcde", "xoxb-short", "AKIA1234", "short", "a", "abc-123"] {
-            let result = cap_provider_request_id(raw);
-            assert!(result.starts_with("pid-") && result != raw);
+            let r = cap_provider_request_id(raw);
+            assert!(r.starts_with("pid-") && r != raw);
         }
         assert_eq!(cap_provider_request_id("sk-abc12"), cap_provider_request_id("sk-abc12"));
         assert_ne!(cap_provider_request_id("sk-abc12"), cap_provider_request_id("ghp_1234567"));
     }
-
     #[test]
     fn permission_preflight_denies_broad_rg_with_typed_error() {
-        let params = json!({
-            "toolCall": {"title": "Run command", "command": "rg prompt_stream_failed ."},
-            "options": [{"kind": "allow_once", "optionId": "allow_once"}, {"kind": "reject_once", "optionId": "reject_once"}]
-        });
-        let response = build_permission_grant(&json!(7), &params).expect("typed denial");
-        assert_eq!(response["id"], json!(7));
-        assert_eq!(response["error"]["data"]["classification"], "tool_output_budget_preflight_denied");
-        assert_eq!(response["error"]["data"]["preflightCode"], "tool_output_budget_preflight_denied");
-        assert!(response["error"]["message"].as_str().is_some_and(|m| m.contains("rg prompt_stream_failed control-plane/crates/acp/src")));
+        let params = json!({"toolCall": {"title": "Run command", "command": "rg prompt_stream_failed ."}, "options": [{"kind": "allow_once", "optionId": "allow_once"}, {"kind": "reject_once", "optionId": "reject_once"}]});
+        let r = build_permission_grant(&json!(7), &params).expect("typed denial");
+        assert_eq!((&r["id"], &r["error"]["data"]["classification"], &r["error"]["data"]["preflightCode"]), (&json!(7), &json!("tool_output_budget_preflight_denied"), &json!("tool_output_budget_preflight_denied")));
+        assert!(r["error"]["message"].as_str().is_some_and(|m| m.contains("rg prompt_stream_failed control-plane/crates/acp/src")));
     }
-
     #[test]
     fn codex_local_activity_classifies_cumulative_tool_output_budget() {
         let mut monitor = CodexLocalActivityMonitor::new_for_path(PathBuf::from("/tmp/nonexistent.jsonl"));
         let output = "x".repeat((domain::tool_policy::DEFAULT_TOOL_OUTPUT_MAX_BYTES as usize) + 1);
         assert!(monitor.observe_function_call_output(&json!({"type": "function_call_output", "call_id": "call_rg", "output": output})));
-        let failure = monitor.provider_failure_event_from_local_activity().expect("budget failure");
-        assert_eq!(failure.failure_phase, "tool_output_budget_exceeded");
-        assert!(failure.detail.contains("tool_output_budget_exceeded"));
-        assert!(monitor.summary_for_error().contains("cumulative_function_output_bytes="));
+        let f = monitor.provider_failure_event_from_local_activity().expect("budget failure");
+        assert!(f.failure_phase == "tool_output_budget_exceeded" && f.detail.contains("tool_output_budget_exceeded") && monitor.summary_for_error().contains("cumulative_function_output_bytes="));
     }
-
     #[test]
     fn codex_local_activity_classifies_wrapper_truncation_marker_as_budget_exceeded() {
         let mut monitor = CodexLocalActivityMonitor::new_for_path(PathBuf::from("/tmp/nonexistent.jsonl"));
-        let payload = json!({"type": "function_call_output", "call_id": "call_rg", "output": "line-2000\ntool_output_budget_exceeded: output truncated by Chainworks safe-search guard\n"});
-        assert!(monitor.observe_function_call_output(&payload));
-        let failure = monitor.provider_failure_event_from_local_activity().expect("budget evidence");
-        assert_eq!(failure.failure_phase, "tool_output_budget_exceeded");
-        assert!(failure.detail.contains("tool_output_budget_exceeded"));
+        assert!(monitor.observe_function_call_output(&json!({"type": "function_call_output", "call_id": "call_rg", "output": "line-2000\ntool_output_budget_exceeded: output truncated by Chainworks safe-search guard\n"})));
+        let f = monitor.provider_failure_event_from_local_activity().expect("budget evidence");
+        assert!(f.failure_phase == "tool_output_budget_exceeded" && f.detail.contains("tool_output_budget_exceeded"));
     }
 }

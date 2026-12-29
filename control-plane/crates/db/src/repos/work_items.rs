@@ -4950,6 +4950,7 @@ pub(crate) fn parse_work_item_row(
     })
 }
 
+// boundary-no-op: waveak-ak2 test-only compaction; no boundary contract change
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4962,488 +4963,123 @@ mod tests {
     async fn test_pool_with_writer() -> (PgPool, std::sync::Arc<crate::writer::DbWriter>) {
         let pool = crate::pg_fixture::open("").await.expect("in-memory pool");
         let writer = std::sync::Arc::new(crate::writer::DbWriter::new(pool.clone()));
-        crate::writer::register_shared_writer(&pool, writer.clone())
-            .await
-            .expect("register shared writer");
+        crate::writer::register_shared_writer(&pool, writer.clone()).await.expect("register shared writer");
         (pool, writer)
     }
 
-    async fn test_pool() -> PgPool {
-        test_pool_with_writer().await.0
-    }
+    async fn test_pool() -> PgPool { test_pool_with_writer().await.0 }
 
-    async fn seed_idea_run(
-        pool: &PgPool,
-        idea_id: &str,
-        title: &str,
-        body: &str,
-        run_id: RunId,
-        wf_id: &str,
-        wf_title: &str,
-        at: &str,
-    ) {
+    async fn seed_idea_run(pool: &PgPool, idea_id: &str, title: &str, body: &str, run_id: RunId, wf_id: &str, wf_title: &str, at: &str) {
         sqlx::query("INSERT INTO ideas (id, title, body, status, created_at) VALUES ($1, $2, $3, 'active', $4)")
-            .bind(idea_id)
-            .bind(title)
-            .bind(body)
-            .bind(at)
-            .execute(pool)
-            .await
-            .expect("insert idea");
-        sqlx::query(
-            "INSERT INTO runs (id, idea_id, status, workflow_id, workflow_title, workspace_root, artifact_root, started_at)
-             VALUES ($1, $2, 'running', $3, $4, '/tmp/ws', '/tmp/artifacts', $5)",
-        )
-        .bind(run_id.to_string())
-        .bind(idea_id)
-        .bind(wf_id)
-        .bind(wf_title)
-        .bind(at)
-        .execute(pool)
-        .await
-        .expect("insert run");
+            .bind(idea_id).bind(title).bind(body).bind(at).execute(pool).await.expect("insert idea");
+        sqlx::query("INSERT INTO runs (id, idea_id, status, workflow_id, workflow_title, workspace_root, artifact_root, started_at) VALUES ($1, $2, 'running', $3, $4, '/tmp/ws', '/tmp/artifacts', $5)")
+            .bind(run_id.to_string()).bind(idea_id).bind(wf_id).bind(wf_title).bind(at).execute(pool).await.expect("insert run");
     }
 
-    async fn seed_stage(
-        pool: &PgPool,
-        stage_id_pk: StageExecutionId,
-        run_id: RunId,
-        stage_id: &str,
-        label: &str,
-        iteration: i64,
-        attempt: i64,
-        at: &str,
-    ) {
-        sqlx::query(
-            "INSERT INTO stage_executions (id, run_id, stage_id, label, status, iteration, attempt_number, started_at)
-             VALUES ($1, $2, $3, $4, 'running', $5, $6, $7)",
-        )
-        .bind(stage_id_pk.to_string())
-        .bind(run_id.to_string())
-        .bind(stage_id)
-        .bind(label)
-        .bind(iteration)
-        .bind(attempt)
-        .bind(at)
-        .execute(pool)
-        .await
-        .expect("insert stage execution");
+    async fn seed_stage(pool: &PgPool, stage_id_pk: StageExecutionId, run_id: RunId, stage_id: &str, label: &str, iteration: i64, attempt: i64, at: &str) {
+        sqlx::query("INSERT INTO stage_executions (id, run_id, stage_id, label, status, iteration, attempt_number, started_at) VALUES ($1, $2, $3, $4, 'running', $5, $6, $7)")
+            .bind(stage_id_pk.to_string()).bind(run_id.to_string()).bind(stage_id).bind(label).bind(iteration).bind(attempt).bind(at).execute(pool).await.expect("insert stage execution");
     }
 
-    async fn seed_agent_exec(
-        pool: &PgPool,
-        id: AgentExecutionId,
-        stage_id: StageExecutionId,
-        agent_id: &str,
-        provider: &str,
-        model: Option<&str>,
-        status: AgentStatus,
-        at: &str,
-    ) {
+    async fn seed_agent_exec(pool: &PgPool, id: AgentExecutionId, stage_id: StageExecutionId, agent_id: &str, provider: &str, model: Option<&str>, status: AgentStatus, at: &str) {
         let completed = (status != AgentStatus::Running).then_some(at);
         if let Some(model) = model {
-            sqlx::query(
-                "INSERT INTO agent_executions (id, stage_execution_id, agent_id, provider, model, status, started_at, completed_at)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
-            )
-            .bind(id.to_string())
-            .bind(stage_id.to_string())
-            .bind(agent_id)
-            .bind(provider)
-            .bind(model)
-            .bind(status.to_string())
-            .bind(at)
-            .bind(completed)
-            .execute(pool)
-            .await
-            .expect("insert agent execution");
+            sqlx::query("INSERT INTO agent_executions (id, stage_execution_id, agent_id, provider, model, status, started_at, completed_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)")
+                .bind(id.to_string()).bind(stage_id.to_string()).bind(agent_id).bind(provider).bind(model).bind(status.to_string()).bind(at).bind(completed).execute(pool).await.expect("insert agent execution");
         } else {
-            sqlx::query(
-                "INSERT INTO agent_executions (id, stage_execution_id, agent_id, provider, status, started_at, completed_at)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7)",
-            )
-            .bind(id.to_string())
-            .bind(stage_id.to_string())
-            .bind(agent_id)
-            .bind(provider)
-            .bind(status.to_string())
-            .bind(at)
-            .bind(completed)
-            .execute(pool)
-            .await
-            .expect("insert agent execution");
+            sqlx::query("INSERT INTO agent_executions (id, stage_execution_id, agent_id, provider, status, started_at, completed_at) VALUES ($1, $2, $3, $4, $5, $6, $7)")
+                .bind(id.to_string()).bind(stage_id.to_string()).bind(agent_id).bind(provider).bind(status.to_string()).bind(at).bind(completed).execute(pool).await.expect("insert agent execution");
         }
     }
 
     #[allow(clippy::too_many_arguments)]
-    async fn seed_retry_authority(
-        pool: &PgPool,
-        id: &str,
-        run_id: RunId,
-        stage_id: &str,
-        target: StageExecutionId,
-        entry_kind: &str,
-        source_invoke: &str,
-        source_agent: Option<AgentExecutionId>,
-        state: &str,
-        terminal_reason: Option<&str>,
-        at: &str,
-    ) {
-        sqlx::query(
-            "INSERT INTO retry_stage_execution_authorities
-             (id, run_id, stage_id, target_stage_execution_id, entry_kind,
-              source_invoke_work_item_id, source_agent_execution_id, authority_state,
-              created_at, updated_at, terminal_reason)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9, $10)",
-        )
-        .bind(id)
-        .bind(run_id.to_string())
-        .bind(stage_id)
-        .bind(target.to_string())
-        .bind(entry_kind)
-        .bind(source_invoke)
-        .bind(source_agent.map(|a| a.to_string()))
-        .bind(state)
-        .bind(at)
-        .bind(terminal_reason)
-        .execute(pool)
-        .await
-        .expect("insert retry authority");
+    async fn seed_retry_authority(pool: &PgPool, id: &str, run_id: RunId, stage_id: &str, target: StageExecutionId, entry_kind: &str, source_invoke: &str, source_agent: Option<AgentExecutionId>, state: &str, terminal_reason: Option<&str>, at: &str) {
+        sqlx::query("INSERT INTO retry_stage_execution_authorities (id, run_id, stage_id, target_stage_execution_id, entry_kind, source_invoke_work_item_id, source_agent_execution_id, authority_state, created_at, updated_at, terminal_reason) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9, $10)")
+            .bind(id).bind(run_id.to_string()).bind(stage_id).bind(target.to_string()).bind(entry_kind).bind(source_invoke)
+            .bind(source_agent.map(|a| a.to_string())).bind(state).bind(at).bind(terminal_reason).execute(pool).await.expect("insert retry authority");
     }
 
     #[allow(clippy::too_many_arguments)]
-    async fn seed_typed_graph(
-        pool: &PgPool,
-        run_id: RunId,
-        stage_execution_id: StageExecutionId,
-        agent_execution_id: AgentExecutionId,
-        now: DateTime<Utc>,
-        title: &str,
-        body: &str,
-        attempt_number: i64,
-        retry_reason: Option<&str>,
-        agent_id: &str,
-        provider: &str,
-        model: &str,
-        agent_status: AgentStatus,
-        session_generation_id: Option<&str>,
-        reuse_scope: &str,
-        reuse_disposition: Option<&str>,
-    ) {
+    async fn seed_typed_graph(pool: &PgPool, run_id: RunId, stage_execution_id: StageExecutionId, agent_execution_id: AgentExecutionId, now: DateTime<Utc>, title: &str, body: &str, attempt_number: i64, retry_reason: Option<&str>, agent_id: &str, provider: &str, model: &str, agent_status: AgentStatus, session_generation_id: Option<&str>, reuse_scope: &str, reuse_disposition: Option<&str>) {
         let idea_id = domain::ids::IdeaId::new();
-        crate::repos::ideas::insert(
-            pool,
-            &domain::idea::Idea {
-                id: idea_id,
-                title: title.into(),
-                body: body.into(),
-                workspace_root_path: Some("/tmp/chainworks-test".into()),
-                status: domain::idea::IdeaStatus::Active,
-                created_at: now,
-                ..crate::test_records::idea()
-            },
-        )
-        .await
-        .expect("insert idea");
-        crate::repos::runs::insert(
-            pool,
-            &domain::run::Run {
-                id: run_id,
-                idea_id,
-                status: domain::run::RunStatus::Running,
-                workflow_id: "test-workflow".into(),
-                workflow_title: "Test Workflow".into(),
-                workspace_root: "/tmp/chainworks-test".into(),
-                artifact_root: "/tmp/chainworks-test/.chainworks".into(),
-                started_at: now,
-                current_state: Some("implementation_review".into()),
-                ..crate::test_records::run()
-            },
-        )
-        .await
-        .expect("insert run");
-        crate::repos::stages::insert(
-            pool,
-            &domain::stage::StageExecution {
-                id: stage_execution_id,
-                run_id,
-                stage_id: "implementation_review".into(),
-                label: "Implementation Review".into(),
-                status: domain::stage::StageStatus::Running,
-                iteration: 1,
-                attempt_number,
-                started_at: now,
-                owner_agent: Some(agent_id.into()),
-                provider: Some(provider.into()),
-                model: Some(model.into()),
-                retry_reason: retry_reason.map(str::to_owned),
-                ..crate::test_records::stage_execution()
-            },
-        )
-        .await
-        .expect("insert stage execution");
-        crate::repos::agent_executions::insert(
-            pool,
-            &domain::agent::AgentExecution {
-                id: agent_execution_id,
-                stage_execution_id: Some(stage_execution_id),
-                agent_id: agent_id.into(),
-                provider: provider.into(),
-                model: Some(model.into()),
-                started_at: now - Duration::minutes(30),
-                completed_at: (agent_status != AgentStatus::Running).then_some(now - Duration::minutes(1)),
-                status: agent_status,
-                session_generation_id: session_generation_id.map(str::to_owned),
-                session_reuse_scope: Some(reuse_scope.into()),
-                session_reuse_disposition: reuse_disposition.map(str::to_owned),
-                ..crate::test_records::agent_execution()
-            },
-        )
-        .await
-        .expect("insert agent execution");
+        crate::repos::ideas::insert(pool, &domain::idea::Idea { id: idea_id, title: title.into(), body: body.into(), workspace_root_path: Some("/tmp/chainworks-test".into()), status: domain::idea::IdeaStatus::Active, created_at: now, ..crate::test_records::idea() }).await.expect("insert idea");
+        crate::repos::runs::insert(pool, &domain::run::Run { id: run_id, idea_id, status: domain::run::RunStatus::Running, workflow_id: "test-workflow".into(), workflow_title: "Test Workflow".into(), workspace_root: "/tmp/chainworks-test".into(), artifact_root: "/tmp/chainworks-test/.chainworks".into(), started_at: now, current_state: Some("implementation_review".into()), ..crate::test_records::run() }).await.expect("insert run");
+        crate::repos::stages::insert(pool, &domain::stage::StageExecution { id: stage_execution_id, run_id, stage_id: "implementation_review".into(), label: "Implementation Review".into(), status: domain::stage::StageStatus::Running, iteration: 1, attempt_number, started_at: now, owner_agent: Some(agent_id.into()), provider: Some(provider.into()), model: Some(model.into()), retry_reason: retry_reason.map(str::to_owned), ..crate::test_records::stage_execution() }).await.expect("insert stage execution");
+        crate::repos::agent_executions::insert(pool, &domain::agent::AgentExecution { id: agent_execution_id, stage_execution_id: Some(stage_execution_id), agent_id: agent_id.into(), provider: provider.into(), model: Some(model.into()), started_at: now - Duration::minutes(30), completed_at: (agent_status != AgentStatus::Running).then_some(now - Duration::minutes(1)), status: agent_status, session_generation_id: session_generation_id.map(str::to_owned), session_reuse_scope: Some(reuse_scope.into()), session_reuse_disposition: reuse_disposition.map(str::to_owned), ..crate::test_records::agent_execution() }).await.expect("insert agent execution");
     }
 
-    async fn upsert_facts(
-        pool: &PgPool,
-        agent_execution_id: AgentExecutionId,
-        now: DateTime<Utc>,
-        settlement: AgentOutputSettlement,
-        valid: bool,
-    ) {
+    async fn upsert_facts(pool: &PgPool, agent_execution_id: AgentExecutionId, now: DateTime<Utc>, settlement: AgentOutputSettlement, valid: bool) {
         let mut facts = AgentExecutionRuntimeFacts::defaults_for(agent_execution_id, now);
         facts.output_settlement = settlement;
         facts.valid_required_outputs = valid;
-        crate::repos::agent_execution_runtime_facts::upsert(pool, &facts)
-            .await
-            .expect("insert runtime facts");
+        crate::repos::agent_execution_runtime_facts::upsert(pool, &facts).await.expect("insert runtime facts");
     }
 
-    fn stage_claim_key(
-        run_id: RunId,
-        stage_execution_id: StageExecutionId,
-        agent_execution_id: AgentExecutionId,
-        source_work_item_id: &str,
-    ) -> ArtifactSourceGenerationClaimKey {
-        ArtifactSourceGenerationClaimKey {
-            run_id,
-            owner_kind: domain::mediation::OwnerKind::StageExecution,
-            owner_id: stage_execution_id.to_string(),
-            stage_execution_id: Some(stage_execution_id),
-            agent_execution_id,
-            source_work_item_id: source_work_item_id.into(),
-        }
+    fn stage_claim_key(run_id: RunId, stage_execution_id: StageExecutionId, agent_execution_id: AgentExecutionId, source_work_item_id: &str) -> ArtifactSourceGenerationClaimKey {
+        ArtifactSourceGenerationClaimKey { run_id, owner_kind: domain::mediation::OwnerKind::StageExecution, owner_id: stage_execution_id.to_string(), stage_execution_id: Some(stage_execution_id), agent_execution_id, source_work_item_id: source_work_item_id.into() }
     }
 
-    async fn insert_claim(
-        pool: &PgPool,
-        key: ArtifactSourceGenerationClaimKey,
-        state: ArtifactSourceClaimState,
-        generation: String,
-        now: DateTime<Utc>,
-    ) {
-        crate::repos::artifact_contracts::insert_source_generation_claim(
-            pool,
-            ArtifactSourceGenerationClaim {
-                key,
-                current_session_generation_id: Some(generation),
-                claim_state: state.clone(),
-                superseding_work_item_id: None,
-                superseded_by_agent_execution_id: None,
-                supersession_journal_id: None,
-                superseded_at: None,
-                closed_at: (state == ArtifactSourceClaimState::Closed).then_some(now),
-                created_at: now,
-                updated_at: now,
-            },
-        )
-        .await
-        .expect("insert source generation claim");
+    async fn insert_claim(pool: &PgPool, key: ArtifactSourceGenerationClaimKey, state: ArtifactSourceClaimState, generation: String, now: DateTime<Utc>) {
+        let closed_at = (state == ArtifactSourceClaimState::Closed).then_some(now);
+        crate::repos::artifact_contracts::insert_source_generation_claim(pool, ArtifactSourceGenerationClaim { key, current_session_generation_id: Some(generation), claim_state: state, superseding_work_item_id: None, superseded_by_agent_execution_id: None, supersession_journal_id: None, superseded_at: None, closed_at, created_at: now, updated_at: now }).await.expect("insert source generation claim");
     }
 
     #[allow(clippy::too_many_arguments)]
-    async fn seed_contract_gen(
-        pool: &PgPool,
-        run_id: RunId,
-        stage_execution_id: StageExecutionId,
-        agent_execution_id: AgentExecutionId,
-        artifact_id: ArtifactId,
-        contract_id: &str,
-        canonical_path: &str,
-        raw_path: &str,
-        status: &str,
-        work_item_id: &str,
-        at: &str,
-    ) {
-        sqlx::query(
-            "INSERT INTO artifact_contract_generations
-             (generation_id, run_id, artifact_id, contract_id, canonical_path, raw_path,
-              raw_status, canonical_status, source_agent_execution_id, source_stage_execution_id,
-              source_session_generation_id, source_work_item_id, output_settlement,
-              source_generation_verified, valid, partial, warnings_json,
-              validation_errors_json, canonical_dimensions_json, created_at)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $7, $8, $9, 'session-generation', $10, $11, 1, 1, 0, '[]', '[]', '{}', $12)",
-        )
-        .bind(format!("{agent_execution_id}:{artifact_id}"))
-        .bind(run_id.to_string())
-        .bind(artifact_id.to_string())
-        .bind(contract_id)
-        .bind(canonical_path)
-        .bind(raw_path)
-        .bind(status)
-        .bind(agent_execution_id.to_string())
-        .bind(stage_execution_id.to_string())
-        .bind(work_item_id)
-        .bind(AgentOutputSettlement::ValidOutputsFromCompletedExecution.to_string())
-        .bind(at)
-        .execute(pool)
-        .await
-        .expect("insert verified contract generation");
+    async fn seed_contract_gen(pool: &PgPool, run_id: RunId, stage_execution_id: StageExecutionId, agent_execution_id: AgentExecutionId, artifact_id: ArtifactId, contract_id: &str, canonical_path: &str, raw_path: &str, status: &str, work_item_id: &str, at: &str) {
+        sqlx::query("INSERT INTO artifact_contract_generations (generation_id, run_id, artifact_id, contract_id, canonical_path, raw_path, raw_status, canonical_status, source_agent_execution_id, source_stage_execution_id, source_session_generation_id, source_work_item_id, output_settlement, source_generation_verified, valid, partial, warnings_json, validation_errors_json, canonical_dimensions_json, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $7, $8, $9, 'session-generation', $10, $11, 1, 1, 0, '[]', '[]', '{}', $12)")
+            .bind(format!("{agent_execution_id}:{artifact_id}")).bind(run_id.to_string()).bind(artifact_id.to_string()).bind(contract_id).bind(canonical_path).bind(raw_path).bind(status)
+            .bind(agent_execution_id.to_string()).bind(stage_execution_id.to_string()).bind(work_item_id).bind(AgentOutputSettlement::ValidOutputsFromCompletedExecution.to_string()).bind(at)
+            .execute(pool).await.expect("insert verified contract generation");
     }
 
-    fn claimed_payload(
-        run_id: RunId,
-        stage_id: &str,
-        stage_execution_id: StageExecutionId,
-        agent_execution_id: AgentExecutionId,
-        generation: Option<&str>,
-    ) -> String {
+    #[allow(clippy::too_many_arguments)]
+    async fn seed_basic_invoke_graph(pool: &PgPool, idea_id: &str, title: &str, stage_name: &str, stage_label: &str, agent_name: &str, status: AgentStatus) -> (RunId, StageExecutionId, AgentExecutionId, DateTime<Utc>, String) {
+        let (run_id, stage_id, agent_id, now) = (RunId::new(), StageExecutionId::new(), AgentExecutionId::new(), Utc::now());
+        let at = now.to_rfc3339();
+        seed_idea_run(pool, idea_id, title, "body", run_id, "wf", "Workflow", &at).await;
+        seed_stage(pool, stage_id, run_id, stage_name, stage_label, 1, 1, &at).await;
+        seed_agent_exec(pool, agent_id, stage_id, agent_name, "codex", None, status, &at).await;
+        (run_id, stage_id, agent_id, now, at)
+    }
+
+    fn claimed_payload(run_id: RunId, stage_id: &str, stage_execution_id: StageExecutionId, agent_execution_id: AgentExecutionId, generation: Option<&str>) -> String {
         let mut claimed = json!({ "agent_execution_id": agent_execution_id.to_string() });
-        if let Some(g) = generation {
-            claimed["session_generation_id"] = json!(g);
-        }
-        json!({
-            "run_id": run_id.to_string(),
-            "stage_id": stage_id,
-            "stage_execution_id": stage_execution_id.to_string(),
-            "p058_claimed": claimed,
-        })
-        .to_string()
+        if let Some(g) = generation { claimed["session_generation_id"] = json!(g); }
+        json!({ "run_id": run_id.to_string(), "stage_id": stage_id, "stage_execution_id": stage_execution_id.to_string(), "p058_claimed": claimed }).to_string()
     }
 
     #[allow(clippy::too_many_arguments)]
-    async fn put_work(
-        pool: &PgPool,
-        id: &str,
-        kind: WorkItemKind,
-        status: WorkItemStatus,
-        run_id: Option<RunId>,
-        stage_id: Option<&str>,
-        payload: String,
-        at: DateTime<Utc>,
-        attempt_count: i64,
-        last_error: Option<&str>,
-    ) -> WorkItem {
-        let item = WorkItem {
-            id: id.into(),
-            kind,
-            payload_json: payload,
-            status,
-            run_id,
-            stage_id: stage_id.map(str::to_owned),
-            created_at: at,
-            scheduled_at: at,
-            attempt_count,
-            last_error: last_error.map(str::to_owned),
-        };
+    async fn put_work(pool: &PgPool, id: &str, kind: WorkItemKind, status: WorkItemStatus, run_id: Option<RunId>, stage_id: Option<&str>, payload: String, at: DateTime<Utc>, attempt_count: i64, last_error: Option<&str>) -> WorkItem {
+        let item = WorkItem { id: id.into(), kind, payload_json: payload, status, run_id, stage_id: stage_id.map(str::to_owned), created_at: at, scheduled_at: at, attempt_count, last_error: last_error.map(str::to_owned) };
         enqueue(pool, &item).await.expect("enqueue work item");
         item
     }
 
-    async fn put_running_invoke(
-        pool: &PgPool,
-        id: &str,
-        run_id: RunId,
-        stage_id: &str,
-        payload: String,
-        at: DateTime<Utc>,
-        last_error: Option<&str>,
-    ) {
-        put_work(
-            pool,
-            id,
-            WorkItemKind::InvokeAgent,
-            WorkItemStatus::Running,
-            Some(run_id),
-            Some(stage_id),
-            payload,
-            at,
-            1,
-            last_error,
-        )
-        .await;
+    async fn put_running_invoke(pool: &PgPool, id: &str, run_id: RunId, stage_id: &str, payload: String, at: DateTime<Utc>, last_error: Option<&str>) {
+        put_work(pool, id, WorkItemKind::InvokeAgent, WorkItemStatus::Running, Some(run_id), Some(stage_id), payload, at, 1, last_error).await;
     }
 
-    async fn put_started_advance(
-        pool: &PgPool,
-        id: &str,
-        run_id: RunId,
-        stage_id: Option<&str>,
-        payload: Value,
-        at: DateTime<Utc>,
-        attempt_count: i64,
-    ) {
-        put_work(
-            pool,
-            id,
-            WorkItemKind::AdvanceRun,
-            WorkItemStatus::Running,
-            Some(run_id),
-            stage_id,
-            payload.to_string(),
-            at,
-            attempt_count,
-            None,
-        )
-        .await;
-        sqlx::query("UPDATE work_items SET started_at = $1 WHERE id = $2")
-            .bind(at.to_rfc3339())
-            .bind(id)
-            .execute(pool)
-            .await
-            .unwrap();
+    async fn put_started_advance(pool: &PgPool, id: &str, run_id: RunId, stage_id: Option<&str>, payload: Value, at: DateTime<Utc>, attempt_count: i64) {
+        put_work(pool, id, WorkItemKind::AdvanceRun, WorkItemStatus::Running, Some(run_id), stage_id, payload.to_string(), at, attempt_count, None).await;
+        sqlx::query("UPDATE work_items SET started_at = $1 WHERE id = $2").bind(at.to_rfc3339()).bind(id).execute(pool).await.unwrap();
     }
 
-    fn targeted_advance_payload(
-        run_id: RunId,
-        target: Option<StageExecutionId>,
-        authority: &str,
-    ) -> Value {
-        let mut p = json!({
-            "schema_version": "advance_run_payload.v1",
-            "run_id": run_id.to_string(),
-            "stage_id": "implement",
-            "retry_authority_id": authority,
-            "enqueue_reason": "retry_stage",
-        });
-        if let Some(t) = target {
-            p["target_stage_execution_id"] = json!(t.to_string());
-        }
+    fn targeted_advance_payload(run_id: RunId, target: Option<StageExecutionId>, authority: &str) -> Value {
+        let mut p = json!({ "schema_version": "advance_run_payload.v1", "run_id": run_id.to_string(), "stage_id": "implement", "retry_authority_id": authority, "enqueue_reason": "retry_stage" });
+        if let Some(t) = target { p["target_stage_execution_id"] = json!(t.to_string()); }
         p
     }
 
-    async fn item_by_id(pool: &PgPool, id: &str) -> WorkItem {
-        find_by_id(pool, id).await.unwrap().unwrap()
-    }
+    async fn item_by_id(pool: &PgPool, id: &str) -> WorkItem { find_by_id(pool, id).await.unwrap().unwrap() }
 
-    async fn seed_watchdog_targeted_retry_run(
-        pool: &PgPool,
-        run_id: RunId,
-        target: StageExecutionId,
-        now: DateTime<Utc>,
-    ) {
+    async fn seed_watchdog_targeted_retry_run(pool: &PgPool, run_id: RunId, target: StageExecutionId, now: DateTime<Utc>) {
         let at = now.to_rfc3339();
         seed_idea_run(pool, &format!("idea-watchdog-targeted-{run_id}"), "Watchdog targeted", "Watchdog", run_id, "wf-watchdog", "Watchdog", &at).await;
         seed_stage(pool, target, run_id, "implement", "Implement", 0, 2, &at).await;
         seed_retry_authority(pool, "auth-watchdog-targeted", run_id, "implement", target, "full_stage_retry", "invoke-watchdog-targeted", None, "active", None, &at).await;
     }
 
-    async fn seed_p091_post_invoke_rows(
-        pool: &PgPool,
-        run_id: RunId,
-        target: StageExecutionId,
-        agent_execution_id: AgentExecutionId,
-        source_invoke_work_item_id: &str,
-    ) {
+    async fn seed_p091_post_invoke_rows(pool: &PgPool, run_id: RunId, target: StageExecutionId, agent_execution_id: AgentExecutionId, source_invoke_work_item_id: &str) {
         let at = Utc::now().to_rfc3339();
         seed_idea_run(pool, "idea-p091-post-invoke", "P091 post invoke", "P091", run_id, "wf-p091", "P091", &at).await;
         seed_stage(pool, target, run_id, "implement", "Implement", 0, 2, &at).await;
@@ -5451,20 +5087,8 @@ mod tests {
         seed_agent_exec(pool, agent_execution_id, target, "code_writer", "junie", None, AgentStatus::Completed, &at).await;
     }
 
-    async fn seed_foreign_owner_scenario(
-        pool: &PgPool,
-        idea_prefix: &str,
-        status: AgentStatus,
-        settlement: AgentOutputSettlement,
-        valid: bool,
-        work_id: &str,
-    ) -> (RunId, RunId, AgentExecutionId) {
-        let foreign_run = RunId::new();
-        let local_run = RunId::new();
-        let foreign_stage = StageExecutionId::new();
-        let local_stage = StageExecutionId::new();
-        let foreign_agent = AgentExecutionId::new();
-        let now = Utc::now();
+    async fn seed_foreign_owner_scenario(pool: &PgPool, idea_prefix: &str, status: AgentStatus, settlement: AgentOutputSettlement, valid: bool, work_id: &str) -> (RunId, RunId, AgentExecutionId) {
+        let (foreign_run, local_run, foreign_stage, local_stage, foreign_agent, now) = (RunId::new(), RunId::new(), StageExecutionId::new(), StageExecutionId::new(), AgentExecutionId::new(), Utc::now());
         let at = now.to_rfc3339();
         for (tag, rid) in [("foreign", foreign_run), ("local", local_run)] {
             let iid = format!("idea-{tag}-{idea_prefix}");
@@ -5474,65 +5098,35 @@ mod tests {
         seed_stage(pool, local_stage, local_run, "implement", "Implement", 1, 1, &at).await;
         seed_agent_exec(pool, foreign_agent, foreign_stage, "code_writer", "codex", None, status, &at).await;
         upsert_facts(pool, foreign_agent, now, settlement, valid).await;
-        put_running_invoke(
-            pool,
-            work_id,
-            local_run,
-            "implement",
-            claimed_payload(local_run, "implement", local_stage, foreign_agent, None),
-            now,
-            None,
-        )
-        .await;
+        put_running_invoke(pool, work_id, local_run, "implement", claimed_payload(local_run, "implement", local_stage, foreign_agent, None), now, None).await;
         (foreign_run, local_run, foreign_agent)
+    }
+
+    async fn run_post_invoke_build(pool: &PgPool, label: &str, run_id: RunId, event: &str, key: &str, work_id: &str, payload: Value) -> anyhow::Result<(String, Option<String>)> {
+        let mut tx = crate::pool::begin_immediate_with_retry(pool, label).await.unwrap();
+        let res = build_post_invoke_advance_payload_tx(&mut tx, &run_id.to_string(), event, key, work_id, &payload.to_string()).await;
+        if res.is_ok() { tx.commit().await.unwrap(); }
+        res
     }
 
     #[tokio::test]
     async fn terminal_invoke_recovery_short_circuits_without_running_invoke_items() {
         let pool = test_pool().await;
-        let completed = complete_running_invoke_agents_with_terminal_valid_outputs_on_startup(
-            &pool,
-            "test_empty_running_invoke_recovery",
-        )
-        .await
-        .expect("empty running-invoke recovery should succeed");
-        assert_eq!(completed, 0);
+        assert_eq!(complete_running_invoke_agents_with_terminal_valid_outputs_on_startup(&pool, "test_empty_running_invoke_recovery").await.expect("empty running-invoke recovery should succeed"), 0);
     }
 
     #[tokio::test]
     async fn terminal_preclaim_settlement_short_circuits_without_running_agent_execution() {
         let pool = test_pool().await;
-        let settled = settle_terminal_preclaimed_invoke_agent_executions(&pool, Utc::now())
-            .await
-            .expect("empty terminal preclaim settlement should succeed");
-        assert_eq!(settled, 0);
+        assert_eq!(settle_terminal_preclaimed_invoke_agent_executions(&pool, Utc::now()).await.expect("empty terminal preclaim settlement should succeed"), 0);
     }
 
     #[tokio::test]
     async fn pending_invoke_selection_keeps_fractional_due_items_and_defers_future_items() {
         let pool = test_pool().await;
-        let now = DateTime::parse_from_rfc3339("2026-08-10T06:30:10.500Z")
-            .expect("fixed timestamp")
-            .with_timezone(&Utc);
-        for (id, scheduled_at) in [
-            ("due-fractional", now - Duration::milliseconds(1_100)),
-            ("future-fractional", now + Duration::milliseconds(500)),
-        ] {
-            enqueue(
-                &pool,
-                &WorkItem {
-                    created_at: now,
-                    ..crate::test_harness::pending_work_item(
-                        id,
-                        WorkItemKind::InvokeAgent,
-                        None,
-                        "{}",
-                        scheduled_at,
-                    )
-                },
-            )
-            .await
-            .expect("enqueue pending invoke item");
+        let now = DateTime::parse_from_rfc3339("2026-08-10T06:30:10.500Z").expect("fixed timestamp").with_timezone(&Utc);
+        for (id, scheduled_at) in [("due-fractional", now - Duration::milliseconds(1_100)), ("future-fractional", now + Duration::milliseconds(500))] {
+            enqueue(&pool, &WorkItem { created_at: now, ..crate::test_harness::pending_work_item(id, WorkItemKind::InvokeAgent, None, "{}", scheduled_at) }).await.expect("enqueue pending invoke item");
         }
         let selected = select_pending_invoke_agents_for_start(&pool, now, 16).await.expect("select due");
         assert_eq!(selected.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(), vec!["due-fractional"]);
@@ -5541,46 +5135,25 @@ mod tests {
     #[tokio::test]
     async fn invoke_agent_failure_enqueues_advance_run_for_fan_in() {
         let pool = test_pool().await;
-        let run_id = RunId::new();
-        let now = Utc::now();
-        put_running_invoke(
-            &pool,
-            "invoke-startup-failed",
-            run_id,
-            "review",
-            json!({ "run_id": run_id.to_string(), "stage_id": "review" }).to_string(),
-            now,
-            None,
-        )
-        .await;
+        let (run_id, now) = (RunId::new(), Utc::now());
+        put_running_invoke(&pool, "invoke-startup-failed", run_id, "review", json!({ "run_id": run_id.to_string(), "stage_id": "review" }).to_string(), now, None).await;
         fail(&pool, "invoke-startup-failed", "xcode_target_not_found").await.expect("fail invoke");
-
         let items = list_by_run(&pool, run_id).await.expect("list by run");
         let failed = items.iter().find(|i| i.id == "invoke-startup-failed").expect("failed invoke");
-        assert_eq!(failed.status, WorkItemStatus::Failed);
-        assert_eq!(failed.last_error.as_deref(), Some("xcode_target_not_found"));
-
+        assert_eq!((failed.status.clone(), failed.last_error.as_deref()), (WorkItemStatus::Failed, Some("xcode_target_not_found")));
         let advance = items.iter().find(|i| i.id == "advance-after-invoke:invoke-startup-failed").expect("advance");
         assert_eq!((advance.kind.clone(), advance.status.clone(), advance.stage_id.as_deref()), (WorkItemKind::AdvanceRun, WorkItemStatus::Pending, None));
         let payload: Value = serde_json::from_str(&advance.payload_json).expect("advance payload");
-        assert_eq!(payload["run_id"], run_id.to_string());
-        assert_eq!(payload["reason"], "invoke_agent_failed");
-        assert_eq!(payload["failed_invoke_work_item_id"], "invoke-startup-failed");
+        assert_eq!((&payload["run_id"], &payload["reason"], &payload["failed_invoke_work_item_id"]), (&json!(run_id.to_string()), &json!("invoke_agent_failed"), &json!("invoke-startup-failed")));
     }
 
     #[tokio::test]
     async fn complete_running_invoke_requires_valid_runtime_facts_before_mutation() {
         let pool = test_pool().await;
-        let (run_id, stage_id, agent_id, now) = (RunId::new(), StageExecutionId::new(), AgentExecutionId::new(), Utc::now());
-        let at = now.to_rfc3339();
-        seed_idea_run(&pool, "idea-complete-guard", "complete guard", "body", run_id, "wf", "Workflow", &at).await;
-        seed_stage(&pool, stage_id, run_id, "implement", "Implement", 1, 1, &at).await;
-        seed_agent_exec(&pool, agent_id, stage_id, "code_writer", "codex", None, AgentStatus::Running, &at).await;
+        let (run_id, stage_id, agent_id, now, _) = seed_basic_invoke_graph(&pool, "idea-complete-guard", "complete guard", "implement", "Implement", "code_writer", AgentStatus::Running).await;
         let claim_key = stage_claim_key(run_id, stage_id, agent_id, "invoke-no-valid-facts");
         insert_claim(&pool, claim_key.clone(), ArtifactSourceClaimState::Active, uuid::Uuid::new_v4().to_string(), now).await;
-        let gen_id = uuid::Uuid::new_v4().to_string();
-        put_running_invoke(&pool, "invoke-no-valid-facts", run_id, "implement", claimed_payload(run_id, "implement", stage_id, agent_id, Some(&gen_id)), now, None).await;
-
+        put_running_invoke(&pool, "invoke-no-valid-facts", run_id, "implement", claimed_payload(run_id, "implement", stage_id, agent_id, Some(&uuid::Uuid::new_v4().to_string())), now, None).await;
         let err = complete(&pool, "invoke-no-valid-facts").await.unwrap_err();
         assert!(err.to_string().contains("do not prove the same run owner with valid required outputs"));
         assert_eq!(item_by_id(&pool, "invoke-no-valid-facts").await.status, WorkItemStatus::Running);
@@ -5595,17 +5168,11 @@ mod tests {
     #[tokio::test]
     async fn complete_running_invoke_accepts_valid_runtime_facts_with_closed_source_claim() {
         let pool = test_pool().await;
-        let (run_id, stage_id, agent_id, now) = (RunId::new(), StageExecutionId::new(), AgentExecutionId::new(), Utc::now());
-        let at = now.to_rfc3339();
-        seed_idea_run(&pool, "idea-complete-closed-claim", "complete closed claim", "body", run_id, "wf", "Workflow", &at).await;
-        seed_stage(&pool, stage_id, run_id, "implement", "Implement", 1, 1, &at).await;
-        seed_agent_exec(&pool, agent_id, stage_id, "code_writer", "codex", None, AgentStatus::Running, &at).await;
+        let (run_id, stage_id, agent_id, now, _) = seed_basic_invoke_graph(&pool, "idea-complete-closed-claim", "complete closed claim", "implement", "Implement", "code_writer", AgentStatus::Running).await;
         upsert_facts(&pool, agent_id, now, AgentOutputSettlement::ValidOutputsFromCompletedExecution, true).await;
         let claim_key = stage_claim_key(run_id, stage_id, agent_id, "invoke-valid-closed-claim");
         insert_claim(&pool, claim_key.clone(), ArtifactSourceClaimState::Closed, uuid::Uuid::new_v4().to_string(), now).await;
-        let gen_id = uuid::Uuid::new_v4().to_string();
-        put_running_invoke(&pool, "invoke-valid-closed-claim", run_id, "implement", claimed_payload(run_id, "implement", stage_id, agent_id, Some(&gen_id)), now, None).await;
-
+        put_running_invoke(&pool, "invoke-valid-closed-claim", run_id, "implement", claimed_payload(run_id, "implement", stage_id, agent_id, Some(&uuid::Uuid::new_v4().to_string())), now, None).await;
         complete(&pool, "invoke-valid-closed-claim").await.expect("closed same-owner claim completes");
         assert_eq!(item_by_id(&pool, "invoke-valid-closed-claim").await.status, WorkItemStatus::Completed);
         assert!(find_by_id(&pool, "advance-after-invoke:invoke-valid-closed-claim").await.unwrap().is_some());
@@ -5619,45 +5186,14 @@ mod tests {
     #[tokio::test]
     async fn complete_running_invoke_repairs_valid_required_outputs_from_verified_generation() {
         let pool = test_pool().await;
-        let (run_id, stage_id, agent_id, artifact_id, now) = (RunId::new(), StageExecutionId::new(), AgentExecutionId::new(), ArtifactId::new(), Utc::now());
-        let at = now.to_rfc3339();
-        let wi = "invoke-valid-generation-repairs-facts";
-        seed_idea_run(&pool, "idea-valid-generation-repair", "valid generation repair", "body", run_id, "wf", "Workflow", &at).await;
-        seed_stage(&pool, stage_id, run_id, "implementation_review", "Implementation Review", 1, 1, &at).await;
-        seed_agent_exec(&pool, agent_id, stage_id, "lead_orchestrator", "codex", None, AgentStatus::Completed, &at).await;
+        let (wi, artifact_id) = ("invoke-valid-generation-repairs-facts", ArtifactId::new());
+        let (run_id, stage_id, agent_id, now, at) = seed_basic_invoke_graph(&pool, "idea-valid-generation-repair", "valid generation repair", "implementation_review", "Implementation Review", "lead_orchestrator", AgentStatus::Completed).await;
         upsert_facts(&pool, agent_id, now, AgentOutputSettlement::ValidOutputsFromCompletedExecution, false).await;
-        sqlx::query(
-            "INSERT INTO artifacts
-             (id, run_id, stage_id, agent_id, name, contract_id, format, file_path,
-              provider, created_at, report_kind, report_version, agent_execution_id)
-             VALUES ($1, $2, 'implementation_review', 'lead_orchestrator', 'implementation_review_summary',
-                     'implementation_review_summary_v1', 'json', '/tmp/artifacts/review/implementation-summary.json',
-                     'codex', $3, 'implementation_review_summary', 1, $4)",
-        )
-        .bind(artifact_id.to_string())
-        .bind(run_id.to_string())
-        .bind(&at)
-        .bind(agent_id.to_string())
-        .execute(&pool)
-        .await
-        .expect("insert artifact");
-        seed_contract_gen(
-            &pool,
-            run_id,
-            stage_id,
-            agent_id,
-            artifact_id,
-            "implementation_review_summary_v1",
-            "implementation_review_summary",
-            "/tmp/artifacts/review/implementation-summary.json",
-            "release_evidence_blocked",
-            wi,
-            &at,
-        )
-        .await;
+        sqlx::query("INSERT INTO artifacts (id, run_id, stage_id, agent_id, name, contract_id, format, file_path, provider, created_at, report_kind, report_version, agent_execution_id) VALUES ($1, $2, 'implementation_review', 'lead_orchestrator', 'implementation_review_summary', 'implementation_review_summary_v1', 'json', '/tmp/artifacts/review/implementation-summary.json', 'codex', $3, 'implementation_review_summary', 1, $4)")
+            .bind(artifact_id.to_string()).bind(run_id.to_string()).bind(&at).bind(agent_id.to_string()).execute(&pool).await.expect("insert artifact");
+        seed_contract_gen(&pool, run_id, stage_id, agent_id, artifact_id, "implementation_review_summary_v1", "implementation_review_summary", "/tmp/artifacts/review/implementation-summary.json", "release_evidence_blocked", wi, &at).await;
         insert_claim(&pool, stage_claim_key(run_id, stage_id, agent_id, wi), ArtifactSourceClaimState::Closed, "session-generation".into(), now).await;
         put_running_invoke(&pool, wi, run_id, "implementation_review", claimed_payload(run_id, "implementation_review", stage_id, agent_id, Some("session-generation")), now, None).await;
-
         complete(&pool, wi).await.expect("verified generation repairs facts");
         assert_eq!(item_by_id(&pool, wi).await.status, WorkItemStatus::Completed);
         let valid: i64 = sqlx::query_scalar("SELECT valid_required_outputs FROM agent_execution_runtime_facts WHERE agent_execution_id = $1").bind(agent_id.to_string()).fetch_one(&pool).await.unwrap();
@@ -5667,15 +5203,7 @@ mod tests {
     #[tokio::test]
     async fn p082_complete_running_invoke_rejects_valid_facts_from_foreign_run_owner() {
         let pool = test_pool().await;
-        seed_foreign_owner_scenario(
-            &pool,
-            "owner",
-            AgentStatus::Completed,
-            AgentOutputSettlement::ValidOutputsFromCompletedExecution,
-            true,
-            "invoke-foreign-owner-spoof",
-        )
-        .await;
+        seed_foreign_owner_scenario(&pool, "owner", AgentStatus::Completed, AgentOutputSettlement::ValidOutputsFromCompletedExecution, true, "invoke-foreign-owner-spoof").await;
         let err = complete(&pool, "invoke-foreign-owner-spoof").await.expect_err("foreign facts must not complete");
         assert!(err.to_string().contains("same run owner"), "got: {err}");
         assert_eq!(item_by_id(&pool, "invoke-foreign-owner-spoof").await.status, WorkItemStatus::Running);
@@ -5684,19 +5212,8 @@ mod tests {
     #[tokio::test]
     async fn p082_startup_failure_recovery_rejects_terminal_failed_foreign_run_owner() {
         let pool = test_pool().await;
-        seed_foreign_owner_scenario(
-            &pool,
-            "failed-owner",
-            AgentStatus::Failed,
-            AgentOutputSettlement::MissingRequiredOutputs,
-            false,
-            "invoke-foreign-failed-owner-spoof",
-        )
-        .await;
-        assert_eq!(
-            fail_running_invoke_agents_with_terminal_failed_outputs_on_startup(&pool, "startup_repair_terminal_agent_missing_outputs").await.unwrap(),
-            0
-        );
+        seed_foreign_owner_scenario(&pool, "failed-owner", AgentStatus::Failed, AgentOutputSettlement::MissingRequiredOutputs, false, "invoke-foreign-failed-owner-spoof").await;
+        assert_eq!(fail_running_invoke_agents_with_terminal_failed_outputs_on_startup(&pool, "startup_repair_terminal_agent_missing_outputs").await.unwrap(), 0);
         assert!(!running_invoke_agent_has_terminal_failed_outputs(&pool, "invoke-foreign-failed-owner-spoof").await.unwrap());
         assert_eq!(item_by_id(&pool, "invoke-foreign-failed-owner-spoof").await.status, WorkItemStatus::Running);
         assert!(find_by_id(&pool, "advance-after-invoke:invoke-foreign-failed-owner-spoof").await.unwrap().is_none());
@@ -5706,42 +5223,21 @@ mod tests {
     async fn superseded_targeted_retry_invoke_falls_back_to_run_scoped_advance_payload() {
         let pool = test_pool().await;
         let (run_id, stage_id, agent_id, now) = (RunId::new(), StageExecutionId::new(), AgentExecutionId::new(), Utc::now());
-        let retry_authority_id = format!("p091-retry-authority:{stage_id}");
-        let at = now.to_rfc3339();
+        let (retry_authority_id, at) = (format!("p091-retry-authority:{stage_id}"), now.to_rfc3339());
         seed_idea_run(&pool, &format!("idea-superseded-targeted-{run_id}"), "Superseded targeted retry", "Regression fixture", run_id, "wf-superseded-targeted", "Superseded Targeted", &at).await;
         seed_stage(&pool, stage_id, run_id, "proposal_review", "Proposal Review", 1, 1, &at).await;
         seed_agent_exec(&pool, agent_id, stage_id, "proposal_reviewer_macos", "claude_acp", Some("opus"), AgentStatus::Failed, &at).await;
         seed_retry_authority(&pool, &retry_authority_id, run_id, "proposal_review", stage_id, "targeted_agent_retry", "source-invoke", Some(agent_id), "superseded", Some("superseded_by_new_targeted_retry"), &at).await;
-
         let source_payload = json!({
-            "run_id": run_id.to_string(),
-            "stage_id": "proposal_review",
-            "stage_execution_id": stage_id.to_string(),
-            "retry_authority_id": retry_authority_id,
+            "run_id": run_id.to_string(), "stage_id": "proposal_review", "stage_execution_id": stage_id.to_string(), "retry_authority_id": retry_authority_id,
             "targeted_retry": { "retry_authority_id": retry_authority_id, "target_stage_execution_id": stage_id.to_string() },
             "p058_claimed": { "agent_execution_id": agent_id.to_string(), "artifact_claim_key": { "stage_execution_id": stage_id.to_string() } },
         });
-        let mut tx = crate::pool::begin_immediate_with_retry(&pool, "test.superseded_targeted_retry_fallback").await.unwrap();
-        let (payload_json, target_stage_id) = build_post_invoke_advance_payload_tx(
-            &mut tx,
-            &run_id.to_string(),
-            "invoke_agent_failed",
-            "failed_invoke_work_item_id",
-            "obsolete-targeted-invoke",
-            &source_payload.to_string(),
-        )
-        .await
-        .expect("build post-invoke advance payload");
-        tx.commit().await.unwrap();
-
+        let (payload_json, target_stage_id) = run_post_invoke_build(&pool, "test.superseded_targeted_retry_fallback", run_id, "invoke_agent_failed", "failed_invoke_work_item_id", "obsolete-targeted-invoke", source_payload.clone()).await.expect("build post-invoke advance payload");
         assert_eq!(target_stage_id, None);
         let payload: Value = serde_json::from_str(&payload_json).expect("advance payload");
-        assert_eq!(payload["run_id"], run_id.to_string());
-        assert_eq!(payload["reason"], "invoke_agent_failed");
-        assert!(payload.get("retry_authority_id").is_none());
-        assert!(payload.get("target_stage_execution_id").is_none());
-        assert_eq!(payload["failed_invoke_work_item_id"], "obsolete-targeted-invoke");
-
+        assert_eq!((&payload["run_id"], &payload["reason"], &payload["failed_invoke_work_item_id"]), (&json!(run_id.to_string()), &json!("invoke_agent_failed"), &json!("obsolete-targeted-invoke")));
+        assert!(payload.get("retry_authority_id").is_none() && payload.get("target_stage_execution_id").is_none());
         put_running_invoke(&pool, "obsolete-targeted-invoke", run_id, "proposal_review", source_payload.to_string(), now, None).await;
         assert_eq!(fail_running_invoke_agents_with_terminal_failed_outputs_on_startup(&pool, "startup_repair_terminal_agent_missing_outputs").await.unwrap(), 1);
         assert_eq!(item_by_id(&pool, "obsolete-targeted-invoke").await.status, WorkItemStatus::Failed);
@@ -5753,11 +5249,7 @@ mod tests {
     async fn p091_authority_scoped_advance_cancel_does_not_touch_siblings() {
         let pool = test_pool().await;
         let (run_id, target, sibling, now) = (RunId::new(), StageExecutionId::new(), StageExecutionId::new(), Utc::now());
-        for (id, auth, tgt, status) in [
-            ("advance-target", "auth-target", Some(target), WorkItemStatus::Running),
-            ("advance-sibling", "auth-sibling", Some(sibling), WorkItemStatus::Running),
-            ("advance-malformed-targeted", "auth-target", None, WorkItemStatus::Pending),
-        ] {
+        for (id, auth, tgt, status) in [("advance-target", "auth-target", Some(target), WorkItemStatus::Running), ("advance-sibling", "auth-sibling", Some(sibling), WorkItemStatus::Running), ("advance-malformed-targeted", "auth-target", None, WorkItemStatus::Pending)] {
             let mut payload = targeted_advance_payload(run_id, tgt, auth);
             payload["reason"] = json!("operator_full_stage_retry");
             put_work(&pool, id, WorkItemKind::AdvanceRun, status, Some(run_id), Some("implement"), payload.to_string(), now, 0, None).await;
@@ -5765,10 +5257,7 @@ mod tests {
         let mut tx = crate::pool::begin_immediate_with_retry(&pool, "p091-test-cancel").await.unwrap();
         let cancelled = cancel_pending_or_running_advance_by_retry_authority_tx(&mut tx, run_id, "auth-target", target, now, "targeted_cancel").await.unwrap();
         tx.commit().await.unwrap();
-
-        assert_eq!(cancelled, 1);
-        assert_eq!(item_by_id(&pool, "advance-target").await.status, WorkItemStatus::Cancelled);
-        assert_eq!(item_by_id(&pool, "advance-sibling").await.status, WorkItemStatus::Running);
+        assert_eq!((cancelled, item_by_id(&pool, "advance-target").await.status, item_by_id(&pool, "advance-sibling").await.status), (1, WorkItemStatus::Cancelled, WorkItemStatus::Running));
         let malformed = item_by_id(&pool, "advance-malformed-targeted").await;
         assert_eq!((malformed.status, malformed.last_error.as_deref()), (WorkItemStatus::Failed, Some("advance_run_payload_missing_target_for_authority")));
     }
@@ -5779,7 +5268,6 @@ mod tests {
         let (run_id, now) = (RunId::new(), Utc::now() - Duration::seconds(3));
         put_work(&pool, "advance-malformed-first", WorkItemKind::AdvanceRun, WorkItemStatus::Pending, Some(run_id), Some("implement"), targeted_advance_payload(run_id, None, "auth-target").to_string(), now, 0, None).await;
         put_work(&pool, "advance-valid-next", WorkItemKind::AdvanceRun, WorkItemStatus::Pending, Some(run_id), None, json!({ "run_id": run_id.to_string(), "reason": "startup_catchup" }).to_string(), now + Duration::milliseconds(1), 0, None).await;
-
         let claimed = claim_next(&pool).await.unwrap().unwrap();
         assert_eq!((claimed.id.as_str(), claimed.status), ("advance-valid-next", WorkItemStatus::Running));
         let malformed = item_by_id(&pool, "advance-malformed-first").await;
@@ -5790,28 +5278,8 @@ mod tests {
     async fn p091_claim_next_quarantines_source_work_item_only_retry_advance() {
         let pool = test_pool().await;
         let (run_id, now) = (RunId::new(), Utc::now() - Duration::seconds(3));
-        put_work(
-            &pool,
-            "advance-source-only-first",
-            WorkItemKind::AdvanceRun,
-            WorkItemStatus::Pending,
-            Some(run_id),
-            Some("implement"),
-            json!({
-                "schema_version": "advance_run_payload.v1",
-                "run_id": run_id.to_string(),
-                "stage_id": "implement",
-                "source_work_item_id": "advance-source-only-first",
-                "enqueue_reason": "retry_stage",
-            })
-            .to_string(),
-            now,
-            0,
-            None,
-        )
-        .await;
+        put_work(&pool, "advance-source-only-first", WorkItemKind::AdvanceRun, WorkItemStatus::Pending, Some(run_id), Some("implement"), json!({ "schema_version": "advance_run_payload.v1", "run_id": run_id.to_string(), "stage_id": "implement", "source_work_item_id": "advance-source-only-first", "enqueue_reason": "retry_stage" }).to_string(), now, 0, None).await;
         put_work(&pool, "advance-legacy-after-source-only", WorkItemKind::AdvanceRun, WorkItemStatus::Pending, Some(run_id), None, json!({ "run_id": run_id.to_string(), "reason": "startup_catchup" }).to_string(), now + Duration::milliseconds(1), 0, None).await;
-
         assert_eq!(claim_next(&pool).await.unwrap().unwrap().id, "advance-legacy-after-source-only");
         let malformed = item_by_id(&pool, "advance-source-only-first").await;
         assert_eq!((malformed.status, malformed.last_error.as_deref()), (WorkItemStatus::Failed, Some("advance_run_payload_target_required")));
@@ -5824,13 +5292,10 @@ mod tests {
         put_work(&pool, "advance-legacy", WorkItemKind::AdvanceRun, WorkItemStatus::Running, Some(run_id), None, json!({ "run_id": run_id.to_string(), "reason": "startup_catchup" }).to_string(), now, 0, None).await;
         put_work(&pool, "advance-targeted", WorkItemKind::AdvanceRun, WorkItemStatus::Running, Some(run_id), Some("implement"), targeted_advance_payload(run_id, Some(target), "auth-target").to_string(), now, 0, None).await;
         put_work(&pool, "advance-malformed", WorkItemKind::AdvanceRun, WorkItemStatus::Running, Some(run_id), Some("implement"), targeted_advance_payload(run_id, None, "auth-target").to_string(), now, 0, None).await;
-
         let mut tx = crate::pool::begin_immediate_with_retry(&pool, "p091-test-requeue").await.unwrap();
         let requeued = requeue_running_advance_by_run_tx(&mut tx, run_id, now + Duration::seconds(1), "startup_repair_abandoned_advance_run").await.unwrap();
         tx.commit().await.unwrap();
-        assert_eq!(requeued, 1);
-        assert_eq!(item_by_id(&pool, "advance-legacy").await.status, WorkItemStatus::Pending);
-        assert_eq!(item_by_id(&pool, "advance-targeted").await.status, WorkItemStatus::Running);
+        assert_eq!((requeued, item_by_id(&pool, "advance-legacy").await.status, item_by_id(&pool, "advance-targeted").await.status), (1, WorkItemStatus::Pending, WorkItemStatus::Running));
         let malformed = item_by_id(&pool, "advance-malformed").await;
         assert_eq!((malformed.status, malformed.last_error.as_deref()), (WorkItemStatus::Failed, Some("advance_run_payload_missing_target_for_authority")));
     }
@@ -5838,21 +5303,17 @@ mod tests {
     #[tokio::test]
     async fn watchdog_requeues_stale_legacy_and_targeted_advance_items() {
         let pool = test_pool().await;
-        let (run_id, target) = (RunId::new(), StageExecutionId::new());
-        let (stale, fresh) = (Utc::now() - Duration::minutes(10), Utc::now());
+        let (run_id, target, stale, fresh) = (RunId::new(), StageExecutionId::new(), Utc::now() - Duration::minutes(10), Utc::now());
         let at = stale.to_rfc3339();
         seed_idea_run(&pool, "idea-watchdog-advance", "Watchdog advance", "Watchdog", run_id, "wf-watchdog", "Watchdog", &at).await;
         seed_stage(&pool, target, run_id, "implement", "Implement", 0, 1, &at).await;
         seed_retry_authority(&pool, "auth-watchdog-targeted", run_id, "implement", target, "targeted_agent_retry", "invoke-watchdog-targeted", None, "active", None, &at).await;
-
         put_started_advance(&pool, "advance-watchdog-legacy", run_id, None, json!({ "run_id": run_id.to_string(), "reason": "startup_catchup" }), stale, 0).await;
         put_started_advance(&pool, "advance-watchdog-targeted", run_id, Some("implement"), targeted_advance_payload(run_id, Some(target), "auth-watchdog-targeted"), stale, 2).await;
         put_started_advance(&pool, "advance-watchdog-fresh", run_id, None, json!({ "run_id": run_id.to_string(), "reason": "fresh" }), fresh, 0).await;
-
         assert_eq!(requeue_stale_running_advance_items(&pool, Utc::now() - Duration::minutes(5), Utc::now(), "watchdog_stale_advance_run").await.unwrap(), 2);
-        let legacy = item_by_id(&pool, "advance-watchdog-legacy").await;
+        let (legacy, targeted) = (item_by_id(&pool, "advance-watchdog-legacy").await, item_by_id(&pool, "advance-watchdog-targeted").await);
         assert_eq!((legacy.status, legacy.attempt_count, legacy.last_error.as_deref()), (WorkItemStatus::Pending, 1, Some("watchdog_stale_advance_run")));
-        let targeted = item_by_id(&pool, "advance-watchdog-targeted").await;
         assert_eq!((targeted.status, targeted.attempt_count, targeted.last_error.as_deref()), (WorkItemStatus::Pending, 3, Some("watchdog_stale_advance_run")));
         assert_eq!(item_by_id(&pool, "advance-watchdog-fresh").await.status, WorkItemStatus::Running);
     }
@@ -5864,12 +5325,7 @@ mod tests {
         seed_watchdog_targeted_retry_run(&pool, run_id, target, now).await;
         put_work(&pool, "advance-existing-invoke", WorkItemKind::AdvanceRun, WorkItemStatus::Running, Some(run_id), Some("implement"), targeted_advance_payload(run_id, Some(target), "auth-watchdog-targeted").to_string(), now - Duration::minutes(5), 1, None).await;
         put_work(&pool, "p058-invoke-existing-target:0", WorkItemKind::InvokeAgent, WorkItemStatus::Pending, Some(run_id), Some("implement"), json!({ "run_id": run_id.to_string(), "stage_id": "implement", "stage_execution_id": target.to_string() }).to_string(), now, 0, None).await;
-        for (id, reason, payload_target, row_run_id) in [
-            ("post-invoke-completed", "post_invoke_completion", target, Some(run_id)),
-            ("post-invoke-failed", "post_invoke_failure", target, Some(run_id)),
-            ("post-invoke-wrong-target", "post_invoke_completion", wrong_target, Some(run_id)),
-            ("post-invoke-wrong-owner", "post_invoke_failure", target, None),
-        ] {
+        for (id, reason, payload_target, row_run_id) in [("post-invoke-completed", "post_invoke_completion", target, Some(run_id)), ("post-invoke-failed", "post_invoke_failure", target, Some(run_id)), ("post-invoke-wrong-target", "post_invoke_completion", wrong_target, Some(run_id)), ("post-invoke-wrong-owner", "post_invoke_failure", target, None)] {
             let mut p = targeted_advance_payload(run_id, Some(payload_target), "auth-watchdog-targeted");
             p["enqueue_reason"] = json!(reason);
             p["source_stage_execution_id"] = json!(payload_target);
@@ -5881,10 +5337,7 @@ mod tests {
             let post = item_by_id(&pool, id).await;
             assert_eq!((post.status, post.attempt_count, post.last_error.as_deref()), (WorkItemStatus::Pending, 0, None));
         }
-        for (id, code) in [
-            ("post-invoke-wrong-target", "advance_run_payload_target_authority_mismatch"),
-            ("post-invoke-wrong-owner", "advance_run_payload_run_id_mismatch"),
-        ] {
+        for (id, code) in [("post-invoke-wrong-target", "advance_run_payload_target_authority_mismatch"), ("post-invoke-wrong-owner", "advance_run_payload_run_id_mismatch")] {
             let invalid = item_by_id(&pool, id).await;
             assert_eq!((invalid.status, invalid.last_error.as_deref()), (WorkItemStatus::Failed, Some(code)));
         }
@@ -5901,28 +5354,8 @@ mod tests {
         put_started_advance(&pool, "advance-short-targeted", run_id, Some("implement"), targeted_advance_payload(run_id, Some(target), "auth-watchdog-targeted"), stale, 1).await;
         put_started_advance(&pool, "advance-short-legacy", run_id, None, json!({ "run_id": run_id.to_string(), "reason": "legacy" }), stale, 1).await;
         put_started_advance(&pool, "advance-short-fresh-targeted", run_id, Some("implement"), targeted_advance_payload(run_id, Some(target), "auth-watchdog-targeted"), fresh, 1).await;
-
         assert_eq!(requeue_stale_running_targeted_advance_items(&pool, now - Duration::seconds(60), now, "watchdog_stale_targeted_advance_run").await.unwrap(), 1);
-        assert_eq!(item_by_id(&pool, "advance-short-targeted").await.status, WorkItemStatus::Pending);
-        assert_eq!(item_by_id(&pool, "advance-short-legacy").await.status, WorkItemStatus::Running);
-        assert_eq!(item_by_id(&pool, "advance-short-fresh-targeted").await.status, WorkItemStatus::Running);
-    }
-
-    async fn run_post_invoke_build(
-        pool: &PgPool,
-        label: &str,
-        run_id: RunId,
-        event: &str,
-        key: &str,
-        work_id: &str,
-        payload: Value,
-    ) -> anyhow::Result<(String, Option<String>)> {
-        let mut tx = crate::pool::begin_immediate_with_retry(pool, label).await.unwrap();
-        let res = build_post_invoke_advance_payload_tx(&mut tx, &run_id.to_string(), event, key, work_id, &payload.to_string()).await;
-        if res.is_ok() {
-            tx.commit().await.unwrap();
-        }
-        res
+        assert_eq!((item_by_id(&pool, "advance-short-targeted").await.status, item_by_id(&pool, "advance-short-legacy").await.status, item_by_id(&pool, "advance-short-fresh-targeted").await.status), (WorkItemStatus::Pending, WorkItemStatus::Running, WorkItemStatus::Running));
     }
 
     #[tokio::test]
@@ -5930,27 +5363,9 @@ mod tests {
         let pool = test_pool().await;
         let (run_id, target, agent_id) = (RunId::new(), StageExecutionId::new(), AgentExecutionId::new());
         seed_p091_post_invoke_rows(&pool, run_id, target, agent_id, "invoke-post-invoke").await;
-        let (payload_json, stage_id) = run_post_invoke_build(
-            &pool,
-            "p091-post-invoke",
-            run_id,
-            "invoke_agent_completed",
-            "completed_invoke_work_item_id",
-            "invoke-post-invoke",
-            json!({
-                "run_id": run_id.to_string(),
-                "stage_id": "implement",
-                "targeted_retry": { "retry_authority_id": "auth-post-invoke", "source_agent_execution_id": agent_id.to_string() },
-            }),
-        )
-        .await
-        .unwrap();
+        let (payload_json, stage_id) = run_post_invoke_build(&pool, "p091-post-invoke", run_id, "invoke_agent_completed", "completed_invoke_work_item_id", "invoke-post-invoke", json!({ "run_id": run_id.to_string(), "stage_id": "implement", "targeted_retry": { "retry_authority_id": "auth-post-invoke", "source_agent_execution_id": agent_id.to_string() } })).await.unwrap();
         let p = AdvanceRunPayloadV1::parse_json(&payload_json).unwrap();
-        assert_eq!(stage_id.as_deref(), Some("implement"));
-        assert_eq!(p.target_stage_execution_id.map(|id| id.to_string()), Some(target.to_string()));
-        assert_eq!(p.retry_authority_id.as_deref(), Some("auth-post-invoke"));
-        assert_eq!(p.source_work_item_id.as_deref(), Some("invoke-post-invoke"));
-        assert_eq!(p.source_stage_execution_id.map(|id| id.to_string()), Some(target.to_string()));
+        assert_eq!((stage_id.as_deref(), p.target_stage_execution_id.map(|id| id.to_string()), p.retry_authority_id.as_deref(), p.source_work_item_id.as_deref(), p.source_stage_execution_id.map(|id| id.to_string())), (Some("implement"), Some(target.to_string()), Some("auth-post-invoke"), Some("invoke-post-invoke"), Some(target.to_string())));
     }
 
     #[tokio::test]
@@ -5958,29 +5373,12 @@ mod tests {
         let pool = test_pool().await;
         let (run_id, target, agent_id) = (RunId::new(), StageExecutionId::new(), AgentExecutionId::new());
         seed_p091_post_invoke_rows(&pool, run_id, target, agent_id, "auto-contract-output-retry:old-source").await;
-        let (payload_json, stage_id) = run_post_invoke_build(
-            &pool,
-            "p091-post-invoke-stale-targeted-authority",
-            run_id,
-            "invoke_agent_completed",
-            "completed_invoke_work_item_id",
-            "p058-invoke:normal-fanout",
-            json!({
-                "run_id": run_id.to_string(),
-                "stage_id": "implement",
-                "stage_execution_id": target.to_string(),
-                "p058_claimed": { "agent_execution_id": agent_id.to_string() },
-            }),
-        )
-        .await
-        .unwrap();
-        assert_eq!(stage_id, None);
+        let (payload_json, stage_id) = run_post_invoke_build(&pool, "p091-post-invoke-stale-targeted-authority", run_id, "invoke_agent_completed", "completed_invoke_work_item_id", "p058-invoke:normal-fanout", json!({ "run_id": run_id.to_string(), "stage_id": "implement", "stage_execution_id": target.to_string(), "p058_claimed": { "agent_execution_id": agent_id.to_string() } })).await.unwrap();
         let p: Value = serde_json::from_str(&payload_json).unwrap();
-        assert_eq!(p["completed_invoke_work_item_id"], json!("p058-invoke:normal-fanout"));
+        assert_eq!((stage_id, &p["completed_invoke_work_item_id"]), (None, &json!("p058-invoke:normal-fanout")));
         assert!(p.get("retry_authority_id").is_none() && p.get("target_stage_execution_id").is_none());
         let auth = crate::repos::retry_stage_execution_authorities::find_by_id(&pool, "auth-post-invoke").await.unwrap().unwrap();
-        assert_eq!(auth.authority_state, domain::retry_authority::RetryAuthorityState::Terminalized);
-        assert_eq!(auth.terminal_reason.as_deref(), Some("stale_targeted_authority_superseded_by_normal_invoke"));
+        assert_eq!((auth.authority_state, auth.terminal_reason.as_deref()), (domain::retry_authority::RetryAuthorityState::Terminalized, Some("stale_targeted_authority_superseded_by_normal_invoke")));
     }
 
     #[tokio::test]
@@ -5988,17 +5386,7 @@ mod tests {
         let pool = test_pool().await;
         let (run_id, target) = (RunId::new(), StageExecutionId::new());
         seed_p091_post_invoke_rows(&pool, run_id, target, AgentExecutionId::new(), "invoke-post-invoke").await;
-        let err = run_post_invoke_build(
-            &pool,
-            "p091-post-invoke-missing-stage",
-            run_id,
-            "invoke_agent_completed",
-            "completed_invoke_work_item_id",
-            "invoke-post-invoke",
-            json!({ "run_id": run_id.to_string(), "stage_id": "implement", "retry_authority_id": "auth-post-invoke" }),
-        )
-        .await
-        .unwrap_err();
+        let err = run_post_invoke_build(&pool, "p091-post-invoke-missing-stage", run_id, "invoke_agent_completed", "completed_invoke_work_item_id", "invoke-post-invoke", json!({ "run_id": run_id.to_string(), "stage_id": "implement", "retry_authority_id": "auth-post-invoke" })).await.unwrap_err();
         assert!(err.to_string().contains("advance_run_source_target_mismatch"));
     }
 
@@ -6007,22 +5395,7 @@ mod tests {
         let pool = test_pool().await;
         let (run_id, target, wrong_target) = (RunId::new(), StageExecutionId::new(), StageExecutionId::new());
         seed_p091_post_invoke_rows(&pool, run_id, target, AgentExecutionId::new(), "invoke-post-invoke").await;
-        let err = run_post_invoke_build(
-            &pool,
-            "p091-post-invoke-mismatch",
-            run_id,
-            "invoke_agent_failed",
-            "failed_invoke_work_item_id",
-            "invoke-post-invoke",
-            json!({
-                "run_id": run_id.to_string(),
-                "stage_id": "implement",
-                "target_stage_execution_id": wrong_target.to_string(),
-                "retry_authority_id": "auth-post-invoke",
-            }),
-        )
-        .await
-        .unwrap_err();
+        let err = run_post_invoke_build(&pool, "p091-post-invoke-mismatch", run_id, "invoke_agent_failed", "failed_invoke_work_item_id", "invoke-post-invoke", json!({ "run_id": run_id.to_string(), "stage_id": "implement", "target_stage_execution_id": wrong_target.to_string(), "retry_authority_id": "auth-post-invoke" })).await.unwrap_err();
         assert!(err.to_string().contains("advance_run_source_target_mismatch"));
     }
 
@@ -6031,24 +5404,7 @@ mod tests {
         let pool = test_pool().await;
         let (run_id, target, claimed) = (RunId::new(), StageExecutionId::new(), AgentExecutionId::new());
         seed_p091_post_invoke_rows(&pool, run_id, target, claimed, "invoke-post-invoke").await;
-        let err = run_post_invoke_build(
-            &pool,
-            "p058-post-invoke-spoofed-source-agent",
-            run_id,
-            "invoke_agent_completed",
-            "completed_invoke_work_item_id",
-            "invoke-post-invoke",
-            json!({
-                "run_id": run_id.to_string(),
-                "stage_id": "implement",
-                "target_stage_execution_id": target.to_string(),
-                "retry_authority_id": "auth-post-invoke",
-                "source_agent_execution_id": AgentExecutionId::new().to_string(),
-                "p058_claimed": { "agent_execution_id": claimed.to_string() },
-            }),
-        )
-        .await
-        .unwrap_err();
+        let err = run_post_invoke_build(&pool, "p058-post-invoke-spoofed-source-agent", run_id, "invoke_agent_completed", "completed_invoke_work_item_id", "invoke-post-invoke", json!({ "run_id": run_id.to_string(), "stage_id": "implement", "target_stage_execution_id": target.to_string(), "retry_authority_id": "auth-post-invoke", "source_agent_execution_id": AgentExecutionId::new().to_string(), "p058_claimed": { "agent_execution_id": claimed.to_string() } })).await.unwrap_err();
         assert!(err.to_string().contains("advance_run_source_agent_mismatch"));
     }
 
@@ -6069,29 +5425,15 @@ mod tests {
     #[tokio::test]
     async fn attempt_finalizers_preserve_replaced_invoke_owner() {
         let (pool, writer) = test_pool_with_writer().await;
-        let capacity = InvokeAgentCapacityConfig::default();
-        let (old_execution, replacement) = (AgentExecutionId::new(), AgentExecutionId::new());
+        let (capacity, old_execution, replacement) = (InvokeAgentCapacityConfig::default(), AgentExecutionId::new(), AgentExecutionId::new());
         for status in [WorkItemStatus::Pending, WorkItemStatus::Running, WorkItemStatus::Completed] {
-            let item = put_work(
-                &pool,
-                &format!("replaced-attempt-{status}"),
-                WorkItemKind::InvokeAgent,
-                status.clone(),
-                None,
-                None,
-                json!({ "p058_claimed": { "agent_execution_id": replacement } }).to_string(),
-                Utc::now(),
-                2,
-                None,
-            )
-            .await;
+            let item = put_work(&pool, &format!("replaced-attempt-{status}"), WorkItemKind::InvokeAgent, status.clone(), None, None, json!({ "p058_claimed": { "agent_execution_id": replacement } }).to_string(), Utc::now(), 2, None).await;
             fail_attempt_with_capacity(&pool, &item.id, "stale close", Some(old_execution), &capacity).await.unwrap();
             assert_eq!(writer.heartbeat.snapshot().total_queued, 0, "fail no-op must finish tx");
             complete_attempt_with_capacity(&pool, &item.id, Some(old_execution), &capacity).await.unwrap();
             assert_eq!(writer.heartbeat.snapshot().total_queued, 0, "complete no-op must finish tx");
             assert!(!requeue_attempt_after_transient_persistence_contention(&pool, &item.id, Utc::now(), "database is locked", Some(old_execution)).await.unwrap());
             assert_eq!(writer.heartbeat.snapshot().total_queued, 0, "requeue no-op must finish tx");
-
             let after = item_by_id(&pool, &item.id).await;
             assert_eq!((after.status, after.payload_json, after.scheduled_at, after.attempt_count, after.last_error), (status.clone(), item.payload_json, item.scheduled_at, 2, None));
             if status == WorkItemStatus::Running {
@@ -6108,8 +5450,7 @@ mod tests {
     async fn startup_requeue_strips_preclaim_so_retry_gets_new_execution() {
         let pool = test_pool().await;
         let (run_id, stage_id, now) = (RunId::new(), StageExecutionId::new(), Utc::now());
-        let gen_id = uuid::Uuid::new_v4().to_string();
-        put_running_invoke(&pool, "invoke-startup-retry", run_id, "review", claimed_payload(run_id, "review", stage_id, AgentExecutionId::new(), Some(&gen_id)), now, Some("old runtime vanished")).await;
+        put_running_invoke(&pool, "invoke-startup-retry", run_id, "review", claimed_payload(run_id, "review", stage_id, AgentExecutionId::new(), Some(&uuid::Uuid::new_v4().to_string())), now, Some("old runtime vanished")).await;
         let mut tx = crate::pool::begin_immediate_with_retry(&pool, "test.startup_requeue_strips_preclaim").await.unwrap();
         let requeued = requeue_running_invoke_agent_on_startup_tx(&mut tx, now + Duration::seconds(5), "startup_repair_abandoned_invoke_agent").await.unwrap();
         tx.commit().await.unwrap();
@@ -6124,33 +5465,24 @@ mod tests {
     #[tokio::test]
     async fn startup_recovery_completes_running_invoke_when_agent_already_has_valid_outputs() {
         let pool = test_pool().await;
-        let (run_id, stage_id, agent_id, artifact_id, now) = (RunId::new(), StageExecutionId::new(), AgentExecutionId::new(), ArtifactId::new(), Utc::now());
-        let wi = "invoke-close-hung-after-output";
+        let (run_id, stage_id, agent_id, artifact_id, now, wi) = (RunId::new(), StageExecutionId::new(), AgentExecutionId::new(), ArtifactId::new(), Utc::now(), "invoke-close-hung-after-output");
         seed_typed_graph(&pool, run_id, stage_id, agent_id, now, "stale close recovery", "agent output already settled", 1, None, "proposal_implementation_auditor", "codex", "gpt-5.6", AgentStatus::Completed, None, "none", None).await;
         upsert_facts(&pool, agent_id, now, AgentOutputSettlement::ValidOutputsFromCompletedExecution, false).await;
         seed_contract_gen(&pool, run_id, stage_id, agent_id, artifact_id, "audit_report_v1", "audit_report", "/tmp/artifacts/audit/proposal-vs-implementation.json", "implemented", wi, &now.to_rfc3339()).await;
-        let gen_id = uuid::Uuid::new_v4().to_string();
-        put_running_invoke(&pool, wi, run_id, "implementation_review", claimed_payload(run_id, "implementation_review", stage_id, agent_id, Some(&gen_id)), now, None).await;
+        put_running_invoke(&pool, wi, run_id, "implementation_review", claimed_payload(run_id, "implementation_review", stage_id, agent_id, Some(&uuid::Uuid::new_v4().to_string())), now, None).await;
         insert_claim(&pool, stage_claim_key(run_id, stage_id, agent_id, wi), ArtifactSourceClaimState::Closed, "session-generation".into(), now).await;
-
         assert_eq!(complete_running_invoke_agents_with_terminal_valid_outputs_on_startup(&pool, "startup_repair_completed_agent_valid_outputs").await.unwrap(), 1);
-        assert_eq!(item_by_id(&pool, wi).await.status, WorkItemStatus::Completed);
-        assert_eq!(item_by_id(&pool, "advance-after-invoke:invoke-close-hung-after-output").await.status, WorkItemStatus::Pending);
+        assert_eq!((item_by_id(&pool, wi).await.status, item_by_id(&pool, "advance-after-invoke:invoke-close-hung-after-output").await.status), (WorkItemStatus::Completed, WorkItemStatus::Pending));
     }
 
     #[tokio::test]
     async fn startup_recovery_completes_failed_invoke_when_failed_execution_has_valid_outputs() {
         let pool = test_pool().await;
-        let (run_id, stage_id, agent_id, now) = (RunId::new(), StageExecutionId::new(), AgentExecutionId::new(), Utc::now());
-        let at = now.to_rfc3339();
         let wi = "invoke-failed-with-valid-outputs";
-        seed_idea_run(&pool, "idea-failed-valid-output", "failed valid output recovery", "body", run_id, "wf", "Workflow", &at).await;
-        seed_stage(&pool, stage_id, run_id, "implementation_review", "Implementation Review", 1, 1, &at).await;
-        seed_agent_exec(&pool, agent_id, stage_id, "prepush_code_reviewer", "codex", None, AgentStatus::Failed, &at).await;
+        let (run_id, stage_id, agent_id, now, _) = seed_basic_invoke_graph(&pool, "idea-failed-valid-output", "failed valid output recovery", "implementation_review", "Implementation Review", "prepush_code_reviewer", AgentStatus::Failed).await;
         upsert_facts(&pool, agent_id, now, AgentOutputSettlement::ValidOutputsFromFailedExecution, true).await;
         put_running_invoke(&pool, wi, run_id, "implementation_review", claimed_payload(run_id, "implementation_review", stage_id, agent_id, Some("generation-failed-valid-output")), now, None).await;
         insert_claim(&pool, stage_claim_key(run_id, stage_id, agent_id, wi), ArtifactSourceClaimState::Closed, "generation-failed-valid-output".into(), now).await;
-
         assert_eq!(complete_running_invoke_agents_with_terminal_valid_outputs_on_startup(&pool, "startup_repair_failed_agent_valid_outputs").await.unwrap(), 1);
         assert_eq!(fail_running_invoke_agents_with_terminal_failed_outputs_on_startup(&pool, "startup_repair_terminal_agent_missing_outputs").await.unwrap(), 0);
         assert_eq!(requeue_running_invoke_agent_on_startup(&pool, now, "startup_repair_abandoned_invoke_agent").await.unwrap(), 0);
@@ -6161,30 +5493,13 @@ mod tests {
     #[tokio::test]
     async fn startup_recovery_completes_failed_invoke_when_discovery_accepted_outputs() {
         let pool = test_pool().await;
-        let (run_id, stage_id, agent_id, now) = (RunId::new(), StageExecutionId::new(), AgentExecutionId::new(), Utc::now());
-        let at = now.to_rfc3339();
         let wi = "invoke-failed-with-accepted-discovery";
-        seed_idea_run(&pool, "idea-failed-accepted-discovery", "failed accepted discovery recovery", "body", run_id, "wf", "Workflow", &at).await;
-        seed_stage(&pool, stage_id, run_id, "proposal_refinement", "Proposal Refinement", 1, 1, &at).await;
-        seed_agent_exec(&pool, agent_id, stage_id, "proposal_writer", "codex", None, AgentStatus::Failed, &at).await;
+        let (run_id, stage_id, agent_id, now, at) = seed_basic_invoke_graph(&pool, "idea-failed-accepted-discovery", "failed accepted discovery recovery", "proposal_refinement", "Proposal Refinement", "proposal_writer", AgentStatus::Failed).await;
         upsert_facts(&pool, agent_id, now, AgentOutputSettlement::InvalidRequiredOutputs, false).await;
-        sqlx::query(
-            "INSERT INTO agent_execution_discovery_diagnostics
-             (agent_execution_id, discovery_diagnostics_json, discovery_schema_version,
-              legacy_broad_discovery_used, missing_required_output_count, rejected_output_count,
-              stale_output_count, meta_discovery_truncated, git_manifest_status,
-              resume_warning_count, created_at, updated_at)
-             VALUES ($1, $2, 'discovery_diagnostics_v1', 0, 0, 0, 0, 0, 'clean', 0, $3, $3)",
-        )
-        .bind(agent_id.to_string())
-        .bind(json!({ "schema_version": "discovery_diagnostics_v1", "agent_execution_id": agent_id.to_string(), "decisions": [], "legacy_broad_discovery_used": false, "generated_at": now }).to_string())
-        .bind(&at)
-        .execute(&pool)
-        .await
-        .expect("insert accepted discovery diagnostics");
+        sqlx::query("INSERT INTO agent_execution_discovery_diagnostics (agent_execution_id, discovery_diagnostics_json, discovery_schema_version, legacy_broad_discovery_used, missing_required_output_count, rejected_output_count, stale_output_count, meta_discovery_truncated, git_manifest_status, resume_warning_count, created_at, updated_at) VALUES ($1, $2, 'discovery_diagnostics_v1', 0, 0, 0, 0, 0, 'clean', 0, $3, $3)")
+            .bind(agent_id.to_string()).bind(json!({ "schema_version": "discovery_diagnostics_v1", "agent_execution_id": agent_id.to_string(), "decisions": [], "legacy_broad_discovery_used": false, "generated_at": now }).to_string()).bind(&at).execute(&pool).await.expect("insert accepted discovery diagnostics");
         put_running_invoke(&pool, wi, run_id, "proposal_refinement", claimed_payload(run_id, "proposal_refinement", stage_id, agent_id, Some("generation-accepted-discovery")), now, None).await;
         insert_claim(&pool, stage_claim_key(run_id, stage_id, agent_id, wi), ArtifactSourceClaimState::Closed, "generation-accepted-discovery".into(), now).await;
-
         assert_eq!(complete_running_invoke_agents_with_terminal_valid_outputs_on_startup(&pool, "startup_repair_failed_agent_accepted_discovery").await.unwrap(), 1);
         assert_eq!(fail_running_invoke_agents_with_terminal_failed_outputs_on_startup(&pool, "startup_repair_terminal_agent_missing_outputs").await.unwrap(), 0);
         assert!(!running_invoke_agent_has_terminal_failed_outputs(&pool, wi).await.unwrap());
@@ -6199,82 +5514,41 @@ mod tests {
         seed_typed_graph(&pool, run_id, stage_id, agent_id, now, "missing output completion backstop", "work item complete must not publish incomplete execution", 1, None, "code_writer", "claude", "sonnet", AgentStatus::Running, Some("generation-missing-output"), "same_agent_family_within_run", Some("reused")).await;
         upsert_facts(&pool, agent_id, now, AgentOutputSettlement::MissingRequiredOutputs, false).await;
         put_running_invoke(&pool, "invoke-missing-output", run_id, "implementation_review", claimed_payload(run_id, "implementation_review", stage_id, agent_id, Some("generation-missing-output")), now, None).await;
-
         let err = complete(&pool, "invoke-missing-output").await.expect_err("missing outputs must not complete");
         assert!(err.to_string().contains("do not prove the same run owner with valid required outputs"), "got: {err}");
-        assert_eq!(item_by_id(&pool, "invoke-missing-output").await.status, WorkItemStatus::Running);
-        assert_eq!(crate::repos::agent_executions::find_by_id(&pool, agent_id).await.unwrap().unwrap().status, AgentStatus::Running);
+        assert_eq!((item_by_id(&pool, "invoke-missing-output").await.status, crate::repos::agent_executions::find_by_id(&pool, agent_id).await.unwrap().unwrap().status), (WorkItemStatus::Running, AgentStatus::Running));
     }
 
     #[tokio::test]
     async fn terminal_failed_invoke_without_valid_outputs_can_fail_settle_work_item() {
         let pool = test_pool().await;
-        let (run_id, stage_id, agent_id, now) = (RunId::new(), StageExecutionId::new(), AgentExecutionId::new(), Utc::now());
-        let at = now.to_rfc3339();
         let wi = "invoke-terminal-failed-no-outputs";
-        seed_idea_run(&pool, "idea-terminal-failed-invoke", "terminal failed invoke", "body", run_id, "wf", "Workflow", &at).await;
-        seed_stage(&pool, stage_id, run_id, "implementation_review", "Implementation Review", 1, 1, &at).await;
-        seed_agent_exec(&pool, agent_id, stage_id, "prepush_code_reviewer", "codex", None, AgentStatus::Failed, &at).await;
+        let (run_id, stage_id, agent_id, now, _) = seed_basic_invoke_graph(&pool, "idea-terminal-failed-invoke", "terminal failed invoke", "implementation_review", "Implementation Review", "prepush_code_reviewer", AgentStatus::Failed).await;
         upsert_facts(&pool, agent_id, now, AgentOutputSettlement::MissingRequiredOutputs, false).await;
         put_running_invoke(&pool, wi, run_id, "implementation_review", claimed_payload(run_id, "implementation_review", stage_id, agent_id, Some("generation-terminal-failed")), now, None).await;
-
         assert!(running_invoke_agent_has_terminal_failed_outputs(&pool, wi).await.unwrap());
         fail(&pool, wi, "terminal_failed_without_valid_outputs").await.unwrap();
-        let item = item_by_id(&pool, wi).await;
-        assert_eq!((item.status, item.last_error.as_deref()), (WorkItemStatus::Failed, Some("terminal_failed_without_valid_outputs")));
-        let adv = item_by_id(&pool, "advance-after-invoke:invoke-terminal-failed-no-outputs").await;
-        assert_eq!((adv.kind, adv.status), (WorkItemKind::AdvanceRun, WorkItemStatus::Pending));
+        let (item, adv) = (item_by_id(&pool, wi).await, item_by_id(&pool, "advance-after-invoke:invoke-terminal-failed-no-outputs").await);
+        assert_eq!((item.status, item.last_error.as_deref(), adv.kind, adv.status), (WorkItemStatus::Failed, Some("terminal_failed_without_valid_outputs"), WorkItemKind::AdvanceRun, WorkItemStatus::Pending));
     }
 
     #[tokio::test]
     async fn startup_recovery_completes_targeted_retry_invoke_when_identity_matches_and_outputs_valid() {
         let pool = test_pool().await;
-        let (run_id, stage_id, agent_id, now) = (RunId::new(), StageExecutionId::new(), AgentExecutionId::new(), Utc::now());
+        let (run_id, stage_id, agent_id, now, wi) = (RunId::new(), StageExecutionId::new(), AgentExecutionId::new(), Utc::now(), "targeted-invoke-close-hung-after-output");
         let retry_authority_id = format!("p091-retry-authority:{stage_id}");
-        let wi = "targeted-invoke-close-hung-after-output";
         seed_typed_graph(&pool, run_id, stage_id, agent_id, now, "targeted stale close recovery", "targeted retry output already settled", 2, Some("operator_targeted_retry:prepush_code_reviewer"), "prepush_code_reviewer", "codex", "gpt-5.6", AgentStatus::Completed, None, "none", None).await;
         upsert_facts(&pool, agent_id, now, AgentOutputSettlement::ValidOutputsFromCompletedExecution, true).await;
         seed_retry_authority(&pool, &retry_authority_id, run_id, "implementation_review", stage_id, "targeted_agent_retry", "p058-targeted-retry:source-invoke", Some(agent_id), "active", None, &now.to_rfc3339()).await;
         let payload = json!({
-            "run_id": run_id.to_string(),
-            "stage_id": "implementation_review",
-            "stage_execution_id": stage_id.to_string(),
-            "target_stage_execution_id": stage_id.to_string(),
-            "retry_authority_id": retry_authority_id,
-            "targeted_retry": {
-                "retry_authority_id": retry_authority_id,
-                "target_stage_execution_id": stage_id.to_string(),
-                "reason": "operator_targeted_retry",
-                "source_stage_execution_id": StageExecutionId::new().to_string(),
-                "source_agent_execution_id": AgentExecutionId::new().to_string(),
-                "source_work_item_id": "p060-dynamic:source-stage:plan:4",
-                "provider_fallback": {
-                    "from_backend_profile_id": "claude_design_medium",
-                    "from_provider": "claude_acp",
-                    "reason": "current_catalog_binding_changed",
-                    "to_backend_profile_id": "gemini_review_pro",
-                    "to_provider": "gemini_acp",
-                }
-            },
-            "p058_claimed": {
-                "agent_execution_id": agent_id.to_string(),
-                "session_generation_id": uuid::Uuid::new_v4().to_string(),
-                "artifact_claim_key": {
-                    "agent_execution_id": agent_id.to_string(),
-                    "owner_id": stage_id.to_string(),
-                    "owner_kind": "stage_execution",
-                    "run_id": run_id.to_string(),
-                    "source_work_item_id": wi,
-                    "stage_execution_id": stage_id.to_string(),
-                }
-            }
+            "run_id": run_id.to_string(), "stage_id": "implementation_review", "stage_execution_id": stage_id.to_string(), "target_stage_execution_id": stage_id.to_string(), "retry_authority_id": retry_authority_id,
+            "targeted_retry": { "retry_authority_id": retry_authority_id, "target_stage_execution_id": stage_id.to_string(), "reason": "operator_targeted_retry", "source_stage_execution_id": StageExecutionId::new().to_string(), "source_agent_execution_id": AgentExecutionId::new().to_string(), "source_work_item_id": "p060-dynamic:source-stage:plan:4", "provider_fallback": { "from_backend_profile_id": "claude_design_medium", "from_provider": "claude_acp", "reason": "current_catalog_binding_changed", "to_backend_profile_id": "gemini_review_pro", "to_provider": "gemini_acp" } },
+            "p058_claimed": { "agent_execution_id": agent_id.to_string(), "session_generation_id": uuid::Uuid::new_v4().to_string(), "artifact_claim_key": { "agent_execution_id": agent_id.to_string(), "owner_id": stage_id.to_string(), "owner_kind": "stage_execution", "run_id": run_id.to_string(), "source_work_item_id": wi, "stage_execution_id": stage_id.to_string() } }
         });
         put_running_invoke(&pool, wi, run_id, "implementation_review", payload.to_string(), now, None).await;
         insert_claim(&pool, stage_claim_key(run_id, stage_id, agent_id, wi), ArtifactSourceClaimState::Closed, uuid::Uuid::new_v4().to_string(), now).await;
-
         assert_eq!(complete_running_invoke_agents_with_terminal_valid_outputs_on_startup(&pool, "startup_repair_completed_agent_valid_outputs").await.unwrap(), 1);
-        assert_eq!(item_by_id(&pool, wi).await.status, WorkItemStatus::Completed);
-        assert_eq!(item_by_id(&pool, "advance-after-invoke:targeted-invoke-close-hung-after-output").await.status, WorkItemStatus::Pending);
+        assert_eq!((item_by_id(&pool, wi).await.status, item_by_id(&pool, "advance-after-invoke:targeted-invoke-close-hung-after-output").await.status), (WorkItemStatus::Completed, WorkItemStatus::Pending));
     }
 
     #[tokio::test]
