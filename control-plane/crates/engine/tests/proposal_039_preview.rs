@@ -168,7 +168,8 @@ impl Fixture {
         pg_test_support::execute!(&self.pool, "INSERT INTO agent_execution_runtime_facts(agent_execution_id,output_settlement,valid_required_outputs,created_at,updated_at) VALUES ($1,'valid_outputs_from_completed_execution',1,'2026-09-18','2026-09-18')", &execution);
         let mut payload = json!({"run_id":self.input.source_run_id,"stage_id":stage_id,"stage_execution_id":stage,"agent_id":agent,"provider":provider,"task_name":task,"declared_outputs":outputs,"p058_claimed":{"agent_execution_id":execution}});
         if let Some(dynamic) = dynamic { payload.as_object_mut().unwrap().extend(dynamic.as_object().unwrap().clone()); }
-        pg_test_support::execute!(&self.pool, "INSERT INTO work_items(id,kind,payload_json,status,run_id,stage_id,created_at,scheduled_at) VALUES ($1,'invoke_agent',$2,'completed',$3,$4,'2026-09-18','2026-09-18')", &work, payload.to_string(), self.input.source_run_id.to_string(), stage_id);
+        pg_test_support::execute!(&self.pool, "INSERT INTO work_items(id,kind,payload_json,status,run_id,stage_id,created_at,scheduled_at) VALUES ($1,'invoke_agent',$2,'running',$3,$4,'2026-09-18','2026-09-18')", &work, payload.to_string(), self.input.source_run_id.to_string(), stage_id);
+        pg_test_support::execute!(&self.pool, "UPDATE work_items SET status='completed',completed_at='2026-09-18T01:00:00Z' WHERE id=$1", &work);
         pg_test_support::execute!(&self.pool, "UPDATE artifacts SET stage_id=$1,agent_id=$2,provider=$3,agent_execution_id=$4 WHERE id=$5", stage_id, agent, provider, execution, id.to_string());
     }
 }
@@ -557,7 +558,7 @@ async fn p039_schemas_backlog_and_dynamic_reviewer_references() {
     fs::write(&catalog, serde_yaml::to_string(&current).unwrap()).unwrap();
     let database = f.root.parent().unwrap().join("reopened.sqlite");
     f.pool.close().await;
-    f.pool = pg_fixture::open(&format!("{}", database.display())).await.unwrap();
+    f.pool = pg_fixture::registered(&format!("{}", database.display())).await.unwrap();
     let page = f.page().await.1;
     let input = by_id!(page, id);
     assert_eq!((&input.sha256, &input.source_contract, input.role, fs::read(input.source_path()).unwrap()), (&old.sha256, &old.source_contract, EntryRole::ReferenceOnly, bytes.to_vec()));
@@ -713,6 +714,7 @@ async fn p039_holds_busy_witness_and_path_safety_matrix() {
             f.sql("DELETE FROM approvals").await;
         }
         f.held(None).await;
+        f.pool.close().await;
     }
 
     // Table-driven single-hold scenarios.
@@ -791,6 +793,7 @@ async fn p039_holds_busy_witness_and_path_safety_matrix() {
             _ => unreachable!(),
         }
         f.held(Some(expected_code)).await;
+        f.pool.close().await;
     }
 
     // Mediation-owned agents and indirect runtime invocations change semantic witness and block.
@@ -801,6 +804,7 @@ async fn p039_holds_busy_witness_and_path_safety_matrix() {
     pg_test_support::execute!(&f.pool, "INSERT INTO agent_executions(id,agent_id,provider,status,started_at,owner_kind,owner_id,lead_mediation_record_id) VALUES ($1,'lead_orchestrator','fixture','running','2026-09-20','lead_conflict_mediation',$2,$3)", uuid::Uuid::new_v4().to_string(), &med, &med);
     assert_ne!(before, source_semantic_witness(&f.pool, f.input.source_run_id).await.unwrap());
     f.held(Some("source_busy")).await;
+    f.pool.close().await;
 
     let f = Fixture::new().await;
     let exec = uuid::Uuid::new_v4().to_string();
@@ -810,6 +814,7 @@ async fn p039_holds_busy_witness_and_path_safety_matrix() {
     pg_test_support::execute!(&f.pool, "INSERT INTO runtime_invocations(id,agent_execution_id,provider,status,started_at) VALUES ($1,$2,'fixture','running','2026-09-20')", uuid::Uuid::new_v4().to_string(), exec);
     assert_ne!(before, source_semantic_witness(&f.pool, f.input.source_run_id).await.unwrap());
     f.held(Some("source_busy")).await;
+    f.pool.close().await;
 
     // Transaction witness excludes only exact owned operation and its journals.
     let f = Fixture::new().await;

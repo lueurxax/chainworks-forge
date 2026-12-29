@@ -4,7 +4,7 @@ mod repository;
 use engine::run_carry_forward::preview as preview_types;
 
 use engine::run_carry_forward::{materialize, PreviewOptions, WorkspacePlanner};
-use repository::{commit_fixture_base, git_output as git};
+use repository::{commit_fixture_base, git_commit, git_output as git};
 use std::{
     fs,
     os::unix::fs::{symlink, PermissionsExt},
@@ -129,7 +129,7 @@ async fn staged_and_committed_submodules_are_rejected_without_initializing_them(
         .unwrap();
         if committed {
             git(&source, &["add", ".gitmodules"]);
-            git(&source, &["commit", "-m", "fixture gitlink"]);
+            git_commit(&source, "fixture gitlink");
         }
         let index = fs::read(source.join(".git/index")).unwrap();
         let err = WorkspacePlanner::preview(&source, PreviewOptions::default())
@@ -307,7 +307,7 @@ async fn file_and_directory_replacements_preserve_the_final_tree_and_historical_
     fs::create_dir(source.join("container")).unwrap();
     fs::write(source.join("container/old.txt"), b"old leaf").unwrap();
     git(&source, &["add", "."]);
-    git(&source, &["commit", "-m", "type change fixture"]);
+    git_commit(&source, "type change fixture");
     git(&source, &["rm", "code.txt", "container/old.txt"]);
     fs::create_dir(source.join("code.txt")).unwrap();
     fs::write(source.join("code.txt/new.txt"), b"new leaf").unwrap();

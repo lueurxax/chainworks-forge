@@ -106,7 +106,7 @@ impl HeadlessPeer for FixturePeer {
     async fn open(&mut self, path: &str) -> Result<Value> {
         self.host.calls.lock().await.opens.push(path.to_owned());
         let held: i64 =
-            sqlx::query_scalar("SELECT count(*) FROM xcode_project_holds WHERE canonical_path=?")
+            sqlx::query_scalar("SELECT count(*) FROM xcode_project_holds WHERE canonical_path=$1")
                 .bind(path)
                 .fetch_one(&self.host.pool)
                 .await?;

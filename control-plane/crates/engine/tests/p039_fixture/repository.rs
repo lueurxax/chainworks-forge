@@ -86,11 +86,8 @@ pub(crate) fn commit_fixture_base(root: &Path, message: &str) {
 
 pub(crate) async fn open_pool(path: &Path) -> (PgPool, Arc<db::writer::DbWriter>) {
     let url = format!("{}", path.display());
-    let pool = pg_fixture::open(&url).await.unwrap();
-    let writer = Arc::new(db::writer::DbWriter::new(pool.clone()));
-    db::writer::register_shared_writer(&pool, writer.clone())
-        .await
-        .unwrap();
+    let pool = pg_fixture::registered(&url).await.unwrap();
+    let writer = db::writer::shared_writer_for_sync(&pool).unwrap();
     (pool, writer)
 }
 
