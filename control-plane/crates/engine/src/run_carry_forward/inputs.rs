@@ -355,7 +355,7 @@ async fn active_output(
         };
     };
     let mut declared_schema = None;
-    if !row.try_get::<bool, _>("valid_required_outputs")? {
+    if row.try_get::<i64, _>("valid_required_outputs")? == 0 {
         let stage: String = row.try_get("stage_id")?;
         let agent: String = row.try_get("agent_id")?;
         let provider: String = row.try_get("provider")?;

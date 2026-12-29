@@ -567,7 +567,8 @@ impl CarryForwardService {
         &self,
         op: &operations::Continuation,
     ) -> Result<operations::Continuation> {
-        let (count, unverified):(i64,i64) = sqlx::query_as("SELECT COUNT(*),COALESCE(SUM(status<>'verified' OR generation<>$2),0) FROM run_continuation_steps WHERE operation_id=$1")
+        // boundary-no-op: fix PG boolean aggregate and bigint decode in run_carry_forward; no boundary contract change
+        let (count, unverified):(i64,i64) = sqlx::query_as("SELECT COUNT(*),COUNT(*) FILTER (WHERE status<>'verified' OR generation<>$2) FROM run_continuation_steps WHERE operation_id=$1")
             .bind(&op.operation_id).bind(op.generation).fetch_one(&self.pool).await?;
         anyhow::ensure!(count > 0 && unverified == 0, "effect_outcome_unknown");
         let receipt:Option<String> = sqlx::query_scalar("SELECT receipt_sha256 FROM run_continuation_steps WHERE operation_id=$1 AND step_key='selected_inputs_and_target' AND status='verified'")
