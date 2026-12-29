@@ -90,9 +90,10 @@ fn binding(
             .iter()
             .map(|trigger| (format!("{id}/escalation/{trigger}"), 2))
             .collect();
-        // Silence is the one trigger that every stage hands over without an operator.
-        if providers.len() > 2 && policy.triggers.iter().any(|t| t == "stale_no_output") {
-            chains.push((format!("{id}/third_provider/stale_no_output"), 3));
+        // A disconnect pauses the chain after the first failure, so it has no longer route.
+        if providers.len() > 2 {
+            let longer = policy.triggers.iter().filter(|t| *t != "transport_failure");
+            chains.extend(longer.map(|t| (format!("{id}/third_provider/{t}"), 3)));
         }
         for (trial, reached) in chains {
             for target in providers.iter().take(reached) {
@@ -372,10 +373,15 @@ fn p117_profile_matrix_covers_routes_and_real_adapters() -> Result<()> {
     for id in ["astra_orchestrator_critical", "astra_audit_critical"] {
         let profile = profiles.iter().find(|p| p["id"] == id).unwrap();
         let trials = profile["binding_trials"].as_array().unwrap();
-        assert!(!trials.is_empty(), "{id}");
-        assert!(trials
+        let triggers: BTreeSet<_> = trials
             .iter()
-            .all(|t| t.as_str().unwrap().contains("/third_provider/")));
+            .map(|t| t.as_str().unwrap().split_once("/third_provider/").unwrap().1)
+            .collect();
+        assert_eq!(
+            triggers,
+            BTreeSet::from(["contract_output_failure", "provider_quota_exhausted", "stale_no_output"]),
+            "{id}"
+        );
     }
     let presets = m["workflows"].as_array().unwrap();
     for name in ["full_mvp_live", "proposal_to_release"] {

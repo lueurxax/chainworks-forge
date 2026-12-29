@@ -11198,6 +11198,7 @@ mod tests {
     mod p114_cohort;
     mod review_context;
     mod review_context_archives;
+    mod operator_handoff;
     mod worktree_strategy;
     use super::*;
     use chrono::{Duration, Utc};

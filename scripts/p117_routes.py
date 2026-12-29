@@ -152,10 +152,10 @@ def plan(trial, keys, silence=False):
         if '/dynamic/' in key:
             made.reviewers = [item['agent']]
         if trial in item['failure_trials']:
-            trigger = journals.trigger_of(trial)
+            trigger, times = journals.trigger_of(trial), 2 if journals.THIRD in trial else 1
             made.fault = {'stage': item['stage'], 'agent': item['agent'], 'profile': item['profile'],
                           'task': item['task']['name'] if item['task']['kind'] == 'run' else None,
-                          'trigger': trigger, 'left': 2 if journals.THIRD in trial else 1, **(SILENCE if silence else FAULTS[trigger])}
+                          'trigger': trigger, 'times': times, 'left': times, **(SILENCE if silence else FAULTS[trigger])}
     return made
 
 
@@ -337,11 +337,11 @@ def decide_gate(lab, supplier, scenario, run_id):
                                               'resolution': 'reject' if refuse else 'approve'})
 
 
-def recover(lab, supplier, run_id, first):
+def recover(lab, supplier, run_id, one_agent):
     """Resume a stopped stage the way an operator does.
 
-    One failed agent is retried on its own first. When several agents failed,
-    or that did not help, the operator retries the whole stage.
+    A failed agent is retried on its own once for every failure of the trial. When
+    several agents failed, or that did not help, the operator retries the whole stage.
     """
     stage = supplier.read("""SELECT id FROM stage_executions WHERE run_id=? AND status IN ('failed','blocked')
         ORDER BY started_at DESC LIMIT 1""", (run_id,))
@@ -351,7 +351,7 @@ def recover(lab, supplier, run_id, first):
     failed = supplier.read("SELECT id FROM agent_executions WHERE stage_execution_id=? AND status='failed'", (stage[0]['id'],))
     paused = supplier.read("""SELECT id FROM escalation_ledger WHERE stage_execution_id=? AND status_raw<>'active'
         AND trigger_raw IS NOT NULL""", (stage[0]['id'],))
-    attempts = [{**request, 'agent_execution_id': failed[0]['id']}] if first and len(failed) == 1 and not paused else []
+    attempts = [{**request, 'agent_execution_id': failed[0]['id']}] if one_agent and len(failed) == 1 and not paused else []
     for attempt in [*attempts, request]:
         try:
             lab.client.call('stages.retry', {**attempt, 'caller_request_id': str(uuid.uuid4())})
@@ -400,7 +400,7 @@ def drive(binary, port, receiver, scenario, catalog, limit, observe=None):
                 if not gaps or time.monotonic() > deadline or run['status'] in journals.TERMINAL:
                     break
                 if stuck:
-                    if not (scenario.fault and retries < 4 and recover(lab, supplier, run_id, not retries)):
+                    if not (scenario.fault and retries < 4 and recover(lab, supplier, run_id, retries < scenario.fault['times'])):
                         break
                     retries, blocked = retries + 1, None
             time.sleep(POLL)

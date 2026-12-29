@@ -2060,11 +2060,11 @@ pub(crate) fn find_source_invoke_work_item<'a>(
 }
 
 #[derive(Debug, Clone, PartialEq)]
-struct TargetedRetryProviderFallback {
+pub(crate) struct TargetedRetryProviderFallback {
     reason: &'static str,
     from_backend_profile_id: Option<String>,
     from_provider: String,
-    backend_profile_id: String,
+    pub(crate) backend_profile_id: String,
     provider: String,
     model: Option<String>,
     effort: Option<String>,
@@ -2152,6 +2152,45 @@ async fn active_p058_escalation_context_for_targeted_retry(
     })))
 }
 
+/// The active ledger names the tier of the next attempt. The operator's retry takes
+/// the profile of that tier, as the scheduler does, and records why it differs from
+/// the agent's own profile. Other tier kinds keep the provider of the source.
+fn targeted_retry_escalation_tier(
+    run: &Run,
+    plan: Option<&workflow::plan::RunPlan>,
+    escalation: Option<&serde_json::Value>,
+    retry_payload: &serde_json::Value,
+) -> Result<Option<TargetedRetryProviderFallback>> {
+    let (Some(plan), Some(escalation)) = (plan, escalation) else {
+        return Ok(None);
+    };
+    if escalation["tier_kind_raw"] != "backend_profile" {
+        return Ok(None);
+    }
+    let tier = plan
+        .escalation_policies
+        .iter()
+        .filter(|policy| escalation["policy_id"] == policy.policy_id)
+        .flat_map(|policy| &policy.tiers)
+        .find(|tier| escalation["tier_id"] == tier.tier_id && tier.kind == "backend_profile")
+        .context("the active escalation tier is absent from the frozen plan")?;
+    let claim = crate::executor::frozen_escalation_claim(run, tier, serde_json::json!({}))?;
+    let text = |value: &serde_json::Value, key: &str| {
+        value.get(key).and_then(serde_json::Value::as_str).map(ToOwned::to_owned)
+    };
+    Ok(Some(TargetedRetryProviderFallback {
+        reason: "p058_backend_profile_tier",
+        from_backend_profile_id: text(retry_payload, "backend_profile_id"),
+        from_provider: text(retry_payload, "provider").unwrap_or_else(|| "unknown".into()),
+        backend_profile_id: text(&claim, "backend_profile_id").context("tier has no profile")?,
+        provider: text(&claim, "provider").context("tier has no provider")?,
+        model: text(&claim, "model"),
+        effort: text(&claim, "effort"),
+        max_turns: claim["max_turns"].as_i64(),
+        temperature: claim["temperature"].as_f64(),
+    }))
+}
+
 fn targeted_retry_catalog_profile_override(
     run: &Run,
     agent_id: &str,
@@ -2204,8 +2243,10 @@ fn targeted_retry_catalog_profile_override(
     })
 }
 
-fn targeted_retry_provider_fallback(
-    run: &Run,
+/// The provider an operator's retry moves to when no escalation tier is active.
+/// The persisted-mission check calls it again to confirm a recorded move.
+pub(crate) fn targeted_retry_provider_fallback(
+    catalog_snapshot_json: Option<&str>,
     agent_id: &str,
     retry_payload: &serde_json::Value,
     runtime_facts: Option<&AgentExecutionRuntimeFacts>,
@@ -2300,8 +2341,7 @@ fn targeted_retry_provider_fallback(
         return None;
     }
 
-    let catalog: serde_json::Value =
-        serde_json::from_str(run.catalog_snapshot_json.as_deref()?).ok()?;
+    let catalog: serde_json::Value = serde_json::from_str(catalog_snapshot_json?).ok()?;
     let profiles = catalog.get("backend_profiles")?.as_object()?;
     let fallback_id = targeted_retry_fallback_profile_id(
         agent_id,
@@ -7410,16 +7450,23 @@ impl CommandHandler {
                         .clone()
                         .or(readback.receipt.receipt_artifact_path.clone())
                 });
-        let provider_fallback =
+        let provider_fallback = targeted_retry_escalation_tier(
+            &run,
+            frozen_plan.as_ref(),
+            active_p058_escalation.as_ref(),
+            &retry_payload,
+        )?
+        .or_else(|| {
             targeted_retry_catalog_profile_override(&run, &target_exec.agent_id, &retry_payload)
-                .or_else(|| {
-                    targeted_retry_provider_fallback(
-                        &run,
-                        &target_exec.agent_id,
-                        &retry_payload,
-                        runtime_facts.as_ref(),
-                    )
-                });
+        })
+        .or_else(|| {
+            targeted_retry_provider_fallback(
+                run.catalog_snapshot_json.as_deref(),
+                &target_exec.agent_id,
+                &retry_payload,
+                runtime_facts.as_ref(),
+            )
+        });
         let now = Utc::now();
         let new_stage = build_retry_stage_execution(
             run_id,
@@ -7478,15 +7525,12 @@ impl CommandHandler {
                     serde_json::json!(fallback.provider.clone()),
                 );
                 object.insert("model".into(), serde_json::json!(fallback.model.clone()));
-                if let Some(effort) = fallback.effort.clone() {
-                    object.insert("effort".into(), serde_json::json!(effort));
-                }
-                if let Some(max_turns) = fallback.max_turns {
-                    object.insert("max_turns".into(), serde_json::json!(max_turns));
-                }
-                if let Some(temperature) = fallback.temperature {
-                    object.insert("temperature".into(), serde_json::json!(temperature));
-                }
+                // An option missing on the new profile must not keep the previous value.
+                object.insert("effort".into(), serde_json::json!(fallback.effort));
+                object.insert("max_turns".into(), serde_json::json!(fallback.max_turns));
+                object.insert("temperature".into(), serde_json::json!(fallback.temperature));
+                // It explained the source's provider, not the one chosen here.
+                object.remove("provider_health_fallback");
                 if let Some(targeted_retry) = object
                     .get_mut("targeted_retry")
                     .and_then(serde_json::Value::as_object_mut)
@@ -10782,7 +10826,8 @@ reviewer_override:
         assert_eq!(changed.provider, "codex");
 
         let source = payload("claude", "claude_orchestrator_high");
-        let fallback = targeted_retry_provider_fallback(&run, "lead_orchestrator", &source, None)
+        let catalog = run.catalog_snapshot_json.as_deref();
+        let fallback = targeted_retry_provider_fallback(catalog, "lead_orchestrator", &source, None)
             .expect("another provider can take over the aggregation");
         assert_eq!(fallback.backend_profile_id, "codex_writer_high");
         assert_eq!(fallback.provider, "codex");
@@ -10791,7 +10836,7 @@ reviewer_override:
         for provider in ["codex", "codex_acp"] {
             let source = payload(provider, "codex_orchestrator_high");
             let fallback =
-                targeted_retry_provider_fallback(&run, "lead_orchestrator", &source, None);
+                targeted_retry_provider_fallback(catalog, "lead_orchestrator", &source, None);
             assert!(fallback.is_none(), "{provider}");
         }
     }

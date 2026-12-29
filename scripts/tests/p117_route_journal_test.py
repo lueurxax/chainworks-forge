@@ -25,7 +25,7 @@ def preset(name='full_mvp_live'):
                 'loop': None, 'loop_exhaustion_trial': None, **changes}
     action = {'id': name + '/edit/run/0', 'stage': 'edit', 'agent': 'writer', 'profile': 'small', 'dispatch': 'adapter',
               'task': {'kind': 'run', 'name': 'edit_file'}, 'success_trial': main, 'escalation_policy': 'ladder',
-              'failure_trials': [failure, name + '/edit/run/0/third_provider/stale_no_output']}
+              'failure_trials': [failure, *(f'{name}/edit/run/0/third_provider/{t}' for t in ('stale_no_output', 'provider_quota_exhausted'))]}
     tiers = [{'tier_id': f't{i}', 'kind': 'backend_profile', 'backend_profile_id': p} for i, p in enumerate(('small', 'large', 'critical'))]
     return {'id': name, 'status': 'unverified', 'transport': 'versioned_api', 'nominal_trial': main,
             'api_admission': {'scope': 'shipped_new_run', 'status': 'admitted'}, 'nominal_stages': ['gate', 'edit', 'end'],
@@ -173,10 +173,28 @@ class Receipts(unittest.TestCase):
                     lambda j: j['escalations'][0].update(trigger_raw='stale_no_output', current_tier_id='t1'), 'tier order')
 
     def test_the_supplier_fails_as_often_as_the_trial_asks(self):
-        for trial, times in ((failure()['trial'], 1), (silence()['trial'], 2)):
+        quota = 'full_mvp_live/edit/run/0/third_provider/provider_quota_exhausted'
+        for trial, times in ((failure()['trial'], 1), (silence()['trial'], 2), (quota, 2)):
             made = routes.plan(trial, self.trials[trial])
-            self.assertEqual((made.fault['left'], made.fault['trigger']), (times, trial.rpartition('/')[2]))
-            self.assertEqual('refuse' in made.fault, times == 2)
+            trigger = trial.rpartition('/')[2]
+            self.assertEqual((made.fault['left'], made.fault['times'], made.fault['trigger']), (times, times, trigger))
+            self.assertEqual('refuse' in made.fault, trigger == 'stale_no_output')
+
+    def test_the_operator_retries_the_failed_agent_once_per_failure(self):
+        class Lab:
+            def __init__(self):
+                self.client, self.asked, self.failures = self, [], []
+
+            def call(self, _, request):
+                self.asked.append(request.get('agent_execution_id'))
+
+            def read(self, query, _):
+                return [] if 'escalation_ledger' in query else [{'id': 'a1' if 'agent_executions' in query else 's1'}]
+        for times, asked in ((1, ['a1', None, None]), (2, ['a1', 'a1', None])):
+            lab = Lab()
+            for retries in range(3):
+                self.assertTrue(routes.recover(lab, lab, 'run', retries < times))
+            self.assertEqual(lab.asked, asked)
 
     def test_refused_sessions_prove_only_an_exact_count(self):
         run = failure()

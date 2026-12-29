@@ -73,7 +73,8 @@ pub(super) async fn verify(
             && payload["agent_id"] == execution.agent_id
             && payload["p058_claimed"]["agent_execution_id"] == execution.id.to_string()
             && payload["provider_health_fallback"].is_null()
-            && retry["reason"] == "p058_escalation_retry"
+            && (retry["reason"] == "p058_escalation_retry"
+                || retry["reason"] == "operator_targeted_retry")
             && retry["retry_authority_id"] == authority.id
             && payload["retry_authority_id"] == retry["retry_authority_id"]
             && assignment["policy_id"] == ledger.policy_id

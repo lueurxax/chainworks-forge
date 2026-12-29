@@ -1075,6 +1075,7 @@ fn extract_targeted_provider_fallback<'a>(
         "p058_backend_profile_tier"
             | "p058_same_backend_retry"
             | "source_contract_outputs_missing"
+            | "source_provider_failed_without_required_output"
     ) {
         return None;
     }
@@ -1119,7 +1120,12 @@ fn targeted_retry_provider_authority(
     require_provider_alias(fallback, "from_provider", &source_profile.provider)?;
     match reason {
         "p058_backend_profile_tier" | "p058_same_backend_retry" => {
-            require_payload_string(retry, "reason", "p058_escalation_retry")?;
+            // The operator's retry follows the same ledger tier as the scheduler's.
+            if reason != "p058_backend_profile_tier"
+                || field(retry, "reason")? != "operator_targeted_retry"
+            {
+                require_payload_string(retry, "reason", "p058_escalation_retry")?;
+            }
             let escalation = retry
                 .get("escalation")
                 .and_then(serde_json::Value::as_object)
@@ -1172,6 +1178,23 @@ fn targeted_retry_provider_authority(
                 anyhow::bail!("frozen_snapshot_contract_incompatible: auto retry profile is outside the frozen task fallback route");
             }
         }
+        "source_provider_failed_without_required_output" => {
+            require_payload_string(retry, "reason", "operator_targeted_retry")?;
+            let source = serde_json::json!({
+                "provider": source_profile.provider,
+                "output_contract": frozen_agent.output_contract,
+                "task_outputs": payload.get("task_outputs"),
+            });
+            let route = crate::command_handler::targeted_retry_provider_fallback(
+                Some(&plan.catalog_snapshot_json),
+                &frozen_agent.agent_id,
+                &source,
+                None,
+            );
+            if route.is_none_or(|route| route.backend_profile_id != target) {
+                anyhow::bail!("frozen_snapshot_contract_incompatible: operator retry profile is outside the frozen task fallback route");
+            }
+        }
         "p058_lead_mediation_tier" => return Ok(None),
         // Other retry routes retain the primary frozen-agent checks below.
         _ => return Ok(None),
@@ -1220,7 +1243,8 @@ async fn validate_targeted_provider_copy_truth(
     execution: &AgentExecution,
     payload: &serde_json::Value,
 ) -> Result<()> {
-    let Some((retry, fallback, _)) = payload.as_object().and_then(extract_targeted_provider_fallback)
+    let Some((retry, fallback, reason)) =
+        payload.as_object().and_then(extract_targeted_provider_fallback)
     else {
         return Ok(());
     };
@@ -1318,7 +1342,7 @@ async fn validate_targeted_provider_copy_truth(
     {
         return Err(missing());
     }
-    if retry.get("reason").and_then(serde_json::Value::as_str) == Some("p058_escalation_retry") {
+    if reason.starts_with("p058_") {
         let meta = escalation::find_execution_metadata_for_agent(pool, &execution.id.to_string())
             .await?
             .ok_or_else(missing)?;

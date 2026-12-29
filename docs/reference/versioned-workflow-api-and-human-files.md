@@ -24,6 +24,8 @@ An operator with workflow output read access may set `include_accepted_generatio
 
 When an escalated V1 execution itself fails, the scheduler checks the profile of the failed attempt against its recorded tier, the frozen policy hash, the execution claim and the active targeted retry. The ledger may already point to the next tier. The original task, prompt and permission checks still apply.
 
+An operator retry of the failed agent uses the tier of the active ledger too, so consecutive retries move to the next provider. It passes the same tier check. When the ledger is paused, for example after a disconnect, the retry leaves the chain and uses the fixed substitute of the task, if there is one.
+
 On a versioned retry with a retained draft, the executor rechecks the supplied draft bytes against the frozen schema. For missing required fields, `retry_diagnostic` in the Forge record binding identifies the source attempt, output name, digest, contract and missing field names. It includes only bounded schema identifiers. Validator prose and local paths stay out of this hint. The draft stays private until settlement.
 
 Validation failures and failed-stage reports use `chainworks://runs/{run_id}/diagnostics/{artifact_id}`. Operator readback binds the report name and digest to that run and producer, checks the sources supplied to the execution, and revalidates the original access receipt and shared Idea origins before release. Diagnostics cannot satisfy workflow inputs or transitions.
