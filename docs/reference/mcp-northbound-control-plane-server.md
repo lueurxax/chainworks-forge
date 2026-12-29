@@ -158,6 +158,23 @@ The `approvals.resolve` tool supports additive evolution to handle both legacy s
 
 Both subtypes route through `ResolveApprovalCmd` so the approval-mutation idempotency contract enforced by `approval_mutation_idempotency` applies uniformly to MCP and GraphQL approval surfaces.
 
+#### Side-effect refusals
+
+When the side-effect ledger refuses a retry, a cancellation or an operator decision, the tool returns JSON-RPC `-32009` with the message `side_effect_not_reconcilable`. Nothing changes in the ledger. `data` holds `code`, `reason`, `effect_id`, `retry_forbidden` (always `true`), `recommended_mcp_tool` and `request_id`. The error text itself is not returned.
+
+An `effects.*` decision that is refused after its checks, when it reaches the ledger, leaves a `failed` entry with the error text in `command_journal`. Repeating it with the same `idempotency_key` returns the same refusal, even if the effect could accept the decision by then. Send a new key to decide again. A decision refused before that, or by the receiver check of a versioned push or upload, is not journaled and does not use up its key.
+
+| `reason` | Meaning | `recommended_mcp_tool` |
+|---|---|---|
+| `requires_effect_reconciliation` | The effect is unresolved. | `effects.reconcile` |
+| `effect_must_not_run_again` | The commit or archive was resolved with a decision other than `not_performed`. | `runs.cancel` |
+| `retry_whole_stage` | One agent of a versioned release stage cannot be retried alone. `effect_id` is null. | `stages.retry` |
+| `invalid_disposition` | The decision does not fit this effect or this tool. | The tool to use instead |
+| `invalid_status_transition` | The effect is resolved, its status rules out this decision, or a later decision replaced it. | `effects.inspect` |
+| `disposition_payload_mismatch` | The ID was already used with a different decision. | `effects.inspect` |
+
+If `effects.clear_after_manual_verification` cannot verify the receiver of a versioned push or upload, it returns `GIT_PUSH_RECONCILIATION_REQUIRED` or `CONNECT_UPLOAD_RECONCILIATION_REQUIRED` instead.
+
 ### Registered resource templates
 
 | `ResourceTemplateId` variant | URI shape |

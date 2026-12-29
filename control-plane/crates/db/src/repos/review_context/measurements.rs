@@ -24,11 +24,33 @@ pub struct CallResult {
     pub cached_input_tokens: Option<i64>,
 }
 
+/// Final status of a call withheld by an access check without an answer. No
+/// byte was sent, so the same call may be opened again. Nothing else may.
+pub const SOURCE_CHECK_UNAVAILABLE: &str = "source_check_unavailable";
+
 impl ProviderCall {
     pub async fn begin(&self, pool: &PgPool, key: &str) -> Result<()> {
         let mut tx =
             crate::writer::begin_repository_transaction(pool, "review_provider_calls.begin")
                 .await?;
+        let reopened = sqlx::query(
+            "UPDATE review_provider_calls SET started_at_us=$1,send_state='unknown',provider_status=NULL
+             WHERE agent_execution_id=$2 AND call_key=$3 AND run_id=$4
+               AND input_generation IS NOT DISTINCT FROM $5
+               AND send_state='not_sent' AND provider_status=$6",
+        )
+        .bind(chrono::Utc::now().timestamp_micros())
+        .bind(self.agent_execution_id.to_string())
+        .bind(key)
+        .bind(self.run_id.to_string())
+        .bind(self.input_generation)
+        .bind(SOURCE_CHECK_UNAVAILABLE)
+        .execute(&mut **tx)
+        .await?
+        .rows_affected();
+        if reopened == 1 {
+            return tx.commit().await;
+        }
         let inserted = sqlx::query(
             "WITH proposed AS MATERIALIZED (
     SELECT ($1)::text AS agent_execution_id, ($2)::text AS call_key, ($3)::text AS run_id, ($4)::text AS review_pass_id, ($5)::bigint AS input_generation, ($6)::bigint AS started_at_us

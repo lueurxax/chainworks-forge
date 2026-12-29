@@ -16,8 +16,9 @@ use proof::{check_pair, Scope};
 pub use proof::{compiled_source_sha256, Receipt};
 pub use store::Admission;
 
+// boundary-no-op: wavead-ad1 relocate rollout contracts to control-plane/contracts/rollout
 const DECLARATION: &str =
-    include_str!("../../../../docs/evidence/rollout-contract/p114-rollout-contract.json");
+    include_str!("../../../contracts/rollout/p114-rollout-contract.json");
 const MISSING_EVIDENCE: &str = "p114_behavioral_gate_or_trial_evidence_missing";
 
 fn digest(input: &str) -> String {

@@ -18,6 +18,8 @@ pub enum GitReleaseError {
     NotOnExpectedBranch { expected: String, actual: String },
     #[error("nothing to commit")]
     NothingToCommit,
+    #[error("release commit {0} of this run and stage is already on the branch, so it was not made again")]
+    AlreadyCommitted(String),
     #[error("commit failed: {0}")]
     CommitFailed(String),
     #[error("push failed: {0}")]
@@ -135,6 +137,50 @@ pub(crate) fn valid_oid(oid: &str) -> bool {
 pub struct GitReleaseService;
 
 impl GitReleaseService {
+    /// Commit the release of one run and stage, unless the branch already holds
+    /// that commit. A failed search leaves the answer unknown, so it refuses too.
+    pub(crate) async fn commit_once(
+        &self,
+        worktree_root: &str,
+        target_branch: &str,
+        commit_message: &str,
+        run_id: domain::ids::RunId,
+        stage_id: &str,
+    ) -> Result<ReleaseManifest> {
+        let worktree = self
+            .validate_worktree_and_branch(worktree_root, target_branch)
+            .await?;
+        // The run ID is unique, so the whole branch is searched. A bound such as
+        // the run's base revision could be missing, or newer than the commit.
+        let of_run = self
+            .run_git(
+                &[
+                    "rev-list",
+                    "--fixed-strings",
+                    &format!("--grep=[{run_id}]"),
+                    "--format=%x00%H%n%B",
+                    "HEAD",
+                ],
+                worktree,
+            )
+            .await
+            .context("cannot check the branch for an earlier release commit")?;
+        // The title may have changed since, and a hook may have wrapped the
+        // message or added lines to it.
+        let stage = format!(":: {stage_id} ");
+        for commit in of_run.split('\0').skip(1) {
+            let (sha, message) = commit
+                .split_once('\n')
+                .context("cannot read an earlier release commit")?;
+            let words: Vec<_> = message.split_whitespace().collect();
+            if format!("{} ", words.join(" ")).contains(&stage) {
+                bail!(GitReleaseError::AlreadyCommitted(sha.to_owned()));
+            }
+        }
+        self.commit_changes(worktree_root, target_branch, commit_message)
+            .await
+    }
+
     pub async fn commit_changes(
         &self,
         worktree_root: &str,
@@ -444,5 +490,87 @@ mod tests {
             receipt.is_ok(),
             "an exact push to the separate pushurl must be confirmed: {receipt:?}"
         );
+    }
+
+    const STAGE: &str = "state_11_manual_release";
+
+    /// A release branch whose last commits have the given messages, with a
+    /// change that is not committed yet.
+    async fn changed_after(messages: &[String]) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        let git = GitReleaseService;
+        let run = async |args: &[&str]| git.run_git(args, dir.path()).await.unwrap();
+        run(&["init", "-q", "-b", "release/test"]).await;
+        run(&["config", "user.name", "Test"]).await;
+        run(&["config", "user.email", "test@local"]).await;
+        run(&["commit", "-q", "--allow-empty", "-m", "base"]).await;
+        for message in messages {
+            run(&["commit", "-q", "--allow-empty", "-m", message]).await;
+        }
+        std::fs::write(dir.path().join("changed-afterwards"), "x").unwrap();
+        dir
+    }
+
+    #[tokio::test]
+    async fn a_release_commit_is_not_repeated_after_the_worktree_changed() {
+        let run = domain::ids::RunId::new();
+        for earlier in [
+            format!("[{run}] Title :: {STAGE}"),
+            format!("[{run}] The title before it was renamed :: {STAGE}"),
+            format!("KEY-1 [{run}] A long title\nthat a hook wrapped ::\n{STAGE}\n\nSigned-off-by: Test"),
+        ] {
+            let dir = changed_after(&[earlier.clone(), "later work".into()]).await;
+            let root = dir.path().to_str().unwrap();
+            let git = GitReleaseService;
+            let state = async || {
+                let head = git.run_git(&["rev-parse", "HEAD"], dir.path()).await.unwrap();
+                (head, git.run_git(&["status", "--porcelain"], dir.path()).await.unwrap())
+            };
+            let before = state().await;
+            let sha = git.run_git(&["rev-parse", "HEAD~1"], dir.path()).await.unwrap();
+
+            let message = format!("[{run}] Title :: {STAGE}");
+            let refused = git.commit_once(root, "release/test", &message, run, STAGE).await.unwrap_err();
+            assert!(refused.to_string().contains(sha.trim()), "{earlier}: {refused}");
+            assert_eq!(state().await, before, "{earlier}: nothing may be written");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_release_commit_is_made_when_only_other_runs_and_stages_committed() {
+        let run = domain::ids::RunId::new();
+        let dir = changed_after(&[
+            format!("[{}] Title :: {STAGE}", domain::ids::RunId::new()),
+            format!("[{run}] Title :: {STAGE}_2"),
+            format!("[{run}] Title :: state_1"),
+        ])
+        .await;
+        let message = format!("[{run}] Title :: {STAGE}");
+        let made = GitReleaseService
+            .commit_once(dir.path().to_str().unwrap(), "release/test", &message, run, STAGE)
+            .await
+            .unwrap();
+        let head = GitReleaseService.run_git(&["log", "-1", "--format=%H %s"], dir.path()).await.unwrap();
+        assert_eq!(head.trim(), format!("{} {message}", made.commit_sha));
+    }
+
+    #[tokio::test]
+    async fn a_release_commit_is_not_made_when_the_branch_cannot_be_searched() {
+        let run = domain::ids::RunId::new();
+        let dir = changed_after(&["earlier".into()]).await;
+        let git = GitReleaseService;
+        // Git can still commit on top of a history whose older part is unreadable.
+        let lost = git.run_git(&["rev-parse", "HEAD~1"], dir.path()).await.unwrap();
+        let (folder, file) = lost.trim().split_at(2);
+        std::fs::remove_file(dir.path().join(".git/objects").join(folder).join(file)).unwrap();
+        let head = git.run_git(&["rev-parse", "HEAD"], dir.path()).await.unwrap();
+
+        let message = format!("[{run}] Title :: {STAGE}");
+        let refused = git
+            .commit_once(dir.path().to_str().unwrap(), "release/test", &message, run, STAGE)
+            .await
+            .unwrap_err();
+        assert!(refused.to_string().contains("cannot check the branch"), "{refused:#}");
+        assert_eq!(git.run_git(&["rev-parse", "HEAD"], dir.path()).await.unwrap(), head);
     }
 }

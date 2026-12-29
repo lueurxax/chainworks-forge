@@ -100,6 +100,8 @@ When a post-approval task fails and the operator retries the stage:
 
 This is intentional: release side effects are irreversible, so fresh human approval ensures the operator has reviewed the failure before another attempt.
 
+A release stage must also be free of blocking ledger entries before `stages.retry` accepts it. See [Retrying a versioned commit or archive](#retrying-a-versioned-commit-or-archive).
+
 ### Worktree safety
 
 Post-approval release tasks may require a provisioned worktree (e.g., agents with `worktree_policy.strategy: dedicated`). The `RepoSafetyGuard` worktree readiness check operates on the effective task list, inspecting both `state.tasks` and `state.post_approval_tasks`. Missing worktree blocks execution.
@@ -151,7 +153,7 @@ Pending handoff tasks from the self-assessment are displayed when applicable. Ha
 To ensure that irreversible or externally visible operations (like git push or App Store Connect upload) are handled safely even across crashes or process restarts, the engine uses a **durable side-effect ledger**.
 
 1. **Durable Intent**: Before any native release operation begins, the engine persists a `side_effects` row with status `prepared`.
-2. **Fail-Closed Retry**: If a run has an unresolved side effect (status `executing` or `needs_reconciliation`), the orchestrator **blocks all retry attempts** for that stage or run. The operator must first reconcile the side effect.
+2. **Fail-Closed Retry**: If a run has an unresolved side effect (status `executing` or `needs_reconciliation`), the orchestrator **blocks all retry attempts** for that stage or run. The operator must first reconcile the side effect. An effect that was never dispatched is the exception: recovery [releases it](execution-truth-and-recovery.md#never-dispatched-release-effects) after its lease expires. A file run also refuses every retry of a release stage. A versioned run lets its ledger decide.
 3. **Deterministic Idempotency**: Every side effect generates a deterministic `idempotency_key`. This key is passed to external services (where supported) to prevent duplicate actions if the operation is retried after a crash.
 4. **Operator Reconciliation**: If an operation's outcome is ambiguous (e.g., the daemon crashed while waiting for a git push response), the side effect moves to `needs_reconciliation`. The operator must use MCP tools (`effects.list`, `effects.reconcile`) to manually confirm the outcome before the run can proceed or retry.
 
@@ -162,6 +164,32 @@ Supported durable side effects:
 - `connect_upload`
 
 `tag_create` and `artifact_publish` are schema-supported deferred kinds and are not wired to release execution paths yet.
+
+#### Retrying a versioned commit or archive
+
+A push and an upload have a receiver that Forge can check. A commit and an archive are local, so only the operator knows whether a failed one happened. The operator's `side_effect_decision_v1` states it:
+
+| Decision | Meaning for a `git_commit` or `build_archive` | Retry |
+|---|---|---|
+| `not_performed` | It never happened. | `stages.retry` can run it again. |
+| Any other | It happened, or its outcome is not stated. | It never runs again, and `stages.retry` refuses the stage. |
+
+1. Wait until the stage has failed or is blocked, then inspect the worktree or the artifact root. After a daemon crash, also check that no `git` or `xcodebuild` process of the release is still running.
+2. Record `not_performed` through `side_effects.force_reconcile` or `effects.clear_after_manual_verification`. The effect becomes `reconciled` and gives up its idempotency key, which the row keeps as `released:<effect id>:<key>`. Forge refuses the decision if it already recorded the step as performed.
+3. Call `stages.retry` for the whole stage. One release agent cannot be retried alone. The retry is refused while any attempt of the stage has an unresolved effect, or a commit or archive that was resolved with another decision.
+4. Approve the new attempt. Nothing runs before that approval.
+
+If the new attempt fails as well, repeat these steps and change an argument of `stages.retry`, for example `operator_instruction`. The same operator sending the same arguments again gets the receipt of the first accepted retry, and nothing starts.
+
+The new attempt records a new effect for the released step. Steps that an earlier attempt settled are reused under the new approval, provided their inputs are unchanged. For example, an archive retry builds the commit that was already pushed, and later edits in the worktree are not included.
+
+An effect of any kind that was [never dispatched](execution-truth-and-recovery.md#never-dispatched-release-effects) needs no decision. Recovery releases it after its lease expires, and steps 3 and 4 then apply to a push or an upload as well.
+
+`not_performed` is refused for a push, an upload and every effect of a file run. `effects.mark_conflict` and `effects.mark_unrecoverable` refuse it too, because it resolves the effect.
+
+Before every versioned release commit, Forge searches the branch for a commit whose message names the same run and stage. If there is one, or if the search fails, it writes nothing. The new effect moves to `needs_reconciliation`, its `last_error` names the commit it found, and the run stays held. A wrong `not_performed` therefore cannot add a second commit while the first one is on the branch, even if the worktree has changed since. A commit that was removed from the branch, for example by a reset, is not found and can be made again.
+
+Forge does not continue from a commit that it finds, and it has no such check for an archive: after a wrong `not_performed` it builds a second local archive.
 
 #### Recovering a versioned Git receipt after acceptance
 
@@ -308,7 +336,7 @@ The durable ledger uses three primary tables in PostgreSQL:
 |---|---|
 | `side_effects` | Header record for the irreversible intent, with status and idempotency key. |
 | `side_effect_attempts` | Individual attempt records with timestamps and raw result evidence. |
-| `side_effect_settlements` | Authoritative settlement or manual reconciliation records. |
+| `side_effect_settlements` | The latest settlement or operator decision of each effect. A replaced one is kept in `command_journal`. |
 
 ## Implementation Surface
 

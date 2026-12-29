@@ -194,7 +194,7 @@ denylist, wrapper caps, failure codes, quarantine behavior, and health readback
 are specified in
 [bounded-tool-output-and-safe-search-policy.md](bounded-tool-output-and-safe-search-policy.md).
 
-The [Junie canary archive](../evidence/junie-canary-archive.md) preserves the
+The retired Junie canary archive (retained in Git history) preserved the
 native strict JSON and ACP structured-output observations, including historical
 `code_writer` preflight, launch and settlement receipts. The
 [P090 fixture gate](test-gates.md#proposal-090p090) checks their readback contract

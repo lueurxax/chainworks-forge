@@ -635,9 +635,7 @@ async fn corrupt_inline_question_never_links_another_decision_on_upgrade_or_rest
 }
 
 #[cfg(test)]
-mod pg_fixture {
-    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
-}
+use db::test_postgres as pg_fixture;
 
 #[tokio::test]
 async fn large_publication_list_reads_only_reachable_sources() -> Result<()> {

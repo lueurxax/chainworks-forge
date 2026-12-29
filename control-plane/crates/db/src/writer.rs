@@ -18,6 +18,7 @@ use sha2::Digest;
 use sqlx::{PgPool, Postgres, Transaction};
 use tokio::sync::{oneshot, watch};
 use tokio_util::sync::CancellationToken;
+use tracing::Instrument;
 
 pub mod owner;
 
@@ -120,6 +121,18 @@ pub enum QueuedTransactionDeadline {
 #[error("DbWriter transaction {context} did not commit: write_timeout")]
 pub struct UnitTransactionTimeout {
     context: &'static str,
+}
+
+/// The writer gave the transaction up without a caller-side decision. The text
+/// is the one operators already see; only the type is new.
+#[derive(Debug, thiserror::Error)]
+pub enum QueuedTransactionAborted {
+    #[error("DbWriter rejected {context}: {reason}")]
+    Rejected { context: &'static str, reason: &'static str },
+    #[error("DbWriter queued transaction {context} worker dropped before begin")]
+    BeforeBegin { context: &'static str },
+    #[error("DbWriter queued transaction {context} did not commit: {outcome}")]
+    NotCommitted { context: &'static str, outcome: &'static str },
 }
 
 pub fn class_a_operation(
@@ -492,13 +505,13 @@ impl QueuedTransaction {
         match result_rx.await {
             Ok(WriteResult::Committed) => Ok(()),
             Ok(WriteResult::WriteRejected { reason, .. }) => {
-                anyhow::bail!("DbWriter rejected {}: {reason}", self.context)
+                Err(QueuedTransactionAborted::Rejected { context: self.context, reason }.into())
             }
-            Ok(other) => anyhow::bail!(
-                "DbWriter queued transaction {} did not commit: {}",
-                self.context,
-                other.as_str()
-            ),
+            Ok(other) => Err(QueuedTransactionAborted::NotCommitted {
+                context: self.context,
+                outcome: other.as_str(),
+            }
+            .into()),
             Err(_) => anyhow::bail!("DbWriter queued transaction worker dropped result"),
         }
     }
@@ -1099,7 +1112,11 @@ impl DbWriter {
         let trace = match AdmissionTrace::enter(self, &op) {
             Ok(trace) => trace,
             Err((true, _)) => {
-                anyhow::bail!("DbWriter rejected {context}: shutdown_admission_denied");
+                return Err(QueuedTransactionAborted::Rejected {
+                    context,
+                    reason: "shutdown_admission_denied",
+                }
+                .into());
             }
             Err((false, rejected)) => {
                 anyhow::bail!(
@@ -1173,7 +1190,7 @@ impl DbWriter {
         {
             None => return Err(QueuedTransactionDeadline::BeforeBegin { context }.into()),
             Some(Err(_)) => {
-                anyhow::bail!("DbWriter queued transaction {context} worker dropped before begin");
+                return Err(QueuedTransactionAborted::BeforeBegin { context }.into());
             }
             Some(Ok(tx)) => tx,
         };
@@ -1317,7 +1334,10 @@ async fn execute_write(
     trace.emit("writer_execute", "none");
 
     let frontier = crate::session_store::authority::announced(&pool);
-    let work_result = work(pool.clone(), cancel).await;
+    // Writes overlap, so the lock events inside this one must say whose they are.
+    let work_result = work(pool.clone(), cancel)
+        .instrument(tracing::debug_span!("db_write", %write_id_hash))
+        .await;
     let tx_duration_ms = tx_start.elapsed().as_millis() as u64;
 
     let mut write_result = match work_result {

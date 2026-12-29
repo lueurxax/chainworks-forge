@@ -11,13 +11,13 @@ use db::evidence_spool::{verify_spool_file, VerifyResult};
 use db::repos::side_effects::{
     self, executor_fail_cas, executor_settle_cas, executor_start_cas, list_unresolved_for_run_tx,
     list_unresolved_for_stage_tx, mark_external_write_started, mark_settled_evidence_failed,
-    reaper_transition_cas, ExecutorFailCasParams, ExecutorSettleCasParams, ExecutorStartCasParams,
-    ReaperTransitionCasParams,
+    reaper_transition_cas, release_undispatched_cas, ExecutorFailCasParams,
+    ExecutorSettleCasParams, ExecutorStartCasParams, ReaperTransitionCasParams,
 };
 use domain::ids::{AgentExecutionId, RunId, StageExecutionId};
 use domain::side_effect::{
     EffectKind, PrepareEffectIntent, ReconciliationBlockReason,
-    RequiresEffectReconciliationEnvelope, SideEffect, SideEffectAttemptId, SideEffectId,
+    EffectRefusal, RequiresEffectReconciliationEnvelope, SideEffect, SideEffectAttemptId, SideEffectId,
     SideEffectStatus,
 };
 
@@ -381,8 +381,14 @@ impl DurableEffectCoordinator {
         Ok(won)
     }
 
-    /// Watchdog pass: transition stale/recoverable effects to fail-closed states.
+    /// Watchdog pass: recover expired effects, then audit settled evidence.
     pub async fn watchdog_pass(&self) -> Result<u32> {
+        Ok(self.recover_expired_effects().await? + self.audit_settled_evidence().await?)
+    }
+
+    /// Release effects that were never dispatched, and move every other expired
+    /// effect to a fail-closed state for the operator.
+    async fn recover_expired_effects(&self) -> Result<u32> {
         let recovery_started = std::time::Instant::now();
         let now = Utc::now();
         let candidates =
@@ -394,43 +400,32 @@ impl DurableEffectCoordinator {
         let mut transitioned = 0u32;
 
         for effect in &candidates {
-            if effect.status == SideEffectStatus::Settled {
-                match verify_p078_observed_evidence_summary(&self.pool, effect).await {
-                    Ok(()) => continue,
-                    Err(evidence_error) => {
-                        match mark_settled_evidence_failed(
-                            &self.pool,
-                            &effect.id,
-                            effect.updated_at,
-                            "evidence_integrity_failed",
-                            &format!("watchdog: {}", evidence_error),
-                            now,
-                        )
-                        .await
-                        {
-                            Ok(true) => {
-                                transitioned += 1;
-                                emit_p078_metric(
-                                    "side_effect_recovery_transition_total",
-                                    Some(&effect.effect_kind),
-                                    Some(&SideEffectStatus::NeedsReconciliation),
-                                );
-                                warn!(
-                                    effect_id = %effect.id,
-                                    error = %evidence_error,
-                                    "side_effect_transition: settled -> needs_reconciliation (evidence verification failed)"
-                                );
-                            }
-                            Ok(false) => {}
-                            Err(e) => warn!(
-                                effect_id = %effect.id,
-                                error = %e,
-                                "watchdog mark_settled_evidence_failed error"
-                            ),
-                        }
-                    }
+            match release_undispatched_cas(&self.pool, &effect.id, &self.instance_id, now).await {
+                Ok(true) => {
+                    transitioned += 1;
+                    emit_p078_metric(
+                        "side_effect_recovery_transition_total",
+                        Some(&effect.effect_kind),
+                        Some(&SideEffectStatus::Reconciled),
+                    );
+                    info!(
+                        effect_id = %effect.id,
+                        from_status = %effect.status,
+                        "side_effect_transition: watchdog -> reconciled (never dispatched)"
+                    );
+                    continue;
                 }
-                continue;
+                Ok(false) if effect.status == SideEffectStatus::NeedsReconciliation => continue,
+                Ok(false) => {}
+                Err(e) => {
+                    // The row changed under this pass. The next one reads it again.
+                    warn!(
+                        effect_id = %effect.id,
+                        error = %e,
+                        "watchdog release_undispatched_cas error"
+                    );
+                    continue;
+                }
             }
 
             let (last_error_kind, last_error) = match effect.status {
@@ -492,6 +487,87 @@ impl DurableEffectCoordinator {
 
         Ok(transitioned)
     }
+
+    /// Verify the evidence of every settled effect. This reads each evidence
+    /// file again, so it is not part of the periodic check.
+    async fn audit_settled_evidence(&self) -> Result<u32> {
+        let mut transitioned = 0u32;
+        let mut after: Option<SideEffectId> = None;
+        loop {
+            let page = side_effects::list_settled_evidence(&self.pool, after.as_ref(), 100).await?;
+            let Some(last) = page.last() else {
+                return Ok(transitioned);
+            };
+            after = Some(last.id.clone());
+            for effect in &page {
+                let Err(evidence_error) =
+                    verify_p078_observed_evidence_summary(&self.pool, effect).await
+                else {
+                    continue;
+                };
+                match mark_settled_evidence_failed(
+                    &self.pool,
+                    &effect.id,
+                    effect.updated_at,
+                    "evidence_integrity_failed",
+                    &format!("watchdog: {}", evidence_error),
+                    Utc::now(),
+                )
+                .await
+                {
+                    Ok(true) => {
+                        transitioned += 1;
+                        emit_p078_metric(
+                            "side_effect_recovery_transition_total",
+                            Some(&effect.effect_kind),
+                            Some(&SideEffectStatus::NeedsReconciliation),
+                        );
+                        warn!(
+                            effect_id = %effect.id,
+                            error = %evidence_error,
+                            "side_effect_transition: settled -> needs_reconciliation (evidence verification failed)"
+                        );
+                    }
+                    Ok(false) => {}
+                    Err(e) => warn!(
+                        effect_id = %effect.id,
+                        error = %e,
+                        "watchdog mark_settled_evidence_failed error"
+                    ),
+                }
+            }
+        }
+    }
+
+    async fn run_periodic_recovery(&self) {
+        match self.recover_expired_effects().await {
+            Ok(0) => {}
+            Ok(recovered) => warn!(recovered, "P078 recovered abandoned side effects"),
+            // Unrecovered effects keep blocking their runs, and the check repeats.
+            Err(error) => warn!(%error, "P078 side-effect recovery failed"),
+        }
+    }
+}
+
+/// How often the daemon looks for abandoned effects: half of the shortest lease.
+pub const EFFECT_RECOVERY_INTERVAL: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// Recover abandoned effects once before returning, then on every interval.
+/// One check at launch is not enough: a daemon that restarts within a lease
+/// finds nothing expired.
+pub async fn start_effect_recovery(
+    pool: PgPool,
+    interval: std::time::Duration,
+) -> tokio::task::JoinHandle<()> {
+    let coordinator =
+        DurableEffectCoordinator::new(pool, format!("effect-recovery-{}", uuid::Uuid::new_v4()));
+    coordinator.run_periodic_recovery().await;
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(interval).await;
+            coordinator.run_periodic_recovery().await;
+        }
+    })
 }
 
 async fn verify_spool_file_checksum(path: &Path, expected_sha: &str, subject: &str) -> Result<()> {
@@ -894,6 +970,7 @@ where
         return Ok(());
     }
 
+    let first_effect = unresolved[0].id.clone();
     let effect_ids: Vec<String> = unresolved.iter().map(|e| e.id.to_string()).collect();
     let (reason, effect_status_label) = classify_unresolved_effect_meta(&unresolved);
     let envelope = RequiresEffectReconciliationEnvelope::new(
@@ -918,10 +995,11 @@ where
         "requires_effect_reconciliation_denied: unresolved effects block operation"
     );
 
-    Err(anyhow!(
+    let detail = format!(
         "requires_effect_reconciliation: {}",
         serde_json::to_string(&envelope).unwrap_or_default()
-    ))
+    );
+    Err(EffectRefusal::unresolved(&first_effect, detail).into())
 }
 
 /// Run-level ledger preflight for scheduler advancement, startup recovery, and CancelRun.
@@ -1269,6 +1347,231 @@ mod tests {
         let loaded = side_effects::find_by_id(&pool, &effect).await.unwrap().unwrap();
         assert_eq!(loaded.status, SideEffectStatus::NeedsReconciliation);
         assert_eq!(loaded.last_error_kind.as_deref(), Some("evidence_integrity_failed"));
+    }
+
+    /// Insert settled rows, all older than any effect a test prepares. They
+    /// share one manifest, so each of them verifies.
+    async fn insert_verified_settled_rows(pool: &PgPool, dir: &Path, count: i64) {
+        let file = dir.join("evidence.txt");
+        std::fs::write(&file, b"evidence").unwrap();
+        let files: Vec<_> = [
+            "release_receipt",
+            "stdout",
+            "stderr",
+            "git_ls_remote",
+            "upload_readback",
+            "archive_summary",
+            "reconciliation_report",
+        ]
+        .iter()
+        .map(|kind| {
+            serde_json::json!({"kind": kind, "path": file, "size_bytes": 8,
+                "sha256": db::evidence_spool::sha256_hex(b"evidence")})
+        })
+        .collect();
+        let manifest = serde_json::json!({ "files": files }).to_string();
+        let manifest_path = dir.join("manifest.json");
+        std::fs::write(&manifest_path, &manifest).unwrap();
+        let summary = serde_json::json!({
+            "schema_version": "p078_observed_evidence_summary_v1",
+            "manifest_path": manifest_path,
+            "manifest_sha256": db::evidence_spool::sha256_hex(manifest.as_bytes()),
+        });
+        sqlx::query(
+            "INSERT INTO side_effects(id,run_id,stage_execution_id,effect_kind,status,target_key,
+                 idempotency_key,request_fingerprint,external_write_attempted,
+                 observed_evidence_summary_json,created_at,updated_at)
+             SELECT 'a-settled-'||i,$1,$2,'build_archive','settled','target-'||i,'key-'||i,'fp',1,$3,$4,$4
+             FROM generate_series(1,$5) i",
+        )
+        .bind(RunId::new().to_string())
+        .bind(StageExecutionId::new().to_string())
+        .bind(summary.to_string())
+        .bind((Utc::now() - Duration::days(1)).to_rfc3339())
+        .bind(count)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+
+    async fn expire_lease(pool: &PgPool, effect_id: &SideEffectId) {
+        sqlx::query("UPDATE side_effects SET lease_expires_at = $1 WHERE id = $2")
+            .bind((Utc::now() - Duration::seconds(1)).to_rfc3339())
+            .bind(effect_id.as_ref())
+            .execute(pool)
+            .await
+            .unwrap();
+    }
+
+    async fn effect(pool: &PgPool, effect_id: &SideEffectId) -> SideEffect {
+        side_effects::find_by_id(pool, effect_id).await.unwrap().unwrap()
+    }
+
+    /// The key format of a versioned release effect.
+    fn native_intent(kind: EffectKind, run_id: RunId) -> PrepareEffectIntent {
+        let key = format!("forge-release-v1:{run_id}:{kind}");
+        test_intent(run_id, StageExecutionId::new(), kind, "native-target", key, "fp-native", None)
+    }
+
+    #[tokio::test]
+    async fn proposal_078_watchdog_reaches_an_expired_effect_behind_verified_settled_rows() {
+        let (pool, coord) = test_coord().await;
+        let dir = tempfile::tempdir().unwrap();
+        insert_verified_settled_rows(&pool, dir.path(), 100).await;
+        let intent = test_intent(
+            RunId::new(),
+            StageExecutionId::new(),
+            EffectKind::BuildArchive,
+            "archive-target",
+            uuid::Uuid::new_v4().to_string(),
+            "fp-archive",
+            None,
+        );
+        let lease = coord.prepare_and_lease(intent).await.unwrap();
+        assert!(coord.mark_write_started(&lease).await.unwrap());
+        expire_lease(&pool, &lease.effect_id).await;
+
+        assert_eq!(coord.watchdog_pass().await.unwrap(), 1);
+        assert_eq!(effect(&pool, &lease.effect_id).await.status, SideEffectStatus::NeedsReconciliation);
+    }
+
+    #[tokio::test]
+    async fn proposal_078_watchdog_audits_settled_evidence_behind_a_full_verified_page() {
+        let (pool, coord) = test_coord().await;
+        let dir = tempfile::tempdir().unwrap();
+        insert_verified_settled_rows(&pool, dir.path(), 100).await;
+        sqlx::query(
+            "INSERT INTO side_effects(id,run_id,stage_execution_id,effect_kind,status,target_key,
+                 idempotency_key,request_fingerprint,external_write_attempted,
+                 observed_evidence_summary_json,created_at,updated_at)
+             VALUES('b-newer',$1,$2,'build_archive','settled','target','key','fp',1,'{}',$3,$3)",
+        )
+        .bind(RunId::new().to_string())
+        .bind(StageExecutionId::new().to_string())
+        .bind(Utc::now().to_rfc3339())
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        assert_eq!(coord.watchdog_pass().await.unwrap(), 1);
+        let newer = effect(&pool, &SideEffectId::from_str("b-newer")).await;
+        assert_eq!(newer.last_error_kind.as_deref(), Some("evidence_integrity_failed"));
+    }
+
+    #[tokio::test]
+    async fn proposal_078_native_effect_never_dispatched_is_released_after_its_lease() {
+        for kind in [EffectKind::GitPush, EffectKind::ConnectUpload] {
+            let (pool, coord) = test_coord().await;
+            let run_id = RunId::new();
+            let intent = native_intent(kind.clone(), run_id);
+            let abandoned = coord.prepare_and_lease(intent.clone()).await.unwrap();
+
+            assert_eq!(coord.watchdog_pass().await.unwrap(), 0, "a live lease protects its owner");
+            assert!(coord.prepare_and_lease(intent.clone()).await.is_err());
+
+            expire_lease(&pool, &abandoned.effect_id).await;
+            assert_eq!(coord.watchdog_pass().await.unwrap(), 1);
+            run_unresolved_effects_preflight(&pool, &run_id, "retry")
+                .await
+                .expect("a released effect must not hold the run");
+            // The same instance id would pass an owner check, so only the
+            // status can fence the previous attempt.
+            assert!(!coord.mark_write_started(&abandoned).await.unwrap(), "the old owner must be fenced");
+            let released = effect(&pool, &abandoned.effect_id).await;
+            assert!(!released.external_write_attempted);
+            assert_eq!(released.last_error_kind.as_deref(), Some("released_before_dispatch"));
+            let attempts = side_effects::list_attempts(&pool, &abandoned.effect_id).await.unwrap();
+            assert_eq!(attempts[0].exit_status.as_deref(), Some("aborted"));
+            assert!(attempts[0].completed_at.is_some());
+
+            let retry = coord.prepare_and_lease(intent).await.expect("the logical release can run again");
+            assert!(coord.mark_write_started(&retry).await.unwrap());
+        }
+    }
+
+    #[tokio::test]
+    async fn proposal_078_parked_native_effect_is_released_only_if_nothing_was_sent() {
+        let (pool, coord) = test_coord().await;
+        let mut parked = Vec::new();
+        for dispatched in [false, true] {
+            let intent = native_intent(EffectKind::GitPush, RunId::new());
+            let lease = coord.prepare_and_lease(intent.clone()).await.unwrap();
+            if dispatched {
+                assert!(coord.mark_write_started(&lease).await.unwrap());
+            }
+            expire_lease(&pool, &lease.effect_id).await;
+            // Earlier daemons parked both kinds of row the same way.
+            sqlx::query("UPDATE side_effects SET status='needs_reconciliation' WHERE id=$1")
+                .bind(lease.effect_id.as_ref())
+                .execute(&pool)
+                .await
+                .unwrap();
+            parked.push((intent, lease));
+        }
+
+        assert_eq!(coord.watchdog_pass().await.unwrap(), 1);
+        let (unsent, sent) = (&parked[0], &parked[1]);
+        assert!(!effect(&pool, &unsent.1.effect_id).await.status.is_unresolved());
+        let held = effect(&pool, &sent.1.effect_id).await;
+        assert_eq!(held.status, SideEffectStatus::NeedsReconciliation);
+        assert_eq!(held.idempotency_key, sent.0.idempotency_key);
+        assert!(coord.prepare_and_lease(sent.0.clone()).await.is_err(), "an unknown outcome is never retried");
+    }
+
+    #[tokio::test]
+    async fn proposal_078_effect_recovery_runs_at_start_and_repeats() {
+        let (pool, coord) = test_coord().await;
+        let mut leases = Vec::new();
+        for _ in 0..2 {
+            let intent = native_intent(EffectKind::BuildArchive, RunId::new());
+            let lease = coord.prepare_and_lease(intent).await.unwrap();
+            assert!(coord.mark_write_started(&lease).await.unwrap());
+            leases.push(lease);
+        }
+        expire_lease(&pool, &leases[0].effect_id).await;
+
+        let recovery = start_effect_recovery(pool.clone(), std::time::Duration::from_millis(20)).await;
+        assert_eq!(effect(&pool, &leases[0].effect_id).await.status, SideEffectStatus::NeedsReconciliation);
+        assert_eq!(effect(&pool, &leases[1].effect_id).await.status, SideEffectStatus::Executing);
+
+        expire_lease(&pool, &leases[1].effect_id).await;
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while effect(&pool, &leases[1].effect_id).await.status == SideEffectStatus::Executing {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("a lease that expires after launch must be recovered too");
+        recovery.abort();
+    }
+
+    #[tokio::test]
+    async fn proposal_078_release_and_late_dispatch_have_one_winner() {
+        let (pool, owner) = test_coord().await;
+        let watchdog = DurableEffectCoordinator::new(pool.clone(), "watchdog".into());
+        // A later start lets the release win some of the rounds.
+        for delay_ms in 0..12 {
+            let lease = owner
+                .prepare_and_lease(native_intent(EffectKind::GitPush, RunId::new()))
+                .await
+                .unwrap();
+            expire_lease(&pool, &lease.effect_id).await;
+
+            let late_dispatch = async {
+                tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+                owner.mark_write_started(&lease).await
+            };
+            let (dispatch, pass) = tokio::join!(late_dispatch, watchdog.watchdog_pass());
+            let dispatched = matches!(dispatch, Ok(true));
+            pass.unwrap();
+            let row = effect(&pool, &lease.effect_id).await;
+            assert_eq!(row.external_write_attempted, dispatched);
+            assert_eq!(
+                row.last_error_kind.as_deref() == Some("released_before_dispatch"),
+                !dispatched,
+                "an effect is either dispatched or released, never both"
+            );
+        }
     }
 
     #[tokio::test]

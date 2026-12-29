@@ -27,7 +27,8 @@ from unittest.mock import patch
 
 # Receiver-only callers load this file through importlib from other directories.
 sys.path.insert(0,str(Path(__file__).resolve().parent))
-from p117_evidence import (ARCHIVE_REG, obligations, update_obligation, relative_history,
+from p117_evidence import (ARCHIVE_REG, PRIOR, STOCK, obligations, update_obligation, relative_history,
+                           rollout_fixture,
                            source_manifest, manifest_digest, sha256, verify_candidate)
 import p117_workload as workload
 from p117_postgres import archive_labs
@@ -35,8 +36,6 @@ import p117_observation as observation
 import p117_reply_loss as reply_loss
 
 ROOT = Path(__file__).resolve().parents[1]
-PRIOR = ROOT / 'docs/evidence/2026-12-08-p117/native-cutover'
-STOCK = ROOT / 'docs/evidence/2026-12-09-p117-default-api'
 
 
 def serve(root: str, channel, drop_ack: bool = False) -> None:
@@ -749,7 +748,7 @@ def stock_workspace_evidence(lab):
             'operator-readback/p084-full-surface.fixture.json')}:
         raise ValueError('unexpected stock rollout fixture population')
     for name, digest in expected.items():
-        path = ROOT / name
+        path = rollout_fixture(name)
         if path.resolve() != path or sha256(path) != digest or lab.put(path.read_bytes()) != digest:
             raise ValueError('stock rollout fixture changed: ' + name)
     return expected

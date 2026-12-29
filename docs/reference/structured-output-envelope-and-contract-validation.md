@@ -92,7 +92,7 @@ Final-result `CHAINWORKS_OUTPUT` payloads and named block envelopes both outrank
 
 ### Junie structured-output canary proof
 
-The [Junie canary archive](../evidence/junie-canary-archive.md) records a native
+The retired Junie canary archive (retained in Git history) recorded a native
 CLI strict JSON and `CHAINWORKS_OUTPUT` proof and an ACP `code_writer` handoff.
 The provider supplied `implementation_progress`,
 `implementation_self_assessment`, and `tests_result` in the final envelope.

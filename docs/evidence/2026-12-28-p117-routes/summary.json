@@ -339,13 +339,16 @@
  "behavioral_gate": {
   "status": "pass",
   "checks": 56,
-  "executed_tests": 406,
-  "source_sha256": "6434d1244c8b62ef978da193cded7ef53a2eb49b9ccbb9fcc361e698b8c4fdef"
+  "executed_tests": {
+   "rust": 321,
+   "python": 102
+  },
+  "source_sha256": "2999d35074c0eb3f88fe9b1ee4b3d0a698526273123c23a7969242f77d2ba40a"
  },
  "workspace": {
-  "binaries": 180,
-  "passed": 3989,
-  "failed": 384
+  "binaries": 181,
+  "passed": 4030,
+  "failed": 389
  },
  "reviewer_handoff": {
   "criterion": "the run leaves the review stage or only waits for the provider quota window",
@@ -391,6 +394,50 @@
    "waiting_for_quota": 10,
    "left_with_one_operator_retry": 50,
    "stuck": 0
+  }
+ },
+ "before_merge": {
+  "behavioral_gate": {
+   "status": "pass",
+   "checks": 56,
+   "executed_tests": 406,
+   "source_sha256": "6434d1244c8b62ef978da193cded7ef53a2eb49b9ccbb9fcc361e698b8c4fdef"
+  },
+  "workspace": {
+   "binaries": 180,
+   "passed": 3989,
+   "failed": 384
+  }
+ },
+ "merge": {
+  "main": "00d140573",
+  "workspace_right_after_merge": {
+   "binaries": 181,
+   "passed": 4035,
+   "failed": 383
+  },
+  "trials_outside_registration": {
+   "passed": [
+    "release",
+    "loaded-restart",
+    "load tier 1 with verification",
+    "load tier 10 with verification",
+    "p070-r4-repair",
+    "p070-r14 clean, crash and reply loss",
+    "p106-r5 clean, crash and reply loss"
+   ],
+   "incomplete_as_before": {
+    "stock-p070-r4": "state_7, persistent_identity_unavailable",
+    "stock-p070-r14": "state_7, persistent_identity_unavailable",
+    "stock-p106-r5": "returned to refinement",
+    "stock-p106-r4": "state_5, invalid archived proposal"
+   }
+  },
+  "tier_10_api_windows_after_the_unexplained_failure": {
+   "windows": 39,
+   "passed": 31,
+   "commands_refused_on_deadline": 8,
+   "agent_failures": 0
   }
  }
 }

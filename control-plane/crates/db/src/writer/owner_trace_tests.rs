@@ -2,7 +2,7 @@
 
 use super::super::{class_a_operation, DbWriter};
 use super::*;
-use crate::write_class::{WriteClass, WriteLane, WriteOperation};
+use crate::write_class::{WriteClass, WriteLane, WriteOperation, WriteResult};
 use std::collections::BTreeMap;
 use std::time::Duration;
 use tracing::{Event, Metadata, Subscriber};
@@ -85,8 +85,15 @@ async fn non_owner_is_absent_and_diagnostic_clock_is_shared_per_process() {
     assert_eq!(diagnostic_current(), None);
 }
 
+#[derive(Default)]
+struct Spans {
+    created: Vec<BTreeMap<String, String>>,
+    entered: Vec<u64>,
+}
+
+/// Events keep the fields of the spans they happened in as `span.<field>`.
 #[derive(Clone, Default)]
-struct RecordedEvents(Arc<Mutex<Vec<BTreeMap<String, String>>>>);
+struct RecordedEvents(Arc<Mutex<Vec<BTreeMap<String, String>>>>, Arc<Mutex<Spans>>);
 
 struct Fields(BTreeMap<String, String>);
 impl tracing::field::Visit for Fields {
@@ -107,18 +114,34 @@ impl Subscriber for RecordedEvents {
     fn enabled(&self, _: &Metadata<'_>) -> bool {
         true
     }
-    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        tracing::span::Id::from_u64(1)
+    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        let mut fields = Fields(BTreeMap::new());
+        attributes.record(&mut fields);
+        let mut spans = self.1.lock().unwrap();
+        spans.created.push(fields.0);
+        tracing::span::Id::from_u64(spans.created.len() as u64)
     }
     fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
     fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
     fn event(&self, event: &Event<'_>) {
         let mut fields = Fields(BTreeMap::new());
         event.record(&mut fields);
+        let spans = self.1.lock().unwrap();
+        for id in &spans.entered {
+            for (name, value) in &spans.created[*id as usize - 1] {
+                fields.0.insert(format!("span.{name}"), value.clone());
+            }
+        }
         self.0.lock().unwrap().push(fields.0);
     }
-    fn enter(&self, _: &tracing::span::Id) {}
-    fn exit(&self, _: &tracing::span::Id) {}
+    fn enter(&self, id: &tracing::span::Id) {
+        self.1.lock().unwrap().entered.push(id.into_u64());
+    }
+    fn exit(&self, id: &tracing::span::Id) {
+        let mut spans = self.1.lock().unwrap();
+        let at = spans.entered.iter().rposition(|open| *open == id.into_u64());
+        spans.entered.remove(at.unwrap());
+    }
 }
 
 async fn actual_cancelled_writer_case(class: WriteClass) {
@@ -272,4 +295,47 @@ async fn actual_cancelled_writer_case(class: WriteClass) {
 async fn queued_owner_diagnostics_survive_caller_drop_without_new_ownership() {
     actual_cancelled_writer_case(WriteClass::A).await;
     actual_cancelled_writer_case(WriteClass::B).await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_lock_event_names_its_write_while_same_operations_overlap() {
+    let pool = crate::pg_fixture::open("").await.unwrap();
+    let events = RecordedEvents::default();
+    let records = events.0.clone();
+    let dispatcher = tracing::subscriber::set_default(events);
+    let writer = Arc::new(DbWriter::new(pool.clone()));
+    let write = |key: &'static str| {
+        writer.submit(
+            class_a_operation("test.overlap", WriteLane::OperatorCommand, key),
+            move |pool| async move {
+                let tx = crate::pool::begin_immediate_with_retry(&pool, "test.overlap").await?;
+                tx.commit().await?;
+                Ok(1)
+            },
+        )
+    };
+    let results = tokio::join!(write("first"), write("second"));
+    writer.shutdown().await;
+    pool.close().await;
+    drop(dispatcher);
+    assert_eq!(results, (WriteResult::Committed, WriteResult::Committed));
+
+    let hash = super::super::hash_idempotency_key;
+    let (mut begun, mut locked) = (Vec::new(), Vec::new());
+    for event in records.lock().unwrap().iter() {
+        let field = |name: &str| event.get(name).map_or("", String::as_str);
+        if ![field("operation_name"), field("db_operation")].contains(&"test.overlap") {
+            continue;
+        }
+        match field("message") {
+            "DbWriter: executing write" => begun.push(field("write_id_hash").to_string()),
+            "PostgreSQL write lock acquired" => locked.push(field("span.write_id_hash").to_string()),
+            "DbWriter: committed" => assert_eq!(begun.len(), 2, "the writes did not overlap"),
+            _ => {}
+        }
+    }
+    assert_eq!(begun, [hash("first"), hash("second")]);
+    locked.sort();
+    begun.sort();
+    assert_eq!(locked, begun);
 }

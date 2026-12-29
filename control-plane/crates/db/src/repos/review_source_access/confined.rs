@@ -10,6 +10,12 @@ pub(crate) mod postgres;
 
 const CONFINED: ReleaseEnvironment = ReleaseEnvironment::Provider { worktree: false };
 
+/// No policy or source has been read before the owner transaction is open, so
+/// a failure to open it can never be a denial.
+fn unopened(_: anyhow::Error) -> crate::review_storage::StorageError {
+    crate::review_storage::StorageError::Unavailable
+}
+
 fn recipient(active: &ActiveWorkflowExecution) -> Recipient {
     let facts = active.facts();
     Recipient::Agent {
@@ -42,7 +48,7 @@ pub async fn preauthorize_confined_sources(
     active: &ActiveWorkflowExecution,
     sources: &[SourceReference],
 ) -> Result<()> {
-    if let Some(tx) = crate::session_store::authority::native::begin(pool).await? {
+    if let Some(tx) = crate::session_store::authority::native::begin(pool).await.map_err(unopened)? {
         let store = crate::session_store::get(pool).ok_or(AccessError::NotFound)?;
         return postgres::preflight(tx, &store, active, sources).await;
     }
@@ -88,7 +94,7 @@ impl ScopeStorage {
         active: &ActiveWorkflowExecution,
         sources: &[SourceReference],
     ) -> Result<()> {
-        let tx=self.transaction().await?;
+        let tx=self.transaction().await.map_err(unopened)?;
             let store = tx.owner_store();
             return postgres::preflight(tx, &store, active, sources).await;
     }
@@ -118,8 +124,7 @@ impl ScopeRecord {
         sources: &[SourceReference],
         handoff: impl FnOnce() -> Result<T>,
     ) -> Result<T> {
-        let mut tx=self.storage.transaction().await
-            .map_err(|_|crate::review_storage::StorageError::Unavailable)?;
+        let mut tx=self.storage.transaction().await.map_err(unopened)?;
             let _operation = self.operation().await?;
             self.authorize_handoff(&mut tx, sources).await?;
             let result = handoff();
@@ -128,7 +133,7 @@ impl ScopeRecord {
     }
 
     pub async fn admit_sources(&self, sources: &[SourceReference]) -> Result<()> {
-        let tx=self.storage.transaction().await?;
+        let tx=self.storage.transaction().await.map_err(unopened)?;
             let store = tx.owner_store();
             return postgres::admit(tx, &store, self, sources).await;
     }

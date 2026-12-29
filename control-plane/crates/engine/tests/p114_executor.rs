@@ -1545,9 +1545,7 @@ mod p114_matched_native;
 mod p114_transport_cost;
 
 #[cfg(test)]
-mod pg_fixture {
-    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
-}
+use db::test_postgres as pg_fixture;
 
 #[path = "support/parity_control_bridge.rs"]
 mod parity_control;

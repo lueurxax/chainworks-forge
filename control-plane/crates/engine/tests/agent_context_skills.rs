@@ -1446,13 +1446,7 @@ fn persisted_prompt_bounds_validation_and_legacy_matrix() {
     assert!(validate_legacy_flat_invoke_agent(&legacy_run).is_err());
 }
 
-async fn test_pool() -> PgPool {
-    let pool = crate::pg_fixture::open("").await.expect("in-memory pool should open");
-    db::writer::register_shared_writer(&pool, std::sync::Arc::new(db::writer::DbWriter::new(pool.clone())))
-        .await
-        .expect("shared test writer should register");
-    pool
-}
+use db::test_postgres::registered_pool as test_pool;
 
 fn start_run_catalog(lead_prompt: &str) -> String {
     use std::fmt::Write;
@@ -1801,11 +1795,6 @@ fn persisted_snapshot_quartet_matrix() {
     }
     p.catalog_snapshot_hash = Some("0".repeat(64));
     assert!(compile_run_plan_for_run(&p).unwrap_err().to_string().contains("stored snapshot digest mismatch"));
-}
-
-#[cfg(test)]
-mod pg_fixture {
-    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
 }
 
 #[path = "support/workflow_builders.rs"]

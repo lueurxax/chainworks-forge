@@ -4,7 +4,7 @@ use sqlx::{Row, Postgres, PgPool, Transaction};
 
 use domain::side_effect::{
     SideEffect, SideEffectAttempt, SideEffectAttemptId, SideEffectId, SideEffectSettlementId,
-    SideEffectStatus,
+    SideEffectStatus, NATIVE_RELEASE_KEY_PREFIX,
 };
 
 // ── Parse helpers ─────────────────────────────────────────────────────────────
@@ -28,6 +28,21 @@ macro_rules! side_effect_columns {
 macro_rules! unresolved_statuses {
     () => {
         "('prepared','executing','externally_observed','needs_reconciliation','conflict','unrecoverable')"
+    };
+}
+
+/// A versioned release effect that no live owner holds and that was never
+/// dispatched. The dispatch marker commits before any operation starts, so a
+/// zero proves that nothing was sent. Binds the current time as $1.
+macro_rules! abandoned_before_dispatch {
+    () => {
+        "(idempotency_key LIKE 'forge-release-v1:%'
+           AND external_write_attempted = 0
+           AND external_write_started_at IS NULL
+           AND COALESCE(lease_expires_at, deadline_at)::timestamptz < $1::text::timestamptz
+           AND NOT EXISTS (
+             SELECT 1 FROM side_effect_settlements s WHERE s.side_effect_id = side_effects.id
+           ))"
     };
 }
 
@@ -262,6 +277,33 @@ async fn query_unresolved_for_stage<'e>(
     .fetch_all(reader)
     .await
     .context("list unresolved side_effects for stage")?;
+
+    rows.into_iter().map(parse_side_effect).collect()
+}
+
+/// List what forbids another attempt of a versioned release stage, whichever
+/// attempt recorded it: an unresolved effect, or a commit or an archive that the
+/// operator resolved without saying it never happened.
+pub async fn list_blocking_release_retry_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    run_id: &str,
+    stage_id: &str,
+) -> Result<Vec<SideEffect>> {
+    let rows = sqlx::query(select_side_effects!(concat!(
+        "WHERE run_id = $1
+           AND stage_execution_id IN (SELECT id FROM stage_executions WHERE run_id = $1 AND stage_id = $2)
+           AND (status IN ",
+        unresolved_statuses!(),
+        " OR (status = 'reconciled' AND effect_kind IN ('git_commit','build_archive')
+              AND starts_with(idempotency_key, $3)))
+         ORDER BY created_at ASC"
+    )))
+    .bind(run_id)
+    .bind(stage_id)
+    .bind(NATIVE_RELEASE_KEY_PREFIX)
+    .fetch_all(&mut **tx)
+    .await
+    .context("list side_effects that block a release retry")?;
 
     rows.into_iter().map(parse_side_effect).collect()
 }
@@ -768,6 +810,73 @@ pub async fn reaper_transition_cas(
     Ok(true)
 }
 
+// ── CAS: release before dispatch ──────────────────────────────────────────────
+
+/// Resolve an abandoned release effect that was never dispatched and give up
+/// its idempotency key, so a later attempt can record a new effect under it.
+///
+/// The status change fences the previous owner: `mark_external_write_started`
+/// requires `executing`. The row trigger rejects a write based on a stale read,
+/// so of a release and a concurrent dispatch only one commits.
+pub async fn release_undispatched_cas(
+    pool: &PgPool,
+    effect_id: &SideEffectId,
+    released_by: &str,
+    now: DateTime<Utc>,
+) -> Result<bool> {
+    let mut tx =
+        crate::writer::begin_repository_transaction(pool, "side_effects.release_undispatched_cas")
+            .await?;
+    let released: u64 = sqlx::query(concat!(
+        "UPDATE side_effects
+           SET status = 'reconciled',
+               idempotency_key = 'released:' || id || ':' || idempotency_key,
+               last_error_kind = 'released_before_dispatch',
+               last_error = 'watchdog: lease expired before the operation was dispatched',
+               updated_at = $1
+         WHERE id = $2
+           AND status IN ('prepared', 'executing', 'needs_reconciliation')
+           AND ",
+        abandoned_before_dispatch!()
+    ))
+    .bind(now.to_rfc3339())
+    .bind(effect_id.as_ref())
+    .execute(&mut **tx)
+    .await
+    .context("release_undispatched_cas update")?
+    .rows_affected();
+    if released != 1 {
+        return Ok(false);
+    }
+
+    sqlx::query(
+        "UPDATE side_effect_attempts
+            SET completed_at = $1, exit_status = 'aborted', error_kind = 'released_before_dispatch'
+          WHERE side_effect_id = $2 AND completed_at IS NULL",
+    )
+    .bind(now.to_rfc3339())
+    .bind(effect_id.as_ref())
+    .execute(&mut **tx)
+    .await
+    .context("release_undispatched_cas close attempt")?;
+
+    sqlx::query(
+        "INSERT INTO side_effect_settlements
+             (id, side_effect_id, settlement_status, settlement_source, applied_at, applied_by)
+         VALUES ($1, $2, 'reconciled', 'watchdog', $3, $4)",
+    )
+    .bind(SideEffectSettlementId::new().as_ref())
+    .bind(effect_id.as_ref())
+    .bind(now.to_rfc3339())
+    .bind(released_by)
+    .execute(&mut **tx)
+    .await
+    .context("release_undispatched_cas insert settlement")?;
+
+    tx.commit().await.context("release_undispatched_cas commit")?;
+    Ok(true)
+}
+
 // ── MCP operator disposition ──────────────────────────────────────────────────
 
 /// Transactional variant of `apply_operator_disposition` for use inside an
@@ -810,34 +919,41 @@ pub async fn apply_operator_disposition_tx(
         }
     }
 
-    let existing_for_effect: Option<String> = sqlx::query_scalar(
-        r#"SELECT disposition_id FROM side_effect_settlements WHERE side_effect_id = $1"#,
-    )
-    .bind(effect_id.as_ref())
-    .fetch_optional(&mut **tx)
-    .await
-    .context("apply_operator_disposition_tx: check existing settlement")?;
-
-    if let Some(existing_disp) = existing_for_effect {
-        if existing_disp == disposition_id {
-            return Ok(DispositionOutcome::AlreadyApplied);
-        }
+    // A late replay of a decision that a newer one replaced must not come back.
+    let was_replaced: bool =
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM command_journal WHERE id = $1)")
+            .bind(replaced_settlement_journal_id(disposition_id))
+            .fetch_one(&mut **tx)
+            .await
+            .context("apply_operator_disposition_tx: check replaced decisions")?;
+    if was_replaced {
         return Ok(DispositionOutcome::NotApplicable);
     }
 
-    let settlement_id = SideEffectSettlementId::new();
+    let Some(effect) = find_by_id_conn(&mut *tx, effect_id).await? else {
+        return Ok(DispositionOutcome::NotApplicable);
+    };
+    let frees_key = effect
+        .decision_frees_key(&new_status, decision_json)
+        .map_err(anyhow::Error::msg)?;
+
     let new_status_str = new_status.to_string();
 
+    // The row keeps its history under a retired key, and a later attempt of the
+    // stage records a new effect under the original one.
     let rows_updated: u64 = sqlx::query(
         r#"UPDATE side_effects
            SET status = $1,
-               updated_at = $2
+               updated_at = $2,
+               idempotency_key = CASE WHEN $4 THEN 'released:' || id || ':' || idempotency_key
+                                      ELSE idempotency_key END
            WHERE id = $3
              AND status IN ('needs_reconciliation', 'conflict', 'unrecoverable')"#,
     )
     .bind(&new_status_str)
     .bind(now.to_rfc3339())
     .bind(effect_id.as_ref())
+    .bind(frees_key)
     .execute(&mut **tx)
     .await
     .context("apply_operator_disposition_tx: update")?
@@ -847,30 +963,93 @@ pub async fn apply_operator_disposition_tx(
         return Ok(DispositionOutcome::NotApplicable);
     }
 
-    sqlx::query(
+    // The effect was unresolved, so a settlement it already has is not final: an
+    // operator marked it conflict or unrecoverable, or its evidence failed later.
+    let replaced = journal_replaced_settlement_tx(tx, &effect.id, disposition_id, applied_by, now).await?;
+    let record = if replaced.is_some() {
+        // The receipt and the attempt still describe what the executor recorded.
+        r#"UPDATE side_effect_settlements
+           SET settlement_status = $3, settlement_source = $4, applied_at = $5, applied_by = $6,
+               disposition_id = $7, decision_json = $8, decision_json_hash = $9
+           WHERE id = $1 AND side_effect_id = $2"#
+    } else {
         r#"INSERT INTO side_effect_settlements
                (id, side_effect_id, settlement_status, settlement_source,
                 applied_at, applied_by, disposition_id, decision_json, decision_json_hash)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)"#,
-    )
-    .bind(settlement_id.as_ref())
-    .bind(effect_id.as_ref())
-    .bind(&new_status_str)
-    .bind(settlement_source)
-    .bind(now.to_rfc3339())
-    .bind(applied_by)
-    .bind(disposition_id)
-    .bind(decision_json)
-    .bind(decision_json_hash)
-    .execute(&mut **tx)
-    .await
-    .context("apply_operator_disposition_tx: insert settlement")?;
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)"#
+    };
+    sqlx::query(record)
+        .bind(replaced.unwrap_or_else(|| SideEffectSettlementId::new().to_string()))
+        .bind(effect_id.as_ref())
+        .bind(&new_status_str)
+        .bind(settlement_source)
+        .bind(now.to_rfc3339())
+        .bind(applied_by)
+        .bind(disposition_id)
+        .bind(decision_json)
+        .bind(decision_json_hash)
+        .execute(&mut **tx)
+        .await
+        .context("apply_operator_disposition_tx: record settlement")?;
 
     Ok(DispositionOutcome::Applied)
 }
 
+/// One journal entry per replaced decision, found by the decision it replaced.
+fn replaced_settlement_journal_id(decision: &str) -> String {
+    format!("replaced-settlement:{decision}")
+}
+
+/// The ledger keeps one settlement per effect. Before a newer decision takes its
+/// place, copy the whole row to the command journal. Returns the row's ID, if any.
+async fn journal_replaced_settlement_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    effect_id: &SideEffectId,
+    replaced_by: &str,
+    applied_by: &str,
+    now: DateTime<Utc>,
+) -> Result<Option<String>> {
+    let row: Option<String> = sqlx::query_scalar(
+        "SELECT to_jsonb(s)::text FROM side_effect_settlements s WHERE side_effect_id = $1",
+    )
+    .bind(effect_id.as_ref())
+    .fetch_optional(&mut **tx)
+    .await
+    .context("read replaced settlement")?;
+    let Some(row) = row else { return Ok(None) };
+    let settlement: serde_json::Value = serde_json::from_str(&row)?;
+    let id = settlement["id"].as_str().context("replaced settlement has no ID")?.to_owned();
+    // An executor's settlement carries no decision ID.
+    let journal_id = replaced_settlement_journal_id(settlement["disposition_id"].as_str().unwrap_or(&id));
+    let payload = serde_json::json!({
+        "effect_id": effect_id.as_ref(),
+        "replaced_by_disposition_id": replaced_by,
+        "settlement": settlement,
+    });
+    super::command_journal::record_tx(
+        tx,
+        &journal_id,
+        "SideEffectSettlementReplaced",
+        &payload.to_string(),
+        None,
+        now,
+        None,
+        Some(applied_by),
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+    )
+    .await?;
+    super::command_journal::complete_entry_tx(tx, &journal_id, now).await?;
+    Ok(Some(id))
+}
+
 /// Apply an operator disposition to a needs_reconciliation/conflict/unrecoverable effect.
 /// Enforces disposition_id idempotency: same id + same payload → idempotent success.
+/// A new decision on an effect that is still unresolved replaces the earlier one.
 pub async fn apply_operator_disposition(
     pool: &PgPool,
     effect_id: &SideEffectId,
@@ -998,14 +1177,20 @@ pub async fn mark_external_write_started<'e>(
 /// - `prepared`: intent was recorded but executor never acquired/finished work
 /// - `executing`: executor lease/deadline expired
 /// - `externally_observed`: external write happened but settlement did not complete
-/// - `settled`: readback must verify evidence durability before the run can be trusted
+/// - `needs_reconciliation`: only a release effect that was never dispatched
+///
+/// Recovery takes each of these out of the result. A verified settled effect
+/// would stay in it for good and use up the limit, so `list_settled_evidence`
+/// pages through those separately.
 pub async fn list_watchdog_recovery_candidates(
     pool: &PgPool,
     now: DateTime<Utc>,
     limit: i64,
 ) -> Result<Vec<SideEffect>> {
-    let rows = sqlx::query(select_side_effects!(
-        r#"WHERE (
+    let rows = sqlx::query(select_side_effects!(concat!(
+        "WHERE status IN ",
+        unresolved_statuses!(),
+        " AND ((
                status = 'executing'
                AND (lease_expires_at < $1 OR deadline_at < $1)
              )
@@ -1014,18 +1199,39 @@ pub async fn list_watchdog_recovery_candidates(
                AND deadline_at IS NOT NULL
                AND deadline_at < $1
              )
-              OR (
-               status = 'settled'
-               AND observed_evidence_summary_json IS NOT NULL
-             )
+              OR (status = 'needs_reconciliation' AND ",
+        abandoned_before_dispatch!(),
+        "))
            ORDER BY updated_at ASC
-           LIMIT $2"#
-    ))
+           LIMIT $2"
+    )))
     .bind(now.to_rfc3339())
     .bind(limit)
     .fetch_all(pool)
     .await
     .context("list watchdog recovery side_effect candidates")?;
+
+    rows.into_iter().map(parse_side_effect).collect()
+}
+
+/// Page through settled effects with evidence, in id order.
+pub async fn list_settled_evidence(
+    pool: &PgPool,
+    after: Option<&SideEffectId>,
+    limit: i64,
+) -> Result<Vec<SideEffect>> {
+    let rows = sqlx::query(select_side_effects!(
+        "WHERE status = 'settled'
+           AND observed_evidence_summary_json IS NOT NULL
+           AND ($1::text IS NULL OR id > $1)
+         ORDER BY id
+         LIMIT $2"
+    ))
+    .bind(after.map(AsRef::<str>::as_ref))
+    .bind(limit)
+    .fetch_all(pool)
+    .await
+    .context("list settled side_effect evidence")?;
 
     rows.into_iter().map(parse_side_effect).collect()
 }

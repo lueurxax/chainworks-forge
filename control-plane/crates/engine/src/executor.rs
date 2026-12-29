@@ -2465,9 +2465,12 @@ impl crate::steward::service::StewardAgentExecutor for BackgroundStewardAgentExe
         let prompt =
             build_steward_agent_prompt(&catalog, agent, &invocation, &expected_output_paths);
         // A synthetic analysis has no owning run or rights to its retained sources.
-        db::repos::review_source_access::admit_unscoped_legacy_workspace(&self.pool, None)
-            .await
-            .context("input_context_review_source_access_denied")?;
+        if let Err(error) =
+            db::repos::review_source_access::admit_unscoped_legacy_workspace(&self.pool, None).await
+        {
+            return Err(crate::review_source_check::undecided(&error)
+                .unwrap_or_else(|| error.context("input_context_review_source_access_denied")));
+        }
         let result = self
             .acp
             .execute(acp::ExecutionRequest {
@@ -6100,27 +6103,6 @@ fn legacy_broad_discovery_truncation_reason(
     } else {
         None
     }
-}
-
-fn load_p053_cap_validation_metrics(
-    workspace_root: &str,
-) -> (Option<u64>, Option<u64>, Option<u64>) {
-    let path = std::path::Path::new(workspace_root).join(
-        "docs/evidence/053-bounded-acp-artifact-discovery-and-startup-latency/cap-validation.json",
-    );
-    let Ok(raw) = std::fs::read_to_string(path) else {
-        return (None, None, None);
-    };
-    let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) else {
-        return (None, None, None);
-    };
-    (
-        value["sampled_execution_ids"]
-            .as_array()
-            .map(|items| items.len() as u64),
-        value["per_output_bytes_p90"].as_u64(),
-        value["aggregate_bytes_p90"].as_u64(),
-    )
 }
 
 fn session_reuse_reason_for_policy_decision(decision: &SessionPolicyDecision) -> String {
@@ -13351,6 +13333,11 @@ impl BackgroundExecutor {
                     ).await,
                     result => result,
                 };
+                if let Some(retry) = admission.as_ref().err().filter(|_| preclaimed_start.is_some())
+                    .and_then(accepted_output_result::before_dispatch)
+                {
+                    return Err(retry);
+                }
                 let p114_permissions_enforced = !p114_refinement || self.acp.supports_p114_enforced_permissions(&provider).await;
                 let mut admission = admission.and_then(|_| {
                     anyhow::ensure!(
@@ -13525,6 +13512,11 @@ impl BackgroundExecutor {
                 let mut result = match execution_result {
                     Ok(result) => result,
                     Err(error) => {
+                        if let Some(retry) = accepted_output_result::before_dispatch(&error)
+                            .filter(|_| preclaimed_start.is_some())
+                        {
+                            return Err(retry);
+                        }
                         if error.is::<crate::execution_source_dispatch::DispatchStopping>() {
                             if confined_empty_output_task && self.advance_admission_stopped()
                                 && self.ordinary_read_only_storage_retry(&item, Some(agent_exec_id)).await.unwrap_or(false)
@@ -15134,15 +15126,12 @@ impl BackgroundExecutor {
                     }
                 }
 
+                // boundary-no-op: waveac-ac1 relocate live contracts out of docs/evidence
                 let (
                     acp_cap_validation_sample_size,
                     acp_cap_validation_p90_output_bytes,
                     acp_cap_validation_p90_aggregate_bytes,
-                ) = if versioned_outputs {
-                    (None, None, None)
-                } else {
-                    load_p053_cap_validation_metrics(&run.workspace_root)
-                };
+                ) = (None, None, None);
                 // An explicitly empty compiled task still needs a truthful
                 // discovery receipt for completion; absence of declarations
                 // or an unknown frozen task never establishes an empty set.
@@ -24040,8 +24029,9 @@ plain progress line without gate evidence";
             serde_json::json!("control-plane/crates/engine/src/executor.rs"),
             serde_json::json!("Chainworks Forge/Views/RunsHomeView.swift"),
             serde_json::json!("scripts/test-gate.sh"),
-            serde_json::json!("docs/evidence/rollout-contract/p086/result.fixture.json"),
-            serde_json::json!("docs/evidence/rollout-contract/p086/negative/result.fixture.json"),
+            // boundary-no-op: wavead-ad1 relocate rollout contracts to control-plane/contracts/rollout
+            serde_json::json!("control-plane/contracts/rollout/p086/result.fixture.json"),
+            serde_json::json!("control-plane/contracts/rollout/p086/negative/result.fixture.json"),
             serde_json::json!("old.rs -> examples/agents/agents.yaml"),
             serde_json::json!("README.md"),
         ];
@@ -24063,12 +24053,12 @@ plain progress line without gate evidence";
     fn p086_output_only_recovery_compares_against_pre_prompt_baseline() {
         let baseline = vec![
             serde_json::json!("control-plane/crates/engine/src/executor.rs"),
-            serde_json::json!("docs/evidence/rollout-contract/p086/result.fixture.json"),
+            serde_json::json!("control-plane/contracts/rollout/p086/result.fixture.json"),
         ];
         let final_changed = vec![
             serde_json::json!("control-plane/crates/engine/src/executor.rs"),
             serde_json::json!("scripts/test-gate.sh"),
-            serde_json::json!("docs/evidence/rollout-contract/p086/result.fixture.json"),
+            serde_json::json!("control-plane/contracts/rollout/p086/result.fixture.json"),
         ];
 
         let source_edits = BackgroundExecutor::p086_output_only_changed_source_files_since(

@@ -507,7 +507,7 @@ async fn review_context_obligation_rejects_ambiguous_source_in_preexisting_syste
 
 fn normative(case: &str) -> Value {
     let value: Value = serde_json::from_str(include_str!(
-        "../../../../../../docs/evidence/rollout-contract/review-context/failure-cases.fixture.json"
+        "../../../../../contracts/rollout/review-context/failure-cases.fixture.json"
     ))
     .unwrap();
     value["cases"].as_array().unwrap().iter().find(|v| v["case_id"] == case).unwrap().clone()

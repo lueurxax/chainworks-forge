@@ -296,11 +296,12 @@ pub async fn clear_tx(
         "operator decision does not bind verified ref and commit"
     );
     let now = Utc::now();
-    // Fence a crashed executor even when startup ran before its lease expired.
+    // Fence a crashed executor even when startup ran before its lease expired. An
+    // operator's conflict or unrecoverable is not final and is replaced below.
     let eligible = sqlx::query("UPDATE side_effects SET status='needs_reconciliation' WHERE id=$1 AND
-        (status='needs_reconciliation' OR (status IN ('executing','externally_observed')
+        (status IN ('needs_reconciliation','conflict','unrecoverable') OR (status IN ('executing','externally_observed')
          AND (lease_expires_at::timestamptz)<=($2::timestamptz))) AND external_write_attempted=1 AND settlement_txn_id IS NULL
-         AND NOT EXISTS(SELECT 1 FROM side_effect_settlements z WHERE z.side_effect_id=side_effects.id)")
+         AND NOT EXISTS(SELECT 1 FROM side_effect_settlements z WHERE z.side_effect_id=side_effects.id AND z.settlement_status NOT IN ('conflict','unrecoverable'))")
         .bind(effect.id.as_ref()).bind(now.to_rfc3339()).execute(&mut ***tx).await?.rows_affected();
     ensure!(eligible == 1, "Git push still owned or already disposed");
     let content = serde_json::to_string_pretty(&GitPushReceipt {

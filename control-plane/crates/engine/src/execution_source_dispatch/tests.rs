@@ -166,6 +166,49 @@ fn actual_stage_task_slot_cannot_authorize_another_frozen_task_of_the_same_role(
     Ok(())
 }
 
+#[tokio::test]
+async fn unanswered_early_authorization_is_not_recorded_as_denial() -> Result<()> {
+    let (pool, plan, req, payload) = seeded_claim("").await?;
+    let store: String = sqlx::query_scalar("SELECT current_setting('chainworks.store_id')")
+        .fetch_one(&pool)
+        .await?;
+    sqlx::query("UPDATE stage_executions SET started_at='2026-12-28T00:00:00Z' WHERE id=$1")
+        .bind(&req.stage_execution_id)
+        .execute(&pool)
+        .await?;
+    // A command holds this owner's frontier row while the check waits for it.
+    let server = crate::pg_fixture::server().await?;
+    let mut command = server.begin().await?;
+    sqlx::query("SELECT 1 FROM public.execution_frontiers WHERE store_id=$1 FOR UPDATE")
+        .bind(&store)
+        .execute(&mut *command)
+        .await?;
+    let (checked, released) = tokio::join!(
+        preauthorize(&pool, &plan, "item", 0, &req, &payload),
+        async {
+            // Outlast the owner's three-second lock timeout.
+            tokio::time::sleep(std::time::Duration::from_secs(4)).await;
+            command.rollback().await
+        }
+    );
+    released?;
+    let error = checked
+        .err()
+        .context("a check without an answer cannot authorize")?;
+    assert_eq!(
+        error.to_string(),
+        "input_context_review_source_check_unavailable"
+    );
+    let observed: (String, Option<String>) =
+        sqlx::query_as("SELECT status,validation_failure_json FROM stage_executions WHERE id=$1")
+            .bind(&req.stage_execution_id)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(observed, ("running".into(), None));
+    preauthorize(&pool, &plan, "item", 0, &req, &payload).await?;
+    Ok(())
+}
+
 #[cfg(target_os = "macos")]
 async fn open_with_writer(path: &std::path::Path) -> Result<PgPool> {
     let pool = crate::pg_fixture::open(&path.display().to_string()).await?;
@@ -631,6 +674,19 @@ async fn kill_before_scope_insert_recovers_marked_runtime_and_holds_partial() ->
 #[cfg(target_os = "macos")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
 async fn orchestrator_outputless_owner_reaches_native_scoped_dispatch() -> Result<()> {
+    outputless_owner_dispatch(false).await
+}
+
+/// PostgreSQL closes the connection recording the release, after the provider
+/// is confined and before its first protected byte.
+#[cfg(target_os = "macos")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn outage_before_the_confined_prompt_requeues_the_same_attempt() -> Result<()> {
+    outputless_owner_dispatch(true).await
+}
+
+#[cfg(target_os = "macos")]
+async fn outputless_owner_dispatch(outage: bool) -> Result<()> {
     use crate::{
         event_bus::new_bus, executor::BackgroundExecutor, orchestrator::Orchestrator,
         work_queue::WorkQueue,
@@ -714,6 +770,45 @@ async fn orchestrator_outputless_owner_reaches_native_scoped_dispatch() -> Resul
     let executor =
         BackgroundExecutor::new(pool.clone(), queue, orchestrator, Arc::new(manager), events)
             .with_source_dispatch(Some(dispatch));
+    if outage {
+        let closed = crate::pg_fixture::WriteProbe::install(
+            &pool,
+            "publication_guards",
+            "INSERT",
+            "NEW.relation='control_review_source_release_admissions'",
+            "PERFORM pg_terminate_backend(pg_backend_pid())",
+        )
+        .await?;
+        tokio::time::timeout(std::time::Duration::from_secs(30), async {
+            while !executor.process_next_item().await? {
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+            Ok::<(), anyhow::Error>(())
+        })
+        .await??;
+        let held: (String, Option<String>, String, String, Option<String>) = sqlx::query_as(
+            "SELECT w.status,w.last_error,s.status,r.status,s.validation_failure_json
+             FROM work_items w JOIN runs r ON r.id=w.run_id JOIN stage_executions s ON s.run_id=r.id WHERE w.id=$1",
+        )
+        .bind(&item)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(
+            (held.0.as_str(), held.1.as_deref(), held.2.as_str(), held.3.as_str()),
+            (
+                "pending",
+                Some("transient_persistence_contention: input_context_review_source_check_unavailable"),
+                "running",
+                "running"
+            )
+        );
+        assert!(!held.4.unwrap_or_default().contains("denied"));
+        closed.remove().await?;
+        sqlx::query("UPDATE work_items SET scheduled_at='2000-01-01T00:00:00Z' WHERE id=$1")
+            .bind(&item)
+            .execute(&pool)
+            .await?;
+    }
     tokio::time::timeout(std::time::Duration::from_secs(30), async {
         while !executor.process_next_item().await? {
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
@@ -728,7 +823,7 @@ async fn orchestrator_outputless_owner_reaches_native_scoped_dispatch() -> Resul
             .await?,
         "completed"
     );
-    let proof: (bool, String) = sqlx::query_as(
+    let proof: Vec<(bool, String)> = sqlx::query_as(
         "SELECT NOT EXISTS(SELECT 1 FROM public.publication_guards g
             WHERE g.store_id=c.store_id AND g.relation='execution_source_scopes' AND g.identity=c.scope_id),
             c.execution_facts_json::jsonb->>'task_name'
@@ -738,9 +833,10 @@ async fn orchestrator_outputless_owner_reaches_native_scoped_dispatch() -> Resul
            AND c.prepared_at IS NOT NULL AND c.observed_at IS NOT NULL",
     )
     .bind(&item)
-    .fetch_one(&pool)
+    .fetch_all(&pool)
     .await?;
-    assert_eq!(proof, (true, "work".into()));
+    // Each launch had its own scope, and none of them is still open.
+    assert_eq!(proof, vec![(true, "work".into()); 1 + usize::from(outage)]);
     assert_eq!(
         sqlx::query_scalar::<_, i64>("SELECT count(*) FROM public.execution_source_custody WHERE store_id=current_setting('chainworks.store_id') AND prepared_at IS NULL")
             .fetch_one(&pool)

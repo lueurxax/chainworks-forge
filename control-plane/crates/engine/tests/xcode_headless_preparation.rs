@@ -1087,6 +1087,4 @@ async fn queued_and_in_flight_read_cancellation_and_budget_contracts() {
 }
 
 #[cfg(test)]
-mod pg_fixture {
-    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
-}
+use db::test_postgres as pg_fixture;

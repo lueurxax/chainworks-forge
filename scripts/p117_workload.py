@@ -1,16 +1,18 @@
 """Current-candidate workload adapter for the original P117 native trial drivers."""
 import ast
 from concurrent.futures import ThreadPoolExecutor
+import gzip
 import hashlib
 import json
 from p117_postgres import isolated_postgres, lock_command_runs
+import shutil
 import subprocess
 from pathlib import Path
 import sys
 import threading
 import time
 
-from p117_evidence import PRIOR, sha256, verify_candidate
+from p117_evidence import PEER, PRIOR, sha256, verify_candidate
 from p117_load_trace import attach_trace, require, verify_trace, writer_timings
 from p117_load_search import search_protocol, search_trial, verify_search
 
@@ -47,6 +49,15 @@ def drivers():
     return load, verify_load, summarize
 
 
+FAILURE_READS = {
+    'artifact-index.json': """SELECT a.run_id,a.stage_id,a.name,a.agent_execution_id,
+        ai.artifact_id IS NOT NULL AS indexed FROM artifacts a
+        LEFT JOIN artifact_index ai ON ai.run_id=a.run_id AND ai.artifact_id=a.id
+        WHERE a.name IN ('history_alpha','history_beta') LIMIT 1000""",
+    'unfinished-work.json': """SELECT id,kind,status,run_id,stage_id,attempt_count,started_at,last_error
+        FROM work_items WHERE status<>'completed' ORDER BY created_at LIMIT 200"""}
+
+
 def run_window(binary, digest, outfile, tier, arm):
     from p117_postgres_window import run_window as collect
     from p117_load_trace import storage_driver
@@ -60,18 +71,20 @@ def run_window(binary, digest, outfile, tier, arm):
             collect(lab, {'A': 'api', 'F': 'files'}[arm], tier, WAVES, COMMANDS, outfile,
                     documents(), driver)
         except Exception:
+            # The cause can be minutes older than the failure. Keep the whole log.
             log = lab.root / 'daemon.log'
             if log.is_file():
-                with log.open('rb') as stream:
-                    stream.seek(max(0, log.stat().st_size - 256 * 1024))
-                    (evidence / 'daemon-tail.log').write_bytes(stream.read())
+                with log.open('rb') as stream, gzip.open(evidence / 'daemon.log.gz', 'wb') as kept:
+                    shutil.copyfileobj(stream, kept)
+            replies = lab.root / 'completed-operator-window.json'
+            if replies.is_file():
+                shutil.copyfile(replies, evidence / replies.name)
             if lab.observer is not None:
                 try:
-                    rows = lab.read("""SELECT a.run_id,a.stage_id,a.name,a.agent_execution_id,
-                        ai.artifact_id IS NOT NULL AS indexed FROM artifacts a
-                        LEFT JOIN artifact_index ai ON ai.run_id=a.run_id AND ai.artifact_id=a.id
-                        WHERE a.name IN ('history_alpha','history_beta') LIMIT 1000""")
-                    (evidence / 'artifact-index.json').write_text(json.dumps(rows))
+                    for name, sql in FAILURE_READS.items():
+                        (evidence / name).write_text(json.dumps(lab.read(sql), default=str))
+                    errors = [e for e in lab.log_events() if e['type'] in ('submit_error', 'fixture_error')]
+                    (evidence / 'agent-errors.json').write_text(json.dumps(errors))
                 except Exception as diagnostic:
                     (evidence / 'readback-error.txt').write_text(type(diagnostic).__name__)
             raise
@@ -319,7 +332,7 @@ def begin_restart_capture(owner, release):
 def loaded_restart(binary, digest, deliveries):
     """Replay into the exact two retained PostgreSQL stores, preserving the release peers."""
     drivers()  # register the historical transport helpers without opening any historical DB
-    import restart
+    import release_restart as restart
     import review_storage_fixture as common
     import p117_postgres_window as load
     from p117_load_trace import storage_driver
@@ -347,7 +360,7 @@ def loaded_restart(binary, digest, deliveries):
             self.relay = common.Relay(self)
             self.provider = self.root / 'p117-loaded-provider'
             with self.provider.open('x') as out:
-                out.write('#!/usr/bin/python3\nEXPECT_SOURCE_SCOPE = True\n' + (PRIOR / 'peer.py').read_text())
+                out.write('#!/usr/bin/python3\nEXPECT_SOURCE_SCOPE = True\n' + PEER.read_text())
             self.provider.chmod(0o700)
 
         def start(self):

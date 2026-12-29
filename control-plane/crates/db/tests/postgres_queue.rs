@@ -162,6 +162,4 @@ async fn postgres_holds_filter_both_lanes_before_fifo_limit_and_reject_stale_inv
 }
 
 #[cfg(test)]
-mod pg_fixture {
-    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
-}
+use db::test_postgres as pg_fixture;

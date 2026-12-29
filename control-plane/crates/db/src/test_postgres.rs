@@ -2,8 +2,8 @@
 // cluster and give it an independently generated marker. Never infer a host
 // from a working profile, a default port, or a previous fixture file.
 use anyhow::{ensure, Context, Result};
-use db::review_storage::recovery::cold;
-use db::session_store::{lease::Lease, Execution};
+use crate::review_storage::recovery::cold;
+use crate::session_store::{lease::Lease, Execution};
 use sqlx::{
     postgres::{PgConnectOptions, PgPoolOptions, PgSslMode},
     PgPool,
@@ -67,7 +67,7 @@ pub async fn server_with(builder: PgPoolOptions) -> Result<PgPool> {
 pub async fn require_owner(repository: &PgPool, observer: PgPool) -> Result<()> {
     let (_, instance) = endpoint()?;
     check_instance(&observer, instance).await?;
-    let id = db::session_store::connection::identity(&mut *repository.acquire().await?).await?;
+    let id = crate::session_store::connection::identity(&mut *repository.acquire().await?).await?;
     let fingerprint: (String, String) = sqlx::query_as(
         "SELECT import_sha256,token FROM public.session_stores
             JOIN public.execution_frontiers USING(store_id) WHERE store_id=$1",
@@ -83,7 +83,7 @@ pub async fn require_owner(repository: &PgPool, observer: PgPool) -> Result<()> 
     .fetch_one(&observer)
     .await?;
     ensure!(
-        fingerprint == actual && db::session_store::bound(repository).await?,
+        fingerprint == actual && crate::session_store::bound(repository).await?,
         "execution_owner_changed"
     );
     Ok(())
@@ -95,14 +95,11 @@ pub async fn registered(name: &str) -> Result<PgPool> {
     open_inner(name, 8, |options| options, true).await
 }
 
-pub async fn registered_with_writer(
-    name: &str,
-) -> Result<(PgPool, std::sync::Arc<db::writer::DbWriter>)> {
-    let pool = registered(name).await?;
-    let writer = db::writer::shared_writer_for(&pool)
+/// A fresh migrated in-memory pool with its own registered write queue.
+pub async fn registered_pool() -> PgPool {
+    registered("")
         .await
-        .context("shared_writer_missing")?;
-    Ok((pool, writer))
+        .expect("create registered in-memory test pool")
 }
 
 pub async fn open(name: &str) -> Result<PgPool> {
@@ -167,7 +164,7 @@ async fn open_inner(
         .connect_with(options.clone())
         .await?;
     check_instance(&probe, instance).await?;
-    db::review_storage::verify_backend(&probe).await?;
+    crate::review_storage::verify_backend(&probe).await?;
     let (lease, anchor) = tokio::time::timeout(Duration::from_secs(3), async {
         loop {
             if let Some(claim) = Lease::claim(&probe, owner).await? {
@@ -191,13 +188,13 @@ async fn open_inner(
     }
     let execution = Execution::admit(pg.clone(), owner, &objects).await?;
     let pool = execution.repository_pool(lease, slots).await?;
-    db::review_storage::install_backend(&pool, pg.clone()).await?;
-    db::review_storage::backend::install_backup_backend(&pool, pg.clone()).await?;
+    crate::review_storage::install_backend(&pool, pg.clone()).await?;
+    crate::review_storage::backend::install_backup_backend(&pool, pg.clone()).await?;
     if registered {
-        let writer = std::sync::Arc::new(db::writer::DbWriter::new(pool.clone()));
-        db::writer::register_shared_writer(&pool, writer).await?;
+        let writer = std::sync::Arc::new(crate::writer::DbWriter::new(pool.clone()));
+        crate::writer::register_shared_writer(&pool, writer).await?;
     }
-    if let Err(error) = db::session_store::start_progress(&pool).await {
+    if let Err(error) = crate::session_store::start_progress(&pool).await {
         pool.close().await;
         return Err(error);
     }
@@ -218,11 +215,11 @@ pub async fn require_route(
     run: domain::ids::RunId,
     epoch: i64,
     backend: &str,
-) -> Result<db::review_storage::Route> {
-    let route = db::review_storage::route(pool, run).await?;
+) -> Result<crate::review_storage::Route> {
+    let route = crate::review_storage::route(pool, run).await?;
     ensure!(
         route.run_id == run.to_string()
-            && backend == db::review_storage::POSTGRES_BACKEND
+            && backend == crate::review_storage::POSTGRES_BACKEND
             && route.backend == backend
             && route.epoch == epoch
             && route.state == "active",
@@ -233,7 +230,7 @@ pub async fn require_route(
 
 pub async fn require_postgres(pool: &PgPool) -> Result<()> {
     ensure!(
-        db::session_store::bound(pool).await?,
+        crate::session_store::bound(pool).await?,
         "execution_owner_missing"
     );
     Ok(())
@@ -254,7 +251,7 @@ pub async fn daemon(root: &Path, original: Option<&PgPool>) -> Result<(PgPool, P
     );
     let owner = if let Some(old) = original {
         check_instance(old, instance).await?;
-        db::session_store::connection::identity(&mut *old.acquire().await?)
+        crate::session_store::connection::identity(&mut *old.acquire().await?)
             .await?
             .parse()?
     } else {
@@ -275,14 +272,14 @@ pub async fn daemon(root: &Path, original: Option<&PgPool>) -> Result<(PgPool, P
         .connect_with(options)
         .await?;
     check_instance(&pg, instance).await?;
-    db::review_storage::verify_backend(&pg).await?;
+    crate::review_storage::verify_backend(&pg).await?;
     if let Some(old) = original {
-        let from = db::session_store::connection::objects(old)?;
+        let from = crate::session_store::connection::objects(old)?;
         ensure!(
             from.canonicalize()?.starts_with(&root),
             "unexpected_object_location"
         );
-        if let Some(writer) = db::writer::shared_writer_for(old).await {
+        if let Some(writer) = crate::writer::shared_writer_for(old).await {
             writer.shutdown().await;
         }
         old.close().await;
@@ -325,7 +322,7 @@ pub async fn transaction_reads(conn: &mut sqlx::PgConnection) -> Result<u64> {
 // Drain all physical slots of the supplied pools, including pending releases,
 // so each backend flushes its completed transactions before the snapshot.
 pub async fn work(pool: &PgPool) -> Result<u64> {
-    let owner = db::review_storage::backend_for(pool)
+    let owner = crate::review_storage::backend_for(pool)
         .await?
         .context("no backend")?;
     reads(&[pool, &owner]).await
@@ -417,7 +414,7 @@ async fn recovered(
             .max_connections(2)
             .connect_with(options.clone())
             .await?;
-        db::review_storage::initialize_backend(&provision).await?;
+        crate::review_storage::initialize_backend(&provision).await?;
         let (lease, mut anchor) = Lease::claim(&provision, point.owner)
             .await?
             .context("cold_owner_busy")?;
@@ -443,22 +440,22 @@ async fn recovered(
                 execution.repository_pool(lease, 5).await?
             };
             if prefetch {
-                db::review_storage::install_backend(&pool, pg.clone()).await?;
+                crate::review_storage::install_backend(&pool, pg.clone()).await?;
             }
-            db::review_storage::backend::install_backup_backend(&pool, pg.clone()).await?;
-            let writer = std::sync::Arc::new(db::writer::DbWriter::new(pool.clone()));
-            db::writer::register_shared_writer(&pool, writer).await?;
+            crate::review_storage::backend::install_backup_backend(&pool, pg.clone()).await?;
+            let writer = std::sync::Arc::new(crate::writer::DbWriter::new(pool.clone()));
+            crate::writer::register_shared_writer(&pool, writer).await?;
             if mode == Restored::IsolatedRead {
-                db::session_store::reconcile_progress(&pool).await?;
+                crate::session_store::reconcile_progress(&pool).await?;
             } else {
-                db::session_store::start_progress(&pool).await?;
+                crate::session_store::start_progress(&pool).await?;
             }
             let result = inspect(&pool).await;
             // spawn_recovered returns here on close_event. A retired
             // repository cannot resolve a reader. Its separate body reader
             // is drained by the caller and the owner pool is closed below.
             if !pool.is_closed() {
-                if let Some(reader) = db::review_storage::backend_for(&pool).await? {
+                if let Some(reader) = crate::review_storage::backend_for(&pool).await? {
                     reader.close().await;
                 }
                 pool.close().await;
@@ -522,7 +519,7 @@ pub async fn restore_for_read_cost(
 /// execution owner admission. Faults can then be added before the first
 /// cache read. The caller installs a reader on the recovered DB only.
 pub async fn cold_unprimed(source: &PgPool, archive: PathBuf) -> Result<(PgPool, Cleanup)> {
-    db::session_store::flush_execution(source).await?;
+    crate::session_store::flush_execution(source).await?;
     let point = cold::seal_owned(source, &archive, None).await?;
     spawn_recovered(archive, point, Restored::Unprimed).await
 }
@@ -565,13 +562,13 @@ async fn spawn_recovered(
 }
 
 pub async fn backup_destination(pool: &PgPool) -> Result<PathBuf> {
-    Ok(db::review_storage::lifecycle::owned_root(pool, "backups")
+    Ok(crate::review_storage::lifecycle::owned_root(pool, "backups")
         .await?
         .join(Uuid::new_v4().to_string()))
 }
 
 pub async fn archive_destination(pool: &PgPool) -> Result<PathBuf> {
-    db::review_storage::lifecycle::owned_root(pool, "archives").await
+    crate::review_storage::lifecycle::owned_root(pool, "archives").await
 }
 
 pub async fn repair(pool: &PgPool, destination: &Path) -> Result<Vec<(String, i64)>> {
@@ -583,7 +580,7 @@ pub async fn repair(pool: &PgPool, destination: &Path) -> Result<Vec<(String, i6
     .bind(destination.to_str().context("invalid_destination")?)
     .fetch_one(pool)
     .await?;
-    db::review_storage::lifecycle::restore_last_verified_expected(pool, &id).await
+    crate::review_storage::lifecycle::restore_last_verified_expected(pool, &id).await
 }
 
 /// Simulate a competing lifecycle writer advancing the epoch. This helper
@@ -594,7 +591,7 @@ pub async fn race_epoch(
     expected: i64,
     from: &str,
     to: &str,
-) -> Result<db::review_storage::Route> {
+) -> Result<crate::review_storage::Route> {
     let (_, instance) = endpoint()?;
     check_instance(pool, instance).await?;
     ensure!([
@@ -615,7 +612,7 @@ pub async fn race_epoch(
     .execute(pool)
     .await?;
     ensure!(changed.rows_affected() == 1, "stale_route");
-    let route = db::review_storage::route(pool, run).await?;
+    let route = crate::review_storage::route(pool, run).await?;
     ensure!(route.state == to && route.epoch == expected + 1);
     Ok(route)
 }
@@ -623,7 +620,7 @@ pub async fn race_epoch(
 pub async fn reject_other_backend(pool: &PgPool, run: domain::ids::RunId) -> Result<()> {
     let (_, instance) = endpoint()?;
     check_instance(pool, instance).await?;
-    let original = db::review_storage::route(pool, run).await?;
+    let original = crate::review_storage::route(pool, run).await?;
     let mut tx = pool.begin().await?;
     let error = sqlx::query("UPDATE review_storage_routes SET backend='retired' WHERE run_id=$1")
         .bind(run.to_string())
@@ -632,15 +629,15 @@ pub async fn reject_other_backend(pool: &PgPool, run: domain::ids::RunId) -> Res
         .unwrap_err();
     ensure!(error.as_database_error().is_some(), "missing_backend_guard");
     tx.rollback().await?;
-    ensure!(original == db::review_storage::route(pool, run).await?);
+    ensure!(original == crate::review_storage::route(pool, run).await?);
     Ok(())
 }
 
 pub async fn interrupt_epoch(
     pool: &PgPool,
     run: domain::ids::RunId,
-) -> Result<db::review_storage::Route> {
-    let epoch = db::review_storage::route(pool, run).await?.epoch;
+) -> Result<crate::review_storage::Route> {
+    let epoch = crate::review_storage::route(pool, run).await?.epoch;
     let held = race_epoch(pool, run, epoch, "active", "held").await?;
     race_epoch(pool, run, held.epoch, "held", "active").await
 }
@@ -664,7 +661,7 @@ pub async fn newer_schema_refused(path: &Path, point: &cold::RecoveryPoint) -> R
         )
         .await?;
     let result = async {
-        db::review_storage::initialize_backend(&pool).await?;
+        crate::review_storage::initialize_backend(&pool).await?;
         sqlx::raw_sql(
             "CREATE OR REPLACE FUNCTION forge.revision() RETURNS bigint
             LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$SELECT 99999::bigint$$",
@@ -752,7 +749,7 @@ impl WriteProbe {
         let condition = condition.replace("@key@", &key.to_string());
         let server = server().await?;
         require_owner(repository, server.clone()).await?;
-        let owner = db::session_store::connection::identity(&mut *repository.acquire().await?)
+        let owner = crate::session_store::connection::identity(&mut *repository.acquire().await?)
             .await?
             .parse::<Uuid>()?;
         let name = format!("watch_{}", Uuid::new_v4().simple());

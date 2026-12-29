@@ -275,13 +275,7 @@ fn validate_p083_reason(reason: &str, max_bytes: usize) -> Result<()> {
 /// per-field size limits, and additionalProperties=false (rejects unexpected keys).
 fn validate_side_effect_decision_v1(value: &serde_json::Value) -> Result<()> {
     const ALLOWED_KEYS: &[&str] = &["schema_version", "decision", "operator_notes"];
-    const ALLOWED_DECISIONS: &[&str] = &[
-        "reconciled",
-        "unrecoverable",
-        "conflict",
-        "cleared",
-        "manual_verified",
-    ];
+    const ALLOWED_DECISIONS: &[&str] = domain::side_effect::OPERATOR_DECISIONS;
 
     let obj = value
         .as_object()
@@ -1878,16 +1872,20 @@ fn is_release_agent(agent_id: &str) -> bool {
     )
 }
 
+/// A stage of this type may write outside Forge without a ledger entry.
+fn has_unrecorded_side_effects(stage: &StageExecution) -> bool {
+    matches!(
+        stage.stage_type.as_deref(),
+        Some("release" | "side_effect" | "side-effect")
+    )
+}
+
 fn retry_requires_effect_reconciliation(
     stage: &StageExecution,
     target_agent_id: Option<&str>,
     has_release_post_approval_tasks: bool,
 ) -> bool {
-    let stage_type_requires_guard = matches!(
-        stage.stage_type.as_deref(),
-        Some("release" | "side_effect" | "side-effect")
-    );
-    stage_type_requires_guard
+    has_unrecorded_side_effects(stage)
         || has_release_post_approval_tasks
         || is_release_agent(&stage.stage_id)
         || stage.owner_agent.as_deref().is_some_and(is_release_agent)
@@ -1994,6 +1992,37 @@ async fn closeout_loop_budget_remaining_for_run(
         &stages,
         refine_state_id,
     ))
+}
+
+/// Why a versioned stage must not run again, if it must not. The native release
+/// records every step before it starts, so the ledger answers for all attempts.
+async fn versioned_release_retry_refusal(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    stage: &StageExecution,
+) -> Result<Option<anyhow::Error>> {
+    use domain::side_effect::{EffectRefusal, DECISION_NOT_PERFORMED};
+    let blocking = side_effects_repo::list_blocking_release_retry_tx(
+        tx,
+        &stage.run_id.to_string(),
+        &stage.stage_id,
+    )
+    .await?;
+    Ok(blocking.first().map(|effect| {
+        let detail = |reason: String| {
+            format!(
+                "requires_effect_reconciliation: stage {} cannot be retried: {} {} {reason}",
+                stage.stage_id, effect.effect_kind, effect.id
+            )
+        };
+        if effect.status.is_unresolved() {
+            let reason = format!("is {} and must be reconciled first", effect.status);
+            EffectRefusal::unresolved(&effect.id, detail(reason))
+        } else {
+            let reason = format!("was resolved without the decision {DECISION_NOT_PERFORMED}, so it must not run again");
+            EffectRefusal::must_not_run_again(&effect.id, detail(reason))
+        }
+        .into()
+    }))
 }
 
 fn requires_effect_reconciliation_error(stage: &StageExecution) -> anyhow::Error {
@@ -4434,13 +4463,21 @@ impl CommandHandler {
                     return Err(ledger_err);
                 }
 
+                // A versioned run records every native release step, so its ledger decides.
                 // Heuristic guard: still catch release stages not yet wired to the ledger.
-                if retry_requires_effect_reconciliation(
-                    old_stage,
-                    None,
-                    has_release_post_approval_tasks,
-                ) {
-                    let error = requires_effect_reconciliation_error(old_stage);
+                let refusal = if run.uses_versioned_outputs()
+                    && !has_unrecorded_side_effects(old_stage)
+                {
+                    versioned_release_retry_refusal(&mut retry_tx, old_stage).await?
+                } else {
+                    retry_requires_effect_reconciliation(
+                        old_stage,
+                        None,
+                        has_release_post_approval_tasks,
+                    )
+                    .then(|| requires_effect_reconciliation_error(old_stage))
+                };
+                if let Some(error) = refusal {
                     fail_journal_and_operator_tx(retry_tx, &journal.id, &error.to_string(), &caller.principal_id, retry_req_id_str, p083_retry_active_gen.context("missing retry lease generation")?, "requires_effect_reconciliation", "command.RetryStage", retry_tx_started).await?;
                     return Err(error);
                 }
@@ -7241,11 +7278,11 @@ impl CommandHandler {
                     .is_none_or(|effect_execution_id| effect_execution_id == &agent_execution_id)
             })
             .collect::<Vec<_>>();
-        if !unresolved_target_effects.is_empty() {
+        if let Some(effect) = unresolved_target_effects.first() {
             let summary = "requires_effect_reconciliation: Retry blocked: unresolved side-effect ledger entries exist.";
             self.record_retry_side_effect_rejection(journal, summary, journal_id)
                 .await?;
-            anyhow::bail!("{summary}");
+            return Err(domain::side_effect::EffectRefusal::unresolved(&effect.id, summary).into());
         }
         let has_release_post_approval_tasks = match retry_state_has_release_post_approval_tasks(
             &run,
@@ -7267,7 +7304,16 @@ impl CommandHandler {
             Some(&target_exec.agent_id),
             has_release_post_approval_tasks,
         ) {
-            let error = requires_effect_reconciliation_error(&old_stage);
+            // The new attempt needs its own approval, which one agent cannot request.
+            let error = if run.uses_versioned_outputs() {
+                domain::side_effect::EffectRefusal::retry_whole_stage(format!(
+                    "requires_effect_reconciliation: agent {} belongs to release stage {}; retry the whole stage",
+                    target_exec.agent_id, old_stage.stage_id
+                ))
+                .into()
+            } else {
+                requires_effect_reconciliation_error(&old_stage)
+            };
             self.record_retry_side_effect_rejection(journal, &error.to_string(), journal_id)
                 .await?;
             return Err(error);
@@ -8754,6 +8800,7 @@ INSERT INTO shutdown_signal_side_effects (signal_effect_id,provider_session_id,s
         journal: &CommandJournalEntry,
         caller: &CallerContext,
     ) -> Result<CommandResult> {
+        use domain::side_effect::EffectRefusal;
         validate_caller_request_id(&c.request_id)?;
         let principal_id = &caller.principal_id;
 
@@ -8867,13 +8914,33 @@ INSERT INTO shutdown_signal_side_effects (signal_effect_id,provider_session_id,s
             return Err(error);
         }
         if !effect.status.is_unresolved() {
-            let error = anyhow!(
-                "EFFECT_NOT_RECONCILABLE: side effect {} is already in terminal status '{}'",
-                c.effect_id,
-                effect.status
-            );
+            let error: anyhow::Error = EffectRefusal::not_applicable(
+                &effect_id,
+                domain::side_effect::MCP_ERROR_INVALID_STATUS_TRANSITION,
+                format!(
+                    "EFFECT_NOT_RECONCILABLE: side effect {} is already in terminal status '{}'",
+                    c.effect_id, effect.status
+                ),
+            )
+            .into();
             fail_lease_journal_and_commit_tx(
                 tx, principal_id, &c.request_id, active_gen, "effect_terminal",
+                &journal.id, &error.to_string(), "command.ForceReconcileSideEffect", tx_started,
+            ).await?;
+            return Err(error);
+        }
+
+        let refused = domain::side_effect::unresolving_decision(&c.decision_json).or_else(|| {
+            effect
+                .decision_frees_key(&domain::side_effect::SideEffectStatus::Reconciled, &c.decision_json)
+                .err()
+                .map(|reason| ("effects.clear_after_manual_verification", reason))
+        });
+        if let Some((tool, reason)) = refused {
+            let error: anyhow::Error =
+                EffectRefusal::invalid_decision(&effect_id, tool, format!("EFFECT_NOT_RECONCILABLE: {reason}")).into();
+            fail_lease_journal_and_commit_tx(
+                tx, principal_id, &c.request_id, active_gen, "effect_not_reconcilable",
                 &journal.id, &error.to_string(), "command.ForceReconcileSideEffect", tx_started,
             ).await?;
             return Err(error);
@@ -8884,7 +8951,7 @@ INSERT INTO shutdown_signal_side_effects (signal_effect_id,provider_session_id,s
             &mut tx,
             &effect_id,
             domain::side_effect::SideEffectStatus::Reconciled,
-            "p083_force_reconcile",
+            "mcp_operator",
             &c.request_id,
             &c.decision_json,
             &decision_json_hash,
@@ -8897,10 +8964,15 @@ INSERT INTO shutdown_signal_side_effects (signal_effect_id,provider_session_id,s
             db::repos::side_effects::DispositionOutcome::Applied
             | db::repos::side_effects::DispositionOutcome::AlreadyApplied => {}
             db::repos::side_effects::DispositionOutcome::PayloadMismatch => {
-                let error = anyhow!(
-                    "DISPOSITION_PAYLOAD_MISMATCH: request_id {} already used for effect {} with different decision_json",
-                    c.request_id, c.effect_id
-                );
+                let error: anyhow::Error = EffectRefusal::not_applicable(
+                    &effect_id,
+                    domain::side_effect::MCP_ERROR_DISPOSITION_PAYLOAD_MISMATCH,
+                    format!(
+                        "DISPOSITION_PAYLOAD_MISMATCH: request_id {} already used for effect {} with different decision_json",
+                        c.request_id, c.effect_id
+                    ),
+                )
+                .into();
                 fail_lease_journal_and_commit_tx(
                     tx, principal_id, &c.request_id, active_gen, "disposition_payload_mismatch",
                     &journal.id, &error.to_string(), "command.ForceReconcileSideEffect", tx_started,
@@ -8908,10 +8980,15 @@ INSERT INTO shutdown_signal_side_effects (signal_effect_id,provider_session_id,s
                 return Err(error);
             }
             db::repos::side_effects::DispositionOutcome::NotApplicable => {
-                let error = anyhow!(
-                    "EFFECT_NOT_RECONCILABLE: side effect {} is not in a reconcilable state",
-                    c.effect_id
-                );
+                let error: anyhow::Error = EffectRefusal::not_applicable(
+                    &effect_id,
+                    domain::side_effect::MCP_ERROR_INVALID_STATUS_TRANSITION,
+                    format!(
+                        "EFFECT_NOT_RECONCILABLE: side effect {} is not in a reconcilable state",
+                        c.effect_id
+                    ),
+                )
+                .into();
                 fail_lease_journal_and_commit_tx(
                     tx, principal_id, &c.request_id, active_gen, "effect_not_reconcilable",
                     &journal.id, &error.to_string(), "command.ForceReconcileSideEffect", tx_started,

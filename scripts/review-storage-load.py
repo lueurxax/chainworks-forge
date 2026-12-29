@@ -1043,7 +1043,7 @@ def window(binary, port, backend, tier, output, container=None, accepted_seed=No
            sample=process_resources):
     if budgets is None:
         budgets = read(Path(os.environ.get("CHAINWORKS_REVIEW_STORAGE_BUDGETS",
-                                          ROOT / "docs/evidence/review-storage/trial-budgets.json")))
+                                          ROOT / "scripts/review_storage_pg/trial-budgets.json")))
     if backend != PG_BACKEND:
         raise ValueError("unregistered backend")
     lab = PostgresLab(binary,port)

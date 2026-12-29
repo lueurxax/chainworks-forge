@@ -883,7 +883,8 @@ fn health_report(
         payload_budget_state,
         payload_budget_used_percent,
         half_open_probe_success_count,
-        shadow_coverage_report_ref: "docs/evidence/boundary-policy-shadow-coverage/report.json"
+        // boundary-no-op: waveac-ac1 relocate live contracts out of docs/evidence
+        shadow_coverage_report_ref: "control-plane/contracts/boundary-policy/report.json"
             .to_string(),
     }
 }
@@ -1057,7 +1058,7 @@ pub(crate) mod tests {
         assert!(snap.payload_budget_bytes >= snap.payload_used_bytes);
         assert_eq!(
             snap.shadow_coverage_report_ref,
-            "docs/evidence/boundary-policy-shadow-coverage/report.json"
+            "control-plane/contracts/boundary-policy/report.json"
         );
     }
 

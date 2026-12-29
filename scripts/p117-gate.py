@@ -17,7 +17,7 @@ import uuid
 from p117_postgres import isolated_postgres
 
 ROOT = Path(__file__).resolve().parents[1]
-CONTRACT = ROOT / 'docs/evidence/rollout-contract/versioned-workflow-api/rollout-contract.json'
+CONTRACT = ROOT / 'control-plane/contracts/rollout/versioned-workflow-api/rollout-contract.json'
 TESTS = [
     ('declaration-owner', ['-p', 'engine', '--test', 'p117_rollout_declaration']),
     ('admission', ['-p', 'workflow', '--test', 'p117_admission']),

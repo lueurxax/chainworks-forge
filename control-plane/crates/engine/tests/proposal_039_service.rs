@@ -312,6 +312,4 @@ async fn scoped_identity_cannot_read_foreign_operations_or_mutate_even_with_exac
 }
 
 #[cfg(test)]
-mod pg_fixture {
-    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
-}
+use db::test_postgres as pg_fixture;

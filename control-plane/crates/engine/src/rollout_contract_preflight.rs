@@ -1563,7 +1563,7 @@ pub(crate) fn proposal_current_freeze_readiness_prompt_example() -> serde_json::
         },
         "readback_lanes": ["run_report", "mcp", "release_receipt", "graphql"],
         "readback_fields": required_readback_fields,
-        "readback_fixture": "docs/evidence/rollout-contract/operator-readback/pNNN-full-surface.fixture.json",
+        "readback_fixture": "control-plane/contracts/rollout/operator-readback/pNNN-full-surface.fixture.json",
         "operator_report_fields": REQUIRED_OPERATOR_READBACK_FIELDS.to_vec(),
         "hold_conditions": [],
         "rollback_disposition": {
@@ -1573,7 +1573,7 @@ pub(crate) fn proposal_current_freeze_readiness_prompt_example() -> serde_json::
         },
         "decision_vocabulary": ["pass", "fail", "waived", "not_applicable", "timeout"],
         "negative_fixtures": {
-            "invalid_contract": "docs/evidence/rollout-contract/negative/pNNN-invalid-contract.json"
+            "invalid_contract": "control-plane/contracts/rollout/negative/pNNN-invalid-contract.json"
         }
     })
 }
@@ -1664,7 +1664,7 @@ pub(crate) fn materialize_missing_rollout_contract_fixture_placeholders(
             &relative_path,
             "rollout_contract_fixture_placeholder",
             workspace_root,
-            &["docs/evidence/rollout-contract"],
+            &["control-plane/contracts/rollout"],
         ) {
             let _ = std::fs::remove_file(&target);
             anyhow::bail!(
@@ -1930,14 +1930,14 @@ fn extract_rollout_contract_source(
     let resolved_sidecar_path = match sidecar_path {
         "docs/proposals/113/rollout-contract.json"
             if review_context_retired_sidecar_is_absent(workspace_root) =>
-            "docs/evidence/rollout-contract/review-context/rollout-contract.json",
+            "control-plane/contracts/rollout/review-context/rollout-contract.json",
         path => path,
     };
     let path_failures = check_path_safety_under_root(
         resolved_sidecar_path,
         "rollout_contract_sidecar",
         workspace_root,
-        &["docs/proposals", "docs/evidence/rollout-contract"],
+        &["docs/proposals", "control-plane/contracts/rollout"],
     );
     if !path_failures.is_empty() {
         return Ok(Some(extraction_failure_contract(
@@ -1950,7 +1950,7 @@ fn extract_rollout_contract_source(
         resolved_sidecar_path,
         "rollout_contract_sidecar",
         workspace_root,
-        &["docs/proposals", "docs/evidence/rollout-contract"],
+        &["docs/proposals", "control-plane/contracts/rollout"],
     ) {
         Ok(path) => path,
         Err(failures) => {
@@ -1982,7 +1982,7 @@ fn extract_rollout_contract_source(
         }
     };
     let mut extraction_failures = Vec::new();
-    if (resolved_sidecar_path == "docs/evidence/rollout-contract/review-storage/rollout-contract.json"
+    if (resolved_sidecar_path == "control-plane/contracts/rollout/review-storage/rollout-contract.json"
         || contract.pointer("/cutover_policy/revision").and_then(|v| v.as_str())
             == Some(crate::review_storage_activation::REVISION))
         && format!("{:x}", sha2::Sha256::digest(&data)) != crate::review_storage_activation::DECLARATION
@@ -2426,7 +2426,9 @@ fn lint_rollout_contract(
             readback_fixture,
             "readback_fixture",
             workspace_root,
-            &["docs/evidence/rollout-contract"],
+            // boundary-no-op: wavead-ad1 relocate rollout contracts to control-plane/contracts/rollout
+            // Keep the retired root read-only solely for immutable archived historical proposals (review-context-archives.json).
+            &["control-plane/contracts/rollout", "docs/evidence/rollout-contract"],
         ));
     }
     if let Some(negative_fixtures) = object
@@ -2439,7 +2441,8 @@ fn lint_rollout_contract(
                     path,
                     &format!("negative_fixtures.{key}"),
                     workspace_root,
-                    &["docs/evidence/rollout-contract"],
+                    // Keep the retired root read-only solely for immutable archived historical proposals (review-context-archives.json).
+                    &["control-plane/contracts/rollout", "docs/evidence/rollout-contract"],
                 ));
             } else {
                 failures.push(format!(
@@ -2584,11 +2587,11 @@ fn missing_rollout_fixture_path_is_materializable(value: &str, workspace_root: &
         return false;
     }
     let relative = std::path::Path::new(value);
-    if !relative.starts_with("docs/evidence/rollout-contract") {
+    if !relative.starts_with("control-plane/contracts/rollout") {
         return false;
     }
     let workspace = std::path::Path::new(workspace_root);
-    let allowed_root = workspace.join("docs/evidence/rollout-contract");
+    let allowed_root = workspace.join("control-plane/contracts/rollout");
     let Ok(canonical_allowed_root) = allowed_root.canonicalize() else {
         return false;
     };

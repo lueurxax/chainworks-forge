@@ -272,9 +272,4 @@ fn set_owner_only_permissions(path: &PathBuf) {
     }
 }
 
-mod pg_fixture {
-    include!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../db/src/test_postgres.rs"
-    ));
-}
+use db::test_postgres as pg_fixture;

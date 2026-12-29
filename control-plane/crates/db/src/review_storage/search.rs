@@ -1201,44 +1201,24 @@ fn contains_cyrillic(text: &str) -> bool {
         .any(|ch| ('\u{0400}'..='\u{04FF}').contains(&ch))
 }
 
+const BILINGUAL_CORPUS_V1: &[u8] = include_bytes!("bilingual_corpus_v1.json");
+const BILINGUAL_CORPUS_V1_SHA256: &str =
+    "7a8d772823bcddcade238de5e3ac4da0fa764674e82fe25589a715d2c41fc7eb";
+
 fn load_verified_studies_items() -> Result<(bool, BTreeMap<(String, String), serde_json::Value>)> {
-    let studies_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../..")
-        .join("docs/evidence/2026-12-09-review-context/studies");
-    let manifest_path = studies_dir.join("retrieval-source-manifest.json");
-    if !manifest_path.exists() {
-        return Ok((false, BTreeMap::new()));
-    }
-    let manifest: Vec<serde_json::Value> = serde_json::from_slice(&std::fs::read(&manifest_path)?)?;
+    ensure!(
+        sha256_hex(BILINGUAL_CORPUS_V1) == BILINGUAL_CORPUS_V1_SHA256,
+        "P113 embedded corpus sha256 mismatch"
+    );
+    let entries: Vec<serde_json::Value> = serde_json::from_slice(BILINGUAL_CORPUS_V1)?;
     let mut loaded = BTreeMap::new();
     for spec in P113_BILINGUAL_CASES {
-        let entry = manifest
+        let entry = entries
             .iter()
-            .find(|item| item["run_id"].as_str() == Some(spec.source_run_id))
-            .ok_or_else(|| anyhow!("missing P113 manifest run {}", spec.source_run_id))?;
-        ensure!(
-            entry["sha256"].as_str() == Some(spec.source_sha256),
-            "P113 manifest sha256 mismatch for {}",
-            spec.source_run_id
-        );
-        let rel = entry["snapshot_path"]
-            .as_str()
-            .ok_or_else(|| anyhow!("missing P113 snapshot_path"))?;
-        let raw = std::fs::read(studies_dir.join(rel))?;
-        ensure!(
-            sha256_hex(&raw) == spec.source_sha256,
-            "P113 source file sha256 mismatch for {}",
-            spec.source_run_id
-        );
-        let parsed: serde_json::Value = serde_json::from_slice(&raw)?;
-        let item = parsed["items"]
-            .as_array()
-            .and_then(|items| {
-                items
-                    .iter()
-                    .find(|item| item["id"].as_str() == Some(spec.item_id))
+            .find(|entry| {
+                entry["source_run_id"].as_str() == Some(spec.source_run_id)
+                    && entry["item_id"].as_str() == Some(spec.item_id)
             })
-            .cloned()
             .ok_or_else(|| {
                 anyhow!(
                     "missing P113 item {} in {}",
@@ -1246,6 +1226,12 @@ fn load_verified_studies_items() -> Result<(bool, BTreeMap<(String, String), ser
                     spec.source_run_id
                 )
             })?;
+        ensure!(
+            entry["source_sha256"].as_str() == Some(spec.source_sha256),
+            "P113 corpus sha256 mismatch for {}",
+            spec.source_run_id
+        );
+        let item = entry["item"].clone();
         let item_text = serde_json::to_string(&item)?;
         ensure!(
             item_text.contains(spec.en_quote),

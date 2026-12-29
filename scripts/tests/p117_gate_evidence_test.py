@@ -227,13 +227,35 @@ class GateEvidenceTests(unittest.TestCase):
         self.assertEqual(rows['E4']['status'], 'not_proven')
         self.assertEqual(rows['DB3']['status'], 'not_proven')
 
+    def test_shared_lab_supplies_fixtures_under_the_path_archived_proposals_name(self):
+        import hashlib
+        from review_storage_fixture import Lab
+
+        body = b'archived fixture'
+        digest = hashlib.sha256(body).hexdigest()
+        for name, allowed in [('docs/evidence/rollout-contract/negative/a.json', True),
+                              ('control-plane/contracts/rollout/negative/a.json', True),
+                              ('docs/evidence/other/a.json', False),
+                              ('docs/evidence/rollout-contract/../../../../a.json', False)]:
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as directory:
+                lab = object.__new__(Lab)
+                lab.root, lab.workspaces, lab.matrix = Path(directory), [], Path(directory) / 'no-matrix'
+                (lab.root / 'workspaces').mkdir()
+                (lab.root / 'payloads').mkdir()
+                (lab.root / 'payloads' / digest).write_bytes(body)
+                # The missing matrix stops the start right after the fixtures are written.
+                with self.assertRaises(FileNotFoundError if allowed else ValueError):
+                    lab.spawn('case', {}, '', {'workspace_evidence': {name: digest}}, '')
+                if allowed:
+                    self.assertEqual((lab.root / 'workspaces/case' / name).read_bytes(), body)
+
     def test_source_fence_includes_active_trial_inputs(self):
         from p117_evidence import source_manifest
         manifest = source_manifest()
         for name in ['scripts/cargo-managed','scripts/lint-rollout-contract','scripts/with-build-scratch',
                      'control-plane/crates/acp/tests/fixtures/xcode_headless_i1/main.c',
-                     'docs/evidence/2026-12-08-p117/native-cutover/verify_load.py',
-                     'docs/evidence/2026-12-09-p117-default-api/stock_route.py']:
+                     'scripts/p117/history/native-cutover/verify_load.py',
+                     'scripts/p117/default-api/stock_route.py']:
             self.assertIn(name, manifest)
 
     def test_source_fence_distinguishes_generated_run_exports_and_auth_from_fixtures(self):
@@ -289,7 +311,7 @@ class GateEvidenceTests(unittest.TestCase):
 
         manifest = source_manifest()
         for module in ('transport.py', 'validation.py'):
-            path = Path('docs/evidence/2026-12-08-p117/replay') / module
+            path = Path('scripts/p117/history/replay') / module
             with self.subTest(module=module):
                 expected = hashlib.sha256((ROOT / path).read_bytes()).hexdigest()
                 self.assertEqual(manifest.get(path.as_posix()), expected)

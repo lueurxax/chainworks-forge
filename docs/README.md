@@ -54,7 +54,7 @@ The [P111 proof archive](https://github.com/lueurxax/chainworks-forge/blob/b07ff
 
 The [reference index](reference/README.md) lists implemented subsystems and their contracts. Use these entry points for a particular task.
 
-[PostgreSQL execution and review storage](reference/review-storage.md) describes the managed installation, durable commands, recovery and authorized search. [Qualification results](evidence/review-storage/postgres-transition/README.md) identify the exact tested builds and their admission status.
+[PostgreSQL execution and review storage](reference/review-storage.md) describes the managed installation, durable commands, recovery and authorized search. Temporary qualification trial reports were retired to Git history after implementation.
 
 ### Foundations
 
@@ -76,7 +76,7 @@ The [transport contract](reference/acp-runtime-transport.md) covers provider set
 
 Read the [output and recovery contract](reference/output-contracts-failure-evidence-and-recovery.md) for validation, partial outputs, repair evidence and compatibility.
 
-[Versioned review findings and agent context](reference/review-context.md) covers immutable review sources, independent decisions, complete refinement inputs, exact evidence, recipient authorization and controlled admission. [Closeout evidence](evidence/2026-12-10-review-context/closeout/README.md) retains the accepted implementation proof and retirement record.
+[Versioned review findings and agent context](reference/review-context.md) covers immutable review sources, independent decisions, complete refinement inputs, exact evidence, recipient authorization and controlled admission. Temporary closeout trial evidence was retired to Git history after implementation.
 
 ### Run control, delivery, and release
 
@@ -110,9 +110,9 @@ Design intent and work-in-progress lives under [`proposals/`](proposals). When a
 
 - [P112 — Enforce role permissions for ACP execution](https://github.com/lueurxax/chainworks-forge/blob/3dc91e088504cee81510d40f468ecef246bf0913/docs/proposals/112-acp-role-permission-enforcement.md) — Deferred security work extracted from P111; independent of the Antigravity replacement.
 
-- P116 covers immutable approval presentations. The [December replay and storage measurements](evidence/2026-12-07-agent-data/README.md) capture the original workload.
+- P116 covers immutable approval presentations. The original December replay and storage measurement artifacts were retired to Git history.
 
-- [P117 — Replace intermediate workflow files with versioned data through the Forge API](proposals/117-versioned-forge-api-without-intermediate-files.md) combines the implemented [review-context contract](reference/review-context.md), retained drafts, [review storage](reference/review-storage.md) and approval presentations. New `full-mvp-live` runs use the versioned transport from `idea_brief`. P116 and P117 propose a Files view for materials published for people, with a scoped list and on-demand opening. The [default-preset replay and ten-run measurements](evidence/2026-12-09-p117-default-api/README.md) cover retry, crash recovery, the Connect receiver, command latency and historical WAL growth.
+- [P117 — Replace intermediate workflow files with versioned data through the Forge API](proposals/117-versioned-forge-api-without-intermediate-files.md) combines the implemented [review-context contract](reference/review-context.md), retained drafts, [review storage](reference/review-storage.md) and approval presentations. New `full-mvp-live` runs use the versioned transport from `idea_brief`. P116 and P117 propose a Files view for materials published for people, with a scoped list and on-demand opening. Temporary default-preset replay and ten-run measurement artifacts were retired to Git history.
 
 - [P119 — Search latency and production admission](proposals/119-postgresql-execution-admission.md) covers search performance, a physical macOS restart and upgrades that change the daemon signature.
 

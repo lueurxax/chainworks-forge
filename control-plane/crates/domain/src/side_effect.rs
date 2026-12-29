@@ -89,6 +89,7 @@ impl SideEffectStatus {
                     Reconciled | Conflict | Unrecoverable | Settled
                 )
                 | (Conflict, Reconciled | Unrecoverable)
+                | (Unrecoverable, Reconciled)
         )
     }
 }
@@ -198,6 +199,138 @@ crate::enum_text::impl_text_codec! {
     }
 }
 
+/// Every logical step of a versioned release owns one key with this prefix.
+pub const NATIVE_RELEASE_KEY_PREFIX: &str = "forge-release-v1:";
+/// The operator checked that the operation never happened.
+pub const DECISION_NOT_PERFORMED: &str = "not_performed";
+/// The `decision` values of `side_effect_decision_v1`.
+pub const OPERATOR_DECISIONS: &[&str] = &[
+    "reconciled",
+    "unrecoverable",
+    "conflict",
+    "cleared",
+    "manual_verified",
+    DECISION_NOT_PERFORMED,
+];
+
+/// Why a command that resolves an effect refuses this decision, with the tool
+/// that records it. `conflict` and `unrecoverable` keep the effect unresolved.
+pub fn unresolving_decision(decision_json: &str) -> Option<(&'static str, String)> {
+    let decision: serde_json::Value = serde_json::from_str(decision_json).ok()?;
+    let decision = decision["decision"].as_str()?;
+    let tool = match decision {
+        "conflict" => "effects.mark_conflict",
+        "unrecoverable" => "effects.mark_unrecoverable",
+        _ => return None,
+    };
+    Some((tool, format!("{decision} does not resolve an effect")))
+}
+
+impl SideEffect {
+    /// Whether this decision lets the step run again, as only `not_performed` does.
+    ///
+    /// No receiver can show whether a commit or an archive happened, so the
+    /// operator's word decides. A push or an upload has a receiver to check, and
+    /// a file run records a new key for every attempt.
+    pub fn decision_frees_key(
+        &self,
+        new_status: &SideEffectStatus,
+        decision_json: &str,
+    ) -> Result<bool, String> {
+        let decision: Option<serde_json::Value> = serde_json::from_str(decision_json).ok();
+        if decision.is_none_or(|d| d["decision"] != DECISION_NOT_PERFORMED) {
+            return Ok(false);
+        }
+        if *new_status != SideEffectStatus::Reconciled {
+            return Err(format!(
+                "{DECISION_NOT_PERFORMED} resolves an effect, so it cannot mark one as {new_status}"
+            ));
+        }
+        if !matches!(
+            self.effect_kind,
+            EffectKind::GitCommit | EffectKind::BuildArchive
+        ) || !self.idempotency_key.starts_with(NATIVE_RELEASE_KEY_PREFIX)
+        {
+            return Err(format!(
+                "{DECISION_NOT_PERFORMED} applies only to a git_commit or build_archive of a versioned release, not to {} {}",
+                self.effect_kind, self.id
+            ));
+        }
+        // Only the executor sets this before a decision, once it has a receipt.
+        if self.settlement_txn_id.is_some() {
+            return Err(format!(
+                "{DECISION_NOT_PERFORMED} contradicts the ledger: {} {} was settled as performed",
+                self.effect_kind, self.id
+            ));
+        }
+        Ok(true)
+    }
+}
+
+/// Why the ledger refuses an operator command, and which tool to call next.
+///
+/// `detail` is for the journal and the log. A transport reports the other fields
+/// only, because `detail` is internal error text.
+#[derive(Clone, Debug, thiserror::Error)]
+#[error("{detail}")]
+pub struct EffectRefusal {
+    /// None when the command itself is wrong, whatever the ledger holds.
+    pub effect_id: Option<SideEffectId>,
+    pub reason: &'static str,
+    pub recommended_mcp_tool: &'static str,
+    detail: String,
+}
+
+impl EffectRefusal {
+    fn new(
+        effect_id: Option<&SideEffectId>,
+        reason: &'static str,
+        recommended_mcp_tool: &'static str,
+        detail: impl Into<String>,
+    ) -> Self {
+        Self {
+            effect_id: effect_id.cloned(),
+            reason,
+            recommended_mcp_tool,
+            detail: detail.into(),
+        }
+    }
+
+    /// The effect has no final decision yet.
+    pub fn unresolved(effect: &SideEffectId, detail: impl Into<String>) -> Self {
+        Self::new(Some(effect), MCP_ERROR_REQUIRES_RECONCILIATION, "effects.reconcile", detail)
+    }
+
+    /// The operator's decision keeps the step from running again, so the run
+    /// can only stay held or be cancelled.
+    pub fn must_not_run_again(effect: &SideEffectId, detail: impl Into<String>) -> Self {
+        Self::new(Some(effect), "effect_must_not_run_again", "runs.cancel", detail)
+    }
+
+    /// The release stage has one approval, so its agents cannot be retried alone.
+    pub fn retry_whole_stage(detail: impl Into<String>) -> Self {
+        Self::new(None, "retry_whole_stage", "stages.retry", detail)
+    }
+
+    /// The effect is unresolved, but this decision needs another tool or another value.
+    pub fn invalid_decision(
+        effect: &SideEffectId,
+        recommended_mcp_tool: &'static str,
+        detail: impl Into<String>,
+    ) -> Self {
+        Self::new(Some(effect), MCP_ERROR_INVALID_DISPOSITION, recommended_mcp_tool, detail)
+    }
+
+    /// The effect's status, or an earlier use of the request ID, rules the decision out.
+    pub fn not_applicable(
+        effect: &SideEffectId,
+        reason: &'static str,
+        detail: impl Into<String>,
+    ) -> Self {
+        Self::new(Some(effect), reason, "effects.inspect", detail)
+    }
+}
+
 pub const FEATURE_RELEASE_SIDE_EFFECTS_ENABLED: &str = "CHAINWORKS_RELEASE_SIDE_EFFECTS_ENABLED";
 pub const FEATURE_P078_HEURISTIC_RETRY_GUARD_ENABLED: &str =
     "CHAINWORKS_P078_HEURISTIC_RETRY_GUARD_ENABLED";
@@ -276,6 +409,10 @@ mod tests {
             (S::Executing, S::Settled, true),
             (S::Executing, S::NeedsReconciliation, true),
             (S::Settled, S::Executing, false),
+            (S::Conflict, S::Reconciled, true),
+            (S::Unrecoverable, S::Reconciled, true),
+            (S::Unrecoverable, S::Conflict, false),
+            (S::Reconciled, S::Conflict, false),
         ] {
             assert_eq!(a.can_transition_to(&b), ok);
         }

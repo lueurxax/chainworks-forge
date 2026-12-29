@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """P117 load measurement oracles. No daemon, networking, or Docker required."""
+from contextlib import nullcontext
 import copy
 from datetime import datetime, timezone
 import hashlib
@@ -262,9 +263,24 @@ class CommandWriterTraceTests(unittest.TestCase):
     lock = b'2026-01-01T00:00:00.002Z DEBUG sqlite write lock acquired db_operation="command.RetryStage" write_lock_wait_ms=2 busy_retries=0'
     end = b'2026-01-01T00:00:00.004Z DEBUG DbWriter: committed operation_name="command.RetryStage" write_id_hash=1234567890abcdef queue_wait_ms=1'
 
+    pg_lock = lock.replace(b'sqlite', b'db_write{write_id_hash=1234567890abcdef}: db::pool: PostgreSQL')
+
+    def test_overlapping_postgres_commands_keep_their_own_lock_and_commit(self):
+        def other(line, at):
+            return line.replace(b'1234567890abcdef', b'fedcba0987654321').replace(line[19:23], at)
+        lines = [self.start, other(self.start, b'.002'), self.pg_lock, self.end,
+                 other(self.pg_lock, b'.005').replace(b'wait_ms=2', b'wait_ms=3'), other(self.end, b'.006')]
+        self.assertEqual(trace.command_timings(lines, 1767225600, postgres=True), {
+            '1234567890abcdef': dict(queue_wait_ms=1, lock_wait_ms=2, busy_retries=0,
+                                     writer_execution_start_ms=1, writer_commit_ms=4),
+            'fedcba0987654321': dict(queue_wait_ms=1, lock_wait_ms=3, busy_retries=0,
+                                     writer_execution_start_ms=2, writer_commit_ms=6)})
+        # The archived SQLite writer ran one command at a time and named no write in its lock event.
+        with self.assertRaisesRegex(ValueError, 'ambiguous operator writer start'):
+            trace.command_timings([line.replace(b'PostgreSQL', b'sqlite') for line in lines], 1767225600)
+
     def test_postgres_writer_routes_are_bound_to_disjoint_journals(self):
-        lock = self.lock.replace(b'sqlite', b'PostgreSQL')
-        start, end = self.start, self.end
+        start, lock, end = self.start, self.pg_lock, self.end
         native = {'1234567890abcdef': {'storage': 'postgresql'}}
         driver = Mock()
         with tempfile.TemporaryDirectory() as tmp, patch.object(trace, 'storage_driver', return_value=driver):
@@ -281,7 +297,9 @@ class CommandWriterTraceTests(unittest.TestCase):
             for lines in ([start, lock], [start, self.lock, end], [start, lock, lock, end],
                           [start, start, lock, end], [start, lock, end.replace(b'abcdef', b'fedcba')],
                           [start, lock.replace(b'.002Z', b'.005Z'), end],
-                          [start, lock.replace(b'RetryStage', b'ResolveApproval'), end]):
+                          [start, lock.replace(b'RetryStage', b'ResolveApproval'), end],
+                          [start, lock.replace(b'db_write{write_id_hash=1234567890abcdef}: ', b''), end],
+                          [start, lock.replace(b'abcdef', b'fedcba'), end]):
                 with self.subTest(lines=lines), self.assertRaises(ValueError):
                     observe(lines)
             driver._operator_timings.return_value = native
@@ -305,6 +323,46 @@ class CommandWriterTraceTests(unittest.TestCase):
 
 
 class LoadLifetimeTests(unittest.TestCase):
+    def test_a_refused_command_ends_the_window_with_its_reason(self):
+        import p117_postgres_window as window
+        ok = {'accepted': True}
+        window.require_accepted([ok, ok])
+        with self.assertRaisesRegex(ValueError, r'2 of 3 operator commands .*1x retry_commit_unknown; 1x timed out'):
+            window.require_accepted([{'accepted': False, 'error': 'timed out during admission'}, ok,
+                                     {'accepted': False, 'error': 'retry_commit_unknown'}])
+        # The daemon hides the cause behind INTERNAL and a request id; its log has both.
+        hidden = [{'accepted': False, 'error': f"INTERNAL request_id {n}2687fae-e14c-46e5-b0cc-2f6368c0a778"} for n in (0, 1)]
+        with self.assertRaisesRegex(ValueError, r'accepted: 2x INTERNAL request_id <id>$'):
+            window.require_accepted(hidden)
+
+    def test_a_failed_window_keeps_what_explains_it(self):
+        import gzip
+        import p117_postgres_window
+        early = b'the cause\n' + b'x' * (300 * 1024)
+        with tempfile.TemporaryDirectory() as tmp:
+            lab = Mock(root=Path(tmp) / 'lab')
+            lab.root.mkdir()
+            lab.read.side_effect = lambda sql: [{'last_error': 'why'}] if 'work_items' in sql else []
+            lab.log_events.return_value = [{'type': 'begin'}, {'type': 'submit_error', 'reason': 'late ACK'}]
+            (lab.root / 'daemon.log').write_bytes(early)
+            driver = Mock()
+            driver.TrialLab.return_value = lab
+            def fail(*args):
+                (lab.root / 'completed-operator-window.json').write_text('{"operator": []}')
+                raise ValueError('refused')
+            with (patch.object(workload, 'verify_candidate'), patch.object(workload, 'documents', return_value=[]),
+                  patch.object(trace, 'storage_driver', return_value=driver),
+                  patch.object(workload, 'isolated_postgres', return_value=nullcontext(('test', 123))),
+                  patch.object(p117_postgres_window, 'run_window', side_effect=fail),
+                  self.assertRaisesRegex(ValueError, 'refused')):
+                workload.run_window('binary', 'digest', Path(tmp) / 'window.json', 1, 'A')
+            kept = Path(tmp) / 'window-fixture'
+            self.assertEqual((kept / 'completed-operator-window.json').read_text(), '{"operator": []}')
+            self.assertEqual(gzip.decompress((kept / 'daemon.log.gz').read_bytes()), early)
+            self.assertEqual(json.loads((kept / 'unfinished-work.json').read_text()), [{'last_error': 'why'}])
+            self.assertEqual(json.loads((kept / 'agent-errors.json').read_text()),
+                             [{'type': 'submit_error', 'reason': 'late ACK'}])
+
     def exercise(self, search_trial, failing):
         from contextlib import nullcontext
         import p117_postgres_window

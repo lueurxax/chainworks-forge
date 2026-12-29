@@ -63,6 +63,22 @@ pub(crate) fn failure_class(error: &sqlx::Error) -> &'static str {
     }
 }
 
+/// PostgreSQL never answered the statement: the connection, the server, its
+/// resources or a lock gave out. A rejected value or a raised rule is an answer.
+pub(crate) fn unanswered(error: &sqlx::Error) -> bool {
+    match error {
+        sqlx::Error::Io(_)
+        | sqlx::Error::PoolClosed
+        | sqlx::Error::PoolTimedOut
+        | sqlx::Error::WorkerCrashed => true,
+        sqlx::Error::Database(e) => e.code().is_some_and(|code| {
+            // Connection, rollback, resource, operator and system classes.
+            code == "55P03" || matches!(code.get(..2), Some("08" | "40" | "53" | "57" | "58"))
+        }),
+        _ => false,
+    }
+}
+
 #[track_caller]
 pub(crate) fn bounded<T>(
     f: impl std::future::Future<Output = Result<T, sqlx::Error>>,

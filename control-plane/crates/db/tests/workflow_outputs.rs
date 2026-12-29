@@ -476,6 +476,4 @@ async fn native_release_prefix_on_provider_submit_remains_readable() -> Result<(
 }
 
 #[cfg(test)]
-mod pg_fixture {
-    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
-}
+use db::test_postgres as pg_fixture;

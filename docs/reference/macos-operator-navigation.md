@@ -213,17 +213,13 @@ auto-scroll during inspection:
 
 Release and focused Timeline evidence for this shell is retained under:
 
-- `docs/evidence/macos-operator-navigation/dogfood-validation-2026-05-21.json`
-- `docs/evidence/macos-operator-navigation/remote-ui-accessibility-proof-2026-05-21.json`
-- `docs/evidence/macos-operator-navigation/rollout-readback-live-2026-05-21.json`
-- `docs/evidence/macos-operator-navigation/p093-remote-ui-proof-2026-05-22.json` for retained historical alias evidence
-- [Timeline lane closeout evidence](../evidence/macos-operator-navigation/p103-closeout-2026-09-22.md), including the matched source inventory and approved-host native UI proof
+- historical dogfood validation, remote UI accessibility proof, live rollout readback (2026-05-21), P093 remote UI proof (2026-05-22), and timeline lane closeout evidence (2026-09-22) were retired after closeout and are retained in Git history
 
-The rollout operator-readback fixture remains at `docs/evidence/rollout-contract/operator-readback/p036-full-surface.fixture.json` because rollout fixtures and gate aliases retain historical proof names.
+Historical P036 operator-readback and negative fixtures were retired after closeout and are retained in Git history.
 
 ### Timeline Rollout and Rollback
 
-The retained [timeline rollout contract](../evidence/rollout-contract/p103-rollout-contract.json)
+The retained [timeline rollout contract](../../control-plane/contracts/rollout/p103-rollout-contract.json)
 owns the command allowlist, three metrics, and five hold conditions: a Timeline
 mutation path, execution identity scrambling, inspection focus theft,
 synthetic watchdog status, or conflation of stream loss with agent silence.

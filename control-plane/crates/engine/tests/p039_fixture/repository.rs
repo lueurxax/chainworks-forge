@@ -213,6 +213,4 @@ pub(crate) fn preview_input(
 }
 
 #[cfg(test)]
-pub(crate) mod pg_fixture {
-    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
-}
+pub(crate) use db::test_postgres as pg_fixture;

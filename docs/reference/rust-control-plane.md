@@ -1,6 +1,6 @@
 # Rust Control Plane
 
-The local Rust daemon requires PostgreSQL for workflow execution. The [qualification register](../evidence/review-storage/postgres-transition/README.md) records the current candidate and production admission separately. The gate uses only PostgreSQL, including for comparison and cold recovery.
+The local Rust daemon requires PostgreSQL for workflow execution. Historical qualification records (retired to Git history) recorded candidate and production admission separately. The gate uses only PostgreSQL, including for comparison and cold recovery.
 
 This document describes the implemented system at `control-plane/`. It is not a proposal or future-state design.
 
@@ -152,7 +152,7 @@ and recovery actions are MCP-only.
 
 Subscriptions: `runStatusChanged`, `stageStatusChanged`, `approvalRequested`, `approvalResolved`, `runtimeStatusChanged`, `p080DiagnosticsUpdates`.
 
-**P080 stale execution diagnostics readback and phase-scoped repair:** the `p080Diagnostics` query and `p080DiagnosticsUpdates` subscription are registered read-only GraphQL surfaces and require operator-read capability. The query is DB-backed over `p080_readback_heartbeats_v1` when `live_disable` is off and `detection_only` is enabled; it supports filter fields, page-size clamping, and optional budgeted `total_count`. The subscription emits current matching rows as `InitialSnapshotRow` events, then polls the projection and emits `RowUpdated`, `RowRemoved`, `ProjectionRebuilt`, or `AuthorizationLost` events until the client disconnects or authorization/gates fail. MCP `p080.diagnostics.get.v1` and `p080.reconcile.request.v1` are allowed for `Operator` and `ReadOnlyOperator`; `p080.clear_permanent_hold.v1` is Operator-only. The `p080.reconcile.request.v1` handler admits `ReadOnlyOperator` only for `requested_action=diagnose_only` and rejects `repair_if_safe` or `hold` with `unauthorized_missing_capability`. `ArtifactEntity` and `ReportEntity` MCP resources are Operator-only — ReadOnlyOperator carries no default MCP resource capabilities (SEC-P080-001). Per-run row scoping is enforced at both surfaces: restricted GraphQL and MCP callers fail closed unless `filter.run_id` or `target.run_id` is within configured `run_scope`; northbound handlers surface these failures as `unauthorized_missing_capability` while the auth helper distinguishes `auth_scope_required` from `auth_scope_violation` internally. MCP `p080.diagnostics.get.v1` reads existing `p080_readback_heartbeats_v1` rows only when the `detection_only` rollout-control row is enabled; otherwise it fails closed with `rollout_disabled`. When `live_disable` is off and `detection_only` is enabled, the live loop refreshes classifier rows, auto-repairs promoted `acp_startup_stale` and `scheduler_ownership_drift` stale candidates, and still writes diagnose-only readback heartbeats/events for stale candidates whose class or phase is not promoted. `acp_prompt_stale` is delegated to P037 prompt supervision with zero P080 mutations. Operator MCP `repair_if_safe` can requeue `acp_startup_stale` in Phase 2+ and `scheduler_ownership_drift` in Phase 3+ after the matching rollout row is enabled; mutating repairs require durable operator-request dedup and revalidate an ownership-witness predicate hash over readback, work-item, agent/session, side-effect, helper-lease, and executor-watchdog state before mutation. Helper reap, side-effect-adjacent repair, manual hold, and permanent-hold clear remain disabled in the current P080 closeout because P076 is observe-only and the helper/P098 safety contracts are not present in mainline. Operator runbooks for stale-execution repair and live-loop termination live at [`docs/runbooks/p080-stale-execution-repair.md`](../runbooks/p080-stale-execution-repair.md) and [`docs/runbooks/p080-reconciliation-loop-termination.md`](../runbooks/p080-reconciliation-loop-termination.md); the rollout-critical alert rules and overview dashboard live at [`docs/evidence/alerts/p080-alerts.yaml`](../evidence/alerts/p080-alerts.yaml) and [`docs/evidence/dashboards/p080-overview.json`](../evidence/dashboards/p080-overview.json); per-phase rollout/readiness artifacts collect under [`docs/evidence/rollout/p080/`](../evidence/rollout/p080/).
+**P080 stale execution diagnostics readback and phase-scoped repair:** the `p080Diagnostics` query and `p080DiagnosticsUpdates` subscription are registered read-only GraphQL surfaces and require operator-read capability. The query is DB-backed over `p080_readback_heartbeats_v1` when `live_disable` is off and `detection_only` is enabled; it supports filter fields, page-size clamping, and optional budgeted `total_count`. The subscription emits current matching rows as `InitialSnapshotRow` events, then polls the projection and emits `RowUpdated`, `RowRemoved`, `ProjectionRebuilt`, or `AuthorizationLost` events until the client disconnects or authorization/gates fail. MCP `p080.diagnostics.get.v1` and `p080.reconcile.request.v1` are allowed for `Operator` and `ReadOnlyOperator`; `p080.clear_permanent_hold.v1` is Operator-only. The `p080.reconcile.request.v1` handler admits `ReadOnlyOperator` only for `requested_action=diagnose_only` and rejects `repair_if_safe` or `hold` with `unauthorized_missing_capability`. `ArtifactEntity` and `ReportEntity` MCP resources are Operator-only — ReadOnlyOperator carries no default MCP resource capabilities (SEC-P080-001). Per-run row scoping is enforced at both surfaces: restricted GraphQL and MCP callers fail closed unless `filter.run_id` or `target.run_id` is within configured `run_scope`; northbound handlers surface these failures as `unauthorized_missing_capability` while the auth helper distinguishes `auth_scope_required` from `auth_scope_violation` internally. MCP `p080.diagnostics.get.v1` reads existing `p080_readback_heartbeats_v1` rows only when the `detection_only` rollout-control row is enabled; otherwise it fails closed with `rollout_disabled`. When `live_disable` is off and `detection_only` is enabled, the live loop refreshes classifier rows, auto-repairs promoted `acp_startup_stale` and `scheduler_ownership_drift` stale candidates, and still writes diagnose-only readback heartbeats/events for stale candidates whose class or phase is not promoted. `acp_prompt_stale` is delegated to P037 prompt supervision with zero P080 mutations. Operator MCP `repair_if_safe` can requeue `acp_startup_stale` in Phase 2+ and `scheduler_ownership_drift` in Phase 3+ after the matching rollout row is enabled; mutating repairs require durable operator-request dedup and revalidate an ownership-witness predicate hash over readback, work-item, agent/session, side-effect, helper-lease, and executor-watchdog state before mutation. Helper reap, side-effect-adjacent repair, manual hold, and permanent-hold clear remain disabled in the current P080 closeout because P076 is observe-only and the helper/P098 safety contracts are not present in mainline. Operator runbooks for stale-execution repair and live-loop termination live at [`docs/runbooks/p080-stale-execution-repair.md`](../runbooks/p080-stale-execution-repair.md) and [`docs/runbooks/p080-reconciliation-loop-termination.md`](../runbooks/p080-reconciliation-loop-termination.md); the rollout-critical alert rules and overview dashboard live at [`docs/runbooks/alerts/p080-alerts.yaml`](../runbooks/alerts/p080-alerts.yaml) and [`docs/runbooks/dashboards/p080-overview.json`](../runbooks/dashboards/p080-overview.json); historical per-phase rollout/readiness artifacts are retained in Git history.
 
 Implementation: `control-plane/crates/graphql-server/src/schema.rs`.
 
@@ -242,7 +242,7 @@ The daemon uses a durable side-effect ledger for irreversible or externally visi
 ### Lifecycle and safety rules
 
 - A `side_effects` row is persisted with status `prepared` before an external write begins.
-- Each `side_effects` row may make at most one external-write attempt. Ordinary retry never reuses that row to push, upload, publish, tag, or otherwise mutate the outside world again.
+- Each `side_effects` row may make at most one external-write attempt. Ordinary retry never reuses that row to push, upload, publish, tag, or otherwise mutate the outside world again. A versioned release effect that was [never dispatched](execution-truth-and-recovery.md#never-dispatched-release-effects) gives up its key after the lease expires, so a later attempt writes a new row.
 - Deterministic idempotency keys and request fingerprints distinguish the intended target from equivalent request content and block unresolved version drift for the same target.
 - Retry, targeted retry, cancellation, scheduler advancement, and startup recovery run fail-closed preflight. If unresolved side effects exist, or if ledger readback fails, the command returns `requires_effect_reconciliation` before mutating canonical run/stage/work-item state.
 - A per-call-site readback circuit breaker opens after repeated ledger readback failures and remains fail-closed until expiry.
@@ -263,13 +263,19 @@ Side-effect settlement records compact lifecycle state in PostgreSQL and stores 
 - `reconciliation-report.json`
 - `evidence-manifest.json`
 
-The manifest is written last. Startup/watchdog recovery verifies the manifest and referenced files; missing files, checksum mismatches, size mismatches, or partial evidence move the affected effect back to reconciliation-oriented readback rather than silently settling.
+The manifest is written last. The `StartupRepair` work item verifies the manifest and referenced files; missing files, checksum mismatches, size mismatches, or partial evidence move the affected effect back to reconciliation-oriented readback rather than silently settling.
 
 ### Reconciliation and readback
 
-- Startup and watchdog repair move stale `executing`, prepared crash-window, externally observed, and bad-settlement-evidence rows to `needs_reconciliation` when the CAS predicates still match the observed row.
+- At launch and every 15 seconds, the daemon moves stale `executing`, prepared crash-window and externally observed rows to `needs_reconciliation` when the CAS predicates still match the observed row. Expired rows are selected separately from settled ones, so release history cannot delay them.
+- The `StartupRepair` work item, queued by `ResetSession`, does the same and also moves settled rows with bad evidence.
 - Operators use MCP `effects.list`, `effects.inspect`, `effects.reconcile`, `effects.mark_conflict`, `effects.mark_unrecoverable`, and `effects.clear_after_manual_verification` to review and disposition unresolved effects.
 - `effects.reconcile` performs bounded readback and writes a reconciliation report. It does not perform another external mutation.
+- `effects.clear_after_manual_verification` and `side_effects.force_reconcile` accept the decision `not_performed` for a versioned `git_commit` or `build_archive`. It is the only decision that lets [a stage retry](release-gate.md#retrying-a-versioned-commit-or-archive) perform the step again.
+- Both tools mark the effect `reconciled`, so they refuse the decisions `conflict` and `unrecoverable`. `effects.mark_conflict` and `effects.mark_unrecoverable` record those.
+- `effects.mark_conflict` and `effects.mark_unrecoverable` do not resolve an effect: it keeps blocking its run until a later decision resolves it. `side_effect_settlements` holds one row per effect, which shows the latest decision. Before a later decision takes that row, Forge copies the old one in full to `command_journal` as a completed `SideEffectSettlementReplaced` entry. Its ID is `replaced-settlement:<disposition ID>`. Repeating the replaced decision afterwards is refused.
+- An effect that the executor settled, but whose evidence failed later, can be decided in the same way. Its entry uses the settlement ID, because the executor's row has no disposition ID. `not_performed` is refused for it, because the ledger already shows that the step was performed. A versioned push or upload in this state can be marked, but not cleared.
+- A refused decision or retry returns [the effect and the next tool](mcp-northbound-control-plane-server.md#side-effect-refusals) to the operator.
 - GraphQL, MCP run/report readback, release receipts, and SwiftUI expose read-only side-effect summaries, unresolved counts, evidence pointers, and the recommended MCP next action. Governed SwiftUI does not expose side-effect mutation controls.
 
 ### Wired operations
@@ -409,7 +415,7 @@ The `AcpRuntimeManager` (`crates/acp/src/manager.rs`) pre-registers three adapte
 
 Each adapter reads its binary path from the environment at construction and spawns the subprocess with piped stdio in its own process group when `execute()` is called. Runtime provider subprocesses are launched with cwd set to the run worktree when write-enabled, otherwise to `workspace_root`; capability probes remain cwd-neutral preflight checks.
 
-The [Junie canary archive](../evidence/junie-canary-archive.md) preserves the
+The retired Junie canary archive (retained in Git history) preserved the
 former ACP launch configuration and preflight receipts. The
 [P090 fixture gate](test-gates.md#proposal-090p090) checks historical subtype
 readback and the shared completion and per-output settlement contracts.
@@ -573,7 +579,7 @@ The daemon spools high-volume evidence to the filesystem.
 - **Filesystem First**: The evidence file must be written, checksummed, and fsynced to disk **before** the Class C metadata write is enqueued to `DbWriter`.
 - **Artifact Integration**: Spooled evidence is integrated into the settlement pipeline and exposed via the `Artifact` domain model.
 - **Categories**: Transcripts, tool-traces, stdout/stderr snippets, and raw runtime events are primary candidates for spooling.
-- **Producer Inventory**: The current producer-by-producer evidence is recorded in `docs/evidence/p075/producer-inventory.md`. Failed-stage diagnostic packets and optional ACP transcript capture are the active runtime byte producers; tool traces, stdout/stderr snippets, model deltas, receipts, and delivery readbacks are reserved spool kinds with validated metadata/recovery support and use the same file-first path before emitting runtime bytes.
+- **Producer Inventory**: Historical producer-by-producer P075 evidence was retired to Git history when the P075 gate was retired. Failed-stage diagnostic packets and optional ACP transcript capture are the active runtime byte producers; tool traces, stdout/stderr snippets, model deltas, receipts, and delivery readbacks are reserved spool kinds with validated metadata/recovery support and use the same file-first path before emitting runtime bytes.
 
 ### Repository boundary and guardrails
 
@@ -662,7 +668,7 @@ The database schema is evolved through migrations located at `control-plane/crat
 | `run_knowledge_capsule_attachments` | P064: Links between matching capsules and an active run |
 | `side_effects` | Durable record of irreversible side-effect intent and lifecycle state |
 | `side_effect_attempts` | Individual attempt records for side effects |
-| `side_effect_settlements` | Authoritative settlement/reconciliation records |
+| `side_effect_settlements` | Latest settlement or operator decision of each side effect |
 | `retry_operator_instruction_bindings` | P065: Durable parent bindings for operator-guided retries (ARCH-065) |
 | `retry_operator_instruction_deliveries` | P065: Per-work-item delivery records for retry instructions (ARCH-065) |
 | `evidence_spool_refs` | Compact metadata pointers to high-volume evidence files |
@@ -752,7 +758,7 @@ The work queue (`crates/engine/src/work_queue.rs`) wraps the PostgreSQL `work_it
 | `TriggerNextStage` | Re-evaluates run state through the orchestrator. |
 | `SettleStage` | Re-evaluates run state through the orchestrator. |
 | `RebuildProjection` | Rebuilds all projections for a run. Inline. |
-| `StartupRepair` | Runs the recovery service. Inline. |
+| `StartupRepair` | Recovers the side-effect ledger, audits settled evidence, then runs the recovery service. Inline. |
 
 The [background executor](../../control-plane/crates/engine/src/executor.rs) admits provider work separately from advancement. Up to eight [AdvanceRun workers](../../control-plane/crates/engine/src/executor/advance_ownership.rs) may hold claims. Each claim retains its attempt and lease through settlement. Completion after an accepted native publication follows the durable continuation for that publication.
 
@@ -846,7 +852,7 @@ The command handler at `crates/engine/src/command_handler.rs` processes the doma
 | `P083RollbackExecution` | Moves enforcement mode to an explicit permissive or disabled target and writes rollback audit/idempotency rows. |
 | `P083SetEnforcementMode` | Changes the enforcement mode with transition journal, audit, and command-idempotency rows. |
 | `RetryRun` | Re-queues an `AdvanceRun` work item for a stalled or failed run through command idempotency. |
-| `ForceReconcileSideEffect` | Force-reconciles a side effect to reconciled status with the operator decision through command idempotency. |
+| `ForceReconcileSideEffect` | Force-reconciles a side effect to reconciled status with the operator decision through command idempotency. The settlement source is `mcp_operator` and its disposition ID is the request ID. A versioned `git_push` or `connect_upload` is refused, because `effects.clear_after_manual_verification` must verify its receiver. The decisions `conflict` and `unrecoverable` are refused, because they do not resolve the effect. `effects.mark_conflict` and `effects.mark_unrecoverable` record them. The decision `not_performed` also releases the idempotency key of a versioned `git_commit` or `build_archive`. |
 
 ## Recovery service
 
@@ -887,7 +893,7 @@ Provider binary paths (required when executing agents):
 1. Resolve the transport, application support paths, loopback binding and logging.
 2. Validate the PostgreSQL profile and authenticated store identity. Acquire the exclusive execution lease.
 3. Load principals and boundary policy. Verify the installed schema, execution state and audit integrity before admitting commands.
-4. Initialize the writer, work queue, ACP manager, scopes, command handler and orchestrator. Recover outstanding work before advertising readiness.
+4. Initialize the writer, work queue, ACP manager, scopes, command handler and orchestrator. Recover the side-effect ledger, then outstanding work, before advertising readiness. Ledger recovery repeats while the daemon runs.
 5. Serve GraphQL and MCP over HTTP, or run the MCP stdio loop. Shutdown drains outstanding owners before releasing the lease.
 
 ### Building and verifying the daemon

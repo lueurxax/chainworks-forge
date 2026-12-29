@@ -1,4 +1,5 @@
 """P117 DB1 matched windows. Keep the registered sampler and use P115's PostgreSQL owner."""
+from collections import Counter
 import concurrent.futures
 from contextlib import ExitStack
 import datetime
@@ -107,6 +108,14 @@ def operator_plans(driver, lab, source, targets):
     else:
         bind_file_attempts(lab, targets)
     lab.start()
+
+
+def require_accepted(replies):
+    """A refused command never follows through, so waiting for it would only lose the reason."""
+    refused = Counter(re.sub(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}', '<id>', reply.get('error') or 'no reason given')
+                      for reply in replies if not reply['accepted'])
+    reasons = '; '.join(f'{count}x {reason}' for reason, count in sorted(refused.items()))
+    require(not refused, f'{refused.total()} of {len(replies)} operator commands were not accepted: {reasons}')
 
 
 def reject_fenced_owner(path, offset):
@@ -372,6 +381,7 @@ def run_window(lab, mode, tier, waves, command_count, out, docs, driver):
             'wal_at_5s_bytes':wal_post,'baseline_bytes':baseline,'peak_bytes':peak,'wal_samples':sampled,
             'accepted_count_samples':progress,'process_samples':process,
             'operator':[{'run_id':case['run'],'request_id':case['args']['caller_request_id'],**r} for _,case,r in replies]})
+        require_accepted([reply for _, _, reply in replies])
         # Native dispatch can continue after operator replies; retain the WAL maximum over the entire write workload too.
         drain_samples = []
         drain_progress = []

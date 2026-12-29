@@ -504,28 +504,69 @@ pub fn record_p089_scan_rejected(reason: &str, mode: &str) {
     );
 }
 
-pub fn record_p089_cancel(source: &str, terminal_status: &str) {
-    const SOURCES: &[&str] = &[
-        "explicit_operator",
-        "refresh_supersede",
-        "transport_close",
-        "daemon_shutdown",
-    ];
-    record_p089_bounded_counter(
-        "temp_artifact_inventory_cancel_total",
-        &[
-            ("source", source, SOURCES),
-            ("terminal_status", terminal_status, P089_STATUS_DOMAIN),
-        ],
-    );
+const P089_CANCEL_SOURCE_DOMAIN: &[&str] = &[
+    "explicit_operator",
+    "refresh_supersede",
+    "transport_close",
+    "daemon_shutdown",
+];
+const P089_DEADLINE_PHASE_DOMAIN: &[&str] = &["queue_wait", "enumeration", "size_estimation"];
+const P089_PERMIT_SCOPE_DOMAIN: &[&str] = &["context", "global"];
+const P089_PERMIT_REASON_DOMAIN: &[&str] = &[
+    "panic",
+    "unwind",
+    "shutdown_backstop",
+    "timeout",
+    "cancelled",
+];
+
+macro_rules! p089_bounded_counters {
+    ($($record:ident($($label:ident: $domain:ident),+) => $metric:literal;)+) => {
+        $(
+            pub fn $record($($label: &str),+) {
+                record_p089_bounded_counter(
+                    $metric,
+                    &[$((stringify!($label), $label, $domain)),+],
+                );
+            }
+        )+
+    };
 }
 
-pub fn record_p089_deadline_exceeded(phase: &str, mode: &str) {
-    const PHASES: &[&str] = &["queue_wait", "enumeration", "size_estimation"];
-    record_p089_bounded_counter(
-        "temp_artifact_inventory_deadline_exceeded_total",
-        &[("phase", phase, PHASES), ("mode", mode, P089_MODE_DOMAIN)],
-    );
+p089_bounded_counters! {
+    record_p089_cancel(
+        source: P089_CANCEL_SOURCE_DOMAIN,
+        terminal_status: P089_STATUS_DOMAIN
+    ) => "temp_artifact_inventory_cancel_total";
+    record_p089_deadline_exceeded(
+        phase: P089_DEADLINE_PHASE_DOMAIN,
+        mode: P089_MODE_DOMAIN
+    ) => "temp_artifact_inventory_deadline_exceeded_total";
+    record_p089_permit_reclaimed(
+        scope: P089_PERMIT_SCOPE_DOMAIN,
+        reason: P089_PERMIT_REASON_DOMAIN
+    ) => "temp_artifact_inventory_permit_reclaimed_total";
+    record_p089_dry_run_recommendation(
+        recommendation: P089_RECOMMENDATION_DOMAIN
+    ) => "temp_artifact_dry_run_recommendation_total";
+    record_p089_scan_error(
+        error_code: P089_ERROR_CODE_DOMAIN,
+        root_kind: P089_ROOT_KIND_DOMAIN,
+        mode: P089_MODE_DOMAIN
+    ) => "temp_artifact_inventory_scan_error_total";
+    record_p089_mutation_guard(
+        guard_status: P089_GUARD_STATUS_DOMAIN
+    ) => "temp_artifact_inventory_mutation_guard_total";
+    record_p089_readback_parity(
+        lane: P089_LANE_DOMAIN,
+        parity_status: P089_PARITY_STATUS_DOMAIN
+    ) => "temp_artifact_inventory_readback_parity_total";
+    record_p089_redaction_failure(
+        lane: P089_LANE_DOMAIN
+    ) => "temp_artifact_inventory_redaction_failure_total";
+    record_p089_remote_ui_accessibility(
+        status: P089_HEALTH_STATUS_DOMAIN
+    ) => "temp_artifact_inventory_remote_ui_accessibility_total";
 }
 
 pub fn record_p089_queue_wait(mode: &str, queue_wait_ms: u64) {
@@ -537,68 +578,6 @@ pub fn record_p089_queue_wait(mode: &str, queue_wait_ms: u64) {
         "temp_artifact_inventory_queue_wait_ms",
         &[("mode", mode)],
         queue_wait_ms,
-    );
-}
-
-pub fn record_p089_permit_reclaimed(scope: &str, reason: &str) {
-    const SCOPES: &[&str] = &["context", "global"];
-    const REASONS: &[&str] = &["panic", "unwind", "shutdown_backstop", "timeout", "cancelled"];
-    record_p089_bounded_counter(
-        "temp_artifact_inventory_permit_reclaimed_total",
-        &[("scope", scope, SCOPES), ("reason", reason, REASONS)],
-    );
-}
-
-pub fn record_p089_dry_run_recommendation(recommendation: &str) {
-    record_p089_bounded_counter(
-        "temp_artifact_dry_run_recommendation_total",
-        &[(
-            "recommendation",
-            recommendation,
-            P089_RECOMMENDATION_DOMAIN,
-        )],
-    );
-}
-
-pub fn record_p089_scan_error(error_code: &str, root_kind: &str, mode: &str) {
-    record_p089_bounded_counter(
-        "temp_artifact_inventory_scan_error_total",
-        &[
-            ("error_code", error_code, P089_ERROR_CODE_DOMAIN),
-            ("root_kind", root_kind, P089_ROOT_KIND_DOMAIN),
-            ("mode", mode, P089_MODE_DOMAIN),
-        ],
-    );
-}
-
-pub fn record_p089_mutation_guard(guard_status: &str) {
-    record_p089_bounded_counter(
-        "temp_artifact_inventory_mutation_guard_total",
-        &[("guard_status", guard_status, P089_GUARD_STATUS_DOMAIN)],
-    );
-}
-
-pub fn record_p089_readback_parity(lane: &str, parity_status: &str) {
-    record_p089_bounded_counter(
-        "temp_artifact_inventory_readback_parity_total",
-        &[
-            ("lane", lane, P089_LANE_DOMAIN),
-            ("parity_status", parity_status, P089_PARITY_STATUS_DOMAIN),
-        ],
-    );
-}
-
-pub fn record_p089_redaction_failure(lane: &str) {
-    record_p089_bounded_counter(
-        "temp_artifact_inventory_redaction_failure_total",
-        &[("lane", lane, P089_LANE_DOMAIN)],
-    );
-}
-
-pub fn record_p089_remote_ui_accessibility(status: &str) {
-    record_p089_bounded_counter(
-        "temp_artifact_inventory_remote_ui_accessibility_total",
-        &[("status", status, P089_HEALTH_STATUS_DOMAIN)],
     );
 }
 
@@ -700,16 +679,34 @@ pub fn increment_counter_with_label(name: &str, label: &str) {
     *m.counters.entry(key).or_default() += 1;
 }
 
+fn format_label_pairs(labels: &[(&str, &str)]) -> String {
+    labels
+        .iter()
+        .map(|(key, value)| format!("{key}={value}"))
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+fn record_labeled_pairs(name: &str, labels: &[(&str, &str)]) {
+    increment_labeled_counter(name, &format_label_pairs(labels));
+}
+
 fn metric_key(name: &str, labels: &[(&str, &str)]) -> String {
     if labels.is_empty() {
         return name.to_string();
     }
-    let suffix = labels
-        .iter()
-        .map(|(key, value)| format!("{key}={value}"))
-        .collect::<Vec<_>>()
-        .join(",");
-    format!("{name}:{suffix}")
+    format!("{name}:{}", format_label_pairs(labels))
+}
+
+macro_rules! labeled_counters {
+    ($($record:ident($($label:ident),+) => $metric:literal $(=> $hook:expr)?;)+) => {
+        $(
+            pub fn $record($($label: &str),+) {
+                record_labeled_pairs($metric, &[$((stringify!($label), $label)),+]);
+                $($hook;)?
+            }
+        )+
+    };
 }
 
 fn record_labeled_histogram(name: &str, labels: &[(&str, &str)], value: u64) {
@@ -729,50 +726,41 @@ pub fn reset_for_tests() {
     *m = SystemMetrics::default();
 }
 
-pub fn record_p081_auth_ambiguous_caller_warn(
-    principal_class: &str,
-    surface_policy_hash: &str,
-    transport: &str,
-) {
-    increment_labeled_counter("auth_ambiguous_caller_warn_total", &format!(
-            "principal_class={principal_class},surface_policy_hash={surface_policy_hash},transport={transport}"
-        ));
-}
-
-pub fn record_p094_blocker_assessment(status: &str, class: &str) {
-    increment_labeled_counter(
-        "quality_gate_blocker_assessments_total",
-        &format!("status={status},class={class}"),
-    );
-}
-
-pub fn record_p094_blocker_validation_rejection(reason: &str) {
-    increment_labeled_counter(
-        "quality_gate_blocker_validation_rejections_total",
-        &format!("reason={reason}"),
-    );
-}
-
-pub fn record_p094_invalid_blocker_claim(claim_class: &str) {
-    increment_labeled_counter(
-        "invalid_blocker_claims_total",
-        &format!("claim_class={claim_class}"),
-    );
-}
-
-pub fn record_p094_blocker_freshness(freshness: &str, owner_class: &str) {
-    increment_labeled_counter(
-        "quality_gate_blocker_freshness_total",
-        &format!("freshness={freshness},owner_class={owner_class}"),
-    );
-}
-
-pub fn record_p094_boundary_approval(decision: &str) {
-    increment_labeled_counter(
-        "blocker_boundary_approvals_total",
-        &format!("decision={decision}"),
-    );
-    recompute_p094_guardrail_gauges();
+labeled_counters! {
+    record_p081_auth_ambiguous_caller_warn(principal_class, surface_policy_hash, transport)
+        => "auth_ambiguous_caller_warn_total";
+    record_p094_blocker_assessment(status, class)
+        => "quality_gate_blocker_assessments_total";
+    record_p094_blocker_validation_rejection(reason)
+        => "quality_gate_blocker_validation_rejections_total";
+    record_p094_invalid_blocker_claim(claim_class)
+        => "invalid_blocker_claims_total";
+    record_p094_blocker_freshness(freshness, owner_class)
+        => "quality_gate_blocker_freshness_total";
+    record_p094_boundary_approval(decision)
+        => "blocker_boundary_approvals_total"
+        => recompute_p094_guardrail_gauges();
+    record_p094_external_blocker_accepted(blocker_class)
+        => "external_blockers_accepted_total"
+        => recompute_p094_guardrail_gauges();
+    record_p094_review_refresh_required(artifact_kind)
+        => "review_refresh_required_total";
+    record_p094_output_settlement_required_before_boundary(reason)
+        => "output_settlement_required_before_boundary_total";
+    record_p094_followup_seed_created(tail_class)
+        => "followup_proposal_seeds_created_total";
+    record_p094_boundary_route(status, route)
+        => "quality_gate_blocker_boundary_route_total";
+    record_p094_post_boundary_reopen(reason)
+        => "post_boundary_reopen_total";
+    record_p094_repeated_blocker_no_progress(signature)
+        => "repeated_blocker_no_progress_total";
+    record_p094_false_external_blocker_rate(reason)
+        => "false_external_blocker_events_total"
+        => recompute_p094_guardrail_gauges();
+    record_p094_accepted_boundary_later_rejected(reason)
+        => "accepted_boundary_later_rejected_total"
+        => recompute_p094_guardrail_gauges();
 }
 
 pub fn record_p094_implementation_refine_loop_avoided(proposal_id: &str) {
@@ -780,69 +768,6 @@ pub fn record_p094_implementation_refine_loop_avoided(proposal_id: &str) {
         "implementation_refine_loops_avoided_total",
         &format!("proposal_id={proposal_id}"),
     );
-}
-
-pub fn record_p094_external_blocker_accepted(blocker_class: &str) {
-    increment_labeled_counter(
-        "external_blockers_accepted_total",
-        &format!("blocker_class={blocker_class}"),
-    );
-    recompute_p094_guardrail_gauges();
-}
-
-pub fn record_p094_review_refresh_required(artifact_kind: &str) {
-    increment_labeled_counter(
-        "review_refresh_required_total",
-        &format!("artifact_kind={artifact_kind}"),
-    );
-}
-
-pub fn record_p094_output_settlement_required_before_boundary(reason: &str) {
-    increment_labeled_counter(
-        "output_settlement_required_before_boundary_total",
-        &format!("reason={reason}"),
-    );
-}
-
-pub fn record_p094_followup_seed_created(tail_class: &str) {
-    increment_labeled_counter(
-        "followup_proposal_seeds_created_total",
-        &format!("tail_class={tail_class}"),
-    );
-}
-
-pub fn record_p094_boundary_route(status: &str, route: &str) {
-    increment_labeled_counter(
-        "quality_gate_blocker_boundary_route_total",
-        &format!("status={status},route={route}"),
-    );
-}
-
-pub fn record_p094_post_boundary_reopen(reason: &str) {
-    increment_labeled_counter("post_boundary_reopen_total", &format!("reason={reason}"));
-}
-
-pub fn record_p094_repeated_blocker_no_progress(signature: &str) {
-    increment_labeled_counter(
-        "repeated_blocker_no_progress_total",
-        &format!("signature={signature}"),
-    );
-}
-
-pub fn record_p094_false_external_blocker_rate(reason: &str) {
-    increment_labeled_counter(
-        "false_external_blocker_events_total",
-        &format!("reason={reason}"),
-    );
-    recompute_p094_guardrail_gauges();
-}
-
-pub fn record_p094_accepted_boundary_later_rejected(reason: &str) {
-    increment_labeled_counter(
-        "accepted_boundary_later_rejected_total",
-        &format!("reason={reason}"),
-    );
-    recompute_p094_guardrail_gauges();
 }
 
 pub fn record_p094_human_boundary_approval_latency(latency: Duration) {
@@ -880,38 +805,23 @@ fn percent_or_zero(numerator: u64, denominator: u64) -> u64 {
     }
 }
 
-pub fn record_p081_boundary_no_op_label(repo: &str, month: &str) {
-    increment_labeled_counter(
-        "boundary_no_op_label_total",
-        &format!("repo={repo},month={month}"),
-    );
-}
-
-pub fn record_p081_audit_log_rate_limited(transport: &str, reason_code: &str) {
-    increment_labeled_counter(
-        "audit_log_rate_limited_total",
-        &format!("transport={transport},reason_code={reason_code}"),
-    );
+labeled_counters! {
+    record_p081_boundary_no_op_label(repo, month)
+        => "boundary_no_op_label_total";
+    record_p081_audit_log_rate_limited(transport, reason_code)
+        => "audit_log_rate_limited_total";
+    record_p081_operator_alert_native_delivery(severity, surface, result)
+        => "operator_alert_native_delivery_total";
+    record_p081_approval_idempotency_duplicate(action, caller_class)
+        => "approval_idempotency_duplicate_total";
+    record_p081_boundary_policy_evaluation_error(transport, mode)
+        => "boundary_policy_evaluation_error_total";
 }
 
 pub fn record_p081_audit_log_append_failure(event_type: &str, transport: &str, mode: &str) {
     increment_labeled_counter(
         "audit_log_append_failure_total",
         &format!("event_type={event_type},transport={transport},mode={mode}"),
-    );
-}
-
-pub fn record_p081_operator_alert_native_delivery(severity: &str, surface: &str, result: &str) {
-    increment_labeled_counter(
-        "operator_alert_native_delivery_total",
-        &format!("severity={severity},surface={surface},result={result}"),
-    );
-}
-
-pub fn record_p081_approval_idempotency_duplicate(action: &str, caller_class: &str) {
-    increment_labeled_counter(
-        "approval_idempotency_duplicate_total",
-        &format!("action={action},caller_class={caller_class}"),
     );
 }
 
@@ -1137,13 +1047,6 @@ pub fn record_p081_boundary_shadow_disagreement(
             row_id.unwrap_or("none"),
             denial_reason_code.unwrap_or("none")
         ));
-}
-
-pub fn record_p081_boundary_policy_evaluation_error(transport: &str, mode: &str) {
-    increment_labeled_counter(
-        "boundary_policy_evaluation_error_total",
-        &format!("transport={transport},mode={mode}"),
-    );
 }
 
 pub fn record_p081_approval_actionability_false(
@@ -1971,6 +1874,15 @@ pub(crate) fn run_repair_metrics_in_child(test: impl Fn()) -> bool {
 mod tests {
     use super::*;
 
+    fn assert_metrics_declared(declared: &[&str], required: &[&str], label: &str) {
+        for metric in required {
+            assert!(
+                declared.contains(metric),
+                "missing required {label} metric declaration: {metric}"
+            );
+        }
+    }
+
     #[test]
     fn proposal_087_hot_read_latency_p95_is_recorded() {
         record_hot_read_latency("runs.list", Duration::from_millis(10));
@@ -1985,56 +1897,54 @@ mod tests {
 
     #[test]
     fn proposal_087_required_metric_names_are_declared() {
-        for metric in [
-            "db_writer_alive",
-            "db_writer_queue_depth_by_lane",
-            "db_writer_write_rejection_total_by_lane",
-            "db_writer_write_wait_ms_p95",
-            "db_writer_transaction_duration_ms_p95",
-            "postgresql_wal_size_bytes",
-            "postgresql_checkpoint_failed_total",
-            "evidence_spool_bytes_written_total",
-            "evidence_spool_orphan_count",
-            "projection_lag_count",
-            "projection_rebuild_duration_ms",
-            "runs_list_read_latency_ms",
-            "mcp_liveness_gate_duration_ms",
-        ] {
-            assert!(
-                P087_REQUIRED_METRICS.contains(&metric),
-                "missing required P087 metric declaration: {metric}"
-            );
-        }
+        assert_metrics_declared(
+            P087_REQUIRED_METRICS,
+            &[
+                "db_writer_alive",
+                "db_writer_queue_depth_by_lane",
+                "db_writer_write_rejection_total_by_lane",
+                "db_writer_write_wait_ms_p95",
+                "db_writer_transaction_duration_ms_p95",
+                "postgresql_wal_size_bytes",
+                "postgresql_checkpoint_failed_total",
+                "evidence_spool_bytes_written_total",
+                "evidence_spool_orphan_count",
+                "projection_lag_count",
+                "projection_rebuild_duration_ms",
+                "runs_list_read_latency_ms",
+                "mcp_liveness_gate_duration_ms",
+            ],
+            "P087",
+        );
     }
 
     #[test]
     fn proposal_058_required_metric_names_are_declared() {
-        for metric in [
-            "escalation_chains_started_total",
-            "escalation_tier_success_rate",
-            "time_to_success_after_escalation_seconds",
-            "escalation_pause_total",
-            "false_escalation_rate",
-            "policy_compile_failure_total",
-            "shadow_tier_selection_match_rate",
-            "provider_session_kill_latency_seconds",
-            "daemon_outage_credit_seconds_total",
-            "fan_out_blocked_dwell_seconds",
-            "launch_recycle_storm_total",
-            "capacity_probe_failure_total",
-            "escalation_drift_pending_ack_dwell_seconds",
-            "tier_dwell_share_of_chain",
-            "chain_exhausted_total_by_terminal_tier_kind",
-            "escalation_repeated_digest_no_progress_total",
-            "escalation_commit_contention_total",
-            "escalation_retry_after_parse_anomaly_total",
-            "escalation_provider_late_frame_after_detach_total",
-        ] {
-            assert!(
-                P058_REQUIRED_METRICS.contains(&metric),
-                "missing required P058 metric declaration: {metric}"
-            );
-        }
+        assert_metrics_declared(
+            P058_REQUIRED_METRICS,
+            &[
+                "escalation_chains_started_total",
+                "escalation_tier_success_rate",
+                "time_to_success_after_escalation_seconds",
+                "escalation_pause_total",
+                "false_escalation_rate",
+                "policy_compile_failure_total",
+                "shadow_tier_selection_match_rate",
+                "provider_session_kill_latency_seconds",
+                "daemon_outage_credit_seconds_total",
+                "fan_out_blocked_dwell_seconds",
+                "launch_recycle_storm_total",
+                "capacity_probe_failure_total",
+                "escalation_drift_pending_ack_dwell_seconds",
+                "tier_dwell_share_of_chain",
+                "chain_exhausted_total_by_terminal_tier_kind",
+                "escalation_repeated_digest_no_progress_total",
+                "escalation_commit_contention_total",
+                "escalation_retry_after_parse_anomaly_total",
+                "escalation_provider_late_frame_after_detach_total",
+            ],
+            "P058",
+        );
 
         let chains_started_before = get_counter("escalation_chains_started_total");
         let tier_success_before = get_counter("escalation_tier_success_rate");
@@ -2102,31 +2012,30 @@ mod tests {
     #[test]
     fn proposal_081_required_metric_names_are_declared_and_recordable() {
         let _guard = AUDIT_METRICS_TEST_LOCK.lock().unwrap();
-        for metric in [
-            "p081_boundary_policy_enforcement_parity_percent",
-            "boundary_policy_decisions_total",
-            "boundary_policy_shadow_disagreement_total",
-            "auth_ambiguous_caller_warn_total",
-            "boundary_no_op_label_total",
-            "audit_log_append_failure_total",
-            "audit_log_rate_limited_total",
-            "operator_alert_native_delivery_total",
-            "operator_alert_clear_latency_ms",
-            "mcp_command_idempotency_replay_total",
-            "mcp_command_idempotency_conflict_total",
-            "approval_idempotency_duplicate_total",
-            "boundary_policy_evaluation_error_total",
-            "approval_actionability_false_total",
-            "graphql_redaction_extensions_total",
-            "boundary_policy_decision_latency_ms",
-            "boundary_commit_transaction_latency_ms",
-            "audit_budget_cleanup_duration_ms",
-        ] {
-            assert!(
-                P081_REQUIRED_METRICS.contains(&metric),
-                "missing required P081 metric declaration: {metric}"
-            );
-        }
+        assert_metrics_declared(
+            P081_REQUIRED_METRICS,
+            &[
+                "p081_boundary_policy_enforcement_parity_percent",
+                "boundary_policy_decisions_total",
+                "boundary_policy_shadow_disagreement_total",
+                "auth_ambiguous_caller_warn_total",
+                "boundary_no_op_label_total",
+                "audit_log_append_failure_total",
+                "audit_log_rate_limited_total",
+                "operator_alert_native_delivery_total",
+                "operator_alert_clear_latency_ms",
+                "mcp_command_idempotency_replay_total",
+                "mcp_command_idempotency_conflict_total",
+                "approval_idempotency_duplicate_total",
+                "boundary_policy_evaluation_error_total",
+                "approval_actionability_false_total",
+                "graphql_redaction_extensions_total",
+                "boundary_policy_decision_latency_ms",
+                "boundary_commit_transaction_latency_ms",
+                "audit_budget_cleanup_duration_ms",
+            ],
+            "P081",
+        );
         record_p081_boundary_decision(
             "graphql_query",
             Some("p081.observer.graphql_query.read_only_opt_in"),
@@ -2183,77 +2092,46 @@ mod tests {
         }
         record_p081_audit_log_append_failure("boundary_decision_deny", "graphql_query", "enforce");
         record_p081_operator_alert_native_delivery("critical", "macos", "delivered");
-        assert!(get_counter("boundary_policy_decisions_total") > 0);
-        assert!(get_counter("boundary_policy_shadow_disagreement_total") > 0);
-        assert!(get_counter("boundary_policy_evaluation_error_total") > 0);
-        assert!(get_counter("approval_actionability_false_total") > 0);
-        assert_eq!(
-            get_hot_read_latest("boundary_policy_decision_latency_ms"),
-            Some(2)
-        );
-        assert_eq!(
-            get_hot_read_latest(
-                "boundary_policy_decision_latency_ms:transport=graphql_query,caller_class=observer,mode=enforce"
-            ),
-            Some(2)
-        );
-        assert_eq!(
-            get_hot_read_latest("p081_boundary_policy_enforcement_parity_percent"),
-            Some(100)
-        );
-        assert_eq!(
-            get_hot_read_latest("boundary_commit_transaction_latency_ms"),
-            Some(3)
-        );
-        assert_eq!(
-            get_hot_read_latest(
-                "boundary_commit_transaction_latency_ms:transport=graphql_mutation,action_kind=approve,decision=committed"
-            ),
-            Some(3)
-        );
-        assert_eq!(
-            get_hot_read_latest("audit_budget_cleanup_duration_ms"),
-            Some(4)
-        );
-        assert_eq!(
-            get_hot_read_latest("operator_alert_clear_latency_ms"),
-            Some(5)
-        );
-        assert_eq!(
-            get_hot_read_latest(
-                "operator_alert_clear_latency_ms:alert_id=p081-boundary-safe-mode-active,severity=critical"
-            ),
-            Some(5)
-        );
-        assert!(
-            get_counter(
-                "audit_log_append_failure_total:event_type=boundary_decision_deny,transport=graphql_query,mode=enforce"
-            ) > 0
-        );
-        assert!(
-            get_counter(
-                "operator_alert_native_delivery_total:severity=critical,surface=macos,result=delivered"
-            ) > 0
-        );
+        for counter in [
+            "boundary_policy_decisions_total",
+            "boundary_policy_shadow_disagreement_total",
+            "boundary_policy_evaluation_error_total",
+            "approval_actionability_false_total",
+            "audit_log_append_failure_total:event_type=boundary_decision_deny,transport=graphql_query,mode=enforce",
+            "operator_alert_native_delivery_total:severity=critical,surface=macos,result=delivered",
+        ] {
+            assert!(get_counter(counter) > 0, "expected counter {counter} > 0");
+        }
+        for (key, expected) in [
+            ("boundary_policy_decision_latency_ms", 2),
+            ("boundary_policy_decision_latency_ms:transport=graphql_query,caller_class=observer,mode=enforce", 2),
+            ("p081_boundary_policy_enforcement_parity_percent", 100),
+            ("boundary_commit_transaction_latency_ms", 3),
+            ("boundary_commit_transaction_latency_ms:transport=graphql_mutation,action_kind=approve,decision=committed", 3),
+            ("audit_budget_cleanup_duration_ms", 4),
+            ("operator_alert_clear_latency_ms", 5),
+            ("operator_alert_clear_latency_ms:alert_id=p081-boundary-safe-mode-active,severity=critical", 5),
+        ] {
+            assert_eq!(get_hot_read_latest(key), Some(expected), "hot read {key}");
+        }
     }
 
     #[test]
     fn proposal_082_required_metric_names_are_declared() {
-        for metric in [
-            "p082_recovery_matrix_rows_with_db_engine_readback_coverage_percent",
-            "p082_recovery_matrix_gate_result_total",
-            "p082_recovery_reason_readback_total",
-            "p082_recovery_mutation_rejected_total",
-            "p082_release_side_effect_retry_block_total",
-            "p082_late_output_quarantine_total",
-            "p082_recovery_idempotency_replay_total",
-            "p082_recovery_state_age_seconds",
-        ] {
-            assert!(
-                P082_REQUIRED_METRICS.contains(&metric),
-                "missing required P082 metric declaration: {metric}"
-            );
-        }
+        assert_metrics_declared(
+            P082_REQUIRED_METRICS,
+            &[
+                "p082_recovery_matrix_rows_with_db_engine_readback_coverage_percent",
+                "p082_recovery_matrix_gate_result_total",
+                "p082_recovery_reason_readback_total",
+                "p082_recovery_mutation_rejected_total",
+                "p082_release_side_effect_retry_block_total",
+                "p082_late_output_quarantine_total",
+                "p082_recovery_idempotency_replay_total",
+                "p082_recovery_state_age_seconds",
+            ],
+            "P082",
+        );
     }
 
     #[test]
@@ -2264,34 +2142,33 @@ mod tests {
             return;
         }
 
-        for metric in [
-            "p079_output_repair_attempt_total",
-            "p079_repair_transport_outcome_total",
-            "p079_transcript_recovery_total",
-            "p079_provider_fallback_attempt_total",
-            "p079_repair_budget_exhausted_total",
-            "p079_fallback_budget_exhausted_total",
-            "p079_lease_reclamation_total",
-            "p079_invalid_repair_rejected_total",
-            "p079_provider_mode_mismatch_total",
-            "p079_plan_evidence_only_total",
-            "p079_plan_evidence_redaction_total",
-            "p079_recovery_bound_exceeded_total",
-            "p079_release_lane_exclusion_total",
-            "p079_principal_revoked_total",
-            "p079_unsafe_continuation_total",
-            "p079_fallback_lease_total",
-            "p079_fallback_packet_assembly_total",
-            "p079_repair_inflight_total",
-            "p079_eligible_output_failures_recovered_percent",
-            "auto_retry_output_contract_classification_total",
-            "recovery_sweep_total",
-        ] {
-            assert!(
-                P079_REQUIRED_METRICS.contains(&metric),
-                "missing required P079 metric declaration: {metric}"
-            );
-        }
+        assert_metrics_declared(
+            P079_REQUIRED_METRICS,
+            &[
+                "p079_output_repair_attempt_total",
+                "p079_repair_transport_outcome_total",
+                "p079_transcript_recovery_total",
+                "p079_provider_fallback_attempt_total",
+                "p079_repair_budget_exhausted_total",
+                "p079_fallback_budget_exhausted_total",
+                "p079_lease_reclamation_total",
+                "p079_invalid_repair_rejected_total",
+                "p079_provider_mode_mismatch_total",
+                "p079_plan_evidence_only_total",
+                "p079_plan_evidence_redaction_total",
+                "p079_recovery_bound_exceeded_total",
+                "p079_release_lane_exclusion_total",
+                "p079_principal_revoked_total",
+                "p079_unsafe_continuation_total",
+                "p079_fallback_lease_total",
+                "p079_fallback_packet_assembly_total",
+                "p079_repair_inflight_total",
+                "p079_eligible_output_failures_recovered_percent",
+                "auto_retry_output_contract_classification_total",
+                "recovery_sweep_total",
+            ],
+            "P079",
+        );
 
         record_p079_output_repair_attempt("claude", "missing_required_outputs");
         record_p079_repair_terminal(
@@ -2308,16 +2185,27 @@ mod tests {
         record_p079_repair_lease("fallback", "budget_exhausted");
         record_p079_transcript_recovery("oversized_payload");
 
-        assert!(get_counter("p079_output_repair_attempt_total") > 0);
-        assert!(get_counter("p079_repair_transport_outcome_total") > 0);
-        assert!(get_counter("p079_transcript_recovery_total") > 0);
-        assert!(get_counter("p079_invalid_repair_rejected_total") > 0);
-        assert!(get_counter("p079_repair_budget_exhausted_total") > 0);
-        assert!(get_counter("p079_fallback_budget_exhausted_total") > 0);
-        assert!(get_counter("p079_recovery_bound_exceeded_total") > 0);
-        assert!(get_counter_prefix_sum("p079_output_repair_attempt_total") > 0);
-        assert!(get_counter_prefix_sum("p079_repair_transport_outcome_total") > 0);
-        assert!(get_counter_prefix_sum("p079_transcript_recovery_total") > 0);
+        for counter in [
+            "p079_output_repair_attempt_total",
+            "p079_repair_transport_outcome_total",
+            "p079_transcript_recovery_total",
+            "p079_invalid_repair_rejected_total",
+            "p079_repair_budget_exhausted_total",
+            "p079_fallback_budget_exhausted_total",
+            "p079_recovery_bound_exceeded_total",
+        ] {
+            assert!(get_counter(counter) > 0, "expected counter {counter} > 0");
+        }
+        for prefix in [
+            "p079_output_repair_attempt_total",
+            "p079_repair_transport_outcome_total",
+            "p079_transcript_recovery_total",
+        ] {
+            assert!(
+                get_counter_prefix_sum(prefix) > 0,
+                "expected counter prefix sum {prefix} > 0"
+            );
+        }
         assert_eq!(
             get_gauge("p079_eligible_output_failures_recovered_percent"),
             Some(0)

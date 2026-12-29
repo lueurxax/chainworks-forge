@@ -14,13 +14,7 @@ mod test_records;
 #[path = "../../../test-support/northbound/contracts.rs"]
 mod fixtures;
 
-async fn test_pool() -> sqlx::PgPool {
-    let pool = crate::pg_fixture::open("").await.unwrap();
-    db::writer::register_shared_writer(&pool, std::sync::Arc::new(db::writer::DbWriter::new(pool.clone())))
-        .await
-        .unwrap();
-    pool
-}
+use fixtures::test_pool;
 
 fn principal(class: PrincipalClass) -> Principal {
     Principal::new("p", class)
@@ -357,8 +351,4 @@ async fn artifacts_override_contract_attaches_ambient_mcp_request_id_to_journal(
         .await
         .unwrap();
     assert_eq!(recorded.as_deref(), Some("rid-42"));
-}
-#[cfg(test)]
-mod pg_fixture {
-    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
 }

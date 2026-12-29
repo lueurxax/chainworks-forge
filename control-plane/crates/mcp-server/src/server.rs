@@ -71,6 +71,30 @@ fn reconciliation_required_resp(
     )
 }
 
+/// The ledger refused the command. Report which effect and what to call next.
+fn effect_refusal_resp(
+    id: Option<serde_json::Value>,
+    effect_id: Option<&str>,
+    reason: &str,
+    recommended_mcp_tool: &str,
+    request_id: Option<String>,
+) -> JsonRpcResponse {
+    let code = domain::commands::P083LifecycleDenialCode::SideEffectNotReconcilable.as_str();
+    JsonRpcResponse::error_with_data(
+        id,
+        -32009,
+        code,
+        serde_json::json!({
+            "code": code,
+            "reason": reason,
+            "effect_id": effect_id,
+            "retry_forbidden": true,
+            "recommended_mcp_tool": recommended_mcp_tool,
+            "request_id": request_id,
+        }),
+    )
+}
+
 fn text_content_payload(text: String) -> serde_json::Value {
     serde_json::json!({ "content": [{ "type": "text", "text": text }] })
 }
@@ -994,10 +1018,13 @@ impl McpServer {
                         let rid = crate::request_context::current_request_id();
                         let error_text = e.to_string();
                         if let Some(hold) = e.downcast_ref::<tools::stages::GitPushRetryHold>() {
-                            let code = domain::commands::P083LifecycleDenialCode::SideEffectNotReconcilable.as_str();
-                            return JsonRpcResponse::error_with_data(id, -32009, code,
-                                serde_json::json!({"code":code,"reason":domain::side_effect::MCP_ERROR_REQUIRES_RECONCILIATION,
-                                 "effect_id":hold.0,"retry_forbidden":true,"recommended_mcp_tool":"effects.reconcile","request_id":rid}));
+                            return effect_refusal_resp(id, Some(&hold.0), domain::side_effect::MCP_ERROR_REQUIRES_RECONCILIATION, "effects.reconcile", rid);
+                        }
+                        if let Some(refusal) = e.downcast_ref::<domain::side_effect::EffectRefusal>() {
+                            // The refusal's text stays here: it may quote internal state.
+                            tracing::warn!(error = %e, request_id = ?rid, tool = %canonical_tool_name, "mcp_tools_call: refused by the effect ledger");
+                            let effect = refusal.effect_id.as_ref().map(AsRef::as_ref);
+                            return effect_refusal_resp(id, effect, refusal.reason, refusal.recommended_mcp_tool, rid);
                         }
                         if e.is::<engine::release::git_recovery::GitReconciliationRequired>() {
                             return reconciliation_required_resp(id, "GIT_PUSH_RECONCILIATION_REQUIRED", rid);
@@ -2627,6 +2654,14 @@ async fn mcp_idempotency_precheck(
                         id, -32002, "not_found",
                         serde_json::json!({"code":"not_found","request_id":crate::request_context::current_request_id()}),
                     ));
+                }
+                // An effects.* decision that the ledger refused stays refused.
+                if let (Some(reason), Some(next)) = (
+                    result.pointer("/_refused/reason").and_then(|v| v.as_str()),
+                    result.pointer("/_refused/recommended_mcp_tool").and_then(|v| v.as_str()),
+                ) {
+                    let rid = crate::request_context::current_request_id();
+                    return IdempotencyOutcome::Cached(effect_refusal_resp(id, result["effect_id"].as_str(), reason, next, rid));
                 }
                 IdempotencyOutcome::Cached(JsonRpcResponse::success(
                     id,
@@ -4399,7 +4434,8 @@ states:
             ("schemaVersion", json!("audit_log_health.v1")),
             ("writable", json!(true)),
             ("retentionMinDays", json!(90)),
-            ("shadowCoverageReportRef", json!("docs/evidence/boundary-policy-shadow-coverage/report.json")),
+            // boundary-no-op: waveac-ac1 relocate live contracts out of docs/evidence
+            ("shadowCoverageReportRef", json!("control-plane/contracts/boundary-policy/report.json")),
         ], "audit");
         for k in ["rowCount", "cleanupEligibleRowCount", "cleanupProtectedRowCount", "payloadBudgetBytes", "payloadUsedBytes"] {
             assert!(audit[k].as_i64().is_some(), "missing i64 {k}");

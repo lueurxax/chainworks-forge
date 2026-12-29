@@ -26,7 +26,11 @@ base64 = "0.22"
 tempfile = "3"
 futures-util = "0.3"
 
+[features]
+test-support = []
+
 [dev-dependencies]
+db = { path = ".", features = ["test-support"] }
 pg-test-support = { path = "../../test-support/pg-test-support" }
 tokio = { version = "1", features = ["full", "test-util"] }
 syn = { version = "2", features = ["full", "visit"] }

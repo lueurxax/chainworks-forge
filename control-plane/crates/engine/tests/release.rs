@@ -2,6 +2,10 @@
 mod p117_historical_upload;
 #[path = "support/p117_release_supervision.rs"]
 mod p117_release_supervision;
+#[path = "support/release_stage_retry.rs"]
+mod release_stage_retry;
+#[path = "support/undispatched_release.rs"]
+mod undispatched_release;
 #[path = "support/versioned_release_pairs.rs"]
 mod versioned_release_pairs;
 
@@ -25,15 +29,10 @@ use engine::release::git::{GitPushReceipt, GitReleaseService, ReleaseManifest};
 use engine::release::receipt::{DeliveryReceipt, DeliveryReceiptBuilder, ReleaseResultSummary};
 use engine::work_queue::WorkQueue;
 
-async fn test_pool() -> sqlx::PgPool {
-    let pool = crate::pg_fixture::registered("")
-        .await
-        .expect("isolated PostgreSQL owner");
-    pool
-}
+use db::test_postgres::registered_pool as test_pool;
 
 async fn open_pool(db_url: &str) -> sqlx::PgPool {
-    crate::pg_fixture::registered(db_url).await.unwrap()
+    db::test_postgres::registered(db_url).await.unwrap()
 }
 
 // The indexed scheduler admits pending work through the previous whole UTC second.
@@ -654,6 +653,15 @@ cd "$SRCROOT/Sources"
 
 #[tokio::test]
 async fn versioned_connect_lost_acknowledgement_holds_without_another_upload() {
+    verify_connect_lost_acknowledgement(false).await;
+}
+
+#[tokio::test]
+async fn versioned_connect_recovery_replaces_an_interim_decision() {
+    verify_connect_lost_acknowledgement(true).await;
+}
+
+async fn verify_connect_lost_acknowledgement(interim: bool) {
     use db::repos::{side_effects, work_items, workflow_outputs};
     use engine::release::connect_recovery;
 
@@ -740,6 +748,13 @@ async fn versioned_connect_lost_acknowledgement_holds_without_another_upload() {
     tx.rollback().await.unwrap();
     assert_eq!(workflow_outputs::current_generation(&pool, run_id).await.unwrap(), head);
     std::fs::write(&stored, bytes).unwrap();
+    if interim {
+        for status in [domain::side_effect::SideEffectStatus::Conflict, domain::side_effect::SideEffectStatus::Unrecoverable] {
+            let disposition = uuid::Uuid::new_v4().to_string();
+            let applied = side_effects::apply_operator_disposition(&pool, &id, status, "mcp_operator", &disposition, "{}", "interim", "test", Utc::now()).await.unwrap();
+            assert_eq!(applied, side_effects::DispositionOutcome::Applied);
+        }
+    }
     let check = connect_recovery::observe(&pool, &effect).await;
     assert_eq!(check.report["status"], "verified");
     let decision = serde_json::json!({"decision":"manual_verified","effect_id":id,"verified_upload_id":check.report["upload_id"]}).to_string();
@@ -1013,9 +1028,7 @@ async fn versioned_settled_archive_is_available_for_first_upload_after_restart()
 }
 
 #[cfg(test)]
-mod pg_fixture {
-    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
-}
+use db::test_postgres as pg_fixture;
 
 #[path = "../../domain/test-support/records.rs"]
 mod test_records;

@@ -73,7 +73,8 @@ pub fn source_fingerprint(root: &Path) -> Result<String> {
         "scripts",
         "examples",
         "docs/reference",
-        "docs/evidence/rollout-contract/review-context",
+        // boundary-no-op: wavead-ad1 relocate rollout contracts to control-plane/contracts/rollout
+        "control-plane/contracts/rollout/review-context",
     ] {
         add_tree(root, &root.join(relative), &mut digest, &mut total)?;
     }

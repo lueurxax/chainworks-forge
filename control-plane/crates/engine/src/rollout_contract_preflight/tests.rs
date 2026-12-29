@@ -11,8 +11,8 @@ use tempfile::TempDir;
 
 const LANES: [&str; 4] = ["run_report", "mcp", "release_receipt", "graphql"];
 const P084_PROPOSAL: &str = "docs/proposals/084-executable-rollout-gates-and-observability-contract.md";
-const READBACK_FIXTURE: &str = "docs/evidence/rollout-contract/operator-readback/p084-full-surface.fixture.json";
-const UNSAFE_FIXTURE: &str = "docs/evidence/rollout-contract/negative/unsafe-path-and-command.json";
+const READBACK_FIXTURE: &str = "control-plane/contracts/rollout/operator-readback/p084-full-surface.fixture.json";
+const UNSAFE_FIXTURE: &str = "control-plane/contracts/rollout/negative/unsafe-path-and-command.json";
 
 struct TestCtx {
     dir: TempDir,
@@ -178,7 +178,7 @@ fn write_valid_rollout_contract_fixtures(workspace_root: &Path) {
     let fixtures = [
         (READBACK_FIXTURE, br#"{"schema_version":"operator_readback_v1"}"#.as_slice()),
         (UNSAFE_FIXTURE, br#"{"schema_version":"rollout_contract_v1"}"#.as_slice()),
-        ("docs/evidence/rollout-contract/negative/p084-self-contract-missing-readback-field.json", br#"{"schema_version":"rollout_contract_v1"}"#.as_slice()),
+        ("control-plane/contracts/rollout/negative/p084-self-contract-missing-readback-field.json", br#"{"schema_version":"rollout_contract_v1"}"#.as_slice()),
     ];
     for (rel, body) in fixtures {
         let path = workspace_root.join(rel);
@@ -192,7 +192,7 @@ fn write_valid_rollout_contract_fixtures(workspace_root: &Path) {
 fn copy_evidence_fixtures(dest_root: &Path, subdir: &str) {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
     for file in ["rollout-contract.json", "operator-readback.fixture.json", "failure-cases.fixture.json"] {
-        let rel = format!("docs/evidence/rollout-contract/{subdir}/{file}");
+        let rel = format!("control-plane/contracts/rollout/{subdir}/{file}");
         let dest = dest_root.join(&rel);
         std::fs::create_dir_all(dest.parent().unwrap()).unwrap();
         std::fs::copy(root.join(rel), dest).unwrap();
@@ -299,7 +299,7 @@ async fn insert_idea(pool: &PgPool, id: IdeaId, title: &str, body: &str) {
 #[test]
 fn proposal_current_prompt_example_passes_freeze_readiness() {
     let workspace = TempDir::new().unwrap();
-    std::fs::create_dir_all(workspace.path().join("docs/evidence/rollout-contract")).unwrap();
+    std::fs::create_dir_all(workspace.path().join("control-plane/contracts/rollout")).unwrap();
     let proposal = serde_json::json!({
         "schema_version": "proposal_document_v1",
         "proposal_id": "NNN",
@@ -470,7 +470,7 @@ async fn p084_self_contract_normalizes_to_run_start_rollout_contract() {
                 "rollout_contract_permissive_dogfood_total{proposal_id,status,would_block}",
             ],
         },
-        "acceptance_criteria": [{ "id": "ac-006", "negative_fixture": "docs/evidence/rollout-contract/negative/p084-self-contract-missing-readback-field.json" }],
+        "acceptance_criteria": [{ "id": "ac-006", "negative_fixture": "control-plane/contracts/rollout/negative/p084-self-contract-missing-readback-field.json" }],
         "p084_self_contract": {
             "applicability": "required",
             "gate_aliases": ["proposal-084", "p084"],
@@ -622,7 +622,7 @@ fn lint_accepts_hold_conditions_detail_string_map() {
 #[test]
 fn lint_rejects_missing_readback_fixture_path() {
     let lint = lint_with_fixtures(|c| {
-        c["readback_fixture"] = serde_json::json!("docs/evidence/rollout-contract/operator-readback/missing.json");
+        c["readback_fixture"] = serde_json::json!("control-plane/contracts/rollout/operator-readback/missing.json");
     });
     assert!(lint.failures.iter().any(|f| f.starts_with("missing_fixture_path: readback_fixture")));
 }
@@ -630,7 +630,7 @@ fn lint_rejects_missing_readback_fixture_path() {
 #[test]
 fn lint_rejects_missing_negative_fixture_path() {
     let lint = lint_with_fixtures(|c| {
-        c["negative_fixtures"]["missing"] = serde_json::json!("docs/evidence/rollout-contract/negative/missing.json");
+        c["negative_fixtures"]["missing"] = serde_json::json!("control-plane/contracts/rollout/negative/missing.json");
     });
     assert!(lint.failures.iter().any(|f| f.starts_with("missing_fixture_path: negative_fixtures.missing")));
 }
@@ -638,10 +638,10 @@ fn lint_rejects_missing_negative_fixture_path() {
 #[test]
 fn materialize_missing_rollout_fixture_placeholders_unblocks_declared_paths() {
     let dir = TempDir::new().unwrap();
-    std::fs::create_dir_all(dir.path().join("docs/evidence/rollout-contract")).unwrap();
+    std::fs::create_dir_all(dir.path().join("control-plane/contracts/rollout")).unwrap();
     let mut contract = valid_rollout_contract();
-    let rb = "docs/evidence/rollout-contract/operator-readback/p085-test-full-surface.fixture.json";
-    let neg = "docs/evidence/rollout-contract/negative/p085-test-missing-affordance-row.json";
+    let rb = "control-plane/contracts/rollout/operator-readback/p085-test-full-surface.fixture.json";
+    let neg = "control-plane/contracts/rollout/negative/p085-test-missing-affordance-row.json";
     contract["readback_fixture"] = serde_json::json!(rb);
     contract["negative_fixtures"] = serde_json::json!({ "missing_affordance_row": neg });
     let data = serde_json::to_vec(&serde_json::json!({
@@ -841,7 +841,7 @@ fn bounded_rollout_contract_input_rejects_oversized_files() {
 #[tokio::test]
 async fn sidecar_symlink_escape_creates_hold_record() {
     let ctx = TestCtx::enforced().await;
-    let fixture_dir = ctx.dir.path().join("docs/evidence/rollout-contract");
+    let fixture_dir = ctx.dir.path().join("control-plane/contracts/rollout");
     std::fs::create_dir_all(&fixture_dir).unwrap();
     let outside = ctx.dir.path().join("outside-sidecar.json");
     std::fs::write(&outside, serde_json::to_vec(&valid_rollout_contract()).unwrap()).unwrap();
@@ -849,7 +849,7 @@ async fn sidecar_symlink_escape_creates_hold_record() {
     let artifact = ctx.write_proposal(&serde_json::json!({
         "source_proposal": P084_PROPOSAL,
         "proposal_revision_id": "p084-r5",
-        "rollout_contract_sidecar": "docs/evidence/rollout-contract/sidecar.json",
+        "rollout_contract_sidecar": "control-plane/contracts/rollout/sidecar.json",
     }));
     let eval = ctx.preflight(Some(&artifact)).await;
     assert_eq!((&eval.action, &eval.check.status), (&RolloutContractPreflightAction::Hold, &RolloutContractStatus::Fail));
@@ -956,7 +956,7 @@ async fn review_context_approved_sidecar_passes_real_enforce_preflight() {
     let artifact = test_artifact(&run, proposal_path.to_string_lossy().into_owned());
     let enforce = test_effective_policy(RolloutContractEnforcementMode::Enforce);
     for sidecar in [
-        "docs/evidence/rollout-contract/review-context/rollout-contract.json",
+        "control-plane/contracts/rollout/review-context/rollout-contract.json",
         // A frozen payload remains valid after its proposal is retired.
         "docs/proposals/113/rollout-contract.json",
     ] {
@@ -972,7 +972,7 @@ async fn review_context_approved_sidecar_passes_real_enforce_preflight() {
         (&RolloutContractDecision::Release, RolloutContractPreflightAction::Allow),
     );
     }
-    std::fs::remove_file(dir.path().join("docs/evidence/rollout-contract/review-context/failure-cases.fixture.json")).unwrap();
+    std::fs::remove_file(dir.path().join("control-plane/contracts/rollout/review-context/failure-cases.fixture.json")).unwrap();
     let check = upsert_linted_contract_check(&pool, &run, &artifact, &enforce, 0).await.unwrap().unwrap();
     assert_eq!(
         (&check.status, &check.decision, evaluate_terminal_check(check.clone()).action),
@@ -983,7 +983,7 @@ async fn review_context_approved_sidecar_passes_real_enforce_preflight() {
 #[test]
 fn review_context_retired_sidecar_alias_is_exact_and_preserves_safety() {
     let dir = TempDir::new().unwrap();
-    let canonical = dir.path().join("docs/evidence/rollout-contract/review-context/rollout-contract.json");
+    let canonical = dir.path().join("control-plane/contracts/rollout/review-context/rollout-contract.json");
     std::fs::create_dir_all(canonical.parent().unwrap()).unwrap();
     let expected = valid_rollout_contract();
     std::fs::write(&canonical, serde_json::to_vec(&expected).unwrap()).unwrap();
@@ -1089,7 +1089,7 @@ async fn review_storage_approved_sidecar_enforce_preflight_and_four_lane_parity(
     assert_p115_lanes(&pool, run.id, &missing_eval.check, "missing_contract", "hold", false).await;
 
     // 2. Valid review-storage sidecar passes enforce preflight with admissions closed and 15 P115 fields in all 4 lanes.
-    let sidecar = "docs/evidence/rollout-contract/review-storage/rollout-contract.json";
+    let sidecar = "control-plane/contracts/rollout/review-storage/rollout-contract.json";
     let proposal_path = dir.path().join("approved.json");
     std::fs::write(&proposal_path, serde_json::to_vec(&serde_json::json!({
         "proposal_id": "review-storage",
@@ -1128,7 +1128,7 @@ async fn review_storage_approved_sidecar_enforce_preflight_and_four_lane_parity(
     std::fs::write(&declaration, &approved).unwrap();
 
     // 3. Invalid negative fixture holds under enforce with 4-lane parity.
-    let neg_path = dir.path().join("docs/evidence/rollout-contract/review-storage/failure-cases.fixture.json");
+    let neg_path = dir.path().join("control-plane/contracts/rollout/review-storage/failure-cases.fixture.json");
     std::fs::write(&neg_path, b"{not valid json").unwrap();
     let invalid = upsert_linted_contract_check(&pool, &run, &artifact, &enforce, 0).await.unwrap().unwrap();
     assert_eq!((&invalid.status, &invalid.decision), (&RolloutContractStatus::Fail, &RolloutContractDecision::Hold));

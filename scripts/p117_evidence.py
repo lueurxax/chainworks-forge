@@ -6,9 +6,10 @@ import re
 import shutil
 
 ROOT = Path(__file__).resolve().parents[1]
-CONTRACT = ROOT / 'docs/evidence/rollout-contract/versioned-workflow-api/rollout-contract.json'
-PRIOR = ROOT / 'docs/evidence/2026-12-08-p117/native-cutover'
-STOCK = ROOT / 'docs/evidence/2026-12-09-p117-default-api'
+CONTRACT = ROOT / 'control-plane/contracts/rollout/versioned-workflow-api/rollout-contract.json'
+PRIOR = ROOT / 'scripts/p117/history/native-cutover'
+STOCK = ROOT / 'scripts/p117/default-api'
+PEER = ROOT / 'scripts/review_storage_pg/peer.py'
 ARCHIVE_REG = PRIOR.parent / 'receipt-recovery/candidate-28e0660b08a6/registration.json'
 HISTORY = STOCK / 'load/summary.json'
 
@@ -19,6 +20,12 @@ def sha256(path):
         for chunk in iter(lambda: stream.read(1024 * 1024), b''):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def rollout_fixture(name):
+    """Locate a fixture the archived runs know by its retired evidence path."""
+    return (ROOT / 'control-plane/contracts/rollout'
+            / Path(name).relative_to('docs/evidence/rollout-contract'))
 
 
 # The engine exports run projections to the run UUID's meta-root using an
@@ -44,19 +51,11 @@ def source_manifest():
         paths.update(p for p in (ROOT / tree).rglob('*') if p.is_file()
                      and not {'__pycache__','xcuserdata','.git','.DS_Store'}.intersection(p.parts)
                      and p.suffix != '.pyc' and not _generated_runtime_output(p))
-    for folder in (PRIOR, PRIOR.parent / 'db', PRIOR.parent / 'native', PRIOR.parent / 'replay',
-                   PRIOR.parent / 'receipt-recovery', STOCK):
-        paths.update(folder.glob('*.py'))
     study = ROOT / 'docs/evidence/2026-12-12-p117-r5/blind-study'
     paths.update([study/'study.py', study/'supplier.py'])
     from p117_observer_calibration import PROBE
     paths.update([ROOT / PROBE,
                   ROOT / 'docs/evidence/2026-12-22-p117-pg/final/postgres-costs.py'])
-    native_inputs = PRIOR.parent / 'native/native-results.json'
-    paths.update([ARCHIVE_REG, HISTORY, native_inputs, PRIOR/'candidate-d7752e27b912/clean.json'])
-    paths.update(ROOT / p for p in json.loads(native_inputs.read_text())['full_control_verified_retry']['attached_fixture_sha256'])
-    for folder in (CONTRACT.parent, PRIOR/'retained-scopes'):
-        paths.update(p for p in folder.rglob('*') if p.is_file())
     return {str(p.relative_to(ROOT)): sha256(p) for p in sorted(paths)}
 
 

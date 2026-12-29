@@ -4,7 +4,7 @@ P080 is currently phase-scoped: detection/readback is enabled behind `detection_
 
 ## First Checks
 
-1. Open `docs/evidence/dashboards/p080-overview.json` and inspect the panel matching the alert metric.
+1. Open `docs/runbooks/dashboards/p080-overview.json` and inspect the panel matching the alert metric.
 2. Query `p080.diagnostics.get.v1` with a narrow `filter.run_id` and, when available, `stage_id`, `work_item_id`, and `stale_class`.
 3. Check `p080_readback_v1.projection_integrity`. Do not act on rows with `stale` or `tamper_detected`.
 4. Use `repair_if_safe` only for `stale_class=acp_startup_stale` in Phase 2+ or `stale_class=scheduler_ownership_drift` in Phase 3+, after the matching rollout row is enabled. The live loop may already repair those promoted classes; every mutating operator request must include a fresh `operator_request_dedup_key`; exact replays return the stored response, while changed targets or changed rollout/auth fences return `idempotency_conflict` before mutation.

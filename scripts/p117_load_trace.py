@@ -42,7 +42,7 @@ def install_archive_peer(lab):
     """
     import shutil
     import sys
-    from p117_evidence import PRIOR
+    from p117_evidence import PEER, PRIOR
 
     if lab.process is not None or lab.relay.thread is not None:
         raise RuntimeError("archive responder must be selected before startup")
@@ -50,7 +50,7 @@ def install_archive_peer(lab):
     with lab.provider.open("w") as peer:
         peer.write("#!" + sys.executable + "\n")
         peer.write("import os\nif 'CHAINWORKS_SOURCE_CONFIG' in os.environ: raise RuntimeError('unexpected source scope')\n")
-        peer.write((PRIOR / "peer.py").read_text())
+        peer.write(PEER.read_text())
     shutil.copyfile(PRIOR.parent / "db/forge_fixture.py", lab.root / "forge_fixture.py")
 
 
@@ -74,14 +74,14 @@ _LOCK = re.compile(r'sqlite write lock acquired.*?db_operation="(' + _COMMAND
 _COLOR = re.compile(r'\x1b\[[\d;]*m')
 
 
-_PG_LOCK = re.compile(r'PostgreSQL write lock acquired.*?db_operation="(' + _COMMAND
-                      + r')".*?write_lock_wait_ms=(\d+) busy_retries=(\d+)\b')
+# PostgreSQL commands overlap. Each lock event is inside the span of its own write.
+_PG_LOCK = re.compile(r'\bdb_write\{write_id_hash=([0-9a-f]{16})\}.*?PostgreSQL write lock acquired.*?db_operation="('
+                      + _COMMAND + r')".*?write_lock_wait_ms=(\d+) busy_retries=(\d+)\b')
 
 
 def command_timings(lines, epoch_zero, *, postgres=False):
-    lock_event = _PG_LOCK if postgres else _LOCK
     lock_at = {}
-    pending, timings = {}, {}
+    pending, timings = {}, {}  # pending: write -> operation
     for raw in lines:
         if b'command.ResolveApproval' not in raw and b'command.RetryStage' not in raw:
             continue
@@ -91,22 +91,32 @@ def command_timings(lines, epoch_zero, *, postgres=False):
             event, op, key, wait = match.groups()
             at = round(epoch_ms(line.split(' ',1)[0]) - epoch_zero*1000, 3)
             if event == 'executing write':
-                require(key not in timings and op not in pending, 'ambiguous operator writer start')
-                pending[op] = key
+                require(key not in timings and (postgres or op not in pending.values()),
+                        'ambiguous operator writer start')
+                pending[key] = op
                 timings[key] = dict(queue_wait_ms=int(wait),writer_execution_start_ms=at)
             else:
-                require(pending.pop(op,None)==key and timings[key]['queue_wait_ms']==int(wait),
+                require(pending.pop(key,None)==op and timings[key]['queue_wait_ms']==int(wait),
                         'unmatched command commit')
                 require('lock_wait_ms' in timings[key], 'missing command lock')
                 require(timings[key]['writer_execution_start_ms'] <= lock_at[key] <= at,
                         'unordered operator write')
                 timings[key]['writer_commit_ms'] = at
-        elif match := lock_event.search(line):
+            continue
+        if postgres:
+            if 'PostgreSQL write lock acquired' not in line:
+                continue
+            match = _PG_LOCK.search(line)
+            require(match, 'command lock names no write')
+            key, op, wait, retries = match.groups()
+        elif match := _LOCK.search(line):
             op, wait, retries = match.groups()
-            require(op in pending and 'lock_wait_ms' not in timings[pending[op]],
-                    'ambiguous operator lock')
-            lock_at[pending[op]] = round(epoch_ms(line.split(' ', 1)[0]) - epoch_zero * 1000, 3)
-            timings[pending[op]].update(lock_wait_ms=int(wait),busy_retries=int(retries))
+            key = next((write for write, name in pending.items() if name == op), None)
+        else:
+            continue
+        require(pending.get(key) == op and 'lock_wait_ms' not in timings[key], 'ambiguous operator lock')
+        lock_at[key] = round(epoch_ms(line.split(' ', 1)[0]) - epoch_zero * 1000, 3)
+        timings[key].update(lock_wait_ms=int(wait),busy_retries=int(retries))
     require(not pending, 'missing command commit')
     return timings
 
@@ -115,9 +125,8 @@ def writer_timings(lab, offset, *, epoch_zero):
     # The PostgreSQL owner correlates each begin, lock and commit by the
     # journal hash. Parse the entire physical log to detect accidental reuse.
     direct = storage_driver()._operator_timings(lab, epoch_zero)
-    # File-contract commands can use the serialized DbWriter on PostgreSQL.
-    # Its lock event carries the operation only. Accept it exclusively between
-    # a unique begin and commit with matching operation, journal and queue wait.
+    # File-contract commands go through DbWriter, which runs them concurrently.
+    # Accept a lock only between the begin and commit of the write it names.
     with (lab.root / 'daemon.log').open('rb') as stream:
         queued = command_timings(stream, epoch_zero, postgres=True)
     require(direct.keys().isdisjoint(queued), 'journal recorded on both operator routes')

@@ -14,11 +14,7 @@ use domain::ids::{ArtifactId, IdeaId, RunId};
 use domain::run::{Run, RunStatus};
 use serde_json::json;
 
-async fn test_pool() -> sqlx::PgPool {
-    crate::pg_fixture::registered("")
-        .await
-        .expect("test shared DbWriter registration failed")
-}
+use db::test_postgres::registered_pool as test_pool;
 
 async fn seed_run_with_meta(pool: &sqlx::PgPool, meta_root: Option<String>) -> (RunId, IdeaId) {
     let (idea_id, run_id) = (IdeaId::new(), RunId::new());
@@ -546,9 +542,4 @@ async fn proposal_094_normalizes_human_decision_labels_to_durable_approval_state
     assert_eq!(contract_field(&pool, run_id, "blocker_boundary_human_decision", "status").await, Some(json!("granted")));
     let rb = artifact_contracts::p094_readback_json(&pool, run_id).await.unwrap();
     assert_eq!((rb["blocker_boundary_human_decision"]["approval_id"].as_str(), rb["blocker_boundary_human_decision"]["decided_by"].as_str()), (Some("approval-p094-1"), Some("operator")));
-}
-
-#[cfg(test)]
-mod pg_fixture {
-    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../db/src/test_postgres.rs"));
 }
