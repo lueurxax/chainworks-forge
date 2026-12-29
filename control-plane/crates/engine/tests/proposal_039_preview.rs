@@ -1,4 +1,4 @@
-// boundary-no-op: test-only simplification; runtime boundary contracts unchanged.
+// boundary-no-op: waveaj-aj2 test-only consolidation and SQLite->PG drift cleanup; APIs and boundaries unchanged.
 #[path = "p039_fixture/repository.rs"]
 #[allow(dead_code)]
 mod repository;
@@ -7,9 +7,7 @@ use repository::{git, git_commit, write_mk as write_file_mk};
 use domain::agent::{AgentExecutionRuntimeFacts, AgentFailureKind, AgentOutputSettlement};
 use domain::ids::{AgentExecutionId, RunId};
 use domain::run_carry_forward::{canonical_digest, ContentDigest, EntryRole};
-use domain::run_carry_forward_api::{
-    CarryForwardEntryV1, HistoricalApprovalRelation, RunCarryForwardPreviewPageV1,
-};
+use domain::run_carry_forward_api::{CarryForwardEntryV1, HistoricalApprovalRelation, RunCarryForwardPreviewPageV1};
 use engine::run_carry_forward::manifest::ManifestV1;
 use engine::run_carry_forward::preview::{
     self as preview_types, preview, source_semantic_witness, verify_current_target, wire_manifest_entry, wire_page,
@@ -18,50 +16,25 @@ use engine::run_carry_forward::preview::{
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
-use std::{
-    collections::BTreeMap,
-    fs,
-    os::unix::fs::PermissionsExt,
-    path::{Path, PathBuf},
-};
+use std::{collections::BTreeMap, fs, os::unix::fs::PermissionsExt, path::{Path, PathBuf}};
 
 const PREPARE: &str = "state_7_implementation_started";
 const REVIEW: &str = "state_4_proposal_reviewed";
 const DRAFT: &str = "state_2_proposal_drafted";
 const HISTORICAL_BACKLOG: &[u8] = b"schema_version: implementation_backlog_v1\nproposal_revision_id: p095-refined-v16\nstatus: ready_for_implementation\nbacklog_items:\n  - id: P095-IMPL-001\n    title: Durable causal ordinals\n    owner_class: reliability\n    description: Preserve event ordering across restarts.\n    state: open\n    extra_context: do not drop unresolved findings\n";
 
-macro_rules! by_id {
-    ($p:expr, $id:expr) => {
-        $p.inputs().iter().find(|i| i.original_artifact_id == $id).unwrap()
-    };
-}
-
-macro_rules! entry_rel {
-    ($p:expr, $rel:expr) => {
-        $p.plan().entries.iter().find(|e| e.key.relative_path == $rel).unwrap()
-    };
-}
+macro_rules! by_id { ($p:expr, $id:expr) => { $p.inputs().iter().find(|i| i.original_artifact_id == $id).unwrap() }; }
+macro_rules! entry_rel { ($p:expr, $rel:expr) => { $p.plan().entries.iter().find(|e| e.key.relative_path == $rel).unwrap() }; }
 
 fn wire_entry_val(entry: &impl serde::Serialize) -> Value {
-    let val = serde_json::to_value(entry).unwrap();
-    serde_json::to_value(wire_manifest_entry(&val).unwrap()).unwrap()
+    serde_json::to_value(wire_manifest_entry(&serde_json::to_value(entry).unwrap()).unwrap()).unwrap()
 }
 
 async fn count_table(pool: &PgPool, table: &str) -> i64 {
-    sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT COUNT(*) FROM {table}")))
-        .fetch_one(pool)
-        .await
-        .unwrap()
+    sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT COUNT(*) FROM {table}"))).fetch_one(pool).await.unwrap()
 }
 
-async fn seed_reserved_continuation(
-    conn: &mut sqlx::PgConnection,
-    src: &str,
-    idea: &str,
-    op: &str,
-    succ: &str,
-    journal: &str,
-) {
+async fn seed_reserved_continuation(conn: &mut sqlx::PgConnection, src: &str, idea: &str, op: &str, succ: &str, journal: &str) {
     sqlx::query("INSERT INTO command_journal(id,command_type,payload_json,run_id,created_at) VALUES ($1,'ContinueBlocked','{}',$2,'2026-09-20')")
         .bind(journal).bind(src).execute(&mut *conn).await.unwrap();
     sqlx::query("INSERT INTO run_continuations(operation_id,source_run_id,idea_id,reserved_successor_run_id,caller_fingerprint,caller_request_id,intent_sha256,profile,plan_ref,plan_sha256,target_ref,source_witness_sha256,journal_id,created_at,updated_at,deadline_at) VALUES ($1,$2,$3,$4,'fixture',$5,$6,'implementation_restart_v1','plan',$7,'target',$8,$9,'2026-09-20','2026-09-20','2026-09-21')")
@@ -72,17 +45,10 @@ async fn seed_reserved_continuation(
         .bind(src).bind(op).execute(&mut *conn).await.unwrap();
 }
 
-struct Fixture {
-    _temp: tempfile::TempDir,
-    root: PathBuf,
-    pool: PgPool,
-    input: PreviewInput,
-}
+struct Fixture { _temp: tempfile::TempDir, root: PathBuf, pool: PgPool, input: PreviewInput }
 
 impl Fixture {
-    async fn new() -> Self {
-        Self::new_with_database(false).await
-    }
+    async fn new() -> Self { Self::new_with_database(false).await }
 
     async fn new_with_database(file_backed: bool) -> Self {
         let temp = tempfile::tempdir().unwrap();
@@ -93,11 +59,7 @@ impl Fixture {
         fs::write(root.join("product.txt"), "base\n").unwrap();
         repository::commit_fixture_base(&root, "base");
         fs::write(root.join("product.txt"), "dirty source\n").unwrap();
-        let db_url = if file_backed {
-            format!("{}", root.parent().unwrap().join("reopened.sqlite").display())
-        } else {
-            "".into()
-        };
+        let db_url = if file_backed { format!("{}", root.parent().unwrap().join("reopened.sqlite").display()) } else { "".into() };
         let pool = pg_fixture::open(&db_url).await.unwrap();
         let (idea, run) = (uuid::Uuid::new_v4().to_string(), RunId::new());
         let meta = format!(".chainworks/runs/{run}");
@@ -105,82 +67,54 @@ impl Fixture {
         let proposal = meta_dir.join("proposals/current/proposal.md");
         let prop_bytes = b"# Proposal\nPreserve current work.\n";
         write_file_mk(&proposal, prop_bytes);
-        let deliv = repository::delivery_json(
-            "fixture-repository",
-            &root,
-            &root.parent().unwrap().join("not-created"),
-        );
+        let deliv = repository::delivery_json("fixture-repository", &root, &root.parent().unwrap().join("not-created"));
         let head = repository::git_head(&root);
-        repository::seed_blocked_run(
-            &pool, &idea, run, &root, &root, &meta_dir, &meta, &old, &catalog, &deliv, &head,
-        )
-        .await;
+        repository::seed_blocked_run(&pool, &idea, run, &root, &root, &meta_dir, &meta, &old, &catalog, &deliv, &head).await;
         let proposal_id = uuid::Uuid::new_v4();
-        let input = repository::preview_input(
-            run,
-            deliv,
-            InputReference::Artifact { id: proposal_id },
-            Some(2),
-        );
+        let input = repository::preview_input(run, deliv, InputReference::Artifact { id: proposal_id }, Some(2));
         let f = Self { _temp: temp, root, pool, input };
         f.artifact(proposal_id, "proposal_current", "proposal_current", &proposal, prop_bytes).await;
         f
     }
 
-    fn meta(&self, rel: &str) -> PathBuf {
-        self.root.join(format!(".chainworks/runs/{}/{rel}", self.input.source_run_id))
-    }
-
-    fn run_meta_dir(&self) -> PathBuf {
-        self.root.join(format!(".chainworks/runs/{}", self.input.source_run_id))
-    }
-
+    fn meta(&self, rel: &str) -> PathBuf { self.root.join(format!(".chainworks/runs/{}/{rel}", self.input.source_run_id)) }
+    fn run_meta_dir(&self) -> PathBuf { self.root.join(format!(".chainworks/runs/{}", self.input.source_run_id)) }
     fn proposal_id(&self) -> uuid::Uuid {
-        let InputReference::Artifact { id } = self.input.selection.proposal_input else {
-            unreachable!()
-        };
+        let InputReference::Artifact { id } = self.input.selection.proposal_input else { unreachable!() };
         id
     }
+    async fn sql(&self, q: &'static str) { sqlx::query(q).execute(&self.pool).await.unwrap(); }
 
-    async fn sql(&self, q: &'static str) {
-        sqlx::query(q).execute(&self.pool).await.unwrap();
-    }
-
-    async fn total_changes(&self) -> i64 {
-        pg_test_support::scalar!(&self.pool, "SELECT total_changes()")
+    async fn total_changes(&self) -> String {
+        pg_test_support::scalar!(
+            &self.pool,
+            "SELECT md5(CONCAT_WS('#', \
+                (SELECT COALESCE(string_agg(relation||':'||identity||':'||facts::text,'|' ORDER BY relation,identity),'') FROM public.publication_guards WHERE store_id=current_setting('chainworks.store_id')), \
+                (SELECT COALESCE(string_agg(row_to_json(w)::text,'|' ORDER BY row_to_json(w)::text),'') FROM work_items w), \
+                (SELECT COALESCE(string_agg(row_to_json(p)::text,'|' ORDER BY row_to_json(p)::text),'') FROM provider_sessions p), \
+                (SELECT COALESCE(string_agg(row_to_json(l)::text,'|' ORDER BY row_to_json(l)::text),'') FROM session_lineages l), \
+                (SELECT COALESCE(string_agg(row_to_json(g)::text,'|' ORDER BY row_to_json(g)::text),'') FROM session_generations g)))"
+        )
     }
 
     async fn art_sha(&self, id: uuid::Uuid) -> Option<String> {
-        pg_test_support::scalar!(
-            &self.pool,
-            "SELECT checksum_sha256 FROM artifacts WHERE id=$1",
-            id.to_string()
-        )
+        pg_test_support::scalar!(&self.pool, "SELECT checksum_sha256 FROM artifacts WHERE id=$1", id.to_string())
     }
 
     async fn held(&self, code: Option<&str>) {
         match preview(&self.pool, self.input.clone()).await.unwrap() {
             PreviewOutcome::Held { holds } => {
-                if let Some(exp) = code {
-                    assert!(holds.iter().any(|h| h.code.as_str() == exp), "{holds:?}");
-                }
+                if let Some(exp) = code { assert!(holds.iter().any(|h| h.code.as_str() == exp), "{holds:?}"); }
             }
             other => panic!("expected Held({code:?}), got {other:?}"),
         }
     }
 
     async fn stale(&self) {
-        assert!(matches!(
-            preview(&self.pool, self.input.clone()).await.unwrap(),
-            PreviewOutcome::Stale(_)
-        ));
+        assert!(matches!(preview(&self.pool, self.input.clone()).await.unwrap(), PreviewOutcome::Stale(_)));
     }
-
     async fn invalid(&self) {
-        assert!(matches!(
-            preview(&self.pool, self.input.clone()).await,
-            Err(PreviewError::InvalidInput(_))
-        ));
+        assert!(matches!(preview(&self.pool, self.input.clone()).await, Err(PreviewError::InvalidInput(_))));
     }
 
     async fn apply_target_snapshots(&self, plan: &workflow::plan::RunPlan) {
@@ -191,11 +125,7 @@ impl Fixture {
     }
 
     async fn artifact(&self, id: uuid::Uuid, name: &str, contract: &str, path: &Path, bytes: &[u8]) {
-        repository::insert_artifact(
-            &self.pool, id, self.input.source_run_id, "state_3_proposal_created",
-            "proposal_writer", name, contract, path, bytes,
-        )
-        .await;
+        repository::insert_artifact(&self.pool, id, self.input.source_run_id, "state_3_proposal_created", "proposal_writer", name, contract, path, bytes).await;
     }
 
     async fn page(&self) -> (PreviewPage, PreparedPlan) {
@@ -206,60 +136,38 @@ impl Fixture {
     }
 
     async fn frozen_plan(&self) -> workflow::plan::RunPlan {
-        let run = db::repos::runs::find_by_id(&self.pool, self.input.source_run_id)
-            .await.unwrap().unwrap();
-        workflow::compiler::compile_from_snapshot_json(
-            run.workflow_snapshot_json.as_deref().unwrap(),
-            run.catalog_snapshot_json.as_deref().unwrap(),
-            run.agent_catalog_yaml_path.as_deref().unwrap(),
-        )
-        .unwrap()
+        let run = db::repos::runs::find_by_id(&self.pool, self.input.source_run_id).await.unwrap().unwrap();
+        workflow::compiler::compile_from_snapshot_json(run.workflow_snapshot_json.as_deref().unwrap(), run.catalog_snapshot_json.as_deref().unwrap(), run.agent_catalog_yaml_path.as_deref().unwrap()).unwrap()
     }
 
     async fn produced(&self, name: &str, stage_id: &str, bytes: &[u8], checksum: bool) -> uuid::Uuid {
         let plan = self.frozen_plan().await;
-        let task = plan.states[stage_id].tasks.iter()
-            .find(|t| t.outputs.iter().any(|o| o == name)).unwrap();
-        let rel = plan.artifact_paths[name]
-            .strip_prefix("${CHAINWORKS_META_ROOT:-.chainworks}/").unwrap();
+        let task = plan.states[stage_id].tasks.iter().find(|t| t.outputs.iter().any(|o| o == name)).unwrap();
+        let rel = plan.artifact_paths[name].strip_prefix("${CHAINWORKS_META_ROOT:-.chainworks}/").unwrap();
         let path = self.run_meta_dir().join(rel);
         write_file_mk(&path, bytes);
         let id = uuid::Uuid::new_v4();
-        let contract = task.output_schemas.get(name)
-            .map(|s| s.contract_id.clone())
-            .unwrap_or_else(|| format!("{}.output", task.agent.provider));
+        let contract = task.output_schemas.get(name).map(|s| s.contract_id.clone()).unwrap_or_else(|| format!("{}.output", task.agent.provider));
         self.artifact(id, name, &contract, &path, bytes).await;
-        let decl = json!([{
-            "output_name": name, "target_path": path, "schema": task.output_schemas.get(name),
-            "companion_output_name": null, "companion_path": null
-        }]);
+        let decl = json!([{"output_name": name, "target_path": path, "schema": task.output_schemas.get(name), "companion_output_name": null, "companion_path": null}]);
         self.bind_producer(id, stage_id, &task.agent.agent_id, &task.agent.provider, &task.task_name, decl, None).await;
         if task.outputs.iter().any(|o| !task.output_schemas.contains_key(o)) {
             pg_test_support::execute!(&self.pool, "UPDATE agent_execution_runtime_facts SET valid_required_outputs=0 WHERE agent_execution_id=(SELECT agent_execution_id FROM artifacts WHERE id=$1)", id.to_string());
         }
-        if !checksum {
-            pg_test_support::execute!(&self.pool, "UPDATE artifacts SET checksum_sha256=NULL WHERE id=$1", id.to_string());
-        }
+        if !checksum { pg_test_support::execute!(&self.pool, "UPDATE artifacts SET checksum_sha256=NULL WHERE id=$1", id.to_string()); }
         id
     }
 
-    async fn bind_producer(
-        &self, id: uuid::Uuid, stage_id: &str, agent: &str, provider: &str,
-        task: &str, outputs: Value, dynamic: Option<Value>,
-    ) {
+    async fn bind_producer(&self, id: uuid::Uuid, stage_id: &str, agent: &str, provider: &str, task: &str, outputs: Value, dynamic: Option<Value>) {
         let stage = if stage_id == PREPARE {
             pg_test_support::scalar!(String; &self.pool, "SELECT id FROM stage_executions WHERE run_id=$1 AND stage_id=$2", self.input.source_run_id.to_string(), stage_id)
-        } else {
-            uuid::Uuid::new_v4().to_string()
-        };
+        } else { uuid::Uuid::new_v4().to_string() };
         let (execution, work) = (uuid::Uuid::new_v4().to_string(), uuid::Uuid::new_v4().to_string());
-        pg_test_support::execute!(&self.pool, "INSERT OR IGNORE INTO stage_executions(id,run_id,stage_id,label,status,iteration,attempt_number,started_at,completed_at) VALUES ($1,$2,$3,'Producer','completed',0,1,'2026-09-18T00:00:00Z','2026-09-18T01:00:00Z')", &stage, self.input.source_run_id.to_string(), stage_id);
+        pg_test_support::execute!(&self.pool, "INSERT INTO stage_executions(id,run_id,stage_id,label,status,iteration,attempt_number,started_at,completed_at) SELECT $1,$2,$3,'Producer','completed',0,1,'2026-09-18T00:00:00Z','2026-09-18T01:00:00Z' WHERE NOT EXISTS (SELECT 1 FROM stage_executions WHERE id=$1)", &stage, self.input.source_run_id.to_string(), stage_id);
         pg_test_support::execute!(&self.pool, "INSERT INTO agent_executions(id,stage_execution_id,agent_id,provider,status,started_at,completed_at,owner_kind,owner_id) VALUES ($1,$2,$3,$4,'completed','2026-09-18T00:00:00Z','2026-09-18T01:00:00Z','stage_execution',$5)", &execution, &stage, agent, provider, &stage);
         pg_test_support::execute!(&self.pool, "INSERT INTO agent_execution_runtime_facts(agent_execution_id,output_settlement,valid_required_outputs,created_at,updated_at) VALUES ($1,'valid_outputs_from_completed_execution',1,'2026-09-18','2026-09-18')", &execution);
         let mut payload = json!({"run_id":self.input.source_run_id,"stage_id":stage_id,"stage_execution_id":stage,"agent_id":agent,"provider":provider,"task_name":task,"declared_outputs":outputs,"p058_claimed":{"agent_execution_id":execution}});
-        if let Some(dynamic) = dynamic {
-            payload.as_object_mut().unwrap().extend(dynamic.as_object().unwrap().clone());
-        }
+        if let Some(dynamic) = dynamic { payload.as_object_mut().unwrap().extend(dynamic.as_object().unwrap().clone()); }
         pg_test_support::execute!(&self.pool, "INSERT INTO work_items(id,kind,payload_json,status,run_id,stage_id,created_at,scheduled_at) VALUES ($1,'invoke_agent',$2,'completed',$3,$4,'2026-09-18','2026-09-18')", &work, payload.to_string(), self.input.source_run_id.to_string(), stage_id);
         pg_test_support::execute!(&self.pool, "UPDATE artifacts SET stage_id=$1,agent_id=$2,provider=$3,agent_execution_id=$4 WHERE id=$5", stage_id, agent, provider, execution, id.to_string());
     }
@@ -288,17 +196,9 @@ fn tree(root: &Path) -> BTreeMap<PathBuf, (u32, Vec<u8>)> {
         for item in fs::read_dir(at).unwrap() {
             let p = item.unwrap().path();
             let md = p.symlink_metadata().unwrap();
-            let bytes = if md.is_dir() {
-                vec![]
-            } else if md.is_symlink() {
-                fs::read_link(&p).unwrap().as_os_str().as_encoded_bytes().to_vec()
-            } else {
-                fs::read(&p).unwrap()
-            };
+            let bytes = if md.is_dir() { vec![] } else if md.is_symlink() { fs::read_link(&p).unwrap().as_os_str().as_encoded_bytes().to_vec() } else { fs::read(&p).unwrap() };
             out.insert(p.strip_prefix(root).unwrap().to_owned(), (md.permissions().mode(), bytes));
-            if md.is_dir() {
-                walk(root, &p, out);
-            }
+            if md.is_dir() { walk(root, &p, out); }
         }
     }
     let mut result = BTreeMap::new();
@@ -322,7 +222,7 @@ async fn add_incoming_with_relation(f: &mut Fixture, role: &str, relation: Value
         .execute(&f.pool).await.unwrap();
     pg_test_support::execute!(&f.pool, "UPDATE artifacts SET run_id=$1 WHERE id=$2", ancestor.to_string(), artifact.to_string());
     pg_test_support::execute!(&f.pool, "UPDATE stage_executions SET run_id=$1 WHERE id=(SELECT stage_execution_id FROM agent_executions WHERE id=(SELECT agent_execution_id FROM artifacts WHERE id=$2))", ancestor.to_string(), artifact.to_string());
-    pg_test_support::execute!(&f.pool, "UPDATE work_items SET run_id=$1,payload_json=json_set(payload_json,'$.run_id',$2) WHERE forge.field(payload_json,'$.p058_claimed.agent_execution_id')=(SELECT agent_execution_id FROM artifacts WHERE id=$3)", ancestor.to_string(), ancestor.to_string(), artifact.to_string());
+    pg_test_support::execute!(&f.pool, "UPDATE work_items SET run_id=$1,payload_json=jsonb_set(payload_json::jsonb,'{run_id}',to_jsonb($2::text))::text WHERE forge.field(payload_json,'$.p058_claimed.agent_execution_id')=(SELECT agent_execution_id FROM artifacts WHERE id=$3)", ancestor.to_string(), ancestor.to_string(), artifact.to_string());
     let mut conn = f.pool.acquire().await.unwrap();
     seed_reserved_continuation(&mut conn, &ancestor.to_string(), &source.idea_id.to_string(), &op, &source.id.to_string(), &journal).await;
     drop(conn);
@@ -349,11 +249,7 @@ async fn p039_preview_read_only_witness_and_wire_contract() {
     let before = tree(f.root.parent().unwrap());
     let changes = f.total_changes().await;
     let (page, prepared) = f.page().await;
-    assert_eq!(page.schema_version, "run_carry_forward_preview_page_v1");
-    assert_eq!(prepared.target().plan.initial_state, "state_4_proposal_reviewed");
-    assert_eq!(prepared.inputs().len(), 1);
-    assert_eq!(prepared.inputs()[0].role, EntryRole::ExecutionSeed);
-    assert_eq!(prepared.workspace().source(), f.root);
+    assert_eq!((page.schema_version, prepared.target().plan.initial_state.as_str(), prepared.inputs().len(), prepared.inputs()[0].role, prepared.workspace().source()), ("run_carry_forward_preview_page_v1", "state_4_proposal_reviewed", 1, EntryRole::ExecutionSeed, f.root.as_path()));
     assert!(page.plan_summary.pending_checks.iter().any(|c| c == "worktree_base_writable"));
     assert_eq!(f.total_changes().await, changes);
     for table in ["run_continuations", "command_journal", "work_items", "run_continuation_approval_bindings"] {
@@ -540,22 +436,15 @@ async fn p039_plain_proposal_and_historical_fallback_provenance() {
         assert!(seed.source_contract.ends_with(".output"));
         assert_eq!(seed.role, EntryRole::ExecutionSeed);
         assert_eq!((&seed.historical_approval_relation["binding"], &seed.historical_approval_relation["fresh_review_required"]), (&json!("unproven"), &json!(true)));
-        assert_eq!(
-            seed.historical_approval_relation["provenance"]["content_binding"],
-            if checksum {
-                "historical_checksum"
-            } else {
-                "fresh_observation_only"
-            }
-        );
+    assert_eq!(seed.historical_approval_relation["provenance"]["content_binding"], if checksum { "historical_checksum" } else { "fresh_observation_only" });
         assert_eq!(f.art_sha(id).await.is_some(), checksum);
         assert_eq!(before, tree(&f.root));
     }
 
     for sql in [
         "UPDATE artifacts SET agent_execution_id=NULL",
-        "UPDATE work_items SET payload_json=json_set(payload_json,'$.task_name','invented')",
-        "UPDATE work_items SET payload_json=json_set(payload_json,'$.declared_outputs[0].target_path','/tmp/unbound.md')",
+        "UPDATE work_items SET payload_json=jsonb_set(payload_json::jsonb,'{task_name}','\"invented\"'::jsonb)::text",
+        "UPDATE work_items SET payload_json=jsonb_set(payload_json::jsonb,'{declared_outputs,0,target_path}','\"/tmp/unbound.md\"'::jsonb)::text",
         "UPDATE agent_execution_runtime_facts SET output_settlement='none'",
         "UPDATE artifacts SET provider='invented'",
     ] {
@@ -671,10 +560,7 @@ async fn p039_schemas_backlog_and_dynamic_reviewer_references() {
     f.pool = pg_fixture::open(&format!("{}", database.display())).await.unwrap();
     let page = f.page().await.1;
     let input = by_id!(page, id);
-    assert_eq!(input.sha256, old.sha256);
-    assert_eq!(input.source_contract, old.source_contract);
-    assert_eq!(input.role, EntryRole::ReferenceOnly);
-    assert_eq!(fs::read(input.source_path()).unwrap(), bytes);
+    assert_eq!((&input.sha256, &input.source_contract, input.role, fs::read(input.source_path()).unwrap()), (&old.sha256, &old.source_contract, EntryRole::ReferenceOnly, bytes.to_vec()));
     let frozen: Value = serde_json::from_str(&f.frozen_plan().await.catalog_snapshot_json).unwrap();
     assert_eq!(frozen["contracts"]["blocker_boundary_human_decision_v1"]["required_fields"], json!(["schema_version", "decision_label"]));
 
@@ -729,7 +615,7 @@ async fn p039_schemas_backlog_and_dynamic_reviewer_references() {
     assert_eq!(&*review.source_relative_path, "reviews/proposal/rust-architect.json");
     assert_eq!(fs::read(review.source_path()).unwrap(), bytes);
     assert_eq!(review.historical_approval_relation["provenance"]["dynamic_binding_id"], binding.binding_id);
-    pg_test_support::execute!(&f.pool, "UPDATE work_items SET payload_json=json_set(payload_json,'$.p060_binding_id','invented-binding') WHERE id=$1", &work);
+    pg_test_support::execute!(&f.pool, "UPDATE work_items SET payload_json=jsonb_set(payload_json::jsonb,'{p060_binding_id}','\"invented-binding\"'::jsonb)::text WHERE id=$1", &work);
     f.held(None).await;
     pg_test_support::execute!(&f.pool, "UPDATE work_items SET payload_json=$1 WHERE id=$2", &raw, &work);
     let arbitrary = path.with_file_name("arbitrary.json");
@@ -757,16 +643,8 @@ async fn p039_review_generations_and_mixed_task_outputs() {
     let before = tree(&f.root);
     let (_, prepared) = f.page().await;
     let (old_in, cur_in) = (by_id!(prepared, old), by_id!(prepared, cur));
-    assert_eq!(
-        fs::read(old_in.source_path()).unwrap(),
-        old_b
-    );
-    assert_eq!(
-        fs::read(cur_in.source_path()).unwrap(),
-        cur_b
-    );
-    assert_eq!(old_in.historical_approval_relation["provenance"]["generation_selection"], "preserved_historical_generation");
-    assert_eq!(cur_in.historical_approval_relation["provenance"]["generation_selection"], "verified_active_canonical_generation");
+    assert_eq!((fs::read(old_in.source_path()).unwrap(), fs::read(cur_in.source_path()).unwrap()), (old_b, cur_b));
+    assert_eq!((&old_in.historical_approval_relation["provenance"]["generation_selection"], &cur_in.historical_approval_relation["provenance"]["generation_selection"]), (&json!("preserved_historical_generation"), &json!("verified_active_canonical_generation")));
     assert!(old_in.mandatory && cur_in.mandatory);
     assert_eq!(before, tree(&f.root));
     fs::remove_file(&archive).unwrap();
@@ -811,7 +689,7 @@ async fn p039_review_generations_and_mixed_task_outputs() {
             }
         }
     }
-    pg_test_support::execute!(&f.pool, "UPDATE work_items SET payload_json=json_set(payload_json,'$.declared_outputs',json($1))", serde_json::to_string(&outputs).unwrap());
+    pg_test_support::execute!(&f.pool, "UPDATE work_items SET payload_json=jsonb_set(payload_json::jsonb,'{declared_outputs}',$1::jsonb)::text", serde_json::to_string(&outputs).unwrap());
     f.sql("UPDATE agent_execution_runtime_facts SET valid_required_outputs=0").await;
     review_generation(&f, id, &meta.join("reviews/proposal/summary.json"), None, true).await;
     assert_eq!(fs::read(by_id!(f.page().await.1, id).source_path()).unwrap(), bytes);
@@ -1018,12 +896,8 @@ async fn p039_carried_seed_and_linear_second_fork() {
     let id = add_incoming_with_relation(&mut f, "execution_seed", json!({})).await;
     f.apply_target_snapshots(&plan).await;
     let (page, prepared) = f.page().await;
-    assert_eq!(prepared.inputs().len(), 1);
-    assert_eq!(prepared.inputs()[0].reference, InputReference::CarriedInput { id });
+    assert_eq!((prepared.inputs().len(), &prepared.inputs()[0].reference, prepared.inputs()[0].ancestor_manifest_sha256.len(), page.plan_summary.source_run_id, count_table(&f.pool, "artifacts").await), (1, &InputReference::CarriedInput { id }, 1, f.input.source_run_id, 1));
     assert_ne!(prepared.inputs()[0].original_run_id, f.input.source_run_id);
-    assert_eq!(prepared.inputs()[0].ancestor_manifest_sha256.len(), 1);
-    assert_eq!(page.plan_summary.source_run_id, f.input.source_run_id);
-    assert_eq!(count_table(&f.pool, "artifacts").await, 1);
 
     // Reference-only input cannot be presented as proposal seed.
     let mut f = Fixture::new().await;
@@ -1043,11 +917,7 @@ async fn p039_carried_seed_and_linear_second_fork() {
     f.apply_target_snapshots(&plan).await;
     let (_, prepared) = f.page().await;
     let carried = &prepared.inputs()[0];
-    assert_eq!(carried.original_artifact_id, artifact);
-    assert_eq!(carried.sha256, seed.sha256);
-    assert_eq!(&*carried.source_schema_version, "legacy_plain_proposal_v1");
-    assert_eq!(carried.historical_approval_relation["provenance"]["content_binding"], "fresh_observation_only");
-    assert_eq!(f.art_sha(artifact).await, None);
+    assert_eq!((carried.original_artifact_id, &carried.sha256, &*carried.source_schema_version, &carried.historical_approval_relation["provenance"]["content_binding"], f.art_sha(artifact).await), (artifact, &seed.sha256, "legacy_plain_proposal_v1", &json!("fresh_observation_only"), None));
     fs::write(carried.source_path(), b"# Tampered copied seed\n").unwrap();
     f.held(None).await;
 }
