@@ -18,18 +18,18 @@ async fn prepared_inputs_validate_immediate_source_without_fabricating_outputs()
     let source = RunId::new();
     let idea = uuid::Uuid::new_v4();
     let artifact = ArtifactId::new();
-    sqlx::query("INSERT INTO ideas(id,title,body,created_at) VALUES (?,'Idea','Body','now')")
+    sqlx::query("INSERT INTO ideas(id,title,body,created_at) VALUES ($1,'Idea','Body','now')")
         .bind(idea.to_string())
         .execute(&pool)
         .await
         .unwrap();
-    sqlx::query("INSERT INTO runs(id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at) VALUES (?,?,'blocked','w','W','/repo','/meta','2026-09-20T00:00:00Z')")
+    sqlx::query("INSERT INTO runs(id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at) VALUES ($1,$2,'blocked','w','W','/repo','/meta','2026-09-20T00:00:00Z')")
         .bind(source.to_string()).bind(idea.to_string()).execute(&pool).await.unwrap();
-    sqlx::query("INSERT INTO artifacts(id,run_id,stage_id,agent_id,name,contract_id,format,file_path,provider,created_at) VALUES (?,?,'s','writer','proposal_current','proposal_current','markdown','/old/proposal.md','codex','2026-09-20T00:00:00Z')")
+    sqlx::query("INSERT INTO artifacts(id,run_id,stage_id,agent_id,name,contract_id,format,file_path,provider,created_at) VALUES ($1,$2,'s','writer','proposal_current','proposal_current','markdown','/old/proposal.md','codex','2026-09-20T00:00:00Z')")
         .bind(artifact.to_string()).bind(source.to_string()).execute(&pool).await.unwrap();
     let references = [ArtifactId::new(), ArtifactId::new()];
     for id in references {
-        sqlx::query("INSERT INTO artifacts(id,run_id,stage_id,agent_id,name,contract_id,format,file_path,provider,created_at) VALUES (?,?,'s','writer','score_lift_backlog','score_lift_backlog_v1','json','/old/backlog.json','codex','2026-09-20T00:00:00Z')")
+        sqlx::query("INSERT INTO artifacts(id,run_id,stage_id,agent_id,name,contract_id,format,file_path,provider,created_at) VALUES ($1,$2,'s','writer','score_lift_backlog','score_lift_backlog_v1','json','/old/backlog.json','codex','2026-09-20T00:00:00Z')")
             .bind(id.to_string()).bind(source.to_string()).execute(&pool).await.unwrap();
     }
     let op = c::reserve(

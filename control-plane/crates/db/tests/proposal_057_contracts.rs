@@ -212,8 +212,8 @@ async fn proposal_057_active_index_is_sqlite_owned_and_json_export_is_rebuildabl
     artifact_contracts::rebuild_projection_and_exports(&pool, run_id).await.unwrap();
     let exported_active: serde_json::Value = serde_json::from_slice(&std::fs::read(&active_path).unwrap()).unwrap();
     let exported_state: serde_json::Value = serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
-    assert_eq!((exported_active["owner"].as_str(), exported_active["contracts"]["prepush_review_v1"]["status"].as_str()), (Some("sqlite"), Some("pass")));
-    assert_eq!(exported_state["active_index_owner"], "sqlite");
+    assert_eq!((exported_active["owner"].as_str(), exported_active["contracts"]["prepush_review_v1"]["status"].as_str()), (Some("postgresql"), Some("pass")));
+    assert_eq!(exported_state["active_index_owner"], "postgresql");
 }
 
 #[tokio::test]
@@ -358,7 +358,7 @@ async fn proposal_057_agent_written_run_state_is_advisory_and_superseded() {
     assert_eq!((index["advisory_artifacts"][0]["contract_id"].as_str(), index["advisory_artifacts"][0]["superseded_by"].as_str()), (Some("run_state_projection_v1"), Some("postgresql_run_state_projection")));
     assert!(index["warnings"][0].as_str().unwrap().contains("agent-authored state/run-state.json"));
     let exported: serde_json::Value = serde_json::from_slice(&std::fs::read(&raw_path).unwrap()).unwrap();
-    assert_eq!(exported["active_index_owner"], "sqlite");
+    assert_eq!(exported["active_index_owner"], "postgresql");
     assert_ne!(exported["schema_version"], "agent-authored");
 }
 

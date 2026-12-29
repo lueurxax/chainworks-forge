@@ -43,7 +43,7 @@ async fn pool() -> PgPool {
 }
 
 async fn insert_run(pool: &PgPool, id: &str, status: &str) -> Result<(), sqlx::Error> {
-    sqlx::query("INSERT INTO runs(id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at) VALUES (?,'00000000-0000-4000-8000-000000000039',?,'workflow','Workflow','/repo','/meta','2026-09-20')")
+    sqlx::query("INSERT INTO runs(id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at) VALUES ($1,'00000000-0000-4000-8000-000000000039',$2,'workflow','Workflow','/repo','/meta','2026-09-20')")
         .bind(id).bind(status).execute(pool).await?;
     Ok(())
 }
@@ -54,15 +54,15 @@ async fn operation(
     source: &str,
     successor: &str,
 ) -> Result<(), sqlx::Error> {
-    sqlx::query("INSERT INTO command_journal(id,command_type,payload_json,created_at) VALUES (?,'ContinueBlocked','{}','2026-09-20')")
+    sqlx::query("INSERT INTO command_journal(id,command_type,payload_json,created_at) VALUES ($1,'ContinueBlocked','{}','2026-09-20')")
         .bind(id).execute(pool).await?;
-    sqlx::query("INSERT INTO run_continuations(operation_id,source_run_id,idea_id,reserved_successor_run_id,caller_fingerprint,caller_request_id,intent_sha256,profile,plan_ref,plan_sha256,target_ref,source_witness_sha256,journal_id,created_at,updated_at,deadline_at) VALUES (?,?,'00000000-0000-4000-8000-000000000039',?,'operator',?,?,'implementation_restart_v1','plan.json',?,'target.json',?,?, '2026-09-20','2026-09-20','2026-09-21')")
+    sqlx::query("INSERT INTO run_continuations(operation_id,source_run_id,idea_id,reserved_successor_run_id,caller_fingerprint,caller_request_id,intent_sha256,profile,plan_ref,plan_sha256,target_ref,source_witness_sha256,journal_id,created_at,updated_at,deadline_at) VALUES ($1,$2,'00000000-0000-4000-8000-000000000039',$3,'operator',$4,$5,'implementation_restart_v1','plan.json',$6,'target.json',$7,$8, '2026-09-20','2026-09-20','2026-09-21')")
         .bind(id).bind(source).bind(successor).bind(id).bind("a".repeat(64)).bind("b".repeat(64)).bind("c".repeat(64)).bind(id).execute(pool).await?;
     Ok(())
 }
 
 async fn fence(pool: &PgPool, id: &str, source: &str) {
-    sqlx::query("INSERT INTO run_execution_fences(source_run_id,operation_id,generation,disposition,created_at) VALUES (?,?,1,'reserved','2026-09-20')")
+    sqlx::query("INSERT INTO run_execution_fences(source_run_id,operation_id,generation,disposition,created_at) VALUES ($1,$2,1,'reserved','2026-09-20')")
         .bind(source).bind(id).execute(pool).await.unwrap();
 }
 
@@ -154,7 +154,7 @@ async fn stale_step_generation_and_unknown_effects_cannot_authorize_abort() {
     seed_reserved_fenced(&pool).await;
     sqlx::query("INSERT INTO run_continuation_steps(operation_id,step_key,generation,status,intent_json,destination_identity,updated_at) VALUES ('op','copy',1,'dispatching','{}','owned','now')").execute(&pool).await.unwrap();
     sqlx::query("UPDATE run_continuations SET phase='aborting',version=2,generation=2 WHERE operation_id='op'").execute(&pool).await.unwrap();
-    assert!(sqlx::query("UPDATE run_continuation_steps SET status='verified',receipt_sha256=? WHERE operation_id='op'").bind("d".repeat(64)).execute(&pool).await.is_err());
+    assert!(sqlx::query("UPDATE run_continuation_steps SET status='verified',receipt_sha256=$1 WHERE operation_id='op'").bind("d".repeat(64)).execute(&pool).await.is_err());
     assert!(sqlx::query(
         "UPDATE run_continuations SET phase='aborted',version=3 WHERE operation_id='op'"
     )
@@ -547,7 +547,7 @@ async fn activation_creates_exactly_one_successor_and_advance_with_historical_so
         .execute(&pool)
         .await
         .unwrap();
-    sqlx::query("UPDATE runs SET status='blocked' WHERE id=?")
+    sqlx::query("UPDATE runs SET status='blocked' WHERE id=$1")
         .bind(run.id.to_string())
         .execute(&pool)
         .await

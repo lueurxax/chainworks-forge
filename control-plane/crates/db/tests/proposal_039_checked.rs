@@ -11,32 +11,32 @@ async fn admission_fixture() -> (sqlx::PgPool, c::Reservation, String) {
     let source = RunId::new().to_string();
     let other = RunId::new().to_string();
     for run in [&source, &other] {
-        sqlx::query("INSERT INTO ideas(id,title,body,created_at) VALUES (?,'I','B','now')")
+        sqlx::query("INSERT INTO ideas(id,title,body,created_at) VALUES ($1,'I','B','now')")
             .bind(run)
             .execute(&pool)
             .await
             .unwrap();
-        sqlx::query("INSERT INTO runs(id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at) VALUES (?,?,'blocked','w','W',?,'/meta','now')")
+        sqlx::query("INSERT INTO runs(id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at) VALUES ($1,$2,'blocked','w','W',$3,'/meta','now')")
             .bind(run).bind(run).bind(format!("/repo/{run}")).execute(&pool).await.unwrap();
-        sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at) VALUES (?,?,'s','S','completed','now')")
+        sqlx::query("INSERT INTO stage_executions(id,run_id,stage_id,label,status,started_at) VALUES ($1,$2,'s','S','completed','now')")
             .bind(format!("{run}-stage")).bind(run).execute(&pool).await.unwrap();
-        sqlx::query("INSERT INTO agent_executions(id,stage_execution_id,owner_id,agent_id,provider,status,started_at) VALUES (?,?,?,'a','fixture','completed','now')")
+        sqlx::query("INSERT INTO agent_executions(id,stage_execution_id,owner_id,agent_id,provider,status,started_at) VALUES ($1,$2,$3,'a','fixture','completed','now')")
             .bind(format!("{run}-agent")).bind(format!("{run}-stage")).bind(format!("{run}-stage")).execute(&pool).await.unwrap();
-        sqlx::query("INSERT INTO lead_conflict_mediations(id,run_id,conflict_id,conflict_fingerprint,lead_agent_id,status,created_at,updated_at) VALUES (?,?,'conflict','fingerprint','lead','settled','now','now')")
+        sqlx::query("INSERT INTO lead_conflict_mediations(id,run_id,conflict_id,conflict_fingerprint,lead_agent_id,status,created_at,updated_at) VALUES ($1,$2,'conflict','fingerprint','lead','settled','now','now')")
             .bind(format!("{run}-mediation")).bind(run).execute(&pool).await.unwrap();
-        sqlx::query("INSERT INTO agent_work_continuations(id,run_id,stage_execution_id,agent_execution_id,mode,trigger_kind,status,idempotency_scope,idempotency_key,request_fingerprint_sha256,created_at,updated_at) VALUES (?,?,?,?,'live_handle_continuation','operator_mcp','succeeded',?,'key',?,'now','now')")
+        sqlx::query("INSERT INTO agent_work_continuations(id,run_id,stage_execution_id,agent_execution_id,mode,trigger_kind,status,idempotency_scope,idempotency_key,request_fingerprint_sha256,created_at,updated_at) VALUES ($1,$2,$3,$4,'live_handle_continuation','operator_mcp','succeeded',$5,'key',$6,'now','now')")
             .bind(format!("{run}-continuation")).bind(run).bind(format!("{run}-stage")).bind(format!("{run}-agent")).bind(run).bind("a".repeat(64)).execute(&pool).await.unwrap();
-        sqlx::query("INSERT INTO session_lineages(id,run_id,agent_id,lineage_id,session_reuse_scope,created_at,closed_at) VALUES (?,?,'a',?,'run','now','now')")
+        sqlx::query("INSERT INTO session_lineages(id,run_id,agent_id,lineage_id,session_reuse_scope,created_at,closed_at) VALUES ($1,$2,'a',$3,'run','now','now')")
             .bind(format!("{run}-lineage")).bind(run).bind(run).execute(&pool).await.unwrap();
-        sqlx::query("INSERT INTO session_generations(id,lineage_id,generation,invocation_owner_key,binding_fingerprint,working_directory,workspace_mode,runtime_provider,runtime_model,status,created_at,ended_at) VALUES (?,?,1,'owner','binding',?,'worktree','fixture','model','closed','now','now')")
+        sqlx::query("INSERT INTO session_generations(id,lineage_id,generation,invocation_owner_key,binding_fingerprint,working_directory,workspace_mode,runtime_provider,runtime_model,status,created_at,ended_at) VALUES ($1,$2,1,'owner','binding',$3,'worktree','fixture','model','closed','now','now')")
             .bind(format!("{run}-generation")).bind(format!("{run}-lineage")).bind(format!("/repo/{run}")).execute(&pool).await.unwrap();
-        sqlx::query("UPDATE agent_executions SET session_generation_id=? WHERE id=?")
+        sqlx::query("UPDATE agent_executions SET session_generation_id=$1 WHERE id=$2")
             .bind(format!("{run}-generation"))
             .bind(format!("{run}-agent"))
             .execute(&pool)
             .await
             .unwrap();
-        sqlx::query("INSERT INTO provider_sessions(provider_session_id,run_id,agent_execution_id,provider,lifecycle_state,process_fate,process_fate_updated_at,created_at,updated_at) VALUES (?,?,?,'fixture','self_exit_observed','absent_verified','now','now','now')")
+        sqlx::query("INSERT INTO provider_sessions(provider_session_id,run_id,agent_execution_id,provider,lifecycle_state,process_fate,process_fate_updated_at,created_at,updated_at) VALUES ($1,$2,$3,'fixture','self_exit_observed','absent_verified','now','now','now')")
             .bind(format!("{run}-provider")).bind(run).bind(format!("{run}-agent")).execute(&pool).await.unwrap();
     }
     let request = c::Reservation {
@@ -72,39 +72,39 @@ async fn reservation_matches_indirect_and_resource_owners_before_fencing() {
                 &other
             };
             if case.starts_with("generation-") {
-                sqlx::query("UPDATE session_generations SET working_directory=? WHERE id=?")
+                sqlx::query("UPDATE session_generations SET working_directory=$1 WHERE id=$2")
                     .bind(format!("/repo/{owner}"))
                     .bind(format!("{other}-generation"))
                     .execute(&pool)
                     .await
                     .unwrap();
                 if case == "generation-agent" {
-                    sqlx::query("UPDATE agent_executions SET status='running' WHERE id=?")
+                    sqlx::query("UPDATE agent_executions SET status='running' WHERE id=$1")
                         .bind(format!("{other}-agent"))
                         .execute(&pool)
                         .await
                         .unwrap();
                 } else {
-                    sqlx::query("UPDATE provider_sessions SET process_fate='identity_ambiguous' WHERE provider_session_id=?")
+                    sqlx::query("UPDATE provider_sessions SET process_fate='identity_ambiguous' WHERE provider_session_id=$1")
                         .bind(format!("{other}-provider")).execute(&pool).await.unwrap();
                 }
             } else if case.starts_with("effect") {
-                sqlx::query("INSERT INTO side_effects(id,run_id,stage_execution_id,agent_execution_id,effect_kind,target_key,idempotency_key,request_fingerprint,status,created_at,updated_at) VALUES ('effect',?,?,?,'git_commit','target','key','fingerprint',?,'now','now')")
+                sqlx::query("INSERT INTO side_effects(id,run_id,stage_execution_id,agent_execution_id,effect_kind,target_key,idempotency_key,request_fingerprint,status,created_at,updated_at) VALUES ('effect',$1,$2,$3,'git_commit','target','key','fingerprint',$4,'now','now')")
                     .bind(&other).bind(format!("{other}-stage")).bind(format!("{owner}-agent"))
                     .bind(if case == "effect" { "needs_reconciliation" } else { "settled" }).execute(&pool).await.unwrap();
                 if case == "effect-attempt" {
                     sqlx::query("INSERT INTO side_effect_attempts(id,side_effect_id,attempt_number,owner_instance_id,started_at) VALUES ('attempt','effect',1,'owner','now')").execute(&pool).await.unwrap();
                 }
             } else if case.starts_with("repair") {
-                sqlx::query("INSERT INTO output_contract_repair_events(repair_attempt_id,run_id,stage_execution_id,agent_execution_id,session_generation_id,role,provider_family,adapter_family,required_output_mode,initial_failure_class,status,recorded_at,created_at,updated_at) VALUES ('repair',?,?,?,?,'code_writer','fixture','fixture','required','missing_required_outputs',?,'now','now','now')")
+                sqlx::query("INSERT INTO output_contract_repair_events(repair_attempt_id,run_id,stage_execution_id,agent_execution_id,session_generation_id,role,provider_family,adapter_family,required_output_mode,initial_failure_class,status,recorded_at,created_at,updated_at) VALUES ('repair',$1,$2,$3,$4,'code_writer','fixture','fixture','required','missing_required_outputs',$5,'now','now','now')")
                     .bind(&other).bind(format!("{other}-stage")).bind(format!("{owner}-agent")).bind(format!("{other}-generation"))
                     .bind(if case == "repair" { "in_progress" } else { "recovered" }).execute(&pool).await.unwrap();
                 if case == "repair-lease" {
-                    sqlx::query("INSERT INTO output_contract_repair_leases(lease_key,repair_event_id,run_id,stage_execution_id,parent_agent_execution_id,lease_kind,idempotency_token,lease_owner_principal_id,lease_acquired_at,lease_expires_at,lease_seconds,created_at,updated_at) VALUES ('lease','repair',?,?,?,'repair','token','operator','now','later',60,'now','now')")
+                    sqlx::query("INSERT INTO output_contract_repair_leases(lease_key,repair_event_id,run_id,stage_execution_id,parent_agent_execution_id,lease_kind,idempotency_token,lease_owner_principal_id,lease_acquired_at,lease_expires_at,lease_seconds,created_at,updated_at) VALUES ('lease','repair',$1,$2,$3,'repair','token','operator','now','later',60,'now','now')")
                         .bind(&other).bind(format!("{other}-stage")).bind(format!("{other}-agent")).execute(&pool).await.unwrap();
                 }
             } else {
-                sqlx::query("INSERT INTO p080_helper_leases_v1(id,run_id,stage_id,work_item_id,helper_kind,process_group_id,owner_process_id,process_start_boottime_nanos,acquired_at,created_at,updated_at,agent_execution_id) VALUES ('helper',?,'s','work','fixture',42,42,1,'now','now','now',?)")
+                sqlx::query("INSERT INTO p080_helper_leases_v1(id,run_id,stage_id,work_item_id,helper_kind,process_group_id,owner_process_id,process_start_boottime_nanos,acquired_at,created_at,updated_at,agent_execution_id) VALUES ('helper',$1,'s','work','fixture',42,42,1,'now','now','now',$2)")
                     .bind(&other).bind(format!("{owner}-agent")).execute(&pool).await.unwrap();
             }
             let outcome = c::reserve(&pool, &request).await;
@@ -126,7 +126,7 @@ async fn queue_owner(
     payload: serde_json::Value,
     status: &str,
 ) {
-    sqlx::query("INSERT INTO work_items(id,kind,payload_json,run_id,status,created_at,scheduled_at) VALUES ('queued-owner','invoke_agent',?,?,?,'now','now')")
+    sqlx::query("INSERT INTO work_items(id,kind,payload_json,run_id,status,created_at,scheduled_at) VALUES ('queued-owner','invoke_agent',$1,$2,$3,'now','now')")
         .bind(payload.to_string()).bind(run).bind(status).execute(pool).await.unwrap();
 }
 
@@ -219,8 +219,8 @@ async fn reservation_checks_source_witness_in_its_writer_transaction() {
     let pool = registered_pool::registered_pool().await;
     let run = RunId::new();
     let idea = uuid::Uuid::new_v4().to_string();
-    sqlx::query("INSERT INTO ideas(id,title,body,created_at) VALUES (?,'Idea','Original','2026-09-20T00:00:00Z')").bind(&idea).execute(&pool).await.unwrap();
-    sqlx::query("INSERT INTO runs(id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at) VALUES (?,?,'blocked','w','W','/repo','/meta','2026-09-20T00:00:00Z')")
+    sqlx::query("INSERT INTO ideas(id,title,body,created_at) VALUES ($1,'Idea','Original','2026-09-20T00:00:00Z')").bind(&idea).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO runs(id,idea_id,status,workflow_id,workflow_title,workspace_root,artifact_root,started_at) VALUES ($1,$2,'blocked','w','W','/repo','/meta','2026-09-20T00:00:00Z')")
         .bind(run.to_string()).bind(&idea).execute(&pool).await.unwrap();
     let hash = witness::observe(&mut pool.acquire().await.unwrap(), run, None)
         .await
@@ -236,7 +236,7 @@ async fn reservation_checks_source_witness_in_its_writer_transaction() {
         source_witness_sha256: hash.as_str().strip_prefix("sha256:").unwrap().into(),
         reason: "checked".into(),
     };
-    pg_test_support::execute!(&pool, "UPDATE ideas SET body='Changed' WHERE id=?", &idea);
+    pg_test_support::execute!(&pool, "UPDATE ideas SET body='Changed' WHERE id=$1", &idea);
     let error = c::reserve_checked(&pool, &request, std::path::Path::new("/owned"))
         .await
         .unwrap_err();
@@ -331,7 +331,7 @@ async fn reservation_checks_source_witness_in_its_writer_transaction() {
     successor.id = RunId(uuid::Uuid::parse_str(&op.reserved_successor_run_id).unwrap());
     successor.status = domain::run::RunStatus::Pending;
     successor.current_state = Some("new_review".into());
-    sqlx::query("UPDATE ideas SET body='Changed after preparation' WHERE id=?")
+    sqlx::query("UPDATE ideas SET body='Changed after preparation' WHERE id=$1")
         .bind(&idea)
         .execute(&pool)
         .await
